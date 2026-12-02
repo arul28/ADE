@@ -3853,6 +3853,54 @@ app.whenReady().then(async () => {
   });
   let runtimeServiceUninstalledForUpdate = false;
   let autoUpdateInstallRollbackReason: string | null = null;
+  /** The local brain was told it is stopping to install; an abort must take it back. */
+  let updateInstallAnnouncedToBrain = false;
+  /**
+   * Tells the local brain an install is about to stop it (or that one was
+   * called off), so every device and the account directory say "Updating"
+   * instead of "Disconnected". Bounded and best effort: it never throws and
+   * never holds the install past `budgetMs`.
+   */
+  const reportUpdateTransitionToBrain = async (input: {
+    kind: "installing" | "cleared";
+    targetVersion?: string | null;
+    budgetMs: number;
+  }): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        localRuntimePool.callSync(
+          "machine.reportUpdateTransition",
+          {
+            kind: input.kind,
+            ...(input.kind === "installing" ? { targetVersion: input.targetVersion ?? null } : {}),
+            budgetMs: input.budgetMs,
+          },
+          { timeoutMs: input.budgetMs },
+        ),
+        // The connect before the call has no timeout of its own.
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`No answer in ${input.budgetMs} ms.`)),
+            input.budgetMs + 250,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } catch (error) {
+      updateLogger.warn("autoUpdate.update_transition_report_failed", {
+        kind: input.kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const clearUpdateAnnouncement = async (): Promise<void> => {
+    if (!updateInstallAnnouncedToBrain) return;
+    updateInstallAnnouncedToBrain = false;
+    await reportUpdateTransitionToBrain({ kind: "cleared", budgetMs: 1_500 });
+  };
   // The launch half of an install holds the pool in an update window until it
   // finishes, and nothing connects while that window is open. Launch work that
   // has to reach a runtime waits on this. Null on every launch that is not
@@ -3862,7 +3910,11 @@ app.whenReady().then(async () => {
     // The install is off. Normal recovery owns the service again from here,
     // whether or not this abort has anything to reinstall.
     localRuntimePool.endUpdateWindow(`install_aborted:${reason}`);
-    if (!runtimeServiceUninstalledForUpdate) return;
+    if (!runtimeServiceUninstalledForUpdate) {
+      // The brain never stopped: it is still here and not updating.
+      await clearUpdateAnnouncement();
+      return;
+    }
     // From an AppImage, the plain install would point the service into this
     // launch's temporary mount, so it goes through the durable standalone copy.
     const result = runningAppImagePath()
@@ -3882,6 +3934,9 @@ app.whenReady().then(async () => {
     }
     runtimeServiceUninstalledForUpdate = false;
     updateLogger.info("autoUpdate.runtime_service_reinstalled_after_abort", payload);
+    // The reinstalled brain starts clean; this also clears the account
+    // directory at once if it is already listening.
+    await clearUpdateAnnouncement();
   };
   const prepareAutoUpdateInstall = async (
     resumeRequested: boolean,
@@ -3901,6 +3956,7 @@ app.whenReady().then(async () => {
     localRuntimePool.beginUpdateWindow("prepare_quit_and_install");
     runtimeServiceUninstalledForUpdate = false;
     autoUpdateInstallRollbackReason = null;
+    updateInstallAnnouncedToBrain = false;
     // Read the interrupted chats while the runtime is definitely reachable;
     // the service uninstall below can take the brain down. Nothing is armed
     // here — the list is persisted with the pending install and only becomes a
@@ -3926,9 +3982,18 @@ app.whenReady().then(async () => {
     // next start, with the continue cap starting again: the update was accepted.
     const brainIntentTarget = { runtimeDir: machineAdeLayout.runtimeDir, socketPath: machineAdeLayout.socketPath };
     noteBrainStopIntent("accepted_update", brainIntentTarget);
+    // Before the brain stops: every device and the account directory learn
+    // this is an update, not a lost machine. Same on Windows, before NSIS.
+    updateInstallAnnouncedToBrain = true;
+    await reportUpdateTransitionToBrain({
+      kind: "installing",
+      targetVersion: autoUpdateService.getSnapshot().version ?? null,
+      budgetMs: 2_000,
+    });
     const result = await uninstallRuntimeService();
     if (!result.ok) {
       clearBrainStopIntent(brainIntentTarget);
+      await clearUpdateAnnouncement();
       // Nothing was removed and the install will not proceed, so recovery must
       // get its normal freedom back immediately.
       localRuntimePool.endUpdateWindow("uninstall_before_install_failed");
@@ -5856,7 +5921,9 @@ app.whenReady().then(async () => {
     laneTeardownDeps.agentChatService = {
       countActiveForLane: (laneId) => agentChatService.countActiveForLane(laneId),
       listArchivedWorkingChats: agentChatService.listArchivedWorkingChats,
-      disposeForLane: (laneId) => agentChatService.disposeForLane(laneId),
+      persistChatRecordsForLane: (laneId) => agentChatService.persistChatRecordsForLane(laneId),
+      disposeForLane: (laneId, options) => agentChatService.disposeForLane(laneId, options),
+      releaseDeletingChats: (laneId) => agentChatService.releaseDeletingChats(laneId),
     };
     lateSettle.bind(createSettleWiring({
       agentChatService,
@@ -11678,7 +11745,13 @@ app.whenReady().then(async () => {
   });
   // `gh` and `git` in this window's agent shells and chats ask for the current
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
-  configureGithubShellShim({ env: process.env, logger: getMachineMainLogger() });
+  // A dev app's `process.resourcesPath` is Electron's own; the launcher it
+  // copies as `gh.exe` is in the app's `resources/native`.
+  configureGithubShellShim({
+    env: process.env,
+    logger: getMachineMainLogger(),
+    resourcesPath: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"),
+  });
   // Direct GitHub reads with that sign-in (no machine). Account-scoped: no pin.
   registerGithubDirectIpc({
     tokenClient: accountGithubAppClient,

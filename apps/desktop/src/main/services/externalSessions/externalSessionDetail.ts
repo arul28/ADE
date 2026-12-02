@@ -187,7 +187,7 @@ export function externalSessionPreviewChatId(provider: ExternalSessionProvider, 
 /**
  * One session's detail. `messages` stays the text tail old clients (iOS)
  * read; `events` is the newest page of the full conversation as ADE chat
- * events (or the page before `args.before`), with no "Session imported from"
+ * events (or the page before `args.before`), with no "Imported from"
  * notice. `options.maxEvents` shrinks the page (the phone asks for fewer);
  * paging stays exact because the cursor never encodes a page size.
  */

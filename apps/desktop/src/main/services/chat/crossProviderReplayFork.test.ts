@@ -53,11 +53,13 @@ describe("buildTranscriptReplayDocument", () => {
     expect(document.text).toContain("Also align the width.");
   });
 
-  it("replays a streamed answer as one entry, a command's settled row once, and edits, tool calls and attachments", () => {
+  it("replays a streamed answer as one entry, a command's settled row once, and edits, tool calls and attachments, never a withdrawn reply", () => {
     // ADE stores a streamed message as one row per 100 ms flush, and a Codex
-    // command as running output chunks followed by its completed row.
+    // command as running output chunks followed by its completed row. A reply
+    // DAEX took back is retracted by a later row, as the transcript hides it.
     const document = buildTranscriptReplayDocument([
       envelope(1, { type: "user_message", text: "", attachments: [{ type: "image", path: "/tmp/shot.png" }] }),
+      envelope(1, { type: "text", text: "Withdrawn reply.", messageId: "m-0", turnId: "t-1" }),
       envelope(2, { type: "text", text: "First part", messageId: "m-1", turnId: "t-1" }),
       envelope(3, { type: "reasoning", text: "thinking", turnId: "t-1" }),
       envelope(4, { type: "text", text: "\n\n", messageId: "m-1", turnId: "t-1" }),
@@ -69,6 +71,7 @@ describe("buildTranscriptReplayDocument", () => {
       envelope(10, { type: "file_change", path: "src/a.ts", diff: "+x", kind: "modify", itemId: "fc-1", status: "running", turnId: "t-1" }),
       envelope(11, { type: "file_change", path: "src/a.ts", diff: "+x", kind: "modify", itemId: "fc-1", status: "completed", turnId: "t-1" }),
       envelope(12, { type: "text", text: "Done.", messageId: "m-2", turnId: "t-1" }),
+      envelope(13, { type: "transcript_retraction", messageIds: [" m-0 "], reason: "assistant_supersedes", turnId: "t-1" }),
     ]);
 
     expect(document.turnCount).toBe(1);

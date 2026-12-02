@@ -249,33 +249,29 @@ describe("diffService", () => {
   it("preserves numstat for non-ASCII and tabbed paths", async () => {
     const rootPath = fs.mkdtempSync(path.join(os.tmpdir(), "ade-diff-service-quoted-paths-"));
     const service = createDiffService({ laneService: createLaneServiceStub(rootPath) });
-    const unicodePath = "caf\u00e9.txt";
-    const tabbedPath = "tab\tname.txt";
+    // Git quotes both in its output. A Windows file name cannot hold a tab, so
+    // the tabbed one is checked where the file system allows it.
+    const quotedPaths = process.platform === "win32" ? ["caf\u00e9.txt"] : ["caf\u00e9.txt", "tab\tname.txt"];
 
     try {
       git(rootPath, ["init"]);
       git(rootPath, ["config", "user.email", "ade@example.com"]);
       git(rootPath, ["config", "user.name", "ADE"]);
-      fs.writeFileSync(path.join(rootPath, unicodePath), "one\n", "utf8");
-      fs.writeFileSync(path.join(rootPath, tabbedPath), "one\n", "utf8");
+      for (const filePath of quotedPaths) fs.writeFileSync(path.join(rootPath, filePath), "one\n", "utf8");
       git(rootPath, ["add", "."]);
       git(rootPath, ["commit", "-m", "base"]);
 
-      fs.writeFileSync(path.join(rootPath, unicodePath), "one\ntwo\n", "utf8");
-      fs.writeFileSync(path.join(rootPath, tabbedPath), "one\ntwo\n", "utf8");
+      for (const filePath of quotedPaths) fs.writeFileSync(path.join(rootPath, filePath), "one\ntwo\n", "utf8");
 
       const changes = await service.getChanges("lane-1");
 
-      expect(changes.unstaged.find((change) => change.path === unicodePath)).toMatchObject({
-        kind: "modified",
-        additions: 1,
-        deletions: 0,
-      });
-      expect(changes.unstaged.find((change) => change.path === tabbedPath)).toMatchObject({
-        kind: "modified",
-        additions: 1,
-        deletions: 0,
-      });
+      for (const filePath of quotedPaths) {
+        expect(changes.unstaged.find((change) => change.path === filePath)).toMatchObject({
+          kind: "modified",
+          additions: 1,
+          deletions: 0,
+        });
+      }
     } finally {
       fs.rmSync(rootPath, { recursive: true, force: true });
     }

@@ -25,7 +25,9 @@ struct WorkFiltersSection: View {
   let lanes: [LaneSummary]
   let onClear: () -> Void
 
-  private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter.wrappedValue) }
+  private var selectedMachines: Set<String> {
+    workNormalizeMachineFilter(workParseMachineFilter(machineFilter.wrappedValue), options: machineOptions)
+  }
 
   /// The choices plus any filtered machine that has since left, so a saved
   /// filter never hides rows without a chip to turn it off.
@@ -2296,7 +2298,9 @@ struct WorkFilterMenu: View {
   let activeFilterCount: Int
   let onClear: () -> Void
 
-  private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter) }
+  private var selectedMachines: Set<String> {
+    workNormalizeMachineFilter(workParseMachineFilter(machineFilter), options: machineOptions)
+  }
 
   var body: some View {
     ADEMenu {

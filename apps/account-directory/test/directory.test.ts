@@ -1269,6 +1269,106 @@ describe("machine power and sleep state", () => {
   });
 });
 
+describe("machine update state", () => {
+  const T0 = 1_800_000_000_000;
+
+  async function registerAt(
+    env: Env,
+    token: string,
+    machineKey: string,
+    atMs: number,
+    extra: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    vi.spyOn(Date, "now").mockReturnValue(atMs);
+    const response = await handleRequest(
+      request("POST", "/account/machines/register", token, { ...registerBody(machineKey), ...extra }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    return await response.json() as Record<string, unknown>;
+  }
+
+  async function listAt(env: Env, token: string, atMs: number): Promise<Array<Record<string, unknown>>> {
+    vi.spyOn(Date, "now").mockReturnValue(atMs);
+    const response = await handleRequest(request("GET", "/account/machines", token), env);
+    return (await response.json() as { machines: Array<Record<string, unknown>> }).machines;
+  }
+
+  const cleared = { updateState: null, updateTargetVersion: null, updateStateAt: null };
+
+  it.each([
+    ["the fake D1", () => makeEnv()],
+    ["the real schema", () => ({ ...makeEnv(), DB: sqliteD1().DB })],
+  ])("stamps an install with the server clock and clears it on the next beat (%s)", async (_label, build) => {
+    const env = build() as Env;
+    const token = await mintToken({ sub: "user_1" });
+
+    const installing = await registerAt(env, token, "laptop", T0, {
+      platform: "darwin",
+      updateState: "installing",
+      updateTargetVersion: " 1.2.138-beta.28 ",
+      // A client clock is never trusted for the stamp.
+      updateStateAt: 1,
+    });
+    expect(installing).toEqual(expect.objectContaining({
+      updateState: "installing",
+      updateTargetVersion: "1.2.138-beta.28",
+      updateStateAt: T0,
+    }));
+    expect((await listAt(env, token, T0 + 1_000))[0]).toEqual(expect.objectContaining({
+      updateState: "installing",
+      updateStateAt: T0,
+    }));
+
+    const back = await registerAt(env, token, "laptop", T0 + 30_000, { platform: "darwin" });
+    expect(back).toEqual(expect.objectContaining(cleared));
+    expect((await listAt(env, token, T0 + 31_000))[0]).toEqual(expect.objectContaining(cleared));
+  });
+
+  it.each([
+    ["darwin", 90_000],
+    ["linux", 90_000],
+    ["win32", 180_000],
+    ["FreeBSD", 150_000],
+  ])("drops a %s install after %i ms", async (platform, ttlMs) => {
+    const env = makeEnv();
+    const token = await mintToken({ sub: "user_1" });
+    await registerAt(env, token, "machine", T0, { platform, updateState: "installing", updateTargetVersion: "2.0.0" });
+
+    expect((await listAt(env, token, T0 + ttlMs - 1))[0]).toEqual(expect.objectContaining({
+      updateState: "installing",
+      updateTargetVersion: "2.0.0",
+    }));
+    expect((await listAt(env, token, T0 + ttlMs))[0]).toEqual(expect.objectContaining(cleared));
+  });
+
+  it.each([
+    ["downloading"],
+    ["INSTALLING"],
+    [true],
+    [{ state: "installing" }],
+  ])("ignores an update state of %j", async (updateState) => {
+    const env = makeEnv();
+    const token = await mintToken({ sub: "user_1" });
+
+    const body = await registerAt(env, token, "machine", T0, { updateState, updateTargetVersion: "2.0.0" });
+
+    expect(body).toEqual(expect.objectContaining(cleared));
+  });
+
+  it("drops an install the machine slept after", async () => {
+    const env = makeEnv();
+    const token = await mintToken({ sub: "user_1" });
+    await registerAt(env, token, "laptop", T0, { platform: "darwin", updateState: "installing" });
+    // The stored row as a later sleep beat that still carried the install would leave it.
+    const row = (env as unknown as { DB: FakeD1Database }).DB.rows[0]!;
+    row.sleep_state = "asleep";
+    row.sleep_state_at = T0 + 5_000;
+
+    expect((await listAt(env, token, T0 + 10_000))[0]).toEqual(expect.objectContaining(cleared));
+  });
+});
+
 /**
  * Stable and Alpha on one Mac are two machines in the account, and both
  * reported the same hostname. The rows looked like a duplicate, and a person
@@ -1428,10 +1528,10 @@ describe("Remove signs the computer out, Forget hides it", () => {
     ] as const) {
       expect((await h.keep(token, key, refresh)).status).toBe(204);
     }
-    // Sealed at rest: the token itself is never in the table.
+    // Sealed at rest: the token itself is never in the table. (Whole tokens: the sealed base64url text can hold "rt-" by chance.)
     const stored = h.data.rows("select sealed_refresh_token from machine_grants").map((row) => String(row.sealed_refresh_token));
     expect(stored).toHaveLength(4);
-    expect(stored.some((value) => value.includes("rt-"))).toBe(false);
+    expect(stored.filter((value) => ["rt-a-1", "rt-a-2", "rt-b-1", "rt-theirs"].some((token) => value.includes(token)))).toEqual([]);
     // An unknown key keeps nothing.
     expect((await h.keep(mine, "machine-z", "rt-z")).status).toBe(404);
 

@@ -48,6 +48,9 @@ struct SettingsMachine: Identifiable, Equatable {
 
   /// An ADE Cloud computer the phone is waking for this row.
   var isWaking = false
+  /// Not reachable because it is installing an update
+  /// (`syncMachineUpdatingVerdict`); nil for any other reason or any doubt.
+  var updating: SyncMachineUpdatingVerdict? = nil
 
   /// The row and page title: the computer, with the install shown apart.
   var title: String { computerName ?? name }
@@ -92,6 +95,7 @@ struct SettingsMachine: Identifiable, Equatable {
   /// The row's second line.
   var subtitle: String {
     if isWaking && !isLive { return "Waking up · a cloud computer can take a minute" }
+    if !isLive, let updating { return updating.statusLine }
     switch link {
     case .primary(let live, let connecting):
       if live { return detail ?? "Connected" }
@@ -115,6 +119,7 @@ struct SettingsMachine: Identifiable, Equatable {
 
   var subtitleIsProblem: Bool {
     if isWaking && !isLive { return false }
+    if !isLive && updating != nil { return false }
     switch link {
     case .primary(let live, let connecting): return !live && !connecting
     case .connected(let state, _):
@@ -268,14 +273,30 @@ func settingsMachines(
   }
 
   let waking = syncService.wakingCloudMachineKeys
+  let now = Date()
   return result
     .filter { $0.isConnectedSet || !hidden.isHidden(identity: $0.hiddenIdentity) }
     .map { machine in
       let key = machine.machineKey
         ?? nonEmptyTrimmed(machine.account?.deviceId).map(HiddenMachineStore.fleetKey(deviceId:))
-      guard let key, waking.contains(key) else { return machine }
       var copy = machine
-      copy.isWaking = true
+      if !machine.isLive {
+        let manuallyDisconnected = key == focusedKey
+          ? primaryDisconnectedByUser
+          : key.flatMap { fleet.machine(for: $0)?.isDisconnectedByUser } ?? false
+        copy.updating = syncMachineUpdatingVerdict(
+          machineKey: key,
+          account: machine.account,
+          connected: false,
+          currentVersion: machine.appVersion,
+          facts: machine.updateFacts,
+          manuallyDisconnected: manuallyDisconnected,
+          syncService: syncService,
+          fleet: fleet,
+          now: now
+        )
+      }
+      if let key, waking.contains(key) { copy.isWaking = true }
       return copy
     }
 }

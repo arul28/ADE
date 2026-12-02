@@ -305,8 +305,24 @@ export type ProviderDescriptor = {
    * providers that ship one.
    */
   Diagnostics?: React.ComponentType<{ ctx: ProvidersViewContext }>;
-  /** Sign in / sign out / key entry. Rendered in the left rail. */
+  /**
+   * The provider's sign-in button or sheet. Rendered first on the page, right
+   * under the banner, while the provider is not signed in (Cursor's also
+   * after, for its sign-out).
+   */
   AuthActions?: React.ComponentType<{ ctx: ProvidersViewContext }>;
-  /** The bespoke flow — Pi's catalog, OpenCode's catalog, Cursor's key field. */
+  /**
+   * Another way to sign in, shown under the sign-in actions whether or not
+   * the provider is signed in (Qwen's subscription sign-in).
+   */
+  SignInExtra?: React.ComponentType<{ ctx: ProvidersViewContext }>;
+  /**
+   * A sign-in that is a list of the model providers inside this one (OpenCode's
+   * and Pi's catalogs). Always rendered first on the page, under the banner.
+   */
+  SignIn?: React.ComponentType<{ ctx: ProvidersViewContext }>;
+  /** The sign-in section's title when it is not "Sign in to {label}". */
+  signInTitle?: string;
+  /** The provider's own settings — Muse's, Codex's, OpenCode's local servers. */
   Body?: React.ComponentType<{ ctx: ProvidersViewContext }>;
 };

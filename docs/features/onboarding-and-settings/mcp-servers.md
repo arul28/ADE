@@ -27,6 +27,15 @@ read local files.
 - `main/services/mcp/chatUserMcp.ts`, `mcpUserServersForLaunch.ts`,
   `trackedCliUserMcp.ts`: per-launch server sets for chats, DAEX accounts and
   tracked CLIs.
+- `main/services/mcp/laneMcpConfigFile.ts` (`LANE_MCP_SPECS`,
+  `syncLaneMcpFile`), `antigravityWorkspaceMcp.ts`, `laneFileGit.ts`: the
+  registry's servers in a CLI's own project MCP file in the lane folder (Kimi,
+  Grok, Devin, Antigravity), add-only and kept out of Git.
+- `main/services/mcp/cursorMcpPluginDir.ts`: where a Cursor terminal's private
+  MCP plugin folder lives, removed with its session.
+- `main/services/mcp/pathEnvKey.ts`, `main/services/shared/tomlLineScan.ts`:
+  the one env entry a re-pointed `npx` server may carry; add-only text edits of
+  Codex's and Grok's TOML files.
 - `main/services/mcp/npxDirectLaunch.ts`: `npx` servers without npm's launcher.
 - `main/services/mcp/codexMcpOff.ts`, `providerTaskMcpOff.ts`: no servers for
   background jobs.
@@ -167,8 +176,9 @@ Decided at launch by `resolveMcpRegistryForLaunch`
 | Codex | all but SSE (no SSE client) |
 | Pi | all but SSE, registered through `pi.registerMcpServer`; none in plan mode or a side chat ([Pi MCP servers](../chat/agent-routing.md#pi-mcp-servers)) |
 | Kimi, Copilot | all (stdio, HTTP, SSE). Copilot reuses the registry's sign-in when its own config asks for the same URL ([Copilot › MCP servers](../chat/copilot-sdk-provider.md#mcp-servers)) |
-| Antigravity | stdio only (`agy acp` advertises no MCP capabilities) |
-| Grok, Qwen, Devin | none yet (their configs are still scanned for import) |
+| Qwen, Grok, Devin | all (stdio, HTTP, SSE: each advertises HTTP and SSE in ACP `initialize`; a build that stops advertising one has those servers left out) |
+| Antigravity | stdio through ACP (`agy acp` advertises no MCP capabilities); web (streamable HTTP) servers added to the lane's `.agents/mcp_config.json` before agy starts (`antigravityWorkspaceMcp.ts`), except one that needs a header or a key in its URL; no SSE |
+| Devin Cloud chats | none (the cloud relay has no MCP injection) |
 | Personal chats, side jobs, SDK chats | none |
 
 A change reaches chats started after it. A running chat shows the **Refresh
@@ -204,8 +214,21 @@ terminal's command line is kept for resume, so no secret rides on it:
 | Claude | `--mcp-config <file>`, a private file under `<ade home>/mcp-launch/` | every server that is on, values included |
 | Copilot | `--additional-mcp-config=@<file>`, a private file there | every server that is on, values included |
 | Codex | `-c mcp_servers.<name>.…` flags | only servers carrying no secret (`codexEntryCarriesSecret`) |
-| Cursor, Droid, Pi, Kimi, Qwen, Grok, Devin, Muse | none | no per-launch flag DAEX can use without writing the user's config |
-| OpenCode | none | attaches to DAEX's shared OpenCode server |
+| Qwen | `--mcp-config <file>`, a private file there | every server that is on |
+| Droid | its `--settings` overlay (`mcp.mcpServers`), a private file there | every server that is on |
+| Pi | a private `--extension` file that calls `pi.registerMcpServer` | all but SSE |
+| Cursor | a private plugin folder (`--plugin-dir`, `.mcp.json`), each value as `${env:…}` with the value in the terminal's env | all but a server with a deny list |
+| Muse | `muse -c mcpServers.<name>=…` flags | stdio servers that need no env and carry no secret |
+| Kimi, Grok, Devin | the CLI's own project MCP file in the lane folder (`.kimi-code/mcp.json`, `.grok/config.toml`, `.devin/mcp_config.local.json`; `laneMcpConfigFile.ts`) | servers that need no secret (no headers, no key in the URL, no env but `PATH`) |
+| Antigravity | the lane's `.agents/mcp_config.json` | web (streamable HTTP) servers that need no header or key in the URL |
+| OpenCode | the config of the DAEX OpenCode server it attaches to, a server profile keyed by the set | all but a server with a tool filter |
+
+The lane files are add-only: the person's entries are never changed, DAEX
+records its own entries outside the file with the exact value written, a file
+Git tracks, one that does not parse, or one that (or whose folder) links out
+of the lane (a lane `.grok` linked to `~/.grok`) is left alone, and a file DAEX creates
+goes in the checkout's `.git/info/exclude`. Deleting the lane forgets them
+(`forgetLaneMcpFiles`).
 
 A server missing its value or with an expired sign-in is left out of a terminal
 (a chat starts it and says so). Values come from the vault through

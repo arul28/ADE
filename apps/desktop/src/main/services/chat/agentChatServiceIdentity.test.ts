@@ -3,6 +3,7 @@ import {
   buildCodingAgentSystemPrompt,
   claudeSdkCreateSessionCompat,
   claudeSdkResumeSessionCompat,
+  codexAppServerSpawns,
   createAgentChatService,
   createCtoMemoryService,
   createCtoStateService,
@@ -17,7 +18,6 @@ import {
   path,
   readPersistedChatState,
   runGit,
-  spawn,
   storedWakeup,
   streamText,
   tmpHomeRoot,
@@ -223,13 +223,9 @@ describe("createAgentChatService", () => {
       // never the process: `-c` is the highest config layer (above the user's
       // ~/.codex/config.toml and their per-project .codex/config.toml) and a
       // spawn arg would apply to every thread on this app-server.
-      expect(spawn).toHaveBeenCalledWith(
-        "codex",
-        expect.arrayContaining(["app-server"]),
-        expect.any(Object),
-      );
-      const spawnArgs = vi.mocked(spawn).mock.calls[0]?.[1] as string[] | undefined;
-      expect(spawnArgs?.join(" ")).not.toContain("model_reasoning_effort");
+      const appServer = codexAppServerSpawns()[0];
+      expect(appServer).toBeDefined();
+      expect(appServer?.args.join(" ")).not.toContain("model_reasoning_effort");
 
       const startPayload = mockState.codexRequestPayloads.find((payload) => payload.method === "thread/start");
       const startParams = startPayload?.params as {
@@ -352,27 +348,19 @@ describe("createAgentChatService", () => {
       });
 
       expect(getAdeCliAgentEnv).toHaveBeenCalled();
-      expect(spawn).toHaveBeenCalledWith(
-        "codex",
-        expect.arrayContaining(["app-server"]),
-        expect.objectContaining({
-          env: expect.objectContaining({
-            PATH: "/tmp/ade-cli/bin",
-            ADE_CLI_PATH: "/tmp/ade-cli/bin/ade",
-            ADE_CLI_BIN_DIR: "/tmp/ade-cli/bin",
-            ADE_DEFAULT_ROLE: "agent",
-          }),
-        }),
-      );
-      const spawnCall = vi.mocked(spawn).mock.calls.find((call) =>
-        call[0] === "codex" && Array.isArray(call[1]) && call[1].includes("app-server")
-      );
-      const spawnArgs = spawnCall?.[1] as string[] | undefined;
+      const appServer = codexAppServerSpawns()[0];
+      expect(appServer?.options?.env).toEqual(expect.objectContaining({
+        PATH: "/tmp/ade-cli/bin",
+        ADE_CLI_PATH: "/tmp/ade-cli/bin/ade",
+        ADE_CLI_BIN_DIR: "/tmp/ade-cli/bin",
+        ADE_DEFAULT_ROLE: "agent",
+      }));
+      const spawnArgs = appServer?.args;
       expect(spawnArgs).toBeDefined();
       // One app-server serves many chats, so the process env names none of
       // them; this chat's identity rides on its thread, where its shell
       // commands (and `ade`) read it.
-      const spawnEnv = (spawnCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env ?? {};
+      const spawnEnv = appServer?.options?.env ?? {};
       expect(spawnEnv.ADE_CHAT_SESSION_ID).toBeUndefined();
       expect(spawnEnv.ADE_LANE_ID).toBeUndefined();
       expect(spawnEnv.DAEX_CHAT_SESSION_ID).toBeUndefined();
@@ -423,10 +411,7 @@ describe("createAgentChatService", () => {
           expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/start")).toBe(true);
         });
 
-        const spawnCall = vi.mocked(spawn).mock.calls.find((call) =>
-          call[0] === "codex" && Array.isArray(call[1]) && call[1].includes("app-server")
-        );
-        const spawnEnv = (spawnCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+        const spawnEnv = codexAppServerSpawns()[0]?.options?.env;
         expect(spawnEnv).toMatchObject({
           ADE_RPC_URL: runtimeSocketPath,
           ADE_RPC_SOCKET_PATH: runtimeSocketPath,

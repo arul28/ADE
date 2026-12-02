@@ -2511,6 +2511,117 @@ struct WorkResolvedApprovalChip: View {
   }
 }
 
+/// One Codex auto-review row (desktop's `auto_approval_review` row): the
+/// verdict and risk, what was reviewed, "Why" for the reviewer's rationale,
+/// and "Approve anyway" on a denied action Codex lets the person override.
+/// Approve anyway answers through `chat.respondToInput` with
+/// `codex-auto-review:<reviewId>`, so it reaches the chat's machine by its pin
+/// like any approval. Codex records it and the next try still goes through
+/// auto-review, so the row stays as it is.
+struct WorkAutoReviewRow: View {
+  let review: WorkAutoApprovalReview
+  /// False on a read-only or unreachable chat: the button is then not offered.
+  var approveEnabled: Bool = true
+  var onApproveAnyway: (@MainActor (String) async -> Void)? = nil
+
+  @State private var whyExpanded = false
+  @State private var approveSent = false
+
+  private var tint: Color { review.blocked ? ADEColor.warning : ADEColor.accent.opacity(0.75) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        if review.started {
+          ProgressView()
+            .controlSize(.mini)
+            .accessibilityHidden(true)
+        } else {
+          Image(systemName: review.blocked ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(tint)
+            .accessibilityHidden(true)
+        }
+        Text(review.headline)
+          .font(.caption2.monospaced().weight(.medium))
+          .foregroundStyle(tint)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+        Spacer(minLength: 4)
+        if let itemId = review.approveAnywayItemId, approveEnabled, let onApproveAnyway {
+          Button {
+            guard !approveSent else { return }
+            approveSent = true
+            ADEHaptics.light()
+            Task { await onApproveAnyway(itemId) }
+          } label: {
+            Text(approveSent ? "Approval sent" : "Approve anyway")
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(ADEColor.warning)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  .stroke(ADEColor.warning.opacity(0.35), lineWidth: 0.6)
+              )
+              .fixedSize()
+          }
+          .buttonStyle(.plain)
+          .disabled(approveSent)
+          .accessibilityHint("Approves one retry. Codex reads it in the running turn, or on its next one.")
+          .accessibilityIdentifier("Work.Chat.AutoReview.ApproveAnyway")
+        }
+      }
+      // What the reviewer looked at, on its own line so a long command keeps
+      // its head and tail on a phone.
+      if let action = review.action, !action.isEmpty {
+        Text(action)
+          .font(.caption2.monospaced())
+          .foregroundStyle(ADEColor.textMuted)
+          .lineLimit(2)
+          .truncationMode(.middle)
+      }
+      if let rationale = review.rationale, !rationale.isEmpty {
+        Button {
+          whyExpanded.toggle()
+        } label: {
+          Text(whyExpanded ? "Hide why" : "Why")
+            .font(.caption2)
+            .foregroundStyle(ADEColor.textMuted)
+        }
+        .buttonStyle(.plain)
+        if whyExpanded {
+          Text(rationale)
+            .font(.caption2)
+            .foregroundStyle(ADEColor.textSecondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill((review.blocked ? ADEColor.warning : ADEColor.accent).opacity(0.05))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .stroke((review.blocked ? ADEColor.warning : ADEColor.accent).opacity(0.18), lineWidth: 0.5)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel([review.headline, review.action].compactMap { $0 }.joined(separator: ". "))
+    .accessibilityIdentifier("Work.Chat.AutoReview")
+    #if DEBUG
+    // `-adePreviewScreen chat-auto-review -adePreviewOpenWhy`: a blocked row opens its "Why".
+    .onAppear {
+      if review.blocked, ProcessInfo.processInfo.arguments.contains("-adePreviewOpenWhy") { whyExpanded = true }
+    }
+    #endif
+  }
+}
+
 /// Rich proposed-plan card — per-step checklist with status icon/color and a
 /// progress meter. Replaces the generic "Status: text" bullet list so plans
 /// feel like a plan, not a dumped array.
@@ -3198,6 +3309,99 @@ struct WorkChatInfoHairline: View {
   }
 }
 
+/// Chat Info's "Set a goal" row (desktop `GoalCard` with no goal): a quiet
+/// row that opens a field in place; Set goal sends it on one line.
+struct WorkChatInfoSetGoalRow: View {
+  /// A turn is running and the provider takes a goal between turns.
+  var lockedReason: String? = nil
+  let onSet: (String) -> Void
+  @State private var editing = false
+  @State private var draft = ""
+  @FocusState private var fieldFocused: Bool
+
+  private var objective: String {
+    draft
+      .replacingOccurrences(of: "\\s*[\\r\\n]+\\s*", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  var body: some View {
+    if editing {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 6) {
+          Image(systemName: "target")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(ADEColor.warning)
+          Text("New goal")
+            .font(.caption2.weight(.semibold))
+            .textCase(.uppercase)
+            .foregroundStyle(ADEColor.textMuted)
+        }
+        TextField("e.g. All tests pass", text: $draft, axis: .vertical)
+          .lineLimit(1...4)
+          .font(.subheadline)
+          .focused($fieldFocused)
+          .padding(10)
+          .background(ADEColor.border.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .accessibilityIdentifier("Work.ChatInfo.GoalField")
+        HStack(spacing: 12) {
+          Spacer(minLength: 0)
+          Button("Cancel") {
+            editing = false
+            draft = ""
+          }
+          .font(.subheadline)
+          .foregroundStyle(ADEColor.textSecondary)
+          .frame(minHeight: 44)
+          Button("Set goal") {
+            let text = objective
+            guard !text.isEmpty else { return }
+            ADEHaptics.light()
+            onSet(text)
+            editing = false
+            draft = ""
+          }
+          .font(.subheadline.weight(.semibold))
+          .disabled(objective.isEmpty || lockedReason != nil)
+          .frame(minHeight: 44)
+        }
+        if let lockedReason {
+          Text(lockedReason)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textMuted)
+        }
+      }
+      .onAppear { fieldFocused = true }
+    } else {
+      Button {
+        editing = true
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: "plus")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(ADEColor.warning)
+          Text("Set a goal")
+            .font(.subheadline)
+            .foregroundStyle(ADEColor.textSecondary)
+          Spacer(minLength: 0)
+          if lockedReason != nil {
+            Text("after this turn")
+              .font(.caption)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .opacity(lockedReason == nil ? 1 : 0.55)
+      }
+      .buttonStyle(.plain)
+      .disabled(lockedReason != nil)
+      .accessibilityHint(lockedReason ?? "The agent keeps working across turns until it is true.")
+      .accessibilityIdentifier("Work.ChatInfo.SetGoal")
+    }
+  }
+}
+
 /// Nothing live, only finished rows: the section folds to its header line
 /// ("Subagents · 2 done"), which opens the finished list (desktop's
 /// `onlyEarlier`). The finished count, or nil when the section does not fold.
@@ -3251,6 +3455,12 @@ struct WorkChatInfoDetailsSheet: View {
   /// Pinned below the sections and never scrolled away: the chat's account
   /// row (desktop's drawer footer). Shown with the empty line too.
   var accountFooter: AnyView? = nil
+  /// "Set a goal" at the top of Info (desktop `GoalCard` with no goal): set
+  /// only when the chat's provider has goals, its machine takes
+  /// `chat.setGoal`, and no goal is in force (the composer chip holds a live one).
+  var onSetGoal: ((String) -> Void)? = nil
+  /// Set while a turn runs on a provider that takes a goal between turns.
+  var setGoalLockedReason: String? = nil
   @AppStorage private var paneUiRaw: String
   @AppStorage private var paneClearedRaw: String
   @State private var showAllSections: Set<String> = []
@@ -3289,9 +3499,13 @@ struct WorkChatInfoDetailsSheet: View {
     proof: [ComputerUseArtifactSummary] = [],
     onShowProof: (() -> Void)? = nil,
     embedded: Bool = false,
-    accountFooter: AnyView? = nil
+    accountFooter: AnyView? = nil,
+    onSetGoal: ((String) -> Void)? = nil,
+    setGoalLockedReason: String? = nil
   ) {
     self.accountFooter = accountFooter
+    self.onSetGoal = sections.contains(.info) ? onSetGoal : nil
+    self.setGoalLockedReason = setGoalLockedReason
     self.proof = sections.contains(.agents) ? proof : []
     self.onShowProof = onShowProof
     self.embedded = embedded
@@ -3527,6 +3741,14 @@ struct WorkChatInfoDetailsSheet: View {
     Group {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
+          if let onSetGoal {
+            WorkChatInfoSetGoalRow(lockedReason: setGoalLockedReason, onSet: onSetGoal)
+              .padding(.top, 6)
+              .padding(.bottom, isEmpty ? 0 : 10)
+            if !isEmpty {
+              WorkChatInfoHairline()
+            }
+          }
           if isEmpty {
             Text(sections.emptyMessage)
               .font(.footnote)

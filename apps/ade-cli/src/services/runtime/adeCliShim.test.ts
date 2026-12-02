@@ -11,6 +11,10 @@ import {
   renderAdeCliGitBashShim,
   resolveAdeCliShimBrain,
 } from "./adeCliShim";
+import { findWindowsGitBash } from "../../../../desktop/src/main/services/ai/windowsGitBash";
+
+/** Git Bash by its install, never `bash` on PATH: that is often WSL's launcher, which eats Windows paths. */
+const gitBash = findWindowsGitBash();
 
 describe("publishServedRuntimeSocket", () => {
   it("gives a launchd brain, which has only ADE_HOME, the socket it serves", () => {
@@ -82,14 +86,14 @@ describe("renderAdeCliShim", () => {
     }
   });
 
-  it.skipIf(process.platform !== "win32")("runs the Git Bash shim with Windows paths", () => {
+  it.skipIf(!gitBash)("runs the Git Bash shim with Windows paths", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-shim-bash-"));
     try {
       const entry = path.join(dir, "entry.cjs");
       const shim = path.join(dir, "ade");
       fs.writeFileSync(entry, 'process.stdout.write(JSON.stringify({cache: process.env.NODE_COMPILE_CACHE, args: process.argv.slice(2)}))');
       fs.writeFileSync(shim, renderAdeCliGitBashShim({ entryPath: entry, execPath: process.execPath, brain: { adeHome: dir, socketPath: null } }));
-      const result = spawnSync("bash", [shim, "two words"], { env: { ...process.env, ADE_HOME: dir, NODE_COMPILE_CACHE: "", NODE_DISABLE_COMPILE_CACHE: "" }, encoding: "utf8" });
+      const result = spawnSync(gitBash!, [shim, "two words"], { env: { ...process.env, ADE_HOME: dir, NODE_COMPILE_CACHE: "", NODE_DISABLE_COMPILE_CACHE: "" }, encoding: "utf8" });
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual({ cache: `${dir}/cache/node-compile`, args: ["two words"] });
     } finally {

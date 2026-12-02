@@ -63,9 +63,14 @@ Paths are under `apps/desktop/src/`.
 string branch for discovered runtimes. Each has two surfaces: **chat** (DAEX
 drives an SDK or protocol and gets typed events) and **CLI** (the provider's own
 program in a DAEX terminal; profile in `LAUNCH_PROFILE_TOOL_TYPE`). CLI turn
-status comes from `main/services/pty/cliTurnSignals.ts`: Claude Code hooks
-(`claude-hooks`) and Codex OSC 7501 (`codex-osc`) are exact; every other CLI is
-`heuristic` (output and quiet time).
+status comes from `main/services/pty/cliTurnSignals.ts` (a barrel over
+`pty/turnSignals/*`). Exact sources: Claude Code hooks (`claude-hooks`),
+Copilot's HTTP hooks (`copilot-hooks`), Codex OSC 7501 (`codex-osc`),
+Antigravity OSC 7501 (`antigravity-osc`, with `AGY_CLI_OSC7501=on`), the
+vendor OSC 7501 reports of Droid, Pi, Muse, Qwen, Kimi, Grok and Devin
+(`vendor-osc`), and OpenCode's server events (`opencode-events`). Cursor is
+`heuristic` (output and quiet time). See
+[Exact turn status](../terminals-and-sessions/pty-and-sessions.md#exact-turn-status-for-agent-clis).
 
 | Provider | Chat runtime | Adapter |
 |---|---|---|
@@ -331,11 +336,14 @@ bypassPermissions`; `auto` uses the SDK's automatic gate. Changes mid-session vi
 
 #### Codex rewind and 0.145 readiness
 
-- Servers ≥ 0.145.0 with a turn id: `thread/fork { threadId, beforeTurnId }`
-  (`codexServerSupportsForkBeforeTurn`).
-- Older servers or no turn id: `thread/rollback { numTurns: 1 }` (latest only);
-  from 0.156 `codexServerSupportsThreadRollback` is false and such a target fails
-  clearly.
+- Servers ≥ 0.148.0 with a turn id: `thread/revert { threadId, beforeTurnId }`
+  (`codexServerSupportsThreadRevert`), else ≥ 0.145.0
+  `thread/fork { threadId, beforeTurnId }` (`codexServerSupportsForkBeforeTurn`).
+  Either reaches any earlier user message, not only the latest; the files of
+  every later turn are restored with it.
+- Older servers or no turn id: `thread/rollback { numTurns: 1 }`, so only the
+  latest message; from 0.156 `codexServerSupportsThreadRollback` is false and
+  such a target fails clearly.
 - File restore uses `git restore --source=<beforeSha> --staged --worktree`;
   created files are removed. Unsafe files go to `skippedFiles` ("Left as they
   are"): `dirty_before_turn`, `other_chat`, `unknown_start_state`. Refused while
@@ -437,8 +445,9 @@ With `mcp` on, the worker adds `createMcpExtension()`,
   (`agent_chat.cursor_permission_hook_abandoned`).
 - **Fork is a replay** (no SDK fork); `providerForkReplaysTranscript` marks it
   and cross-machine fork excludes it.
-- **Sending during a turn:** inline via `Run.steer`, local only (Cursor Cloud
-  refuses steers; `cursorSessionRunsInCloud`). Interrupt stops, settles and
+- **Sending during a turn:** inline via `Run.steer`, local or Cursor Cloud
+  (SDK 1.5.2 `steerRun` by the run's id; an account without cloud steering
+  refuses and the message is staged with a notice). Interrupt stops, settles and
   sends the message as the next turn ("Interrupt & continue"). Refused steers
   never throw (`tryCursorInlineSteer`): the row moves to queued or is sent as
   its own turn.
@@ -483,6 +492,21 @@ These rules live in `sessionPermissionControls.ts` and run on every create
 path: a launch, the phone, a DAEX Cloud computer and the renderer's direct
 create.
 
+#### Muse rewind (1.4.25)
+
+- Muse's rewind is MSP-experimental, so the chat host's `initialize` sends
+  `experimentalApi: true`; without it every `session/rewind*` call answers
+  `experimentalRequired`.
+- `rewindMuseChat`: `session/rewindPoints` (newest first, no turn id or time;
+  a message matches a point by its `displayText` and its place from the
+  newest), then `session/rewind` with `backgroundTasks: "keep"` and a
+  DAEX-minted `childSessionId`, a `session/rewindRead` poll to phase `ready`,
+  then `session/rewindAttach`. The chat moves to the child session on the same
+  host; a failure after admission restarts the host on the old session.
+- Muse rewinds the conversation only; files go back through DAEX's Git restore,
+  as for Codex. Muse's experimental `skillProvider` needs its internal
+  `MUSE_EXPERIMENTAL_SKILL_PROVIDER` gate, so DAEX does not offer it.
+
 ### The permission ladder
 
 `shared/permissionLadder.ts` maps four levels onto every family so a family
@@ -509,6 +533,37 @@ switch keeps the user's level.
   edit | full-auto`, what `daex --permission-mode` and saved sessions speak).
   There `edit` is the cautious tier (Droid `auto-low`). Do not "fix" it; the
   ceiling (`clampGenericPermissionMode`) reads `edit` as `auto-edit`.
+
+### Full access has no limits
+
+The owner's rule: Full access (`full-auto`) means no sandbox, no approval
+prompts and no DAEX guard that refuses an action, for every provider, in chat
+and in its terminal. Lower levels keep their limits. The level is read on the
+lane's machine from the session's own fields (no new IPC); a pin still routes
+every call.
+
+| Provider | Chat at Full access | Terminal at Full access |
+|---|---|---|
+| Claude | `bypassPermissions` + `allowDangerouslySkipPermissions`; flag setting `sandbox.enabled: false` | `--dangerously-skip-permissions`; `--settings` with `sandbox.enabled: false` |
+| Codex | `approvalPolicy: never`, `danger-full-access` (thread and turn) | `--dangerously-bypass-approvals-and-sandbox` |
+| Cursor | approval `never`, no lane path guard or `.ade/secrets` fence (`hardGuards: false`) | `--force --sandbox disabled --approve-mcps` |
+| Droid | `autonomyLevel: high`; DAEX allows each request Droid still raises, once (not plan or mission reviews) | `--auto high` through `--settings` |
+| OpenCode | `ade-full-auto` = `* allow`, no lane guard | same agent and session rules |
+| Pi | every tool, MCP allowed, nothing gated | `--tools read,bash,edit,write,grep,find,ls` |
+| Muse | `allowAll` on a host started with `--disable-sandbox` | `--approval-mode never --disable-sandbox` |
+| Qwen | `mode` = `yolo`, `--sandbox false`; DAEX allows any request | `--approval-mode yolo --sandbox false` |
+| Kimi | `mode` = `auto` (Kimi's Never Ask: no dangerous-command guard, no questions); DAEX allows any request | `--auto` |
+| Grok | `--permission-mode bypassPermissions --sandbox off`; DAEX allows any request | same flags |
+| Copilot | `allow-all`; DAEX approves every request but an organization-required one | `--allow-all` (tools, paths, URLs) |
+| Devin | `bypass` mode; DAEX allows any request | `--permission-mode dangerous` |
+| Antigravity | DAEX allows every request (`default` mode underneath) | `--dangerously-skip-permissions` |
+
+What still holds at Full access: an organization's managed policy (Claude
+managed settings, Copilot `managedApprovalRequired`, Devin or Grok
+requirements); Claude's refusal to bypass as root until the person allows it
+for the machine (`claudeRootFullAccess.ts`); vendor sign-in, consent and
+first-run questions, which DAEX never answers; secrets are not logged. Droid's
+terminal has no switch past `--auto high`, so its own denylist still asks there.
 
 ### Permission ceiling for agents and spawned chats
 

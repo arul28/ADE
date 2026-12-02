@@ -449,6 +449,7 @@ ade devices current                                                # this chat's
 ade devices use ios@cloud                                          # the ADE Cloud iPhone (any machine; when the account has it), then ade apple … drives it
 ade terminal list --lane lane-id --text
 ade terminal resume --terminal session-id --text
+ade terminal write --terminal session-id --data "y" --submit   # type keys, then Enter; --data reads \n, \r, \t, \\ and \xNN (\x03 is Ctrl+C); --raw sends the text as given
 ade new chat --mode chat --lane lane-id --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto --prompt "fix failing tests"
 ade new chat --mode cli --lane lane-id --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto --prompt "fix failing tests"
 ade new chat --mode chat --lane auto --lane-name fix-checkout-flow --prompt "fix failing tests"
@@ -466,6 +467,7 @@ ade actions run chat.retryLaunch --input-json '{"launchId":"launch-id"}'   # als
 ade chat read session-id --limit 20 --max-chars 8000 --text
 ade chat read session-id --page --cursor 4096 --limit 20 --max-chars 8000 --text
 ade chat status session-id --text                            # live turn phase (exit 0 running or waiting on background work / 1 idle / 2 blocked; `phase` in --json says `waiting`); adds a `resume` line while a usage limit is live and a `pending` line while an effort/fast-mode change waits for background work
+ade chat goal session-id --objective "Ship it"               # set the chat's goal, for every provider that has goals; --status paused|active pauses or resumes, --clear clears; --status blocked|complete is Codex only
 ade chat resume-now session-id --text                        # alias `resume`: send the usage-limit continue prompt now instead of waiting for the reset
 ade chat switch-account session-id --account work --text     # move a Claude/Codex chat to another account; same thread; refused while a turn runs
                                                              # exit 1 when the host refuses (no live usage limit, or a resume already in flight); --json carries { ok, reason, message }

@@ -20,6 +20,7 @@ import {
   readClaudeCredentials,
   readClaudeLogin,
   readCodexCredentials,
+  savedLoginUsability,
 } from "./providerCredentialSources";
 
 function setPlatform(value: NodeJS.Platform): void {
@@ -80,9 +81,12 @@ describe("claudeKeychainServiceName", () => {
     expect(claudeKeychainServiceName()).toBe("Claude Code-credentials");
     // Claude Code appends the first 8 hex characters of the SHA-256 of the
     // resolved config directory. Fixed vector so a hash/format change here is a
-    // failing test rather than a silently invisible account.
-    expect(claudeKeychainServiceName("/tmp/ade-claude-account"))
-      .toBe("Claude Code-credentials-9a35bdb5");
+    // failing test rather than a silently invisible account. The Keychain is
+    // macOS's, and the vector is of the POSIX path (Windows resolves it to `C:\tmp\…`).
+    if (process.platform !== "win32") {
+      expect(claudeKeychainServiceName("/tmp/ade-claude-account"))
+        .toBe("Claude Code-credentials-9a35bdb5");
+    }
   });
 });
 
@@ -352,5 +356,26 @@ describe("per-account credential reads", () => {
     await expect(readCodexCredentials()).resolves.toEqual(
       expect.objectContaining({ accessToken: "env-token" }),
     );
+  });
+});
+
+describe("savedLoginUsability", () => {
+  // 2026-12-01T12:00:00Z
+  const now = Date.UTC(2026, 11, 1, 12);
+  it.each([
+    ["an access token with no expiry", "usable", { accessToken: "a" }],
+    ["an access token that expires later (epoch ms)", "usable", { accessToken: "a", expiresAt: now + 60_000 }],
+    ["an expired access token a refresh token renews", "usable", { accessToken: "a", refreshToken: "r", expiresAt: now - 60_000 }],
+    ["a refresh token alone", "usable", { refreshToken: "r" }],
+    ["an expiry that cannot be read", "usable", { accessToken: "a", expiresAt: "soon" }],
+    // A copy written without its refresh token, past its expiry (Pi's xAI copy, 2026-11-10).
+    ["an expired access-only login (epoch ms)", "expired", { accessToken: "a", expiresAt: Date.UTC(2026, 10, 10) }],
+    ["an expired access-only login (epoch seconds)", "expired", { accessToken: "a", expiresAt: Math.floor((now - 60_000) / 1000) }],
+    ["an expired access-only login (ISO date)", "expired", { accessToken: "a", expiresAt: "2026-11-30T21:08:25Z" }],
+    ["an expired login with a blank refresh token", "expired", { accessToken: "a", refreshToken: " ", expiresAt: now - 1 }],
+    ["no token at all", "empty", { expiresAt: now + 60_000 }],
+    ["blank tokens", "empty", { accessToken: "", refreshToken: "" }],
+  ])("reads %s as %s", (_label, expected, login) => {
+    expect(savedLoginUsability(login, now)).toBe(expected);
   });
 });

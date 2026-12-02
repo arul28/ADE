@@ -334,6 +334,43 @@ describe("RemoteConnectionPool", () => {
     await pool.disconnect(pairedTarget.id);
   });
 
+  it("reports a paired machine's update install live, ignoring pushes that do not carry it", async () => {
+    let deliver: (envelope: { type: string; payload: unknown }) => void = () => {};
+    bootstrapPairedRuntimeMock.mockResolvedValueOnce({
+      client: createClient(),
+      transport: {
+        connection: {
+          endpoint: "ws://studio.local:8787/",
+          onEnvelope: (listener: typeof deliver) => {
+            deliver = listener;
+            return () => {};
+          },
+        },
+      },
+      portForwardClient: { ensureForward: vi.fn(), dispose: vi.fn() },
+      result: { ...connectResult("1.0.0"), target: pairedTarget },
+    });
+    const pool = new RemoteConnectionPool({} as RemoteTargetRegistry, "1.0.0");
+    const heard: Array<{ targetVersion: string | null; platform?: string | null } | null> = [];
+    pool.onHostUpdatingChange((_targetId, updating) => heard.push(updating));
+    await pool.connect(pairedTarget, { initiatedBy: "user" });
+
+    const updating = { targetVersion: "2.0.0", startedAgoMs: 10, platform: "win32" };
+    deliver({ type: "host_health", payload: { storageWait: null, updating } });
+    // The same install again is not news.
+    deliver({ type: "host_health", payload: { storageWait: null, updating: { ...updating, startedAgoMs: 900 } } });
+    // An older host's push says nothing about updates: it must not end one.
+    deliver({ type: "host_health", payload: { storageWait: null } });
+    // The install was called off.
+    deliver({ type: "host_health", payload: { storageWait: null, updating: null } });
+
+    expect(heard).toEqual([
+      expect.objectContaining({ targetVersion: "2.0.0", platform: "win32" }),
+      null,
+    ]);
+    await pool.disconnect(pairedTarget.id);
+  });
+
   it("forwards a loopback stream port through a paired relay connection", async () => {
     // Mac Desktop's live view hands back an `http://127.0.0.1:<port>` URL on
     // the machine that owns the display. A paired target reached over the

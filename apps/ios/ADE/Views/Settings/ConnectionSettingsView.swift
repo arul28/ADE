@@ -522,6 +522,10 @@ struct SettingsConnectionSnapshot: Equatable {
   var hostCompatibilityMissingActions: [String] = []
   var hostStallNotice: SyncHostStallNotice?
   var hostStorageWaitNotice: SyncHostStorageWaitNotice?
+  /// The focused machine is off the link because it is installing an update
+  /// ("Updating Studio…" and its detail). Nil while connected or in any doubt.
+  var updatingTitle: String?
+  var updatingDetail: String?
 }
 
 struct SettingsPairingSnapshot: Equatable {
@@ -645,6 +649,25 @@ private final class SettingsConnectionPresentationModel: ObservableObject {
       }
       return machines.first(where: { $0.displayName == subject.name })?.machineKey
     }
+    // The focused machine went quiet to install an update: say so instead of
+    // "Can't reach this computer".
+    let updating: SyncMachineUpdatingVerdict? = health.transport.isConnected ? nil : {
+      let identity = activeProfile?.hostIdentity?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let account = identity.flatMap { identity in
+        AccountService.shared.machines.first { $0.deviceId?.caseInsensitiveCompare(identity) == .orderedSame }
+      }
+      return syncMachineUpdatingVerdict(
+        machineKey: syncService.focusedMachineKey,
+        account: account,
+        connected: false,
+        currentVersion: syncService.focusedMachineKey.flatMap { syncService.hostAppVersionByMachineKey[$0] },
+        facts: syncService.focusedMachineKey.flatMap { syncService.hostUpdateFactsByMachineKey[$0] },
+        manuallyDisconnected: syncService.primaryDisconnectedByUser,
+        syncService: syncService,
+        fleet: nil
+      )
+    }()
+    let updatingName = hostDisplayName ?? "This computer"
     let address = Self.trimmedNonEmpty(syncService.currentAddress) ?? Self.trimmedNonEmpty(activeProfile?.lastSuccessfulAddress)
     let displayedDiscovery = syncDiscoveredHostsForDisplay(
       savedHosts: syncService.savedReconnectHosts,
@@ -671,7 +694,9 @@ private final class SettingsConnectionPresentationModel: ObservableObject {
         hostCompatibilityMode: syncService.hostCompatibilityMode,
         hostCompatibilityMissingActions: syncService.hostCompatibilityMissingActions,
         hostStallNotice: syncService.hostStallNotice,
-        hostStorageWaitNotice: syncService.hostStorageWaitNotice
+        hostStorageWaitNotice: syncService.hostStorageWaitNotice,
+        updatingTitle: updating?.shortLine(machineName: updatingName),
+        updatingDetail: updating?.detailLine(machineName: updatingName)
       )
     )
 

@@ -172,6 +172,9 @@ export function createAcpTurnTelemetry(args: CreateAcpTurnTelemetryArgs): AcpTur
   let compactionSeq = 0;
   let account: AgentChatUsageAccount | null = null;
   let finishFailureLogged = false;
+  // Background tasks still open, so one the agent reports on two channels
+  // (Grok's session update and its own notification) opens one row.
+  const openBackgroundTasks = new Set<string>();
 
   const withTurn = <T extends object>(event: T): T => (turnId ? { ...event, turnId } : event);
 
@@ -308,6 +311,26 @@ export function createAcpTurnTelemetry(args: CreateAcpTurnTelemetryArgs): AcpTur
           taskType: "subagent" as const,
           ...(signal.model ? { model: signal.model } : {}),
           usage: subagentResultUsage(signal.usage),
+        })];
+      case "background_task_started":
+        if (openBackgroundTasks.has(signal.taskId)) return [];
+        openBackgroundTasks.add(signal.taskId);
+        return [withTurn({
+          type: "subagent_started" as const,
+          taskId: signal.taskId,
+          description: signal.command ?? "Background command",
+          background: true,
+          taskType: "background" as const,
+          ...(signal.toolCallId ? { parentToolUseId: signal.toolCallId } : {}),
+        })];
+      case "background_task_finished":
+        if (!openBackgroundTasks.delete(signal.taskId)) return [];
+        return [withTurn({
+          type: "subagent_result" as const,
+          taskId: signal.taskId,
+          status: signal.status,
+          summary: signal.summary ?? "",
+          taskType: "background" as const,
         })];
       case "compaction":
         return compactionEvent(signal);

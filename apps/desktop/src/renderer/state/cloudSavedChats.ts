@@ -72,7 +72,11 @@ let cloudConnectionKeys: ReadonlyMap<string, string> = new Map();
 
 /** Each cloud computer's connection target id, with that computer's account key. */
 export function replaceCloudConnectionTargets(targets: Iterable<readonly [targetId: string, machineKey: string]>): void {
-  cloudConnectionKeys = new Map(targets);
+  const next = new Map(targets);
+  // Each saved chats read sends the whole list again: only a change is news,
+  // or every list that folds ADE Cloud into one machine renders again for nothing.
+  if (next.size === cloudConnectionKeys.size && [...next].every(([targetId, machineKey]) => cloudConnectionKeys.get(targetId) === machineKey)) return;
+  cloudConnectionKeys = next;
   for (const listener of cloudConnectionListeners) listener();
 }
 

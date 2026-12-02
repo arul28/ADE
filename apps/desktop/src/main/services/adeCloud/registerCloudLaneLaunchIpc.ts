@@ -191,7 +191,9 @@ export function registerCloudLaneLaunchIpc(args: {
     const request = (isRecord(raw) ? raw : {}) as Partial<CloudLaneLaunchCallRequest>;
     switch (request.method) {
       case "start": {
-        const launchArgs = request.args as ChatLaunchArgs;
+        // This app's window: the person makes the lane. The cloud computer's
+        // brain records it from the launch it is handed (`createdBy`).
+        const launchArgs: ChatLaunchArgs = { ...(request.args as ChatLaunchArgs), createdBy: { kind: "person" } };
         const launchId = requireLaunchId(launchArgs?.launchId);
         // A second Send while the first still copies: one start, one set of copies.
         const already = starting.get(launchId);

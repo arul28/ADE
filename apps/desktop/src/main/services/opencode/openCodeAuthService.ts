@@ -266,7 +266,7 @@ export async function startOAuth(
     const integration = listed.data.find((entry) => entry.id === providerId);
     if (!integration) throw new Error(`OpenCode does not offer a sign-in for ${providerId}.`);
     const selected = mapOpenCodeIntegrationAuthMethods(integration)[methodIndex];
-    if (!selected || selected.source.type !== "oauth") {
+    if (!selected || selected.source.type !== "oauth" || selected.method.type !== "oauth") {
       throw new Error("That sign-in method is no longer offered by OpenCode. Reopen the provider and try again.");
     }
     const answer = openCodeMethodFormAnswer(selected.source, inputs);

@@ -29,7 +29,7 @@ import { useAppStore, useRootAppStore } from "./appStore";
 import { isAdeCloudComputer, useAdeCloudLaneComputers } from "./adeCloudLaneIndex";
 import { ADE_CLOUD_NAME } from "../../shared/adeCloudMachine";
 import { useCrossMachineLaneSync } from "./crossMachineLanes";
-import { buildAllMachineLanes, connectionOnline, type LaneMachine } from "./laneMachineRouting";
+import { buildAllMachineLanes, connectedPersonRemoteCount, connectionOnline, type LaneMachine } from "./laneMachineRouting";
 
 /** A machine of the active project, with its identity and version filled in. */
 export type ProjectMachine = LaneMachine;
@@ -181,6 +181,17 @@ function subscribeSharedSnapshot(listener: () => void): () => void {
     // Nobody listens: the next caller waits for a fresh answer, not this one.
     sharedSnapshotState = { snapshot: sharedSnapshot, loaded: false };
   };
+}
+
+/**
+ * The shared feed for a hook that selects its own slice and keeps it stable
+ * (`useMachineUpdatingVerdict`): subscribe, then read the snapshot now.
+ */
+export const subscribeRemoteConnectionSnapshot = subscribeSharedSnapshot;
+
+/** The window's last connection snapshot, or null before the first read. */
+export function remoteConnectionSnapshotNow(): RemoteRuntimeConnectionSnapshot | null {
+  return sharedSnapshot;
 }
 
 /**
@@ -503,10 +514,10 @@ const NO_LANES: readonly LaneSummary[] = [];
 
 /** Whether a machine of the list is one of the account's ADE Cloud computers (a lane's, a CTO home, any). */
 export function isAdeCloudProjectMachine(
-  machine: Pick<ProjectMachine, "hostname" | "machineId" | "isThisMachine">,
+  machine: Pick<ProjectMachine, "hostname" | "machineId" | "isThisMachine"> & Partial<Pick<ProjectMachine, "isAdeCloud">>,
   index?: Parameters<typeof isAdeCloudComputer>[1],
 ): boolean {
-  return !machine.isThisMachine && isAdeCloudComputer({ hostname: machine.hostname, machineKey: machine.machineId }, index);
+  return !machine.isThisMachine && (machine.isAdeCloud === true || isAdeCloudComputer({ hostname: machine.hostname, machineKey: machine.machineId }, index));
 }
 
 /**
@@ -534,7 +545,7 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
       connections: snapshot?.connections ?? [],
       thisMachineDeviceId: local.deviceId,
       // A cloud lane's computer reads "ADE Cloud".
-      adeCloud: { computers: laneComputers },
+      adeCloud: { computers: laneComputers, cloudComputers: cloudIndex.cloudComputers },
     });
     const withRepo = [...all.machines];
     // This computer leads the list wherever it sits in the union.
@@ -556,8 +567,8 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
   }, [cloudIndex, laneComputers, local.deviceId, ownOnly, projectBinding, snapshot, unionMachines]);
 
   const connectedRemoteCount = useMemo(
-    () => (snapshot?.connections ?? []).filter(connectionOnline).length,
-    [snapshot],
+    () => connectedPersonRemoteCount(snapshot?.connections, cloudIndex),
+    [cloudIndex, snapshot],
   );
 
   return {

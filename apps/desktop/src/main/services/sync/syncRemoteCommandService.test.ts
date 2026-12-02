@@ -604,6 +604,8 @@ describe("createSyncRemoteCommandService", () => {
         name: "Mobile import",
         description: "Imported from mobile",
         baseBranch: "main",
+        // A paired device's lane is the person's.
+        createdBy: { kind: "person" },
       });
       expect(result).toEqual({ id: "imported-1", childCount: 0, stackDepth: 0 });
     });
@@ -1694,12 +1696,16 @@ describe("createSyncRemoteCommandService", () => {
     // a resumed CLI keeps it. A mode named for another provider is dropped and
     // the start goes on. Devin's Normal beside `plan` starts Normal, with no
     // `/plan` first line.
+    // Droid's launch line is sh or PowerShell by OS, so its row checks the
+    // settings the create carries, not the line text.
+    // Claude's and Muse's prompt rides in argv only off Windows
+    // (`promptRidesInArgv`), so their rows match the mode, not the prompt.
     it.each([
-      { name: "Droid AGI", start: { provider: "droid", permissionMode: "default", droidPermissionMode: "agi" }, command: /interactionMode\W+agi\W+autonomyLevel\W+off/, modes: { droidPermissionMode: "agi" } },
-      { name: "Devin Normal beside plan", start: { provider: "devin", permissionMode: "plan", devinPermissionMode: "normal" }, command: /--permission-mode normal -- go$/, modes: { devinPermissionMode: "normal" } },
-      { name: "Muse read-only beside full-auto", start: { provider: "muse", permissionMode: "full-auto", musePermissionMode: "denyUnmatched" }, command: /--permission-profile :read-only /, modes: { musePermissionMode: "denyUnmatched" } },
-      { name: "a Devin mode on a Claude start", start: { provider: "claude", permissionMode: "default", devinPermissionMode: "bypass" }, command: /--permission-mode default go$/, modes: {} },
-    ])("work.startCliSession starts and resumes with the provider's own mode: $name", async ({ start, command, modes }) => {
+      { name: "Droid AGI", start: { provider: "droid", permissionMode: "default", droidPermissionMode: "agi" }, command: null, droidSettings: { interactionMode: "agi", autonomyLevel: "off" }, modes: { droidPermissionMode: "agi" } },
+      { name: "Devin Normal beside plan", start: { provider: "devin", permissionMode: "plan", devinPermissionMode: "normal" }, command: /--permission-mode normal -- go$/, droidSettings: null, modes: { devinPermissionMode: "normal" } },
+      { name: "Muse read-only beside full-auto", start: { provider: "muse", permissionMode: "full-auto", musePermissionMode: "denyUnmatched" }, command: /--permission-profile :read-only(?:\s|$)/, droidSettings: null, modes: { musePermissionMode: "denyUnmatched" } },
+      { name: "a Devin mode on a Claude start", start: { provider: "claude", permissionMode: "default", devinPermissionMode: "bypass" }, command: /--permission-mode default(?:\s|$)/, droidSettings: null, modes: {} },
+    ])("work.startCliSession starts and resumes with the provider's own mode: $name", async ({ start, command, droidSettings, modes }) => {
       await service.execute(makePayload("work.startCliSession", {
         laneId: "lane-1",
         initialInput: "go",
@@ -1709,7 +1715,11 @@ describe("createSyncRemoteCommandService", () => {
       }));
 
       const call = ptyService.create.mock.calls.at(-1)?.[0];
-      expect(call?.startupCommand).toMatch(command);
+      if (droidSettings) {
+        // The settings ride the create as data, whatever shell the line is for.
+        expect(call?.droidSettings).toMatchObject({ sessionDefaultSettings: droidSettings });
+      }
+      if (command) expect(call?.startupCommand).toMatch(command);
       const launch = call?.resumeMetadata?.launch ?? {};
       const kept = Object.fromEntries(["droidPermissionMode", "musePermissionMode", "devinPermissionMode"]
         .filter((key) => key in launch).map((key) => [key, launch[key]]));
@@ -1774,9 +1784,14 @@ describe("createSyncRemoteCommandService", () => {
       const call = ptyService.create.mock.calls.at(-1)?.[0];
       expect(call?.command).toBeTruthy();
       expect(call?.args).toEqual(expect.any(Array));
-      expect(call?.env).toEqual(expect.objectContaining({
-        ZDOTDIR: "/var/empty",
-      }));
+      if (process.platform === "win32") {
+        // Windows ignores $SHELL: a PowerShell without the person's profile.
+        expect(call?.args).toContain("-NoProfile");
+      } else {
+        expect(call?.env).toEqual(expect.objectContaining({
+          ZDOTDIR: "/var/empty",
+        }));
+      }
       expect(call).not.toHaveProperty("startupCommand");
       expect(ptyService.writeBySessionId).not.toHaveBeenCalled();
     });

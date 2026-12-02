@@ -72,6 +72,12 @@ import {
   RemoteRuntimeConnectError,
 } from "../../../shared/types";
 import { coerceProjectIcon, coerceProjects } from "./remoteBootstrap";
+import {
+  isMachineUpdateReachabilityFailure,
+  machineUpdateDisconnectMaskMs,
+  resolveMachineUpdatingState,
+} from "../../../shared/machineUpdating";
+import type { RemoteRuntimeHostUpdating } from "../../../shared/types/remoteRuntime";
 import type {
   ProjectRemovalOutcome,
   ProjectRemovalReport,
@@ -551,6 +557,8 @@ export class RemoteConnectionService {
   private readonly latencyProbeTargetIds = new Set<string>();
   /** Until when a dropped link redials fast (REMOTE_FAST_REDIAL_WINDOW_MS), by target. */
   private readonly fastRedialUntilByTargetId = new Map<string, number>();
+  /** Ends a machine's "updating" state when its platform limit passes. */
+  private readonly hostUpdatingExpiryTimers = new Map<string, NodeJS.Timeout>();
   /** When a held link dropped (RECONNECT_HOLD_MS), by target. */
   private readonly reconnectHoldSinceByTargetId = new Map<string, number>();
   private readonly reconnectHoldTimers = new Map<string, NodeJS.Timeout>();
@@ -609,7 +617,12 @@ export class RemoteConnectionService {
       logger: this.options.logger,
       onOutcome: this.options.onDialOutcome ? (outcome, detail) => this.reportDialOutcome(outcome, detail) : undefined,
     });
-    this.pool.onDialFailed((targetId, error) => this.dialTelemetry.noteFailed(targetId, error));
+    this.pool.onDialFailed((targetId, error) => {
+      // A machine restarting into an update it announced is not an outage:
+      // no connect_failed log or Sentry signal for its expected redials.
+      if (this.isHostUpdatingInForce(targetId)) return;
+      this.dialTelemetry.noteFailed(targetId, error);
+    });
     this.pool.setLinkRoundTripReader?.((targetId) => this.linkRoundTripMs(targetId));
     // A call that finds the machine gone reconnects on its own, without
     // `connect()`. The machine may have restarted on a new version (an update
@@ -648,8 +661,10 @@ export class RemoteConnectionService {
         // A clean reconnect clears an older freeze; a fresh one replaces it.
         hostStall: result.hostStall ?? null,
         hostStorageWait: result.hostStorageWait ?? null,
+        hostUpdating: this.hostUpdatingAfterConnect(targetId, result),
         connectedAt: result.target.lastConnectedAt ?? Date.now(),
       });
+      this.scheduleHostUpdatingExpiry(targetId);
       // The dial's round trip is the first sample: a far machine is known slow
       // at once. Without one, the person's own setting still applies now.
       const dialLatencyMs = typeof result.route?.latencyMs === "number" && Number.isFinite(result.route.latencyMs)
@@ -666,6 +681,13 @@ export class RemoteConnectionService {
     this.pool.onHostStorageWait((targetId, wait) => {
       if (!this.registry.get(targetId)) return;
       this.mergeStatus(targetId, { hostStorageWait: wait });
+    });
+    // The machine said it is stopping to install an update (or, with null,
+    // that the install was called off). Kept through the drop that follows.
+    this.pool.onHostUpdatingChange((targetId, updating) => {
+      if (!this.registry.get(targetId) || this.manuallyDisconnectedTargetIds.has(targetId)) return;
+      this.mergeStatus(targetId, { hostUpdating: updating });
+      this.scheduleHostUpdatingExpiry(targetId);
     });
     this.pool.onEntryEvicted((targetId, error) => {
       const current = this.statusById.get(targetId);
@@ -696,15 +718,18 @@ export class RemoteConnectionService {
           ),
           lastAttemptedAt: Date.now(),
           recovery: "held_elsewhere",
+          hostUpdating: null,
         });
         return;
       }
       const target = this.registry.get(targetId);
       if (!target || !isImplicitConnectionFailure(error)) {
+        const patch = errorStatusPatch(error);
         this.mergeStatus(targetId, {
           state: "error",
-          ...errorStatusPatch(error),
+          ...patch,
           lastAttemptedAt: Date.now(),
+          ...(isMachineUpdateReachabilityFailure(patch.lastErrorInfo?.failure) ? {} : { hostUpdating: null }),
         });
         return;
       }
@@ -806,6 +831,7 @@ export class RemoteConnectionService {
       this.bumpDisconnectGeneration(targetId);
       this.pool.disconnect(targetId);
       this.pool.forgetResults(targetId);
+      this.clearHostUpdatingExpiry(targetId);
       this.statusById.delete(targetId);
       this.slowLinkMeasures.delete(targetId);
       this.linkSummaries.delete(targetId);
@@ -824,7 +850,8 @@ export class RemoteConnectionService {
       const target = this.registry.get(targetId);
       if (!target) continue;
       this.bumpDisconnectGeneration(targetId);
-      this.mergeStatus(targetId, { state: "idle", lastError: null });
+      this.clearHostUpdatingExpiry(targetId);
+      this.mergeStatus(targetId, { state: "idle", lastError: null, hostUpdating: null });
       this.clearAutomaticReconnectState(targetId);
       if (
         shouldAutoconnectTarget(target)
@@ -1252,6 +1279,7 @@ export class RemoteConnectionService {
     this.pairedFallbackSshTrustByTargetId.delete(targetId);
     this.personFixAccountByTargetId.delete(targetId);
     this.personFixReleasedFailureByTargetId.delete(targetId);
+    this.clearHostUpdatingExpiry(targetId);
     this.statusById.delete(targetId);
     this.latestConnectAttemptById.delete(targetId);
     this.slowLinkMeasures.delete(targetId);
@@ -1344,6 +1372,8 @@ export class RemoteConnectionService {
           ...(status.hostStall ? { hostStall: status.hostStall } : {}),
           // Live state, so only while connected: an old wait must not linger on a dropped machine.
           ...(status.hostStorageWait && status.state === "connected" ? { hostStorageWait: status.hostStorageWait } : {}),
+          // Kept through the drop an update causes, never past its platform limit.
+          ...(this.liveHostUpdating(status, target) ? { hostUpdating: status.hostUpdating } : {}),
           reconnectBlocked: this.isManuallyDisconnected(target) ? "disconnected" : null,
           ...(status.disconnectedAt != null && !held ? { disconnectedAt: status.disconnectedAt } : {}),
           ...(status.recovery && status.state === "error" && !held ? { recovery: status.recovery } : {}),
@@ -1562,11 +1592,17 @@ export class RemoteConnectionService {
         compatibilityWarnings: connectedResult.compatibilityWarnings,
         hostStall: connectedResult.hostStall ?? null,
         hostStorageWait: connectedResult.hostStorageWait ?? null,
+        // An open link's result is its first handshake; the live pushes since
+        // then own the state.
+        ...(reusesOpenLink
+          ? {}
+          : { hostUpdating: this.hostUpdatingAfterConnect(connectedResult.target.id, connectedResult) }),
         projects: connectedResult.projects,
         connectedAt: connectedResult.target.lastConnectedAt ?? Date.now(),
         lastAttemptedAt: Date.now(),
         lastError: null,
       });
+      this.scheduleHostUpdatingExpiry(connectedResult.target.id);
       this.logConnectPhases(connectedResult);
       this.clearAutomaticReconnectState(connectedResult.target.id);
       this.hostReturnWatches.stop(connectedResult.target.id);
@@ -1613,6 +1649,9 @@ export class RemoteConnectionService {
         ...statusError,
         lastAttemptedAt: Date.now(),
         recovery: this.recoveryAfterFailure(target.id, statusError.lastErrorInfo?.failure),
+        // A refused pairing or sign-in, a protocol or host key failure: the
+        // machine answered, and it is not "updating" whatever it said before.
+        ...(isMachineUpdateReachabilityFailure(statusError.lastErrorInfo?.failure) ? {} : { hostUpdating: null }),
       });
       // A redial that found a cloud computer asleep ends the redials. A
       // person's Connect woke it first, so its failure is a real one.
@@ -1645,7 +1684,10 @@ export class RemoteConnectionService {
     this.hostReturnWatches.stop(targetId);
     this.endDropRecovery(targetId);
     this.pool.disconnect(targetId);
-    this.mergeStatus(targetId, { state: "idle", lastError: null });
+    // Disconnect, Cancel and Remove are this computer's choice: whatever the
+    // machine said about an update no longer explains the missing link.
+    this.clearHostUpdatingExpiry(targetId);
+    this.mergeStatus(targetId, { state: "idle", lastError: null, hostUpdating: null });
     // Windows stop calling a machine they see as disconnected. The status may
     // already have been idle, so say it even when no status field changed.
     if (options.manual) this.emit();
@@ -2559,6 +2601,8 @@ export class RemoteConnectionService {
   dispose(): void {
     this.stopAutoconnect();
     this.stopHostReturnWatches();
+    for (const timer of this.hostUpdatingExpiryTimers.values()) clearTimeout(timer);
+    this.hostUpdatingExpiryTimers.clear();
     this.pool.dispose();
     this.latencyProbeTargetIds.clear();
     this.automaticReconnectFailuresByTargetId.clear();
@@ -3283,7 +3327,9 @@ export class RemoteConnectionService {
     // or a burst of polls would jump the wait straight to its maximum.
     const pendingRetryAt = this.automaticReconnectRetryAtByTargetId.get(targetId);
     if (pendingRetryAt != null && pendingRetryAt > Date.now()) return errorMessage(error);
-    if (this.inFastRedial(targetId)) {
+    // A machine installing an update it announced comes back within its
+    // platform limit: keep redialing fast until then.
+    if (this.inFastRedial(targetId) || this.isHostUpdatingInForce(targetId)) {
       // Not counted: the backoff after the fast window starts from its base.
       this.automaticReconnectRetryAtByTargetId.set(targetId, Date.now() + FAST_REDIAL_INTERVAL_MS);
       return errorMessage(error);
@@ -3358,6 +3404,87 @@ export class RemoteConnectionService {
       projects,
       lastError: null,
     });
+  }
+
+  /** How long a machine's announced install may explain a lost link. */
+  private hostUpdatingMaskMs(
+    updating: RemoteRuntimeHostUpdating,
+    status: StatusPatch | undefined,
+    target: RemoteRuntimeTarget | null | undefined,
+  ): number {
+    return machineUpdateDisconnectMaskMs(updating.platform ?? status?.arch ?? target?.lastSeenArch ?? null);
+  }
+
+  /** The announced install, while it is within its platform limit. */
+  private liveHostUpdating(
+    status: StatusPatch | undefined,
+    target: RemoteRuntimeTarget | null | undefined,
+  ): RemoteRuntimeHostUpdating | null {
+    const updating = status?.hostUpdating;
+    if (!updating) return null;
+    const elapsed = Date.now() - updating.startedAt;
+    return elapsed < this.hostUpdatingMaskMs(updating, status, target) ? updating : null;
+  }
+
+  /** Whether a lost link to this machine is its announced update right now. */
+  private isHostUpdatingInForce(targetId: string): boolean {
+    if (this.manuallyDisconnectedTargetIds.has(targetId)) return false;
+    return this.liveHostUpdating(this.statusById.get(targetId), this.registry.get(targetId)) != null;
+  }
+
+  /**
+   * What the machine's "updating" state is once it answers again: its own
+   * handshake decides. A handshake that says nothing (a new process, or the
+   * install called off) clears it; one that still says it is checked against
+   * the version and start time the machine reports now.
+   */
+  private hostUpdatingAfterConnect(
+    targetId: string,
+    result: RemoteRuntimeConnectResult,
+  ): RemoteRuntimeHostUpdating | null {
+    const announced = result.hostUpdating ?? null;
+    if (!announced) return null;
+    const verdict = resolveMachineUpdatingState({
+      nowMs: Date.now(),
+      platform: announced.platform ?? result.arch ?? this.registry.get(targetId)?.lastSeenArch ?? null,
+      connected: true,
+      currentVersion: result.appVersion ?? result.version ?? null,
+      hostStartedAt: result.hostStartedAt ?? null,
+      hostLive: announced,
+    });
+    return verdict.updating ? announced : null;
+  }
+
+  private clearHostUpdatingExpiry(targetId: string): void {
+    const timer = this.hostUpdatingExpiryTimers.get(targetId);
+    if (timer) clearTimeout(timer);
+    this.hostUpdatingExpiryTimers.delete(targetId);
+  }
+
+  /**
+   * One timer per machine that ends its "updating" state at the platform
+   * limit, so windows hear it end instead of reading a stale value.
+   */
+  private scheduleHostUpdatingExpiry(targetId: string): void {
+    this.clearHostUpdatingExpiry(targetId);
+    const status = this.statusById.get(targetId);
+    const updating = status?.hostUpdating;
+    if (!updating) return;
+    const remainingMs = updating.startedAt
+      + this.hostUpdatingMaskMs(updating, status, this.registry.get(targetId))
+      - Date.now();
+    const expire = (): void => {
+      this.hostUpdatingExpiryTimers.delete(targetId);
+      if (this.statusById.get(targetId)?.hostUpdating !== updating) return;
+      this.mergeStatus(targetId, { hostUpdating: null });
+    };
+    if (remainingMs <= 0) {
+      expire();
+      return;
+    }
+    const timer = setTimeout(expire, remainingMs + 50);
+    timer.unref?.();
+    this.hostUpdatingExpiryTimers.set(targetId, timer);
   }
 
   private mergeStatus(targetId: string, patch: StatusPatch): void {

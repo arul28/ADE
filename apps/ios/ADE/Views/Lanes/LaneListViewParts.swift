@@ -185,7 +185,8 @@ extension LanesTabView {
     guard syncService.focusedMachineListsWork else { return false }
     switch machineFilter {
     case .all, .focused: return true
-    case .machine: return false
+    case .machine(let key):
+      return key == ADECloudMachine.id && syncService.isCloudFleetKey(syncService.focusedMachineKey)
     }
   }
 
@@ -242,12 +243,13 @@ extension LanesTabView {
         }
         // Every cloud lane's computer under one chip.
         let cloudMachines = remoteLanes.machines.filter { syncService.isCloudFleetKey($0.machineKey) }
-        if !cloudMachines.isEmpty || syncService.isAccountProjectScope {
+        let focusedIsCloud = syncService.isCloudFleetKey(syncService.focusedMachineKey)
+        if !cloudMachines.isEmpty || syncService.isAccountProjectScope || focusedIsCloud {
           let cloudFilter = LaneMachineFilter.machine(ADECloudMachine.id)
           LaneMachineFilterChip(
             title: ADECloudMachine.name,
             symbol: ADECloudMachine.symbol,
-            liveDot: cloudMachines.contains(where: \.isLive),
+            liveDot: (focusedIsCloud && syncService.connectionState == .connected) || cloudMachines.contains(where: \.isLive),
             selected: machineFilter == cloudFilter
           ) {
             machineFilter = machineFilter == cloudFilter ? .all : cloudFilter
@@ -266,6 +268,8 @@ extension LanesTabView {
   func showOnlyMachine(ofLaneId laneId: String) {
     if let remote = workParseRemoteLaneId(laneId) {
       machineFilter = .machine(syncService.isCloudFleetKey(remote.machineKey) ? ADECloudMachine.id : remote.machineKey)
+    } else if syncService.isCloudFleetKey(syncService.focusedMachineKey) {
+      machineFilter = .machine(ADECloudMachine.id)
     } else {
       machineFilter = .focused
     }

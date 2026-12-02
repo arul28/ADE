@@ -13,6 +13,7 @@ import { stableStringify } from "../shared/utils";
 import { sendClaudeControlRequest } from "./claudeSdkCompat";
 import { mcpServerFingerprint } from "./mcpAppGrants";
 import type { McpAppProviderLink } from "./mcpAppHost";
+import type { CopilotSdkMcpAppsRequest, CopilotSdkMcpAppsTools } from "./copilotSdkProtocol";
 
 /**
  * A chat's live provider session as MCP Apps reach it (`shared/mcpApp.ts`,
@@ -173,6 +174,66 @@ export function claudeMcpAppLink(args: {
         if (clearance) endAppClearance(runtime, clearance);
       }
     },
+  };
+}
+
+/**
+ * Copilot (SDK 2.0.4, experimental): `session.rpc.mcp.apps` through the SDK
+ * worker. Only for a session whose runtime accepted the `mcp.enableApps`
+ * opt-in (`capabilities.ui.mcpApps`); otherwise Copilot drops it silently and
+ * there is nothing to reach.
+ */
+export function copilotMcpAppLink(args: {
+  /** The runtime accepted the opt-in when the session opened. */
+  enabled: boolean;
+  /** One `mcp_apps` request to the chat's SDK worker. */
+  request: <T = unknown>(payload: CopilotSdkMcpAppsRequest) => Promise<T>;
+  /** The worker's id for this chat. */
+  chatId: string;
+  /** A bounded caller cache of provider-reported tools and failures. */
+  onServerStatus?: (status: McpServerObservation) => void;
+}): McpAppProviderLink | null {
+  if (!args.enabled) return null;
+  const { chatId, request } = args;
+  const timed = <T>(call: Promise<T>, what: string): Promise<T> =>
+    withTimeout(call, MCP_APP_PROVIDER_TIMEOUT_MS, `Copilot did not ${what} in time.`);
+  return {
+    provider: "copilot",
+    listTools: async () => {
+      const listed = await timed(request<CopilotSdkMcpAppsTools>({ chatId, op: "listTools" }), "list its MCP tools");
+      const tools: McpAppToolDescriptor[] = [];
+      for (const entry of Array.isArray(listed) ? listed : []) {
+        const toolNames: string[] = [];
+        for (const tool of Array.isArray(entry.tools) ? entry.tools : []) {
+          const name = stringOrNull(tool.name);
+          if (!name) continue;
+          toolNames.push(name);
+          const annotations = asRecord(tool.annotations);
+          const title = stringOrNull(tool.title) ?? stringOrNull(annotations?.title);
+          const description = stringOrNull(tool.description);
+          tools.push({
+            server: entry.server,
+            // Copilot does not report a server's definition.
+            serverFingerprint: null,
+            name,
+            ...(title ? { title } : {}),
+            ...(description ? { description } : {}),
+            ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
+            readOnly: annotations?.readOnlyHint === true,
+            ui: readMcpToolUiMeta(tool._meta),
+          });
+        }
+        args.onServerStatus?.({ name: entry.server, toolNames, success: true });
+      }
+      return tools;
+    },
+    readResource: (server, uri) =>
+      timed(request({ chatId, op: "readResource", serverName: server, uri }), "read the resource"),
+    callTool: async (server, tool, toolArgs) =>
+      toMcpAppToolResult(await timed(
+        request({ chatId, op: "callTool", serverName: server, toolName: tool, arguments: toolArgs }),
+        "finish the tool call",
+      )),
   };
 }
 

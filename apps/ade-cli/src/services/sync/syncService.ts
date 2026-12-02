@@ -2232,6 +2232,11 @@ export function createSyncService(args: SyncServiceArgs) {
       return snapshot;
     },
 
+    /** Retry this machine's `tailscale serve` publication now; see `retryTailnetDiscovery`. */
+    async retryTailscaleServe(): Promise<void> {
+      await hostService?.retryTailnetDiscovery?.();
+    },
+
     setHostDiscoveryEnabled(enabled: boolean): void {
       if (hostDiscoveryEnabled === enabled) return;
       hostDiscoveryEnabled = enabled;

@@ -4325,6 +4325,8 @@ describe("adeRpcServer", () => {
       branchRef: "feature/untracked",
       name: "Imported lane",
       baseBranch: "main",
+      // A client bound to no chat, run or step: the person's (`callerLaneCreator`).
+      createdBy: { kind: "person" },
     });
     expect(importResponse.structuredContent.lane.id).toBe("lane-imported");
   });

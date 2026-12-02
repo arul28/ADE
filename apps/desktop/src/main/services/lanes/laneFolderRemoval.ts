@@ -165,9 +165,12 @@ const FOLDER_RELEASE_POLL_MS = 500;
  * trash sweeps finish if this process stops first. Throws
  * {@link LaneFolderBusyError} when the folder is still held at the deadline.
  */
-export async function moveLaneFolderAsideWhenReleased(target: string): Promise<string> {
+export async function moveLaneFolderAsideWhenReleased(
+  target: string,
+  options: { waitMs?: number } = {},
+): Promise<string> {
   const trashPath = path.join(path.dirname(target), deletingTrashName(path.basename(target)));
-  const deadline = Date.now() + FOLDER_RELEASE_WAIT_MS;
+  const deadline = Date.now() + (options.waitMs ?? FOLDER_RELEASE_WAIT_MS);
   for (;;) {
     try {
       await fs.promises.rename(target, trashPath);

@@ -45,6 +45,9 @@ import { extractError } from "../../lib/format";
 import { linearIssueRef } from "../../../shared/issueRefs";
 import { openIssueInSheet } from "../../lib/issueNavigation";
 import { isChatToolType } from "../../lib/sessions";
+import { goalOpAllowed } from "../../../shared/chatGoals";
+import { chatProfileFor } from "../../../shared/providerCapabilities";
+import { chatToolProvider } from "../../../shared/sessionSpawnNesting";
 import { restartAgentSession, setChatGoal as setChatGoalFromPalette } from "../terminals/sessionLifecycleActions";
 import {
   appendWorkSearchFilter,
@@ -1079,7 +1082,9 @@ export function CommandPalette({
         group: "Actions",
         run: () => { void restartAgentSession(activeChat, runtimePinRef.current); },
       });
-      if (activeChat.toolType === "codex-chat" || activeChat.toolType === "claude-chat") {
+      // Every provider whose goal row allows a set (`shared/providerCapabilities.ts`),
+      // the same row the chat's goal card reads.
+      if (goalOpAllowed(chatProfileFor(chatToolProvider(activeChat.toolType)).goals, "set")) {
         next.push({
           id: "action-set-goal",
           title: "Set goal…",

@@ -25,6 +25,7 @@ import {
 } from "../updates/autoUpdateService";
 import { DEFAULT_AUTO_UPDATE_PREFERENCES, EMPTY_AGENT_TOOLS_CACHE_SNAPSHOT } from "../../../shared/types";
 import type { TrackSwitchCheckResult, UpdateTrackSwitchResult } from "../../../shared/types";
+import type { ChatGoal } from "../../../shared/chatGoals";
 import { normalizeUpdateTrack, type UpdateTrack } from "../../../shared/updateTrack";
 import { checkTrackSwitch } from "../updates/trackSwitchGuard";
 import { UNKNOWN_UPDATE_IMPACT } from "../../../shared/updateImpact";
@@ -129,6 +130,8 @@ import type { MachineInventoryDetail } from "../../../shared/types/machineInvent
 import { isProviderInstanceProvider } from "../../../shared/types/providerInstances";
 import { detectCliAuthStatuses } from "../ai/authDetector";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../../../shared/providerMachineSettings";
 import { requestAgentToolForCatalogRead, requestAgentToolForModels, requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildClaudeAvailabilityFromConnection, connectionListable } from "../ai/claudeAvailability";
 import { buildProviderConnections } from "../ai/providerConnectionStatus";
@@ -192,6 +195,12 @@ import type {
   ClaudePluginUiGetArgs,
   ClaudePluginUiSnapshot,
 } from "../../../shared/claudePluginUi";
+import type {
+  CopilotShellAuthAnswerArgs,
+  CopilotShellAuthAnswerResult,
+  CopilotShellAuthGetArgs,
+  CopilotShellAuthPrompt,
+} from "../../../shared/copilotShellAuth";
 import { isMeaningfulUsageAction, recordUsageInteraction, usageActionFromIpcChannel } from "../usage/usageStatsStore";
 import { createAccountRollupFetcher } from "../usage/accountUsageLiveRefresh";
 import {
@@ -474,7 +483,7 @@ import type {
   ExportHistoryResult,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
   AgentChatCodexRealtimeStopArgs,
@@ -483,7 +492,6 @@ import type {
   AgentChatCodexResetMemoryArgs,
   AgentChatCodexTerminateBackgroundTerminalArgs,
   AgentChatCodexGetGoalArgs,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   CodexThreadGoal,
   AgentChatClaudeSessionInfo,
@@ -498,6 +506,7 @@ import type {
   AgentChatClaudeOutputStylesArgs,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -672,6 +681,8 @@ import type {
   PtyCreateArgs,
   PtyCreateResult,
   PtyDisposeArgs,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
   PtyDisposeResult,
   PtyResumeSessionArgs,
   PtyResumeSessionResult,
@@ -6483,6 +6494,13 @@ export function registerIpc({
     return { enabled: args.enabled };
   });
 
+  // This computer's provider behavior (Settings › Providers, machine picked at
+  // the top): a file in ~/.ade that this computer's brain reads at launch.
+  handle(IPC.aiGetProviderMachineSettings, async (): Promise<ProviderMachineSettingsSnapshot> =>
+    getProviderMachineSettingsSnapshot());
+  handle(IPC.aiSetProviderMachineSettings, async (_event, args: ProviderMachineSettingsUpdate): Promise<ProviderMachineSettingsUpdateResult> =>
+    updateProviderMachineSettings(args));
+
   handle(IPC.aiUpdateConfig, async (_event, partial: Partial<AiConfig>): Promise<void> => {
     const ctx = getCtx();
     requireAppContextServices(ctx, ["projectConfigService"] as const);
@@ -8226,6 +8244,8 @@ export function registerIpc({
       githubIssue: arg.githubIssue ?? null,
       jiraIssue: arg.jiraIssue ?? null,
       ...(arg.operationId ? { operationId: arg.operationId } : {}),
+      // The app's own window: the person.
+      createdBy: { kind: "person" },
     });
     await ensureActiveLanePortLease(ctx, lane.id);
     return lane;
@@ -8233,7 +8253,7 @@ export function registerIpc({
 
   handle(IPC.lanesImportBranch, async (_event, arg: ImportBranchLaneArgs): Promise<LaneSummary> => {
     const ctx = ensureLaneContext();
-    const lane = await ctx.laneService.importBranch(arg);
+    const lane = await ctx.laneService.importBranch({ ...arg, createdBy: { kind: "person" } });
     await ensureActiveLanePortLease(ctx, lane.id);
     return lane;
   });
@@ -9784,7 +9804,8 @@ export function registerIpc({
     _event,
     arg: DraftCreateArgs,
   ): Promise<DraftEntry> => {
-    return createDraft(ensureDbContext().db, arg);
+    // The renderer is the person's own composer.
+    return createDraft(ensureDbContext().db, arg, { createdByPerson: true });
   });
 
   handle(IPC.agentChatDraftsDelete, async (
@@ -9798,7 +9819,7 @@ export function registerIpc({
     _event,
     arg: DraftUpdateArgs,
   ): Promise<DraftEntry | null> => {
-    return updateDraft(ensureDbContext().db, arg);
+    return updateDraft(ensureDbContext().db, arg, { byPerson: true });
   });
 
   handle(IPC.agentChatDraftsClaim, async (
@@ -10269,6 +10290,15 @@ export function registerIpc({
     return ensureAgentChatContext().agentChatService.actOnClaudePluginUi(arg);
   });
 
+  handle(IPC.agentChatCopilotShellAuthGet, async (_event, arg: CopilotShellAuthGetArgs): Promise<CopilotShellAuthPrompt[]> => {
+    return ensureAgentChatContext().agentChatService.getCopilotShellAuthPrompts(arg);
+  });
+
+  // The answer is a secret: it is redacted from IPC traces (ipcChannelRedaction.ts).
+  handle(IPC.agentChatCopilotShellAuthAnswer, async (_event, arg: CopilotShellAuthAnswerArgs): Promise<CopilotShellAuthAnswerResult> => {
+    return ensureAgentChatContext().agentChatService.answerCopilotShellAuthPrompt(arg);
+  });
+
   handle(IPC.agentChatThreadCommentsList, async (_event, arg: ChatThreadCommentListArgs): Promise<ChatThreadComment[]> => {
     return ensureAgentChatContext().agentChatService.listThreadComments(arg);
   });
@@ -10423,14 +10453,6 @@ export function registerIpc({
     return ctx.agentChatService.getCodexGoal(arg);
   });
 
-  handle(IPC.agentChatCodexSetGoal, async (_event, arg: AgentChatCodexSetGoalArgs): Promise<CodexThreadGoal | null> => {
-    const ctx = ensureAgentChatContext();
-    // The goal RPCs record whether a person or the harness acted, so a renderer
-    // must not be able to claim it was an agent — the same rule as the actor
-    // every other chat action follows.
-    return ctx.agentChatService.setCodexGoal(withoutRendererRuntimeActor(arg));
-  });
-
   handle(IPC.agentChatCodexSetGoalStatus, async (_event, arg: AgentChatCodexSetGoalStatusArgs): Promise<CodexThreadGoal | null> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.setCodexGoalStatus(withoutRendererRuntimeActor(arg));
@@ -10465,9 +10487,17 @@ export function registerIpc({
     return ctx.agentChatService.getCodexRealtimeState({ sessionId: arg.sessionId, token: arg.token });
   });
 
-  handle(IPC.agentChatCodexClearGoal, async (_event, arg: AgentChatCodexClearGoalArgs): Promise<CodexThreadGoal | null> => {
+  handle(IPC.agentChatGoalControl, async (_event, arg: { op?: unknown; args?: AgentChatGoalArgs }): Promise<ChatGoal | null> => {
     const ctx = ensureAgentChatContext();
-    return ctx.agentChatService.clearCodexGoal(withoutRendererRuntimeActor(arg));
+    const args = withoutRendererRuntimeActor(arg?.args ?? ({} as AgentChatGoalArgs));
+    switch (arg?.op) {
+      case "set": return ctx.agentChatService.setGoal(args);
+      case "edit": return ctx.agentChatService.editGoal(args);
+      case "pause": return ctx.agentChatService.pauseGoal(args);
+      case "resume": return ctx.agentChatService.resumeGoal(args);
+      case "clear": return ctx.agentChatService.clearGoal(args);
+      default: throw new Error("Unknown goal action.");
+    }
   });
 
   handle(IPC.agentChatCodexResetMemory, async (_event, arg: AgentChatCodexResetMemoryArgs): Promise<void> => {
@@ -10488,6 +10518,11 @@ export function registerIpc({
   handle(IPC.agentChatListCodexPlugins, async (_event, arg: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexPlugin[]> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.listCodexPlugins(arg);
+  });
+
+  handle(IPC.agentChatListCodexHooks, async (_event, arg: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexHook[]> => {
+    const ctx = ensureAgentChatContext();
+    return ctx.agentChatService.listCodexHooks(arg);
   });
 
   handle(IPC.agentChatReloadClaudePlugins, async (_event, arg: AgentChatReloadClaudePluginsArgs): Promise<AgentChatReloadClaudePluginsResult> => {
@@ -10603,7 +10638,10 @@ export function registerIpc({
 
   handle(IPC.agentChatGetTurnFileDiff, async (_event, arg: AgentChatGetTurnFileDiffArgs) => {
     const ctx = getCtx();
-    const cwd = ctx.project?.rootPath;
+    // The chat's own folder: a lane chat's files are in its worktree, which
+    // the main checkout does not have (a new file read there as no text).
+    const cwd = (typeof arg?.sessionId === "string" ? ctx.agentChatService?.getSessionWorkingDirectory(arg.sessionId) : null)
+      ?? ctx.project?.rootPath;
     if (!cwd) throw new Error("No project root");
     // Shared with the `chat.getTurnFileDiff` runtime action. Preload prefers
     // that action and falls back to this channel, so a second copy here meant
@@ -12140,6 +12178,10 @@ export function registerIpc({
 
   handle(IPC.ptySetDefaultShell, async (_event, arg: { shellId?: unknown }) =>
     requirePtyService().setDefaultShell(arg ?? {}),
+  );
+
+  handle(IPC.ptyReleaseSignInHold, async (_event, arg: PtyReleaseSignInHoldArgs): Promise<PtyReleaseSignInHoldResult> =>
+    requirePtyService().releaseSignInHold(arg),
   );
 
   handle(IPC.terminalList, async (_event, arg) =>

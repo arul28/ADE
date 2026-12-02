@@ -279,12 +279,15 @@ async function runClaudeTask(args: ProviderTaskRunnerArgs): Promise<ProviderTask
   };
 }
 
-/** An empty folder for Codex background helpers, so no project instructions load. Made once per process. */
-let backgroundUtilityCodexDirPath: string | null = null;
-function backgroundUtilityCodexDir(): string {
-  if (backgroundUtilityCodexDirPath && fs.existsSync(backgroundUtilityCodexDirPath)) return backgroundUtilityCodexDirPath;
-  backgroundUtilityCodexDirPath = fs.mkdtempSync(path.join(os.tmpdir(), "ade-codex-helper-"));
-  return backgroundUtilityCodexDirPath;
+/**
+ * An empty folder for Codex and OpenCode background helpers, so no project
+ * instructions or skills load and no lane folder is held. Made once per process.
+ */
+let backgroundUtilityDirPath: string | null = null;
+function backgroundUtilityDir(): string {
+  if (backgroundUtilityDirPath && fs.existsSync(backgroundUtilityDirPath)) return backgroundUtilityDirPath;
+  backgroundUtilityDirPath = fs.mkdtempSync(path.join(os.tmpdir(), "ade-codex-helper-"));
+  return backgroundUtilityDirPath;
 }
 
 async function runCodexTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRunnerResult> {
@@ -302,7 +305,7 @@ async function runCodexTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskR
     "--cd",
     // A background helper (a title, a status line) gets every word it needs in
     // its prompt; in the lane, Codex would also send the lane's AGENTS.md.
-    args.backgroundUtility ? backgroundUtilityCodexDir() : args.cwd,
+    args.backgroundUtility ? backgroundUtilityDir() : args.cwd,
     "--skip-git-repo-check",
     "--output-last-message",
     outPath,
@@ -583,7 +586,11 @@ async function runOpenCodeTask(args: ProviderTaskRunnerArgs): Promise<ProviderTa
   try {
     const result = await runOpenCodeTextPrompt({
       config: { projectConfig: args.projectConfig },
-      directory: args.cwd,
+      // A title or summary reads only its prompt. In the lane, the shared
+      // server would load the lane's location and watch its `.claude/skills`
+      // and `.agents/skills`, which held a deleted lane's folder on Windows
+      // for 10-15 s after `debug.location.evict` (live pass 16).
+      directory: args.backgroundUtility ? backgroundUtilityDir() : args.cwd,
       modelDescriptor: args.descriptor,
       ...(args.reasoningEffort ? { reasoningEffort: args.reasoningEffort } : {}),
       prompt: appendStructuredOutputInstruction(args.prompt, args.jsonSchema),

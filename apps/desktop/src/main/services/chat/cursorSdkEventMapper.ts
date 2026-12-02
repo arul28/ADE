@@ -302,11 +302,15 @@ export type CursorSdkEventMapperState = {
   lastContextTokens?: number;
   contextWindow?: number;
   /**
-   * Running shell calls by call id: the row's command and folder, which every
-   * live output event repeats, and the output streamed into the row so far
-   * (see `liveShellOutput.ts`). Set by the call's running `tool_call`, removed
-   * by its finished one, so output for a call that is not running is dropped.
-   * `tailSentAt` is when the call last sent its kept output as a `tail`.
+   * Shell calls still running, by call id. Set by the call's running
+   * `tool_call`, removed by its finished one. A command row's entry carries
+   * the row's command and folder, which every live output event repeats, and
+   * the output streamed into the row so far (see `liveShellOutput.ts`);
+   * `tailSentAt` is when the call last sent its kept output as a `tail`. The
+   * finish lands on the row the start opened: a command row (even when Cursor
+   * sends the finish without `args`, as for a refused command, using the
+   * opened command and folder), or a tool row (`command: ""`) for a start that
+   * named no command, whose output is dropped.
    */
   runningShellCalls: Map<string, { command: string; cwd: string; live?: LiveShellOutput; tailSentAt?: number }>;
 };
@@ -321,6 +325,20 @@ export function createCursorSdkEventMapperState(): CursorSdkEventMapperState {
  * LIVE_SHELL_OUTPUT_MAX_CHARS of output.
  */
 const MAX_RUNNING_SHELL_CALLS = 16;
+
+/** Opens (or updates) a running shell call, dropping the oldest past MAX_RUNNING_SHELL_CALLS. */
+function openRunningShellCall(
+  running: CursorSdkEventMapperState["runningShellCalls"],
+  callId: string,
+  call: { command: string; cwd: string; live?: LiveShellOutput; tailSentAt?: number },
+): void {
+  running.set(callId, call);
+  while (running.size > MAX_RUNNING_SHELL_CALLS) {
+    const oldest = running.keys().next().value;
+    if (oldest === undefined) break;
+    running.delete(oldest);
+  }
+}
 
 /**
  * How often a streaming shell call also sends its kept output as a `tail`
@@ -346,7 +364,8 @@ function mapCursorSdkShellOutput(
   const text = readString(record.text);
   if (!callId || !text) return [];
   const call = meta.state.runningShellCalls.get(callId);
-  if (!call) return [];
+  // A call that opened a tool row (no command) has no command row to stream into.
+  if (!call?.command) return [];
   const previous = call.live;
   const live = appendLiveShellOutput(previous, text);
   call.live = live;
@@ -688,21 +707,28 @@ export function mapCursorSdkMessageToChatEvents(
           }, runtime),
         ];
       }
-      const command = lowerTool === "shell" || lowerTool === "bash" || lowerTool === "terminal"
-        ? extractCommand(args)
+      const shellTool = lowerTool === "shell" || lowerTool === "bash" || lowerTool === "terminal";
+      // One row per call: a finish without `args` (a refused command names
+      // its command only inside `result.error`) closes the row its start
+      // opened instead of adding a second, failed tool row beside it.
+      // A start that named no command yet opened a tool row; its finish closes
+      // that row rather than opening a command row.
+      const running = meta.state.runningShellCalls;
+      const openedAsTool = shellTool && running.get(callId)?.command === "";
+      const opened = shellTool && !openedAsTool ? running.get(callId) : undefined;
+      const command = shellTool && !openedAsTool
+        ? extractCommand(args) ?? opened?.command ?? extractCommand(asRecord(asRecord(result)?.error))
         : null;
+      if (shellTool && status !== "running") {
+        if (openedAsTool) running.delete(callId);
+      } else if (shellTool && !command) {
+        openRunningShellCall(running, callId, { command: "", cwd: meta.cwd });
+      }
       if (command) {
         const outcome = status === "running" ? null : cursorShellOutcome(status, result);
-        const cwd = extractCwd(args, meta.cwd);
-        const running = meta.state.runningShellCalls;
-        const call = running.get(callId);
+        const cwd = asRecord(args) ? extractCwd(args, opened?.cwd ?? meta.cwd) : opened?.cwd ?? meta.cwd;
         if (!outcome) {
-          running.set(callId, { ...call, command, cwd });
-          while (running.size > MAX_RUNNING_SHELL_CALLS) {
-            const oldest = running.keys().next().value;
-            if (oldest === undefined) break;
-            running.delete(oldest);
-          }
+          openRunningShellCall(running, callId, { ...opened, command, cwd });
         } else {
           running.delete(callId);
         }

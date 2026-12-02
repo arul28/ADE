@@ -959,7 +959,7 @@ describe("createAgentChatService", () => {
         "tool_call",
         "done",
       ]);
-      expect(history.events[0]!.event).toMatchObject({ type: "system_notice", message: "Session imported from claude CLI (11111111)" });
+      expect(history.events[0]!.event).toMatchObject({ type: "system_notice", message: "Imported from Claude (session 11111111)" });
       expect(history.events[1]!.event).toMatchObject({ type: "user_message", text: "Please inspect the failing test." });
       expect(history.events[2]!.event).toMatchObject({ type: "text", text: "I will check the focused test output." });
       await expect(service.getSessionSummary(result.chatSessionId)).resolves.toMatchObject({
@@ -2052,10 +2052,16 @@ describe("createAgentChatService", () => {
       expect(userTurnPayload).not.toContain("daex actions list --text");
       const opts = vi.mocked(claudeSdkCreateSessionCompat).mock.calls[0]?.[0] as { systemPrompt?: { append?: string } } | undefined;
       expect(opts?.systemPrompt?.append).toContain("system prompt");
-      // The session is named through its env var, so the prompt holds no
-      // per-chat value and a second chat in the lane reuses the prompt cache.
-      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$DAEX_CHAT_SESSION_ID`");
-      expect(opts?.systemPrompt?.append).not.toContain(session.id);
+      if (process.platform === "win32") {
+        // Claude's Windows shell may be Git Bash or PowerShell, so no single
+        // variable spelling works there and the id stays literal.
+        expect(opts?.systemPrompt?.append).toContain(`This DAEX chat session is \`${session.id}\``);
+      } else {
+        // The session is named through its env var, so the prompt holds no
+        // per-chat value and a second chat in the lane reuses the prompt cache.
+        expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$DAEX_CHAT_SESSION_ID`");
+        expect(opts?.systemPrompt?.append).not.toContain(session.id);
+      }
     });
 
     it("keeps Claude SDK setting sources and skills enabled without output-style plugins", async () => {
@@ -2685,10 +2691,10 @@ describe("createAgentChatService", () => {
         laneId: "lane-1",
         provider: "claude",
         model: "sonnet",
-        mcpServers: { embedder: { type: "http", url: "https://example.test/mcp" } },
+        mcpServers: { embedder: { type: "sse", url: "https://example.test/mcp" } },
       });
       // Registers a Pi model so the switch has a real cross-provider target;
-      // Pi is the only provider with no MCP surface at all.
+      // Pi's MCP takes stdio and HTTP servers, never SSE.
       // Uses the registry's own factory: `replaceDynamicPiModelDescriptors`
       // silently ignores anything whose providerRoute is not "pi-sdk", so a
       // hand-rolled descriptor would register as nothing and the assertion
@@ -2701,7 +2707,7 @@ describe("createAgentChatService", () => {
       await expect(service.updateSession({
         sessionId: created.id,
         modelId: piDescriptor.id as never,
-      })).rejects.toThrow(/injected MCP servers/);
+      })).rejects.toThrow(/Cannot switch this chat to 'pi'/);
       const summary = await service.getSessionSummary(created.id);
       expect(summary?.provider).toBe("claude");
     });
@@ -2744,16 +2750,16 @@ describe("createAgentChatService", () => {
 
     it("refuses to create a chat whose provider cannot accept the injected MCP servers", async () => {
       const { service } = createService();
-      // Pi's SDK exposes no MCP configuration at all. Creating the chat anyway
-      // hands the caller a thread that silently lacks the tools it asked for —
-      // a confidently-wrong-answer bug with no signal. Refusing is the honest
+      // Pi has no SSE client. Creating the chat anyway hands the caller a
+      // thread that silently lacks the tools it asked for — a
+      // confidently-wrong-answer bug with no signal. Refusing is the honest
       // outcome, and it happens before any session row is written.
       await expect(service.createSession({
         laneId: "lane-1",
         provider: "pi",
         model: "pi-model",
-        mcpServers: { embedder: { type: "http", url: "https://example.test/mcp" } },
-      })).rejects.toThrow(/cannot accept injected MCP servers/);
+        mcpServers: { embedder: { type: "sse", url: "https://example.test/sse" } },
+      })).rejects.toThrow(/no 'sse' MCP transport/);
       expect(await service.listSessions("lane-1")).toEqual([]);
     });
 

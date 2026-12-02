@@ -23,6 +23,9 @@ export type StoredMachine = {
   power: string | null;
   sleep_state: string | null;
   sleep_state_at: number | null;
+  update_state?: string | null;
+  update_target_version?: string | null;
+  update_state_at?: number | null;
   channel: string | null;
   ade_home: string | null;
   last_seen_at: number | null;
@@ -758,9 +761,9 @@ export class FakeD1Database {
       return before - this.revocations.length;
     }
     if (normalized.includes("insert into machines")) {
-      // values[16..17] look up an ADE Cloud computer's name (no cloud tables here).
-      // values[18..21] feed the `where`: a known key, or room under the cap.
-      const [capUserId, capMachineKey, countUserId, cap] = values.slice(18, 22);
+      // values[19..20] look up an ADE Cloud computer's name (no cloud tables here).
+      // values[21..24] feed the `where`: a known key, or room under the cap.
+      const [capUserId, capMachineKey, countUserId, cap] = values.slice(21, 25);
       const known = this.rows.some((entry) => entry.user_id === capUserId && entry.machine_key === capMachineKey);
       if (!known && this.rows.filter((entry) => entry.user_id === countUserId).length >= Number(cap)) return 0;
       // The last value is the Relay-retention flag (a plain beat also binds the forgotten check before it).
@@ -783,6 +786,10 @@ export class FakeD1Database {
         created_at: values[12] == null ? null : Number(values[12]),
         channel: values[14] == null ? null : String(values[14]),
         ade_home: values[15] == null ? null : String(values[15]),
+        // Overwritten, not coalesced, on conflict: mirrors `excluded.update_*`.
+        update_state: values[16] == null ? null : String(values[16]),
+        update_target_version: values[17] == null ? null : String(values[17]),
+        update_state_at: values[18] == null ? null : Number(values[18]),
       };
       const existing = this.rows.find((entry) =>
         entry.user_id === row.user_id && entry.machine_key === row.machine_key

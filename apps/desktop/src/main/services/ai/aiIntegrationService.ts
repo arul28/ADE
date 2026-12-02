@@ -2268,8 +2268,14 @@ export function createAiIntegrationService(args: {
     }
     // After a Pi sign-in the saved files are the honest answer until the
     // worker reports again. A sign-in a provider's server refused in a chat
-    // outranks both: its credential is still on disk.
-    return withPiSignInRefusals(current ? cached.inventory : readPiProfileInventory(installation));
+    // outranks both: its credential is still on disk. While the worker is
+    // still listing, the files' model count is not the answer (they hold only
+    // models.json's), so every page reads "not known yet", not "no models".
+    if (current) return withPiSignInRefusals(cached.inventory);
+    const fromFiles = readPiProfileInventory(installation);
+    return withPiSignInRefusals(installation.sdkAvailable && piInventoryRefresh
+      ? { ...fromFiles, modelsPending: true }
+      : fromFiles);
   };
 
   /**
@@ -2352,10 +2358,12 @@ export function createAiIntegrationService(args: {
 
     /**
      * The status every surface reads. It reads saved logins from disk and
-     * never starts an agent, a provider CLI, an SDK process or a login, forced
-     * or not. `force` drops the caches and reads the disk again.
-     * `refreshOpenCodeInventory` is the one exception, for OpenCode's own
-     * Refresh: it asks OpenCode's server for its provider list.
+     * never starts an agent, an SDK process or a login, forced or not.
+     * `force` drops the caches and reads the disk again.
+     * `refreshOpenCodeInventory` is one exception, for OpenCode's own
+     * Refresh: it asks OpenCode's server for its provider list. The other is
+     * Droid's encrypted login: `droid doctor` checks it once per saved login,
+     * in the background (`droidSavedLoginVerdict`).
      */
     getStatus: async (options?: { force?: boolean; refreshOpenCodeInventory?: boolean }): Promise<AiIntegrationStatus> => {
       dropCachesAfterLoginChange();

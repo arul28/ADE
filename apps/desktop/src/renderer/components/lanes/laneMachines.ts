@@ -32,27 +32,42 @@ import type { MachinePlacementPreference, MachineStats } from "../../../shared/t
 // Machine identity is shared, not per-module: five copies of these constants
 // with two different id values is what made the divergence guard able to warn
 // that This computer diverged from itself. Re-exported here for existing callers.
-import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
-import { adeCloudLaneComputerForMachine, adeCloudMachineLabel, type AdeCloudIndexState, type AdeCloudLaneComputer } from "../../state/adeCloudLaneIndex";
+import { machineIdOfSlot, THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
+import {
+  adeCloudCloudComputersNow,
+  adeCloudLaneComputerForMachine,
+  adeCloudMachineLabel,
+  isAdeCloudComputer,
+  type AdeCloudIndexState,
+  type AdeCloudLaneComputer,
+  type AdeCloudMachineRef,
+} from "../../state/adeCloudLaneIndex";
+import { isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 export { THIS_MACHINE_ID, THIS_MACHINE_NAME };
 
 /**
- * A lane's own ADE Cloud computer (one lane per computer). It is never a
- * place for a NEW lane: pickers that make a lane drop it (only the single
- * "ADE Cloud" entry, a new computer, shows there) and Auto never picks it.
- * Pickers that open an existing lane or its chat keep it.
+ * One of the account's ADE Cloud computers: a lane's own (one lane per
+ * computer), or one made without a lane (a CTO's home). It is never a place
+ * for a NEW lane: pickers that make a lane drop it (only the single "ADE
+ * Cloud" entry, a new computer, shows there) and Auto never picks it. Pickers
+ * that open an existing lane or its chat keep it. The "ADE Cloud" entry itself
+ * (`ADE_CLOUD_MACHINE_ID`) is not one: it is where a new lane goes.
  *
  * `computers` defaults to the last read of the account's lane computers.
  */
 export function isAdeCloudLaneComputer(
-  machine: { hostname?: string | null; machineKey?: string | null },
+  machine: AdeCloudMachineRef,
   computers?: readonly AdeCloudLaneComputer[],
 ): boolean {
-  return adeCloudLaneComputerForMachine(machine, computers) != null;
+  const keySlot = machine.machineKey?.trim() ? machineIdOfSlot(machine.machineKey.trim()) : null;
+  const targetSlot = machine.targetId?.trim() ? machineIdOfSlot(machine.targetId.trim()) : null;
+  if (isAdeCloudTargetId(keySlot) || isAdeCloudTargetId(targetSlot)) return false;
+  if (adeCloudLaneComputerForMachine(machine, computers) != null) return true;
+  return isAdeCloudComputer(machine, computers ? { computers, cloudComputers: adeCloudCloudComputersNow() } : undefined);
 }
 
 /** The machines a NEW lane may go on: every one but a lane's own ADE Cloud computer. */
-export function withoutAdeCloudLaneComputers<T extends { hostname?: string | null; machineKey?: string | null }>(
+export function withoutAdeCloudLaneComputers<T extends AdeCloudMachineRef>(
   machines: readonly T[],
   computers?: readonly AdeCloudLaneComputer[],
 ): T[] {
@@ -518,7 +533,7 @@ export function deriveLaneMachineOptions(
     const machineKey = connection.target.pairedMachine?.machineKey?.trim() || connection.target.id;
     options.push({
       id: connection.target.id,
-      name: adeCloudMachineLabel({ hostname, machineKey }, input.cloudIndex) ?? connection.target.name,
+      name: adeCloudMachineLabel({ hostname, machineKey, targetId: connection.target.id }, input.cloudIndex) ?? connection.target.name,
       targetId: connection.target.id,
       hostname: connection.target.hostname ?? null,
       transport: connection.target.transport ?? "ssh",

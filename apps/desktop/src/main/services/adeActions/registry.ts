@@ -1,6 +1,8 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsUpdate } from "../../../shared/providerMachineSettings";
 import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
@@ -171,6 +173,7 @@ import {
   claimDraft,
   createDraft,
   deleteDraft,
+  draftArgsFromPerson,
   getDraft,
   listDrafts,
   updateDraft,
@@ -1479,7 +1482,8 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       // The service owns validation for both text and attachment-only drafts.
       // Keeping the full object intact is essential on the daemon path: this is
       // the path every runtime-backed desktop uses.
-      const created = createDraft(runtime.db, record);
+      // Marked only by the RPC server, for the desktop (`markDraftArgsFromPerson`).
+      const created = createDraft(runtime.db, record, { createdByPerson: draftArgsFromPerson(record) });
       // A newly armed send should not wait for the periodic sweep to be seen.
       // Optional on purpose: re-arming is an optimisation, and a service that
       // cannot do it still picks the row up on its next sweep.
@@ -1495,7 +1499,7 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     updateDraft: (args?: DraftUpdateArgs) => {
       const record = readObjectActionArg(args, "chat.updateDraft");
       assertDraftTargetHasAnAgent(runtime, record.schedule);
-      const updated = updateDraft(runtime.db, record);
+      const updated = updateDraft(runtime.db, record, { byPerson: draftArgsFromPerson(record) });
       agentChatService.refreshDraftScheduler?.();
       return updated;
     },
@@ -1558,7 +1562,10 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     },
     getTurnFileDiff: (args?: AgentChatGetTurnFileDiffArgs) => {
       if (!args) throw new Error("Turn file diff args are required.");
-      return getTurnFileDiffFromGit(runtime.projectRoot, args);
+      // The chat's own folder: a lane chat's files are in its worktree.
+      const cwd = (typeof args.sessionId === "string" ? agentChatService.getSessionWorkingDirectory(args.sessionId) : null)
+        ?? runtime.projectRoot;
+      return getTurnFileDiffFromGit(cwd, args);
     },
     saveTempAttachment: (args?: { data?: string; filename?: string }) =>
       saveAgentChatTempAttachment(runtime.projectRoot, args ?? {}),
@@ -3033,6 +3040,10 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
       writeSavedContinueAfterRestart(args.enabled);
       return { enabled: args.enabled };
     },
+    // This machine's provider behavior (Settings › Providers, scoped to the
+    // machine the page shows). The brain reads the file at each launch.
+    getProviderMachineSettings: () => getProviderMachineSettingsSnapshot(),
+    setProviderMachineSettings: (args?: ProviderMachineSettingsUpdate) => updateProviderMachineSettings(args ?? { patch: {} }),
     opencodeAuthMethods: () => listOpenCodeAuthMethods(buildOpenCodeAuthDeps()),
     opencodeOAuthStart: (args?: { providerId?: string; methodIndex?: number; inputs?: Record<string, string> }) =>
       startOpenCodeOAuth(buildOpenCodeAuthDeps(), {

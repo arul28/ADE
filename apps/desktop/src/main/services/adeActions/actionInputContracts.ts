@@ -917,6 +917,16 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, generation: number, kind: \"press\" | \"input\" | \"select\" | \"closePane\", target?: { plugin, handle }, key?, value?, site?: { component: \"AbovePrompt\" } | { component: \"Pane\", paneId }, paneId? }",
       example: "daex actions run chat.actOnClaudePluginUi --input-json '{\"sessionId\":\"chat-123\",\"generation\":1,\"kind\":\"press\",\"target\":{\"plugin\":\"my-mod\",\"handle\":42}}' --json",
     },
+    getCopilotShellAuthPrompts: {
+      description: "Read the shell password prompts open on a Copilot chat (which program asked, its prompt, command and folder; never an answer). A read tells the chat someone is there. User clients only.",
+      input: "object { sessionId: string }",
+      example: "daex actions run chat.getCopilotShellAuthPrompts --input-json '{\"sessionId\":\"chat-123\"}' --json",
+    },
+    answerCopilotShellAuthPrompt: {
+      description: "Answer or cancel one shell password prompt on a Copilot chat. The value goes only to the program that asked; it is never stored or logged. User clients only.",
+      input: "object { sessionId: string, promptId: string, action: \"accept\" | \"cancel\", value?: string (with accept) }",
+      example: "daex actions run chat.answerCopilotShellAuthPrompt --input-json '{\"sessionId\":\"chat-123\",\"promptId\":\"p-1\",\"action\":\"cancel\"}' --json",
+    },
     listThreadComments: {
       description: "List a chat's pending thread comments (the user's unsent notes on parts of agent replies). User clients only.",
       input: "object { sessionId: string }",
@@ -1097,10 +1107,12 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     reportCliTurnSignal: {
       description:
         "Internal: a tracked agent CLI's own hook reports its turn (Claude's UserPromptSubmit, Stop, StopFailure, "
-        + "PermissionRequest, Notification, Elicitation) and the agents beside it (SubagentStart, SubagentStop, SessionEnd). "
+        + "PermissionRequest, Notification, Elicitation), the agents beside it (SubagentStart, SubagentStop, SessionEnd) "
+        + "its goal (a `/goal` line, PostToolUse on SetGoal), and the one line of the prompt or reply its Work row shows; "
+        + "Codex's Stop hook (`provider: \"codex\"`) sends only that reply line. "
         + "Run by `ade __ade-cli-turn-hook` from the hook DAEX adds to the launch; agents do not call it. "
-        + "The runtime reads it as working, done, background work or needs you. Unknown sessions answer ok: false.",
-      input: "object { sessionId: string, provider: \"claude\", payload: { hook_event_name: string, prompt_id?: string, notification_type?: string, tool_name?: string, agent_id?: string, agent_type?: string, message?: string } }",
+        + "The runtime reads it as working, done, background work, a goal or needs you. Unknown sessions answer ok: false.",
+      input: "object { sessionId: string, provider: \"claude\" | \"codex\", payload: { hook_event_name: string, prompt_id?: string, turn_id?: string, notification_type?: string, tool_name?: string, agent_id?: string, agent_type?: string, message?: string, goal_command?: \"set\" | \"clear\" | \"show\", goal_condition?: string, stop_hook_active?: \"true\", prompt_line?: string, reply_line?: string } }",
       example: "daex actions run session.reportCliTurnSignal --input-json '{\"sessionId\":\"term-123\",\"provider\":\"claude\",\"payload\":{\"hook_event_name\":\"Stop\"}}'",
     },
     moveOnBoard: {

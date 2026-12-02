@@ -413,7 +413,8 @@ describe("createSupervisedPtyLoader", () => {
       child.emit("exit", 1, null);
 
       expect(mocks.execFile).toHaveBeenCalledWith(
-        "taskkill.exe",
+        // A real Windows resolves the trusted System32 path; elsewhere the bare name.
+        expect.stringMatching(/(^|[\\/])taskkill\.exe$/i),
         ["/PID", "789", "/T", "/F"],
         expect.objectContaining({ windowsHide: true }),
         expect.any(Function),

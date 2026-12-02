@@ -711,7 +711,40 @@ doctor** does.
   `PiProvidersPanel.tsx` (DAEX stores nothing typed into a Pi prompt), OpenCode
   subscriptions in `OAuthConnectModal.tsx` (settles on
   `onOpencodeOAuthStatus`, no polling). On DAEX Cloud, Qwen Code signs in with
-  a DashScope key (`shared/cloudSignIns.ts`).
+  a DashScope key (`shared/cloudSignIns.ts`). A Qwen subscription (Qwen
+  Account with Subscription, Plus or Pro) signs in only in Qwen's own `/auth`
+  menu, so **Sign in with a Qwen subscription** (`bodies/QwenBody.tsx`) opens
+  a terminal on the page's machine running its pinned `qwen -i /auth` and runs
+  the sign-in check when it closes. A Coding Plan, Token Plan or QwenCloud key
+  goes in Qwen's API keys panel with its endpoint, and a provider-specific key
+  (`BAILIAN_CODING_PLAN_API_KEY`, `BAILIAN_TOKEN_PLAN_API_KEY`,
+  `QWENCLOUD_API_KEY`) exported in the environment counts as signed in when
+  Qwen's settings.json names it as a provider's `envKey`.
+- **Signed in** means a credential that can work, never just a file
+  (`buildProviderConnections`, `authDetector.ts`). A saved OAuth login with no
+  refresh token whose expiry has passed is not a sign-in
+  (`savedLoginUsability`: Kimi's token file, Grok's `auth.json`, a Pi
+  provider's entry). Sign-ins the DAEX account copies to a machine are written
+  without their refresh token, so a copy its origin stopped renewing reads
+  "needs sign-in" there. Droid's login is encrypted: the status read reads
+  "unknown" and offers no Droid models until a chat, Re-check or
+  `droid doctor --checks auth`, run once in the background per saved login
+  (`droidSavedLoginVerdict`), says it works. Droid has no login command, and
+  with a saved login its TUI opens a session instead of its login menu, so a
+  fresh Droid sign-in first moves the dead login into a backup folder beside
+  it (`agentCliLoginSetAside.ts`): dropped once the new login lands, put back
+  when the sign-in is cancelled or fails. The account's copy of that login is
+  retired from every computer only when the check says signed out; an
+  "unknown" check (offline, a locked store) moves only this computer's copy
+  aside. A turn that fails with the
+  vendor's own sign-in error (`classifyProviderAccountRefusal`: "Authentication
+  required", "No access token available", a 401) flips the provider to "Sign
+  in needed" on that machine at once, also when the agent ends the turn
+  normally and only its log says so (Kimi).
+- **Plan names** are the vendor's: Claude's comes from the `planDisplayName`
+  Claude Code saves in `.claude.json` (shown `Claude <name>`, as Claude Code
+  does), falling back to the subscription slug
+  (`providerAccountIdentity.ts`).
 - **OpenCode** groups subscriptions, API provider keys, a searchable provider
   list from models.dev, local model servers (LM Studio, Ollama) and custom
   providers (`ai.customProviders`, `ai.customModelSlugs`). The opencode.ai
@@ -796,6 +829,44 @@ median first request of one-request chats from the turn ledger when there are
 at least three. The reveal button works only for this computer
 (`ai.revealProviderContextPath`, allowlisted). Both calls take the page's pin;
 an older DAEX without the action hides the card.
+
+### Machine settings
+
+Some provider behavior is chosen per machine, on that provider's page for the
+machine picked at the top (`providers/ProviderMachineSettingsPanel.tsx`). The
+values live in that machine's `~/.ade/provider-machine-settings.json`
+(`main/services/ai/providerMachineSettings.ts`), are read by its brain at each
+launch, and are reached from another machine by the page's pin (actions
+`ai.getProviderMachineSettings` / `ai.setProviderMachineSettings`). They apply
+to the next chat or terminal started there.
+
+- **Claude, Keep Claude chat history** (on by default): Claude Code deletes a
+  session idle longer than `cleanupPeriodDays` (30). On, every Claude run DAEX
+  starts on that machine carries `cleanupPeriodDays: 36500`, in the SDK's
+  flag-tier `settings` for chats and in `--settings` for Claude terminals.
+  Nothing is written to `~/.claude` or the account's config home, so a
+  `claude` the person starts outside DAEX keeps its own setting and its own
+  sweep, over the same folder. OpenCode's Claude Agent is not covered.
+- **Claude, Let Claude make its own worktrees** (off by default): off,
+  `EnterWorktree` / `ExitWorktree` are disallowed (SDK `disallowedTools`; a
+  terminal's `--settings` `permissions.deny`), an Agent/Task call with
+  `isolation: "worktree"` is denied by a PreToolUse hook (in-process for
+  chats; `daex __ade-cli-turn-hook claude-worktree-guard` for terminals, when
+  DAEX's CLI is on the machine), a WorktreeCreate hook fails every other
+  worktree Claude would make (`--worktree`, a background agent; a throwing
+  callback in chats, `claude-worktree-create-guard`, which exits 1 with the
+  refusal on stderr, in terminals), and the system prompt says to ask for a
+  DAEX lane instead (`chat/claudeMachineLaunch.ts`). On: Claude's own behavior.
+- **Copilot, Let Copilot make images** (on by default): Copilot chats started
+  on that machine send `tools.imageGeneration: { enabled }` with this value
+  (Copilot's own CLI turns it on by default; each image uses AI credits).
+- **Pi, Warm cache between messages** (off by default): a Pi chat passes
+  `idle` (on) or `streaming` (off, or the person's own `off`) to the worker's
+  `setCacheWarmingMode` on its read-only settings manager. Never chosen, the
+  old rule holds (the person's settings.json, else `streaming`). After a
+  change the page offers to write the same value to Pi's own
+  `settings.json` so Pi terminals match: only `cacheWarming` changes, the
+  write is atomic, and a file that does not parse is left alone.
 
 ## GitHub
 

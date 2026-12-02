@@ -86,6 +86,8 @@ final class MachineFleet: ObservableObject {
     var appVersion: String? = nil
     /// What its last hello said about its last update.
     var updateFacts: HostUpdateFacts? = nil
+    /// The install it announced over its link, kept after the link drops.
+    var hostLiveUpdating: SyncHostLiveUpdating? = nil
     /// An ADE Cloud computer of the account.
     var isCloud: Bool = false
     /// Its chats, sessions and lanes show in the project's lists
@@ -906,6 +908,7 @@ final class MachineFleet: ObservableObject {
         routeKind: state == .live ? connection.liveRouteKind : nil,
         appVersion: connection.hostAppVersion,
         updateFacts: connection.hostUpdateFacts,
+        hostLiveUpdating: connection.hostLiveUpdating,
         isCloud: isCloud,
         listsWork: fleetMachineListsWork(
           isLive: state == .live,

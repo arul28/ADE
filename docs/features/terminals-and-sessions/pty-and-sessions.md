@@ -49,6 +49,77 @@ preview` get a real buffer.
 7. A shell gets `args.startupCommand` typed after `startupDelayMs` (clamped 0–1000 ms; Work uses 180 ms).
 8. `initialInput` goes through the [agent CLI input protocol](#agent-cli-input-protocol) after the provider's composer is visible and stable for 600 ms (deadline 60 s for Codex, 180 s for others, `AGENT_CLI_LAUNCH_READY_TIMEOUT_MS`). CLIs whose free prompt DAEX does not read (Copilot, Kimi, Qwen) use launch-only markers (`providerLaunchReadyMarkerVisible`) read from their real trust, loading and sign-in screens. Any user write cancels a deferred prompt, except a key pressed while a known launch dialog is up (folder trust, Qwen's "Connect a Provider"; `LAUNCH_DIALOG_SCREENS`) before the person typed anything else. A message sent to a CLI a resume just started waits on the same launch markers, up to 60 s for those CLIs and Codex. A prompt that is not sent says so in the terminal, and `start_cli_session` reports a typed prompt as `initialInputPending`, never `initialInputWritten`. Grok takes its first prompt on the command line instead. With `awaitInitialInput`, a readiness failure kills the tree and ends the row `failed`.
 
+**Folder trust.** A lane the person makes is trusted for every CLI, so no
+"trust this folder?" prompt opens (`pty/cliFolderTrust.ts`). Lane creation
+adds the entry in every config home on the lane's machine that already
+exists; each tracked CLI spawn ensures it again for its own home (old lanes,
+new account homes, cloud restores). Per-run flags, added after the provider
+word just before the pinned swap: Cursor `--trust`, Muse `--trust-workspace`,
+Devin `--respect-workspace-trust=false`, Pi `--approve`, Grok `--trust` (Pi's
+and Grok's are left off over a saved "don't trust"). Entries written, add-only,
+by re-read plus atomic rename, never into a file that does not parse: Claude
+`.claude.json` per lane, Codex `config.toml` and Copilot `config.json` for the
+project root, Droid `settings.json` `trustedFolders` per lane, Kimi's
+`workspace-trust/<key>` file per lane, Qwen `trustedFolders.json` only when the
+person turned its folder trust on. Lanes in the OS temp folder never go into a
+home outside it. OpenCode has no trust.
+
+**No question waits in a lane's CLI.** When a trust dialog opens anyway
+(Antigravity always, any CLI whose flag or entry did not take), DAEX answers
+it with the trust choice (`LAUNCH_DIALOG_ANSWERS`, keys from each CLI's source
+or capture: Enter on the default trust option for Droid, Pi, Kimi, Qwen,
+Copilot and Devin; `1` then Enter for Muse; `y` for Grok; `w` or `a` for
+Cursor; the pointer moved onto "Yes, I trust this folder", then Enter, for
+Claude and Antigravity). Antigravity's first-run wizard (a color scheme, then
+Google's terms) is never answered: only the person can accept Google's terms,
+so the Work row says "Antigravity needs you to accept Google's terms once on
+this computer", a waiting first message goes in once agy's prompt opens, and
+the trust dialog after the wizard is still answered. Each key goes in only after the
+screen settles and reads as that dialog, straight to the PTY (not the
+person's input, so a waiting first message still goes in once the prompt
+opens). DAEX stops when the person presses a key, when a screen is unchanged
+after an answer and one retry, or when it cannot read a screen (no visible
+pointer, no trust option it knows); then the Work row asks for the
+person (`pty.launch_dialog_answer_stopped`). While any of these screens is up,
+DAEX types no message into it (`canTakeTypedMessage` is false, a send is
+refused before delivery).
+
+**Signed out (`pty/cliSignInGate.ts`).** One behavior for every CLI, the one
+chats have: the provider's sign-in strip and card (`ProviderSignInStrip`,
+`ChatSignInCard`) in the CLI's prompt-box place (`CliSignInSlot`), running
+the sign-in of the terminal's machine by its pin, and a row that reads
+"Sign in needed".
+
+- *Before the CLI starts*, the lane's machine reads its saved sign-in with the
+  launch's own env (`readCliLaunchSignIn`: the account's config home, the
+  Claude pass, Copilot's carried token). Files and env only, no CLI spawn.
+  Signed out: the CLI does not start; a clean shell opens behind the card (the
+  pinned-download path), and the launch line is typed once the person signs in
+  or picks **Open anyway** (a key helper, a keyring, a setup the read cannot
+  see). The first message waits for that line and goes in once. A launch that
+  brings its own sign-in (a preset, a stored key, a route home) is not read.
+  With `awaitInitialInput` the create fails with "isn't signed in" instead of
+  waiting. Read before launch: Claude, Codex, Droid, Muse, Qwen, Kimi, Grok,
+  Copilot, Devin, Antigravity. Not read: Cursor (its login lives in its own
+  credential store), Pi (any key, local model or `models.json` works) and
+  OpenCode (it opens on its free models signed out, so it is never held).
+- *After it starts*, the startup output is read for 90 s, until the first
+  message goes in or the person types, for each CLI's signed-out screen
+  (`SIGNED_OUT_SCREENS`, from the pinned builds' strings and captures), and
+  the first message's answer for a sign-in refusal (`SIGN_IN_REFUSALS`, beside
+  `FIRST_MESSAGE_REFUSALS`). Either one holds the first message, lays the card
+  over the terminal at once, and marks the provider `auth-failed` in runtime
+  health when the CLI ran on the default account, so chats read it as signed
+  out too. After the sign-in the CLI starts again in the same session (a new
+  launch keeps nothing of the signed-out run; a resume resumes again) and the
+  first message goes in once. **Continue in <CLI>** leaves the card and signs
+  in on the CLI's own screen; a held first message goes in once its prompt
+  opens.
+- `pty.releaseSignInHold({ sessionId, action })` ends the wait on the
+  terminal's machine (a runtime action, reachable by pin). The row's
+  `signInNeeded` is live only: it raises the row's hand (`attentionRequestedAt`
+  overlay in `enrichSessions`), output never lowers it, and it is never stored.
+
 **Claude plugin dir.** `withBundledClaudePlugin` adds `--plugin-dir` right
 after the `claude` token (in argv for a direct spawn, inside the `-c` line for
 a shell-wrapped one). Never put Claude flags in a shell's argv: bash reads
@@ -72,7 +143,8 @@ a shell-wrapped one). Never put Claude flags in a shell's argv: bash reads
 ### Exact turn status for agent CLIs
 
 DAEX does not guess the turn of a CLI that reports it. Each entry holds a turn
-tracker (`PtyEntry.cliTurn`, `pty/cliTurnSignals.ts`) with phase `working`,
+tracker (`PtyEntry.cliTurn`; `pty/cliTurnSignals.ts` is the barrel over one
+module per source in `pty/turnSignals/`, all feeding `turnState.ts`) with phase `working`,
 `idle` or `needs-input`, read by the runtime state, the Work row,
 `daex chat status` (`getCliTurnStatus`), settle and the roster.
 
@@ -80,18 +152,48 @@ tracker (`PtyEntry.cliTurn`, `pty/cliTurnSignals.ts`) with phase `working`,
 | --- | --- | --- | --- |
 | Claude Code | `UserPromptSubmit` hook | `Stop` / `StopFailure` (background work while `SubagentStart` agents lack a `SubagentStop`) | `PermissionRequest` hook, `Notification` `permission_prompt` / `elicitation_dialog`, `Elicitation` |
 | Codex 0.167+ | OSC `7501;state=working`, or a launch that carries the prompt | `state=done`, or `idle` after working | `state=blocked` (`kind=permission`) |
+| Copilot 1.0.117 | `userPromptSubmitted` hook | `agentStop` (background work while `subagentStart` agents lack a `subagentStop`) | `permissionRequest` hook. Not yet seen live. |
+| Antigravity 1.5.x | OSC `7501;state=working` (DAEX sets `AGY_CLI_OSC7501=on`, since its PTY does not answer agy's `7501;?` probe) | `state=done`, `error` (failure), or `idle` | `state=blocked` (question or approval, not told apart). The words are the OSC 7501 proposal's, not yet seen live from agy; any other word keeps the heuristic. |
+| OpenCode 2.4 | `session.execution.started` for the TUI's session on DAEX's OpenCode server (`openCodeEventTurnSignal`; the listener is the terminal's server lease, so the lease's release on exit drops it) | `execution.succeeded`, `failed` (failure), `interrupted`; after a stream gap one `session.active()` read settles it | `permission.asked` (approval), `form.created` (question); the reply resumes working. A child session's ask is not counted. |
+| Droid 1.23 | OSC `7501;state=working:app=droid`, sent only after the PTY answers its startup `7501;?` probe within 150 ms (`VENDOR_OSC_TURN_CLIS`); no env switch | `state=done`, `error` (failure), `idle` | `state=blocked` with `kind=permission` or `kind=question` |
+| Pi 1.7 | OSC `7501;state=working` (pi-tui program status; DAEX sets `PI_PROGRAM_STATUS=1`) | `state=done`, `error`, `idle` | `state=blocked`: an extension dialog or login (Pi asks no tool approvals) |
+| Muse 1.4.25, Kimi 2.8.1, Grok 1.0.92, Devin 3000.15.14 | OSC `7501;state=working` from the main agent (`VENDOR_OSC_TURN_CLIS`). Muse, Kimi and Grok send it only after a terminal answers their `7501;?` probe, which the PTY does at once (`OSC_7501_PROBE_REPLY`); Kimi also gets `PI_PROGRAM_STATUS=1` (pi-tui). Devin's binary has no probe; what turns its reports on is unchecked. A report with an `id=` pair is a subagent's and is ignored. Read from the binaries, not yet seen live. | `state=done`, `error` (failure), `idle` | `state=blocked` with `kind=permission` (approval), `kind=question`, or `kind=auth` (sign-in) |
+| Qwen 0.28.7 | OSC `7501;state=working` (`app=qwen-code`), always while its output is a terminal; no probe, no switch | `state=done`, `error` (failure), `idle` (also a cancelled turn) | `state=blocked` with `kind=auth`, `permission` or `question` |
 | Others | output (heuristic) | 12.5 s of quiet (heuristic) | the Jev screen check, `daex chat ask` |
 
-- **Claude hooks.** A tracked Claude launch gets `--settings` with DAEX's hooks (merged into inline `--settings` JSON; a settings *file* is left alone and keeps heuristics). Hooks are exec form (`ADE_CLI_PATH __ade-cli-turn-hook claude <id>`, async), so a Windows `.cmd` shim gets none. `apps/ade-cli/src/cliTurnHook.ts` sends only event metadata (never the transcript path or message) to `session.reportCliTurnSignal`, never starts a brain, and exits within 5 s. A per-launch `ADE_CLI_TURN_HOOK_TOKEN` rejects reports from other CLIs.
+- **Claude hooks.** A tracked Claude launch gets `--settings` with DAEX's hooks (merged into inline `--settings` JSON; a settings *file* is left alone and keeps heuristics). Hooks are exec form (`ADE_CLI_PATH __ade-cli-turn-hook claude <id>`, async), so a Windows `.cmd` shim gets none. `apps/ade-cli/src/cliTurnHook.ts` sends only event metadata (never the transcript path or a full prompt or reply) to `session.reportCliTurnSignal`, never starts a brain, and exits within 5 s. A per-launch `ADE_CLI_TURN_HOOK_TOKEN` rejects reports from other CLIs.
+- **Copilot hooks.** A tracked Copilot launch gets `--plugin-dir` with a per-terminal plugin (`cli-hook-plugins/copilot/<session>/`, owner-only, `writeCopilotTurnHookPlugin`) whose hooks are HTTP posts to the runtime's loopback listener (`pty/cliHookHttpServer.ts`, bound on first use): `/copilot/<event>?session=<id>` with the launch's secret in `x-daex-hook-token`. HTTP because a command hook on Windows runs PowerShell (~210 ms) and then DAEX's CLI (~165 ms) per event, and Copilot waits on some events. DAEX sets `COPILOT_HOOK_ALLOW_LOCALHOST=1` and `COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS=1` unless the person set them. Hook sources (`isHookCliTurnSource`) share the Claude rules below.
 - **Claude's gaps.** No hook for an interrupt: 2.5 s of quiet after Esc/Ctrl-C ends the turn; 12.5 s of quiet while working ends a missed turn; a menu key answers `needs-input`.
 - **Background agents.** `SubagentStart` / `SubagentStop` keep ids in `PtyEntry.cliSubagents` (the last 64 stopped ids drop late starts). While non-empty the row reads background work. A lost stop has no timer; the row goes Stale after `SESSION_STALE_AFTER_MS`.
 - **Exact signals win.** After the first hook or OSC 7501 report, output no longer flips the row to running and the quiet rule no longer ends a Codex turn.
 - **Planned stop** (`disposeAll({ reopenAfterRestart: true })`) records a CLI as owed a continue from the exact signal, live Claude background agents (≤ 2 h, `CLI_SUBAGENT_LIVE_MAX_AGE_MS`), or the screen guess. A pending permission prompt is never mid-turn.
 - **Needs you.** Entering `needs-input` raises a `cli_prompt` hand with the CLI's words through the same path as `daex chat ask`; an agent's own ask is never overwritten.
 - `onTrackedCliTurnStarted` / `onTrackedCliTurnEnded` fire on transitions only.
+- **Ready before the first prompt.** A CLI busy before anyone sent it a prompt (MCP loading, an OSC `working` while it starts) and a row whose terminal is not registered yet read "Ready" (`isCliStartupChatter`, `launchingSessions`), never "Working" or "Ended".
+- **Work-row line.** An agent CLI's `lastOutputPreview` never comes off its screen (a TUI draws in pieces). In order, the row shows the needs-you or sign-in reason, the goal, then this line: the reply's first line where the CLI hands it over (Claude's `Stop` / `StopFailure` `last_assistant_message`, sent by the hook as `reply_line`; OpenCode's `session.text.ended`), else the last prompt sent (typed, a launch's first prompt, Claude's `UserPromptSubmit` as `prompt_line`, Copilot's `userPromptSubmitted`), at most 140 characters (`agentCliSubtitleLine`). Codex's OSC 7501, the other OSC CLIs and Copilot's `agentStop` carry no reply text, so their line stays the prompt. Shells keep their last screen line.
 
-Other providers' CLIs (Cursor, Droid, OpenCode, Pi, Muse, Qwen, Kimi, Grok,
-Copilot, Devin, Antigravity) use the heuristic row.
+MCP registry servers reach two more CLIs through private DAEX files in
+`mcp-launch/` (owner-only, named by content, pruned after a day;
+`trackedCliUserMcp.ts`): Pi through a `--extension` file that calls
+`pi.registerMcpServer`, and Droid through its `--settings` overlay
+(`mcp.mcpServers`), which the launch line copies in place of the settings it
+would write itself. A launch carries those settings as data
+(`TrackedCliLaunchCommand.droidSettings`, a resume rebuilds them from its
+metadata); only a session saved with no resume metadata has them read off its
+saved line. No server value reaches the command line.
+
+Cursor's CLI (cursor-agent 2026.11.22 sends no OSC 7501), and any other CLI
+without a row above, use the heuristic row. Cursor's plugin hooks
+(`beforeSubmitPrompt` / `stop` through `--plugin-dir`) are left out on
+purpose: cursor-agent 2026.11.22 has only command and prompt hooks (no HTTP,
+no `async`), runs a command hook through its shell transport (PowerShell on
+Windows) and waits for it, and `beforeSubmitPrompt` gates the prompt. Measured
+on Windows 11 (2026-11-29): bare PowerShell start 215 ms, DAEX's hook command
+350 ms direct, 552 ms through PowerShell, so every prompt would wait about
+0.55 s and every turn end another 0.55 s. Cursor's hooks also have no "waiting
+on you" event, so the screen heuristic would stay for approvals anyway. Revisit
+if Cursor adds HTTP or async hooks. The OpenCode, Droid and
+Pi rows are not yet checked in a live TUI.
 
 **Activity detail** (`planning`, `exploring`, `implementing`, `testing`,
 `debugging`, `reviewing`, `shipping`, `monitoring`) is separate from the phase.
@@ -124,7 +226,7 @@ callers and never rejects; `classifyProcessRoles` gives each pid one role
 (Electron, `ade-runtime`, `ade-pty-host`, `provider-agent`, `shell`,
 `unknown`); with nothing active it skips `ps`. `ade.app.getResourceUsage`
 caches 900 ms and may reuse the last `ps` for 10–30 s while trees are far
-below pressure lines; Settings › Health asks `fresh: true`.
+below pressure lines. Settings › Advanced › Service status asks `fresh: true`.
 
 ### Send-or-continue (`sendToSession`)
 
@@ -148,12 +250,23 @@ resume command cannot carry) and `regenerateAgentCliTitle`. See
 
 Never a raw `pty.write(text + "\r")`:
 
-1. `Ctrl-U` + `Ctrl-E` clear partial input.
-2. Bracketed paste (`ESC[200~…ESC[201~`).
-3. 64-byte chunks, 5 ms apart.
-4. `\r` after the provider delay (25 ms default, Codex 180 ms, Cursor 500 ms).
+1. `Ctrl-E` (the End key for Copilot, whose `Ctrl-E` opens a picker before the
+   first message) then `Ctrl-U` clear partial input.
+2. The text. Codex, Muse and Devin always get a bracketed paste
+   (`ESC[200~…ESC[201~`); so does text with a line break or tab for a CLI
+   whose prompt DAEX does not read. Everything else is typed in 64-byte
+   chunks, 5 ms apart.
+3. `\r` as its own keystroke after the CLI's delay (`agentCliSubmitDelayMs`):
+   25 ms after typed text, 100 ms after a paste, 250 ms for Kimi and
+   Antigravity (their paste-burst detectors turn a quick Enter into a line
+   break), 500 ms for Cursor.
 
-Codex is the exception to step 4 (`submitCodexPaste`, `pty/codexPasteSubmit.ts`).
+The stop key is per CLI too (`pty/agentCliKeys.ts`, used by `interruptAgentCli`):
+Esc for most; Esc twice for OpenCode and Devin (Devin's only mid-turn, since
+at an idle prompt it opens the revert picker); Ctrl-C for Cursor, Copilot and
+Grok, where Esc does not stop a turn.
+
+Codex is the exception to step 3 (`submitCodexPaste`, `pty/codexPasteSubmit.ts`).
 On Windows it reads a paste key by key, about 1.5 s for 3 KB, and an Enter
 sent before the paste lands joins it: the prompt stays unsent. So the Enter
 waits until the composer shows the paste (its `[Pasted Content N chars]` chip

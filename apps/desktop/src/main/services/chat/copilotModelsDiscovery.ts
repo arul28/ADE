@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { ModelDescriptor } from "../../../shared/modelRegistry";
+import { copilotAutoTierOptionsFromMetadata } from "../../../shared/copilotAutoTier";
 import { resolveAdeCacheFile } from "../shared/adeCacheFile";
 import { writeTextAtomic } from "../shared/utils";
 import type { Logger } from "../logging/logger";
@@ -81,7 +82,12 @@ function copilotModelDescriptor(model: CopilotModel, id: string): ModelDescripto
   };
 }
 
-export function copilotSdkModelDescriptors(models: readonly unknown[]): ModelDescriptor[] {
+/**
+ * `auto` is the account's Auto metadata from `models.list` (`auto.tiers[]`):
+ * the Auto row carries the profiles this account may pick (Fusion Standard,
+ * High, Max, Intelligence), so the picker never offers a tier the plan refuses.
+ */
+export function copilotSdkModelDescriptors(models: readonly unknown[], auto?: unknown): ModelDescriptor[] {
   const rows: ModelDescriptor[] = [];
   const seen = new Set<string>();
   for (const value of models) {
@@ -92,7 +98,18 @@ export function copilotSdkModelDescriptors(models: readonly unknown[]): ModelDes
     seen.add(id);
     rows.push(copilotModelDescriptor(model, id));
   }
-  return rows.length ? rows : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
+  const descriptors = rows.length ? rows : COPILOT_AUTO_ONLY.map((model) => copilotModelDescriptor(model, "auto"));
+  const autoTiers = copilotAutoTierOptionsFromMetadata(auto);
+  return autoTiers
+    ? descriptors.map((descriptor) => (descriptor.providerModelId === "auto" ? { ...descriptor, copilotAutoTiers: autoTiers } : descriptor))
+    : descriptors;
+}
+
+/** The worker's `models` answer: `{ models, auto }` (an older worker answered the bare list). */
+function copilotModelsAnswer(answer: unknown): { models: unknown[]; auto: unknown } {
+  if (Array.isArray(answer)) return { models: answer, auto: null };
+  const record = answer && typeof answer === "object" ? answer as { models?: unknown; auto?: unknown } : {};
+  return { models: Array.isArray(record.models) ? record.models : [], auto: record.auto ?? null };
 }
 
 /**
@@ -107,7 +124,8 @@ export async function refreshCopilotModelCatalog(args: {
 }): Promise<CopilotModelCatalogCache> {
   const connection = await acquireCopilotSdkConnection(args);
   try {
-    const descriptors = copilotSdkModelDescriptors(await connection.pooled.request<unknown[]>("models"));
+    const answer = copilotModelsAnswer(await connection.pooled.request<unknown>("models"));
+    const descriptors = copilotSdkModelDescriptors(answer.models, answer.auto);
     try {
       return writeCopilotModelCatalogCache(descriptors);
     } catch (error) {
@@ -122,7 +140,8 @@ export async function refreshCopilotModelCatalog(args: {
 /** A saved list younger than this is served without asking Copilot again. */
 export const COPILOT_MODELS_TTL_MS = 6 * 60 * 60_000;
 // 2: context tiers and windows read from `billing.tokenPrices`.
-const COPILOT_MODELS_CACHE_VERSION = 2;
+// 3: the Auto row carries the account's Auto profiles (`copilotAutoTiers`).
+const COPILOT_MODELS_CACHE_VERSION = 3;
 const COPILOT_MODELS_CACHE_FILE = "copilot-model-catalog-cache.json";
 
 export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[] };

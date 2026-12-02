@@ -1,12 +1,13 @@
 /**
- * Codex settings extras: installed plugins from a live app-server runtime.
- * List-only — no marketplace, install, or toggle. Codex 0.156.0 `plugin/list`.
+ * Codex settings extras: installed plugins (`plugin/list`, 0.156) and loaded
+ * hooks (`hooks/list`, 0.172) from a live app-server runtime on the page's
+ * machine. List-only — no marketplace, install, trust or toggle.
  */
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { COLORS, SANS_FONT, SECTION_LABEL_STYLE, outlineButton } from "../../../lanes/laneDesignTokens";
 import { Banner } from "../../../ui/notice";
-import type { AgentChatCodexPlugin } from "../../../../../shared/types";
+import type { AgentChatCodexHook, AgentChatCodexPlugin } from "../../../../../shared/types";
 import type { ProvidersViewContext } from "../types";
 import { useSettingsReadPin } from "../../ProjectCopyScope";
 import { extractError } from "../../../../lib/format";
@@ -35,6 +36,7 @@ export function CodexBody(_props: { ctx: ProvidersViewContext }) {
   pinRef.current = pin;
   const pinKey = pin?.key ?? null;
   const [plugins, setPlugins] = useState<AgentChatCodexPlugin[] | null>(null);
+  const [hooks, setHooks] = useState<AgentChatCodexHook[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -42,9 +44,17 @@ export function CodexBody(_props: { ctx: ProvidersViewContext }) {
     setRefreshing(true);
     setError(null);
     try {
-      setPlugins(await window.ade.agentChat.listCodexPlugins({}, requirePin(pinRef.current)));
+      const target = requirePin(pinRef.current);
+      const [nextPlugins, nextHooks] = await Promise.all([
+        window.ade.agentChat.listCodexPlugins({}, target),
+        // An older brain without the action shows no hooks rather than failing the page.
+        window.ade.agentChat.listCodexHooks?.({}, target).catch(() => []) ?? Promise.resolve([]),
+      ]);
+      setPlugins(nextPlugins);
+      setHooks(nextHooks);
     } catch (err: unknown) {
       setPlugins(null);
+      setHooks(null);
       setError(extractError(err));
     } finally {
       setRefreshing(false);
@@ -111,6 +121,37 @@ export function CodexBody(_props: { ctx: ProvidersViewContext }) {
           ))}
         </ul>
       )}
+      {hooks && hooks.length > 0 ? (
+        <>
+          <div style={{ ...SECTION_LABEL_STYLE, marginTop: 8 }}>Hooks</div>
+          <div style={{ fontSize: 11, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.5 }}>
+            Hooks Codex loaded for that chat. {BRAND.NAME} lists them; trust or change them in Codex.
+          </div>
+          <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 6 }}>
+            {hooks.map((hook) => (
+              <li
+                key={hook.key}
+                title={hook.sourcePath}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  fontSize: 12,
+                  fontFamily: SANS_FONT,
+                  color: COLORS.textPrimary,
+                }}
+              >
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {hook.eventName}{hook.matcher ? ` (${hook.matcher})` : ""}{hook.detail ? ` · ${hook.detail}` : ""}
+                </span>
+                <span style={{ color: COLORS.textMuted, flexShrink: 0 }}>
+                  {hook.enabled ? "on" : "off"} · {hook.source} · {hook.trustStatus}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
     </section>
   );
 }

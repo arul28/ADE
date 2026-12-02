@@ -37,10 +37,17 @@ const TEST_POLICY = {
 } as const;
 const tempDirs: string[] = [];
 
-vi.mock("node:child_process", () => ({
-  fork: (...args: unknown[]) => forkMock(...args),
-  spawnSync: () => ({ status: 0, stdout: "", stderr: "" }),
-}));
+// Partial: modules this one loads bind other exports at import time (git.ts
+// wraps `execFile`), which Windows' import graph reaches. The worker fork and
+// the sync probe are this test's boundary on every OS.
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  return {
+    ...actual,
+    fork: (...args: unknown[]) => forkMock(...args),
+    spawnSync: () => ({ status: 0, stdout: "", stderr: "" }),
+  };
+});
 
 /** A worker response body; `null` means the worker never answers that request type. */
 type WorkerReply = Record<string, unknown> | null;

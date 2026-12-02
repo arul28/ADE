@@ -4550,6 +4550,59 @@ describe("browser sync connection and client", () => {
     expect(client.supportsMacDesktopControl()).toBe(false);
     client.dispose();
   });
+
+  it("keeps hostUpdating across a drop on the same machine, and clears it on disconnect or machine switch", async () => {
+    const storage = new MemoryStorage();
+    const envA = await makeEnvironment(storage, { envId: "env-a" });
+    const envB = await makeEnvironment(storage, { envId: "env-b", hostDeviceId: "host-b" });
+    const relayAccess = { ...signedInRelayAccess, hostDeviceIds: [envA.hostDeviceId, "host-b"] };
+    let answerHelloForNext = true;
+    const script = createSocketFactory((socket, envelope) => {
+      if (envelope.type === "hello" && answerHelloForNext) {
+        socket.serverSend({ type: "hello_ok", requestId: envelope.requestId, payload: helloOk() });
+      }
+    }, { relayReady: true });
+    const client = new AdeSyncClient({ storage, socketFactory: script.factory, document: null });
+    await client.connect(envA.envId, relayAccess);
+
+    // Host announces an install before dropping: survives the drop for reconnect.
+    script.sockets.at(-1)!.serverSend({
+      type: "host_health",
+      payload: {
+        updating: { startedAgoMs: 1_000, targetVersion: "2.0.0", platform: "win32" },
+      },
+    });
+    await flush();
+    expect(client.getHostUpdating()).toMatchObject({ targetVersion: "2.0.0", platform: "win32" });
+
+    script.sockets.at(-1)!.close(1006, "restarting");
+    await flush();
+    expect(client.getHostUpdating()).toMatchObject({ targetVersion: "2.0.0", platform: "win32" });
+
+    // Explicit disconnect (e.g. returning the client to the shared pool) clears it.
+    client.disconnect();
+    expect(client.getHostUpdating()).toBeNull();
+
+    // Switching directly to a different machine without calling disconnect() first
+    // clears the previous machine's announcement before the new hello arrives.
+    await client.connect(envA.envId, relayAccess);
+    script.sockets.at(-1)!.serverSend({
+      type: "host_health",
+      payload: {
+        updating: { startedAgoMs: 500, targetVersion: "2.0.1", platform: "darwin" },
+      },
+    });
+    await flush();
+    expect(client.getHostUpdating()).toMatchObject({ targetVersion: "2.0.1", platform: "darwin" });
+
+    answerHelloForNext = false;
+    const switchPromise = client.connect(envB.envId, relayAccess).catch(() => undefined);
+    await flush();
+    expect(client.getHostUpdating()).toBeNull();
+
+    client.dispose();
+    await switchPromise;
+  });
 });
 
 describe("decodeChatLaunchEventPayload", () => {

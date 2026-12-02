@@ -136,6 +136,7 @@ vi.mock("../remoteRuntime/remoteConnectionPool", () => ({
     subscribeEventsForTarget: remoteSubscribeEventsForTargetMock,
     disconnect: remoteDisconnectMock,
     onHostStorageWait: vi.fn(() => () => {}),
+    onHostUpdatingChange: vi.fn(() => () => {}),
     onEntryConnected: vi.fn(() => () => {}),
     onDialFailed: vi.fn(() => () => {}),
     onEntryEvicted: vi.fn(() => () => {}),

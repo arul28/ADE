@@ -368,6 +368,12 @@ export type CloudKeepAwakeOptions = {
   onIdleFacts?: (facts: CloudIdleFacts) => void;
   /** Each check's moment and busy reasons, for the sustained-CPU watch (`cloudSustainedCpu.ts`). Never throws. */
   sampleCpu?: (at: number, reasons: readonly string[]) => void;
+  /**
+   * A DAEX Cloud Mac's drive care (`cloudMacDriveCare.ts`): each check's busy
+   * reasons, outside the idle sleep's freeze. It starts its own run when the
+   * drive is low; the check never waits for it.
+   */
+  careForDrive?: (reasons: readonly string[]) => unknown;
   fetch?: (url: string, init: { method: string; signal: AbortSignal }) => Promise<{ status: number }>;
   logger?: {
     info(event: string, data?: unknown): void;
@@ -943,6 +949,13 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
         options.sampleCpu?.(at, state.reasons);
       } catch (error) {
         options.logger?.warn("cloud.cpu_sample_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+      if (!freeze) {
+        try {
+          void options.careForDrive?.(state.reasons);
+        } catch (error) {
+          options.logger?.warn("cloud.mac_drive_care_call_failed", { error: error instanceof Error ? error.message : String(error) });
+        }
       }
       emitIdleFacts();
       if (!freeze && await growDiskEarlyIfDue(state)) {

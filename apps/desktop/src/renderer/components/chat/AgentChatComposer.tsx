@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { describeMachineUpdatingDetail, type MachineUpdatingVerdict } from "../../../shared/machineUpdating";
+import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { useAgentChatApi, useChatPaneScope } from "./agentChatApi";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import type { ComposerDraftStore } from "./chatLiveEvents";
@@ -86,7 +88,7 @@ import {
   type ProviderFamily,
   type FastTier,
 } from "../../../shared/modelRegistry";
-import { codexDaybreakProgram } from "../../../shared/codexDaybreak";
+import { codexDaybreakBlocked, codexDaybreakProgram } from "../../../shared/codexDaybreak";
 import { claudeApprovalOptionsOfferSession } from "../../../shared/claudePermissionDialog";
 import {
   composerTriggerForSelection,
@@ -149,6 +151,7 @@ import {
   isHeicAttachment,
   type ActiveTurnSendMode,
   type AgentChatCopilotContextTier,
+  type AgentChatCopilotAutoTier,
 } from "../../../shared/types/chat";
 import { cn } from "../ui/cn";
 import { PendingInputStack, type PendingInputStackEntry } from "./PendingInputStack";
@@ -336,7 +339,7 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
   PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
@@ -461,8 +464,26 @@ const HEIC_CONVERSION_MESSAGES: Record<HeicConversionErrorCode, string> = {
 /** Why an attachment failed, as a person reads it, and whether the link to its machine dropped. */
 type AttachmentError = { text: string; connection: boolean };
 
-/** A dropped or slow link to the machine the file was going to is worth one more try, and nothing to report. */
-function attachmentErrorMessage(error: unknown, filename: string): AttachmentError {
+/** The machine a file was going to, when it reads as installing an update. */
+type AttachmentMachineUpdating = { machineName: string; verdict: Extract<MachineUpdatingVerdict, { updating: true }> } | null;
+
+/** Read when an attachment fails, so the composer does not re-render on every connection change. */
+function attachmentMachineUpdatingNow(
+  binding: OpenProjectBinding | null | undefined,
+  machineLabel: string | null | undefined,
+): AttachmentMachineUpdating {
+  if (binding?.kind !== "remote") return null;
+  const verdict = machineUpdatingVerdictForTargetNow(binding.targetId);
+  if (!verdict.updating) return null;
+  return { machineName: machineLabel?.trim() || binding.runtimeName || "That machine", verdict };
+}
+
+/**
+ * A dropped or slow link to the machine the file was going to is worth one
+ * more try, and nothing to report. A machine installing an update says so
+ * instead of "the connection dropped".
+ */
+function attachmentErrorMessage(error: unknown, filename: string, updating: AttachmentMachineUpdating = null): AttachmentError {
   if (error instanceof AttachmentConversionError) {
     return { text: HEIC_CONVERSION_MESSAGES[error.code], connection: false };
   }
@@ -471,7 +492,12 @@ function attachmentErrorMessage(error: unknown, filename: string): AttachmentErr
   // "Connection was interrupted before ADE could confirm…" is ambiguous, but a
   // retry stages a fresh copy: the worst a landed first try leaves is an
   // unused file on that machine, never a second attachment.
-  if (isConnectionTroubleText(reason)) return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  if (isConnectionTroubleText(reason)) {
+    if (updating) {
+      return { text: `Couldn't attach ${name} — ${describeMachineUpdatingDetail(updating.machineName, updating.verdict)}`, connection: true };
+    }
+    return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  }
   return { text: `Couldn't attach ${name}.${reason ? ` ${reason}` : " Try again."}`, connection: false };
 }
 
@@ -2874,9 +2900,9 @@ function AgentChatComposerImpl({
   onCopilotPermissionModeChange?: (mode: "plan" | "ask" | "assisted" | "auto-edit" | "full-auto") => void;
   copilotContextTier?: AgentChatCopilotContextTier;
   onCopilotContextTierChange?: (modelId: string, tier: AgentChatCopilotContextTier) => void;
-  copilotAutoTier?: "efficiency" | "balance" | "intelligence" | null;
+  copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
-  onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
+  onCopilotAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void;
   musePermissionMode?: AgentChatMusePermissionMode;
   /** Devin's own mode; the picker lists Devin's chat modes, or its terminal modes when `devinPermissionSurface` is "cli". */
   devinPermissionMode?: AgentChatDevinPermissionMode;
@@ -3390,6 +3416,11 @@ function AgentChatComposerImpl({
       // `modes` entirely, so interrupt is the only target left there — the CTO
       // thread cannot stage a message for later.
       : activeTurnSendCapability.modes.find(activeTurnSendModeDispatchable) ?? "queue";
+  // A provider that can only stage the next turn (its profile's steer row)
+  // does not promise a steer.
+  const activeTurnPlaceholder = effectiveActiveTurnSendMode === "queue"
+    ? "Queue a message for the next turn..."
+    : "Steer the active turn...";
   // The split send affordance appears for any provider with at least one wired
   // atomic active-turn delivery handler. Everything else keeps the single queue
   // button.
@@ -3547,6 +3578,10 @@ function AgentChatComposerImpl({
   const attachmentMachineBinding = composerMachineBinding ?? (projectChatPane ? chatRuntimeScope.binding : null);
   const latestComposerMachineBindingRef = useRef(attachmentMachineBinding);
   latestComposerMachineBindingRef.current = attachmentMachineBinding;
+  // Read when an attachment fails: "<machine> is updating" instead of "the
+  // connection dropped" while that machine installs an update.
+  const composerMachineLabelRef = useRef(composerMachineLabel);
+  composerMachineLabelRef.current = composerMachineLabel;
   // Catalog bucket for every model-derived control in this composer (picker
   // rows, availability, thinking levels). Empty only when no machine is known.
   const modelCatalogScopeKey = catalogScopeKey ?? modelRuntimePin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
@@ -4652,7 +4687,7 @@ function AgentChatComposerImpl({
           addedInBatch += 1;
         } catch (error) {
           if (sessionSwitched()) break;
-          const message = attachmentErrorMessage(error, sourceAttachmentName);
+          const message = attachmentErrorMessage(error, sourceAttachmentName, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current));
           if (pendingImage && cancelledPendingImageAttachmentsRef.current.has(pendingImage.id)) {
             cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
             continue;
@@ -4677,7 +4712,7 @@ function AgentChatComposerImpl({
       // Only a retry has a tile to mark; a batch's probe failing reads as before.
       if (sessionSwitched()) return;
       if (!retryPending) throw error;
-      failRetry(attachmentErrorMessage(error, retryPending.name));
+      failRetry(attachmentErrorMessage(error, retryPending.name, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       // After a switch the flag and the retry list belong to the new chat.
       if (!retryPending && !sessionSwitched()) {
@@ -4741,7 +4776,7 @@ function AgentChatComposerImpl({
       if (attachmentSessionEpochRef.current !== ownerEpoch) return;
       // Reading this computer's clipboard failed: nothing to retry with.
       dropPendingImageAttachment(pendingImage.id);
-      setAttachError(attachmentErrorMessage(error, "the clipboard image"));
+      setAttachError(attachmentErrorMessage(error, "the clipboard image", attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       if (attachmentSessionEpochRef.current === ownerEpoch) fileAddInProgressRef.current = false;
       if (clipboardWasEmpty && fallbackFiles?.length) void addFileAttachments(fallbackFiles);
@@ -4816,7 +4851,7 @@ function AgentChatComposerImpl({
         cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
         return;
       }
-      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename), retry);
+      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)), retry);
     }
   };
   const uploadClipboardImageRef = useRef(uploadClipboardImage);
@@ -6728,14 +6763,23 @@ function AgentChatComposerImpl({
   // Only a Codex catalog lists access programs, and only for the signed-in
   // account, so the switch appears where Daybreak can apply. Once on, it stays
   // visible on any Codex model so it can always be turned off again.
+  // Codex 0.172 also says when the account must enroll first, or when the
+  // model has no Daybreak: the switch then shows, off and locked, and says why.
+  const daybreakBlock = codexDaybreak === true ? null : codexDaybreakBlocked(fastModeDescriptor?.daybreakAvailability);
+  const daybreakBlockReason = daybreakBlock?.reason ?? null;
   const daybreakOffered = !parallelChatMode && Boolean(onCodexDaybreakChange)
     && (codexDaybreakProgram(fastModeDescriptor?.cyberAccessPrograms) != null
+      || daybreakBlockReason != null
       || (codexDaybreak === true && fastModeDescriptor?.family === "openai" && sessionProvider === "codex"));
   const daybreakControl = useMemo(
     () => (daybreakOffered && onCodexDaybreakChange
-      ? { active: codexDaybreak === true, onChange: onCodexDaybreakChange }
+      ? {
+          active: codexDaybreak === true,
+          onChange: onCodexDaybreakChange,
+          ...(daybreakBlockReason ? { blocked: codexDaybreakBlocked(daybreakBlockReason) } : {}),
+        }
       : null),
-    [codexDaybreak, daybreakOffered, onCodexDaybreakChange],
+    [codexDaybreak, daybreakBlockReason, daybreakOffered, onCodexDaybreakChange],
   );
 
   /* Where this chat executes.
@@ -7061,11 +7105,13 @@ function AgentChatComposerImpl({
       );
     }
 
+    // Every other provider on OpenCode's permission words (Qwen, Kimi, Grok,
+    // Antigravity, ...) is named as itself.
     return (
       <PermissionModePicker
-        ariaLabel="OpenCode permission mode"
+        ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
         selectedValue={opmUse ?? "edit"}
-        options={withoutPlanning(OPENCODE_PERMISSION_OPTIONS)}
+        options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
       />
@@ -10192,7 +10238,7 @@ function AgentChatComposerImpl({
                     )}>
                       {answer
                         ? answer.placeholder
-                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                     </div>
                   )
                 ) : null}
@@ -10445,7 +10491,7 @@ function AgentChatComposerImpl({
                   data-chat-composer-text=""
                   // A suggestion draws as its own one-line hint: a long placeholder
                   // would wrap, and the field sizes itself to fit it.
-                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   onCopy={handleCopy}

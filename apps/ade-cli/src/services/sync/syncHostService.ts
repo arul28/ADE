@@ -3,12 +3,14 @@ import type { SessionToolUseRecord } from "../../../../desktop/src/main/services
 import { cloudFreezeRefusal } from "../power/cloudDeleteFreeze";
 import { REMOTE_PROJECT_ICON_UPLOAD_MAX_BYTES } from "../../../../desktop/src/shared/projectIcons";
 import { readRecentHostStall } from "../runtime/hostStallRecord";
+import { onHostUpdatingChange, readHostUpdatingState } from "../runtime/hostUpdatingState";
 import {
   onProjectRootStorageWaitChange,
   readProjectRootStorageWait,
 } from "../projects/projectRootAccessMonitor";
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
 import { isClaudePluginUiOnlyMetaEvent } from "../../../../desktop/src/shared/claudePluginUi";
+import { isCopilotShellAuthOnlyMetaEvent } from "../../../../desktop/src/shared/copilotShellAuth";
 import { isThreadCommentsOnlyMetaEvent } from "../../../../desktop/src/shared/threadComments";
 import fs from "node:fs";
 import http from "node:http";
@@ -419,6 +421,11 @@ export {
 const SYNC_EXPORT_VERSION_WINDOW = 250_000;
 /** At most one `sync_peer_changeset_watermarks` write per second per peer. */
 const PEER_WATERMARK_WRITE_THROTTLE_MS = 1_000;
+/**
+ * How long a failed `tailscale serve` (for example "Tailscale is stopped." at
+ * boot) blocks a retry of the same publication from the ordinary refresh paths.
+ */
+const TAILNET_SERVE_FAILURE_RETRY_BACKOFF_MS = 5 * 60_000;
 
 // High-churn / large-row tables the phone never reads (verified against the
 // iOS Database.swift query surface). Excluding them from phone changesets is
@@ -1868,6 +1875,7 @@ export function buildSyncHostHelloOkPayload(args: {
   const mobileCompatibility = evaluateMobileSyncCompatibility(supportedActions);
   const recentHostStall = readRecentHostStall();
   const storageWait = readProjectRootStorageWait();
+  const updating = readHostUpdatingState();
   const actionsDigest = syncCommandRoutingDigest(actions);
   const actionsUnchanged = typeof args.knownCommandRoutingDigest === "string"
     && args.knownCommandRoutingDigest === actionsDigest;
@@ -1914,11 +1922,12 @@ export function buildSyncHostHelloOkPayload(args: {
     ...(args.projectHost ? { projectHost: args.projectHost } : {}),
     // Only while there is something to say: a device that reconnects after
     // this machine froze learns why instead of blaming its network.
-    ...(recentHostStall || storageWait
+    ...(recentHostStall || storageWait || updating
       ? {
         hostHealth: {
           ...(recentHostStall ? { lastStall: recentHostStall } : {}),
           ...(storageWait ? { storageWait } : {}),
+          ...(updating ? { updating } : {}),
         },
       }
       : {}),
@@ -3443,6 +3452,12 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   // the exact per-node listener (`serve --tcp=<port> off`) instead of a constant.
   let tailnetServePort: number | null = null;
   let tailnetServeLastFailureSignature: string | null = null;
+  // When and how the last `tailscale serve` failed. A failure is not final:
+  // Tailscale that was stopped at boot starts later, so after a backoff the
+  // existing refresh paths may try the same signature again. A missing CLI
+  // (ENOENT) stays final until something forces a retry.
+  let tailnetServeLastFailureAtMs: number | null = null;
+  let tailnetServeLastFailureCode: string | null = null;
   let tailnetServePublishSequence = 0;
   let tailnetServeActivePublishToken = 0;
   let discoveryEnabled = args.discoveryEnabled !== false;
@@ -4702,11 +4717,22 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     }, 0);
   };
 
+  /**
+   * Whether a remembered `tailscale serve` failure may be retried for the same
+   * signature: never for a missing CLI, otherwise once the backoff has passed.
+   * Checked only when a refresh already runs; it adds no timer of its own.
+   */
+  const tailnetServeFailureRetryDue = (): boolean => {
+    if (tailnetServeLastFailureCode === "ENOENT") return false;
+    if (tailnetServeLastFailureAtMs == null) return true;
+    return Date.now() - tailnetServeLastFailureAtMs >= TAILNET_SERVE_FAILURE_RETRY_BACKOFF_MS;
+  };
+
   const publishTailnetDiscovery = (
     port: number,
     options?: { force?: boolean },
-  ): void => {
-    if (disposed) return;
+  ): Promise<void> => {
+    if (disposed) return Promise.resolve();
     if (!discoveryEnabled) {
       void unpublishTailnetDiscovery();
       updateTailnetDiscoveryStatus({
@@ -4718,7 +4744,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         error: "Tailnet discovery is disabled for this background project context.",
         stderr: null,
       });
-      return;
+      return Promise.resolve();
     }
     if (!shouldAttemptTailnetServiceAdvertise()) {
       updateTailnetDiscoveryStatus({
@@ -4730,7 +4756,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         error: `Tailscale Serve discovery is not available in this ${BRAND.NAME} process.`,
         stderr: null,
       });
-      return;
+      return Promise.resolve();
     }
     const cli = resolveTailscaleCliPath();
     // Plain per-node `tailscale serve` on the REAL dynamic socket port. The
@@ -4744,8 +4770,14 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     // tailnet-facing port stays the sync port either way.
     const targetPort = sharedListener?.getLoopbackPort() ?? port;
     const signature = `serve:${port}->${targetPort}`;
-    if (tailnetServeSignature === signature && !options?.force) return;
-    if (tailnetServeLastFailureSignature === signature && !options?.force) return;
+    if (tailnetServeSignature === signature && !options?.force) return Promise.resolve();
+    if (
+      tailnetServeLastFailureSignature === signature
+      && !options?.force
+      && !tailnetServeFailureRetryDue()
+    ) {
+      return Promise.resolve();
+    }
     const publishToken = ++tailnetServePublishSequence;
     tailnetServeActivePublishToken = publishToken;
     tailnetServeSignature = signature;
@@ -4766,10 +4798,12 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       `--tcp=${port}`,
       target,
     ];
-    void enqueueTailscaleServe(() => execFileAsync(cli, cliArgs, { timeout: 10_000, windowsHide: true, killSignal: "SIGKILL" }))
+    return enqueueTailscaleServe(() => execFileAsync(cli, cliArgs, { timeout: 10_000, windowsHide: true, killSignal: "SIGKILL" }))
       .then(({ stdout, stderr }) => {
         if (tailnetServeActivePublishToken !== publishToken) return;
         tailnetServeLastFailureSignature = null;
+        tailnetServeLastFailureAtMs = null;
+        tailnetServeLastFailureCode = null;
         const stdoutText = stdout.trim();
         const stderrText = stderr.trim();
         const outputText = [stdoutText, stderrText].filter(Boolean).join("\n");
@@ -4804,6 +4838,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         tailnetServeLastFailureSignature = signature;
         const errorMessage = error instanceof Error ? error.message : String(error);
         const code = (error as NodeJS.ErrnoException | null | undefined)?.code ?? null;
+        tailnetServeLastFailureAtMs = Date.now();
+        tailnetServeLastFailureCode = typeof code === "string" ? code : null;
         const stderr = typeof (error as { stderr?: unknown })?.stderr === "string"
           ? String((error as { stderr?: string }).stderr).trim()
           : null;
@@ -5100,7 +5136,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       ? sharedListener.getLoopbackPort() != null
       : loopbackValidationStatus.port === port && loopbackValidationStatus.loopbackAdeValidated;
     if (localRouteReady) {
-      publishTailnetDiscovery(port, { force: options?.forceTailnet });
+      void publishTailnetDiscovery(port, { force: options?.forceTailnet });
     } else if (tailnetServePort != null) {
       await unpublishTailnetDiscovery();
     }
@@ -6009,14 +6045,22 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   // A project folder that stops (or starts) answering is news to every device
   // at once. Its own message, read from no database: the folder that stopped
   // answering may hold this host's project, and then a status build fails.
-  const stopStorageWaitListener = onProjectRootStorageWaitChange(() => {
+  // An update install is the same kind of news: every device learns the
+  // machine is about to go away on purpose before its link drops. Both live
+  // fields ride every push, so a device that missed one push still converges.
+  const broadcastHostHealth = (): void => {
     if (disposed) return;
-    const payload: SyncHostHealth = { storageWait: readProjectRootStorageWait() };
+    const payload: SyncHostHealth = {
+      storageWait: readProjectRootStorageWait(),
+      updating: readHostUpdatingState(),
+    };
     for (const peer of peers) {
       if (!peer.authenticated || peer.ws.readyState !== WebSocket.OPEN) continue;
       send(peer.ws, "host_health", payload);
     }
-  });
+  };
+  const stopStorageWaitListener = onProjectRootStorageWaitChange(broadcastHostHealth);
+  const stopHostUpdatingListener = onHostUpdatingChange(broadcastHostHealth);
 
   /**
    * `periodic` is the 5 s timer. It paces relay peers: a frame through the
@@ -6558,6 +6602,9 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     // draws it, and a mod can redraw five times a second: sent here, each
     // snapshot would take a replay slot from transcript events.
     if (isClaudePluginUiOnlyMetaEvent(event.event)) return;
+    // A shell password prompt is live state for the person's window, answered
+    // by the chat's pin. It never enters the replay buffer a phone reads.
+    if (isCopilotShellAuthOnlyMetaEvent(event.event)) return;
     // Record unconditionally (even with no subscribed peers) so the replay
     // buffer can cover events that happened while a phone was disconnected.
     const seq = recordChatEventSeq(event);
@@ -9872,6 +9919,36 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       setLocalActiveLanePresence(laneIds);
     },
 
+    /**
+     * Run `tailscale serve` again now and wait for it. For the reachability
+     * check: when Tailscale is running but this host's publication is not, a
+     * stale failure (Tailscale was stopped at boot) is retried here instead of
+     * waiting for the next refresh. A no-op without a listening port or once
+     * disposed, when the loopback listener fails its fresh check, and while
+     * the local route is not ready (the publish path would withhold Tailscale
+     * then anyway).
+     */
+    async retryTailnetDiscovery(): Promise<void> {
+      if (disposed) return;
+      const port = getListeningPort();
+      if (port == null) return;
+      // Re-validate the loopback listener first, as `refreshLanDiscovery`
+      // does: a program that took the port since must never get tailnet
+      // traffic from a forced serve. A shadowed port withholds Tailscale.
+      try {
+        await validateListeningPort(port, { force: true });
+      } catch (error) {
+        if (sharedListener && isLoopbackShadowedError(error)) void sharedListener.healNow();
+        return;
+      }
+      if (disposed || getListeningPort() !== port) return;
+      const localRouteReady = sharedListener
+        ? sharedListener.getLoopbackPort() != null
+        : loopbackValidationStatus.port === port && loopbackValidationStatus.loopbackAdeValidated;
+      if (!localRouteReady) return;
+      await publishTailnetDiscovery(port, { force: true });
+    },
+
     refreshLanDiscovery(options?: { forceLan?: boolean; forceTailnet?: boolean }): void {
       const port = getListeningPort();
       if (port != null) {
@@ -10113,6 +10190,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       // Routed streams listen on other projects' runtimes, which outlive this host.
       terminalStreams.releaseAll();
       stopStorageWaitListener();
+      stopHostUpdatingListener();
       // Never dispose a shared listener's registry: it outlives this host and
       // still serves the next project's uploads.
       if (ownsAttachmentUploadRegistry) attachmentUploads.dispose();

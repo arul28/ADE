@@ -9,6 +9,7 @@
  * buildSessionIntelligenceModelCandidates). Settings pickers are not part of it.
  */
 import { tailTextAtCodePoint } from "../../../shared/codePointText";
+import { isFreeModelId } from "../../../shared/freeModels";
 import {
   adeBackgroundUtilityProvider,
   adeBackgroundUtilityProviderFromToolType,
@@ -16,7 +17,17 @@ import {
   backgroundUtilityModelId,
 } from "../../../shared/backgroundUtilityModel";
 import {
+  acpRegistryIdFor,
+  decodeOpenCodeRegistryId,
+  decodePiRegistryId,
+  encodePiRegistryId,
+  getDefaultModelDescriptor,
+  getModelById,
+  isLiveModelProviderGroup,
+  liveCatalogModelIds,
+  openCodeRegistryIdFor,
   resolveModelDescriptor,
+  resolveModelDescriptorForProvider,
   resolveProviderGroupForModel,
   type ModelDescriptor,
   type ModelProviderGroup,
@@ -33,12 +44,55 @@ export const MAX_NAMING_WORDS = 6;
 
 export const AUTO_TITLE_SYSTEM_PROMPT = `You title software development chat sessions.
 Return only the title text.
+- Name the work the user's request asks for. Never describe these instructions, the user, or the request itself ("The user asked for…").
 - Aim for 2 to ${MAX_NAMING_WORDS} words. This is a guideline, not a hard limit: a slightly longer title is far better than no title.
 - Focus on the task, feature, bug, or deliverable.
 - Never start with Completed, Complete, Done, Finished, Resolved, or Success.
 - No quotes.
 - No emoji.
 - No trailing punctuation.`;
+
+/**
+ * A naming model's answer that talks about the request instead of naming the
+ * work ("The user asked for only a title string for the", "Here is a title",
+ * "Sure, ..."), or one built from DAEX's own launch guidance ("DAEX
+ * Environment Initialization") when the person never wrote the word, or a
+ * harness's own limit text an OpenCode model echoed ("Maximum steps for this
+ * agent have been reached"). Never a title: the caller tries the next model
+ * or keeps the title it has.
+ */
+const NAMING_META_REPLY = /^(?:the user\b|user (?:asked|wants|requested)\b|here(?:'s| is| are)\b|sure,|certainly\b|i (?:can(?:not|'t)?|will|would|'ll|am|'m)\b|as an ai\b|title\s*:)|\b(?:title string|only a title|the user asked|the user wants|the request asks|max(?:imum)? (?:number of )?steps)\b/iu;
+const BRAND_WORD = /\b(?:daex|ade)\b/iu;
+
+const MODEL_CONTROL_MARKUP = [
+  // Special tokens: `<｜tool▁call▁begin｜>` (fullwidth bars), `<|im_start|>`.
+  /<[|｜][^<>]{0,80}?[|｜]>/u,
+  /\[\/?(?:INST|SYS|TOOL_CALLS|TOOL_RESULTS|AVAILABLE_TOOLS)\]/u,
+  /<<\/?SYS>>/u,
+  // Tool-call and reasoning tags a model's raw output carries.
+  /<\/?(?:tool_calls?|tool_response|tool_result|function_calls?|function_results?|invoke|parameter|think|thinking|antml:[\w-]+)(?:\s[^<>]*)?\/?>/iu,
+  // SentencePiece's word mark, which only raw token text holds.
+  /▁/u,
+];
+
+/**
+ * Whether a title candidate is a model's raw output rather than words: it
+ * holds special tokens, tool-call tags or SentencePiece marks. A failed turn
+ * (Cursor on quota) left "<｜tool▁call▁begin｜> AskQuestion" where a title is
+ * read from. Such text names nothing, so it is never a title, not even with
+ * the markup cut out. Angle-bracket words a person writes (`<Button>`) are
+ * not markup.
+ */
+export function hasModelControlMarkup(raw: string): boolean {
+  return MODEL_CONTROL_MARKUP.some((pattern) => pattern.test(raw));
+}
+
+export function isNamingMetaReply(title: string, personText?: string | null): boolean {
+  const text = title.trim();
+  if (!text) return false;
+  if (NAMING_META_REPLY.test(text)) return true;
+  return BRAND_WORD.test(text) && personText != null && !BRAND_WORD.test(personText);
+}
 
 const SESSION_METADATA_JSON_INSTRUCTION =
   `Return strict JSON only with exactly these string fields: {"chatTitle":"...","laneName":"...","statusLine":"..."}.`;
@@ -59,11 +113,12 @@ const SESSION_METADATA_STATUS_RULES = `statusLine — what is currently being do
 - Derive this only from the latest assistant output (the last two or three paragraphs of what the agent just said or did).
 - A concise current progress or outcome line, at most 72 characters and ideally ${MAX_NAMING_WORDS} words or fewer.
 - State only what that latest output supports. Never invent a completion, blocker, test result, or decision.
+- When that output does not show clearly what the agent did or is doing, return an empty string. Never write about missing context, your own uncertainty, or reviewing the output.
 - No quotes, emoji, or trailing punctuation.`;
 
 export const SESSION_METADATA_SYSTEM_PROMPT = `You name the visible metadata for a software development chat in DAEX.
 ${SESSION_METADATA_JSON_INSTRUCTION}
-Always fill all three fields. Current metadata is context only; the user's explicit regenerate choice permits replacing it.
+Always fill chatTitle and laneName; statusLine may be empty, as its rules say. Current metadata is context only; the user's explicit regenerate choice permits replacing it.
 
 ${SESSION_METADATA_TITLE_RULES}
 
@@ -533,6 +588,48 @@ export function cheaperSameRouteModelId(
 }
 
 /**
+ * An OpenCode chat or CLI on one of OpenCode's free models. The free tier
+ * allows few extra calls: its helper calls (title, summary, suggestion) were
+ * refused with 429 while the turns on the same model ran (live pass 20).
+ */
+export function isFreeOpenCodeHelperModel(
+  provider: string | null | undefined,
+  modelRef: string | null | undefined,
+): boolean {
+  if (provider?.trim() !== "opencode") return false;
+  const ref = modelRef?.trim();
+  if (!ref) return false;
+  return isFreeModelId(resolveModelDescriptor(ref)?.id ?? ref);
+}
+
+/**
+ * The helper model for an OpenCode chat or CLI on a free model: the cheapest
+ * priced, non-free model a provider the person connected to OpenCode serves
+ * (the same upstream first), never a costly one. Null when none is connected:
+ * the helpers are skipped and the chat keeps its deterministic title.
+ */
+function cheapestPaidOpenCodeModelId(
+  availableModels: ModelDescriptor[],
+  sessionModelRef: string | null | undefined,
+): string | null {
+  const current = sessionModelRef?.trim() ? resolveModelDescriptor(sessionModelRef.trim()) : null;
+  let best: ModelDescriptor | null = null;
+  let bestSameUpstream = false;
+  for (const candidate of availableModels) {
+    if (candidate.deprecated || !hasCostSignal(candidate)) continue;
+    if (candidate.inputPricePer1M === 0 || candidate.costTier === "high" || candidate.costTier === "very_high") continue;
+    if (resolveProviderGroupForModel(candidate) !== "opencode" || isFreeModelId(candidate.id)) continue;
+    if (!backgroundUtilityModelAllowed(candidate.id)) continue;
+    const sameUpstream = (candidate.openCodeProviderId ?? null) === (current?.openCodeProviderId ?? null);
+    if (!best || (sameUpstream && !bestSameUpstream) || (sameUpstream === bestSameUpstream && isCheaperModel(candidate, best))) {
+      best = candidate;
+      bestSameUpstream = sameUpstream;
+    }
+  }
+  return best?.id ?? null;
+}
+
+/**
  * Session intelligence runs on a model from the vendor the chat already talks
  * to: the cheap helper for a Claude, Codex, or Cursor chat (Haiku, Luna,
  * Composer). For every other provider it is the cheapest model the same
@@ -540,7 +637,9 @@ export function cheaperSameRouteModelId(
  * own model behind it, or the chat's own model alone when nothing cheaper is
  * known. A chat's content never goes to another vendor; when the calls fail
  * the caller keeps its deterministic title, and the agent renames the chat or
- * lane itself.
+ * lane itself. An OpenCode chat on a free model runs its helpers on a cheap
+ * paid model of a provider connected to the same OpenCode, or none at all
+ * (`isFreeOpenCodeHelperModel`): the free tier refused them with 429.
  */
 export function buildSessionIntelligenceModelCandidates(args: {
   availableModels: ModelDescriptor[];
@@ -562,9 +661,153 @@ export function buildSessionIntelligenceModelCandidates(args: {
   const preferred = [args.sessionModelId, args.sessionModel];
   const pool = withSessionModelDescriptors(args.availableModels, preferred);
   const own = buildNamingModelCandidates({ availableModels: pool, preferred }).slice(0, 1);
+  const ownRef = own[0] ?? args.sessionModelId ?? args.sessionModel;
+  // An ADE Free Models chat keeps its own rule below (no helper at all).
+  if (backgroundUtilityModelAllowed(ownRef) && isFreeOpenCodeHelperModel(args.provider, ownRef)) {
+    const paid = cheapestPaidOpenCodeModelId(args.availableModels, ownRef);
+    return paid ? [paid] : [];
+  }
   const cheaper = cheaperSameRouteModelId(args.availableModels, args.provider, own[0] ?? args.sessionModelId ?? args.sessionModel);
-  // An ADE Free Models chat has no helper model: it keeps its deterministic title.
-  return (cheaper ? [cheaper, ...own] : own).filter(backgroundUtilityModelAllowed);
+  // An ADE Free Models chat has no helper model: it keeps its deterministic
+  // title. Nor does a helper run on an OpenCode free model a paid chat's
+  // route also serves: the cheapest same-route model is often one.
+  return (cheaper ? [cheaper, ...own] : own)
+    .filter(backgroundUtilityModelAllowed)
+    .filter((id) => !isFreeOpenCodeHelperModel(args.provider, id));
+}
+
+/** Split `provider/model` at its first slash; null when either side is empty. */
+function splitProviderModel(raw: string): { provider: string; model: string } | null {
+  const slash = raw.indexOf("/");
+  if (slash <= 0 || slash >= raw.length - 1) return null;
+  const provider = raw.slice(0, slash).trim();
+  const model = raw.slice(slash + 1).trim();
+  return provider && model ? { provider, model } : null;
+}
+
+/**
+ * The registry id of the model a provider CLI launched with. A CLI's launch
+ * config holds the model in the CLI's own words: OpenCode's `provider/model`
+ * (`opencode/deepseek-v4.1-flash-free`, `opencode-go/beam-free`), Pi's
+ * `provider/model`, Grok's `grok-4.5`, or DAEX's provider name in front
+ * (`grok/grok-4.5`, `copilot/auto`). Those are not registry ids, and a helper
+ * call on one failed with "Unknown model" (live pass 19) or ran a different
+ * descriptor than the CLI. Null when the model is not this provider's: a
+ * helper never runs a CLI's text on another vendor.
+ */
+export function cliLaunchModelRegistryId(
+  provider: ModelProviderGroup,
+  launchModel: string | null | undefined,
+): string | null {
+  const raw = launchModel?.trim();
+  if (!raw) return null;
+  const ownedBy = (id: string | null | undefined): string | null => {
+    if (!id) return null;
+    const descriptor = resolveModelDescriptor(id);
+    return descriptor && resolveProviderGroupForModel(descriptor) === provider ? descriptor.id : null;
+  };
+  if (provider === "opencode") {
+    // `opencode/<provider>/<model>` is already a registry id; anything else is
+    // OpenCode's own `<provider>/<model>`.
+    if (decodeOpenCodeRegistryId(raw)) return ownedBy(raw);
+    const split = splitProviderModel(raw);
+    return split ? ownedBy(openCodeRegistryIdFor(split.provider, split.model)) : null;
+  }
+  if (provider === "pi") {
+    if (decodePiRegistryId(raw)) return ownedBy(raw);
+    const split = splitProviderModel(raw);
+    if (!split || split.provider.includes("/")) return null;
+    try {
+      return ownedBy(encodePiRegistryId("default", split.provider, split.model));
+    } catch {
+      return null;
+    }
+  }
+  // DAEX's provider name in front (`grok/`, `copilot/`, `devin/`) is no part
+  // of the CLI's id; a registry family prefix (`xai/`) is the row's own id.
+  const split = splitProviderModel(raw);
+  const bare = split?.provider.toLowerCase() === provider ? split.model : null;
+  for (const ref of [raw, bare]) {
+    const owned = ref ? ownedBy(resolveModelDescriptorForProvider(ref, provider)?.id) : null;
+    if (owned) return owned;
+  }
+  // An ACP or SDK model no live list has named yet: `<family>/<id>` is the
+  // row the provider's catalog would give it.
+  if (isLiveModelProviderGroup(provider)) {
+    return ownedBy(getModelById(acpRegistryIdFor(provider, bare ?? raw))?.id);
+  }
+  return null;
+}
+
+/** Providers that route several vendors: with no model named, DAEX cannot know which one the CLI runs. */
+const MULTI_VENDOR_CLI_PROVIDERS: ReadonlySet<ModelProviderGroup> = new Set<ModelProviderGroup>(["opencode", "pi"]);
+
+/**
+ * A provider's cheap model that its helper calls are known to run on, in the
+ * CLI's own words. Devin's chat helpers ran on SWE-2 Flash Medium on an
+ * account whose default (Adaptive) needs Pro (live pass 20).
+ */
+const CLI_HELPER_CHEAP_MODEL: Partial<Record<ModelProviderGroup, string>> = {
+  devin: "swe-2-flash-medium",
+};
+
+/** Providers whose default model a plan can lock, so a helper never falls back to it. */
+const PLAN_GATED_DEFAULT_PROVIDERS: ReadonlySet<ModelProviderGroup> = new Set<ModelProviderGroup>(["devin"]);
+
+function hasCostSignal(descriptor: ModelDescriptor): boolean {
+  return descriptor.inputPricePer1M != null || descriptor.billingMultiplier != null || descriptor.costTier != null;
+}
+
+/**
+ * The model a CLI's helper runs on when the CLI named none: the provider's
+ * known cheap model or its cheapest priced model, when the account's live
+ * list names it, else its default (what the CLI runs with no `--model`, on
+ * the same account) unless a live list leaves it out or a plan can lock it
+ * (Devin). A provider with no live list (Droid) keeps its default. Null when
+ * nothing is known to be available; the caller skips the helper with a log
+ * line.
+ */
+function availableCliHelperFallbackModelId(provider: ModelProviderGroup): string | null {
+  if (!isLiveModelProviderGroup(provider)) return getDefaultModelDescriptor(provider)?.id ?? null;
+  const listed = liveCatalogModelIds(provider);
+  const known = cliLaunchModelRegistryId(provider, CLI_HELPER_CHEAP_MODEL[provider]);
+  if (known && listed.has(known)) return known;
+  let cheapest: ModelDescriptor | null = null;
+  for (const id of listed) {
+    const descriptor = resolveModelDescriptor(id);
+    if (!descriptor || descriptor.deprecated || !hasCostSignal(descriptor)) continue;
+    if (resolveProviderGroupForModel(descriptor) !== provider) continue;
+    if (!cheapest || isCheaperModel(descriptor, cheapest)) cheapest = descriptor;
+  }
+  if (cheapest) return cheapest.id;
+  if (PLAN_GATED_DEFAULT_PROVIDERS.has(provider)) return null;
+  const fallback = getDefaultModelDescriptor(provider)?.id ?? null;
+  return fallback && (!listed.size || listed.has(fallback)) ? fallback : null;
+}
+
+/**
+ * The helper model for a provider CLI's title, as for that provider's chats
+ * (`buildSessionIntelligenceModelCandidates`): the cheap helper for Claude,
+ * Codex and Cursor; otherwise the model the CLI launched with, or a model the
+ * account is known to have (`availableCliHelperFallbackModelId`). Never a
+ * default the account may lack. Empty for an OpenCode or Pi CLI with no model
+ * named, or when no model is known to be available.
+ */
+export function buildCliHelperModelCandidates(args: {
+  provider: ModelProviderGroup | null | undefined;
+  launchModels: Array<string | null | undefined>;
+}): string[] {
+  const provider = args.provider;
+  if (!provider) return [];
+  let sessionModelId: string | null = null;
+  for (const launchModel of args.launchModels) {
+    sessionModelId = cliLaunchModelRegistryId(provider, launchModel);
+    if (sessionModelId) break;
+  }
+  if (!sessionModelId && !MULTI_VENDOR_CLI_PROVIDERS.has(provider) && !adeBackgroundUtilityProvider(provider)) {
+    sessionModelId = availableCliHelperFallbackModelId(provider);
+  }
+  return buildSessionIntelligenceModelCandidates({ availableModels: [], provider, sessionModelId });
 }
 
 export type NamingAttemptFailure = {

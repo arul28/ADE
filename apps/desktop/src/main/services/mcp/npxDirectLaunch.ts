@@ -33,6 +33,7 @@ import path from "node:path";
 
 import { getPathEnvKey, getPathEnvValue, resolveExecutableFromKnownLocations } from "../ai/cliExecutableResolver";
 import { readJson } from "./mcpProviderConfigScan";
+import { isPathEnvKey } from "./pathEnvKey";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org/";
 /** A registry answer older than this is checked again in the background. */
@@ -284,7 +285,7 @@ export function withDirectLaunchEnv(
   direct: NpxDirectCommand,
 ): Record<string, string> {
   const isPathKey = process.platform === "win32"
-    ? (key: string) => key.toUpperCase() === "PATH"
+    ? isPathEnvKey
     : (key: string) => key in direct.env;
   const kept = Object.entries(serverEnv ?? {}).filter(([key]) => !isPathKey(key));
   return { ...Object.fromEntries(kept), ...direct.env };

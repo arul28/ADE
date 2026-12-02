@@ -73,7 +73,7 @@ describe("Cursor SDK policy", () => {
     ],
     [
       { cursorModeId: "full-auto" },
-      { chatMode: "agent", approvalPolicy: "never", fullAuto: true, hardGuards: true, autoReview: false },
+      { chatMode: "agent", approvalPolicy: "never", fullAuto: true, hardGuards: false, autoReview: false },
       { mode: "agent", autoReview: false },
     ],
     // An explicit Cursor clear must not resurrect an OpenCode full-auto value.
@@ -111,6 +111,12 @@ describe("Cursor SDK policy", () => {
     ["agent", "shell", { command: "npm test" }, "ask", null],
     ["agent", "write", { path: ".ade/secrets/key.json" }, "deny", "protected"],
     ["full-auto", "shell", { command: "npm install", cwd: LANE }, "allow", null],
+    // Full access has no lane guard and no secrets fence.
+    ["full-auto", "write", { path: ".ade/secrets/key.json" }, "allow", null],
+    // Shells and wrappers whose command stays in the lane pass the guard.
+    ["agent", "shell", { command: "env FOO=1 nice -n 5 bash -o pipefail -c \"npm test\"", cwd: LANE }, "ask", null],
+    ["agent", "shell", { command: "pwsh -NoProfile -ExecutionPolicy Bypass -Command \"npm test\"", cwd: LANE }, "ask", null],
+    ["agent", "shell", { command: `pwsh -EncodedCommand ${Buffer.from("npm test", "utf16le").toString("base64")}`, cwd: LANE }, "ask", null],
     // Read-only modes deny side effects, and do not special-case model-visible planning tools.
     ["plan", "write", { path: "src/app.ts", content: "x" }, "deny", null],
     ["plan", "TodoWrite", { todos: [{ content: "Inspect wiring", status: "in_progress" }] }, "deny", null],
@@ -142,13 +148,33 @@ describe("Cursor SDK policy", () => {
       "echo ok > /tmp/ade-outside.txt",
       "cat ~/.aws/credentials",
       "cat $HOME/.aws/credentials",
+      // A quoted `-c` command is a command line of its own.
+      'bash -c "cat /etc/passwd"',
+      "sh -lc 'cat ~/.aws/credentials'",
+      'zsh -e -c "cd .. && ls"',
+      'npm test && bash -c "bash -c \'cat /etc/passwd\'"',
+      // Shell options that take a value come before `-c`.
+      'bash -o pipefail -c "cat /etc/passwd"',
+      "bash +O extglob --rcfile x.rc -c 'cat /etc/passwd'",
+      // Wrappers run the command after them.
+      'env -u BAR FOO=1 bash -c "cat /etc/passwd"',
+      'nice -n 10 sh -c "cat /etc/passwd"',
+      'nohup time -p bash -c "cat /etc/passwd"',
+      'command exec -a x bash -c "cat /etc/passwd"',
+      "env -S \"bash -c 'cat /etc/passwd'\"",
+      // PowerShell's command text, plain or encoded; an encoding it cannot read is refused.
+      'pwsh -NoProfile -Command "Get-Content /etc/passwd"',
+      'powershell.exe -ExecutionPolicy Bypass -c "Get-Content ~/.aws/credentials"',
+      `pwsh -NoLogo -EncodedCommand ${Buffer.from("Get-Content /etc/passwd", "utf16le").toString("base64")}`,
+      "pwsh -e not-base64",
     ].map((command) => ["shell", { command }] as const),
     // Hook payloads whose input is a raw command string.
     ["shell", "cd /etc && cat /etc/passwd"],
     // A shell cwd outside the lane, with otherwise safe command text.
     ["shell", { command: "npm test", cwd: "/tmp/outside-lane" }],
-  ] as const)("denies lane escapes even in full-auto: %s %j", (toolName, toolInput) => {
-    expect(decide("full-auto", toolName, toolInput, { userHomeDir: "/Users/admin" }).decision).toBe("deny");
+  ] as const)("denies lane escapes below Full access and allows them at Full access: %s %j", (toolName, toolInput) => {
+    expect(decide("agent", toolName, toolInput, { userHomeDir: "/Users/admin" }).decision).toBe("deny");
+    expect(decide("full-auto", toolName, toolInput, { userHomeDir: "/Users/admin" }).decision).toBe("allow");
   });
 
   it.each([
@@ -162,7 +188,7 @@ describe("Cursor SDK policy", () => {
     "date\nade chat note /ship",
     'daex chat note "/ship"',
   ])("allows a slash command in an ade prompt: %s", (command) => {
-    expect(decide("full-auto", "shell", { command }).decision).toBe("allow");
+    expect(decide("agent", "shell", { command }).decision).toBe("ask");
   });
 
   it.each([
@@ -177,7 +203,7 @@ describe("Cursor SDK policy", () => {
     'ade chat note "/ship $(cat /etc/passwd)"',
     'ade chat scheduled-work create --prompt "/ship /etc/passwd"',
   ])("still denies a real path inside an ade prompt: %s", (command) => {
-    expect(decide("full-auto", "shell", { command }).decision).toBe("deny");
+    expect(decide("agent", "shell", { command }).decision).toBe("deny");
   });
 
   // The guard deliberately leaves backslash tokens alone on POSIX, where `\` is
@@ -192,11 +218,21 @@ describe("Cursor SDK policy", () => {
       ["type %USERPROFILE%\\.ssh\\id_rsa", "outside the active lane"],
       ["Get-Content $env:USERPROFILE\\.aws\\credentials", "outside the active lane"],
       ["type .ade\\secrets\\token", "protected by DAEX"],
+      // cmd's switches are not paths, but every path in the command it runs is.
+      ["cmd /c type \\Windows\\win.ini", "outside the active lane"],
+      ["cmd.exe /s /c type /etc/passwd", "outside the active lane"],
+      ["cmd /c \"type C:\\Windows\\win.ini\"", "outside the active lane"],
+      ["cmd /q /k \"cd .. && type secret.txt\"", "outside the active lane"],
+      ["cmd /c /etc/passwd", "outside the active lane"],
+      ["cmd /etc/passwd", "outside the active lane"],
     ];
     for (const [command, reason] of cases) {
-      const result = decide("full-auto", "shell", { command }, { laneRoot, userHomeDir });
-      expect(result.decision).toBe("deny");
+      const result = decide("agent", "shell", { command }, { laneRoot, userHomeDir });
+      expect(result.decision, command).toBe("deny");
       expect(result.reason).toContain(reason);
+    }
+    for (const command of ["cmd /c dir", "cmd.exe /d /s /c \"npm test\"", "CMD /V:ON /C echo ok && cmd /k ver"]) {
+      expect(decide("agent", "shell", { command }, { laneRoot, userHomeDir }).decision, command).toBe("ask");
     }
   });
 
@@ -216,7 +252,7 @@ describe("Cursor SDK policy", () => {
 
     const support = (...parts: string[]) => path.join(userHomeDir, ".cursor", "projects", ...parts);
     const run = (toolName: string, toolInput: unknown) =>
-      decide("full-auto", toolName, toolInput, { laneRoot, userHomeDir }).decision;
+      decide("agent", toolName, toolInput, { laneRoot, userHomeDir }).decision;
     expect(run("read", { path: support(slug, "agent-transcripts", "run.jsonl") })).toBe("allow");
     expect(run("glob", { pattern: "*.json", targetDirectory: support(slug, "terminals") })).toBe("allow");
     expect(run("write", { path: support(slug, "agent-transcripts", "run.jsonl") })).toBe("deny");
@@ -238,13 +274,13 @@ describe("Cursor SDK policy", () => {
       fs.writeFileSync(outside, "secret");
 
       const withShim = { laneRoot, agentSkillDirs: [shimRoot] };
-      expect(decide("full-auto", "read", { path: skillFile }, withShim).decision).toBe("allow");
+      expect(decide("agent", "read", { path: skillFile }, withShim).decision).toBe("allow");
       // A session that was never given the shim keeps the old denial.
-      expect(decide("full-auto", "read", { path: skillFile }, { laneRoot }).decision).toBe("deny");
+      expect(decide("agent", "read", { path: skillFile }, { laneRoot }).decision).toBe("deny");
       // Read-only: the shim is ADE's copy, not a scratch directory.
-      expect(decide("full-auto", "write", { path: skillFile, contents: "x" }, withShim).decision).toBe("deny");
+      expect(decide("agent", "write", { path: skillFile, contents: "x" }, withShim).decision).toBe("deny");
       // The grant does not widen past the shim root.
-      expect(decide("full-auto", "read", { path: outside }, withShim).decision).toBe("deny");
+      expect(decide("agent", "read", { path: outside }, withShim).decision).toBe("deny");
     });
   });
 
@@ -265,12 +301,12 @@ describe("Cursor SDK policy", () => {
       fs.writeFileSync(otherImage, "png");
 
       const withProject = { laneRoot, projectRoot };
-      expect(decide("full-auto", "read", { path: imagePath }, withProject).decision).toBe("allow");
-      expect(decide("full-auto", "read", { path: imagePath }, { laneRoot }).decision).toBe("deny");
-      expect(decide("full-auto", "write", { path: imagePath, contents: "x" }, withProject).decision).toBe("deny");
-      expect(decide("full-auto", "read", { path: path.join(secretsDir, "token") }, withProject).decision).toBe("deny");
-      expect(decide("full-auto", "read", { path: otherImage }, withProject).decision).toBe("deny");
-      expect(decide("full-auto", "shell", { command: `cat ${imagePath}`, cwd: laneRoot }, withProject).decision)
+      expect(decide("agent", "read", { path: imagePath }, withProject).decision).toBe("allow");
+      expect(decide("agent", "read", { path: imagePath }, { laneRoot }).decision).toBe("deny");
+      expect(decide("agent", "write", { path: imagePath, contents: "x" }, withProject).decision).toBe("deny");
+      expect(decide("agent", "read", { path: path.join(secretsDir, "token") }, withProject).decision).toBe("deny");
+      expect(decide("agent", "read", { path: otherImage }, withProject).decision).toBe("deny");
+      expect(decide("agent", "shell", { command: `cat ${imagePath}`, cwd: laneRoot }, withProject).decision)
         .toBe("deny");
     });
   });
@@ -289,7 +325,7 @@ describe("Cursor SDK policy", () => {
       fs.writeFileSync(path.join(linkTarget, fileName), "secret");
       fs.symlinkSync(linkTarget, attachmentsLink, "dir");
 
-      expect(decide("full-auto", "read", { path: path.join(attachmentsLink, fileName) }, { laneRoot, projectRoot }).decision)
+      expect(decide("agent", "read", { path: path.join(attachmentsLink, fileName) }, { laneRoot, projectRoot }).decision)
         .toBe("deny");
     });
   });
@@ -306,7 +342,7 @@ describe("Cursor SDK policy", () => {
       fs.symlinkSync(outside, path.join(home, ".cursor", "projects", slug), "dir");
 
       const transcript = path.join(home, ".cursor", "projects", slug, "agent-transcripts", "run.jsonl");
-      expect(decide("full-auto", "read", { path: transcript }, { laneRoot, userHomeDir: home }).decision).toBe("deny");
+      expect(decide("agent", "read", { path: transcript }, { laneRoot, userHomeDir: home }).decision).toBe("deny");
     });
   });
 
@@ -319,7 +355,7 @@ describe("Cursor SDK policy", () => {
       fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
       fs.symlinkSync(outside, path.join(laneRoot, "linked-outside"), "dir");
 
-      expect(decide("full-auto", "read", { path: "linked-outside/secret.txt" }, { laneRoot }).decision).toBe("deny");
+      expect(decide("agent", "read", { path: "linked-outside/secret.txt" }, { laneRoot }).decision).toBe("deny");
     });
   });
 });

@@ -326,6 +326,13 @@ form). See [drafts-and-scheduled-send.md](drafts-and-scheduled-send.md).
 - **Reasoning effort:** `ReasoningEffortPicker` (one bar per tier); last effort
   per family (`useReasoningByFamily`). A chat's saved level always shows, read
   only, when the visible ladder lacks it.
+- **Codex Daybreak** sits under the levels when `model/list` offers a cyber
+  program for the account (`shared/codexDaybreak.ts`). Codex 0.172's
+  `daybreakAvailability` also shows it off and locked: `enrollmentRequired`
+  adds **Enroll in Daybreak** (`https://chatgpt.com/cyber`, the link Codex's
+  own TUI gives), `unavailableForModel` says the model has none. A chat with
+  Daybreak already on can always turn it off. The catalog is read over the
+  chat's pin, as that machine's OpenAI account.
 - **Fast** lives on the model row. With `fastModeAllowed === false` there is no
   Fast control and a chip press points to Settings → Chat → Fast mode. The chip
   reads "on" only on the selected row. Codex Ultrafast cycles Off → Fast →
@@ -423,16 +430,21 @@ Per provider (`ACTIVE_TURN_DISPATCH_MODES`, `queuedSteersCanReorder`,
 | Claude | inline, queue, interrupt | yes | yes | yes |
 | Codex | inline, queue | no (app-server queue) | yes | yes |
 | Muse | inline, queue, interrupt | no | yes | yes |
-| Cursor | inline, queue, interrupt | yes | no | yes |
+| Cursor (local and Cloud) | inline, queue, interrupt | yes | no | yes |
 | OpenCode | inline, queue | no | yes | yes |
 | Pi | inline, queue | yes | no | no |
 | Copilot | inline, queue | yes | no | no |
 | Kimi | queue, interrupt | yes | no | no |
 | Droid | queue | yes | no | yes |
-| Qwen, Grok, Antigravity, Devin | queue | yes | no | no |
+| Grok, Devin | inline (partial), queue | yes | no | no |
+| Qwen, Antigravity | queue | yes | no | no |
 
 - A refused inline dispatch returns `{ dispatchedAt: null }` without throwing;
-  the row stays staged with one notice.
+  the row stays staged with one notice. A refused inline send (Cursor Cloud on
+  an account without cloud steering, Grok's interject failing, a Devin build
+  without mid-turn prompts or a Devin Cloud chat) is staged with the same notice.
+- Grok and Devin inline is partial (not yet live-checked) and desktop-only; the
+  iOS composer still offers them queue only.
 - `stagedSteerHint` names what this pane can really dispatch (from
   `capability.modes`).
 - Reordering (drag or keys) calls `ade.agentChat.moveSteer`; only DAEX-held
@@ -740,6 +752,14 @@ Claude and Codex user messages offer undo when the provider can prove a target:
 SHAs, the dialog shows per-file diffs, then `rewindFiles`. Codex also moves the
 thread ([Codex rewind](agent-routing.md#codex-rewind-and-0145-readiness)). Diffs
 and restores use the chat's `runtimePin`.
+
+Where the agent cannot go back in its own conversation (Cursor's SDK, Kimi's
+and Antigravity's ACP servers), the rewind is files only (`rewindFilesOnly`):
+DAEX restores the files from each turn's starting commit, the result carries
+`filesOnly` and `conversationRollback: false`, and the dialog and the chat
+notice both say the agent still remembers the later messages. Pi goes back in
+its own session tree (`navigateTree`, the worker's `rewind`) and DAEX restores
+the files. A Cursor Cloud chat has no Undo: it works on Cursor's computer.
 
 ## Chat Info and subagents panel
 

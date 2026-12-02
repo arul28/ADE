@@ -111,6 +111,8 @@ describe("runSyncHostStartupLoop", () => {
       pidAlive: () => ownerAlive,
       sleep: instantSleep,
       env: betaEnv,
+      // The signal takeover is POSIX's; win32 asks the owner to shut down instead (its own cases).
+      platform: "linux",
     });
     expect(attempts).toBe(2);
     expect(killed).toEqual([{ pid: 4242, signal: "SIGTERM" }]);

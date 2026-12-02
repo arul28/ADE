@@ -8,6 +8,7 @@ import { buildProviderLoginsDomainService } from "../../../../desktop/src/main/s
 import { PROVIDER_LOGIN_ACCOUNT_WRITES } from "../../../../desktop/src/shared/types/providerLogins";
 import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../../desktop/src/shared/laneGitHubIssue";
 import { parseLaneLinearIssueValue } from "../../../../desktop/src/shared/laneLinearIssue";
+import { COPILOT_AUTO_TIER_INPUT_VALUES, normalizeCopilotAutoTier } from "../../../../desktop/src/shared/copilotAutoTier";
 import { pickKeptLaneRestoreArgs } from "../../../../desktop/src/shared/cloudKeptLaneRestore";
 import { cloudDomainEnabled } from "../../../../desktop/src/shared/adeCloud";
 import type { AgentChatSetFallbackChainArgs } from "../../../../desktop/src/shared/chatFallbackChain";
@@ -115,6 +116,7 @@ import type {
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
   AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexGetGoalArgs,
   AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
@@ -320,6 +322,7 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isLaunchProfilePlaceholderTitle,
   isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
@@ -400,9 +403,9 @@ import {
 import type { createLinearIssueTracker } from "../../../../desktop/src/main/services/cto/linearIssueTracker";
 import type { createProjectConfigService } from "../../../../desktop/src/main/services/config/projectConfigService";
 import type { createConflictService } from "../../../../desktop/src/main/services/conflicts/conflictService";
-import { appendDiffTruncationNotice, MAX_DIFF_SIDE_TEXT_BYTES, type createDiffService } from "../../../../desktop/src/main/services/diffs/diffService";
+import type { createDiffService } from "../../../../desktop/src/main/services/diffs/diffService";
+import { getTurnFileDiffFromGit } from "../../../../desktop/src/main/services/chat/turnFileDiff";
 import type { createFileService } from "../../../../desktop/src/main/services/files/fileService";
-import { runGit } from "../../../../desktop/src/main/services/git/git";
 import type { createGitOperationsService } from "../../../../desktop/src/main/services/git/gitOperationsService";
 import type { createGithubService } from "../../../../desktop/src/main/services/github/githubService";
 import type { createJiraService } from "../../../../desktop/src/main/services/jira/jiraService";
@@ -1654,7 +1657,7 @@ function parseFastForwardCrossMachineHandoffLaneArgs(
 /** Copilot's round-3 chat fields, as the contract spells them. */
 const COPILOT_PERMISSION_MODE_VALUES = ["plan", "ask", "assisted", "auto-edit", "full-auto"] as const;
 const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const;
-const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as const;
+const COPILOT_AUTO_TIER_VALUES = COPILOT_AUTO_TIER_INPUT_VALUES;
 
 function parseCrossMachineTargetArgs(
   value: Record<string, unknown>,
@@ -1719,7 +1722,9 @@ function parseCrossMachineTargetArgs(
   const musePermissionMode = parseEnum("musePermissionMode", AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
   const copilotPermissionMode = parseEnum("copilotPermissionMode", COPILOT_PERMISSION_MODE_VALUES);
   const copilotContextTier = parseEnum("copilotContextTier", COPILOT_CONTEXT_TIER_VALUES);
-  const copilotAutoTier = parseEnum("copilotAutoTier", COPILOT_AUTO_TIER_VALUES);
+  const copilotAutoTierInput = parseEnum("copilotAutoTier", COPILOT_AUTO_TIER_VALUES);
+  // `balance` from an older phone is Fusion Standard.
+  const copilotAutoTier = copilotAutoTierInput === undefined ? undefined : normalizeCopilotAutoTier(copilotAutoTierInput) ?? undefined;
   const permissionMode = parseEnum("permissionMode", ["default", "auto", "plan", "edit", "full-auto", "config-toml"] as const);
   const cursorModeId = parseNullableString("cursorModeId");
   const cursorConfigValues = parseConfigValues();
@@ -2190,6 +2195,8 @@ function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
     ...(isRecord(value.linearIssue) ? { linearIssue: value.linearIssue as CreateLaneArgs["linearIssue"] } : {}),
     ...(isRecord(value.githubIssue) ? { githubIssue: value.githubIssue as CreateLaneArgs["githubIssue"] } : {}),
     ...(isRecord(value.jiraIssue) ? { jiraIssue: value.jiraIssue as CreateLaneArgs["jiraIssue"] } : {}),
+    // A paired device's command (the phone, the web client) is the person's.
+    createdBy: { kind: "person" },
   };
 }
 
@@ -2853,33 +2860,9 @@ async function getRemoteTurnFileDiff(args: SyncRemoteCommandServiceArgs, payload
   const laneCwd = laneId ? resolveLaneWorktreePathForSync(args, laneId) : null;
   if (laneId && !laneCwd) throw new Error("chat.getTurnFileDiff: that lane has no worktree on this computer.");
   const cwd = laneCwd ?? requireProjectRoot(args, "chat.getTurnFileDiff");
-  const language = parsed.filePath.split(".").pop() ?? undefined;
-  const readSide = async (spec: string): Promise<{ exists: boolean; text: string; isTruncated?: boolean; isBinary?: boolean }> => {
-    const result = await runGit(["show", spec], {
-      cwd,
-      timeoutMs: 10_000,
-      maxOutputBytes: MAX_DIFF_SIDE_TEXT_BYTES + 64 * 1024,
-    });
-    if (result.exitCode !== 0) return { exists: false, text: "" };
-    const buf = Buffer.from(result.stdout, "utf8");
-    if (buf.includes(0)) return { exists: true, text: "", isBinary: true };
-    if (buf.length <= MAX_DIFF_SIDE_TEXT_BYTES) return { exists: true, text: result.stdout };
-    return {
-      exists: true,
-      text: appendDiffTruncationNotice(buf.subarray(0, MAX_DIFF_SIDE_TEXT_BYTES).toString("utf8")),
-      isTruncated: true,
-    };
-  };
-  const original = await readSide(`${parsed.beforeSha}:${parsed.filePath}`);
-  const modified = await readSide(`${parsed.afterSha}:${parsed.filePath}`);
-  return {
-    path: parsed.filePath,
-    mode: "commit",
-    language,
-    original,
-    modified,
-    ...(original.isBinary || modified.isBinary ? { isBinary: true } : {}),
-  };
+  // The one implementation the runtime action uses: an uncommitted turn reads
+  // the file on disk, with the commit side in the checkout's line endings.
+  return getTurnFileDiffFromGit(cwd, parsed);
 }
 
 async function listRemoteWorkSessions(
@@ -3280,6 +3263,14 @@ function parseAgentChatCodexSetGoalStatusArgs(value: Record<string, unknown>): A
 function parseAgentChatCodexClearGoalArgs(value: Record<string, unknown>): AgentChatCodexClearGoalArgs {
   return {
     sessionId: requireString(value.sessionId, "chat.clearCodexGoal requires sessionId."),
+  };
+}
+
+/** `chat.setGoal` ... `chat.clearGoal`: set and edit carry the objective. */
+function parseAgentChatGoalArgs(value: Record<string, unknown>, action: string, needsObjective: boolean): AgentChatGoalArgs {
+  return {
+    sessionId: requireString(value.sessionId, `${action} requires sessionId.`),
+    ...(needsObjective ? { objective: requireString(value.objective, `${action} requires objective.`) } : {}),
   };
 }
 
@@ -4573,7 +4564,7 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     }
   });
   register("lanes.importBranch", { viewerAllowed: true, queueable: true }, async (payload) =>
-    phoneLaneSummary(await args.laneService.importBranch(parseImportBranchArgs(payload))));
+    phoneLaneSummary(await args.laneService.importBranch({ ...parseImportBranchArgs(payload), createdBy: { kind: "person" } })));
   register("lanes.previewBranchSwitch", { viewerAllowed: true }, async (payload) =>
     args.laneService.previewBranchSwitch(parseGitCheckoutBranchArgs(payload)));
   // Every git worktree is now a lane the moment it exists, so there is nothing
@@ -5113,20 +5104,27 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
       // The caller's delay applies only when the provider launch sets none.
       ...(parsed.initialInputDelayMs !== undefined ? { initialInputDelayMs: parsed.initialInputDelayMs } : {}),
       ...launch,
+      // Names the session from the person's prompt, wherever the launch put it.
+      ...(typeof parsed.initialInput === "string" && parsed.initialInput.trim() ? { firstPrompt: parsed.initialInput } : {}),
       // Attached before the spawn, the same way a desktop CLI launch does it,
       // so the CLI inherits ADE_LINEAR_* on the machine that owns the lane.
       ...(parsed.linearIssues?.length ? { linearIssues: parsed.linearIssues } : {}),
       ...(resumeMetadata ? { resumeMetadata } : {}),
     });
 
-    if (initialInputMeta.goal) {
+    // A title the caller named is the person's: no automatic title replaces it.
+    const explicitTitle = Boolean(parsed.title?.trim())
+      && !isLaunchProfilePlaceholderTitle(parsed.title, provider)
+      && title === parsed.title?.trim();
+    if (initialInputMeta.goal || explicitTitle) {
       const session = args.sessionService.get(result.sessionId);
       args.sessionService.updateMeta({
         sessionId: result.sessionId,
-        ...(session?.goal?.trim().length ? {} : { goal: initialInputMeta.goal }),
+        ...(session?.goal?.trim().length || !initialInputMeta.goal ? {} : { goal: initialInputMeta.goal }),
         ...(initialInputMeta.promptTitle && title === initialInputMeta.promptTitle
           ? { title: initialInputMeta.promptTitle, manuallyNamed: false }
           : {}),
+        ...(explicitTitle ? { manuallyNamed: true } : {}),
       });
     }
 
@@ -5555,15 +5553,21 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   });
   register("chat.listDrafts", { viewerAllowed: true }, async () =>
     listDrafts(requireService(args.db, "Database not available.")));
+  // The owner's paired phone, web client or desktop writes what its person
+  // typed, as `chat.send` does: the draft's delivery counts as theirs. A
+  // lane-share guest's (`context.author`) does not. Never read from `payload`.
   register("chat.createDraft", { viewerAllowed: true }, async (payload, context) =>
-    createDraft(requireService(args.db, "Database not available."), payload, { author: context.author ?? null }));
+    createDraft(requireService(args.db, "Database not available."), payload, {
+      author: context.author ?? null,
+      createdByPerson: !context.author,
+    }));
   register("chat.deleteDraft", { viewerAllowed: true }, async (payload) => {
     const id = typeof payload.id === "string" ? payload.id.trim() : "";
     if (!id) throw new Error("Missing draft id.");
     return deleteDraft(requireService(args.db, "Database not available."), id);
   });
-  register("chat.updateDraft", { viewerAllowed: true }, async (payload) =>
-    updateDraft(requireService(args.db, "Database not available."), payload));
+  register("chat.updateDraft", { viewerAllowed: true }, async (payload, context) =>
+    updateDraft(requireService(args.db, "Database not available."), payload, { byPerson: !context.author }));
   // Claim-first restore: the host deletes the row and hands back the text, and
   // a null result is the caller's signal that another machine got there first.
   register("chat.claimDraft", { viewerAllowed: true }, async (payload) => {
@@ -5906,8 +5910,9 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   // shows the launch optimistically and offers Retry, and a lane appearing
   // minutes later from an offline outbox would surprise everyone.
   const requireChatLaunchService = () => requireService(args.chatLaunchService, "New-lane launches are not available on this host.");
+  // The lane it makes is the person's, as for `lanes.create`.
   register("chat.startLaunch", { viewerAllowed: true }, async (payload) =>
-    requireChatLaunchService().start(parseChatLaunchArgs(withoutClientRuntimeActor(payload))));
+    requireChatLaunchService().start(parseChatLaunchArgs({ ...withoutClientRuntimeActor(payload), createdBy: { kind: "person" } })));
   register("chat.getLaunch", { viewerAllowed: true }, async (payload) =>
     requireChatLaunchService().get(parseChatLaunchIdArgs(payload, "chat.getLaunch")));
   register("chat.listLaunches", { viewerAllowed: true }, async () => args.chatLaunchService?.list() ?? []);
@@ -6078,6 +6083,17 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.").setCodexGoalStatus(parseAgentChatCodexSetGoalStatusArgs(payload)));
   register("chat.clearCodexGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.").clearCodexGoal(parseAgentChatCodexClearGoalArgs(payload)));
+  // One goal action per concept, every provider with goals (the iPhone's goal card).
+  register("chat.setGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").setGoal(parseAgentChatGoalArgs(payload, "chat.setGoal", true)));
+  register("chat.editGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").editGoal(parseAgentChatGoalArgs(payload, "chat.editGoal", true)));
+  register("chat.pauseGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").pauseGoal(parseAgentChatGoalArgs(payload, "chat.pauseGoal", false)));
+  register("chat.resumeGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").resumeGoal(parseAgentChatGoalArgs(payload, "chat.resumeGoal", false)));
+  register("chat.clearGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").clearGoal(parseAgentChatGoalArgs(payload, "chat.clearGoal", false)));
   register("chat.archive", { viewerAllowed: true, queueable: true }, async (payload) => {
     await requireService(args.agentChatService, "Agent chat service not available.").archiveSession(parseAgentChatArchiveArgs(payload, "chat.archive"));
     return { ok: true };

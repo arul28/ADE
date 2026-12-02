@@ -49,6 +49,12 @@ export type AcpRuntimeState<TSteer = unknown> = {
   busy: boolean;
   /** True when ADE asked for the stop. Never read from the agent's stopReason. */
   interrupted: boolean;
+  /**
+   * Set by the Stop that cancels the running turn: true when that Stop also
+   * clears the queue. Read when the turn hands back the drain-style messages
+   * the agent never took (`AcpMidTurnArgs.onDropped`).
+   */
+  stopClearsQueue?: boolean;
   /** Set when the agent process died underneath a live turn. */
   processFailed: boolean;
   pendingSteers: TSteer[];
@@ -69,7 +75,37 @@ export type AcpRuntimeState<TSteer = unknown> = {
   usageLimitResetAt?: string | null;
   /** The dialect's background-work watcher, when it has one. */
   backgroundWork?: AcpBackgroundWork | null;
+  /** The turn whose end last reported this runtime's background work. */
+  backgroundTurnId?: string;
+  /**
+   * Background tasks the agent reported started and has not reported ended
+   * (`background_task_started`, Grok's `task_backgrounded`), by task id. The
+   * running ones are those not `settled` (`runningAcpBackgroundTaskIds`). The
+   * chat service keeps it; Stop's background choices and the job count read it.
+   */
+  backgroundTasks?: Map<string, AcpBackgroundTask>;
 };
+
+/** One background task an ACP agent reported started. */
+export type AcpBackgroundTask = {
+  /** The turn it started in, so its row ends there. */
+  turnId?: string;
+  label: string;
+  /** Stopped through the dialect's `backgroundTaskStop`, not its subagent stop. */
+  stoppable: boolean;
+  /**
+   * DAEX already ended its row (the user stopped it, or its agent process is
+   * ending): no longer running, and the agent's late end is dropped.
+   */
+  settled: boolean;
+};
+
+/** The ids of an ACP runtime's background tasks that are still running. */
+export function runningAcpBackgroundTaskIds(runtime: Pick<AcpRuntimeState, "backgroundTasks">): string[] {
+  const ids: string[] = [];
+  for (const [taskId, task] of runtime.backgroundTasks ?? []) if (!task.settled) ids.push(taskId);
+  return ids;
+}
 
 export type AcpRuntimeOwner = {
   session: AgentChatSession;
@@ -120,6 +156,7 @@ export type CreateAcpRuntimeArgs<TSteer> = {
   supervisionAlreadyNotified: boolean;
   mcpServers?: OpenAcpSessionArgs["mcpServers"];
   systemPromptAppend?: OpenAcpSessionArgs["systemPromptAppend"];
+  nativeSkillDirs?: OpenAcpSessionArgs["nativeSkillDirs"];
   logger: Logger;
   runtimeBudget: Pick<ChatRuntimeBudget, "enforce">;
   existingRuntime: AcpRuntimeState<TSteer> | null;
@@ -491,6 +528,7 @@ export async function createAcpRuntime<TSteer>(
       supervisionAlreadyNotified: args.supervisionAlreadyNotified,
       mcpServers: args.mcpServers ?? [],
       ...(args.systemPromptAppend ? { systemPromptAppend: args.systemPromptAppend } : {}),
+      ...(args.nativeSkillDirs?.length ? { nativeSkillDirs: args.nativeSkillDirs } : {}),
       logger: args.logger,
       ...(args.spawnOverride ? { spawnOverride: args.spawnOverride } : {}),
       ...(args.pool ? { pool: args.pool } : {}),

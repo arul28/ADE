@@ -363,7 +363,10 @@ struct WorkRootSyncInputs: Equatable {
       primaryName: sync.focusedMachineDisplayName,
       primaryIsLive: isLive,
       remote: remoteMachineRepos,
-      isLive: { fleet?.isLive($0) ?? false }
+      isLive: { fleet?.isLive($0) ?? false },
+      isCloud: { sync.isCloudFleetKey($0) },
+      primaryIsCloud: sync.isCloudFleetKey(sync.focusedMachineKey),
+      includePrimary: !sync.isAccountProjectScope
     )
     #if DEBUG
     // The fixture has no machine to probe Cursor credentials on; show the entry
@@ -3116,7 +3119,7 @@ struct WorkRootListScreen: View, Equatable {
   var workActiveFilterCount: Int {
     (selectedStatus != .all ? 1 : 0)
       + (selectedLaneId != "all" ? 1 : 0)
-      + workParseMachineFilter(machineFilterStorage).count
+      + workNormalizeMachineFilter(workParseMachineFilter(machineFilterStorage), options: inputs.machineFilterOptions).count
   }
 
   var workHeaderActions: WorkRootHeaderActions {

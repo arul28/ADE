@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   CaretDown,
   CaretRight,
+  ChatCircleText,
   CircleDashed,
   Clock,
   CopySimple,
@@ -50,13 +51,11 @@ import {
 import type {
   AgentChatEventEnvelope,
   AgentChatSessionStatus,
-  ClaudeActiveGoal,
-  CodexThreadGoal,
-  CodexThreadGoalStatus,
 } from "../../../shared/types";
+import { chatGoalIsLive } from "../../../shared/chatGoals";
 import type { SubagentCapability } from "../../../shared/subagentCapabilities";
 import { BottomDrawerSection } from "./BottomDrawerSection";
-import { GoalCard } from "./GoalCard";
+import { GoalCard, type GoalCardProps } from "./GoalCard";
 import { ChatSubagentGlyph, chatSubagentColor, chatSubagentDisplayName } from "./chatSubagentIdentity";
 import { selfHealBackgroundSnapshots } from "./chatPaneSelfHeal";
 import { navigateToSpawnedChat } from "./spawnNavigation";
@@ -987,6 +986,7 @@ function SubagentRow({
   sessionModelLabel = null,
   onStop,
   stopsSpawnedChat = false,
+  onMessage,
 }: {
   snapshot: ChatSubagentSnapshot;
   selected: boolean;
@@ -1014,6 +1014,8 @@ function SubagentRow({
   onStop?: (snapshot: ChatSubagentSnapshot) => void;
   /** `onStop` also stops a spawned child session (a CLI parent's pane). */
   stopsSpawnedChat?: boolean;
+  /** Message this running subagent; resolves null on delivery, else the reason. */
+  onMessage?: (snapshot: ChatSubagentSnapshot, text: string) => Promise<string | null>;
 }) {
   const isSpawnedChat = snapshot.childSessionId != null;
   // Spawned-chat rows read as the chat they open: prefer the resolved live
@@ -1036,6 +1038,28 @@ function SubagentRow({
   const isStopped = snapshot.status === "stopped";
   const isFailed = snapshot.status === "failed";
   const [filesOpen, setFilesOpen] = useState(false);
+  const canMessage = isRunning && onMessage != null && !isSpawnedChat && !isSyntheticWorkflowAgent(snapshot);
+  const [messageOpen, setMessageOpen] = useState(false);
+  const [messageDraft, setMessageDraft] = useState("");
+  const [messageSending, setMessageSending] = useState(false);
+  const [messageError, setMessageError] = useState<string | null>(null);
+  const sendMessage = useCallback(async () => {
+    const text = messageDraft.trim();
+    if (!text || !onMessage || messageSending) return;
+    setMessageSending(true);
+    setMessageError(null);
+    try {
+      const refusal = await onMessage(snapshot, text);
+      if (refusal) {
+        setMessageError(refusal);
+      } else {
+        setMessageDraft("");
+        setMessageOpen(false);
+      }
+    } finally {
+      setMessageSending(false);
+    }
+  }, [messageDraft, messageSending, onMessage, snapshot]);
   const nowMs = usePaneClock(isRunning);
   const time = elapsedText(snapshot, nowMs);
   const statusLabel = needsYou ? "needs you" : STATUS_LABEL[snapshot.status];
@@ -1194,7 +1218,65 @@ function SubagentRow({
           <Square aria-hidden size={10} weight="fill" />
         </button>
       ) : null}
+      {canMessage ? (
+        <button
+          type="button"
+          aria-label={`Message ${name}`}
+          aria-expanded={messageOpen}
+          title="Send this subagent a message"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setMessageOpen((open) => !open);
+            setMessageError(null);
+          }}
+          className={cn(
+            "mr-1 flex h-7 w-7 shrink-0 items-center justify-center self-center rounded-md text-fg/45 transition-colors hover:bg-fg/[0.06] hover:text-fg/80",
+            messageOpen && "bg-fg/[0.06] text-fg/80",
+          )}
+        >
+          <ChatCircleText aria-hidden size={12} />
+        </button>
+      ) : null}
       </div>
+
+      {canMessage && messageOpen ? (
+        <form
+          className="mx-2 mb-1 flex flex-col gap-1"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void sendMessage();
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            <input
+              autoFocus
+              value={messageDraft}
+              disabled={messageSending}
+              onChange={(event) => setMessageDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setMessageOpen(false);
+                }
+              }}
+              placeholder={`Message ${name}`}
+              aria-label={`Message to ${name}`}
+              className="min-w-0 flex-1 rounded-md border border-fg/10 bg-fg/[0.03] px-2 py-1 font-sans text-[12px] text-fg/85 placeholder:text-fg/35 focus:border-fg/25 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={messageSending || !messageDraft.trim()}
+              className="shrink-0 rounded-md px-2 py-1 font-sans text-[11.5px] text-fg/70 hover:bg-fg/[0.06] hover:text-fg disabled:opacity-40"
+            >
+              {messageSending ? "Sending…" : "Send"}
+            </button>
+          </div>
+          {messageError ? (
+            <span className="font-sans text-[11px] text-rose-300/80">{messageError}</span>
+          ) : null}
+        </form>
+      ) : null}
 
       {filePaths.length > 0 ? (
         <div className="mx-2 mb-1">
@@ -1302,15 +1384,7 @@ export function ChatSubagentsPanel({
   className,
   variant = "drawer",
   onClose,
-  goal,
-  claudeGoal,
-  onEditClaudeGoal,
-  onClearClaudeGoal,
-  claudeGoalLocked = false,
-  onEditGoal,
-  onClearGoal,
-  onSetGoalStatus,
-  goalPending = false,
+  goalCard = null,
   taskList: taskListProp,
   scheduleItems = [],
   backgroundItems = [],
@@ -1319,6 +1393,7 @@ export function ChatSubagentsPanel({
   onCancelScheduledWork,
   onStopBackgroundTask,
   onStopSubagent,
+  onMessageSubagent,
   onStopSpawnedChild,
   sessionModelLabel = null,
   runtimeAlive,
@@ -1361,17 +1436,12 @@ export function ChatSubagentsPanel({
   className?: string;
   variant?: "drawer" | "pane";
   onClose?: () => void;
-  goal?: CodexThreadGoal | null;
-  /** Claude's `/goal`; edited and cleared by sending `/goal …` between turns. */
-  claudeGoal?: ClaudeActiveGoal | null;
-  onEditClaudeGoal?: (condition: string) => void;
-  onClearClaudeGoal?: () => void;
-  /** A Claude turn is running; its goal changes wait for the turn boundary. */
-  claudeGoalLocked?: boolean;
-  onEditGoal?: (nextObjective: string) => void;
-  onClearGoal?: () => void;
-  onSetGoalStatus?: (status: Extract<CodexThreadGoalStatus, "active" | "paused" | "blocked" | "complete">) => void;
-  goalPending?: boolean;
+  /**
+   * The chat's goal card, built by the host from the provider's profile
+   * (`GoalCard`); null for a provider with no goals. With no goal set, its
+   * "Set a goal" row shows only when the drawer has something else to show.
+   */
+  goalCard?: GoalCardProps | null;
   /**
    * The chat's one task list (`shared/chatTaskList.ts`). The host derives it
    * once and passes it; when omitted the panel derives it from `events`.
@@ -1390,6 +1460,12 @@ export function ChatSubagentsPanel({
   /** Stop a running Codex background terminal via `thread/backgroundTerminals/terminate`. */
   onStopBackgroundTask?: (snapshot: ChatScheduledWorkSnapshot) => void;
   onStopSubagent?: (snapshot: ChatSubagentSnapshot) => void;
+  /**
+   * Send a message to a running subagent (the provider profile's
+   * `subagents.canMessage`). Resolves null when it was delivered, or the
+   * reason it was not. Absent: the row offers no Message control.
+   */
+  onMessageSubagent?: (snapshot: ChatSubagentSnapshot, text: string) => Promise<string | null>;
   /**
    * Stop a spawned child session from its row. A chat's pane leaves that to the
    * child's own surface; a CLI parent's pane, which is where its children are
@@ -1834,8 +1910,7 @@ export function ChatSubagentsPanel({
 
   const stickyHeaders = variant === "pane";
 
-  const hasGoal = Boolean(goal?.objective?.trim());
-  const hasClaudeGoal = Boolean(claudeGoal?.condition?.trim());
+  const hasGoal = chatGoalIsLive(goalCard?.goal);
   const hasTasks = (taskList?.items.length ?? 0) > 0;
   const hasSubagents = subagents.length > 0;
   const hasWorkflowRuns = workflowTaskIds.size > 0;
@@ -1843,7 +1918,7 @@ export function ChatSubagentsPanel({
   const hasScheduled = scheduleItems.length > 0;
   const hasWatches = terminalWatches.length > 0;
   const hasTerminalsReadFailure = Boolean(shellsLoadFailure || terminalWatchesLoadFailure);
-  const hasAnything = hasGoal || hasClaudeGoal || hasTasks || hasSubagents || hasWorkflowRuns || shells.length > 0
+  const hasAnything = hasGoal || hasTasks || hasSubagents || hasWorkflowRuns || shells.length > 0
     || hasTerminalsReadFailure || hasWatches || hasBackground || hasScheduled;
   const retryTerminalsRead = () => {
     if (shellsLoadFailure) onRetryShells?.();
@@ -1881,6 +1956,7 @@ export function ChatSubagentsPanel({
         ? () => onStopSpawnedChild(snap.childSessionId!)
         : onStopSubagent}
       stopsSpawnedChat={onStopSpawnedChild != null}
+      onMessage={snap.childSessionId == null ? onMessageSubagent : undefined}
       onClick={() => handleRowClick(snap)}
     />
   );
@@ -1894,25 +1970,8 @@ export function ChatSubagentsPanel({
         onStopWorkflow={onStopSubagent}
       />
 
-      {/* ── Goal (Codex editable, or Claude read-only /goal loop) ─── */}
-      {hasGoal && goal ? (
-        <GoalCard
-          variant="codex"
-          goal={goal}
-          onEdit={onEditGoal}
-          onClear={onClearGoal}
-          onSetStatus={onSetGoalStatus}
-          pending={goalPending}
-        />
-      ) : hasClaudeGoal && claudeGoal ? (
-        <GoalCard
-          variant="claude"
-          goal={claudeGoal}
-          onEdit={onEditClaudeGoal}
-          onClear={onClearClaudeGoal}
-          locked={claudeGoalLocked}
-        />
-      ) : null}
+      {/* ── Goal: one card for every provider with goals ─── */}
+      {goalCard ? <GoalCard {...goalCard} /> : null}
 
       {/* ── Tasks: the chat's one task list, always expanded ──────── */}
       {hasTasks && taskList && taskProgress ? (

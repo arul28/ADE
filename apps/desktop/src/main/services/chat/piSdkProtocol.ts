@@ -57,6 +57,12 @@ export type PiSdkSessionTarget = {
 
 export type PiSdkWorkerInit = PiSdkPackageLocation & {
   compaction?: ProviderCompactionSettings;
+  /**
+   * Pi's `cacheWarming` for this chat, from the machine's Pi setting
+   * (Settings › Providers › Pi). Absent: the worker's old rule applies
+   * (`PiSettingsOverlay.cacheWarming`).
+   */
+  cacheWarming?: "off" | "streaming" | "idle";
   protocolVersion: typeof PI_SDK_PROTOCOL_VERSION;
   cwd: string;
   /** Passed to Pi as PI_CODING_AGENT_DIR. */
@@ -151,7 +157,8 @@ export function piSdkMcpServersFromCaller(servers: CallerMcpServers | null): Rec
         ...(server.headers && Object.keys(server.headers).length ? { headers: server.headers } : {}),
       };
     }
-    // SSE never gets here: `registryMcpSupport` leaves it out for Pi, which has no SSE client.
+    // SSE never gets here: Pi has no SSE client, so the registry leaves it out
+    // (`registryMcpSupport`) and an embedder's is refused at create (`callerMcpDeliveryProblem`).
   }
   return out;
 }
@@ -328,6 +335,34 @@ export type PiSdkForkResult = {
   omittedEntryCount: number;
 };
 
+/**
+ * One person's prompt on the live session's active branch (root to leaf), the
+ * points `rewind` can go back to. Steering messages are user entries too.
+ */
+export type PiSdkRewindPoint = {
+  entryId: string;
+  /** When Pi recorded the entry, in ms; null when its timestamp does not parse. */
+  at: number | null;
+  /** The prompt's text as Pi recorded it (what DAEX sent). */
+  text: string;
+};
+
+/**
+ * Move the live session back to just before the user entry `entryId`, in
+ * place, with Pi's own tree navigation (`AgentSession.navigateTree`, what
+ * `/tree` does). Between turns only.
+ */
+export type PiSdkRewindPayload = {
+  entryId: string;
+};
+
+export type PiSdkRewindResult = {
+  /** False when a Pi extension cancelled the navigation; nothing moved. */
+  rewound: boolean;
+  /** The entry the conversation now ends at (null: before the first entry). */
+  leafId: string | null;
+};
+
 export type PiSdkExtensionInfo = {
   id: string;
   name?: string | null;
@@ -342,7 +377,11 @@ export type PiSdkWorkerRequest =
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "send"; requestId: string; payload: PiSdkPromptPayload }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "steer"; requestId: string; payload: { prompt: string; images?: PiSdkImage[] } }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "follow_up"; requestId: string; payload: { prompt: string; images?: PiSdkImage[] } }
-  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "abort"; requestId: string }
+  /**
+   * `clearQueue`: also drop the steers Pi still holds (`clearQueue()`). Pi
+   * 1.7's `abort()` keeps them, and they would join the next prompt.
+   */
+  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "abort"; requestId: string; payload?: { clearQueue?: boolean } }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "dispose"; requestId: string }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "set_model"; requestId: string; payload: PiSdkModelUpdate }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "set_thinking"; requestId: string; payload: PiSdkThinkingUpdate }
@@ -350,7 +389,9 @@ export type PiSdkWorkerRequest =
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "context_usage"; requestId: string }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "models"; requestId: string }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "auth"; requestId: string }
-  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "fork"; requestId: string; payload: PiSdkForkPayload };
+  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "fork"; requestId: string; payload: PiSdkForkPayload }
+  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "rewind_points"; requestId: string }
+  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "rewind"; requestId: string; payload: PiSdkRewindPayload };
 
 export type PiSdkReady = {
   protocolVersion: typeof PI_SDK_PROTOCOL_VERSION;
@@ -698,10 +739,15 @@ export function validatePiSdkWorkerRequest(raw: unknown): string | null {
       if (payload[key] != null && !nonEmptyString(payload[key])) return `Pi SDK fork ${key} must be a non-empty string or null.`;
     }
     if (payload.sessionFile == null && payload.sessionId == null) return "Pi SDK fork requires a sessionFile or sessionId.";
+  } else if (type === "rewind") {
+    if (!isRecord(payload) || !nonEmptyString(payload.entryId)) return "Pi SDK rewind requires an entryId.";
   } else if (type === "compact" && payload != null && (!isRecord(payload)
     || (payload.customInstructions != null && typeof payload.customInstructions !== "string"))) {
     return "Pi SDK compact payload is invalid.";
-  } else if (!["init", "abort", "dispose", "models", "auth", "compact", "context_usage", "login", "login_cancel", "ui_response"].includes(type)) {
+  } else if (type === "abort" && payload != null && (!isRecord(payload)
+    || (payload.clearQueue != null && typeof payload.clearQueue !== "boolean"))) {
+    return "Pi SDK abort payload is invalid.";
+  } else if (!["init", "abort", "dispose", "models", "auth", "compact", "context_usage", "login", "login_cancel", "ui_response", "rewind_points"].includes(type)) {
     return `Unsupported Pi SDK worker request: ${String(type)}.`;
   }
   return null;
@@ -831,6 +877,18 @@ export function validatePiSdkWorkerResult(
       return "Pi SDK fork result must count its entries.";
     }
     return null;
+  }
+  if (type === "rewind_points") {
+    const valid = Array.isArray(result) && result.every((entry) => isRecord(entry)
+      && nonEmptyString(entry.entryId)
+      && (entry.at === null || isFiniteNumber(entry.at))
+      && typeof entry.text === "string");
+    return valid ? null : "Pi SDK rewind_points result must list entryId, at and text.";
+  }
+  if (type === "rewind") {
+    return isRecord(result) && typeof result.rewound === "boolean" && (result.leafId === null || nonEmptyString(result.leafId))
+      ? null
+      : "Pi SDK rewind result must report rewound and leafId.";
   }
   if (type === "context_usage") {
     // null is "no sample": Pi has no reading right after a compaction, or for

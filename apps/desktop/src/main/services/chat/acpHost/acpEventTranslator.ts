@@ -331,6 +331,14 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
   let turnId: string | null = null;
   let syntheticMessageCounter = 0;
   let activeTextMessageId: string | null = null;
+  /** The active text message id was minted here: the agent sends none. */
+  let activeTextMessageMinted = false;
+  /**
+   * Something other than reply text (a tool call, a thought, a plan) came
+   * after the last text chunk. The next text is a separate block, not the
+   * same sentence going on.
+   */
+  let textBlockBroken = false;
   let activeThoughtMessageId: string | null = null;
   const textByMessageId = new Map<string, string>();
   let lastSlashSignature: string | null = null;
@@ -341,16 +349,25 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
 
   const messageIdFor = (kind: "text" | "thought", chunkMessageId: string | null | undefined): string => {
     if (typeof chunkMessageId === "string" && chunkMessageId.length) {
-      if (kind === "text") activeTextMessageId = chunkMessageId;
-      else activeThoughtMessageId = chunkMessageId;
+      if (kind === "text") {
+        activeTextMessageId = chunkMessageId;
+        activeTextMessageMinted = false;
+      } else activeThoughtMessageId = chunkMessageId;
       return chunkMessageId;
     }
-    const current = kind === "text" ? activeTextMessageId : activeThoughtMessageId;
+    // An agent that names no message (Grok) starts a new one after a tool
+    // call or a thought, as one that names them does: text on either side of
+    // a tool is two blocks, not one run-on line.
+    const current = kind === "text"
+      ? (activeTextMessageMinted && textBlockBroken ? null : activeTextMessageId)
+      : activeThoughtMessageId;
     if (current) return current;
     syntheticMessageCounter += 1;
     const minted = `acp-${kind}-${turnId ?? "no-turn"}-${syntheticMessageCounter}`;
-    if (kind === "text") activeTextMessageId = minted;
-    else activeThoughtMessageId = minted;
+    if (kind === "text") {
+      activeTextMessageId = minted;
+      activeTextMessageMinted = true;
+    } else activeThoughtMessageId = minted;
     return minted;
   };
 
@@ -503,6 +520,16 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
   };
 
   const translate = (update: AcpSessionUpdate): AgentChatEvent[] => {
+    // A block other than reply text ends the text block before it.
+    if (
+      update.sessionUpdate === "tool_call"
+      || update.sessionUpdate === "tool_call_update"
+      || update.sessionUpdate === "agent_thought_chunk"
+      || update.sessionUpdate === "plan"
+      || update.sessionUpdate === "plan_update"
+    ) {
+      textBlockBroken = true;
+    }
     switch (update.sessionUpdate) {
       case "user_message_chunk": {
         // ADE already owns the user's message inside its own turn; echoing it
@@ -528,14 +555,20 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
         // Devin links its own terminal buffers as `devin:///terminal_contents/…`.
         // They resolve only inside Devin, so as chat text they are noise.
         if (update.content.type === "resource_link" && /^devin:/i.test(update.content.uri)) return [];
-        const messageId = messageIdFor("text", update.messageId ?? completeMessageEventId(update));
         let text = textOfContentBlock(update.content);
         if (!text.length) return [];
-        if (acpResourceLinkSourceRef(update.content)) {
-          const previousText = textByMessageId.get(messageId) ?? "";
-          if (previousText && !/\s$/u.test(previousText)) text = `\n${text}`;
+        const messageId = messageIdFor("text", update.messageId ?? completeMessageEventId(update));
+        // Separate blocks never run together ("I'll run that command now.{"):
+        // a link starts its own line; an embedded resource (a tool's output
+        // echoed into the reply), or text the agent resumed after a tool call
+        // or a thought under the same message, starts a new paragraph.
+        const previousText = textByMessageId.get(messageId) ?? "";
+        if (previousText && !/\s$/u.test(previousText)) {
+          if (acpResourceLinkSourceRef(update.content)) text = `\n${text}`;
+          else if (update.content.type === "resource" || textBlockBroken) text = `\n\n${text}`;
         }
-        textByMessageId.set(messageId, `${textByMessageId.get(messageId) ?? ""}${text}`);
+        textBlockBroken = false;
+        textByMessageId.set(messageId, `${previousText}${text}`);
         const events: AgentChatEvent[] = [withTurn({ type: "text" as const, text, messageId, itemId: messageId })];
         const link = acpResourceLinkSourceRef(update.content);
         if (link) events.push(withTurn({ type: "sources" as const, sources: [link], itemId: messageId }));
@@ -750,12 +783,16 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
     beginTurn: (nextTurnId: string) => {
       turnId = nextTurnId;
       activeTextMessageId = null;
+      activeTextMessageMinted = false;
+      textBlockBroken = false;
       activeThoughtMessageId = null;
       textByMessageId.clear();
     },
     endTurn: () => {
       turnId = null;
       activeTextMessageId = null;
+      activeTextMessageMinted = false;
+      textBlockBroken = false;
       activeThoughtMessageId = null;
       textByMessageId.clear();
     },
@@ -764,6 +801,8 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
     resetTurnState: () => {
       toolCalls.clear();
       activeTextMessageId = null;
+      activeTextMessageMinted = false;
+      textBlockBroken = false;
       activeThoughtMessageId = null;
       textByMessageId.clear();
     },

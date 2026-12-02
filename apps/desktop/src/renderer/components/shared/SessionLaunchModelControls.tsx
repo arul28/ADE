@@ -32,12 +32,13 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
   PI_CLI_PERMISSION_OPTIONS,
   PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
 } from "./permissionModePickerOptions";
 import { getPermissionOptions } from "./permissionOptions";
+import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { useRootAppStore } from "../../state/appStore";
 import { reasoningModelIdForLaunchTarget, resolveHarnessLaunchTarget } from "../settings/harnesses/harnessLaunchTarget";
 
@@ -243,9 +244,9 @@ function LaunchNativePermissionControls({
   // OpenCode field (see `applyUnifiedPermissionToNativeControls`).
   return (
     <PermissionModePicker
-      ariaLabel="OpenCode permission mode"
+      ariaLabel={`${providerDisplayLabel(provider, "OpenCode")} permission mode`}
       selectedValue={nativeControls.opencodePermissionMode}
-      options={OPENCODE_PERMISSION_OPTIONS}
+      options={openCodePermissionOptionsFor(provider)}
       disabled={disabled}
       onSelect={(mode) => onNativeControlsChange({ ...nativeControls, opencodePermissionMode: mode })}
     />

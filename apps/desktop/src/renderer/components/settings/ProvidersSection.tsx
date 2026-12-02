@@ -819,7 +819,7 @@ function MachineProvidersSection({
   const popularOpenCodeProviders = useMemo(() => {
     const popularIds = [
       ...API_KEY_PROVIDERS.map((p) => p.provider),
-      ...Object.keys(authMethods ?? {}).filter((id) => authMethods?.[id]?.some((m) => m.type !== "api")),
+      ...Object.keys(authMethods ?? {}).filter((id) => authMethods?.[id]?.some((m) => m.type === "oauth" || m.type === "cloud")),
       KIMI_PROVIDER_ID,
     ];
     const connectedIds = new Set(

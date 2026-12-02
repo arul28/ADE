@@ -1,6 +1,5 @@
 import {
   AGENT_CHAT_ACP_PERMISSION_MODE_VALUES,
-  AGENT_CHAT_COPILOT_AUTO_TIER_VALUES,
   AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES,
   AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES,
@@ -21,7 +20,9 @@ import type {
 } from "../../../shared/types";
 import { chatLaunchKindOf, normalizeChatLaunchPriorStages } from "../../../shared/chatLaunch";
 import { normalizeChatContextAttachments } from "../../../shared/chatContextAttachments";
+import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
 import { normalizeHarnessPreset } from "../../../shared/harnessPresets";
+import { normalizeLaneCreator } from "../../../shared/laneCreator";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
 import { parseLaneLinearIssueValue } from "../../../shared/laneLinearIssue";
@@ -174,7 +175,9 @@ export function parseAgentChatCreateFields(value: Record<string, unknown>): Omit
   if (copilotContextTier) parsed.copilotContextTier = copilotContextTier;
   if (value.copilotAutoTier === null) parsed.copilotAutoTier = null;
   else {
-    const copilotAutoTier = oneOf(value.copilotAutoTier, AGENT_CHAT_COPILOT_AUTO_TIER_VALUES);
+    // Saved and older clients' tiers (`balance`, `efficiency`, the runtime's
+    // `hydrafusion` names) normalize to DAEX's own (`copilotAutoTier.ts`).
+    const copilotAutoTier = normalizeCopilotAutoTier(value.copilotAutoTier);
     if (copilotAutoTier) parsed.copilotAutoTier = copilotAutoTier;
   }
   const acpPermissionMode = oneOf(value.acpPermissionMode, AGENT_CHAT_ACP_PERMISSION_MODE_VALUES);
@@ -369,10 +372,14 @@ export function parseChatLaunchArgs(value: unknown): ChatLaunchArgs {
   // the desktop's to act on, so a brain never parses one.
   const priorStages = normalizeChatLaunchPriorStages(record.priorStages);
   const setupStartedAt = asTrimmedString(record.setupStartedAt);
+  // Set by the runtime that took the call (`callerLaneCreator`), or the sync
+  // host for a paired device; checked again as untrusted input.
+  const createdBy = normalizeLaneCreator(record.createdBy);
   return {
     kind,
     mode: record.mode === "background" ? "background" : "foreground",
     launchId,
+    ...(createdBy ? { createdBy } : {}),
     ...(asTrimmedString(record.laneId) ? { laneId: asTrimmedString(record.laneId) } : {}),
     ...(asTrimmedString(record.laneName) ? { laneName: asTrimmedString(record.laneName) } : {}),
     prompt: typeof record.prompt === "string" ? record.prompt : "",

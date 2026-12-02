@@ -9947,6 +9947,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       slashCommands: resolvedArg([]),
       listClaudePlugins: resolvedArg([]),
       listCodexPlugins: resolvedArg([]),
+      listCodexHooks: resolvedArg([]),
       reloadClaudePlugins: resolvedArg({
         plugins: [],
         commands: [],
@@ -11167,6 +11168,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         MOCK_TERMINAL_SHELL_SETTINGS.defaultShellId = args?.shellId ?? null;
         return { ...MOCK_TERMINAL_SHELL_SETTINGS };
       },
+      releaseSignInHold: resolvedArg({ released: false }),
       setDataSubscriptions: resolvedArg(undefined),
       onData: noop,
       onExit: noop,

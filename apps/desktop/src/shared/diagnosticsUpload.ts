@@ -88,7 +88,59 @@ const FLEET_BUDGET_EXHAUSTED_ERROR = "daily diagnostics budget exhausted";
 
 export type DiagnosticUploadResult =
   | { ok: true; id: string; reference: string }
-  | { ok: false; reason: DiagnosticUploadFailure };
+  | {
+      ok: false;
+      reason: DiagnosticUploadFailure;
+      /** The HTTP status of a non-2xx answer, for the log only. */
+      httpStatus?: number;
+      /**
+       * A short, bounded hint for the log only (the server's JSON `error`, the
+       * status text, `timeout`, or a network error code). Never a header, a
+       * token or a raw body, and never shown to the user.
+       */
+      errorDetail?: string;
+    };
+
+const MAX_ERROR_DETAIL_CHARS = 160;
+
+/** Single line, printable, at most 160 characters; empty when nothing is left. */
+function boundedErrorDetail(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  // eslint-disable-next-line no-control-regex
+  const text = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, MAX_ERROR_DETAIL_CHARS) : undefined;
+}
+
+/** The JSON body's `error` string when there is one, else the status text. Never the body itself. */
+function errorDetailFromBody(bodyText: string, statusText: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(bodyText);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const detail = boundedErrorDetail((parsed as Record<string, unknown>).error);
+      if (detail) return detail;
+    }
+  } catch {
+    // Not JSON (an HTML error page, an empty body): fall back to the status text.
+  }
+  return boundedErrorDetail(statusText);
+}
+
+async function readBodyText(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return "";
+  }
+}
+
+function rejectedHttp(
+  reason: DiagnosticUploadFailure,
+  response: Response,
+  bodyText: string,
+): Extract<DiagnosticUploadResult, { ok: false }> {
+  const errorDetail = errorDetailFromBody(bodyText, response.statusText);
+  return { ok: false, reason, httpStatus: response.status, ...(errorDetail ? { errorDetail } : {}) };
+}
 
 /**
  * Where DESKTOP uploads go.
@@ -195,44 +247,52 @@ export async function uploadDiagnosticReport(
   const send = request.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS);
-  let response: Response;
+  // Held through the body read too: an answer whose body stalls ends at the
+  // same deadline instead of holding the caller's one upload slot forever.
   try {
-    response = await send(
-      diagnosticsUploadUrl(request.baseUrl),
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(request.token ? { authorization: `Bearer ${request.token}` } : {}),
+    let response: Response;
+    try {
+      response = await send(
+        diagnosticsUploadUrl(request.baseUrl),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(request.token ? { authorization: `Bearer ${request.token}` } : {}),
+          },
+          body,
+          signal: controller.signal,
         },
-        body,
-        signal: controller.signal,
-      },
-    );
-  } catch {
-    return { ok: false, reason: "network" };
+      );
+    } catch (error) {
+      const errorDetail = error instanceof Error && error.name === "AbortError"
+        ? "timeout"
+        : boundedErrorDetail((error as { code?: unknown } | null)?.code)
+          ?? boundedErrorDetail((error as { message?: unknown } | null)?.message);
+      return { ok: false, reason: "network", ...(errorDetail ? { errorDetail } : {}) };
+    }
+    return await uploadOutcome(response);
   } finally {
     clearTimeout(timer);
   }
+}
 
-  if (response.status === 413) return { ok: false, reason: "too_large" };
+/** What the Worker's answer means, read within the upload's deadline. */
+async function uploadOutcome(response: Response): Promise<DiagnosticUploadResult> {
+  if (response.status === 413) return { ok: false, reason: "too_large", httpStatus: 413 };
   if (response.status === 429) {
     // Which 429 is it? A body we cannot read falls back to the caller-scoped
     // reading, which is what this returned before there were two of them —
     // the conservative answer, since it only ever asks the user to wait.
-    let body = "";
-    try {
-      body = await response.text();
-    } catch {
-      body = "";
-    }
-    return {
-      ok: false,
-      reason: body.includes(FLEET_BUDGET_EXHAUSTED_ERROR) ? "unavailable" : "rate_limited",
-    };
+    const body = await readBodyText(response);
+    return rejectedHttp(
+      body.includes(FLEET_BUDGET_EXHAUSTED_ERROR) ? "unavailable" : "rate_limited",
+      response,
+      body,
+    );
   }
-  if (response.status === 503) return { ok: false, reason: "unavailable" };
-  if (!response.ok) return { ok: false, reason: "rejected" };
+  if (response.status === 503) return rejectedHttp("unavailable", response, await readBodyText(response));
+  if (!response.ok) return rejectedHttp("rejected", response, await readBodyText(response));
 
   let payload: unknown;
   try {

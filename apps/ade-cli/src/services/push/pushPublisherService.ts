@@ -205,6 +205,8 @@ const CHAT_REPORT_EVENT_TYPES: ReadonlySet<string> = new Set([
   "claude_goal_cleared",
   "codex_goal_updated",
   "codex_goal_cleared",
+  "goal_updated",
+  "goal_cleared",
   "codex_thread_deleted",
   "codex_moderation_metadata",
   "linear_issue",

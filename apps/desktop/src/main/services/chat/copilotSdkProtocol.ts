@@ -6,6 +6,7 @@ import type {
   PermissionRequest,
   PermissionRequestResult,
   SessionMcpOptions,
+  ShellAuthenticationResponse,
 } from "@microsoft/copilot-sdk";
 import type { AgentChatCopilotAutoTier, AgentChatCopilotContextTier } from "../../../shared/types/chat";
 
@@ -32,6 +33,14 @@ export type CopilotSdkSessionConfig = {
   skillDirectories?: string[];
   mcpServers?: SessionMcpOptions["servers"];
   disabledMcpServers?: string[];
+  /**
+   * Strict MCP: the worker also turns off every server Copilot would load on
+   * its own (user config, the workspace, plugins), keeping only `mcpServers`
+   * and Copilot's built-in ones. It fails the open when it cannot list them.
+   */
+  strictMcp?: boolean;
+  /** This machine's Copilot image-generation choice (provider machine settings); on when absent. */
+  imageGeneration?: boolean;
   permissionMode?: string;
   /** Context use (0–1) at which Copilot starts compacting in the background; its default otherwise. */
   backgroundCompactionThreshold?: number;
@@ -65,6 +74,50 @@ export type CopilotSlashCommandResult =
   | { kind: "set-model"; model: string; warning?: string }
   | { kind: "set-plan-model"; planModel?: string; message: string };
 
+/**
+ * Stop or message one Copilot background task (`session.rpc.tasks.cancel` /
+ * `tasks.sendMessage`, SDK 2.0.4). `taskId` is the id DAEX's subagent row
+ * carries: the task's own id, or the tool call id that started it.
+ */
+export type CopilotSdkTaskControl =
+  | { chatId: string; action: "cancel"; taskId: string }
+  | { chatId: string; action: "message"; taskId: string; message: string };
+
+/** `done: false` carries Copilot's reason, or DAEX's when no task matched. */
+export type CopilotSdkTaskControlResult = { done: boolean; reason?: string };
+
+/**
+ * MCP Apps (SEP-1865) on a live session: `session.rpc.mcp.apps` (SDK 2.0.4,
+ * experimental). An app reaches only its own server, so the worker passes
+ * that server as `originServerName` too. `listTools` with no server lists
+ * every connected server's tools.
+ */
+export type CopilotSdkMcpAppsRequest =
+  | { chatId: string; op: "listTools" }
+  | { chatId: string; op: "readResource"; serverName: string; uri: string }
+  | { chatId: string; op: "callTool"; serverName: string; toolName: string; arguments: Record<string, unknown> };
+
+/**
+ * A change to a message waiting on Copilot's own queue (`session.rpc.queue`,
+ * SDK 2.0.4): a message sent with `mode: "enqueue"` waits there, not in DAEX.
+ * The message is found by the id `send` returned (`pendingItems()[].messageId`).
+ */
+export type CopilotSdkQueueRequest =
+  | { chatId: string; op: "move"; messageId: string; toPosition: number }
+  | { chatId: string; op: "remove"; messageId: string }
+  /** Into the live turn's steering lane (`queue.sendNow`); not done when no turn is live. */
+  | { chatId: string; op: "sendNow"; messageId: string }
+  | { chatId: string; op: "update"; messageId: string; text: string };
+
+/**
+ * `queued: false`: the message is no longer on Copilot's queue (it was sent).
+ * `order`: the queued messages' ids after the change, in queue order.
+ */
+export type CopilotSdkQueueResult = { queued: boolean; done: boolean; order: string[] };
+
+/** What `listTools` answers: each connected server and its tools as the server listed them. */
+export type CopilotSdkMcpAppsTools = Array<{ server: string; tools: Array<Record<string, unknown>> }>;
+
 export type CopilotSdkWorkerRequest =
   | { type: "init"; requestId: string; payload: CopilotSdkWorkerInit }
   | { type: "auth" | "models" | "account_quota" | "dispose"; requestId: string; payload?: { gitHubToken?: string } }
@@ -77,14 +130,37 @@ export type CopilotSdkWorkerRequest =
   | { type: "set_permission_mode"; requestId: string; payload: { chatId: string; permissionMode: string } }
   | { type: "fork_session"; requestId: string; payload: { chatId: string; sessionId: string; throughEventId?: string; throughMessageText?: string; throughMessageOrdinal?: number } }
   | { type: "rewind"; requestId: string; payload: { chatId: string; action: "list" | "preview" | "apply"; eventId?: string } }
+  /**
+   * Copilot's quick question (`session.rpc.ui.ephemeralQuery`, SDK 2.0.4): a
+   * no-tools answer from the session's conversation that is not added to its
+   * history. Answers `{ answer }`.
+   */
+  | { type: "ephemeral_query"; requestId: string; payload: { chatId: string; question: string } }
   | { type: "usage_metrics"; requestId: string; payload: { chatId: string } }
-  | { type: "abort" | "disconnect"; requestId: string; payload: { chatId: string } }
+  | { type: "task_control"; requestId: string; payload: CopilotSdkTaskControl }
+  | { type: "mcp_apps"; requestId: string; payload: CopilotSdkMcpAppsRequest }
+  /**
+   * `stopBackground`: also cancel every running background agent
+   * (`session.cancelAllBackgroundAgents`, SDK 2.0.4), which an abort alone may leave running.
+   * `keepQueue`: stop with `interruptMainTurn({ flushQueued: true })` instead,
+   * so Copilot keeps its queue and runs it as the next turn.
+   */
+  | { type: "abort"; requestId: string; payload: { chatId: string; stopBackground?: boolean; keepQueue?: boolean } }
+  | { type: "disconnect"; requestId: string; payload: { chatId: string } }
+  /** One message on Copilot's own queue, found by the message id `send` returned. */
+  | { type: "queue"; requestId: string; payload: CopilotSdkQueueRequest }
+  /** Remove one of Copilot's own scheduled prompts (`session.rpc.schedule.stop`) once DAEX's scheduler holds it. */
+  | { type: "schedule_stop"; requestId: string; payload: { chatId: string; id: number } }
+  /** One subagent's own events from the session history (envelope `agentId`), oldest first. */
+  | { type: "subagent_events"; requestId: string; payload: { chatId: string; agentId: string } }
   | { type: "respond_permission"; requestId: string; payload: { waiterId: string; result: PermissionRequestResult; byPerson?: boolean } }
   | { type: "respond_exit_plan"; requestId: string; payload: { waiterId: string; result: ExitPlanModeResult; byPerson?: boolean } }
   | { type: "respond_user_input"; requestId: string; payload: { waiterId: string; response: { answer: string; wasFreeform: boolean }; byPerson?: boolean } }
   | { type: "respond_mcp_auth"; requestId: string; payload: { waiterId: string; result: { kind: "cancelled" } | { kind: "token"; accessToken: string; expiresIn: number } } }
   | { type: "respond_auto_mode_switch"; requestId: string; payload: { waiterId: string; result: AutoModeSwitchResponse } }
   | { type: "respond_elicitation"; requestId: string; payload: { waiterId: string; result: ElicitationResult; byPerson?: boolean } }
+  /** Carries a shell password: the worker hands it to Copilot and logs nothing of it. */
+  | { type: "respond_shell_auth"; requestId: string; payload: { waiterId: string; result: ShellAuthenticationResponse } }
   | { type: "utility"; requestId: string; payload: { cwd: string; prompt: string; model?: string; systemMessage?: string } };
 
 export type CopilotSdkWorkerResponse =
@@ -97,9 +173,13 @@ export type CopilotSdkWorkerResponse =
   | { type: "mcp_auth_request"; chatId: string; waiterId: string; request: unknown }
   | { type: "auto_mode_switch_request"; chatId: string; waiterId: string; request: unknown }
   | { type: "elicitation_request"; chatId: string; waiterId: string; request: unknown }
+  /** What asked (program, prompt, input kind, command, cwd); never an answer. */
+  | { type: "shell_auth_request"; chatId: string; waiterId: string; request: unknown }
+  /** Copilot no longer needs that answer (the command ended or timed out): close its card. */
+  | { type: "shell_auth_cancelled"; chatId: string; waiterId: string }
   | { type: "log"; level: "debug" | "info" | "warn" | "error"; message: string; detail?: unknown };
 
-export type CopilotSdkWaiterType = "permission_request" | "exit_plan_request" | "user_input_request" | "mcp_auth_request" | "auto_mode_switch_request" | "elicitation_request";
+export type CopilotSdkWaiterType = "permission_request" | "exit_plan_request" | "user_input_request" | "mcp_auth_request" | "auto_mode_switch_request" | "elicitation_request" | "shell_auth_request";
 
 /**
  * Per waiter: the request that carries ADE's answer back to the worker, and the
@@ -113,6 +193,8 @@ export const COPILOT_SDK_WAITERS = {
   mcp_auth_request: { respondType: "respond_mcp_auth", payloadKey: "result", fallback: { kind: "cancelled" } },
   auto_mode_switch_request: { respondType: "respond_auto_mode_switch", payloadKey: "result", fallback: "no" },
   elicitation_request: { respondType: "respond_elicitation", payloadKey: "result", fallback: { action: "cancel" } },
+  // Nobody to answer: the program that asked fails instead of waiting.
+  shell_auth_request: { respondType: "respond_shell_auth", payloadKey: "result", fallback: { action: "cancel" } },
 } as const satisfies Record<
   CopilotSdkWaiterType,
   { respondType: CopilotSdkWorkerRequest["type"]; payloadKey: "result" | "response"; fallback: unknown }

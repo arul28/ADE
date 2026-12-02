@@ -225,6 +225,7 @@ export async function getProviderContextInventory(
     // different skill, but listing ADE's first matches the catalogue order.
     items.push(...await skillItems(ctx, preview.adeSkillRoots.map((dir) => ({ dir, label: `${BRAND.NAME} skills`, owner: "ade" as const })), {
       detail: `${BRAND.NAME}'s bundled skills, handed to the provider as its own; names and descriptions are listed.`,
+      bundledSkillRoots: true,
     }));
   }
   items.push(...discovered.items);

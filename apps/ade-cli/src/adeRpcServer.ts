@@ -22,6 +22,8 @@ import { THREAD_COMMENT_ACTION_NAMES } from "../../desktop/src/shared/threadComm
 import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../desktop/src/shared/laneShareRights";
 import { ownerOnlyProjectConfigChange } from "../../desktop/src/shared/settingsAgentAccess";
 import { CLAUDE_PLUGIN_UI_ACTION_NAMES } from "../../desktop/src/shared/claudePluginUi";
+import { COPILOT_SHELL_AUTH_ACTION_NAMES } from "../../desktop/src/shared/copilotShellAuth";
+import { COPILOT_AUTO_TIER_INPUT_VALUES } from "../../desktop/src/shared/copilotAutoTier";
 import { demoTrackRegistry } from "../../desktop/src/main/services/demoVideo/demoTrackRegistry";
 import { DIRTY_WORKTREE_PREFIX } from "../../desktop/src/main/services/prs/prService";
 import { createHash, randomUUID } from "node:crypto";
@@ -104,6 +106,7 @@ import { readRuntimeFileWatchSenderId, toRuntimeFileWatchArgs } from "../../desk
 import { createFileWatchLedger } from "../../desktop/src/main/services/files/fileWatchLedger";
 import { captureAppControlAnalytics } from "../../desktop/src/main/services/analytics/agentTurnProductAnalytics";
 import { stripHostAuthoredMessageProvenance } from "../../desktop/src/main/services/chat/spawnMissionOwnership";
+import { markDraftArgsFromPerson } from "../../desktop/src/main/services/chat/draftService";
 import { isMovedAwayChatError } from "../../desktop/src/shared/crossMachineMoveLock";
 import { crossMachineMoveRelation, withoutCrossMachineCallerFields } from "../../desktop/src/shared/crossMachineHandoff";
 import { runGit } from "../../desktop/src/main/services/git/git";
@@ -157,6 +160,7 @@ import {
   type ExternalSessionProvider,
   type ExternalSessionSummary,
   type ComputerUseArtifactOwner,
+  type LaneCreator,
   type LaneLinearIssue,
   type LaneLinearIssueLink,
   type MergeMethod,
@@ -175,6 +179,7 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isLaunchProfilePlaceholderTitle,
   isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
@@ -222,7 +227,7 @@ import {
 } from "./services/proof/adeCaptureRegistry";
 import { resolveCodexComputerUseMcpConfig } from "../../desktop/src/main/utils/codexComputerUse";
 import { resolveTrackedCliUserMcp } from "../../desktop/src/main/services/mcp/trackedCliUserMcp";
-import { parseTrackedCliLaunchConfig } from "../../desktop/src/main/utils/terminalSessionSignals";
+import { parseTrackedCliLaunchConfig, providerFromTool } from "../../desktop/src/main/utils/terminalSessionSignals";
 import { RUNTIME_COMPAT_LEVEL } from "../../desktop/src/shared/adeRuntimeProtocol";
 import {
   ANDROID_CODE_SYNC_ACTIONS,
@@ -369,6 +374,8 @@ const USER_ONLY_CHAT_ACTIONS: ReadonlySet<string> = new Set([
   ...THREAD_COMMENT_ACTION_NAMES,
   // What a mod draws is for the person at the chat; a press runs plugin code on the host.
   ...CLAUDE_PLUGIN_UI_ACTION_NAMES,
+  // A shell command's password prompt: only the person reads it or answers it.
+  ...COPILOT_SHELL_AUTH_ACTION_NAMES,
 ]);
 const THREAD_COMMENT_SEND_ACTIONS = new Set(["sendMessage", "steer", "messageSession"]);
 
@@ -596,7 +603,7 @@ const TOOL_SPECS: ToolSpec[] = [
         devinPermissionMode: { type: "string", enum: [...AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES], description: "Devin's own terminal mode (Devin CLI sessions only); wins over permissionMode." },
         copilotPermissionMode: { type: "string", enum: ["plan", "ask", "assisted", "auto-edit", "full-auto"] },
         copilotContextTier: { type: "string", enum: ["default", "long_context"] },
-        copilotAutoTier: { type: "string", enum: ["efficiency", "balance", "intelligence"] },
+        copilotAutoTier: { type: "string", enum: [...COPILOT_AUTO_TIER_INPUT_VALUES], description: "Copilot Auto profile: standard, high, max (Fusion; High and Max depend on the Copilot plan) or intelligence. balance is standard." },
         title: { type: "string" },
         initialInput: { type: "string" },
         cols: { type: "number", minimum: 20, maximum: 400, default: 120 },
@@ -610,6 +617,8 @@ const TOOL_SPECS: ToolSpec[] = [
         chatSessionId: { type: "string" },
         orchestrationParentSessionId: { type: "string", minLength: 1 },
         spawnKind: { type: "string", enum: ["subagent", "peer"] },
+        // `--no-parent`: record no launching chat for this CLI either.
+        noParent: { type: "boolean" },
         // Which of this machine's provider accounts the session signs in as.
         // Claude and Codex only; omit it to use the provider's default account.
         instanceId: { type: "string", minLength: 1 },
@@ -1494,7 +1503,9 @@ const TOOL_SPECS: ToolSpec[] = [
         limit: { type: "number", minimum: 1, maximum: 1000 },
         category: { type: "string", enum: [...REMOTE_RUNTIME_EVENT_CATEGORIES] },
         // Only these terminals' `pty_data`; other events all come.
-        ptyDataIds: { type: "array", items: { type: "string" } }
+        ptyDataIds: { type: "array", items: { type: "string" } },
+        // No events, only the buffer's end as `nextCursor`.
+        fromLatest: { type: "boolean" }
       }
     }
   },
@@ -4426,6 +4437,11 @@ const RUNTIME_ACTOR_CHAT_ACTIONS = new Set([
   "setCodexGoal",
   "setCodexGoalStatus",
   "clearCodexGoal",
+  "setGoal",
+  "editGoal",
+  "pauseGoal",
+  "resumeGoal",
+  "clearGoal",
   // A fallback step is a model switch the chain makes later on its own, so
   // an agent's chain is held to the ceiling its own model change would be.
   "setFallbackChain",
@@ -4644,6 +4660,22 @@ function withTrustedAgentProvenance(
     return withoutMetadata;
   }
   return { ...chatArgs, metadata: existingMetadata };
+}
+
+/** Draft actions whose row records whether the person wrote it (`withDraftPersonMark`). */
+const PERSON_MARKED_DRAFT_ACTIONS = new Set(["createDraft", "updateDraft"]);
+
+/**
+ * A draft's "the person wrote this" mark, from the connection and never from
+ * the caller: only the desktop, which saves what its person typed, gets it, as
+ * for `sentByUser`. An agent, a CTO, another brain or a plain `ade` shell
+ * (`daex drafts`, which may be an agent's) does not, and its edit of a
+ * person's draft clears the mark (`updateDraft`). The phone and web client
+ * write drafts over sync, which marks them itself. The mark is a symbol
+ * (`markDraftArgsFromPerson`), so no JSON payload can carry it.
+ */
+function withDraftPersonMark(session: SessionState, args: Record<string, unknown>): Record<string, unknown> {
+  return mayUseUserOnlyActions(session) ? markDraftArgsFromPerson({ ...args }) : args;
 }
 
 /** `withTrustedAgentProvenance` for the `message` of a new chat's first send. */
@@ -6131,6 +6163,42 @@ async function callerRuntimeActor(
 }
 
 /**
+ * Who makes a lane through this call (`LaneCreator`), told by the runtime
+ * from the caller's identity, never taken from the caller's args: a caller
+ * bound to a chat (an agent's `daex`, DAEX MCP, an agent tool) is that agent,
+ * named by its chat's provider and title; the `daex` command with no chat
+ * (`isUnboundAdeCliCaller`) is the CLI; one of the person's clients (the
+ * desktop, also one driving this machine from another) is the person; a run
+ * or another machine's brain with no chat named is an agent.
+ */
+async function callerLaneCreator(runtime: AdeRuntime, session: SessionState): Promise<LaneCreator> {
+  const chatSessionId = asOptionalTrimmedString(session.identity.chatSessionId) ?? null;
+  if (!chatSessionId) {
+    if (isUnboundAdeCliCaller(session)) return { kind: "cli" };
+    return isUserClientSession(session) ? { kind: "person" } : { kind: "agent" };
+  }
+  let provider: string | null = null;
+  let label: string | null = null;
+  try {
+    const row = runtime.sessionService.get(chatSessionId);
+    provider = providerFromTool(row?.toolType ?? null);
+    label = row?.title?.trim() || null;
+  } catch {
+    // A chat on another machine has no row here.
+  }
+  if (!provider) {
+    try {
+      const summary = await runtime.agentChatService?.getSessionSummary?.(chatSessionId);
+      provider = summary?.provider ?? null;
+      label ??= summary?.title?.trim() || null;
+    } catch {
+      // Named by its id alone.
+    }
+  }
+  return { kind: "agent", chatSessionId, provider, label };
+}
+
+/**
  * The permission ceiling for a CLI child an agent starts: the agent's own chat
  * level and, for a parented child, its parent's. Null for the user's clients
  * and the CTO, who may start a child at any level.
@@ -6262,7 +6330,9 @@ function mapLaneSummary(lane: Record<string, unknown>): Record<string, unknown> 
     linearIssue: projectLaneLinearIssue(lane.linearIssue),
     linearIssueLinks,
     status: lane.status,
-    createdFrom: lane.createdFrom
+    createdFrom: lane.createdFrom,
+    // Who made the lane (`LaneCreator`), as the Lanes page shows it.
+    createdBy: lane.createdBy
   };
 }
 
@@ -7026,7 +7096,8 @@ async function runTool(args: {
     // mission, not one turn — so no caller, elevated or not, gets to supply it.
     const stampedChatAction = domain === "chat" && HOST_STAMPED_CHAT_ACTIONS.has(action);
     const stampedOpeningMessageAction = domain === "chat" && HOST_STAMPED_OPENING_MESSAGE_CHAT_ACTIONS.has(action);
-    if ((stampedChatAction || stampedOpeningMessageAction) && (argsList || hasScalarArg)) {
+    const personMarkedDraftAction = domain === "chat" && PERSON_MARKED_DRAFT_ACTIONS.has(action);
+    if ((stampedChatAction || stampedOpeningMessageAction || personMarkedDraftAction) && (argsList || hasScalarArg)) {
       // Positional invocation would carry caller metadata straight past the
       // re-derivation below. These actions take object arguments anyway.
       throw new JsonRpcError(
@@ -7916,6 +7987,22 @@ async function runTool(args: {
       const { connectionSignal: _callerSupplied, ...leaseArgs } = scopedObjectArgs;
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
+    // Who makes a lane is the runtime's to say (`callerLaneCreator`); a value
+    // the caller sent is replaced, in the object args or in a positional
+    // call's first argument when that is an object.
+    let dispatchArgsList = argsList;
+    if (
+      ((domain === "lane" && (action === "create" || action === "importBranch")) || (domain === "chat" && action === "startLaunch"))
+      && !hasScalarArg
+    ) {
+      if (!argsList) {
+        scopedObjectArgs = { ...scopedObjectArgs, createdBy: await callerLaneCreator(runtime, session) };
+      } else if (isRecord(argsList[0])) {
+        dispatchArgsList = [{ ...argsList[0], createdBy: await callerLaneCreator(runtime, session) }, ...argsList.slice(1)];
+      }
+    }
+    // Last, on the very object dispatched (positional args were refused above).
+    if (personMarkedDraftAction) scopedObjectArgs = withDraftPersonMark(session, scopedObjectArgs);
     const drivenDevice = isUserClient
       ? null
       : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
@@ -7963,8 +8050,8 @@ async function runTool(args: {
     try {
       if (!scopedResultHandled) {
         // Keep in step with `firstDispatchedAdeActionArg`, which guards read.
-        if (argsList) {
-          result = await (callable as (...params: unknown[]) => Promise<unknown>).apply(service, argsList);
+        if (dispatchArgsList) {
+          result = await (callable as (...params: unknown[]) => Promise<unknown>).apply(service, dispatchArgsList);
         } else if (hasScalarArg) {
           result = await (callable as (arg: unknown) => Promise<unknown>).call(service, toolArgs.arg);
         } else {
@@ -8152,7 +8239,7 @@ async function runTool(args: {
       : spawnKind === "subagent" && parentLevel === "full-auto"
         ? "full-auto"
         : configuredCliLaunchPermissionMode(runtime, provider) ?? requestedPermissionMode;
-    // A mode the provider has no tier for (`auto` on Kimi, Pi, Copilot) runs as its nearest one.
+    // A mode the provider has no tier for (`auto` on Pi, Copilot) runs as its nearest one.
     const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
       : defaultPermissionMode);
@@ -8169,8 +8256,11 @@ async function runTool(args: {
     } = cliCeiling ? clampCliNativePermissionModes(requestedNativeModes, cliCeiling) : requestedNativeModes;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
-    // The CTO is not an agent launcher, so it records nothing here.
+    // The CTO is not an agent launcher, so it records nothing here. Nor does
+    // `--no-parent` (`noParent`), which asks for a CLI nothing links to the
+    // agent's chat; it only removes the record, never adds one.
     const launchedBySessionId = !orchestrationParentSessionId
+      && toolArgs.noParent !== true
       && isCliProvider(provider)
       && callerActor?.kind === "agent"
       ? callerActor.chatSessionId
@@ -8340,6 +8430,8 @@ async function runTool(args: {
       ...(asOptionalTrimmedString(toolArgs.cwd) ? { cwd: asOptionalTrimmedString(toolArgs.cwd)! } : {}),
       ...(requestedChatSessionId ? { chatSessionId: requestedChatSessionId } : {}),
       ...launchFields,
+      // Names the session from the person's prompt, wherever the launch put it.
+      ...(isCliProvider(provider) && typeof initialInput === "string" && initialInput.trim() ? { firstPrompt: initialInput } : {}),
     });
 
     // True only when the prompt rode the launch's command line. A prompt the
@@ -8351,12 +8443,19 @@ async function runTool(args: {
     const initialInputWritten = Boolean(initialInput && isCliProvider(provider)) && !initialInputPending;
 
     const autoTitleApplied = Boolean(initialInputMeta.promptTitle) && title === initialInputMeta.promptTitle;
-    if (initialInputMeta.goal || autoTitleApplied) {
+    // A title the caller named (`--title`) is the person's: no automatic
+    // title (the CLI's own, an AI title) may replace it.
+    const explicitTitleRequested = asOptionalTrimmedString(toolArgs.title);
+    const explicitTitle = Boolean(explicitTitleRequested)
+      && !isLaunchProfilePlaceholderTitle(explicitTitleRequested, provider)
+      && title === explicitTitleRequested;
+    if (initialInputMeta.goal || autoTitleApplied || explicitTitle) {
       const createdSession = runtime.sessionService.get(created.sessionId) as TerminalSessionSummary | null;
       const metaPatch: Parameters<typeof runtime.sessionService.updateMeta>[0] = {
         sessionId: created.sessionId,
         ...(initialInputMeta.goal && !createdSession?.goal?.trim().length ? { goal: initialInputMeta.goal } : {}),
         ...(autoTitleApplied ? { title: initialInputMeta.promptTitle!, manuallyNamed: false } : {}),
+        ...(explicitTitle ? { manuallyNamed: true } : {}),
       };
       if (metaPatch.goal !== undefined || metaPatch.title !== undefined || metaPatch.manuallyNamed !== undefined) {
         runtime.sessionService.updateMeta(metaPatch);
@@ -8541,7 +8640,8 @@ async function runTool(args: {
       ...(description ? { description } : {}),
       ...(start ? { start } : {}),
       ...(branchName ? { branchName } : {}),
-      ...(linearIssue ? { linearIssue } : {})
+      ...(linearIssue ? { linearIssue } : {}),
+      createdBy: await callerLaneCreator(runtime, session),
     });
 
     const setup = await runNewLaneSetup(runtime, lane.id, toolArgs);
@@ -8559,6 +8659,7 @@ async function runTool(args: {
       ...(asOptionalTrimmedString(toolArgs.name) ? { name: asOptionalTrimmedString(toolArgs.name)! } : {}),
       ...(asOptionalTrimmedString(toolArgs.description) ? { description: asOptionalTrimmedString(toolArgs.description)! } : {}),
       ...(asOptionalTrimmedString(toolArgs.baseBranch) ? { baseBranch: asOptionalTrimmedString(toolArgs.baseBranch)! } : {}),
+      createdBy: await callerLaneCreator(runtime, session),
     });
     const setup = await runNewLaneSetup(runtime, imported.id, toolArgs);
     return {
@@ -10246,6 +10347,18 @@ async function runTool(args: {
   }
 
   if (name === "stream_events") {
+    // The buffer's end, no events: a reader that only wants what comes next
+    // (`daex lanes create`'s setup progress) starts there.
+    if (toolArgs.fromLatest === true) {
+      return {
+        events: [],
+        nextCursor: runtime.eventBuffer.latestCursor(),
+        hasMore: false,
+        eventEpoch: runtime.eventBuffer.epoch(),
+        gap: false,
+        oldestCursor: null
+      };
+    }
     const cursor = asNumber(toolArgs.cursor, 0);
     const limit = asNumber(toolArgs.limit, 100);
     const category = asOptionalTrimmedString(toolArgs.category);
