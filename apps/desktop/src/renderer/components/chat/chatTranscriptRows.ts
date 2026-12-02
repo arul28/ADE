@@ -100,6 +100,8 @@ export type ChatWorkLogEntry = {
   output?: string;
   /** Characters cut from the front of a long live `output` (`LIVE_WORK_LOG_OUTPUT_MAX_CHARS`). */
   outputOmittedChars?: number;
+  /** The command event's `outputMode`, read by the merge into an earlier row and not kept. */
+  outputMode?: "whole" | "tail";
   localUrls?: ReadonlyArray<ChatLocalhostUrl>;
   cwd?: string;
   query?: string;
@@ -1695,11 +1697,24 @@ type MergedWorkLogOutput = { output: string; omitted: number; scan: OutputUrlSca
 /**
  * `mergeStreamingText` for a row's output, aware of the part a trim already
  * dropped: a provider that resends the whole output so far still reads as a
- * resend, not as new text to append.
+ * resend, not as new text to append. `mode` is the event's `outputMode`.
  */
-function mergeWorkLogOutput(previous: ChatWorkLogEntry, incoming: string): MergedWorkLogOutput {
+function mergeWorkLogOutput(
+  previous: ChatWorkLogEntry,
+  incoming: string,
+  mode?: ChatWorkLogEntry["outputMode"],
+): MergedWorkLogOutput {
   const existing = previous.output ?? "";
   const omitted = previous.outputOmittedChars ?? 0;
+  if (
+    mode === "whole"
+    || (mode === "tail" && !omitted && incoming.length >= existing.length && incoming.endsWith(existing))
+  ) {
+    // The whole output, or the end of it for a row that holds only its end.
+    return mergeWorkLogOutput({ ...previous, output: "", outputOmittedChars: 0 }, incoming);
+  }
+  // A tail the row does not end with: the row already has more than it.
+  if (mode === "tail") incoming = "";
   const previousScan = outputUrlScanByEntry.get(previous)
     ?? scanAppendedOutputUrls(EMPTY_OUTPUT_URL_SCAN, existing);
   let output: string;
@@ -2068,6 +2083,7 @@ function buildCommandWorkLogEvent(
       label: event.source === "userShell" ? "User shell" : "Shell",
       command: event.command,
       output: event.output,
+      ...(event.outputMode ? { outputMode: event.outputMode } : {}),
       cwd: event.cwd,
       tone: deriveTone(event.status, "info"),
       status: event.status,
@@ -2261,7 +2277,7 @@ function mergeFileChanges(
 function mergeWorkLogEntries(previous: ChatWorkLogEntry, next: ChatWorkLogEntry): ChatWorkLogEntry {
   const merged = typeof previous.output !== "string" && typeof next.output !== "string"
     ? undefined
-    : mergeWorkLogOutput(previous, next.output ?? "");
+    : mergeWorkLogOutput(previous, next.output ?? "", next.outputMode);
   const mergedOutput = merged?.output;
 
   const changedFiles = mergeFileChanges(previous.changedFiles, next.changedFiles);
@@ -2275,10 +2291,11 @@ function mergeWorkLogEntries(previous: ChatWorkLogEntry, next: ChatWorkLogEntry)
     ? previous.label
     : (next.label || previous.label);
 
-  const { outputOmittedChars: _previousOmitted, ...previousRest } = previous;
+  const { outputOmittedChars: _previousOmitted, outputMode: _previousMode, ...previousRest } = previous;
+  const { outputMode: _outputMode, ...nextRest } = next;
   return withLocalhostUrls({
     ...previousRest,
-    ...next,
+    ...nextRest,
     createdAt: previous.createdAt,
     label,
     tone: next.status === "failed" ? "error" : next.tone ?? previous.tone,

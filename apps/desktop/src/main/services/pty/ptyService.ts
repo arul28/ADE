@@ -144,9 +144,11 @@ import { isProviderSlashCommandInput } from "../../../shared/chatSlashCommands";
 import type { JevAnswer } from "../../../shared/types/jev";
 import {
   claudeAccountPromptCacheEnv,
+  getMachineProviderInstanceStore,
   providerInstanceEnvPatch,
   resolveProviderInstanceForLaunch,
 } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
+import { moveNewestProviderThread } from "../chat/providerThreadMove";
 import {
   buildTrackedCliSessionActivityGuidance,
   buildTrackedCliLaunchCommand,
@@ -8784,6 +8786,95 @@ export function createPtyService({
     awaitCliProviderLogin(provider, { event: "pty.provider_login_gate", logger });
 
   /**
+   * A Claude or Codex terminal whose recorded account was removed resumes on
+   * the default (`resolveProviderInstanceForLaunch` falls back), and the
+   * default's home may hold a stale copy of the conversation or none at all.
+   * Removing an account deletes no folder, so first put the newest copy found
+   * in any home into the home this launch uses, then record that account on
+   * the row so the next resume does not fall back again. A failed copy records
+   * nothing and refuses the resume (the fallback home may hold an older copy,
+   * and the CLI would resume that); the next resume tries again. Only on the
+   * fallback path: a normal resume costs one registry read (`resolve`,
+   * stat-cached). Two resumes of one terminal settle one at a time, and the
+   * second reads the row the first one wrote, so they never copy over each
+   * other or over turns the first resume's CLI already appended.
+   */
+  const removedAccountSettles = new Map<string, Promise<unknown>>();
+  const settleRemovedAccountForResume = async (session: TerminalSessionSummary): Promise<TerminalSessionSummary> => {
+    const prior = removedAccountSettles.get(session.id);
+    const settling = (async () => {
+      let current = session;
+      if (prior) {
+        await prior.catch(() => undefined);
+        const fresh = sessionService.get(session.id)?.resumeMetadata;
+        if (fresh) current = { ...session, resumeMetadata: fresh };
+      }
+      return await settleRemovedAccountOnce(current);
+    })();
+    removedAccountSettles.set(session.id, settling);
+    try {
+      return await settling;
+    } finally {
+      if (removedAccountSettles.get(session.id) === settling) removedAccountSettles.delete(session.id);
+    }
+  };
+  const settleRemovedAccountOnce = async (session: TerminalSessionSummary): Promise<TerminalSessionSummary> => {
+    const metadata = session.resumeMetadata;
+    const provider = metadata?.provider;
+    if (!metadata || (provider !== "claude" && provider !== "codex")) return session;
+    const requested = trackedCliResumeInstanceId(metadata);
+    if (!requested) return session;
+    // A saved key, custom provider or route runs in its own home, not the account's.
+    if (
+      metadata.launch?.presetId?.trim() || metadata.launch?.credentialId?.trim()
+      || metadata.launch?.routeHomeId?.trim() || metadata.presetId?.trim() || metadata.credentialId?.trim()
+    ) return session;
+    let target: { id: string; configHome: string };
+    let homes: ReturnType<ReturnType<typeof getMachineProviderInstanceStore>["conversationHomes"]>;
+    try {
+      const store = getMachineProviderInstanceStore();
+      const resolved = store.resolve(provider, requested);
+      if (!resolved.fellBack) return session;
+      target = resolved.instance;
+      homes = store.conversationHomes(provider);
+    } catch (error) {
+      logger.warn("pty.removed_account_resume_skipped", {
+        sessionId: session.id,
+        provider,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return session;
+    }
+    const threadId = metadata.targetId?.trim();
+    if (threadId) {
+      const moved = await moveNewestProviderThread({ provider, threadId, homes, toConfigHome: target.configHome });
+      logger[moved.ok || moved.reason === "thread_not_found" ? "info" : "warn"]("pty.removed_account_resume_thread", {
+        sessionId: session.id,
+        provider,
+        fromInstanceId: requested,
+        toInstanceId: target.id,
+        ok: moved.ok,
+        ...(moved.ok && moved.source ? { sourceInstanceId: moved.source.id } : {}),
+        ...(moved.ok ? {} : { reason: moved.reason, error: moved.message }),
+      });
+      if (!moved.ok && moved.reason !== "thread_not_found") {
+        const providerName = provider === "claude" ? "Claude" : "Codex";
+        throw markExpected(ptySendPreDeliveryError(
+          `${BRAND.NAME} did not resume this terminal: its account was removed, and its ${providerName} conversation could not be copied to the account it now uses (${moved.message}). Try again.`,
+        ), "user");
+      }
+    }
+    return sessionService.updateMeta({
+      sessionId: session.id,
+      resumeMetadata: {
+        ...metadata,
+        instanceId: target.id,
+        launch: { ...metadata.launch, instanceId: target.id },
+      },
+    }) ?? session;
+  };
+
+  /**
    * The user's own MCP servers for resuming a tracked Claude or Codex CLI:
    * the machine login's servers its account lacks, and `npx` servers without
    * npm's launcher (`trackedCliUserMcp.ts`). Resolved before the resume
@@ -12084,6 +12175,7 @@ export function createPtyService({
         }) ?? resumableSession;
       }
       await awaitCliLogin(provider);
+      resumableSession = await settleRemovedAccountForResume(resumableSession);
       const codexComputerUse = provider === "codex"
         ? await resolveCodexComputerUseMcpConfig()
         : null;
@@ -12206,8 +12298,10 @@ export function createPtyService({
         );
       }
 
-      const { session: resumableSession, provider } = await resolveEndedResumeSession(sessionId, session);
+      const ended = await resolveEndedResumeSession(sessionId, session);
+      const { provider } = ended;
       await awaitCliLogin(provider);
+      const resumableSession = await settleRemovedAccountForResume(ended.session);
       const codexComputerUse = provider === "codex"
         ? await resolveCodexComputerUseMcpConfig()
         : null;
@@ -12722,6 +12816,8 @@ export function createPtyService({
             ), "user");
           }
         }
+        // A removed account: the conversation's newest copy goes where this launch reads.
+        session = await settleRemovedAccountForResume(session);
 
         const parsedResumeCommand = parseTrackedCliResumeCommand(
           session.resumeCommand,

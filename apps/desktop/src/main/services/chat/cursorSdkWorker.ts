@@ -26,7 +26,9 @@ import type {
 } from "./cursorSdkProtocol";
 import {
   CURSOR_SDK_COMPACT_SKIPPED_KEY,
+  CURSOR_SDK_SHELL_OUTPUT_EVENT,
   type CursorSdkCompactSkipped,
+  type CursorSdkShellOutputWireEvent,
   type CursorSdkGoalReading,
   cursorSdkGoalFromCheckpoint,
   isCursorSdkBusyErrorText,
@@ -55,6 +57,7 @@ import {
   summarizeCursorHook,
 } from "./cursorSdkPolicy";
 import { ensureCursorSdkUserHook } from "./cursorSdkHooks";
+import { createCursorSdkShellOutputBuffer } from "./cursorSdkShellOutput";
 import {
   createCursorSdkRunTelemetry,
   cursorPreCompactHookEnabled,
@@ -811,10 +814,24 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
   const message = summarize ? null : await cursorSdkSendMessage(payload.promptText, payload.images);
   const mode = payload.mode ?? cursorSdkLocalAgentMode(initState.policy);
   const idempotencyKey = trimIdempotencyKey(payload.idempotencyKey);
+  // A running shell call's output, live. The run is known once `send` returns;
+  // a chunk posted before that has no run id, which the main process reads as
+  // the active turn's, as it does for every local event.
+  let shellOutputRun: { id: string; agentId: string } | null = null;
+  const shellOutput = createCursorSdkShellOutputBuffer((callId, text) => {
+    const event: CursorSdkShellOutputWireEvent = { type: CURSOR_SDK_SHELL_OUTPUT_EVENT, call_id: callId, text };
+    post({
+      type: "sdk_event",
+      event,
+      runtime: "local",
+      ...(shellOutputRun ? { runId: shellOutputRun.id, agentId: shellOutputRun.agentId } : {}),
+    });
+  });
   const sendOptions: SendOptionsWithAdeMode = {
     model: buildCursorModelSelection(payload.modelSdkId, payload.modelParams),
     mode,
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    onDelta: ({ update }) => shellOutput.onDelta(update),
     // `local.force` expires a stuck active persisted run before starting this
     // message as a new follow-up. ADE's recovery re-send sets it after a run
     // went silent or died on the wire. A normal send must not expire a run that
@@ -843,12 +860,15 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
     ...(sdkRequestId ? { sdkRequestId } : {}),
   });
   const run = currentRun;
+  shellOutputRun = { id: run.id, agentId: run.agentId };
   // Hold a terminal ERROR status until after `wait()` so we can enrich it with
   // the run result/store detail (the streamed status often carries no detail).
   let heldErrorEvent: Record<string, unknown> | null = null;
   let streamErrorDetail: CursorSdkErrorDetail | undefined;
   try {
     for await (const event of run.stream()) {
+      // Output a shell call printed goes out before the event that follows it.
+      shellOutput.flushBefore(event);
       if (!heldErrorEvent && isTerminalErrorStatusEvent(event)) {
         heldErrorEvent = { ...(event as unknown as Record<string, unknown>) };
         continue;
@@ -882,7 +902,10 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
       },
     });
   }
+  shellOutput.flush();
   const settled: SdkRunResult = cursorSdkResultWithStreamFailure(await run.wait(), streamErrorDetail, "local");
+  // `wait()` can settle after a last delta the stream no longer carried.
+  shellOutput.flush();
   const settledStatus = settled && typeof settled === "object" ? (settled as { status?: unknown }).status : undefined;
   const errored = heldErrorEvent != null || settledStatus === "error";
   const compactionEnd = runTelemetry.endRun(

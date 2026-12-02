@@ -132,7 +132,7 @@ import { detectCliAuthStatuses } from "../ai/authDetector";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
 import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
 import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../../../shared/providerMachineSettings";
-import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
+import { requestAgentToolForCatalogRead, requestAgentToolForModels, requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildClaudeAvailabilityFromConnection, connectionListable } from "../ai/claudeAvailability";
 import { buildProviderConnections } from "../ai/providerConnectionStatus";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -6209,7 +6209,8 @@ export function registerIpc({
   // The unpinned route: ADE's pinned copy of a provider's tool on this
   // machine. A pinned call goes to the owning machine's `ai.pinnedToolStatus`
   // / `ai.pinnedToolDownload`.
-  handle(IPC.aiPinnedToolStatus, async (_event, arg: { provider: string }): Promise<PinnedProviderToolStatus> => {
+  handle(IPC.aiPinnedToolStatus, async (_event, arg: { provider: string; open?: boolean }): Promise<PinnedProviderToolStatus> => {
+    if (arg.open === true) requestAgentToolForModels(arg.provider, { kind: arg.provider === "cursor" ? "cli" : "chat" });
     const { getPinnedProviderToolStatus } = await import("../ai/pinnedProviderTools");
     return getPinnedProviderToolStatus(arg.provider);
   });
@@ -10229,6 +10230,7 @@ export function registerIpc({
 
   handle(IPC.agentChatModelCatalog, async (_event, arg: unknown) => {
     const ctx = ensureAgentChatContext();
+    requestAgentToolForCatalogRead(arg);
     return await ctx.agentChatService.getModelCatalog(arg && typeof arg === "object" ? arg as never : undefined);
   });
 

@@ -479,6 +479,9 @@ import {
 } from "./machineUpdateRemoteCommands";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
+/** Loaded on use: an ask for one provider's models starts its missing agent (`askForModels`). */
+const agentToolSignInFetch = () => import("../../../../desktop/src/main/services/tools/agentToolSignInFetch");
+
 export type ExternalSessionsRemoteService = {
   list(args?: ExternalSessionListArgs): Promise<ExternalSessionSummary[]>;
   importExternalSession(args: ExternalSessionImportArgs): Promise<ExternalSessionImportResult>;
@@ -6129,8 +6132,15 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.").getLaunchDefaults());
   register("chat.models", { viewerAllowed: true }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.").getAvailableModels(parseChatModelsArgs(payload)));
-  register("chat.modelCatalog", { viewerAllowed: true }, async (payload) =>
-    requireService(args.agentChatService, "Agent chat service not available.").getModelCatalog(parseChatModelCatalogArgs(payload)));
+  register("chat.modelCatalog", { viewerAllowed: true }, async (payload, context) => {
+    const service = requireService(args.agentChatService, "Agent chat service not available.");
+    const catalogArgs = parseChatModelCatalogArgs(payload);
+    // One provider's models asked for: its missing agent starts downloading
+    // here. A viewer reads the catalog but starts no download, as
+    // `ai.pinnedToolDownload` is a controller's.
+    if (context.controller === true) (await agentToolSignInFetch()).requestAgentToolForCatalogRead(catalogArgs);
+    return service.getModelCatalog(catalogArgs);
+  });
 
 }
 
@@ -8291,10 +8301,16 @@ function registerMiscRemoteCommands({ args, register }: RemoteCommandRegistratio
   // phone's and the web client's Free page download OpenCode with them.
   // Reading is a viewer's; a download is a controller's.
   const pinnedProviderTools = () => import("../../../../desktop/src/main/services/ai/pinnedProviderTools");
-  register("ai.pinnedToolStatus", { viewerAllowed: true }, async (payload) =>
-    (await pinnedProviderTools()).getPinnedProviderToolStatus(
-      requireString(payload.provider, "ai.pinnedToolStatus requires provider."),
-    ), "runtime");
+  // `open`: a model surface opened this provider's page, so a missing agent
+  // this machine shows signs of using starts downloading (`askForModels`).
+  // A viewer may read the status, but only a controller's `open` downloads.
+  register("ai.pinnedToolStatus", { viewerAllowed: true }, async (payload, context) => {
+    const provider = requireString(payload.provider, "ai.pinnedToolStatus requires provider.");
+    if (payload.open === true && context.controller === true) {
+      (await agentToolSignInFetch()).requestAgentToolForModels(provider, { kind: provider === "cursor" ? "cli" : "chat" });
+    }
+    return (await pinnedProviderTools()).getPinnedProviderToolStatus(provider);
+  }, "runtime");
   register("ai.pinnedToolDownload", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
     (await pinnedProviderTools()).startPinnedProviderToolDownload(
       requireString(payload.provider, "ai.pinnedToolDownload requires provider."),

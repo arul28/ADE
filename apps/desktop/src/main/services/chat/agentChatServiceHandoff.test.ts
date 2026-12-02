@@ -2808,6 +2808,37 @@ describe("createAgentChatService", () => {
       expect(onAccountSwitched).toHaveBeenCalledTimes(1);
     });
 
+    // 2026-12-01: a chat on a removed account resolved to the default, whose
+    // home held a days-old copy of its thread, and the switch copied that one.
+    it.each([
+      { name: "recorded at its removal", keepRecord: true },
+      { name: "removed before removals were recorded", keepRecord: false },
+    ])("copies the newest copy from a removed account's home ($name), never the default's stale one", async ({ keepRecord }) => {
+      process.env.CODEX_HOME = path.join(tmpHomeRoot, "codex-default-home");
+      const { service, chat, work, personal, rollout } = await codexChatOnWorkAccount();
+      await signIn("codex", personal.configHome, "personal@example.com");
+      const store = getMachineProviderInstanceStore();
+      fs.writeFileSync(path.join(work.configHome, rollout), "the real conversation\n", "utf8");
+      const staleCopy = path.join(store.getDefault("codex").configHome, rollout);
+      fs.mkdirSync(path.dirname(staleCopy), { recursive: true });
+      fs.writeFileSync(staleCopy, "a copy from days earlier\n", "utf8");
+      const daysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(staleCopy, daysAgo, daysAgo);
+      store.remove(work.id);
+      if (!keepRecord) {
+        const registry = JSON.parse(fs.readFileSync(store.registryPath, "utf8"));
+        delete registry.removed;
+        fs.writeFileSync(store.registryPath, JSON.stringify(registry), "utf8");
+      }
+
+      const result = await service.switchAccount({ sessionId: chat.id, instanceId: personal.id });
+
+      expect(result).toEqual({ ok: true, instanceId: personal.id });
+      expect(fs.readFileSync(path.join(personal.configHome, rollout), "utf8")).toBe("the real conversation\n");
+      // The switch keeps the thread pointer, so the next turn resumes that copy.
+      expect(readPersistedChatState(chat.id).threadId).toBe("thread-to-switch");
+    });
+
     it.each([
       { name: "a turn is running", reason: "busy", signedIn: true, arrange: (chat: { status: string }) => { chat.status = "active"; } },
       { name: "the account is signed out", reason: "signed_out", signedIn: false, arrange: () => {} },

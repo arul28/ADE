@@ -83,6 +83,13 @@ export type ProviderStatusView = {
   errorLine?: string | null;
   /** The signed-in account's email, when the provider records one. */
   account?: string | null;
+  /**
+   * Signed in, and DAEX's copy of the agent is on its way to this machine
+   * (downloading, or starting when its page or picker opens or a chat runs):
+   * a sign-in copied from the account to a new computer reads this way until
+   * the agent is there, not as a flat "Signed in".
+   */
+  settingUp?: boolean;
 };
 
 export type ProviderFact = {

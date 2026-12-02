@@ -4,7 +4,9 @@ import { createAgentToolSignInFetch, type AgentToolSignInFetchDeps } from "./age
 /**
  * The contract: a sign-in that shows up after launch starts its provider's
  * tool download once, without a restart, and only where the launch rule
- * would (signs of use, `ADE_TOOLS_PREFETCH=signals`, tool missing).
+ * would (signs of use, `ADE_TOOLS_PREFETCH=signals`, tool missing). An ask
+ * for one provider's models starts that provider's tool at once, under any
+ * prefetch policy, only with a sign, and never restarts a failed download.
  */
 function harness(overrides: Partial<AgentToolSignInFetchDeps> & { signed?: string[]; missing?: string[]; failed?: string[] } = {}) {
   const started: string[] = [];
@@ -101,6 +103,44 @@ describe("agentToolSignInFetch", () => {
     h.fetcher.request({ reason: "login-changed", provider: "copilot" });
     h.fetcher.request({ reason: "saved-key", provider: "devin" });
     h.flush();
+    expect(h.started).toEqual([]);
+  });
+
+  it("starts the asked provider's missing tool at once on a computer that fetches only used tools, and only that one", () => {
+    const h = harness({ env: { ADE_TOOLS_PREFETCH: "used" }, signed: ["kimi", "devin"] });
+    expect(h.fetcher.askForModels("Kimi")).toEqual(["kimi"]);
+    // Synchronous: a status read right after the ask sees the download.
+    expect(h.started).toEqual(["kimi"]);
+    // Asked again while it downloads or after it landed: nothing new.
+    expect(h.fetcher.askForModels("kimi")).toEqual([]);
+    h.flush();
+    expect(h.started).toEqual(["kimi"]);
+  });
+
+  it("never restarts a failed download on an ask, however often the page asks", () => {
+    const h = harness({ signed: ["devin"], failed: ["devin"] });
+    for (let ask = 0; ask < 5; ask += 1) {
+      expect(h.fetcher.askForModels("devin")).toEqual([]);
+      h.advance(60_000);
+    }
+    expect(h.started).toEqual([]);
+  });
+
+  it("downloads nothing for a provider with no sign of use, and checks its signs again only after a while", () => {
+    const selectDemand = vi.fn((pinned: readonly string[]) => ({ fetch: [] as string[], skip: [...pinned] }));
+    const h = harness({ selectDemand });
+    expect(h.fetcher.askForModels("copilot")).toEqual([]);
+    expect(h.fetcher.askForModels("copilot")).toEqual([]);
+    expect(selectDemand).toHaveBeenCalledTimes(1);
+    h.advance(31_000);
+    expect(h.fetcher.askForModels("copilot")).toEqual([]);
+    expect(selectDemand).toHaveBeenCalledTimes(2);
+    expect(h.started).toEqual([]);
+  });
+
+  it("asks nothing under ADE_DISABLE_TOOLS_FETCH=1", () => {
+    const h = harness({ env: { ADE_DISABLE_TOOLS_FETCH: "1" }, signed: ["kimi"] });
+    expect(h.fetcher.askForModels("kimi")).toEqual([]);
     expect(h.started).toEqual([]);
   });
 });

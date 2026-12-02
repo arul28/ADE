@@ -530,10 +530,12 @@ import {
   providerInstanceEnvPatch,
   resolveChatInstanceId,
   resolveProviderInstanceForLaunch,
+  type ProviderConversationHome,
 } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
 import {
   isProviderInstanceProvider,
   PROVIDER_INSTANCE_ENV_KEY,
+  providerAccountCanTakeChats,
   providerAccountDisplayName,
   type ProviderInstance,
   type ProviderInstanceProvider,
@@ -1084,8 +1086,8 @@ import {
 } from "../usage/accountBalance";
 import { usageLimitHandoffPrompt } from "../../../shared/usageLimitAccountHandoff";
 import {
-  findInstanceHoldingNewestClaudeThread,
   findInstanceHoldingThread,
+  moveNewestProviderThread,
   moveProviderThread,
 } from "./providerThreadMove";
 import type {
@@ -1383,6 +1385,7 @@ import {
   claudeRateLimitInfoUsesExtraUsage,
   claudeSessionQuotaCardId,
   formatClaudeSessionQuotaResetLabel,
+  isClaudeBillingRefusalText,
   isClaudeSessionQuotaText,
   mergeClaudeSessionQuotaSnapshot,
   normalizeResetsAtMs,
@@ -1881,6 +1884,7 @@ import { isSelfHostedModelRef } from "./selfHostedModel";
 import {
   CURSOR_SDK_WORKING_ACTIVITY_DETAIL,
   createCursorSdkEventMapperState,
+  isCursorSdkLiveOnlyEvent,
   mapCursorSdkMessageToChatEvents,
   mapCursorSdkRunResultToDoneEvent,
   type CursorSdkEventMapperState,
@@ -2454,7 +2458,27 @@ function claudeUsageLimitAssistantText(assistantMsg: Record<string, unknown>): s
     })
     .join(" ")
     .trim();
-  return text && isClaudeUsageLimitResultError(text) ? text : null;
+  if (!text) return null;
+  // A billing refusal is the account's whatever its wording ("can't use your
+  // Claude subscription … payment is past due"): another account can take
+  // the chat, as at a usage limit.
+  if (assistantMsg.error === "billing_error") return text;
+  return isClaudeUsageLimitResultError(text) ? text : null;
+}
+
+/**
+ * The quota snapshot for such a message, or null. A `billing_error` whose
+ * text is no window limit is a billing refusal by its type, whatever its
+ * wording: read again as text, a sentence outside the known phrases would
+ * become a session limit and keep an earlier window's reset.
+ */
+function claudeUsageLimitAssistantSnapshot(assistantMsg: Record<string, unknown>): ClaudeSessionQuotaSnapshot | null {
+  const text = claudeUsageLimitAssistantText(assistantMsg);
+  if (!text) return null;
+  if (assistantMsg.error === "billing_error" && !isClaudeUsageLimitResultError(text)) {
+    return { utilizationPct: null, resetsAtMs: null, limitKind: "billing" };
+  }
+  return snapshotFromClaudeSessionQuotaText(text);
 }
 
 /** Claude Code refused an attached image and ended the turn. */
@@ -12683,7 +12707,9 @@ function isClaudeUsageLimitResultError(value: string | null | undefined): boolea
   if (loadedClaudeSdk().USAGE_LIMIT_ERROR_PREFIXES.some((prefix) =>
     prefix !== "You've hit your" && prefix !== "You've reached your" && text.startsWith(prefix),
   )) return true;
-  return isClaudeSessionQuotaText(text);
+  // Claude refusing the subscription itself (a payment past due) counts as a
+  // limit with no reset: the move to another account is the way out.
+  return isClaudeSessionQuotaText(text) || isClaudeBillingRefusalText(text);
 }
 
 function normalizePersistedCompletion(value: unknown): AgentChatCompletionReport | undefined {
@@ -14101,6 +14127,24 @@ export function createAgentChatService(args: {
     }
   };
 
+  /**
+   * The account a NEW chat records for a requested one. An id that names no
+   * account here records the default straight away: a new chat has no
+   * conversation in that account's home to carry over, so there is nothing
+   * for `moveChatOffRemovedAccount` to do later. An email this computer does
+   * not hold still throws (`requestedAccountId`).
+   */
+  const newChatAccountId = (provider: string, requested: string): string | undefined => {
+    const id = requestedAccountId(provider, requested);
+    if (!id) return currentDefaultInstanceId(provider);
+    if (!isProviderInstanceProvider(provider)) return id;
+    try {
+      return getMachineProviderInstanceStore().resolve(provider, id).fellBack ? currentDefaultInstanceId(provider) : id;
+    } catch {
+      return id;
+    }
+  };
+
   /** The account a new Claude or Codex chat starts on when nothing picked one. */
   const currentDefaultInstanceId = (provider: string): string | undefined => {
     if (!isProviderInstanceProvider(provider)) return undefined;
@@ -14164,15 +14208,17 @@ export function createAgentChatService(args: {
    * its thread, so the resume fails. Only Claude and Codex have
    * accounts — every other provider returns `null` and its launch is untouched.
    *
-   * A pointer at a REMOVED account is the interesting case. Falling back
-   * silently is the locked behaviour, but a fallback cannot keep the old
-   * account's provider thread: that thread lives inside the config home that is
-   * gone, so resuming it would either fail or (worse) resume a stranger's
-   * conversation in the default account. So the fallback also forgets the
-   * thread pointer and lets the next turn start fresh — once, because the stale
-   * id is cleared at the same time. Leaving the id in place would restart the
-   * conversation on every single turn.
+   * A pointer at a REMOVED account resolves to the default here, and changes
+   * nothing: no pointer is cleared, so a reader (a title call, an account
+   * switch) can never drop the conversation. Removing an account deletes no
+   * folder, so its home still holds the chat's real thread. Before the chat's
+   * next turn `moveChatOffRemovedAccount` copies the newest copy of that
+   * thread to the default (or another signed-in account) and records the new
+   * account; a Claude resume in between pulls the newest copy itself
+   * (`ensureClaudeThreadInSessionHome`). Only a thread found in no home on
+   * this machine fails its resume, and the chat rebuilds it from its history.
    */
+  const fellBackLogged = new Set<string>();
   const resolveSessionInstance = (managed: ManagedChatSession): ProviderInstance | null => {
     const provider = managed.session.provider;
     if (!isProviderInstanceProvider(provider)) return null;
@@ -14209,24 +14255,40 @@ export function createAgentChatService(args: {
       persistChatState(managed);
     }
     if (resolved.fellBack) {
-      // Keep the pointers when another home may still own the account, or a
-      // live brain is still using them. Same-home removals still clear them.
-      const foreignOwner = liveForeignChatRuntimeOwner(managed.session.id);
-      const unknownFromOtherHome = accountUnknownFromOtherHome(readPersistedState(managed.session.id));
-      logger.info("agent_chat.provider_instance_fell_back", {
-        sessionId: managed.session.id,
-        provider,
-        requestedId,
-        instanceId: resolved.instance.id,
-        ...(foreignOwner ? { keptForOwnerPid: foreignOwner.pid } : {}),
-        ...(unknownFromOtherHome ? { keptForUnknownHomeAccount: true } : {}),
-      });
-      if (!foreignOwner && !unknownFromOtherHome) {
-        delete managed.session.instanceId;
-        forgetProviderThreadPointer(managed);
+      // Read often (env builds, title calls): logged once per stale account.
+      const logKey = `${managed.session.id}\u0000${requestedId}`;
+      if (!fellBackLogged.has(logKey)) {
+        rememberBoundedId(fellBackLogged, logKey, 512);
+        logger.info("agent_chat.provider_instance_fell_back", {
+          sessionId: managed.session.id,
+          provider,
+          requestedId,
+          instanceId: resolved.instance.id,
+        });
       }
     }
     return resolved.instance;
+  };
+
+  /**
+   * Every config home that can hold this provider's chat threads: listed
+   * accounts, removed ones and account folders nothing names
+   * (`conversationHomes`). Falls back to the listed accounts when the store
+   * cannot say, which is what moves read before removed homes counted.
+   */
+  const providerConversationHomes = (provider: ProviderInstanceProvider): ProviderConversationHome[] => {
+    const store = getMachineProviderInstanceStore();
+    try {
+      return store.conversationHomes(provider);
+    } catch (error) {
+      logger.warn("agent_chat.provider_conversation_homes_failed", { provider, error: getErrorMessage(error) });
+      return store.list(provider).map((instance) => ({
+        id: instance.id,
+        label: instance.label,
+        configHome: instance.configHome,
+        removed: false,
+      }));
+    }
   };
 
   /**
@@ -14291,7 +14353,8 @@ export function createAgentChatService(args: {
    * with "No conversation found", and the turn then starts a blank thread
    * while the chat looks continued. Copy it in from the account holding it.
    * A move leaves its source copy behind, so the home's own copy can also be
-   * the older one; the newest copy wins either way.
+   * the older one; the newest copy wins either way. A removed account's home
+   * counts: it still holds the thread of a chat that ran there.
    */
   const ensureClaudeThreadInSessionHome = async (
     managed: ManagedChatSession,
@@ -14299,30 +14362,20 @@ export function createAgentChatService(args: {
   ): Promise<void> => {
     const targetHome = sessionConfigHome(managed);
     if (!targetHome) return;
-    let holder: { id: string; configHome: string } | null = null;
+    let homes: ProviderConversationHome[];
     try {
-      const others = getMachineProviderInstanceStore()
-        .list("claude")
-        .filter((instance) => !pathsEqual(instance.configHome, targetHome));
-      if (!others.length) return;
-      holder = await findInstanceHoldingNewestClaudeThread(threadId, [
-        { id: "", configHome: targetHome },
-        ...others,
-      ]);
+      homes = providerConversationHomes("claude").filter((home) => !pathsEqual(home.configHome, targetHome));
     } catch {
-      holder = null;
+      return;
     }
-    if (!holder || pathsEqual(holder.configHome, targetHome)) return;
-    const moved = await moveProviderThread({
-      provider: "claude",
-      threadId,
-      fromConfigHome: holder.configHome,
-      toConfigHome: targetHome,
-    });
+    if (!homes.length) return;
+    const moved = await moveNewestProviderThread({ provider: "claude", threadId, homes, toConfigHome: targetHome });
+    // Nothing to pull: the home already holds the newest copy, or no home holds one.
+    if (moved.ok ? !moved.source : moved.reason === "thread_not_found") return;
     logger[moved.ok ? "info" : "warn"]("agent_chat.claude_thread_pulled_into_account", {
       sessionId: managed.session.id,
       sdkSessionId: threadId,
-      fromInstanceId: holder.id,
+      ...(moved.ok && moved.source ? { fromInstanceId: moved.source.id, fromRemovedAccount: moved.source.removed } : {}),
       ok: moved.ok,
       ...(moved.ok ? {} : { error: moved.message }),
     });
@@ -25740,6 +25793,9 @@ export function createAgentChatService(args: {
    * returns null, which keeps today's manual-recovery-only behaviour.
    */
   const usageLimitResetAtMs = (managed: ManagedChatSession): number | null => {
+    // A billing refusal has no reset; an earlier timed limit's recorded reset
+    // would arm a resume into the same refusal.
+    if (managed.claudeSessionQuotaSnapshot?.limitKind === "billing") return null;
     const claudeReset = managed.claudeSessionQuotaSnapshot?.resetsAtMs;
     if (typeof claudeReset === "number" && Number.isFinite(claudeReset)) return claudeReset;
     const runtime = managed.runtime;
@@ -26151,12 +26207,19 @@ export function createAgentChatService(args: {
    * when it has one, is copied into that account's config home first, and the
    * runtime is stopped so the next turn relaunches there and resumes the same
    * thread id. The source copy stays, so moving back works too.
+   *
+   * The copy is the NEWEST one in any home on this machine, not the one in
+   * the account the chat resolves to: a chat whose account was removed
+   * resolves to the default, whose home can hold a days-old copy of the same
+   * id while the real one sits in the removed account's home (2026-12-01).
+   * A failed copy changes nothing: the thread pointers and the account stay.
+   * `notFound` says no home on this machine holds any of the chat's threads.
    */
   const moveChatToAccount = async (
     managed: ManagedChatSession,
     instanceId: string,
     options: { requireThread?: boolean } = {},
-  ): Promise<{ ok: true; from: ProviderInstance; to: ProviderInstance } | { ok: false; message: string }> => {
+  ): Promise<{ ok: true; from: ProviderInstance; to: ProviderInstance } | { ok: false; message: string; notFound?: boolean }> => {
     const rawProvider = managed.session.provider;
     const provider = rawProvider === "claude" ? "claude" : rawProvider === "codex" ? "codex" : null;
     if (!provider) return { ok: false, message: "Only Claude and Codex chats can switch accounts." };
@@ -26179,18 +26242,41 @@ export function createAgentChatService(args: {
     liftUsageLimitHeldSteers(managed);
     teardownRuntime(managed, "paused_run");
     if (threadIds.length) {
+      let homes: ProviderConversationHome[];
+      try {
+        homes = providerConversationHomes(provider);
+      } catch (error) {
+        return { ok: false, message: getErrorMessage(error) };
+      }
+      // The chat's own account home is searched even if the store left it out.
+      const searched = homes.some((home) => pathsEqual(home.configHome, from.configHome))
+        ? homes
+        : [...homes, { id: from.id, label: from.label, configHome: from.configHome, removed: false }];
       const moves = [];
       for (const threadId of threadIds) {
-        moves.push(await moveProviderThread({
-          provider,
-          threadId,
-          fromConfigHome: from.configHome,
-          toConfigHome: to.configHome,
-        }));
+        const moved = await moveNewestProviderThread({ provider, threadId, homes: searched, toConfigHome: to.configHome });
+        if (moved.ok && moved.source) {
+          logger.info("agent_chat.account_move_thread_source", {
+            sessionId: managed.session.id,
+            provider,
+            threadId,
+            fromInstanceId: moved.source.id,
+            fromRemovedAccount: moved.source.removed,
+            toInstanceId: to.id,
+            ...(moved.skipped ? { skipped: moved.skipped } : {}),
+          });
+        }
+        moves.push(moved);
       }
       const failed = moves.find((moved) => !moved.ok);
       // One readable thread is enough; a fork's own id can predate its file.
-      if (!moves.some((moved) => moved.ok) && failed && !failed.ok) return { ok: false, message: failed.message };
+      if (!moves.some((moved) => moved.ok) && failed && !failed.ok) {
+        return {
+          ok: false,
+          message: failed.message,
+          notFound: moves.every((moved) => !moved.ok && moved.reason === "thread_not_found"),
+        };
+      }
     }
     managed.session.instanceId = to.id;
     // The prompt cache belongs to the login that wrote it; the new one starts cold.
@@ -26198,6 +26284,125 @@ export function createAgentChatService(args: {
     persistChatState(managed);
     emitTransientChatEnvelope(managed.session.id, { type: "session_meta_updated", instanceId: to.id });
     return { ok: true, from, to };
+  };
+
+  /**
+   * A chat whose account was removed on this machine moves, before its next
+   * turn, to the default account WITH its conversation. Removing an account
+   * deletes no folder, so its home still holds the chat's thread; the newest
+   * copy anywhere is copied to the new account (`moveChatToAccount`), and the
+   * chat says where it went in one line. A signed-out default gives way to
+   * another account that can take chats; with none, the chat still moves to
+   * the default and its next turn shows the sign-in card.
+   *
+   * Left alone: a turn already running (it keeps the login it started with,
+   * and the next send moves the chat), a chat another live brain drives, a
+   * chat last run under another ADE home that may still have the account,
+   * and a chat on a saved key or custom provider (its thread is in that
+   * home). A thread found in no home keeps its pointer: the resume fails and
+   * the chat rebuilds the thread from its history, as before.
+   *
+   * A copy that fails for any other reason keeps the chat on its removed
+   * account and returns the refusal: the turn must not start, because the
+   * fallback account's home can hold an older copy of the same thread, and
+   * resuming that would drop every turn since. The next send tries again.
+   */
+  /**
+   * Whether `moveChatOffRemovedAccount` has anything to do: synchronous, so
+   * a caller awaits only for a chat whose account really is gone. A turn
+   * that registers itself before its first await (a background turn the
+   * shutdown must find) stays synchronous for every other chat.
+   */
+  const removedAccountMoveDue = (managed: ManagedChatSession): boolean => {
+    const provider = managed.session.provider;
+    const requestedId = managed.session.instanceId?.trim();
+    if (!isProviderInstanceProvider(provider) || !requestedId) return false;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return false;
+    try {
+      return getMachineProviderInstanceStore().resolve(provider, requestedId).fellBack;
+    } catch {
+      return false;
+    }
+  };
+
+  const moveChatOffRemovedAccount = async (managed: ManagedChatSession): Promise<string | null> => {
+    const provider = managed.session.provider;
+    if (!isProviderInstanceProvider(provider)) return null;
+    const requestedId = managed.session.instanceId?.trim();
+    if (!requestedId) return null;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return null;
+    const sessionId = managed.session.id;
+    let resolved: { instance: ProviderInstance; fellBack: boolean };
+    let removed: { label: string } | null = null;
+    let instances: ProviderInstance[] = [];
+    try {
+      const store = getMachineProviderInstanceStore();
+      resolved = store.resolve(provider, requestedId);
+      if (!resolved.fellBack) return null;
+      removed = store.removedAccount(provider, requestedId);
+      instances = store.list(provider);
+    } catch (error) {
+      logger.warn("agent_chat.removed_account_move_skipped", { sessionId, provider, error: getErrorMessage(error) });
+      return null;
+    }
+    if (liveForeignChatRuntimeOwner(sessionId) || accountUnknownFromOtherHome(readPersistedState(sessionId))) return null;
+    if (resolveHandoffBlockedReason(managed)) return null;
+    if (
+      accountSwitchesInFlight.has(sessionId)
+      || usageLimitMoveInFlight.has(sessionId)
+      || pendingUsageLimitMoves.has(sessionId)
+      || usageLimitHandoffInFlight.has(sessionId)
+    ) return null;
+    const fallback = resolved.instance;
+    const target = providerAccountCanTakeChats(fallback)
+      ? fallback
+      : instances.find((instance) => providerAccountCanTakeChats(instance)) ?? fallback;
+    const oldLabel = removed?.label?.trim() || requestedId;
+    const moving = (async (): Promise<AgentChatSwitchAccountResult> => {
+      const moved = await moveChatToAccount(managed, target.id);
+      const targetLabel = providerAccountDisplayName(target);
+      const message = `Moved to ${targetLabel} because ${oldLabel} was removed.`;
+      if (moved.ok) {
+        logger.info("agent_chat.removed_account_moved", { sessionId, provider, fromInstanceId: requestedId, toInstanceId: target.id });
+        if (provider === "claude") dismissClaudeSessionQuota(managed);
+        emitChatEvent(managed, { type: "system_notice", noticeKind: "info", severity: "info", message });
+        return { ok: true, instanceId: target.id };
+      }
+      if (moved.notFound) {
+        // Recorded so this runs once. The pointer stays: no home holds the
+        // thread, so the resume fails and the chat rebuilds it from history.
+        managed.session.instanceId = target.id;
+        managed.session.promptCache = null;
+        persistChatState(managed);
+        emitTransientChatEnvelope(sessionId, { type: "session_meta_updated", instanceId: target.id });
+        logger.warn("agent_chat.removed_account_thread_not_found", { sessionId, provider, fromInstanceId: requestedId, toInstanceId: target.id });
+        emitChatEvent(managed, {
+          type: "system_notice",
+          noticeKind: "info",
+          severity: "warning",
+          message,
+          detail: `${BRAND.NAME} could not find this chat's conversation in any account folder on this computer, so the next turn rebuilds it from this chat's history.`,
+        });
+        return { ok: true, instanceId: target.id };
+      }
+      // The chat stays on the removed account; the next send tries again.
+      logger.warn("agent_chat.removed_account_move_failed", { sessionId, provider, fromInstanceId: requestedId, toInstanceId: target.id, error: moved.message });
+      return { ok: false, reason: "failed", message: moved.message };
+    })();
+    accountSwitchesInFlight.set(sessionId, moving);
+    let failure: string | null = null;
+    try {
+      const result = await moving;
+      if (!result.ok) failure = result.message;
+    } catch (error) {
+      failure = getErrorMessage(error);
+      logger.warn("agent_chat.removed_account_move_failed", { sessionId, provider, error: failure });
+    } finally {
+      accountSwitchesInFlight.delete(sessionId);
+    }
+    if (failure === null) return null;
+    const providerName = provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "this provider";
+    return `${BRAND.NAME} did not send this message: ${oldLabel} was removed, and its ${providerName} conversation could not be copied to ${providerAccountDisplayName(target)} (${failure}). Send it again to retry.`;
   };
 
   /**
@@ -35924,11 +36129,11 @@ export function createAgentChatService(args: {
       if (isClaudeSyntheticImageErrorMessage(assistantMsg)) return;
       // A plan limit Claude Code wrote as a reply: pause, no bubble. The result
       // frame settles the turn (see `settleClaudeQuotaRejectedIdleTurn`).
-      const limitText = claudeUsageLimitAssistantText(assistantMsg);
-      if (limitText) {
+      const limitSnapshot = claudeUsageLimitAssistantSnapshot(assistantMsg);
+      if (limitSnapshot) {
         if (!state.usageLimitNoted) {
           state.usageLimitNoted = true;
-          noteClaudeSessionQuota(managed, snapshotFromClaudeSessionQuotaText(limitText), turnId);
+          noteClaudeSessionQuota(managed, limitSnapshot, turnId);
         }
         return;
       }
@@ -38358,15 +38563,15 @@ export function createAgentChatService(args: {
           if (isClaudeSyntheticImageErrorMessage(assistantMsg)) continue;
           // A limit is the provider's notice, not a reply: it pauses the chat
           // (`noteClaudeSessionQuota`) and never becomes a reply bubble.
-          const limitText = claudeUsageLimitAssistantText(assistantMsg);
-          if (limitText && !quotaTrippedThisTurn) {
+          const limitSnapshot = claudeUsageLimitAssistantSnapshot(assistantMsg);
+          if (limitSnapshot && !quotaTrippedThisTurn) {
             quotaTrippedThisTurn = true;
-            noteClaudeSessionQuota(managed, snapshotFromClaudeSessionQuotaText(limitText), turnId);
+            noteClaudeSessionQuota(managed, limitSnapshot, turnId);
           }
           if (assistantMsg.error && onBackendDispatched) {
             throw new Error(`Claude rejected the prompt before starting the turn (${assistantMsg.error}).`);
           }
-          if (limitText) continue;
+          if (limitSnapshot) continue;
           markBackendDispatched();
           const betaMessage = assistantMsg.message;
           const assistantMessageId = typeof betaMessage?.id === "string" ? betaMessage.id : null;
@@ -50751,6 +50956,45 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * A Codex chat whose account was removed resumes on the default
+   * (`resolveSessionInstance` falls back), and the default's home can hold a
+   * stale copy of its rollout or none. Removing an account deletes no folder,
+   * so the newest copy in any home goes into the home this runtime reads
+   * first. Only on that fallback: a chat on a listed account pays one
+   * registry read. A v7 id is found in its day folder; only an older id walks
+   * each home's history (`moveNewestProviderThread`). The send path's
+   * `moveChatOffRemovedAccount` normally got there first; this covers a launch
+   * that came another way.
+   */
+  const ensureCodexThreadInFallbackHome = async (managed: ManagedChatSession, threadId: string): Promise<void> => {
+    if (managed.session.provider !== "codex") return;
+    const requested = managed.session.instanceId?.trim();
+    if (!requested || !threadId.trim()) return;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return;
+    let targetHome: string;
+    let homes: ProviderConversationHome[];
+    try {
+      const resolved = getMachineProviderInstanceStore().resolve("codex", requested);
+      if (!resolved.fellBack) return;
+      targetHome = resolved.instance.configHome;
+      homes = providerConversationHomes("codex").filter((home) => !pathsEqual(home.configHome, targetHome));
+    } catch {
+      return;
+    }
+    if (!homes.length) return;
+    const moved = await moveNewestProviderThread({ provider: "codex", threadId, homes, toConfigHome: targetHome });
+    if (moved.ok ? !moved.source : moved.reason === "thread_not_found") return;
+    logger[moved.ok ? "info" : "warn"]("agent_chat.codex_thread_pulled_into_fallback_account", {
+      sessionId: managed.session.id,
+      threadId,
+      fromRequestedInstanceId: requested,
+      ...(moved.ok && moved.source ? { fromInstanceId: moved.source.id, fromRemovedAccount: moved.source.removed } : {}),
+      ok: moved.ok,
+      ...(moved.ok ? {} : { error: moved.message }),
+    });
+  };
+
+  /**
    * `thread/resume`, and once more after {@link freeCodexThreadWriter} when
    * Codex refuses it for a writer lock one of DAEX's own processes still holds.
    */
@@ -50760,6 +51004,7 @@ export function createAgentChatService(args: {
     params: { threadId: string } & Record<string, unknown>,
     options?: CodexRequestOptions,
   ): Promise<T> => {
+    await ensureCodexThreadInFallbackHome(managed, params.threadId);
     try {
       return await resumeCodexThread<T>(runtime, params, options);
     } catch (error) {
@@ -55309,19 +55554,29 @@ export function createAgentChatService(args: {
       return { id: instance.id, signedIn: instance.signedIn, label: instance.account?.email?.trim() || instance.label || instance.id };
     },
     copyConversationToAccount: async ({ provider, conversationId, fromInstanceId, toInstanceId }) => {
+      // The newest copy in any home, as for a chat (`moveChatToAccount`): the
+      // terminal's recorded account may be removed, and then it resolves to
+      // the default, whose home can hold a stale copy of the same id.
       const store = getMachineProviderInstanceStore();
       let fromHome: string | null = null;
       let toHome: string | null = null;
+      let homes: ProviderConversationHome[];
       try {
         fromHome = store.resolve(provider, fromInstanceId ?? undefined).instance.configHome || null;
         toHome = store.get(toInstanceId)?.configHome || null;
+        homes = providerConversationHomes(provider);
       } catch (error) {
         return { ok: false, message: error instanceof Error ? error.message : String(error) };
       }
       if (!fromHome || !toHome) return { ok: false, message: `${BRAND.NAME} could not find that account's folder.` };
-      if (pathsEqual(fromHome, toHome)) return { ok: true };
-      const moved = await moveProviderThread({ provider, threadId: conversationId, fromConfigHome: fromHome, toConfigHome: toHome });
-      return moved.ok ? { ok: true } : { ok: false, message: moved.message };
+      const searched = homes.some((home) => pathsEqual(home.configHome, fromHome))
+        ? homes
+        : [...homes, { id: fromInstanceId ?? "", label: fromInstanceId ?? "", configHome: fromHome, removed: false }];
+      const moved = await moveNewestProviderThread({ provider, threadId: conversationId, homes: searched, toConfigHome: toHome });
+      if (moved.ok) return { ok: true };
+      // Same folder and no copy anywhere: there was nothing to bring, as before.
+      if (moved.reason === "thread_not_found" && pathsEqual(fromHome, toHome)) return { ok: true };
+      return { ok: false, message: moved.message };
     },
     isDisposed: () => serviceDisposed,
   });
@@ -56936,7 +57191,7 @@ export function createAgentChatService(args: {
       ? draftWarmups.get(requestedSessionIdTrimmed)?.managed.session
       : undefined;
     const selectedInstanceId = requestedInstanceId?.trim()
-      ? requestedAccountId(effectiveProvider, requestedInstanceId) || currentDefaultInstanceId(effectiveProvider)
+      ? newChatAccountId(effectiveProvider, requestedInstanceId)
       : draftWarmupAccount?.provider === effectiveProvider && draftWarmupAccount.instanceId
         ? draftWarmupAccount.instanceId
         : pickNewSessionAccount(effectiveProvider, normalizedModel, "chat.account_balance_pick");
@@ -65008,7 +65263,9 @@ export function createAgentChatService(args: {
     event: AgentChatEvent,
   ): void => {
     if (event.type !== "text") {
-      emitChatEvent(managed, event);
+      // A running shell call's output is live only; its finished call stores it.
+      if (isCursorSdkLiveOnlyEvent(event)) emitLiveOnlyChatEvent(managed, event);
+      else emitChatEvent(managed, event);
       return;
     }
     const parsed = parseCursorSdkControlBlocks(runtime, event.text);
@@ -72384,6 +72641,15 @@ export function createAgentChatService(args: {
     if (freeModelDispatchRefusal) throw new AdeExpectedError(freeModelDispatchRefusal, "user");
     // A send during an account switch runs on the account the chat lands on.
     await accountSwitchesInFlight.get(args.sessionId)?.catch(() => undefined);
+    // A removed account: the chat moves to the default with its conversation
+    // first. A failed copy refuses the send rather than resume an older copy.
+    if (removedAccountMoveDue(managed)) {
+      const moveRefusal = await moveChatOffRemovedAccount(managed);
+      if (moveRefusal) {
+        throwForScheduledWakeRefusal(moveRefusal, true);
+        throw new AdeExpectedError(moveRefusal, "user");
+      }
+    }
     await prepareSessionLaunch(managed);
     assertUsageLimitReleased(managed, options?.releasingHeldSteer);
     // Empty sends fall through to prepareSendMessage's no-op path instead of
@@ -90947,6 +91213,17 @@ export function createAgentChatService(args: {
         ...(managed.session.threadId ? { threadId: managed.session.threadId } : {}),
         ...(managed.runtime?.kind === "claude" ? { sdkSessionId: managed.runtime.sdkSessionId ?? null } : {}),
       };
+    }
+    // As a send does: a removed account's chat moves with its conversation
+    // first. Awaited only when there is something to wait for, so every other
+    // turn registers before it yields and a shutdown still finds it.
+    const switching = accountSwitchesInFlight.get(sessionId);
+    const moveDue = removedAccountMoveDue(managed);
+    if (switching || moveDue) {
+      await switching?.catch(() => undefined);
+      const moveRefusal = moveDue ? await moveChatOffRemovedAccount(managed) : null;
+      if (serviceDisposed) throw new Error(`Chat session '${sessionId}' was closed during shutdown.`);
+      if (moveRefusal) throw new AdeExpectedError(moveRefusal, "user");
     }
     if (sessionTurnCollectors.has(sessionId)) {
       throw turnInFlightError(`Session '${sessionId}' already has an active background turn.`);

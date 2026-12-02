@@ -1950,9 +1950,11 @@ declare global {
         ensureMuseBinary: (pin?: OpenProjectBinding | null) => Promise<MuseBinaryStatus>;
         /**
          * ADE's pinned copy of a provider's tool on the machine `pin` names.
+         * `open`: a model surface opened the provider's page, so that machine
+         * starts a missing copy it shows signs of using (an older host ignores it).
          * Optional: an older preload predates it, so callers guard.
          */
-        pinnedToolStatus?: (args: { provider: string }, pin?: OpenProjectBinding | null) => Promise<PinnedProviderToolStatus>;
+        pinnedToolStatus?: (args: { provider: string; open?: boolean }, pin?: OpenProjectBinding | null) => Promise<PinnedProviderToolStatus>;
         /**
          * What a provider's agent receives when a lane chat starts on the
          * machine `pin` names. Optional: an older preload predates it.

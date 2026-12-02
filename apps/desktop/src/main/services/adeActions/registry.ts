@@ -78,7 +78,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
+import { requestAgentToolForCatalogRead, requestAgentToolForModels, requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -1808,8 +1808,12 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     };
   }
   if (typeof agentChatService.getModelCatalog === "function") {
-    service.modelCatalog = (args?: unknown) =>
-      agentChatService.getModelCatalog(readObjectActionArg(args, "chat.modelCatalog") as never);
+    service.modelCatalog = (args?: unknown) => {
+      const catalogArgs = readObjectActionArg(args, "chat.modelCatalog");
+      // One provider's models asked for: its missing agent starts downloading here.
+      requestAgentToolForCatalogRead(catalogArgs);
+      return agentChatService.getModelCatalog(catalogArgs as never);
+    };
   }
   return service;
 }
@@ -3222,8 +3226,12 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
     // Settings rows and chat cards of a chat or lane that lives here.
     // `pinnedToolDownload` starts (or joins) the download and returns at
     // once; callers poll `pinnedToolStatus` for progress.
-    pinnedToolStatus: async (args?: { provider?: string }) => {
+    // `open`: a model surface opened this provider's page (the picker, its
+    // Settings page), so a missing agent the machine shows signs of using
+    // starts downloading now and the read already reports it.
+    pinnedToolStatus: async (args?: { provider?: string; open?: boolean }) => {
       const provider = requireNonEmptyString(args?.provider, "provider");
+      if (args?.open === true) requestAgentToolForModels(provider, { kind: provider === "cursor" ? "cli" : "chat" });
       const { getPinnedProviderToolStatus } = await import("../ai/pinnedProviderTools");
       return getPinnedProviderToolStatus(provider);
     },
