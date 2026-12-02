@@ -2,6 +2,7 @@ import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { describeMachineUpdatingDetail } from "../../../shared/machineUpdating";
 import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { SponsoredReplySlot } from "./sponsored/SponsoredReplySlot";
+import { compactSponsoredTailEvents } from "./sponsored/sponsoredTurn";
 import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsored/sponsoredOutlets";
 import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
 import { ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE, chatReportsToParent, isAdeFreeModelId } from "../../../shared/adeFreeModels";
@@ -7757,11 +7758,6 @@ export function AgentChatPane({
     && renderedSessionId
     && detachedHistorySessionIds.has(renderedSessionId),
   );
-  const selectedHasNewerHistory = Boolean(
-    selectedDetachedFromTail
-    && renderedSessionId
-    && newerHistoryCursorBySession[renderedSessionId] != null,
-  );
   const sponsoredEvents = useMemo(() => {
     if (!selectedDetachedFromTail || !renderedSessionId) return selectedEventsForDisplay;
     void detachedSponsoredTailVersion;
@@ -7776,12 +7772,12 @@ export function AgentChatPane({
         events={sponsoredEvents}
         turnActive={turnActive}
         paneVisible={isTileVisible}
-        tailDetached={selectedHasNewerHistory}
+        tailDetached={selectedDetachedFromTail}
         freeModelChat={freeModelChat}
         phoneId={heldPhoneId}
       />
     )),
-    [sponsoredSlotHidden, chatCloudInstanceId, renderedSessionId, sponsoredEvents, turnActive, isTileVisible, selectedHasNewerHistory, freeModelChat, heldPhoneId],
+    [sponsoredSlotHidden, chatCloudInstanceId, renderedSessionId, sponsoredEvents, turnActive, isTileVisible, selectedDetachedFromTail, freeModelChat, heldPhoneId],
   );
   // A live turn that has gone quiet is worth saying out loud (see
   // `turnStallSilenceMs`). The tick runs only while a turn is active, so a
@@ -10093,7 +10089,8 @@ export function AgentChatPane({
     const seed = detachedLiveBufferSeed(held, deriveRuntimeState(held));
     if (seed.length) detachedLiveEventsBySessionRef.current[sessionId] = seed;
     else delete detachedLiveEventsBySessionRef.current[sessionId];
-    if (held.length) detachedSponsoredTailBySessionRef.current[sessionId] = held.slice(-120);
+    const sponsoredSeed = compactSponsoredTailEvents(held);
+    if (sponsoredSeed.length) detachedSponsoredTailBySessionRef.current[sessionId] = sponsoredSeed;
     else delete detachedSponsoredTailBySessionRef.current[sessionId];
   }, [noteHistoryNavigation]);
 
@@ -12261,13 +12258,16 @@ export function AgentChatPane({
           [sessionId]: liveEvents,
         };
         const sponsoredTail = detachedSponsoredTailBySessionRef.current[sessionId] ?? [];
-        const nextSponsoredTail = mergeAgentChatLiveEvents(sponsoredTail, sessionQueue);
-        if (nextSponsoredTail !== sponsoredTail) {
-          detachedSponsoredTailBySessionRef.current[sessionId] = nextSponsoredTail.length > 200
-            ? nextSponsoredTail.slice(-200)
-            : nextSponsoredTail;
-          if (sessionId === renderedSessionIdRef.current) {
-            setDetachedSponsoredTailVersion((v) => v + 1);
+        const mergedSponsoredTail = mergeAgentChatLiveEvents(sponsoredTail, sessionQueue);
+        if (mergedSponsoredTail !== sponsoredTail) {
+          const compactedSponsoredTail = compactSponsoredTailEvents(mergedSponsoredTail);
+          const unchanged = compactedSponsoredTail.length === sponsoredTail.length
+            && compactedSponsoredTail.every((entry, index) => entry === sponsoredTail[index]);
+          if (!unchanged) {
+            detachedSponsoredTailBySessionRef.current[sessionId] = compactedSponsoredTail;
+            if (sessionId === renderedSessionIdRef.current) {
+              setDetachedSponsoredTailVersion((v) => v + 1);
+            }
           }
         }
         derivationEventsBySession.set(sessionId, liveEvents);

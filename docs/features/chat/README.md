@@ -198,6 +198,12 @@ files are listed in the provider docs; renderer chat files in
   (`redactCommandLine` / `oneLineRedacted`, `shared/secretRedaction.ts`; shell
   args via `maskShellCommandArgs`). Placeholders like `$TOKEN` stay visible.
   iOS mirrors it in `WorkCommandRedaction.swift`.
+- **Hidden Unicode in approval cards is surfaced visibly**
+  (`shared/approvalText.ts`, `ApprovalText.tsx`, iOS `WorkApprovalText.swift`):
+  invisible control, bidi, and default-ignorable characters render as named
+  runs with a warning chip, while valid emoji sequences stay intact.
+  `acpPermissionBridge.ts` preserves edge control/bidi characters so they are
+  never stripped before display.
 - **Refusals:** `classifyProviderAccountRefusal`
   (`shared/providerAccountRefusal.ts`) returns `plan`, `auth`, `model` or none.
   Only `auth` marks sign-in failed; a usage limit is never `plan`.
@@ -231,7 +237,11 @@ files are listed in the provider docs; renderer chat files in
   skips reasoning, tool output, duplicate answers and queued steers.
 - The pane backfills history, so a chat under the resident cap is searched in
   full; while pages load the count reads `N+`.
-- Moving uses `scrollToRowKey`, which opens a hiding fold first.
+- Moving uses `scrollToRowKey`, which opens a hiding fold first. Jumping to a
+  search result outside the resident window requests a bounded slice via
+  `aroundSequence` (and pages forward with `afterOffset`), showing "Jump to
+  latest" to rejoin the live tail while keeping docked prompt-bar ads anchored
+  to a compacted live tail (`compactSponsoredTailEvents`).
 - Painting uses the CSS Custom Highlight API (`ade-find`, `ade-find-active`),
   never touching reply DOM. Closed, it costs nothing.
 - ⌘K offers `Find "…" in this chat`.

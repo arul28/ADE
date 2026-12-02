@@ -116,7 +116,7 @@ function MarkdownTableToolbar() {
       aria-label="Copy table"
       // Controls, not reply text: a thread comment's quote and ⌘F skip them.
       data-thread-comment-ignore=""
-      className="pointer-events-none absolute right-2 top-2 z-10 flex gap-1 opacity-0 transition-opacity group-hover/table:opacity-100 group-focus-within/table:opacity-100 [@media(hover:none)]:opacity-100"
+      className="pointer-events-none absolute -top-3 right-2 z-10 flex items-center gap-1 rounded-lg border border-border/70 bg-bg-elevated p-0.5 shadow-sm opacity-0 transition-opacity group-hover/table:pointer-events-auto group-hover/table:opacity-100 group-focus-within/table:pointer-events-auto group-focus-within/table:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
     >
       {formats.map((format) => {
         const copied = isCopied(format);

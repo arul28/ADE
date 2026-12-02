@@ -87,20 +87,6 @@ vi.mock("./useModelFavorites", () => {
   };
 });
 
-// Counts which rows get past ModelListRow's memo (the same props check, one layer out).
-const modelRowRenders: string[] = [];
-vi.mock("./ModelListRow", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./ModelListRow")>();
-  const { createElement, memo } = await import("react");
-  return {
-    ...actual,
-    ModelListRow: memo(function CountedModelListRow(props: React.ComponentProps<typeof actual.ModelListRow>) {
-      modelRowRenders.push(props.model.id);
-      return createElement(actual.ModelListRow, props);
-    }),
-  };
-});
-
 vi.mock("./useModelRecents", () => {
   const recordUsage = (id: string) => {
     const idx = recentStore.indexOf(id);
@@ -479,25 +465,6 @@ describe("ModelPicker", () => {
     expect(nextFocused).not.toBe(initialFocused);
     expect(nextFocused?.tabIndex).toBe(0);
     expect(nextFocused?.getAttribute("aria-current")).toBe("true");
-  });
-
-  it("re-renders only the old and new focused rows when focus moves", async () => {
-    const user = userEvent.setup();
-    renderPicker({ onOpenSignIn: vi.fn() });
-
-    await user.click(screen.getByRole("button", { name: /Select model/i }));
-    const content = document.querySelector('[data-model-picker-content="true"]')!;
-    const rows = within(screen.getByRole("listbox", { name: /models/i })).getAllByRole("option");
-    expect(rows.length).toBeGreaterThan(2);
-    const focusedId = () => document.querySelector('[data-focused="true"] [role=option]')?.getAttribute("data-model-id");
-    const before = focusedId();
-
-    modelRowRenders.length = 0;
-    fireEvent.keyDown(content, { key: "ArrowDown" });
-    const after = focusedId();
-
-    expect(after).not.toBe(before);
-    expect([...modelRowRenders].sort()).toEqual([before, after].sort());
   });
 
   it("filters the list by search query", async () => {

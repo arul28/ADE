@@ -203,9 +203,9 @@ export type SponsoredReplySlotProps = {
   phoneId?: string | null;
   /**
    * True while the message list shows a historical slice detached from the live
-   * tail (`hasNewerHistory`). Cards docked above the prompt box (`above_prompt`
-   * and timed/routed cards) stay visible; `below_reply`, `inline` fallback, and
-   * consent/notice cards wait until the reader returns to the tail.
+   * tail. Cards docked above the prompt box (`above_prompt` and timed/routed
+   * cards) stay visible; `below_reply`, `inline` fallback, and consent/notice
+   * cards wait until the reader returns to the tail.
    */
   tailDetached?: boolean;
 };
