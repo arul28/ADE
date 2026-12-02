@@ -1,6 +1,6 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
 import { isLaneShareGuestCommand } from "./laneShareGuestPolicy";
-import { fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
+import { chatRowsHiddenAfterFailedRead, fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
 import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { awaitCliProviderLogin } from "../../../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { readGithubContributionCalendar } from "../../../../desktop/src/main/services/usage/githubActivityStats";
@@ -2872,13 +2872,25 @@ async function listRemoteWorkSessions(
 ) {
   const sessions = args.ptyService.enrichSessions(args.sessionService.list(filters));
   const laneId = typeof filters.laneId === "string" ? filters.laneId.trim() : "";
+  let chatReadFailed = false;
   const allChats = await args.agentChatService
     ?.listSessions(laneId || undefined, { includeIdentity: true })
-    .catch(() => [] as AgentChatSessionSummary[]) ?? [];
+    .catch(() => {
+      chatReadFailed = true;
+      return [] as AgentChatSessionSummary[];
+    }) ?? [];
 
   const identitySessionIds = new Set(
     allChats.filter((chat) => Boolean(chat.identityKey)).map((chat) => chat.sessionId),
   );
+  // The read failed, so nothing above names the CTO thread: check the chat
+  // rows one by one rather than list it as a Work chat. Side chats are left as
+  // this path lists them today.
+  if (chatReadFailed && args.agentChatService) {
+    for (const id of await chatRowsHiddenAfterFailedRead(args.agentChatService, sessions, true)) {
+      identitySessionIds.add(id);
+    }
+  }
   const visibleSessions = identitySessionIds.size > 0
     ? sessions.filter((session) => !identitySessionIds.has(session.id))
     : sessions;

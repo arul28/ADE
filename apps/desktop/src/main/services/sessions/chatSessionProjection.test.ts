@@ -91,6 +91,34 @@ describe("chatSessionProjection", () => {
     expect(await listSessionsWithChatProjection(services, { ...args, status: "detached", limit: 1 })).toEqual([]);
   });
 
+  it("still hides the CTO thread and side chats when the chat summary read fails", async () => {
+    const rows = [
+      { ...session(), id: "work-chat" },
+      { ...session(), id: "cto-thread" },
+      { ...session(), id: "side-chat" },
+      { ...session(), id: "unknown-chat" },
+      { ...session(), id: "shell", toolType: "shell" as const },
+    ];
+    const services = {
+      sessionService: { list: () => rows, get: () => null },
+      agentChatService: {
+        listSessions: async (): Promise<AgentChatSessionSummary[]> => {
+          throw new Error("chat folder unreadable");
+        },
+        getSessionSummary: async () => null,
+        getSessionIdentityKey: async (id: string) => {
+          if (id === "unknown-chat") throw new Error("state unreadable");
+          return id === "cto-thread" ? "cto" as const : null;
+        },
+        getSessionSideChatParentId: async (id: string) => (id === "side-chat" ? "work-chat" : null),
+      },
+      logger: { warn: () => undefined },
+    };
+
+    expect((await listSessionsWithChatProjection(services, {})).map(({ id }) => id))
+      .toEqual(["work-chat", "unknown-chat", "shell"]);
+  });
+
   const studio = { key: "mk-studio", name: "Studio", platform: "darwin" };
   it.each([
     { name: "a turn's use while the chat's turn runs", chatStatus: "active" as const, marks: ["browser"] },
