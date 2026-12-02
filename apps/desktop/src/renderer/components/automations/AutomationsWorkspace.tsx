@@ -39,8 +39,6 @@ import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import type { LaneMachine } from "../../state/laneMachineRouting";
 import { onMachine } from "../../state/projectMachines";
 import { parseMachineScopedId } from "../../state/foreignMachineReads";
-import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
-import { isAdeCloudLaneComputer } from "../lanes/laneMachines";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { useActiveRepositoryTab, useTabCopyPin } from "../../state/repositoryScope";
 import {
@@ -267,18 +265,6 @@ export function AutomationsWorkspace({
    */
   const [draftTarget, setDraftTarget] = useState<LaneMachine | null>(null);
   /**
-   * The machines "Runs on" offers. A rule's run makes its lane on the machine,
-   * so a lane's own ADE Cloud computer (one lane per computer) is left out,
-   * except the machine a saved rule already runs on or the draft holds.
-   */
-  const { computers: adeCloudLaneComputers } = useAdeCloudLaneComputers();
-  const ruleMachineChoices = useMemo(
-    () => machines.filter((machine) =>
-      machine.machineId === draftTarget?.machineId
-      || !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId }, adeCloudLaneComputers)),
-    [adeCloudLaneComputers, draftTarget?.machineId, machines],
-  );
-  /**
    * False while a new draft has no machine yet: the "Runs on" field is empty
    * and Save is blocked. The machine is always chosen, never defaulted.
    */
@@ -288,6 +274,19 @@ export function AutomationsWorkspace({
    * Save moves it. Null for a new draft; a null machine is the tab's own.
    */
   const [draftOrigin, setDraftOrigin] = useState<{ machine: LaneMachine | null } | null>(null);
+  /**
+   * The machines "Runs on" offers. A rule's run makes its lane on the machine,
+   * so an ADE Cloud computer (one lane per computer) is left out,
+   * except the machine a saved rule already runs on (including the bound
+   * machine when `draftOrigin.machine` is null) or the draft holds.
+   */
+  const ruleMachineChoices = useMemo(() => {
+    const savedMachineId = draftOrigin ? (draftOrigin.machine?.machineId ?? boundMachine?.machineId ?? null) : null;
+    return machines.filter((machine) =>
+      machine.machineId === draftTarget?.machineId
+      || (savedMachineId != null && machine.machineId === savedMachineId)
+      || !machine.isAdeCloud);
+  }, [boundMachine?.machineId, draftOrigin, draftTarget?.machineId, machines]);
   /**
    * True once "Runs on" was picked for a rule that follows the account whose
    * home this window cannot reach: any pick, even the machine the rule was

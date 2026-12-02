@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudMachine } from "../../shared/adeCloud";
+import { ADE_CLOUD_MACHINE_ID } from "../../shared/adeCloudMachine";
 
 const LANES_KEY = "ade.cloudLaneComputers.v1";
 const COMPUTERS_KEY = "ade.cloudComputerIds.v1";
@@ -130,5 +131,129 @@ describe("the ADE Cloud lane index across accounts", () => {
     await page.signInAs("user-a");
     expect(page.laneNames()).toEqual([]);
     expect((await openWindow()).laneNames()).toEqual([]);
+  });
+});
+
+// Cross-machine fold contract: every machine list, Work filter and new-lane
+// picker shares these predicates to fold DAEX Cloud computers into one entry
+// before the account computer list loads, while keeping ADE_CLOUD_MACHINE_ID
+// selectable as a new-lane destination.
+describe("cross-machine DAEX Cloud fold predicates", () => {
+  it.each([
+    {
+      label: "relay connection target registered via replaceCloudConnectionTargets before the index loads",
+      cloudTargets: [["target-relay-1", "mk-cloud-1"]] as Array<[string, string]>,
+      machineId: "target-relay-1",
+      ref: { hostname: "relay.daex.dev", machineKey: "target-relay-1", targetId: "target-relay-1" },
+      bindingTargetId: "target-relay-1",
+      bindingHostname: "relay.daex.dev",
+      expectCloud: true,
+      expectFilterId: ADE_CLOUD_MACHINE_ID,
+      expectLaneComputer: true,
+      expectNotified: true,
+    },
+    {
+      label: "cloud-saved:<key> slice with checkout slot suffix before the index loads",
+      cloudTargets: [] as Array<[string, string]>,
+      machineId: "cloud-saved:mk-cloud-2#checkout:two",
+      ref: { machineKey: "cloud-saved:mk-cloud-2#checkout:two" },
+      bindingTargetId: null,
+      bindingHostname: null,
+      expectCloud: true,
+      expectFilterId: ADE_CLOUD_MACHINE_ID,
+      expectLaneComputer: true,
+      expectNotified: false,
+    },
+    {
+      label: "relay connection target reached via binding targetId on a checkout slot id",
+      cloudTargets: [["target-relay-2", "mk-cloud-3"]] as Array<[string, string]>,
+      machineId: "target-relay-2#checkout:two",
+      ref: { hostname: "relay.daex.dev", machineKey: "target-relay-2#checkout:two", targetId: "target-relay-2" },
+      bindingTargetId: "target-relay-2",
+      bindingHostname: "relay.daex.dev",
+      expectCloud: true,
+      expectFilterId: ADE_CLOUD_MACHINE_ID,
+      expectLaneComputer: true,
+      expectNotified: true,
+    },
+    {
+      label: "ADE_CLOUD_MACHINE_ID itself folds as cloud but is excluded from isAdeCloudLaneComputer",
+      cloudTargets: [] as Array<[string, string]>,
+      machineId: ADE_CLOUD_MACHINE_ID,
+      ref: { machineKey: ADE_CLOUD_MACHINE_ID, targetId: ADE_CLOUD_MACHINE_ID },
+      bindingTargetId: ADE_CLOUD_MACHINE_ID,
+      bindingHostname: null,
+      expectCloud: true,
+      expectFilterId: ADE_CLOUD_MACHINE_ID,
+      expectLaneComputer: false,
+      expectNotified: false,
+    },
+    {
+      label: "ADE_CLOUD_MACHINE_ID passed only on targetId is still excluded from isAdeCloudLaneComputer",
+      cloudTargets: [] as Array<[string, string]>,
+      machineId: ADE_CLOUD_MACHINE_ID,
+      ref: { machineKey: "other-key", targetId: ADE_CLOUD_MACHINE_ID },
+      bindingTargetId: ADE_CLOUD_MACHINE_ID,
+      bindingHostname: null,
+      expectCloud: true,
+      expectFilterId: ADE_CLOUD_MACHINE_ID,
+      expectLaneComputer: false,
+      expectNotified: false,
+    },
+    {
+      label: "an own non-cloud computer stays distinct and selectable",
+      cloudTargets: [["target-relay-1", "mk-cloud-1"]] as Array<[string, string]>,
+      machineId: "mk-own-mac",
+      ref: { hostname: "mac-studio.local", machineKey: "mk-own-mac", targetId: "target-own-mac" },
+      bindingTargetId: "target-own-mac",
+      bindingHostname: "mac-studio.local",
+      expectCloud: false,
+      expectFilterId: "mk-own-mac",
+      expectLaneComputer: false,
+      expectNotified: true,
+    },
+  ])("$label", async ({
+    cloudTargets,
+    machineId,
+    ref,
+    bindingTargetId,
+    bindingHostname,
+    expectCloud,
+    expectFilterId,
+    expectLaneComputer,
+    expectNotified,
+  }) => {
+    vi.resetModules();
+    const index = await import("./adeCloudLaneIndex");
+    const { replaceCloudConnectionTargets } = await import("./cloudSavedChats");
+    const { workFilterMachineId } = await import("./workFilterMachine");
+    const { isAdeCloudLaneComputer } = await import("../components/lanes/laneMachines");
+
+    let notified = 0;
+    const unsubscribe = index.subscribeAdeCloudLaneComputers(() => { notified += 1; });
+    try {
+      replaceCloudConnectionTargets(cloudTargets);
+      const unloaded = { computers: [], cloudComputers: [], known: false, readAtMs: null };
+      const binding = bindingTargetId
+        ? {
+            kind: "remote" as const,
+            key: `remote:${bindingTargetId}:p1`,
+            targetId: bindingTargetId,
+            ...(bindingHostname ? { hostname: bindingHostname } : {}),
+            runtimeName: "Machine",
+            projectId: "p1",
+            rootPath: "/repo",
+            displayName: "repo",
+          }
+        : null;
+
+      expect(notified > 0).toBe(expectNotified);
+      expect(index.isAdeCloudComputer(ref, unloaded)).toBe(expectCloud);
+      expect(workFilterMachineId(machineId, binding, unloaded)).toBe(expectFilterId);
+      expect(isAdeCloudLaneComputer(ref, unloaded.computers)).toBe(expectLaneComputer);
+    } finally {
+      unsubscribe();
+      replaceCloudConnectionTargets([]);
+    }
   });
 });

@@ -15,6 +15,7 @@ import { cloudBoxContext, useCloudBoxActions, type CloudBoxContext } from "./use
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { useCloudMachines } from "./useCloudMachines";
+import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { BRAND } from "../../../shared/brand";
 import { isCloudMacMachine } from "../../../shared/cloudMac";
 import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
@@ -128,6 +129,14 @@ export function useCloudMachineGroup(args: {
     if (!machineKey) return null;
     return cloudByMachineKey.get(machineKey) ?? cloudBoxes.find((box) => box.machineKey === machineKey) ?? null;
   }, [cloudBoxes, cloudByMachineKey, rowAccountMachine]);
+  // A row the account (or a cloud connection) knows as an ADE Cloud computer,
+  // for when the provider's list did not answer and no box stands for it.
+  const cloudIndex = useAdeCloudLaneComputers();
+  const rowIsCloudComputer = useCallback((row: MachineRow): boolean => isAdeCloudComputer({
+    machineKey: rowAccountMachine(row)?.machineKey ?? (row.kind === "saved" ? row.target.pairedMachine?.machineKey ?? null : null),
+    hostname: row.kind === "saved" ? row.target.hostname ?? null : null,
+    targetId: row.kind === "saved" ? row.target.id : null,
+  }, cloudIndex), [cloudIndex, rowAccountMachine]);
 
   const cloudActions = useCloudBoxActions({
     refresh: cloudMachines.refresh,
@@ -246,12 +255,25 @@ export function useCloudMachineGroup(args: {
   for (const section of ["connected", "available", "unavailable"] as const) {
     for (const row of sections[section]) {
       const box = rowBox(row);
-      if (box && !matchedBoxIds.has(box.instanceId)) {
-        matchedBoxIds.add(box.instanceId);
-        cloudRows.push({ row, section, box });
-      } else {
-        listedSections[section].push(row);
+      if (box) {
+        if (!matchedBoxIds.has(box.instanceId)) {
+          matchedBoxIds.add(box.instanceId);
+          cloudRows.push({ row, section, box });
+        }
+        continue;
       }
+      const accountMachine = rowAccountMachine(row);
+      const deletedBox = cloudResult?.state === "ok"
+        && accountMachine != null
+        && isDeletedCloudRow(accountMachine, cloudResult.deletedInstanceIds ?? []);
+      if (!deletedBox && rowIsCloudComputer(row)) {
+        // ADE Cloud is one machine: a live cloud computer never lists as one
+        // of the person's own, even before the provider box list answers or
+        // when its saved row has no machineKey for `rowBox`. Provider-deleted
+        // boxes stay listed so the user can forget them.
+        continue;
+      }
+      listedSections[section].push(row);
     }
   }
   // Boxes ADE made that no row stands for: joining, removed from ADE, or

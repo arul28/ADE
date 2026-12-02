@@ -166,7 +166,9 @@ import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useProjectTabStripOverflow } from "./useProjectTabStripOverflow";
 import { AdeWordmark } from "../ui/AdeWordmark";
-import { machineLabelForMachine } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudComputer, machineLabelForMachine, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { connectedPersonRemoteCount } from "../../state/laneMachineRouting";
+import { ADE_CLOUD_MACHINE_ID, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { BRAND } from "../../../shared/brand";
 
 /** What the window shows in front: the binding, and whether Home covers it. */
@@ -875,8 +877,33 @@ export function TopBar({
     Boolean(project?.rootPath) &&
     hasGitHubRemote === false &&
     hasOrigin === false;
-  const connectedRemoteCount = remoteSnapshot?.connectedCount ?? 0;
-  const remoteStatusCount = Math.max(connectedRemoteCount, openRemoteProjectTabs.length);
+  // Other computers online, as a person counts them: every DAEX Cloud computer
+  // is part of the one DAEX Cloud, so any number of awake cloud lanes count once.
+  const cloudIndex = useAdeCloudLaneComputers();
+  const connectedRemoteCount = useMemo(
+    () => connectedPersonRemoteCount(remoteSnapshot?.connections, cloudIndex),
+    [cloudIndex, remoteSnapshot],
+  );
+  const openRemoteMachineCount = useMemo(() => {
+    const pairedKeyByTargetId = new Map(
+      (remoteSnapshot?.connections ?? []).map((connection) => [
+        connection.target.id,
+        connection.target.pairedMachine?.machineKey ?? null,
+      ]),
+    );
+    const machines = new Set<string>();
+    for (const tab of openRemoteProjectTabs) {
+      const cloud = isAdeCloudBinding(tab)
+        || isAdeCloudComputer({
+          hostname: tab.hostname ?? null,
+          machineKey: pairedKeyByTargetId.get(tab.targetId) ?? null,
+          targetId: tab.targetId,
+        }, cloudIndex);
+      machines.add(cloud ? ADE_CLOUD_MACHINE_ID : tab.targetId);
+    }
+    return machines.size;
+  }, [cloudIndex, openRemoteProjectTabs, remoteSnapshot]);
+  const remoteStatusCount = Math.max(connectedRemoteCount, openRemoteMachineCount);
   const remoteConnected = connectedRemoteCount > 0;
   const syncConnected = isSyncConnected(syncSnapshot);
   const webConnected = isWebSyncConnected(syncSnapshot);
