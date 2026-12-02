@@ -23454,12 +23454,17 @@ final class ADETests: XCTestCase {
       .steered
     )
     XCTAssertEqual(
-      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false, steerId: "steer-1"),
       .notSteered
+    )
+    XCTAssertEqual(
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      .stoppedUnread
     )
     XCTAssertEqual(WorkDeliveryBadge.State.steering.label, "Steering…")
     XCTAssertEqual(WorkDeliveryBadge.State.steered.label, "Steered")
     XCTAssertEqual(WorkDeliveryBadge.State.notSteered.label, "Not steered — turn ended first")
+    XCTAssertEqual(WorkDeliveryBadge.State.stoppedUnread.label, "Stopped before the agent read it")
   }
 
   func testProviderNeutralRecoveryFeedbackDoesNotAssumeCodex() {

@@ -872,6 +872,20 @@ describe("createAgentChatService", () => {
         await service.getSlashCommands({ sessionId: session.id });
         expect(catalogWarnings()).toBe(2);
       });
+
+      // A transient error (timeout/500) must NOT poison the cache: once it
+      // clears, the next menu open retries and surfaces MCP skills.
+      mockState.openCodeSkillListError = new Error("OpenCode skill list timed out after 2000ms.");
+      mockState.openCodeServer!.publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        const commands = await service.getSlashCommands({ sessionId: session.id });
+        expect(commands.map((command) => command.name)).toContain("/init");
+        expect(catalogWarnings()).toBe(3);
+      });
+      mockState.openCodeSkillListError = null;
+      mockState.openCodeSkills = [{ id: "mcp:linear:triage", name: "linear-triage", description: "Triage Linear issues" }];
+      const recovered = await service.getSlashCommands({ sessionId: session.id });
+      expect(recovered.map((command) => command.name)).toContain("/linear-triage");
     });
 
     // A list read that an update overtook is old: it must not become the

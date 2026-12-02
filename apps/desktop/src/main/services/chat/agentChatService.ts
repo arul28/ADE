@@ -44625,16 +44625,30 @@ export function createAgentChatService(args: {
     };
     // Keep it when the command list answered and no update landed meanwhile
     // (an update during the read means the list may already be old, so it
-    // must not replace the send's command names either). A failed skill list
-    // (an older server has no `skill.list`) is kept as no skills until the
-    // next update, so each `/` open does not ask again.
+    // must not replace the send's command names either). Cache an empty skill
+    // list only when the server has no `skill.list` endpoint (404/405/501); a
+    // transient timeout or server error leaves `slashCatalog` uncached so the
+    // next menu open or skill send retries and recovers MCP skills.
+    const isSkillsUnsupported = (reason: unknown): boolean => {
+      if (!runtime.handle.client.skill?.list) return true;
+      const status = typeof reason === "object" && reason !== null
+        ? (reason as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } }).status
+          ?? (reason as { statusCode?: unknown }).statusCode
+          ?? (reason as { response?: { status?: unknown } }).response?.status
+        : undefined;
+      if (status === 404 || status === 405 || status === 501) return true;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      return /\b(404|405|501|not found|not implemented|unsupported)\b/i.test(message);
+    };
     if (
       commands.status === "fulfilled"
       && managed.runtime === runtime
       && runtime.slashCatalogGeneration === generation
     ) {
       runtime.commandNames = new Set(catalog.commands.map((command) => openCodeCommandKey(command.name)));
-      runtime.slashCatalog = catalog;
+      if (skills.status === "fulfilled" || isSkillsUnsupported(skills.reason)) {
+        runtime.slashCatalog = catalog;
+      }
     }
     return catalog;
   };
