@@ -1037,8 +1037,9 @@ the running thread's reported limit is authoritative. See
 - **Identity sessions** (`identityKey: "cto"`) are left out of the Work list,
   and so are side chats. When the chat summary read fails, both lists
   (`session.list` and the phone and web `work.listSessions`) check each chat
-  row by id (`chatRowsHiddenAfterFailedRead`) and keep a row only if its own
-  check fails.
+  row by id (`chatRowsHiddenAfterFailedRead`). A row stays listed unless its
+  check finds an identity session or a side chat; a row whose check fails
+  also stays.
 
 ### Plan handoff
 
