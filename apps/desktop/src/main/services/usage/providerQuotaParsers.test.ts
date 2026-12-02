@@ -65,7 +65,11 @@ describe("parseCodexResetCredits", () => {
           { id: "c", status: "redeemed" },
         ],
       },
-    })).toEqual({ availableCount: 1, nextExpiresAt: "2026-04-01T00:00:00.000Z" });
+    })).toEqual({
+      availableCount: 1,
+      nextExpiresAt: "2026-04-01T00:00:00.000Z",
+      groups: [{ kind: "full", count: 1, expiresAt: "2026-04-01T00:00:00.000Z", next: true }],
+    });
   });
 
   it("reports the soonest expiry across available credits", () => {
@@ -76,12 +80,16 @@ describe("parseCodexResetCredits", () => {
           { id: "b", status: "available", expiresAt: "2026-04-01T00:00:00.000Z" },
         ],
       },
-    })).toEqual({ availableCount: 2, nextExpiresAt: "2026-04-01T00:00:00.000Z" });
+    })).toEqual({
+      availableCount: 2,
+      nextExpiresAt: "2026-04-01T00:00:00.000Z",
+      groups: [{ kind: "full", count: 2, expiresAt: "2026-04-01T00:00:00.000Z", next: true }],
+    });
   });
 
   it("falls back to the server tally when the array is absent", () => {
     expect(parseCodexResetCredits({ rateLimitResetCredits: { availableCount: 2, credits: null } }))
-      .toEqual({ availableCount: 2 });
+      .toEqual({ availableCount: 2, groups: [{ kind: "full", count: 2, next: true }] });
   });
 
   it("returns null when the payload carries no credit container at all", () => {

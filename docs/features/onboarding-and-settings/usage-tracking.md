@@ -294,13 +294,47 @@ renew.
 ## Banked resets
 
 Codex and Claude report banked reset credits (`parseCodexResetCredits`,
-`parseClaudeResetCredits`) onto `UsageAccount.resetCredits`, which gates **Use
-reset** (`ade.usage.consumeResetCredit`).
+`parseClaudeResetCredits`) onto `UsageAccount.resetCredits`. `availableCount`
+gates the spend (`ade.usage.consumeResetCredit`); `groups` says what each kind
+does.
+
+- **Kinds**: `fable` (gives back Fable's share of the week, not the whole
+  week), `session` (5-hour), `weekly`, `full`. Claude's rule decides the kind:
+  `gives_back_weekly` first, then `type`, then `clears`. A Codex credit is
+  `full`. `givesBackPercent` is the used percent of the limit it refills.
+- **Blocked**: a reset that cannot be spent now stays listed with `blocked`
+  (`needs_limit`, `cooldown`, `blocked_five_hour` and so on). The client shows
+  it greyed with the reason. Spent (`resets_left: 0`) and expired grants drop.
+  A spendable kind carries `waiting`: how many of its `count` cannot be spent
+  now (paused or not usable yet). `resetGroupCounts` turns the groups into
+  "N available · M waiting" for the row, the CLI and the phone.
+- **Checked on every client**: groups from a snapshot this code did not build
+  (a peer, a pinned host) go through `boundResetCreditGroups`. With
+  `availableCount` 0 no group stays spendable, and an unknown or null reason
+  reads as blocked, so a client never offers a spend the host would refuse.
+- **UI**: each account's last row is **Resets** ("3 available · 1 waiting",
+  green when the account is at a limit and one can be spent). It opens a panel
+  per kind with what it does, the expiry and **Use one**. **Use one** opens a
+  confirm step with the limit before and after, in "% left" like the meters;
+  nothing spends before **Use now** (an alert on iOS, so **Save for later**
+  always shows). An account at 0% left shows **Limit hit**, not a pace. A
+  signed-in account has no badge; only "Not signed in", "Unknown" and "Last
+  reading" show one. Names and lines live in `shared/usageResetCredit.ts`
+  (`ResetCreditKindText` on iOS). The spend and its result line belong to the
+  account row (`useResetSpend`), so the result still shows after the last
+  reset is used and the panel closes. The chat's "a reset credit is banked"
+  notice asks first too.
+- **The spend names the kind** the person confirmed (`kind` on
+  `consumeResetCredit`, through IPC, the runtime action, the peer call and the
+  phone). Claude spends the grant it named as next; when a newer reading moved
+  that to another kind, the host spends nothing and says so. An older host
+  ignores `kind`.
 
 - The spend goes to the machine that produced the row. When this machine cannot
   read a login's credits, the freshest peer's count is shown
   (`UsageAccount.resetCreditsOn`) and the spend runs on that peer
   (`consumeOwnResetCredit`), carrying the email so a re-signed folder refuses.
+  A peer that holds only waiting resets lends them too, so the person sees them.
 - A Claude spend holds its pending claim (grant id and request id) until Claude
   answers, so a retry repeats the exact request.
 - A failed read is not a confirmed zero; last known credits stay.

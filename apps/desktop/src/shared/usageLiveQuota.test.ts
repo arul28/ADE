@@ -230,6 +230,13 @@ describe("poolPeerQuota", () => {
       peers: [{ key: "old", minutesAgo: 30, count: 3 }, { key: "new", minutesAgo: 1, count: 0 }],
       lent: null,
     },
+    {
+      name: "lends a peer's waiting resets, so the person sees them and why they wait",
+      localLogin: "expired" as const,
+      localCredits: undefined,
+      peers: [{ key: "studio", minutesAgo: 1, count: 0, groups: [{ kind: "weekly" as const, count: 1, blocked: "needs_limit" as const }] }],
+      lent: { count: 0, machineKey: "studio", groups: [{ kind: "weekly", count: 1, blocked: "needs_limit" }] },
+    },
   ])("$name", ({ localLogin, localCredits, peers, lent }) => {
     const local = {
       windows: [window({ windowType: "weekly", accountId: "claude:claude", percentUsed: 10, resetsAt: later(40) })],
@@ -249,7 +256,7 @@ describe("poolPeerQuota", () => {
         email: "a@example.com",
         login: "ok",
         machines: [{ label: entry.key, checkedAt: at(entry.minutesAgo) }],
-        resetCredits: { availableCount: entry.count },
+        resetCredits: { availableCount: entry.count, ...("groups" in entry ? { groups: entry.groups } : {}) },
       })],
     }));
 
@@ -258,6 +265,7 @@ describe("poolPeerQuota", () => {
     expect(shown?.email).toBe("a@example.com");
     if (lent) {
       expect(shown?.resetCredits?.availableCount).toBe(lent.count);
+      expect(shown?.resetCredits?.groups).toEqual("groups" in lent ? lent.groups : undefined);
       expect(shown?.resetCreditsOn).toEqual({ machineKey: lent.machineKey, label: lent.machineKey, accountId: "claude:x" });
     } else {
       expect(shown?.resetCreditsOn).toBeUndefined();

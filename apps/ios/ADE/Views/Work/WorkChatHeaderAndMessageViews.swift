@@ -1519,17 +1519,30 @@ struct WorkModelHandoffDivider: View {
 ///
 /// Desktop parity with `ResetCreditNoticeRow` in `AgentChatMessageList.tsx`:
 /// the credit is the one usage notice with something to DO, so the action rides
-/// the notice instead of living only in the Limits module a tab away. The
-/// outcome REPLACES the button rather than sitting beside it — the credit is
-/// gone either way, and a live button invites a second spend.
+/// the notice instead of living only in the Limits module a tab away. A reset
+/// is scarce and spending it is final, so the button asks first, like the
+/// Limits module. The outcome REPLACES the button rather than sitting beside
+/// it — the credit is gone either way, and a live button invites a second spend.
 struct WorkResetCreditNoticeView: View {
   let card: WorkEventCardModel
 
   /// Not `@EnvironmentObject`: renders inside a transcript cell (see
   /// `WorkSyncServiceReference`).
   @Environment(\.workSyncService) private var syncReference
+  #if DEBUG
+  /// Previews only: skips the live capability check. Not in Release builds.
+  @Environment(\.adeResetCreditPreviewCanSpend) private var canSpendOverride
+  #endif
   @State private var spending = false
+  @State private var confirming = false
   @State private var outcome: String?
+
+  private var canSpend: Bool {
+    #if DEBUG
+    if let canSpendOverride { return canSpendOverride }
+    #endif
+    return syncReference.service?.canInvokeRemoteAction("usage.consumeResetCredit") == true
+  }
 
   /// Absent when the host omitted `detail.accountId`. The sentence is still
   /// worth reading; there is simply no account to spend against.
@@ -1550,9 +1563,9 @@ struct WorkResetCreditNoticeView: View {
           .font(.caption)
           .foregroundStyle(ADEColor.textMuted)
           .fixedSize(horizontal: false, vertical: true)
-      } else if let accountId, syncReference.service?.canInvokeRemoteAction("usage.consumeResetCredit") == true {
+      } else if let accountId, canSpend {
         Button("Use reset") {
-          Task { await spend(accountId: accountId) }
+          confirming = true
         }
         .buttonStyle(.plain)
         .font(.caption.weight(.semibold))
@@ -1560,7 +1573,16 @@ struct WorkResetCreditNoticeView: View {
         .disabled(spending)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-        .accessibilityHint("Clears this account's limit windows now.")
+        .accessibilityHint("Asks before it uses a reset.")
+        // The Codex notice is about a full reset (`parseCodexResetCredits`).
+        .alert(ResetCreditKindText.confirmTitle(.full), isPresented: $confirming) {
+          Button("Use now") {
+            Task { await spend(accountId: accountId) }
+          }
+          Button("Save for later", role: .cancel) {}
+        } message: {
+          Text(ResetCreditKindText.effect(.full))
+        }
       }
     }
     .padding(.horizontal, 12)
@@ -1582,7 +1604,8 @@ struct WorkResetCreditNoticeView: View {
     defer { spending = false }
     do {
       outcome = workResetCreditOutcomeText(
-        try await syncService.consumeUsageResetCredit(accountId: accountId)
+        try await syncService.consumeUsageResetCredit(accountId: accountId),
+        kind: .full
       )
     } catch {
       ADEHaptics.error()

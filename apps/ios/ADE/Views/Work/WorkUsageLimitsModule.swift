@@ -30,8 +30,15 @@ func workUsageResetOutcome(accountId: String, outcomes: [String: String]) -> Str
 /// The host names the outcome; the phone only phrases it. An unrecognized
 /// status falls through to the host's own sentence and then to a plain failure:
 /// a reset that did not happen is never reported as one.
-func workResetCreditOutcomeText(_ result: UsageConsumeResetCreditResponse) -> String {
-  let resetApplied = "Reset applied. Your windows have cleared."
+///
+/// `kind` is the kind of reset the person spent, when the surface knows it: a
+/// Fable reset gives back only Fable's share, and "your windows have cleared"
+/// would be false for it.
+func workResetCreditOutcomeText(
+  _ result: UsageConsumeResetCreditResponse,
+  kind: MobileUsageResetCreditGroup.Kind? = nil
+) -> String {
+  let resetApplied = kind.map(ResetCreditKindText.done) ?? "Reset applied. Your windows have cleared."
   let genericFailure = "Could not use the reset credit."
   // `failure` is the host's catch-all bucket, so it is deliberately absent from
   // this switch: the four real outcomes always phrase themselves, while a
@@ -173,8 +180,10 @@ struct ADEUsagePaceTone: Equatable {
   }
 
   static func tightest(_ segments: [ADEUsageLimitSegment], now: Date = Date()) -> ADEUsagePaceTone? {
-    guard let tightest = segments.min(by: { $0.percentLeft < $1.percentLeft }),
-          let pace = adeUsageWindowPace(tightest.window, now: now),
+    guard let tightest = segments.min(by: { $0.percentLeft < $1.percentLeft }) else { return nil }
+    // A spent limit is not "ahead" of anything: it stops the account now.
+    if tightest.percentLeft <= 0 { return ADEUsagePaceTone(label: "Limit hit", tone: .hot) }
+    guard let pace = adeUsageWindowPace(tightest.window, now: now),
           pace.elapsedFraction > 0 else { return nil }
     let delta = pace.paceDelta
     let magnitude = Int(abs(delta).rounded())
@@ -236,13 +245,22 @@ struct ADEUsageLimitsProviderSection: View {
       } else {
         VStack(alignment: .leading, spacing: density == .compact ? 12 : 14) {
           ForEach(rows) { row in
-            ADEUsageAccountLimitRowView(
-              provider: provider,
-              row: row,
-              fallbackEmail: rows.count == 1 ? status?.accountEmail : nil,
-              density: density,
-              onSelect: { detail = $0 }
-            )
+            VStack(alignment: .leading, spacing: 2) {
+              ADEUsageAccountLimitRowView(
+                provider: provider,
+                row: row,
+                fallbackEmail: rows.count == 1 ? status?.accountEmail : nil,
+                density: density,
+                onSelect: { detail = $0 }
+              )
+              // The account's last row: its banked resets, closed until tapped.
+              // Always present, so a spend's answer outlives the last reset.
+              ADEResetCreditRows(
+                accounts: resetCredits.filter { $0.id == row.account?.id },
+                windows: windows,
+                collapsible: true
+              )
+            }
           }
           ForEach(accountsWithoutWindows) { account in
             VStack(alignment: .leading, spacing: 3) {
@@ -258,7 +276,11 @@ struct ADEUsageLimitsProviderSection: View {
         }
       }
 
-      ADEResetCreditRows(accounts: resetCredits)
+      // Resets of an account that has no row above (no windows yet).
+      ADEResetCreditRows(
+        accounts: resetCredits.filter { reset in !rows.contains { $0.account?.id == reset.id } },
+        windows: windows
+      )
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
