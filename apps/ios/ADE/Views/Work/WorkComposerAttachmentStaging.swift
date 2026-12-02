@@ -250,6 +250,7 @@ func workChatPersistComposerAttachments(
   _ attachments: [WorkChatInputAttachment],
   numberedAs numbering: [WorkChatInputAttachment]? = nil,
   text: String? = nil,
+  owner: WorkComposerDraftStore.AttachmentOwner? = nil,
   for key: String
 ) {
   guard !key.isEmpty else { return }
@@ -277,7 +278,7 @@ func workChatPersistComposerAttachments(
     text: text,
     attachments: refs,
     attachmentIds: refIds,
-    owner: nil,
+    owner: owner,
     localFiles: localFiles,
     orderedIds: order,
     ordinals: WorkComposerDraftStore.AttachmentOrdinals(numbering: numbering ?? attachments),

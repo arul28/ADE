@@ -5041,6 +5041,7 @@ private struct WorkChatComposerDraftInput: View {
     // against a different tray; renumbering by the saved numbering would move
     // those onto saved slots, so that text is left exactly as written.
     let textIsBound = draftState.boundPersistenceKey == key
+    let previousText = textIsBound ? draftState.text : entry.text
     let renumbered: String
     if textIsBound {
       renumbered = current.isEmpty ? restore.renumberedText(draftState.text, against: merged) : draftState.text
@@ -5056,15 +5057,26 @@ private struct WorkChatComposerDraftInput: View {
     // An unresolved ref came back as a ref-only tile, so the tray still names
     // every saved slot; but the stored entry is the copy that must survive,
     // so it is not rewritten from a restore that could not reach the host,
-    // now or by the autosave the new tray signature starts. The hold lasts
-    // until the tray changes.
+    // now or by the autosave the new tray signature starts. Exception: when a
+    // cache-only slot was dropped and the text was renumbered, save the
+    // renumbered text with its matching ordinal map and the preserved ref-only
+    // tiles in one write, so the text autosave cannot pair new ordinals with
+    // the stale map on the next reopen.
     if restore.hasUnresolvedRefs {
       unresolvedRestoreKey = key
       unresolvedRestoreSignature = workChatAttachmentSignature(merged)
+      if (renumbered != entry.text || renumbered != previousText), !draftState.isSendInFlight(for: key) {
+        workChatPersistComposerAttachments(
+          merged,
+          text: renumbered,
+          owner: entry.attachmentOwner,
+          for: key
+        )
+      }
       return
     }
     guard !draftState.isSendInFlight(for: key) else { return }
-    workChatPersistComposerAttachments(merged, text: renumbered, for: key)
+    workChatPersistComposerAttachments(merged, text: renumbered, owner: entry.attachmentOwner, for: key)
   }
 
   /// Whether `key`'s stored entry must not be rewritten from the tray yet:
