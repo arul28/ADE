@@ -27,15 +27,6 @@ export function steerNoticeResolvesSteer(message: string): boolean {
 }
 
 /**
- * Whether a steer's notice is "Delivering your queued message…": the message
- * left the queue and is on its way as a turn of its own. iOS mirrors it in
- * `workIsQueuedDeliveryNotice`.
- */
-export function isQueuedDeliveryNotice(message: string): boolean {
-  return /^Delivering (?:your )?queued message\b/i.test(message.trim());
-}
-
-/**
  * `items` sorted to `order` (a list of ids). Items `order` does not name keep
  * their relative place after the named ones; ids with no item are skipped.
  */

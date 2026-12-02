@@ -1100,9 +1100,9 @@ modes per provider are in
   the steer's id as `delivered` (every provider through its turn's `steerId`;
   Muse stamps its own turn id). Its `queued` row settles, its bubble moves to
   that turn and reads "Sent after turn", and the notice hides once the row
-  follows it (`deliveredQueueNoticeSteerIds`; iOS
-  `workDeliveredQueueNoticeIds`). A turn end first means the delivery failed,
-  and the notice stays. `userMessageOpensOwnTurn` (`shared/chatTranscript.ts`)
+  follows it (`dropDeliveredSteerNotices`; an older host's row with no steer
+  id: `idlessDeliveredNoticeSteerIds`; iOS `workDeliveredQueueNoticeIds`). A
+  turn end first means the delivery failed, and the notice stays. `userMessageOpensOwnTurn` (`shared/chatTranscript.ts`)
   says whether a message opened its own turn, for retry, rerun and the MCP turn
   trigger: a `delivered` row inside a turn opened earlier is a mid-turn
   command (Codex's `!` shell).

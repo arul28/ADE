@@ -2510,7 +2510,9 @@ func normalizedQueuedSteerText(_ text: String) -> String {
 }
 
 /// "Delivering your queued message…" notices whose message row came after
-/// them (desktop `deliveredQueueNoticeSteerIds` in `chatHistoryWindow.ts`).
+/// them (desktop: `dropDeliveredSteerNotices` in `chatTranscriptRows.ts` for
+/// a row on the steer's id, `idlessDeliveredNoticeSteerIds` in
+/// `chatHistoryWindow.ts` for an older host's row with none).
 /// The line says the message is on its way; left after it went, it reads as
 /// pending forever. The row carries the steer's id. An older host wrote it
 /// with none, as the next user message after the notice that opened its own
@@ -2547,10 +2549,9 @@ func workDeliveredQueueNoticeIds(_ transcript: [WorkChatEnvelope]) -> Set<String
   return delivered
 }
 
-/// Mirrors `isQueuedDeliveryNotice` in apps/desktop/src/shared/steerOrder.ts.
+/// Mirrors `isSteerDeliveringNotice` in apps/desktop/src/shared/chatTranscript.ts.
 func workIsQueuedDeliveryNotice(_ message: String) -> Bool {
-  message.trimmingCharacters(in: .whitespacesAndNewlines)
-    .range(of: #"^Delivering (your )?queued message\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+  message.range(of: #"\bdelivering\b"#, options: [.regularExpression, .caseInsensitive]) != nil
 }
 
 func workSystemNoticeResolvesQueuedSteer(_ message: String) -> Bool {

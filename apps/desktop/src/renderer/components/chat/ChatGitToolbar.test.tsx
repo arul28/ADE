@@ -250,21 +250,22 @@ describe("ChatGitToolbar", () => {
   it("shows a sleeping machine's saved PR while its live read fails, then reads again on wake", async () => {
     const runtimePin = {
       kind: "remote",
-      key: "remote:target-b:project-b",
-      targetId: "target-b",
-      projectId: "project-b",
-      runtimeName: "Machine B",
+      // Its own key: the machine slices this test seeds are also kept per key.
+      key: "remote:target-asleep:project-asleep",
+      targetId: "target-asleep",
+      projectId: "project-asleep",
+      runtimeName: "Sleeping Mac",
       displayName: "Repo B",
       rootPath: "/repo-b",
     };
     const machineB = (online: boolean) => ({
-      machineId: "target-b",
-      machineName: "Machine B",
-      targetId: "target-b",
-      projectId: "project-b",
+      machineId: "target-asleep",
+      machineName: "Sleeping Mac",
+      targetId: "target-asleep",
+      projectId: "project-asleep",
       binding: runtimePin,
       online,
-      lanes: [],
+      lanes: [{ id: "lane-1", name: "UI audit lane", laneType: "worktree", branchRef: "refs/heads/ui-audit", baseRef: "refs/heads/main" }],
       sessions: [],
       prs: [{
         id: "pr-saved",
@@ -282,7 +283,7 @@ describe("ChatGitToolbar", () => {
     });
     // Asleep: the machine answers no read.
     vi.mocked(window.ade.prs.getForLane).mockRejectedValue(new Error("machine asleep"));
-    useAppStore.setState({ crossMachineLanesByMachineId: { "target-b": machineB(false) } as any });
+    useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(false) } as any });
     try {
       renderToolbar({ runtimePin });
 
@@ -293,7 +294,7 @@ describe("ChatGitToolbar", () => {
 
       // It wakes: the header asks the machine again rather than wait for an event.
       act(() => {
-        useAppStore.setState({ crossMachineLanesByMachineId: { "target-b": machineB(true) } as any });
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(true) } as any });
       });
       await waitFor(() => expect(vi.mocked(window.ade.prs.getForLane).mock.calls.length).toBeGreaterThan(readsWhileAsleep));
       expect(screen.getByRole("button", { name: /#77/ })).toBeTruthy();
