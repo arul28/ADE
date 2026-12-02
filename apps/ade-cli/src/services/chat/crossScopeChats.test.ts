@@ -183,11 +183,17 @@ describe("cross-scope chat wakes", () => {
     await service.pump();
     const attemptsBeforeWait = deliverRemote.mock.calls.length;
     if (waitMs) {
-      if (laterAnswer) current = laterAnswer;
       advance(waitMs);
+      if (laterAnswer) {
+        current = laterAnswer;
+        // A fresh report to the same machine, due in the same pass: the
+        // expired one must not mark the machine dark and hold this one back.
+        service.router.route(wake("remote:device-a:parent-a", "turn-fresh"));
+      }
       await service.pump();
     }
-    if (laterAnswer) expect(deliverRemote).toHaveBeenCalledTimes(attemptsBeforeWait);
+    // The day-old report was never sent; only the fresh one was.
+    if (laterAnswer) expect(deliverRemote).toHaveBeenCalledTimes(attemptsBeforeWait + 1);
     expect(project.chats.noteExternalParentUnreachable).toHaveBeenCalledWith(
       expect.objectContaining({ childSessionId: "child-1", reason, parentMachineName: "Mac mini" }),
     );
