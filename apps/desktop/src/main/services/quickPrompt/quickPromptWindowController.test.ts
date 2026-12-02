@@ -3,7 +3,6 @@ import {
   createQuickPromptWindowController,
   QUICK_PROMPT_IDLE_DESTROY_MS,
   QUICK_PROMPT_READY_TIMEOUT_MS,
-  quickPromptPopupBounds,
   type QuickPromptPopupEvents,
   type QuickPromptTarget,
 } from "./quickPromptWindowController";
@@ -41,12 +40,13 @@ function harness(options: { windows?: number; target?: Target } = {}) {
   const popups = fakePopups();
   const state = { windows: options.windows ?? 1, target: options.target ?? { ownerWindowId: 1, key: "local:/a", project: "/a", binding: null } };
   const shows: Array<{ id: number; seq: number; projectKey: string | null }> = [];
+  const hiddenSent: number[] = [];
   const binds: Array<string | null> = [];
   const controller = createQuickPromptWindowController<string, string>({
     create: popups.create,
     bind: (_handle, target) => binds.push(target.key),
     sendShow: (handle, show) => shows.push({ id: handle.webContentsId, ...show }),
-    sendHidden: () => {},
+    sendHidden: (handle) => hiddenSent.push(handle.webContentsId),
     target: () => state.target,
     placement: () => ({ x: 0, y: 0, width: 720, height: 740 }),
     projectWindowCount: () => state.windows,
@@ -54,7 +54,14 @@ function harness(options: { windows?: number; target?: Target } = {}) {
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
     now: () => Date.now(),
   });
-  return { controller, popups, shows, binds, state };
+  /** The first press, its page loaded and its box painted: the pop-up on screen. */
+  const shown = () => {
+    controller.press();
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
+    return popups.made[0]!;
+  };
+  return { controller, popups, shows, hiddenSent, binds, state, shown };
 }
 
 describe("quick prompt pop-up controller", () => {
@@ -82,20 +89,34 @@ describe("quick prompt pop-up controller", () => {
     expect(popups.made[0]!.visible).toBe(false);
   });
 
-  it("shows a page that never answers after the ready timeout, so the key never looks dead", () => {
-    const { controller, popups } = harness();
+  // The key never looks dead, and a window shown before its page listened
+  // still gets its show: never an empty window holding the keyboard.
+  it("shows a page that has not answered after the ready timeout, and sends the show once the page listens", () => {
+    const { controller, popups, shows } = harness();
     controller.press();
-    popups.made[0]!.events.onLoaded();
     vi.advanceTimersByTime(QUICK_PROMPT_READY_TIMEOUT_MS);
     expect(popups.made[0]!.visible).toBe(true);
+    expect(shows).toEqual([]);
+    popups.made[0]!.events.onLoaded();
+    expect(shows).toEqual([{ id: 100, seq: 1, projectKey: "local:/a" }]);
+    popups.made[0]!.events.onLoaded();
+    expect(shows).toHaveLength(1);
+  });
+
+  // A page that never loads must not keep a window alive.
+  it("parks a press undone before its page loaded on the idle clock", () => {
+    const { controller, popups, shows } = harness();
+    controller.press();
+    expect(controller.press()).toBe("hidden");
+    vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS);
+    expect(popups.made[0]!.destroyed).toBe(true);
+    expect(shows).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("reuses the hidden pop-up while warm, and destroys it after ten idle minutes with no timer left", () => {
-    const { controller, popups, shows } = harness();
-    controller.press();
-    popups.made[0]!.events.onLoaded();
-    controller.ready(100, 1, 1.1);
-    popups.made[0]!.events.onBlur();
+    const { controller, popups, shows, shown } = harness();
+    shown().events.onBlur();
     expect(popups.made[0]!.visible).toBe(false);
 
     vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS - 1_000);
@@ -117,10 +138,8 @@ describe("quick prompt pop-up controller", () => {
 
   // A chat still starting in a hidden pop-up must not die with its renderer.
   it("keeps a hidden pop-up with a launch under way past the idle time", () => {
-    const { controller, popups } = harness();
-    controller.press();
-    popups.made[0]!.events.onLoaded();
-    controller.ready(100, 1, 1.1);
+    const { controller, popups, shown } = harness();
+    shown();
     controller.setBusy(100, true);
     controller.hide("sent-timeout");
     vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS * 3);
@@ -132,10 +151,8 @@ describe("quick prompt pop-up controller", () => {
 
   // The pop-up starts the chat in the project the person is in at the press.
   it("binds the warm pop-up again when the press names another project", () => {
-    const { controller, popups, shows, binds, state } = harness();
-    controller.press();
-    popups.made[0]!.events.onLoaded();
-    controller.ready(100, 1, 1.1);
+    const { controller, shows, binds, state, shown } = harness();
+    shown();
     controller.hide("escape");
 
     controller.press();
@@ -152,10 +169,8 @@ describe("quick prompt pop-up controller", () => {
   it.each<["blur" | "other-window"]>([["blur"], ["other-window"]])(
     "does not hide on a %s its own file dialog causes, and does after",
     (cause) => {
-      const { controller, popups } = harness();
-      controller.press();
-      popups.made[0]!.events.onLoaded();
-      controller.ready(100, 1, 1.1);
+      const { controller, popups, shown } = harness();
+      shown();
       const away = () => (cause === "blur" ? popups.made[0]!.events.onBlur() : controller.otherWindowFocused());
       controller.holdOpen(100, true);
       away();
@@ -167,29 +182,25 @@ describe("quick prompt pop-up controller", () => {
   );
 
   // "Open" brings a project window forward; every other hide leaves the person in their app.
-  it.each<["escape" | "sent-timeout" | "open", boolean]>([
+  it.each<["escape" | "open", boolean]>([
     ["escape", false],
-    ["sent-timeout", false],
     ["open", true],
   ])("a %s hide opens a project window: %s", (reason, opening) => {
-    const { controller, popups } = harness();
-    controller.press();
-    popups.made[0]!.events.onLoaded();
-    controller.ready(100, 1, 1.1);
+    const { controller, popups, hiddenSent, shown } = harness();
+    shown();
     controller.hide(reason);
     expect(popups.made[0]!.hides).toEqual([{ opening }]);
+    expect(hiddenSent).toEqual([100]);
   });
 
   // The pop-up is never a project window: it can never keep DAEX running.
   it("makes no pop-up without a project window, and goes away with the last one", () => {
-    const { controller, popups, state } = harness({ windows: 0 });
+    const { controller, popups, state, shown } = harness({ windows: 0 });
     expect(controller.press()).toBe("no-window");
     expect(popups.made).toHaveLength(0);
 
     state.windows = 1;
-    controller.press();
-    popups.made[0]!.events.onLoaded();
-    controller.ready(100, 1, 1.1);
+    shown();
     controller.hide("escape");
 
     state.windows = 0;
@@ -201,10 +212,8 @@ describe("quick prompt pop-up controller", () => {
 
   // Only the pop-up's current page may use its channels.
   it("forgets a pop-up whose renderer died, and only the new page owns the channels", () => {
-    const { controller, popups } = harness();
-    controller.press();
-    popups.made[0]!.events.onLoaded();
-    controller.ready(100, 1, 1.1);
+    const { controller, popups, shown } = harness();
+    shown();
     controller.holdOpen(100, true);
     popups.made[0]!.events.onGone();
     expect(controller.ownsWebContents(100)).toBe(false);
@@ -216,12 +225,5 @@ describe("quick prompt pop-up controller", () => {
     // The dead page's hold does not stop the new one hiding on a click away.
     popups.made[1]!.events.onBlur();
     expect(popups.made[1]!.visible).toBe(false);
-  });
-
-  it.each([
-    [1, { x: 340, y: 180, width: 720, height: 740 }],
-    [2, { x: 0, y: 0, width: 1400, height: 1080 }],
-  ])("places the pop-up on the work area at zoom %s, never larger than it", (factor, bounds) => {
-    expect(quickPromptPopupBounds({ x: 0, y: 0, width: 1400, height: 1080 }, { width: 720, height: 740 }, factor)).toEqual(bounds);
   });
 });

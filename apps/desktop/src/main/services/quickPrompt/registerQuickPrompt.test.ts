@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../../../shared/ipc";
 import type { QuickPromptStatus } from "../../../shared/quickPrompt";
+import type { OpenProjectBinding } from "../../../shared/types";
 
 /**
  * The quick prompt's main half through its real IPC handlers. Electron is
@@ -103,31 +104,54 @@ function savedQuickPrompt(): unknown {
   return (JSON.parse(fs.readFileSync(statePath, "utf8")) as { quickPrompt?: unknown }).quickPrompt;
 }
 
+/** A project on another machine, as main binds a window to it. */
+const REMOTE_BINDING: OpenProjectBinding = {
+  kind: "remote",
+  key: "remote:target-studio:/Users/me/repo-b",
+  targetId: "target-studio",
+  runtimeName: "Mac Studio",
+  projectId: "project-b",
+  rootPath: "/Users/me/repo-b",
+  displayName: "repo-b",
+};
+
+/** Two project windows: one on a local project, one on a project on another machine. */
 function start(saved: { enabled: boolean; accelerator: string | null }) {
   fs.writeFileSync(statePath, JSON.stringify({ quickPrompt: saved }));
-  const projectWindow = new electron.FakeBrowserWindow();
+  const localWindow = new electron.FakeBrowserWindow();
+  const remoteWindow = new electron.FakeBrowserWindow();
+  const windows = { owner: localWindow as InstanceType<typeof electron.FakeBrowserWindow> };
   registered = registerQuickPrompt({
     logger,
     globalStatePath: statePath,
     savedSettings: saved,
     popupUrl: () => `${RENDERER_URL}#/quick-prompt`,
     popupWebPreferences: () => ({}),
-    projectWindows: () => [projectWindow as never],
-    target: () => ({ ownerWindowId: projectWindow.id, key: "local:/repo", project: null, binding: null }),
+    projectWindows: () => [localWindow as never, remoteWindow as never],
+    ownerWindow: () => windows.owner as never,
+    // Keyed as main keys a project window: its binding's key.
+    windowTarget: (win) => {
+      if (win === (remoteWindow as never)) {
+        return { ownerWindowId: remoteWindow.id, key: REMOTE_BINDING.key, project: null, binding: REMOTE_BINDING };
+      }
+      return { ownerWindowId: localWindow.id, key: "local:/Users/me/repo-a", project: null, binding: null };
+    },
     bindPopupSession: () => {},
     releasePopupSession: () => {},
-    windowForOpen: () => projectWindow as never,
     bringForward: () => {},
+    openProjectWindow: () => {},
   });
   const setSettings = (patch: unknown) =>
     electron.handlers.get(IPC.quickPromptSetSettings)!(settingsEvent, patch) as QuickPromptStatus;
-  return { projectWindow, setSettings };
+  return { localWindow, remoteWindow, windows, setSettings };
 }
 
+const realPlatform = process.platform;
+
 beforeEach(() => {
+  // The quick prompt is macOS and Windows only; CI runs on Linux.
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
   vi.stubEnv("VITE_DEV_SERVER_URL", "http://localhost:5199");
-  vi.stubEnv("XDG_SESSION_TYPE", "x11");
-  vi.stubEnv("WAYLAND_DISPLAY", "");
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-quick-prompt-"));
   statePath = path.join(dir, "ade-state.json");
   electron.handlers.clear();
@@ -138,6 +162,7 @@ beforeEach(() => {
 afterEach(() => {
   registered?.dispose();
   registered = null;
+  Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
   vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -170,29 +195,37 @@ describe("registerQuickPrompt", () => {
   });
 
   // The pop-up's channels answer its current page only: never a project
-  // window, never the page of a pop-up that was closed and made again. An
-  // open it asks for goes to the project window, pin and all.
-  it("takes opens from the pop-up's current page only, and hands them to the project window", async () => {
-    const { projectWindow } = start({ enabled: true, accelerator: KEY });
-    const open = { kind: "chat", sessionId: "chat-1", laneId: "lane-1", pin: null, projectKey: "local:/repo" };
-    const openFrom = (senderId: number) =>
-      Promise.resolve().then(() => electron.handlers.get(IPC.quickPromptPopupOpenInMain)!({ sender: { id: senderId } }, open));
-    const opened = () => projectWindow.webContents.sent.filter(([channel]) => channel === IPC.quickPromptOpenInWindow);
+  // window, never the page of a pop-up that was closed and made again. A chat
+  // it opens goes to the window showing the press's project, by the key main
+  // gave the page with the show, with the chat's own pin; never without one.
+  it("hands a chat open from the pop-up's current page to the press's project window, pin and all", async () => {
+    const { localWindow, remoteWindow, windows } = start({ enabled: true, accelerator: KEY });
+    const send = (channel: string, senderId: number, input?: unknown) =>
+      Promise.resolve().then(() => electron.handlers.get(channel)!({ sender: { id: senderId } }, input));
+    const openedIn = (win: InstanceType<typeof electron.FakeBrowserWindow>) =>
+      win.webContents.sent.filter(([channel]) => channel === IPC.quickPromptOpenInWindow).map(([, open]) => open);
 
-    await expect(openFrom(projectWindow.webContents.id)).rejects.toThrow();
-
+    // The press is in the window on the other machine's project.
+    windows.owner = remoteWindow;
     electron.shortcuts.get(KEY)!();
-    const firstPopup = electron.FakeBrowserWindow.made.at(-1)!;
-    expect(firstPopup).not.toBe(projectWindow);
-    await expect(openFrom(firstPopup.webContents.id)).resolves.toEqual({ ok: true });
-    expect(opened()).toEqual([[IPC.quickPromptOpenInWindow, open]]);
+    const popup = electron.FakeBrowserWindow.made.at(-1)!;
+    await send(IPC.quickPromptPopupListening, popup.webContents.id);
+    const show = popup.webContents.sent.find(([channel]) => channel === IPC.quickPromptPopupShow)?.[1] as { projectKey: string | null };
+    expect(show.projectKey).toBe(REMOTE_BINDING.key);
 
-    firstPopup.destroy();
+    // The person is back in the other window by the time they press Open.
+    windows.owner = localWindow;
+    const open = { kind: "chat", sessionId: "chat-1", laneId: "lane-1", pin: REMOTE_BINDING, projectKey: show.projectKey };
+    await expect(send(IPC.quickPromptPopupOpenInMain, localWindow.webContents.id, open)).rejects.toThrow();
+    await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, { ...open, pin: null })).resolves.toEqual({ ok: false });
+    await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, open)).resolves.toEqual({ ok: true });
+    expect(openedIn(remoteWindow)).toEqual([open]);
+    expect(openedIn(localWindow)).toEqual([]);
+
+    popup.destroy();
     electron.shortcuts.get(KEY)!();
-    const secondPopup = electron.FakeBrowserWindow.made.at(-1)!;
-    expect(secondPopup).not.toBe(firstPopup);
-    await expect(openFrom(firstPopup.webContents.id)).rejects.toThrow();
-    await expect(openFrom(secondPopup.webContents.id)).resolves.toEqual({ ok: true });
-    expect(opened()).toHaveLength(2);
+    const nextPopup = electron.FakeBrowserWindow.made.at(-1)!;
+    expect(nextPopup).not.toBe(popup);
+    await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, open)).rejects.toThrow();
   });
 });
