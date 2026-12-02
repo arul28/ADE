@@ -31,6 +31,11 @@ equivalent.
   (`WorkStartSurface` with `popupHost`): the box and its launch shelf, at the
   top of the window, with no wordmark and no activity panel.
 - Not yet: the CTO as a target, sending into an existing chat.
+- Known limit, not the pop-up's own: each preference setter saves the whole
+  preferences record from the page's copy, so a setting changed in one DAEX
+  window can be put back by another window that changes a different setting
+  before it has read the first. Two project windows do the same today. The
+  pop-up narrows it by reading the saved record again at each show.
 
 ## How it works
 
@@ -64,10 +69,16 @@ While it is on screen the pop-up runs what a DAEX window runs while in use,
 and stops it while hidden: the cross-machine lane sync
 (`useCrossMachineLaneSync`), so "Run on" another machine lists that machine's
 lanes, and the account settings sync (`useAccountSettingsSync`), so a pick
-there (a DAEX Cloud size or OS) is the account's answer on every machine. At
-each show it reads every saved preference again (`reloadSavedUserPreferences`)
-before the sync starts, because each preference setter saves the whole record:
-a stale copy would put back what another window changed meanwhile.
+there (a DAEX Cloud size or OS) is the account's answer on every machine.
+Both start after the show's window session is applied, so they start on the
+press's project. The account sync starts with `readsBrainCopy`: it reads the
+brain's copy of the account's values and never forces a relay pull at a show;
+the project window does the merge, and the brain keeps its copy current. At
+each show the page reads every saved preference again
+(`reloadSavedUserPreferences`, the star pill's own key included, and the
+invite pill's) before the sync starts, because each preference setter saves
+the whole record: a stale copy would put back what another window changed
+meanwhile.
 
 On macOS with every window closed (DAEX keeps running), a press opens a
 project window, as the Dock icon does, instead of a pop-up with no project.
@@ -110,7 +121,11 @@ its own route and hands the route to a project window the same way
   window would unhide the whole app, so its project windows are ordered out
   first. They stay out, even after the pop-up is destroyed, until the person
   brings DAEX forward (`activate`, `did-become-active`) or the pop-up opens
-  something; closing the pop-up never puts them over the app in use.
+  something; closing the pop-up never puts them over the app in use. Brought
+  forward, the window used last comes back with the keyboard (`show()`) and
+  the rest behind it (`showInactive()`). Brought forward while the pop-up is
+  up (a Dock click), they come back when the pop-up hides without an open and
+  DAEX is still the active app, so DAEX is never active with no window.
 - **Windows**: a `toolbar` window (no taskbar button, not in Alt+Tab), always
   on top. Windows lets the app that received a registered hotkey take the
   foreground.
@@ -118,8 +133,8 @@ its own route and hands the route to a project window the same way
 It is frameless and see-through, 720 × 740 CSS px times the page zoom, on the
 display under the pointer, centred, its top a sixth of the way down, placed
 while hidden. The box draws at the top. The composer's own menus (More
-controls, Send and Stop options, scheduling, the @ file picker) open above
-their trigger and flip below when the window has no room above, measured
+controls, Send and Stop options, scheduling) open above their trigger and
+flip below when the window has no room above, measured
 before paint as `PermissionModePicker` and `AnchoredMenu` do, so in the pop-up
 every menu, the DAEX Cloud size and OS menu included, opens downward inside
 the window, and in a DAEX window nothing changes. The empty part of the window
