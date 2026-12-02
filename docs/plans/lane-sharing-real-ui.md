@@ -21,8 +21,11 @@ tab instead of the "Shared with me" shelf and the `/shared` page.
   store: `applyReachability` prunes it), so `pinForSession` gives guest rows
   the guest pin.
 - **A project tab served by the owner's computer** for a guest who does not
-  have the project, with "Clone this project". Today `/shared` is the guest's
-  page, with Back and Clone this project.
+  have the project, with the full Work view (lanes, terminals). Today such a
+  share opens in its own top bar tab (`LaneShareTabs.tsx`) that shows the
+  `/shared` page: the lane, its chats in the real chat pane, and Clone this
+  project. A share of a repository the guest has open opens in that tab's
+  Work view (`laneShareOpen.ts`).
 - Thread comments in the real pane for a guest (the bound scope hides them).
 - Attachments on send (needs a new right).
 

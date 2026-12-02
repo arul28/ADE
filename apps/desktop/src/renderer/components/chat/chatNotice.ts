@@ -2,6 +2,7 @@ import type { NoticeKind } from "../ui/notice";
 import { SAVED_CHAT_COMPUTER_GONE_MESSAGE } from "../../state/cloudSavedChats";
 import { BRAND } from "../../../shared/brand";
 import { isRemoteServiceConnectionLost } from "../../../shared/runtimeErrors";
+import { parseCodedErrorMessage } from "../../../shared/codedError";
 import { COMPACT_BLOCKED_PENDING_INPUT, COMPACT_BLOCKED_TURN_ACTIVE } from "../../../shared/contextCompaction";
 
 /**
@@ -55,8 +56,16 @@ export type ChatNoticeAction =
  */
 const PERSON_ANSWERS = new Set<string>([COMPACT_BLOCKED_TURN_ACTIVE, COMPACT_BLOCKED_PENDING_INPUT]);
 
-function messageKind(message: string): NoticeKind {
-  return PERSON_ANSWERS.has(message.trim()) ? "hint" : "failure";
+/**
+ * A caught error's text as a notice. The owner's refusal on a shared lane
+ * (`lane_share_*`: a locked mode, a used-up limit) is the owner's rule, not
+ * a fault: it shows as its sentence, as a status, with no "Report". A chat's
+ * answer to the person (`PERSON_ANSWERS`) is a hint.
+ */
+function failureNotice(text: string): ChatNotice {
+  const parsed = parseCodedErrorMessage(text);
+  if (parsed.code?.startsWith("lane_share_") && parsed.message) return { message: parsed.message, kind: "status" };
+  return { message: text, kind: PERSON_ANSWERS.has(text.trim()) ? "hint" : "failure" };
 }
 
 /** `useReducer(chatNoticeReducer, null)`: its dispatch is stable, like a state setter. */
@@ -64,11 +73,17 @@ export function chatNoticeReducer(current: ChatNotice | null, action: ChatNotice
   if (typeof action === "function") {
     const message = action(current?.message ?? null);
     if (!message) return null;
-    return message === current?.message ? current : { message, kind: messageKind(message) };
+    return message === current?.message ? current : failureNotice(message);
   }
   if (!action) return null;
-  if (typeof action === "string") return { message: action, kind: messageKind(action) };
+  if (typeof action === "string") return failureNotice(action);
   if ("clearIf" in action) return current && action.clearIf(current) ? null : current;
+  if (action.kind === "failure") {
+    const normalized = failureNotice(action.message);
+    if (normalized.kind !== action.kind || normalized.message !== action.message) {
+      return { ...action, ...normalized };
+    }
+  }
   return action;
 }
 

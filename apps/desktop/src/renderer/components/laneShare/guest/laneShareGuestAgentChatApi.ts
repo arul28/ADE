@@ -7,6 +7,8 @@ import type {
 } from "../../../../shared/types";
 import type { LaneShareGuestState } from "../../../../shared/laneShareRights";
 import type { MachineBoundAgentChatApi } from "../../chat/agentChatApi";
+import { parseCodedErrorMessage } from "../../../../shared/codedError";
+import { logRendererDebugEvent } from "../../../lib/debugLog";
 import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../../chat/chatAttachmentStaging";
 import { boundChatRefusal, boundChatRefusals, sessionFromSummary, type PartialAgentChatApi } from "../../chat/boundAgentChatApi";
 import type { LaneShareGuestConnection, LaneShareGuestConnectionState } from "./laneShareGuestConnection";
@@ -57,9 +59,14 @@ function guestSendArgs(args: Record<string, unknown>, rights: LaneShareGuestStat
   return out;
 }
 
+/** The owner's refusals for a chat whose model or mode the guest may not run. */
+const LOCK_REFUSAL_CODES: ReadonlySet<string> = new Set(["lane_share_model_locked", "lane_share_permission_locked"]);
+
 export function createLaneShareGuestAgentChatApi(
   connection: LaneShareGuestConnection,
   readGuestState: () => LaneShareGuestState | null,
+  /** A send the owner's lock refused was kept as a draft for the owner. */
+  onLockedSendSavedAsDraft?: () => void,
 ): LaneShareGuestAgentChatApi {
   const listeners = new Set<Listener>();
   /** Sessions this adapter subscribed to, with their unsubscribe. */
@@ -210,11 +217,47 @@ export function createLaneShareGuestAgentChatApi(
     throw lastError;
   };
 
+  /** Sessions whose last `send` or `steer` saved a draft instead of starting a turn. */
+  const savedAsDraftSessions = new Set<string>();
+  const clearSavedAsDraft = (sessionId: unknown) => {
+    if (typeof sessionId === "string" && sessionId) savedAsDraftSessions.delete(sessionId);
+  };
+  const markSavedAsDraft = (sessionId: unknown) => {
+    if (typeof sessionId === "string" && sessionId) savedAsDraftSessions.add(sessionId);
+  };
+
   /** Without the send right, a message the owner may send becomes a draft for the owner. */
   const sentAsDraft = async (args: Record<string, unknown>): Promise<boolean> => {
     const rights = readGuestState()?.rights;
     if (!rights || rights.speak.send || !rights.speak.drafts) return false;
     await call("chat.createDraft", { originSessionId: args.sessionId, text: args.text });
+    markSavedAsDraft(args.sessionId);
+    return true;
+  };
+
+  /**
+   * A send the owner's lock refused (the chat runs a model or mode this share
+   * does not allow) is kept as a draft for the owner when the guest may write
+   * drafts, so the words are not lost. Any other failure is thrown as it is.
+   */
+  const savedAsDraftAfterLock = async (error: unknown, args: Record<string, unknown>): Promise<boolean> => {
+    const code = parseCodedErrorMessage(error).code;
+    if (!code || !LOCK_REFUSAL_CODES.has(code)) return false;
+    if (!readGuestState()?.rights.speak.drafts) return false;
+    if (typeof args.text !== "string" || !args.text.trim()) return false;
+    try {
+      await call("chat.createDraft", { originSessionId: args.sessionId, text: args.text });
+    } catch (draftError) {
+      // The owner turned off drafts while this view still cached the old state:
+      // surface the original lock refusal instead of a generic missing-right error.
+      if (parseCodedErrorMessage(draftError).code === "lane_share_right_missing") {
+        logRendererDebugEvent("lane_share.locked_send_draft_right_revoked", { grantId: connection.grantId, lockCode: code });
+        return false;
+      }
+      throw draftError;
+    }
+    markSavedAsDraft(args.sessionId);
+    onLockedSendSavedAsDraft?.();
     return true;
   };
 
@@ -247,20 +290,33 @@ export function createLaneShareGuestAgentChatApi(
       return sessionFromSummary(summary ?? ({ ...(result as object), sessionId } as AgentChatSessionSummary));
     },
     send: async (args: Record<string, unknown>) => {
+      clearSavedAsDraft(args.sessionId);
       if (await sentAsDraft(args)) return;
       const sendArgs = guestSendArgs(args, readGuestState()?.rights ?? null);
       // The owner's computer drops a repeated send by this id (a retry after a lost answer).
       if (typeof sendArgs.clientSendId !== "string") sendArgs.clientSendId = `lsg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-      await call("chat.send", sendArgs);
+      try {
+        await call("chat.send", sendArgs);
+      } catch (error) {
+        if (!(await savedAsDraftAfterLock(error, args))) throw error;
+      }
     },
     // "Send now" and "interrupt" ride on the dispatch mode; the owner's gate reads it.
     // During a turn the pane steers; a draft-only guest still gets a draft.
-    steer: async (args: Record<string, unknown>) => (await sentAsDraft(args))
-      ? { steerId: `draft-${Date.now().toString(36)}`, queued: false }
-      : call<AgentChatSteerResult>("chat.steer", {
-      ...guestSendArgs(args, readGuestState()?.rights ?? null),
-      ...(typeof args.dispatchMode === "string" ? { dispatchMode: args.dispatchMode } : {}),
-    }),
+    steer: async (args: Record<string, unknown>): Promise<AgentChatSteerResult> => {
+      clearSavedAsDraft(args.sessionId);
+      const asDraft = { steerId: `draft-${Date.now().toString(36)}`, queued: false };
+      if (await sentAsDraft(args)) return asDraft;
+      try {
+        return await call<AgentChatSteerResult>("chat.steer", {
+          ...guestSendArgs(args, readGuestState()?.rights ?? null),
+          ...(typeof args.dispatchMode === "string" ? { dispatchMode: args.dispatchMode } : {}),
+        });
+      } catch (error) {
+        if (await savedAsDraftAfterLock(error, args)) return asDraft;
+        throw error;
+      }
+    },
     // Queue edits, subagent stops and turn recovery are the owner's; the pane
     // still offers some of them, so they answer with a reason, not a crash.
     moveSteer: boundChatRefusal("Reordering queued messages", WHERE),
@@ -310,7 +366,8 @@ export function createLaneShareGuestAgentChatApi(
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-  } satisfies PartialAgentChatApi;
+    consumeSavedAsDraft: (sessionId: string) => savedAsDraftSessions.delete(sessionId),
+  } satisfies PartialAgentChatApi & Pick<MachineBoundAgentChatApi, "consumeSavedAsDraft">;
 
 
   const dispose = () => {
@@ -321,6 +378,7 @@ export function createLaneShareGuestAgentChatApi(
     subscriptions.clear();
     waiting.clear();
     textRuns.clear();
+    savedAsDraftSessions.clear();
     listeners.clear();
   };
   return Object.assign(api as PartialAgentChatApi as unknown as MachineBoundAgentChatApi, { dispose });

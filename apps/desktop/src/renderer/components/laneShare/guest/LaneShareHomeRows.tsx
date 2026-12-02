@@ -4,7 +4,8 @@ import { useNavigate } from "react-router-dom";
 import type { LaneShareReceivedEntry } from "../../../../shared/types/laneShare";
 import { laneShareInviteExpired } from "../laneShareModel";
 import { LaneShareState } from "../laneShareUi";
-import { LANE_SHARE_GUEST_ROUTE, laneShareGuestPath } from "./laneShareGuestRoute";
+import { LANE_SHARE_GUEST_ROUTE } from "./laneShareGuestRoute";
+import { openLaneShare } from "./laneShareOpen";
 import { loadLaneShareReceived, useLaneShareGuestStore } from "./laneShareGuestStore";
 
 const MAX_ROWS = 4;
@@ -54,7 +55,7 @@ export function LaneShareHomeRows({ rows }: { rows: readonly LaneShareReceivedEn
             key={entry.grantId}
             type="button"
             className="ade-home-shared-row"
-            onClick={() => navigate(laneShareGuestPath(entry.grantId))}
+            onClick={() => { void openLaneShare(entry, navigate); }}
           >
             <UsersThree size={14} aria-hidden className="ade-home-shared-icon" />
             <span className="ade-home-shared-text">

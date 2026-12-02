@@ -4795,7 +4795,9 @@ export function AgentChatPane({
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
-  const agentChatApiRef = useRef<AgentChatApi>(chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat));
+  const agentChatApiRef = useRef<AgentChatApi & { consumeSavedAsDraft?: (sessionId: string) => boolean }>(
+    chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat),
+  );
   agentChatApiRef.current = chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat);
   // A personal chat or a shared lane's chat (`chatScope`): its API is bound
   // to one place, and the pane hides what only a project chat can do (files,
@@ -18808,6 +18810,19 @@ export function AgentChatPane({
       const listPatchSessionId = sessionId;
       const listPatchStartsNewTurn = !turnActive;
       pendingSendListPatchRef.current?.flush();
+      // A shared lane can keep the message as a draft for the owner: no turn
+      // starts, so the chat's row goes back to how it was before the send.
+      const summaryBeforeSend = sessionsRef.current.find((s) => s.sessionId === listPatchSessionId);
+      const undoListPatchForDraft = () => {
+        listPatch.flush();
+        if (!summaryBeforeSend) return;
+        patchSessionSummary(listPatchSessionId, {
+          status: summaryBeforeSend.status,
+          idleSinceAt: summaryBeforeSend.idleSinceAt,
+          awaitingInput: summaryBeforeSend.awaitingInput,
+          currentTurnStartedAt: summaryBeforeSend.currentTurnStartedAt,
+        });
+      };
       const listPatch = {
         sessionId: listPatchSessionId,
         flush: runAfterNextPaint(() => {
@@ -18892,10 +18907,16 @@ export function AgentChatPane({
           }, chatPin));
           sendTiming.mark("sendResolved");
           // The account's queue took it (an asleep ADE Cloud computer): its
-          // queued bubble takes this one's place, and goes with a Cancel.
+          // queued bubble takes this one's place, and goes with a Cancel. A
+          // shared lane may keep the message as a draft for the owner instead:
+          // no turn starts and no `user_message` event arrives.
           const queuedByAccount = adeCloudQueueHoldsMessage(sendAttemptId);
-          if (queuedByAccount) setOptimisticOutgoingMessageSynced(null);
-          noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
+          const keptAsDraft = !queuedByAccount && Boolean(agentChatApiRef.current.consumeSavedAsDraft?.(sessionId));
+          if (queuedByAccount || keptAsDraft) setOptimisticOutgoingMessageSynced(null);
+          if (keptAsDraft) {
+            clearChatSendStart(sessionId, sendAttemptId);
+            undoListPatchForDraft();
+          } else noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
           // The answer confirms it: this message is not waiting to be retried.
           forgetUnconfirmedSend(identityKey, sendAttemptId);
         } catch (sendError) {
@@ -18932,6 +18953,13 @@ export function AgentChatPane({
         }
       } else {
         await sendMessageOrSteerIfBusy();
+      }
+      // Consume any draft-saved mark left by a steer (direct or stale-turn
+      // fallback) so an optimistic bubble is cleared and a later send never
+      // sees a stale mark.
+      if (agentChatApiRef.current.consumeSavedAsDraft?.(sessionId)) {
+        setOptimisticOutgoingMessageSynced(null);
+        undoListPatchForDraft();
       }
       listPatch.flush();
       // The person sent a message: Pricing v3's proof for this chat's computer or iPhone.

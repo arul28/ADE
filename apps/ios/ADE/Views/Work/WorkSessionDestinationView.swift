@@ -983,6 +983,44 @@ struct WorkSessionDestinationView: View {
     return "\(laneId)|\(syncService.prsProjectionRevision)|\(githubKey)"
   }
 
+  /// The lane whose sharing the header shows: a lane-backed session of the
+  /// project (not a personal chat), on the lane's own machine. Nil for none.
+  /// A chat on another machine counts when it is in that machine's copy of
+  /// the open project; a quick look into another project never does.
+  var chatLaneShareLaneId: String? {
+    guard !personalChat, showsLaneActions, let current = session ?? initialSession else { return nil }
+    if isRemoteOnlyChat && !isRemoteMachineChatOfOpenProject { return nil }
+    let laneId = current.laneId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !laneId.isEmpty else { return nil }
+    // A chat another machine serves: its lane is that machine's, never a
+    // lane of the focused machine with the same id or name.
+    let remoteMachineKey = syncService.remoteChatMachineKey(sessionId: current.id)
+      ?? (isRemoteMachineChat ? chatContext?.machineKey : nil)
+    if let machineKey = remoteMachineKey {
+      if let tagged = workParseRemoteLaneId(laneId) {
+        return tagged.machineKey == machineKey ? laneId : nil
+      }
+      return workRemoteLaneId(machineKey: machineKey, laneId: laneId)
+    }
+    return laneId
+  }
+
+  /// A chat on another machine in that machine's copy of the open project
+  /// (the Lanes and Work rows of another machine), not another project.
+  var isRemoteMachineChatOfOpenProject: Bool {
+    guard isRemoteMachineChat, let context = chatContext, let machineKey = context.machineKey,
+          let repo = syncService.remoteLaneRepo(machineKey: machineKey) else { return false }
+    if repo.projectId == context.projectId { return true }
+    guard let root = context.projectRootPath, !root.isEmpty else { return false }
+    return root == repo.rootPath
+  }
+
+  /// The chat lane's share mark: nil while the lane is not shared.
+  var chatLaneShareState: LaneShareHeaderState? {
+    guard let laneId = chatLaneShareLaneId, let current = session ?? initialSession else { return nil }
+    return syncService.laneShareHeaderState(laneId: laneId, laneName: current.laneName)
+  }
+
   /// This chat's turn runs now: the header's Sleep asks first without
   /// waiting on the computer's status read, and picks wait for the next send.
   var chatTurnRuns: Bool {
@@ -999,6 +1037,10 @@ struct WorkSessionDestinationView: View {
       CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, turnRunning: chatTurnRuns)
       // The chat's machine is short of memory; hidden while it is healthy.
       MachineMemoryStressHeaderButton(fleetKey: sessionCloudMachineKey, machineName: syncService.chatMachineName(sessionId: sessionId))
+      // The lane is shared: who has access, filled while a guest is here now.
+      if let shareState = chatLaneShareState {
+        LaneShareHeaderButton(state: shareState)
+      }
       if let session, isChatSession(session) {
         if currentSideChatSessionId != nil {
           WorkSideChatHeaderButton { openSideChatPanel() }
@@ -1013,6 +1055,9 @@ struct WorkSessionDestinationView: View {
   var sessionRailControls: some View {
     CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true, turnRunning: chatTurnRuns)
     MachineMemoryStressHeaderButton(fleetKey: sessionCloudMachineKey, machineName: syncService.chatMachineName(sessionId: sessionId), inToolbar: true)
+    if let shareState = chatLaneShareState {
+      LaneShareHeaderButton(state: shareState, inToolbar: true)
+    }
     if let session, isChatSession(session) {
       WorkChatRailButtons(
         model: headerMenuModel(session),
@@ -1601,7 +1646,8 @@ struct WorkSessionDestinationView: View {
         menu: menu,
         session: current,
         isChat: isChat,
-        prBadge: duoPrLabelInHeader ? chatPrBadgeModel : nil
+        prBadge: duoPrLabelInHeader ? chatPrBadgeModel : nil,
+        laneShare: chatLaneShareState
       ),
       showsSidebarButton: !duoShowsSidebar && onDuoToggleSidebar != nil,
       actions: DuoChatRailActions(
@@ -2212,6 +2258,9 @@ struct WorkSessionDestinationView: View {
       .task(id: session?.laneId ?? initialSession?.laneId ?? "") {
         await syncLanePresence()
       }
+      // The lane's share mark in the header: its machine's list, read at
+      // most once a minute.
+      .laneShareStatusRefresh(laneId: chatLaneShareLaneId, sync: syncService)
       // Pricing v3: whether this chat holds the account's live cloud iPhone (one
       // read per phone and per finished turn; none while the account has no live phone).
       .task(id: "\(sessionId)|\(accountCloud.account?.pricing?.phone?.phoneId ?? "")|\(sponsoredTurnsEnded)") {
