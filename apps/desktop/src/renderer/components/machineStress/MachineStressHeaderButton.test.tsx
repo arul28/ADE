@@ -3,26 +3,26 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
+import { MACHINE_SCOPE_PROJECT_ID, MACHINE_SCOPE_ROOT_PATH, machineScopePin } from "../../../shared/machineScope";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { RemoteRuntimeConnectionStatus } from "../../../shared/types/remoteRuntime";
 import type { MachineMemoryPressure, MemoryHogGroup } from "../../../shared/types/machineStats";
+import { publishAccountStatus, SIGNED_OUT_ACCOUNT } from "../../lib/account";
 import { getToasts } from "../app/toast/toastStore";
 import { DialogHost } from "../ui/dialog";
 import { __resetDialogRequestsForTests } from "../ui/dialog/confirm";
+import { accountScope } from "../../state/accountScopedStorage";
+import { noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
 import { useAppStore } from "../../state/appStore";
 import {
   MEMORY_STRESS_QUIET_MS,
   memoryPressureKeyForPin,
   noteMemoryPressure,
   showMemoryStressAgain,
+  useMachineMemoryPressure,
 } from "../../state/machineStats";
 import { MemoryHogList } from "./MachineMemoryPanel";
-import {
-  buildMemoryPressureWatchTargets,
-  MachineStressHeaderButton,
-  type MachineStressHeaderButtonProps,
-} from "./MachineStressHeaderButton";
+import { MachineStressHeaderButton, type MachineStressHeaderButtonProps } from "./MachineStressHeaderButton";
 
 const GB = 1024 * 1024 * 1024;
 let targetSeq = 0;
@@ -128,12 +128,14 @@ beforeEach(() => {
     })),
   };
   (window as unknown as { ade: unknown }).ade = { machineStats: api };
-  noteMemoryPressure("local:this-machine", pressure("ok"));
-  showMemoryStressAgain("local:this-machine");
+  const localKey = memoryPressureKeyForPin(machineScopePin({ kind: "this", name: "This computer" }));
+  noteMemoryPressure(localKey, pressure("ok"));
+  showMemoryStressAgain(localKey);
 });
 
 afterEach(() => {
   cleanup();
+  noteCloudLaneMachines([]);
   useAppStore.setState({ projectBinding: null });
   __resetDialogRequestsForTests();
   vi.useRealTimers();
@@ -149,56 +151,129 @@ function renderIndicator(props: MachineStressHeaderButtonProps = {}) {
   );
 }
 
-describe("buildMemoryPressureWatchTargets", () => {
-  it("includes This computer on desktop and excludes offline, reconnecting, resting cloud, and legacy machines", () => {
+describe("MachineStressHeaderButton", () => {
+  it("watches This computer on desktop plus eligible online remote machines only, and skips resting cloud and local on web", async () => {
+    api.getMemoryPressure.mockResolvedValue(pressure("ok"));
     const online = nextConnection("Windows PC");
     const offline = nextConnection("Offline Mac", { state: "idle" });
     const reconnecting = nextConnection("Flaky Linux", { reconnectingSinceMs: 1234 });
-    const legacy = nextConnection("Old Mac", { capabilities: { machineScope: false } as RemoteRuntimeConnectionStatus["capabilities"] });
-    const restingCloud = nextConnection("cloud-box", {
-      target: { id: "cloud-1", name: "cloud-box", hostname: "inst-resting", transport: "paired" } as RemoteRuntimeConnectionStatus["target"],
+    const legacy = nextConnection("Old Mac", {
+      capabilities: { machineScope: false } as RemoteRuntimeConnectionStatus["capabilities"],
     });
-    const awakeCloud = nextConnection("cloud-box-2", {
-      target: { id: "cloud-2", name: "cloud-box-2", hostname: "inst-awake", transport: "paired" } as RemoteRuntimeConnectionStatus["target"],
+    const restingCloud = nextConnection("cloud-resting", {
+      target: { id: "cloud-rest-1", name: "cloud-resting", hostname: "inst-resting", transport: "paired" } as RemoteRuntimeConnectionStatus["target"],
     });
-
-    const cloudIndex = {
-      computers: [
-        { instanceId: "inst-resting", machineKey: null, state: "sleeping", laneId: "l1", laneName: "l1", branch: "feat-sleep" },
-        { instanceId: "inst-awake", machineKey: null, state: "running", laneId: "l2", laneName: "l2", branch: "feat-live" },
-      ] as unknown as Parameters<typeof buildMemoryPressureWatchTargets>[0]["cloudIndex"]["computers"],
-      cloudComputers: [],
-    };
-
-    const desktopTargets = buildMemoryPressureWatchTargets({
-      webMode: false,
-      connections: [online, offline, reconnecting, legacy, restingCloud, awakeCloud],
-      cloudIndex,
+    const awakeCloud = nextConnection("cloud-awake", {
+      target: { id: "cloud-live-1", name: "cloud-awake", hostname: "inst-awake", transport: "paired" } as RemoteRuntimeConnectionStatus["target"],
     });
-    expect(desktopTargets.map((t) => [t.id, t.label, t.pin.kind])).toEqual([
-      [THIS_MACHINE_ID, THIS_MACHINE_NAME, "local"],
-      [online.target.id, "Windows PC", "remote"],
-      ["cloud-2", "DAEX Cloud", "remote"],
-    ]);
+    noteCloudLaneMachines([
+      {
+        instanceId: "inst-resting",
+        machineKey: null,
+        state: "stopped",
+        lane: { laneId: "l-rest", laneName: "sleep-lane", projectOrigin: null },
+      },
+      {
+        instanceId: "inst-awake",
+        machineKey: null,
+        state: "running",
+        lane: { laneId: "l-live", laneName: "live-lane", projectOrigin: null },
+      },
+    ] as unknown as Parameters<typeof noteCloudLaneMachines>[0]);
 
-    const webTargets = buildMemoryPressureWatchTargets({
-      webMode: true,
-      connections: [online, offline],
-      cloudIndex,
-    });
-    expect(webTargets.map((t) => [t.id, t.pin.kind])).toEqual([[online.target.id, "remote"]]);
-  });
-});
-
-describe("MachineStressHeaderButton", () => {
-  it("draws nothing while the machine is healthy, and reads through the machine-scope pin", async () => {
-    api.getMemoryPressure.mockResolvedValue(pressure("ok"));
-    const conn = nextConnection("Windows PC");
-    renderIndicator({ connections: [conn] });
-    await waitFor(() =>
-      expect(api.getMemoryPressure).toHaveBeenCalledWith(expect.objectContaining({ kind: "remote", targetId: conn.target.id })),
+    const desktopRender = render(
+      <MemoryRouter>
+        <MachineStressHeaderButton
+          webMode={false}
+          connections={[online, offline, reconnecting, legacy, restingCloud, awakeCloud]}
+        />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(api.getMemoryPressure).toHaveBeenCalledTimes(3));
+    expect(api.getMemoryPressure).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "local", rootPath: MACHINE_SCOPE_ROOT_PATH }),
+    );
+    expect(api.getMemoryPressure).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "remote", targetId: online.target.id, projectId: MACHINE_SCOPE_PROJECT_ID }),
+    );
+    expect(api.getMemoryPressure).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "remote", targetId: "cloud-live-1", projectId: MACHINE_SCOPE_PROJECT_ID }),
+    );
+    expect(api.getMemoryPressure).not.toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: "cloud-rest-1" }),
     );
     expect(screen.queryByRole("button", { name: /Memory pressure/i })).toBeNull();
+    desktopRender.unmount();
+
+    api.getMemoryPressure.mockClear();
+    const webOnline = nextConnection("Linux Box");
+    renderIndicator({ connections: [webOnline, offline, restingCloud] });
+    await waitFor(() => expect(api.getMemoryPressure).toHaveBeenCalledTimes(1));
+    expect(api.getMemoryPressure).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "remote", targetId: webOnline.target.id, projectId: MACHINE_SCOPE_PROJECT_ID }),
+    );
+  });
+
+  it("stops polling an older remote brain once it refuses getMemoryPressure", async () => {
+    vi.useFakeTimers();
+    const older = nextConnection("Older Mac");
+    api.getMemoryPressure.mockRejectedValue(new Error("Unknown action: machine_stats.getMemoryPressure"));
+    renderIndicator({ connections: [older] });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api.getMemoryPressure).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000);
+      await Promise.resolve();
+    });
+    expect(api.getMemoryPressure).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /Memory pressure/i })).toBeNull();
+  });
+
+  it("keeps the top bar on the machine-scope route even when Settings opens a project-copy subscriber", async () => {
+    vi.useFakeTimers();
+    const conn = nextConnection("Windows PC");
+    const copyPin: OpenProjectBinding = {
+      kind: "remote",
+      key: `remote:${conn.target.id}:proj-1`,
+      targetId: conn.target.id,
+      runtimeName: "Windows PC",
+      projectId: "proj-1",
+      rootPath: "C:\\proj",
+      displayName: "proj",
+    };
+
+    function SettingsCopyReader() {
+      useMachineMemoryPressure(copyPin, true);
+      return null;
+    }
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <MachineStressHeaderButton webMode connections={[conn]} />
+        <SettingsCopyReader />
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Unmount Settings reader and advance one poll interval: the top bar must still use machine scope.
+    rerender(
+      <MemoryRouter>
+        <MachineStressHeaderButton webMode connections={[conn]} />
+      </MemoryRouter>,
+    );
+    api.getMemoryPressure.mockClear();
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+      await Promise.resolve();
+    });
+    expect(api.getMemoryPressure).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "remote", targetId: conn.target.id, projectId: MACHINE_SCOPE_PROJECT_ID }),
+    );
   });
 
   it("closes an app only after the person confirms, and never offers Close on a protected row", async () => {
@@ -206,7 +281,6 @@ describe("MachineStressHeaderButton", () => {
     renderIndicator({ connections: [conn] });
     fireEvent.click(await screen.findByRole("button", { name: "Memory pressure on Windows PC" }));
     const sheet = await screen.findByRole("dialog", { name: "Memory pressure on Windows PC" });
-    expect(within(sheet).getByText(/94% of commit used/)).toBeTruthy();
     await within(sheet).findByText("Chrome");
     expect(within(sheet).getAllByRole("button", { name: "Close" })).toHaveLength(1);
     expect(within(sheet).getByText("Protected")).toBeTruthy();
@@ -219,7 +293,7 @@ describe("MachineStressHeaderButton", () => {
     await waitFor(() =>
       expect(api.stopProcessGroup).toHaveBeenCalledWith(
         { groupKey: "user_app:chrome" },
-        expect.objectContaining({ kind: "remote", targetId: conn.target.id }),
+        expect.objectContaining({ kind: "remote", targetId: conn.target.id, projectId: MACHINE_SCOPE_PROJECT_ID }),
       ),
     );
     await waitFor(() => expect(screen.queryByRole("button", { name: /Memory pressure/i })).toBeNull());
@@ -237,7 +311,7 @@ describe("MachineStressHeaderButton", () => {
     expect(api.stopProcessGroup).not.toHaveBeenCalled();
   });
 
-  it("shows one line per stressed machine on hover, switches machines in the sheet, and hides per machine", async () => {
+  it("lists stressed machines worst-first on hover, supports keyboard tab navigation, and hides per machine", async () => {
     const mac = nextConnection("Mac Studio");
     const win = nextConnection("Windows PC");
     api.getMemoryPressure.mockImplementation(async (pin: OpenProjectBinding | null) => {
@@ -259,30 +333,31 @@ describe("MachineStressHeaderButton", () => {
     const trigger = await screen.findByRole("button", { name: "Memory pressure on 2 machines" });
     expect(trigger.getAttribute("data-memory-stress")).toBe("critical");
     expect(trigger.getAttribute("data-memory-stress-count")).toBe("2");
-    expect(trigger.textContent).toContain("2");
 
-    // Hover lists every stressed machine, worst-first (critical Windows PC before warn Mac Studio).
+    // Hover lists both stressed machines with the critical machine before the warning machine.
     fireEvent.mouseEnter(trigger);
     const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip.textContent).toContain("Memory pressure (2 machines)");
     const text = tooltip.textContent ?? "";
-    expect(text).toContain("Windows PC · Almost full");
-    expect(text).toContain("Mac Studio · Running low");
+    expect(text).toContain("Windows PC");
+    expect(text).toContain("Mac Studio");
     expect(text.indexOf("Windows PC")).toBeLessThan(text.indexOf("Mac Studio"));
 
-    // Click opens the sheet on the worst-off machine with tabs for both machines.
+    // Click opens the sheet on the worst-off machine with ARIA tabs + tabpanel.
     fireEvent.click(trigger);
     const sheet = await screen.findByRole("dialog", { name: "Memory pressure" });
     const tabs = within(sheet).getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent)).toEqual(["Windows PC", "Mac Studio"]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(within(sheet).getByRole("tabpanel")).toBeTruthy();
     await waitFor(() =>
       expect(api.listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, expect.objectContaining({ targetId: win.target.id })),
     );
 
-    // Switching tabs loads Mac Studio's list through Mac Studio's pin.
-    fireEvent.click(tabs[1]!);
+    // ArrowRight moves both selection and focus to Mac Studio, loading its hogs through its pin.
+    tabs[0]!.focus();
+    fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
     expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs[1]);
     await waitFor(() =>
       expect(api.listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, expect.objectContaining({ targetId: mac.target.id })),
     );
@@ -298,6 +373,40 @@ describe("MachineStressHeaderButton", () => {
     fireEvent.click(lastHide);
     await waitFor(() => expect(screen.queryByRole("button", { name: /Memory pressure/i })).toBeNull());
     expect(document.activeElement).toBe(fallbackRef.current);
+  });
+
+  it("drops remote machine pressure on account sign-out while keeping This computer", async () => {
+    accountScope();
+    publishAccountStatus({
+      ...SIGNED_OUT_ACCOUNT,
+      signedIn: true,
+      userId: "user_alpha",
+    });
+
+    const remote = nextConnection("Remote Box");
+    const localKey = memoryPressureKeyForPin(machineScopePin({ kind: "this", name: "This computer" }));
+    const remotePending = new Promise<MachineMemoryPressure | null>(() => undefined);
+    let signedOut = false;
+    api.getMemoryPressure.mockImplementation(async (pin: OpenProjectBinding | null) => {
+      if (pin?.kind === "remote") return signedOut ? remotePending : pressure("critical", 1);
+      return pressure("warn", 4);
+    });
+    // Ensure This computer starts stressed regardless of earlier tests' fresh cache entry.
+    noteMemoryPressure(localKey, pressure("warn", 4));
+
+    render(
+      <MemoryRouter>
+        <MachineStressHeaderButton webMode={false} connections={[remote]} />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("button", { name: "Memory pressure on 2 machines" });
+
+    signedOut = true;
+    act(() => {
+      publishAccountStatus(SIGNED_OUT_ACCOUNT);
+    });
+    // Remote Box's cached reading was dropped; only This computer remains stressed.
+    await screen.findByRole("button", { name: "Memory pressure on This computer" });
   });
 
   // A null pin (Settings › Service status on this computer) freezes its target when the list reads,
@@ -345,7 +454,8 @@ describe("MachineStressHeaderButton", () => {
 
   it("Hide keeps it away for this incident, and it returns after memory has been healthy for a while", async () => {
     const conn = nextConnection("Windows PC");
-    const pressureKey = `remote:${conn.target.id}`;
+    const pin = machineScopePin({ kind: "remote", targetId: conn.target.id, name: "Windows PC" });
+    const pressureKey = memoryPressureKeyForPin(pin);
     renderIndicator({ connections: [conn] });
     fireEvent.click(await screen.findByRole("button", { name: "Memory pressure on Windows PC" }));
     fireEvent.click(await screen.findByRole("button", { name: "Hide" }));

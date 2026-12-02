@@ -60,7 +60,7 @@ export type MachineStressHeaderButtonProps = {
   focusFallback?: React.RefObject<HTMLElement>;
 };
 
-export type StressedMachineEntry = MachineMemoryPressureEntry & {
+type StressedMachineEntry = MachineMemoryPressureEntry & {
   pressure: MachineMemoryPressure & { level: "warn" | "critical" };
 };
 
@@ -84,9 +84,9 @@ function levelWord(level: "warn" | "critical"): string {
  * Connected machines whose memory the top bar may read: This computer on
  * desktop, plus every online non-reconnecting remote machine whose brain can
  * answer `machine_stats` on the machine route and is not a resting DAEX Cloud
- * computer. Pure so tests pin every exclusion rule without timers.
+ * computer.
  */
-export function buildMemoryPressureWatchTargets(args: {
+function buildMemoryPressureWatchTargets(args: {
   webMode: boolean;
   connections: readonly RemoteRuntimeConnectionStatus[] | null | undefined;
   cloudIndex: Pick<AdeCloudIndexState, "computers" | "cloudComputers">;
@@ -100,7 +100,6 @@ export function buildMemoryPressureWatchTargets(args: {
     seenKeys.add(localPin.key);
     targets.push({
       id: THIS_MACHINE_ID,
-      machineId: THIS_MACHINE_ID,
       pin: localPin,
       label: THIS_MACHINE_NAME,
     });
@@ -126,7 +125,7 @@ export function buildMemoryPressureWatchTargets(args: {
     const hostname = connection.target.hostname ?? null;
     const machineKey = connection.target.pairedMachine?.machineKey ?? null;
     const laneComputer = adeCloudLaneComputerForMachine(
-      { hostname, targetId: connection.target.id },
+      { hostname, machineKey, targetId: connection.target.id },
       cloudIndex.computers,
     );
     // Never poll a DAEX Cloud computer that is resting, stopping, or still starting.
@@ -161,7 +160,6 @@ export function buildMemoryPressureWatchTargets(args: {
     seenKeys.add(pin.key);
     targets.push({
       id: connection.target.id,
-      machineId: connection.target.id,
       pin,
       label,
     });
@@ -171,7 +169,7 @@ export function buildMemoryPressureWatchTargets(args: {
 }
 
 /** Filters to visible stressed machines sorted worst-first, active tab's machine ahead of ties. */
-export function sortStressedMachines(
+function sortStressedMachines(
   entries: readonly MachineMemoryPressureEntry[],
   activeMachineId?: string | null,
 ): StressedMachineEntry[] {
@@ -203,16 +201,18 @@ function buildTooltipContent(stressed: readonly StressedMachineEntry[]): SmartTo
     const entry = stressed[0]!;
     const summary = nbspUnits(memoryPressureSummary(entry.pressure));
     const word = levelWord(entry.pressure.level);
+    const staleSuffix = entry.failed ? " (stale)" : "";
     return {
       label: `Memory pressure on ${entry.label}`,
-      description: summary ? `${word} · ${summary}` : word,
+      description: summary ? `${word}${staleSuffix} · ${summary}` : `${word}${staleSuffix}`,
       effect: "Click to see what's using memory.",
     };
   }
   const lines = stressed.map((entry) => {
     const summary = nbspUnits(memoryPressureSummary(entry.pressure));
     const word = levelWord(entry.pressure.level);
-    return summary ? `${entry.label} · ${word} — ${summary}` : `${entry.label} · ${word}`;
+    const staleSuffix = entry.failed ? " (stale)" : "";
+    return summary ? `${entry.label} · ${word}${staleSuffix} — ${summary}` : `${entry.label} · ${word}${staleSuffix}`;
   });
   return {
     label: `Memory pressure (${stressed.length} machines)`,
@@ -264,17 +264,26 @@ function StressTopBarControl({
   const [position, setPosition] = useState({ top: 0, left: 0, maxHeight: SHEET_MIN_HEIGHT_PX });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const titleId = useId();
 
   const active = stressed.find((entry) => entry.id === selectedId) ?? stressed[0]!;
   const multiple = stressed.length > 1;
   const critical = stressed.some((entry) => entry.pressure.level === "critical");
+  const allStale = stressed.every((entry) => entry.failed);
   const color = critical ? CRITICAL_COLOR : WARNING_COLOR;
   const ariaLabel = multiple
     ? `Memory pressure on ${stressed.length} machines`
     : `Memory pressure on ${active.label}`;
   const sheetTitle = multiple ? "Memory pressure" : `Memory pressure on ${active.label}`;
   const tooltip = useMemo(() => buildTooltipContent(stressed), [stressed]);
+
+  // Clear a recovered/hidden selection so it does not jump back if that machine stresses again later.
+  useEffect(() => {
+    if (selectedId && !stressed.some((entry) => entry.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [selectedId, stressed]);
 
   // Recovery or Hide removes both the sheet and its trigger. Return keyboard
   // focus to a stable top-bar container when either still held focus.
@@ -329,7 +338,7 @@ function StressTopBarControl({
         kind: "settings",
         tab: "machines" satisfies SettingsTabId,
         anchor: "memory",
-        machineId: active.machineId ?? active.pin.targetId,
+        machineId: active.pin.targetId,
       });
     } else if (onOpenServiceStatus) {
       onOpenServiceStatus();
@@ -342,13 +351,51 @@ function StressTopBarControl({
     active.hide();
   };
 
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    event.preventDefault();
-    const delta = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = (index + delta + stressed.length) % stressed.length;
-    setSelectedId(stressed[nextIndex]!.id);
+  const selectTabByIndex = (nextIndex: number) => {
+    const next = stressed[nextIndex];
+    if (!next) return;
+    setSelectedId(next.id);
+    tabRefs.current[nextIndex]?.focus();
   };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      selectTabByIndex((index + 1) % stressed.length);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      selectTabByIndex((index - 1 + stressed.length) % stressed.length);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectTabByIndex(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectTabByIndex(stressed.length - 1);
+    }
+  };
+
+  const tabId = (entryId: string) => `${titleId}-tab-${entryId}`;
+  const tabPanelId = `${titleId}-panel`;
+
+  const activeContent = (
+    <div className="space-y-3">
+      <MemoryStressSummary pressure={active.pressure} machineLabel={active.label} />
+      <MemoryHogList key={active.key} pin={active.pin} pressureKey={active.key} machineLabel={active.label} />
+      <p className="text-xs leading-relaxed text-fg/60">
+        {multiple
+          ? `Hide keeps ${active.label} out of the badge until memory recovers. ${active.pin.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.`
+          : `Hide keeps the badge out of the way until memory recovers. ${active.pin.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.`}
+      </p>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" casing="sentence" onClick={openMachineSettings}>
+          {active.pin.kind === "remote" ? "Machine settings" : "Service status"}
+        </Button>
+        <Button type="button" size="sm" casing="sentence" onClick={handleHide}>
+          Hide
+        </Button>
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -365,6 +412,7 @@ function StressTopBarControl({
             "ade-shell-control inline-flex h-[24px] shrink-0 items-center justify-center rounded-md",
             "border transition-[background-color,color,border-color,box-shadow] duration-150",
             multiple ? "gap-1 px-1.5" : "w-[24px]",
+            allStale && "opacity-80",
           )}
           style={{
             WebkitAppRegion: "no-drag",
@@ -411,57 +459,53 @@ function StressTopBarControl({
       >
         <div className="space-y-3 p-4">
           {multiple ? (
-            <div
-              role="tablist"
-              aria-label="Machines short of memory"
-              className="flex flex-wrap gap-1.5"
-            >
-              {stressed.map((entry, index) => {
-                const isSelected = entry.id === active.id;
-                const entryCritical = entry.pressure.level === "critical";
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => setSelectedId(entry.id)}
-                    onKeyDown={(event) => handleTabKeyDown(event, index)}
-                    className={cn(
-                      "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors",
-                      isSelected
-                        ? "border-fg/20 bg-fg/[0.1] text-fg"
-                        : "border-fg/[0.08] bg-fg/[0.02] text-fg/65 hover:border-fg/15 hover:text-fg/90",
-                    )}
-                  >
-                    <span
+            <>
+              <div
+                role="tablist"
+                aria-label="Machines short of memory"
+                className="flex flex-wrap gap-1.5"
+              >
+                {stressed.map((entry, index) => {
+                  const isSelected = entry.id === active.id;
+                  const entryCritical = entry.pressure.level === "critical";
+                  return (
+                    <button
+                      key={entry.id}
+                      ref={(node) => {
+                        tabRefs.current[index] = node;
+                      }}
+                      id={tabId(entry.id)}
+                      type="button"
+                      role="tab"
+                      tabIndex={isSelected ? 0 : -1}
+                      aria-selected={isSelected}
+                      aria-controls={tabPanelId}
+                      onClick={() => setSelectedId(entry.id)}
+                      onKeyDown={(event) => handleTabKeyDown(event, index)}
                       className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        entryCritical ? "bg-[color:var(--color-error)]" : "bg-[color:var(--color-warning)]",
+                        "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors",
+                        isSelected
+                          ? "border-fg/20 bg-fg/[0.1] text-fg"
+                          : "border-fg/[0.08] bg-fg/[0.02] text-fg/65 hover:border-fg/15 hover:text-fg/90",
                       )}
-                      aria-hidden
-                    />
-                    <span className="truncate">{entry.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          <MemoryStressSummary pressure={active.pressure} machineLabel={active.label} />
-          <MemoryHogList key={active.key} pin={active.pin} pressureKey={active.key} machineLabel={active.label} />
-          <p className="text-xs leading-relaxed text-fg/60">
-            {multiple
-              ? `Hide keeps ${active.label} out of the badge until memory recovers. ${active.pin.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.`
-              : `Hide keeps the badge out of the way until memory recovers. ${active.pin.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.`}
-          </p>
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" casing="sentence" onClick={openMachineSettings}>
-              {active.pin.kind === "remote" ? "Machine settings" : "Service status"}
-            </Button>
-            <Button type="button" size="sm" casing="sentence" onClick={handleHide}>
-              Hide
-            </Button>
-          </div>
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          entryCritical ? "bg-[color:var(--color-error)]" : "bg-[color:var(--color-warning)]",
+                        )}
+                        aria-hidden
+                      />
+                      <span className="truncate">{entry.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div role="tabpanel" id={tabPanelId} aria-labelledby={tabId(active.id)}>
+                {activeContent}
+              </div>
+            </>
+          ) : activeContent}
         </div>
       </HeaderSheet>
     </>
