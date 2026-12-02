@@ -778,7 +778,7 @@ describe("Project → Lanes, Location, and Computer → ADE service", () => {
 
   it("reads the project's machine through its pin and keeps this computer's service numbers off another machine's page", async () => {
     const { getReport, getResourceUsage, getRuntimeHealth } = installAdeMock({ withExtras: true });
-    const binding = { key: "remote:studio" } as unknown as OpenProjectBinding;
+    const binding = { kind: "remote", targetId: "studio", key: "remote:studio" } as unknown as OpenProjectBinding;
     const studio: ScopeInput = {
       machineId: "studio",
       machineName: "Mac Studio",

@@ -6,10 +6,6 @@ import { openLaneInLanesTabPath } from "../../lib/laneNavigation";
 import { shouldShowClaudeCacheTtl } from "../../lib/claudeCacheTtl";
 import { formatToolTypeLabel, primarySessionLabel, sessionGoalTitle, truncateSessionLabel } from "../../lib/sessions";
 import { SessionCloudLaneButton } from "../cloudLane/CloudLaneHeaderButton";
-import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
-import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
-import { machineIsCloudResting } from "../../state/cloudRestingRows";
-import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { getLaneAccent } from "../lanes/laneColorPalette";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
@@ -203,23 +199,6 @@ export function CliSurfaceTrailingActions({
 }
 
 /**
- * The session's machine short of memory, as the chat header shows it: nothing
- * is read while its DAEX Cloud computer rests, so a poll never wakes it.
- */
-function CliMachineStressButton({ runtimePin }: { runtimePin: OpenProjectBinding | null }) {
-  const machineEntry = useMachineEntryForBinding(runtimePin);
-  const { computers } = useAdeCloudLaneComputers();
-  const resting = machineEntry != null && machineIsCloudResting(machineEntry, computers);
-  return (
-    <MachineStressHeaderButton
-      pin={runtimePin}
-      machineName={runtimePin?.kind === "remote" ? runtimePin.runtimeName : null}
-      active={!resting}
-    />
-  );
-}
-
-/**
  * Adapts a TerminalSessionSummary into the unified WorkSurfaceHeader. Replaces
  * the legacy WorkCliSessionHeader so CLI surfaces and ADE chats share the same
  * visual shell (title + lane chip + cache badge + git toolbar) and only diverge
@@ -330,8 +309,6 @@ export function CliSessionWorkSurfaceHeader({
           {leadingTrailingAction}
           <ClaudeLoginHeaderAction session={session} runtimePin={runtimePin} />
           <SessionCloudLaneButton session={session} runtimePin={runtimePin} />
-          {/* The session's machine short of memory; nothing while it is healthy. */}
-          <CliMachineStressButton runtimePin={runtimePin} />
           <CliSurfaceTrailingActions
             session={session}
             stopping={stopping}
