@@ -340,6 +340,14 @@ struct WorkApprovalComposerStrip: View {
 
   private var accent: Color { ADEColor.providerChatAccent(for: fallbackProvider) }
   private var headline: String { workApprovalCardHeadline(approval, fallbackProvider: fallbackProvider) }
+  /// The description as shown: masked like every command on screen, then
+  /// split so a character a screen would not draw is named, never drawn raw.
+  private var shownDescription: String { workRedactCommandLine(approval.description) }
+  /// The one line cannot name every character, so it carries a mark instead;
+  /// the detail sheet names them in place.
+  private var hasHiddenChars: Bool {
+    workHasHiddenApprovalChars(approval.description) || workHasHiddenApprovalChars(approval.detail)
+  }
 
   var body: some View {
     compactRow
@@ -367,7 +375,7 @@ struct WorkApprovalComposerStrip: View {
         .presentationDragIndicator(.visible)
       }
       .accessibilityElement(children: .contain)
-      .accessibilityLabel("\(headline). \(approval.description)")
+      .accessibilityLabel("\(headline). \(workApprovalNamedText(shownDescription))")
   }
 
   private var compactRow: some View {
@@ -387,11 +395,18 @@ struct WorkApprovalComposerStrip: View {
               .font(.caption.weight(.semibold))
               .foregroundStyle(accent)
               .lineLimit(1)
-            Text(approval.description)
-              .font(.caption2)
-              .foregroundStyle(ADEColor.textSecondary)
-              .lineLimit(1)
-              .truncationMode(.tail)
+            HStack(spacing: 4) {
+              if hasHiddenChars {
+                WorkApprovalHiddenCharsMark(size: 9)
+              }
+              Text(workApprovalAttributedString(
+                workApprovalTextParts(shownDescription, limit: .inline).parts
+              ))
+                .font(.caption2)
+                .foregroundStyle(ADEColor.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
           }
           Image(systemName: "chevron.up")
             .font(.system(size: 9, weight: .bold))
@@ -494,13 +509,15 @@ struct WorkApprovalDetailSheet: View {
               .foregroundStyle(accent)
           }
 
-          Text(approval.description)
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(ADEColor.textPrimary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          // Masked first, then named: a secret stays hidden, and a carriage
+          // return or a direction override in what is left is shown in place.
+          WorkApprovalTextView(
+            text: workRedactCommandLine(approval.description),
+            font: .title3.weight(.semibold)
+          )
 
           if let detail = approval.detail, !detail.isEmpty {
-            WorkStructuredOutputBlock(title: "Request detail", text: detail)
+            WorkApprovalDetailBlock(text: workRedactCommandLine(detail))
           }
 
           VStack(spacing: 10) {
@@ -572,6 +589,23 @@ struct WorkApprovalDetailSheet: View {
     .buttonStyle(.plain)
     .disabled(busy)
     .accessibilityLabel(title)
+  }
+}
+
+/// The request detail in the sheet: the exact text, every character a screen
+/// would not draw named in place. Not clipped like a tool output box: the
+/// person is deciding whether to run it, and a long text is already cut to its
+/// beginning and end by `WorkApprovalTextView`.
+private struct WorkApprovalDetailBlock: View {
+  let text: String
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      WorkOutputBlockHeader(title: "Request detail", copyText: text)
+      WorkApprovalTextView(text: text, font: .system(.caption, design: .monospaced))
+        .padding(10)
+        .background(ADEColor.recessedBackground.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
   }
 }
 

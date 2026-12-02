@@ -442,6 +442,12 @@ struct WorkRootListScreen: View, Equatable {
   /// passed down so a fold or unfold needs no navigation-path rewrite.
   @Environment(\.duoLayout) var duoLayout
   @State private var duoRetiringWide = false
+  /// Chats whose alerts are muted, the one copy every row reads. Observed
+  /// here once (`onReceive` below) instead of in each row, so a change to the
+  /// push service's other published state (permission, relay status,
+  /// diagnostics) never invalidates the list's rows; only a change to this
+  /// set does.
+  @State private var mutedSessionIds: Set<String> = PushNotificationService.shared.mutedSessionIdsSnapshot
   /// Deliberately NOT observed: every value the body draws from arrives in
   /// `inputs`. Imperative code (actions, reloads) reads it directly.
   let syncService: SyncService
@@ -1071,6 +1077,13 @@ struct WorkRootListScreen: View, Equatable {
       } else {
         duoCompactBody
       }
+    }
+    // `objectWillChange` fires before the write; reading on the next main
+    // queue turn sees the new value (and, unlike RunLoop.main, still runs
+    // while the list is scrolling).
+    .onReceive(PushNotificationService.shared.objectWillChange.receive(on: DispatchQueue.main)) { _ in
+      let next = PushNotificationService.shared.mutedSessionIdsSnapshot
+      if next != mutedSessionIds { mutedSessionIds = next }
     }
     .onChange(of: duoLayout.isWide, initial: true) { old, wide in
       guard old, !wide else {
@@ -1914,7 +1927,11 @@ struct WorkRootListScreen: View, Equatable {
         mergedSessions.first(where: { $0.id == session.id }) ?? session,
         compact: false,
         showsLaneIdentity: true,
-        transitionNamespace: nil
+        transitionNamespace: nil,
+        // Read live, not from the list's copy: the open chat observes the push
+        // service itself and rebuilds its ⋯ the moment a mute flips, which can
+        // run before the list's copy catches up.
+        mutedSessionIds: PushNotificationService.shared.mutedSessionIdsSnapshot
       )
     })
     .environmentObject(syncService)
@@ -3028,7 +3045,8 @@ struct WorkRootListScreen: View, Equatable {
     compact: Bool,
     showsLaneIdentity: Bool,
     transitionNamespace: Namespace.ID?,
-    boardCard: Bool = false
+    boardCard: Bool = false,
+    mutedSessionIds: Set<String>? = nil
   ) -> WorkSessionListRow {
     return WorkSessionListRow(
       session: session,
@@ -3103,7 +3121,8 @@ struct WorkRootListScreen: View, Equatable {
       ),
       autoHandoffAvailable: syncService.autoHandoffRulesAvailable(sessionId: session.id),
       autoHandoffRuleCount: autoHandoffRuleIdsBySession[session.id]?.count,
-      onHandoff: handleSessionHandoff
+      onHandoff: handleSessionHandoff,
+      isMuted: isChatSession(session) && (mutedSessionIds ?? self.mutedSessionIds).contains(session.id)
     )
   }
 

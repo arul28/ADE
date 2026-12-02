@@ -10,6 +10,7 @@ import {
   selectLanePrs,
 } from "../lanes/lanePageModel";
 import { prRouteCoordinatesKey } from "../prs/prsRouteState";
+import { reconcileRowsById } from "../../lib/stableIdentity";
 
 type LanePrCoordinateInput = {
   repoOwner: string;
@@ -80,11 +81,38 @@ export function laneAnyMachineKey(laneId: string): string {
   return `any:${laneId}`;
 }
 
-export function buildLanePrsByLaneId(args: {
-  lanes: LaneSummary[];
-  prs: PrSummary[];
-  githubPrs: GitHubPrListItem[];
-}): Map<string, PrSummary[]> {
+/**
+ * Keep the previous build's objects wherever nothing changed. Every
+ * `prs-updated` push and snapshot read brings fresh objects for every PR, so
+ * without this one PR's status change hands every lane a new array and every
+ * SessionCard re-renders. An unchanged PR keeps its object, a lane whose PRs
+ * all stayed keeps its array, and a build with no change at all returns the
+ * previous map.
+ */
+function shareWithPrevious(
+  next: Map<string, PrSummary[]>,
+  previous: Map<string, PrSummary[]> | undefined,
+): Map<string, PrSummary[]> {
+  if (!previous || previous.size === 0) return next;
+  let everyLaneKept = next.size === previous.size;
+  for (const [laneId, list] of next) {
+    const previousList = previous.get(laneId);
+    const shared = reconcileRowsById(previousList ?? NO_LANE_PRS, list);
+    if (shared !== previousList) everyLaneKept = false;
+    next.set(laneId, shared);
+  }
+  return everyLaneKept ? previous : next;
+}
+
+export function buildLanePrsByLaneId(
+  args: {
+    lanes: LaneSummary[];
+    prs: PrSummary[];
+    githubPrs: GitHubPrListItem[];
+  },
+  /** The last build for the same machine: unchanged PRs and lanes keep its objects. */
+  previous?: Map<string, PrSummary[]>,
+): Map<string, PrSummary[]> {
   const byLane = new Map<string, PrSummary[]>();
   for (const lane of args.lanes) {
     const githubPrs = selectGithubLanePrTags(lane, args.githubPrs);
@@ -109,7 +137,7 @@ export function buildLanePrsByLaneId(args: {
     ];
     if (combined.length > 0) byLane.set(lane.id, combined);
   }
-  return byLane;
+  return shareWithPrevious(byLane, previous);
 }
 
 /** The only lookup that may ignore machine identity — the "has PR" filter chip. */
@@ -235,10 +263,12 @@ export function useLanePrsByLaneId(): Map<string, PrSummary[]> {
   // `readMachine` is never called for this machine at all — `isEligibleMachineOption`
   // excludes it from the union. Memoized separately so chat churn (a new
   // `machines` identity every ~10s) does not rebuild it.
-  const boundBuilt = useMemo(
-    () => buildLanePrsByLaneId({ lanes, prs, githubPrs }),
-    [githubPrs, lanes, prs],
-  );
+  const boundPreviousRef = useRef<Map<string, PrSummary[]> | undefined>(undefined);
+  const boundBuilt = useMemo(() => {
+    const built = buildLanePrsByLaneId({ lanes, prs, githubPrs }, boundPreviousRef.current);
+    boundPreviousRef.current = built;
+    return built;
+  }, [githubPrs, lanes, prs]);
   // Per-machine memo. `mergeCrossMachineLanes` keeps `lanes`/`prs` reference-
   // stable across ticks that do not change them, so a machine whose CHATS
   // churned re-uses its built map instead of paying the rebuild. Without this
@@ -281,7 +311,7 @@ export function useLanePrsByLaneId(): Map<string, PrSummary[]> {
         && cached.prs === machine.prs
         && cached.githubPrs === githubPrs
         ? cached.built
-        : buildLanePrsByLaneId({ lanes: machine.lanes, prs: machine.prs, githubPrs });
+        : buildLanePrsByLaneId({ lanes: machine.lanes, prs: machine.prs, githubPrs }, cached?.built);
       cache.set(machine.machineId, {
         lanes: machine.lanes,
         prs: machine.prs,

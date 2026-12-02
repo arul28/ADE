@@ -273,7 +273,9 @@ enum WorkMarkdownBlockKind: Equatable {
   /// rows. See `WorkMarkdownListItem`.
   case list([WorkMarkdownListItem])
   case blockquote([String])
-  case table(headers: [String], rows: [[String]])
+  /// `alignments` holds one entry per header, read from the separator row
+  /// (`:--`, `:-:`, `--:`); a table built in code may leave it empty.
+  case table(headers: [String], rows: [[String]], alignments: [WorkMarkdownTableAlignment] = [])
   case code(language: String?, code: String)
   case rule
   /// `![caption](ade-proof://<artifactId>)` on its own line.
@@ -291,9 +293,10 @@ enum WorkMarkdownBlockKind: Equatable {
       return "list|\(items.map(\.cacheKey).joined(separator: "\u{001F}"))"
     case .blockquote(let lines):
       return "blockquote|\(lines.joined(separator: "\u{001F}"))"
-    case .table(let headers, let rows):
+    case .table(let headers, let rows, let alignments):
       let rowDigest = rows.map { $0.joined(separator: "\u{001F}") }.joined(separator: "\u{001E}")
-      return "table|\(headers.joined(separator: "\u{001F}"))|\(rowDigest)"
+      let alignmentDigest = alignments.map(\.rawValue).joined(separator: ",")
+      return "table|\(headers.joined(separator: "\u{001F}"))|\(rowDigest)|\(alignmentDigest)"
     case .code(let language, let code):
       return "code|\(language ?? "")|\(code)"
     case .rule:
@@ -992,13 +995,17 @@ private func parseMarkdownBlocksInternal(_ markdown: String) -> [WorkMarkdownBlo
 
     if isMarkdownTableHeader(lines: lines, index: index) {
       let headers = splitMarkdownTableRow(lines[index])
+      let alignments = workMarkdownTableAlignments(
+        separatorRow: lines[index + 1],
+        columnCount: headers.count
+      )
       index += 2
       var rows: [[String]] = []
       while index < lines.count, lines[index].contains("|") {
         rows.append(splitMarkdownTableRow(lines[index]))
         index += 1
       }
-      appendBlock(.table(headers: headers, rows: rows))
+      appendBlock(.table(headers: headers, rows: rows, alignments: alignments))
       continue
     }
 

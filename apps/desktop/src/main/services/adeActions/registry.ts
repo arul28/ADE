@@ -1803,9 +1803,16 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
         throw new Error("Expected 'beforeOffset' to be a finite number.");
       }
       const maxBytes = readOptionalIntegerActionField(options.maxBytes, "maxBytes");
+      // A window around a sequence, or the newer page after an offset. A host
+      // before these ignored them and answered the older page before
+      // `beforeOffset`, which is why every client still sends it.
+      const aroundSequence = readOptionalIntegerActionField(options.aroundSequence, "aroundSequence");
+      const afterOffset = readOptionalIntegerActionField(options.afterOffset, "afterOffset");
       return agentChatService.getChatEventHistoryPage(sessionId, {
         beforeOffset,
         ...(maxBytes !== undefined ? { maxBytes } : {}),
+        ...(aroundSequence !== undefined ? { aroundSequence } : {}),
+        ...(afterOffset !== undefined ? { afterOffset } : {}),
       });
     };
   }

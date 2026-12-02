@@ -418,6 +418,7 @@ func workTimelineRenderEntries(
           itemId: message.itemId,
           block: block,
           isStreamingTail: block.id == streamingTailBlockId,
+          isMessageStreaming: message.id == streamingAssistantMessageId,
           reaction: WorkAssistantReactionInfo(
             key: message.assistantReactionKey,
             emoji: message.assistantReaction,

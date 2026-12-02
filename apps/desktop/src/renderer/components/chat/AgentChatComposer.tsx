@@ -264,7 +264,8 @@ import {
   isRedirectablePendingRequest,
   pendingInputRedirectPlaceholder,
 } from "../../../shared/pendingInputAnswers";
-import { approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { approvalDescriptionText, approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { ApprovalText } from "./ApprovalText";
 import { formatCursorModeLabel } from "../../../shared/cursorModes";
 import { ChatProposedPlanCard } from "./ChatProposedPlanCard";
 import { ChatCommandMenu, type ChatCommandMenuItem, type ChatCommandMenuHandle, type ComposerPrSuggestion } from "./ChatCommandMenu";
@@ -866,9 +867,26 @@ function PendingApprovalDetail({
       <div className="border-b border-fg/[0.05] px-2 py-1 font-mono text-[length:calc(var(--chat-font-size)*8/14)] uppercase tracking-widest text-fg/35">
         {detail.kind === "command" ? "Command" : "Path"}
       </div>
-      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words px-2 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/80">
-        {detail.text}
-      </pre>
+      <ApprovalText
+        text={detail.text}
+        label={detail.kind === "command" ? "Command" : "Path"}
+        className="max-h-24 overflow-auto break-words px-2 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/80"
+      />
+    </div>
+  );
+}
+
+/**
+ * The card's prose, masked, with each character a screen would not draw named.
+ */
+function PendingInputProse({ request }: { request: PendingInputRequest }) {
+  return (
+    <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
+      <ApprovalText
+        as="div"
+        text={approvalDescriptionText(request.description ?? request.questions[0]?.question) ?? "The agent is waiting for input."}
+        className="max-h-40 overflow-auto"
+      />
     </div>
   );
 }
@@ -9528,9 +9546,7 @@ function AgentChatComposerImpl({
             </div>
             {pendingInput.kind === "approval" || pendingInput.kind === "permissions" ? (
               <>
-                <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  {pendingInput.description ?? pendingInput.questions[0]?.question ?? "The agent is waiting for input."}
-                </div>
+                <PendingInputProse request={pendingInput} />
                 {/* The card's prose can be a policy's reason ("This command
                     requires approval"), which names no command. You cannot
                     approve what you cannot read, so the argument itself is
@@ -9573,9 +9589,7 @@ function AgentChatComposerImpl({
                  "answer in the card above" copy is what we wanted gone, not the
                  button. */
               <>
-                <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  {pendingInput.description ?? pendingInput.questions[0]?.question ?? "The agent is waiting for input."}
-                </div>
+                <PendingInputProse request={pendingInput} />
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"

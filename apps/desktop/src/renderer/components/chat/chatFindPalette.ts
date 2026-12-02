@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { modifierChordLabel } from "../../lib/platform";
+import { peekPendingSessionAnchor } from "../terminals/pendingSessionAnchors";
 import { preferredChatFindTarget, setPendingChatFind } from "./chatFindTargets";
 
 /** The group heading the find row renders under, and the group its command carries. */
@@ -77,12 +78,17 @@ export function useChatFindPaletteCommand({
    * Leave the palette's words for a chat opened from a message hit, so it
    * opens with its find bar holding them and ↵ walks every match there. The
    * bar shows the count without moving the view.
+   *
+   * The palette sets the hit's session anchor just before this call. The
+   * chat opens on that message (reading a window around it when it is not
+   * loaded), and the bar counts what is loaded instead of paging the whole
+   * chat in from the tail.
    */
   const handOffChatFind = useCallback(
     (sessionId: string) => {
       if (!words) return;
       keepFocusOnCloseRef.current = true;
-      setPendingChatFind(sessionId, words);
+      setPendingChatFind(sessionId, words, peekPendingSessionAnchor(sessionId)?.event ?? null);
     },
     [words],
   );

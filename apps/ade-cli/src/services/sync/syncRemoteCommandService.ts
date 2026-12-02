@@ -5906,9 +5906,15 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     // rows with `sequence < beforeSequence`, taking precedence over the byte
     // cursor. Advertised as the `chatHistoryPageBySequence` hello feature.
     const beforeSequence = historyPageBeforeSequence(payload.beforeSequence);
+    // A window around one event (a search hit), or the newer page from a byte
+    // cursor. A host that predates them ignores both and answers the older page.
+    const aroundSequence = historyPageBeforeSequence(payload.aroundSequence);
+    const afterOffset = historyPageBeforeSequence(payload.afterOffset);
     return await agentChatService.getChatEventHistoryPage(sessionId, {
       beforeOffset,
       ...(beforeSequence != null ? { beforeSequence } : {}),
+      ...(aroundSequence != null ? { aroundSequence } : {}),
+      ...(afterOffset != null ? { afterOffset } : {}),
       ...(maxBytes != null ? { maxBytes } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     });
@@ -6163,7 +6169,10 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
 
 }
 
-/** A `beforeSequence` history cursor: a non-negative integer, else absent. */
+/**
+ * A history page cursor (`beforeSequence`, `aroundSequence`, `afterOffset`):
+ * a non-negative integer, else absent.
+ */
 export function historyPageBeforeSequence(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }

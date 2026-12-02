@@ -3244,6 +3244,36 @@ export type AgentChatEventHistoryPage = {
    * one (personal and cross-project quick looks).
    */
   historyGeneration?: number;
+  /**
+   * Byte offset just past the page's last row: the next NEWER page's
+   * `afterOffset`. Set only on an answer to `aroundSequence` or `afterOffset`
+   * (see {@link AgentChatEventHistoryPageArgs}). A host that predates them
+   * omits it and answers with the plain older page before `beforeOffset`, so
+   * a client tells the two apart by this field.
+   */
+  endOffset?: number;
+  /** Whole rows exist past `endOffset`. Set with `endOffset`. */
+  hasNewer?: boolean;
+};
+
+/**
+ * One history page request. Exactly one direction applies, in this order:
+ *
+ * - `aroundSequence`: a bounded window around the row with that persisted
+ *   sequence, read without paging from the tail. The answer's
+ *   `startOffset`/`hasMore` page older and `endOffset`/`hasNewer` page newer.
+ * - `afterOffset`: the page of rows starting at that byte offset (newer).
+ * - otherwise the page of rows ending before `beforeOffset` (older).
+ *
+ * Send `beforeOffset` with every request: a host that predates the first two
+ * ignores them and answers the older page before it.
+ */
+export type AgentChatEventHistoryPageArgs = {
+  sessionId: string;
+  beforeOffset: number;
+  maxBytes?: number;
+  aroundSequence?: number;
+  afterOffset?: number;
 };
 
 /**

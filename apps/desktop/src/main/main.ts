@@ -237,6 +237,7 @@ import { recoverOrphanedAdeAgentProcesses } from "./services/processes/orphanedA
 import { createTestService } from "./services/tests/testService";
 import { createOperationService } from "./services/history/operationService";
 import { createGitOperationsService } from "./services/git/gitOperationsService";
+import { readHeadShaViaFs } from "./services/git/gitHeadFs";
 import { createProjectSearchService } from "./services/search/searchServiceWiring";
 import type { SearchService } from "./services/search/searchService";
 import { createExternalSessionsService } from "./services/externalSessions/externalSessionsService";
@@ -7102,12 +7103,19 @@ app.whenReady().then(async () => {
           lanesChecked += 1;
           active.add(laneId);
 
-          const head = await runGit(["rev-parse", "HEAD"], {
-            cwd: worktreePath,
-            timeoutMs: 8_000,
-          });
-          if (head.exitCode !== 0) continue;
-          const sha = head.stdout.trim();
+          // Read HEAD from .git files; spawn git only for layouts the reader does not know.
+          const fsHead = await readHeadShaViaFs(worktreePath);
+          let sha = "";
+          if (fsHead.status === "ok") {
+            sha = fsHead.sha;
+          } else if (fsHead.status === "fallback") {
+            const head = await runGit(["rev-parse", "HEAD"], {
+              cwd: worktreePath,
+              timeoutMs: 8_000,
+            });
+            if (head.exitCode !== 0) continue;
+            sha = head.stdout.trim();
+          }
           if (!sha) continue;
 
           const prev = lastHeadByLaneId.get(laneId);

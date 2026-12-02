@@ -415,6 +415,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -3403,11 +3404,7 @@ declare global {
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistorySnapshot>;
         getEventHistoryPage: (
-          args: {
-            sessionId: string;
-            beforeOffset: number;
-            maxBytes?: number;
-          },
+          args: AgentChatEventHistoryPageArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistoryPage>;
         /**
