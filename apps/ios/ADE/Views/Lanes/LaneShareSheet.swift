@@ -436,7 +436,7 @@ struct LaneSharePersonRow: View {
           Text(metaLine)
             .font(.system(size: 12.5))
             .foregroundStyle(ADEColor.textSecondary)
-            .lineLimit(2)
+            .lineLimit(3)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
