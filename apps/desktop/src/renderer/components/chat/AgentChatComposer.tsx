@@ -121,7 +121,7 @@ import {
   shouldFoldPastedText,
 } from "../../../shared/composerPasteFolding";
 import { chipDisplayLabel, chipFromPath, chipFromSmartLink, chipGlyph } from "../../../shared/chips";
-import { composerDomPointAtSerializedOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
+import { composerCursorOffsetAt, composerPointAtCursorOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
 import {
   composerModelInfo,
   composerModelSuggestionsFor,
@@ -539,14 +539,13 @@ function setAttachmentChipRing(chip: HTMLElement, lit: boolean): void {
 }
 
 /**
- * A collapsed range at a serialized-text offset. The one offset space the
- * composer reads (`serializedComposerOffsetAt`) and writes
- * (`composerDomPointAtSerializedOffset`) the caret in, so an offset read there
- * lands back in the same spot: chips count as their token, context cards as the
- * one space they serialize to, and line breaks as a newline.
+ * A collapsed range at an offset in the composer's caret space, the same space
+ * `getRichCursorTextOffset` reads: raw text, each chip as its token, and context
+ * cards and line breaks as nothing. The two are inverses, so an offset read
+ * there lands back in the same spot.
  */
 function rangeAtComposerTextOffset(editor: HTMLElement, requestedOffset: number): Range {
-  const point = composerDomPointAtSerializedOffset(editor, requestedOffset);
+  const point = composerPointAtCursorOffset(editor, requestedOffset);
   const range = document.createRange();
   range.setStart(point.node, point.offset);
   range.collapse(true);
@@ -5053,10 +5052,10 @@ function AgentChatComposerImpl({
     if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
     const range = selection.getRangeAt(0);
     if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
-    // The same serialized offset space `restoreRichCaretAtTextOffset` and
+    // The same caret space `restoreRichCaretAtTextOffset` and
     // `rangeAtComposerTextOffset` resolve, so reading the caret and putting it
     // back is one round trip and never drifts by a chip or a collapsed space.
-    return serializedComposerOffsetAt(editor, range.startContainer, range.startOffset);
+    return composerCursorOffsetAt(editor, range.startContainer, range.startOffset);
   }, [serializeRichEditor]);
 
   /**
@@ -5157,7 +5156,7 @@ function AgentChatComposerImpl({
   const restoreRichCaretAtTextOffset = useCallback((editor: HTMLElement, requestedOffset: number) => {
     const selection = window.getSelection();
     if (!selection) return;
-    const point = composerDomPointAtSerializedOffset(editor, requestedOffset);
+    const point = composerPointAtCursorOffset(editor, requestedOffset);
     const range = document.createRange();
     range.setStart(point.node, point.offset);
     range.collapse(true);
@@ -6391,7 +6390,7 @@ function AgentChatComposerImpl({
     const promotionCaret = richPromotionCaretRef.current;
     if (promotionCaret !== null) {
       richPromotionCaretRef.current = null;
-      const point = composerDomPointAtSerializedOffset(editor, promotionCaret);
+      const point = composerPointAtCursorOffset(editor, promotionCaret);
       const range = document.createRange();
       range.setStart(point.node, point.offset);
       range.collapse(true);

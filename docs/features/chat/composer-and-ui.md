@@ -103,11 +103,14 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
   and `MutationObserver` (`childList` + `subtree`, never `characterData`) exist
   only while the editor is focused and holds a chip; DOM writes coalesce into one
   rAF.
-- **One offset space for the rich caret.** `serializedComposerOffsetAt` reads
-  the caret and `composerDomPointAtSerializedOffset` resolves it: a chip counts
-  its token, a context card one space, a line break a newline. Do not put a
-  caret back with a second walker; a raw-length walk counts a context card's
-  label and can leave a just-pasted link's caret before its chip.
+- **The rich caret has its own offset space.** `composerCursorOffsetAt` reads
+  it and `composerPointAtCursorOffset` resolves it: raw text lengths, each chip
+  as its token, context cards and line breaks as nothing. That pair is the
+  inverse of itself, so a caret read and put back lands in the same place. The
+  serialized draft is the other space (`serializeComposerDom`,
+  `serializedComposerOffsetAt`), where runs of spaces collapse and context cards
+  and line breaks count; comparing one space against the other pulls the caret
+  short and can leave a just-pasted link's caret inside its chip.
 - **Smart-link presentation is not prompt storage.** The full URL stays in
   `data-composer-chip-text` and the draft.
 
