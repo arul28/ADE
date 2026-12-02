@@ -12,23 +12,24 @@ in, and **Open** opens the chat in a DAEX window.
 It is **off on every platform** until the person turns it on in
 **Settings › Keyboard › Quick prompt**. Nothing is registered with the OS and
 no window exists before then. The suggested key is Option+Space on macOS;
-Windows and Linux X11 get a one-click "Use Ctrl+Shift+Space" (Windows keeps
-Alt+Space for the window menu, and Ctrl+Alt is AltGr on many layouts).
+Windows gets a one-click "Use Ctrl+Shift+Space" (Windows keeps Alt+Space for
+the window menu, and Ctrl+Alt is AltGr on many layouts).
 `QUICK_PROMPT_ON_BY_DEFAULT` in `shared/quickPrompt.ts` is the rollout switch;
 a default-on key still goes through the same shape check as a saved one.
 
-Desktop only. Linux Wayland and the hosted web client show the card with the
-reason and no switch: Wayland lets no app take a key across the desktop or
-place a window, and a browser tab has no desktop process. There is no CLI or
-iPhone equivalent.
+macOS and Windows only. Linux and the hosted web client show the card with the
+reason and no switch: the pop-up has not been built or checked on Linux
+(Wayland also lets no app take a key across the desktop or place a window),
+and a browser tab has no desktop process. There is no CLI or iPhone
+equivalent.
 
 ## What ships in the first version
 
 - New chats only. There is no chat/terminal switch and no Shell button: the
   pop-up never starts a terminal or a CLI.
 - Everything the Work box does for a new chat, because it is the Work box
-  (`WorkStartSurface` with `popupDraftLayout`): the box and its launch shelf,
-  at the top of the window, with no wordmark and no activity panel.
+  (`WorkStartSurface` with `popupHost`): the box and its launch shelf, at the
+  top of the window, with no wordmark and no activity panel.
 - Not yet: the CTO as a target, sending into an existing chat.
 
 ## How it works
@@ -53,25 +54,44 @@ remote project's copy. The pop-up's session lives in its own map
 that scans "the windows showing a project" (the foreground project, project
 events, window titles) ever finds it.
 
-When the press names another project than the one the warm pop-up shows, main
-binds it again before the show (`popup_rebound` in the log).
+Each show carries the project's key as main keys a project window
+(`QuickPromptShow.projectKey`, made only by `windowTarget` in `main.ts`). The
+page never derives one; it hands that key back with an open. When the press
+names another project than the one the warm pop-up shows, main binds it again
+before the show (`popup_rebound` in the log).
+
+While it is on screen the pop-up runs what a DAEX window runs while in use,
+and stops it while hidden: the cross-machine lane sync
+(`useCrossMachineLaneSync`), so "Run on" another machine lists that machine's
+lanes, and the account settings sync (`useAccountSettingsSync`), so a pick
+there (a DAEX Cloud size or OS) is the account's answer on every machine. At
+each show it reads every saved preference again (`reloadSavedUserPreferences`)
+before the sync starts, because each preference setter saves the whole record:
+a stale copy would put back what another window changed meanwhile.
+
+On macOS with every window closed (DAEX keeps running), a press opens a
+project window, as the Dock icon does, instead of a pop-up with no project.
 
 ### Send, Started, Open
 
 The box launches exactly as the Work tab does (`openLaunchedDraftSession` in
-`AgentChatPane`). With `onDraftLaunched` set, a chat the draft started is
-handed to the pop-up instead of opening, with the pin it was started on
-(`launch.pin`, else the pin `onSessionCreated` reported for it, else the
-project's binding). The pop-up shows **Started**, "In {lane}" (the lane's
-display name, so the primary lane is "Main checkout") and "on {machine}" for
-another machine, with **Open** and **New prompt**. It hides itself after 4 s
-(`sent-timeout`); the pointer over the card holds it.
+`AgentChatPane`). Every draft launch records the machine it was sent to on its
+launch job (`DraftLaunchJob.pin`, the binding the launch went out on), and the
+chat is handed to the pop-up with that pin (`QuickPromptDraftHost`): a local
+launch, a new lane, a DAEX Cloud lane, and Cursor or Devin Cloud. The pop-up
+shows **Started**, "In {lane}" (the lane's display name, so the primary lane
+is "Main checkout") and "on {machine}" for another machine, with **Open** and
+**New prompt**. It hides itself after 4 s (`sent-timeout`); the pointer over
+the card holds it. The pin is never guessed: a launch with no machine
+recorded shows "Started" without **Open**, and says the chat is in the Work
+tab.
 
 **Open** sends `{ kind: "chat", sessionId, laneId, pin, projectKey }` to main
-(`IPC.quickPromptPopupOpenInMain`). Main hides the pop-up (`open`), picks the
-window showing that project (the owner window first, else any window whose
-project has that key, else the owner), brings it forward and sends it
-`IPC.quickPromptOpenInWindow`; that window runs `openChatInWork` with the pin.
+(`IPC.quickPromptPopupOpenInMain`); main refuses a chat open with no pin.
+Main hides the pop-up (`open`), picks the window showing that project (the
+owner window when its key matches, else any project window with that key,
+else the owner), brings it forward and sends it `IPC.quickPromptOpenInWindow`;
+that window runs `openChatInWork` with the pin.
 
 A route the box asks for (the voice setup's "Settings → Chat" link sets the
 hash) is caught by the pop-up's `RouteForwarder`, which keeps the pop-up on
@@ -88,35 +108,37 @@ its own route and hands the route to a project window the same way
   app in front stays the active app. DAEX never hides itself for the pop-up
   (no `app.hide()`). When DAEX was hidden (⌘H) at the press, showing any DAEX
   window would unhide the whole app, so its project windows are ordered out
-  first and come back when the person brings DAEX forward (`activate`,
-  `did-become-active`) or the pop-up opens something.
+  first. They stay out, even after the pop-up is destroyed, until the person
+  brings DAEX forward (`activate`, `did-become-active`) or the pop-up opens
+  something; closing the pop-up never puts them over the app in use.
 - **Windows**: a `toolbar` window (no taskbar button, not in Alt+Tab), always
   on top. Windows lets the app that received a registered hotkey take the
   foreground.
-- **Linux X11**: a plain always-on-top window.
 
 It is frameless and see-through, 720 × 740 CSS px times the page zoom, on the
 display under the pointer, centred, its top a sixth of the way down, placed
-while hidden. The box draws at the top and its menus open **downward**
-(`preferComposerMenusBelow` in the pop-up's boot; `composerMenusOpenBelow()`
-in the composer's split menus and the @ file drawer; `AnchoredMenu` flips on
-its own), so every menu, the DAEX Cloud size and OS menu included, fits inside
-the window. The empty part of the window lets clicks through
-(`setIgnoreMouseEvents(true, { forward: true })` while the pointer is over
-nothing of the box's; menus and dialogs portalled outside `#root` count as the
-box). The pointer leaving the window turns click-through off, so a file
-dragged in from another app reaches the box.
+while hidden. The box draws at the top. The composer's own menus (More
+controls, Send and Stop options, scheduling, the @ file picker) open above
+their trigger and flip below when the window has no room above, measured
+before paint as `PermissionModePicker` and `AnchoredMenu` do, so in the pop-up
+every menu, the DAEX Cloud size and OS menu included, opens downward inside
+the window, and in a DAEX window nothing changes. The empty part of the window
+lets clicks through (`setIgnoreMouseEvents(true, { forward: true })` while the
+pointer is over nothing of the box's; menus and dialogs portalled outside
+`#root` count as the box). The pointer leaving the window turns click-through
+off, so a file dragged in from another app reaches the box.
 
 It shows only once its box has painted: main sends the show to the page, the
 page reads its window session, applies the main window's zoom
-(`ade:zoom-level`) and theme (`ade.userPreferences.v1`, read again at each
-show), waits for the box to take typing plus two frames, then answers `ready`
-with the show's number and its zoom; main sizes and shows the window then
-(`popup_shown {cold, how, ms}`). A page that never answers is shown after 3 s
-anyway, so the key never looks dead. The first show waits for the page to
-say it listens (`IPC.quickPromptPopupListening`, sent by the preload when the
-page subscribes), not for the load event: a dev page imports its modules
-after its load event.
+(`ade:zoom-level`) and every saved preference, waits for the box to take
+typing plus two frames, then answers `ready` with the show's number and its
+zoom; main sizes and shows the window then (`popup_shown {cold, how, ms}`). A
+page that never answers is shown after 3 s anyway, so the key never looks
+dead. A show is sent only once the page says it listens
+(`IPC.quickPromptPopupListening`, sent by the preload when the page
+subscribes), not at the load event (a dev page imports its modules after
+it); a show the ready timeout put on screen before that is sent the moment
+the page listens.
 
 Life (`quickPromptWindowController.ts`): made on the first press (no
 prewarm). Hidden by the key again, Escape (when no menu, list or dialog is
@@ -124,23 +146,31 @@ open; the draft stays), a click into another app, another DAEX window taking
 the keyboard, **Open**, or the Started timeout. Every hide is logged with its
 reason. A blur while its own file dialog is up does not hide it. After 10
 minutes hidden it is destroyed with its renderer; a launch still under way in
-it (`setBusy`) keeps it until that launch ends. With no project window left it
-is destroyed too, so it can never be the window that keeps DAEX running. Its
-page runs with `backgroundThrottling: false`, so a hidden pop-up finishes a
-launch it started.
+it (`setBusy`) keeps it until that launch ends. A press undone before the page
+loaded goes on the same idle clock, and a page that fails to load destroys
+the window. With no project window left it is destroyed too, so it can never
+be the window that keeps DAEX running. Its page runs with
+`backgroundThrottling: false`, so a hidden pop-up finishes a launch it
+started. A quit saves its draft with the project windows' drafts.
 
-It is never a project window (`projectWindows.ts`; the audit is in the PR):
+It is never a project window (`projectWindows.ts`). Every place main picks
+"a DAEX window" leaves it out:
 
-- `adeWindows()` leaves it out; `lastFocusedAdeWindowId` records project
-  windows only; the window used for a capture, a deep link, a second launch,
-  a desktop alert, the quit prompt, the native update dialog, a passkey
-  chooser, a person check (`passwords/personCheck.ts`) and a project tab drop
-  (`projectTabDragService.ts`) is never the pop-up; app commands
-  (`sendAppCommand`) skip it.
-- It hears main's broadcasts (a sign-out, an account change), so caches the
-  account owns drop in it too. It gets no terminal output.
-- It never mounts `App`: no account-settings sync or poll, no onboarding, no
-  sidebar, no pages. Its calls are the Work box's own.
+| Where | Picks | The pop-up |
+|---|---|---|
+| `adeWindows()` (`main.ts`) | windows that count: "the last window", the link notice, the empty window for a remote Activity project, saving repository tabs | left out, like the cloud phone views |
+| `sendAppCommand` (`main.ts`) | the window a menu command goes to (zoom, find, close tab) | dropped: it follows the main window's zoom, and Escape closes it |
+| `lastFocusedAdeWindowId`, the front window (`main.ts`) | the window used last | project windows only |
+| Desktop alerts (`main.ts`) | "is DAEX in front", the window a click opens | the focused project window |
+| PTY output (`main.ts`) | windows that get terminal output | skipped |
+| Broadcasts (`main.ts`) | every window | included: a sign-out or an account change drops the account's caches there too |
+| Update dialog, native update install (`main.ts`), quit prompt (`quitPrompt.ts`), passkey chooser (`builtInBrowserWebAuthn.ts`), person check (`passwords/personCheck.ts`) | a native dialog's parent | the focused window other than the pop-up (`focusedWindowExceptPopup`), else a project window |
+| Deep links (`protocolHandler.ts`), a second launch, the capture gesture, a file to open (`main.ts`) | the window to show something in | a project window |
+| Project tab drop (`projectTabDragService.ts`) | the window a dragged tab lands in | never |
+| Sentry's "is any window visible" | for error reports only | counted (left as is) |
+
+It never mounts `App`: no onboarding, no sidebar, no pages. Its calls are the
+Work box's own, plus the two syncs above, which run only while it is on screen.
 
 Security: sandboxed, context isolation on, the app's preload, no webview,
 every navigation but its own page refused, windows denied. Main answers the
@@ -200,41 +230,42 @@ launch before any window could tell it.
 - **Navigation events.** A `navigateToAppTarget` event raised inside the
   pop-up (none of the new-chat box's own controls raise one today) is not
   forwarded; route changes are.
-- Linux X11 focus-stealing prevention (GNOME, KDE) can keep the pop-up from
-  taking the keyboard; it needs a real session.
 
 ## Performance
 
 No cost while it is off: no key, no window, no renderer, no file read (the
 setting comes from main's launch read and is kept in memory), no IPC at window
 mount (main pushes the key's state only while the quick prompt is on), no
-timer. On: the window exists only after a press. Hidden, it runs one timer;
-its renderer measured 0.0003% CPU with no wakeups over 25 s. Shown again warm
-it is on screen in 12–16 ms (Mac Studio dev build); cold, 0.66–0.97 s in a
-dev build. See the quick prompt rows of `docs/perf/macos-baseline.md`.
+timer. On, the window exists only after a press; hidden, it runs one timer and
+no syncs. The measured cold and warm opens, memory and hidden CPU are the
+quick prompt rows of [the macOS baseline](../../perf/macos-baseline.md).
 
 ## Source file map
 
 - `apps/desktop/src/shared/quickPrompt.ts`: settings, defaults, support,
-  status, the pop-up's show/ready/open messages (`readQuickPromptOpenInMain`),
-  its size and the copy.
+  status, the pop-up's show/ready/hide/open messages
+  (`readQuickPromptOpenInMain`, `readQuickPromptPopupHideReason`), its size
+  and the copy.
 - `apps/desktop/src/shared/quickPromptRoute.ts`: the pop-up's route, kept apart
   so the renderer's entry chunk stays small.
+- `apps/desktop/src/shared/displayZoom.ts`: the display zoom main sizes the
+  pop-up by.
 - `apps/desktop/src/shared/globalAccelerator.ts`: recording and checking a key
   for the whole computer.
 - `apps/desktop/src/main/services/quickPrompt/`: `registerQuickPrompt.ts`
-  (wiring and IPC), `quickPromptHotkey.ts`, `quickPromptWindowController.ts`
-  (life, pure), `quickPromptWindow.ts` (the Electron window).
+  (wiring, IPC, where an open goes), `quickPromptHotkey.ts`,
+  `quickPromptWindowController.ts` (life, pure), `quickPromptWindow.ts` (the
+  Electron window, and the windows a hidden DAEX keeps off screen).
 - `apps/desktop/src/main/main.ts`: the pop-up's window session
   (`quickPromptPopupSessions`, `getWindowSession`, `getActiveContext`), the
-  owner window and where an open goes.
+  owner window and each window's project key.
 - `apps/desktop/src/main/projectWindows.ts`: which windows are project windows.
 - `apps/desktop/src/renderer/quickPrompt/`: the pop-up's boot and page
   (`quickPromptPopupBoot.tsx`, `QuickPromptPopup.tsx`).
-- `apps/desktop/src/renderer/lib/composerMenuSide.ts`: which side the
-  composer's own menus open on.
-- `apps/desktop/src/renderer/components/quickPrompt/`: the open listener and
-  `useQuickPromptStatus` (Settings and the banner).
+- `apps/desktop/src/renderer/components/chat/AgentChatPane.tsx`:
+  `QuickPromptDraftHost`, and the launch paths that hand a chat to it.
+- `apps/desktop/src/renderer/components/quickPrompt/`: the open listener, the
+  taken-key banner and `useQuickPromptStatus` (Settings and the banner).
 - `apps/desktop/src/renderer/components/settings/keyboard/QuickPromptSection.tsx`:
   the Settings card.
 
