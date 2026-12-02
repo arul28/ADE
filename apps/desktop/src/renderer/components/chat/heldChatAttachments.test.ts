@@ -11,9 +11,87 @@ async function freshHeldModule(): Promise<HeldModule> {
   return import("./heldChatAttachments");
 }
 
+/**
+ * A minimal IndexedDB that outlives a module reload (the stored copy). A
+ * `get` reads its value when asked, as IndexedDB does, and answers only when
+ * the test lets it, so a release can land while the read is out.
+ */
+function fakeIndexedDb() {
+  const stores: Record<string, Map<string, { path: string }>> = { bytes: new Map(), meta: new Map() };
+  const heldGets: Array<() => void> = [];
+  let holdGets = false;
+  const answer = <T>(value: T, hold = false) => {
+    const request: { result?: T; onsuccess?: () => void; onerror?: () => void } = {};
+    const fire = () => {
+      request.result = value;
+      request.onsuccess?.();
+    };
+    if (hold) heldGets.push(fire);
+    else setTimeout(fire, 0);
+    return request;
+  };
+  const db = {
+    objectStoreNames: { contains: () => true },
+    createObjectStore: () => undefined,
+    close: () => undefined,
+    onversionchange: null as null | (() => void),
+    transaction: () => {
+      const transaction: { oncomplete?: () => void; objectStore: (name: string) => unknown } = {
+        objectStore: (name: string) => ({
+          get: (key: string) => answer(stores[name]!.get(key), holdGets && name === "bytes"),
+          getAll: () => answer([...stores[name]!.values()]),
+          put: (value: { path: string }) => void stores[name]!.set(value.path, value),
+          delete: (key: string) => void stores[name]!.delete(key),
+          clear: () => stores[name]!.clear(),
+        }),
+      };
+      setTimeout(() => transaction.oncomplete?.(), 0);
+      return transaction;
+    },
+  };
+  const indexedDB = {
+    open: () => {
+      const request: { result: typeof db; onsuccess?: () => void; onupgradeneeded?: () => void } = { result: db };
+      setTimeout(() => request.onsuccess?.(), 0);
+      return request;
+    },
+  };
+  return {
+    indexedDB,
+    stores,
+    heldGets,
+    holdGets: (hold: boolean) => {
+      holdGets = hold;
+    },
+  };
+}
+
 describe("files held on this device for a resting DAEX Cloud chat", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.resetModules();
+  });
+
+  it("a held file released while its stored copy is read back after a reload never comes back into memory", async () => {
+    const fake = fakeIndexedDb();
+    vi.stubGlobal("indexedDB", fake.indexedDB);
+    const before = await freshHeldModule();
+    const path = before.holdAttachmentBytes({ data: "UElDVFVSRQ==", filename: "screen.png", mimeType: "image/png" })!;
+    await vi.waitFor(() => expect(fake.stores.bytes.has(path)).toBe(true));
+
+    const afterReload = await freshHeldModule();
+    fake.holdGets(true);
+    const preview = afterReload.heldAttachmentImageDataUrl(path);
+    await vi.waitFor(() => expect(fake.heldGets).toHaveLength(1));
+    // Removed from the box while the read was out; then the read answers with the old bytes.
+    afterReload.releaseHeldAttachments([path]);
+    fake.holdGets(false);
+    fake.heldGets.splice(0).forEach((fire) => fire());
+
+    const gone = /"screen\.png" was kept on this device until you sent/;
+    await expect(preview).rejects.toThrow(gone);
+    await vi.waitFor(() => expect(fake.stores.bytes.has(path)).toBe(false));
+    await expect(afterReload.heldAttachmentImageDataUrl(path)).rejects.toThrow(gone);
   });
 
   it("previews the held bytes, copies each to the chat's machine once per machine, and sends the machine path in its place", async () => {

@@ -560,7 +560,7 @@ import {
 } from "./draftAttachmentTransfer";
 import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } from "./chatNotice";
 import { chatQueueMachineKey, isCloudPin, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
-import { hydrateHeldAttachment, isHeldAttachmentPath, releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
+import { isHeldAttachmentPath, releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import {
   buildAttachmentOrdinalIds,
   normalizeAttachmentOrdinalIds,
@@ -569,27 +569,9 @@ import {
   renumberAttachmentTokensByIds,
   type AttachmentOrdinalIds,
 } from "../../../shared/attachmentLabels";
-import { stripPendingAttachmentTokens } from "./composerPendingAttachmentChip";
-import {
-  attachmentMachine,
-  clearDraftAttachmentOriginal,
-  draftAttachmentImageMimeType,
-  draftAttachmentOriginal,
-  draftAttachmentSource,
-  rememberAttachmentMachine,
-  rememberDraftAttachmentOriginal,
-  rememberDraftAttachmentSource,
-} from "./draftAttachmentSources";
-import {
-  attachmentPlanRejection,
-  CONSERVATIVE_ATTACHMENT_STAGING_MODE,
-  planAttachmentStaging,
-  readAttachmentStagingMode,
-  stageAttachmentBytesFromFile,
-} from "./chatAttachmentStaging";
-import { readAttachmentImageDataUrl } from "../../lib/attachmentImage";
-import { base64ToBytes } from "../../lib/base64";
-import type { ChatAttachmentAnnotateResult, ChatAttachmentAnnotateTarget } from "./chatAttachmentAnnotationTypes";
+import { parsePendingAttachmentTokens, stripPendingAttachmentTokens } from "./composerPendingAttachmentChip";
+import { clearDraftAttachmentOriginal } from "./draftAttachmentSources";
+import { useDraftAttachmentAnnotation } from "./draftAttachmentAnnotation";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
@@ -2452,12 +2434,38 @@ type ComposerDraftMemory = { text: string } & Partial<Pick<
   | "builtInBrowserContextItems"
   | "mentionLabels"
   | "attachmentOwnerBinding"
+  /** When the draft last changed: the stamp of the save it made, written or not. */
+  | "updatedAt"
 >>;
 
-/** The words of a draft in memory; what else it holds stays until the draft is left again. */
-function rememberDraftText(memory: Map<string, ComposerDraftMemory>, key: string, text: string): void {
+/**
+ * The words of a draft in memory; what else it holds stays until the draft is
+ * left again. `updatedAt` is the stamp of the save this change made.
+ */
+function rememberDraftText(memory: Map<string, ComposerDraftMemory>, key: string, text: string, updatedAt?: string): void {
   const previous = memory.get(key);
-  memory.set(key, previous ? { ...previous, text } : { text });
+  const next: ComposerDraftMemory = previous ? { ...previous, text } : { text };
+  if (updatedAt) next.updatedAt = updatedAt;
+  memory.set(key, next);
+}
+
+/**
+ * A draft sent or cleared: only what the box now holds, stamped now, so an
+ * older saved copy (a write the full storage refused) never brings it back.
+ */
+function forgetSentDraft(memory: Map<string, ComposerDraftMemory>, key: string, text = ""): void {
+  memory.set(key, { text, updatedAt: new Date().toISOString() });
+}
+
+/**
+ * Whether this pane changed the draft after its saved copy: a write the full
+ * storage refused leaves the saved copy behind what the pane last held.
+ */
+function rememberedDraftIsNewer(remembered: ComposerDraftMemory | undefined, saved: ComposerDraftStorageSnapshot): boolean {
+  const rememberedAt = remembered?.updatedAt ? Date.parse(remembered.updatedAt) : Number.NaN;
+  if (!Number.isFinite(rememberedAt)) return false;
+  const savedAt = Date.parse(saved.updatedAt);
+  return !Number.isFinite(savedAt) || rememberedAt > savedAt;
 }
 
 /** All of a draft, from the snapshot the composer would save. */
@@ -2472,6 +2480,7 @@ function composerDraftMemoryFromSnapshot(snapshot: ComposerDraftStorageSnapshot)
     builtInBrowserContextItems: snapshot.builtInBrowserContextItems,
     mentionLabels: snapshot.mentionLabels,
     attachmentOwnerBinding: snapshot.attachmentOwnerBinding,
+    updatedAt: snapshot.updatedAt,
   };
 }
 
@@ -4715,6 +4724,33 @@ async function readMachineFile(filePath: string, pin: OpenProjectBinding | null)
  * spacing survives five missed pings.
  */
 const CLOUD_TYPING_PING_MS = 30_000;
+
+
+/**
+ * The box's text once `submitted` went out (`clearSubmittedDraftText`),
+ * compared without upload placeholders: the sent text never carries them, so
+ * an image still uploading must not make the box look edited. A placeholder
+ * still in the box stays, so its upload lands in the next message.
+ */
+/**
+ * A sent attachment's pre-annotation picture goes with it (iOS does the same):
+ * nothing reverts an attachment once it went out. One put back in the box
+ * keeps its original.
+ */
+function clearSentAttachmentOriginals(sentIds: readonly string[], stillInBox: readonly string[]): void {
+  if (!sentIds.length) return;
+  const kept = new Set(stillInBox);
+  for (const id of sentIds) if (!kept.has(id)) clearDraftAttachmentOriginal(id);
+}
+
+function draftTextLeftAfterSend(current: string, submitted: string, edit?: SubmittedDraftTextEdit | null): string {
+  const words = stripPendingAttachmentTokens(current);
+  if (words === current) return clearSubmittedDraftText(current, submitted, edit);
+  const left = clearSubmittedDraftText(words, submitted, edit);
+  if (left === words) return current;
+  const placeholders = parsePendingAttachmentTokens(current).map((token) => `${current.slice(token.start, token.end)} `).join("");
+  return `${placeholders}${left}`;
+}
 
 export function AgentChatPane({
   laneId,
@@ -14109,10 +14145,15 @@ export function AgentChatPane({
     if (prevDraftKeyRef.current !== undefined) {
       // All of the draft being left, not only its words: the composer still
       // holds it (the render that changed the key changed nothing else yet).
+      // Stamped when it last changed, not now: a newer saved copy (another
+      // pane's edit) still wins when the draft is opened again.
       const leaving = latestComposerDraftSnapshotRef.current?.snapshot;
+      const previous = draftsPerSessionRef.current.get(prevDraftKeyRef.current);
       draftsPerSessionRef.current.set(
         prevDraftKeyRef.current,
-        leaving ? { ...composerDraftMemoryFromSnapshot(leaving), text: composerDraftTextRef.current } : { text: composerDraftTextRef.current },
+        leaving
+          ? { ...composerDraftMemoryFromSnapshot(leaving), text: composerDraftTextRef.current, updatedAt: previous?.updatedAt }
+          : { text: composerDraftTextRef.current, updatedAt: previous?.updatedAt },
       );
     }
     prevDraftKeyRef.current = companionStateKey;
@@ -14120,7 +14161,11 @@ export function AgentChatPane({
     // a re-run for this same scope (the view's data arriving while the user
     // types) restores what was typed, not an older snapshot.
     flushPendingComposerDraftWrite();
-    const saved = readLatestComposerDraftSnapshot(composerDraftStorageKeyValues, initialNativeControls);
+    const storedDraft = readLatestComposerDraftSnapshot(composerDraftStorageKeyValues, initialNativeControls);
+    const remembered = draftsPerSessionRef.current.get(companionStateKey);
+    // A save the full storage refused leaves the saved copy older than what
+    // this pane last held: the newer draft in memory wins over it.
+    const saved = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
     composerDraftHydratingRef.current = true;
     composerDraftHydratingTextRef.current = saved?.text ?? null;
     if (saved) {
@@ -14181,10 +14226,9 @@ export function AgentChatPane({
       setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
       return;
     }
-    // No saved draft to read (storage full, or none yet): what this pane last
-    // held for the key, all of it, so the words never come back without the
-    // pictures their tokens name.
-    const remembered = draftsPerSessionRef.current.get(companionStateKey);
+    // No saved draft to read (storage full, or none yet), or one older than
+    // this pane's: what this pane last held for the key, all of it, so the
+    // words never come back without the pictures their tokens name.
     setMentionLabels(remembered?.mentionLabels ? orKeepEmptyRecord(remembered.mentionLabels) : keepEmptyRecord);
     setDraft(remembered?.text ?? "");
     updateSubmittedDraftTextEdit(null);
@@ -14413,10 +14457,12 @@ export function AgentChatPane({
       composerDraftHydratingTextRef.current = null;
       if (draft === hydratedText) return;
     }
-    rememberDraftText(draftsPerSessionRef.current, companionStateKey, draft);
+    const snapshot = snapshotWithDraftText();
+    // The same stamp as the write: equal when it lands, newer when it fails.
+    rememberDraftText(draftsPerSessionRef.current, companionStateKey, draft, snapshot.updatedAt);
     pendingComposerDraftWriteRef.current = {
       storageKey: composerDraftStorageKeyValue,
-      snapshot: snapshotWithDraftText(),
+      snapshot,
     };
     if (composerDraftWriteTimerRef.current != null) {
       window.clearTimeout(composerDraftWriteTimerRef.current);
@@ -15012,7 +15058,7 @@ export function AgentChatPane({
       );
       // The words left keep pointing at their own files once the sent ones go.
       const text = renumberAttachmentTokensByIds(
-        clearSubmittedDraftText(saved.text, snapshot.draft, saved.submittedDraftTextEdit),
+        draftTextLeftAfterSend(saved.text, snapshot.draft, saved.submittedDraftTextEdit),
         saved.attachments,
         saved.attachmentDraftIds,
         attachmentResult.items,
@@ -15094,7 +15140,7 @@ export function AgentChatPane({
 
     const submittedTextEdit = submittedDraftTextEditRef.current;
     setDraft((current) => {
-      const next = clearSubmittedDraftText(current, snapshot.draft, submittedTextEdit);
+      const next = draftTextLeftAfterSend(current, snapshot.draft, submittedTextEdit);
       if (next === current) return current;
       rememberDraftText(draftsPerSessionRef.current, companionStateKey, next);
       return next;
@@ -15108,6 +15154,7 @@ export function AgentChatPane({
       sameStoredDraftItem,
     );
     setAttachmentsRenumbered(liveAttachmentResult.items);
+    clearSentAttachmentOriginals(snapshot.attachmentDraftIds ?? [], liveAttachmentResult.ids);
     setContextAttachments((current) => removeSubmittedDraftItems(current, snapshot.contextAttachments, sameStoredDraftItem));
     setIosElementContextItems((current) => removeSubmittedDraftItems(current, snapshot.iosContextItems, sameStoredDraftItem));
     setAppControlContextItems((current) => removeSubmittedDraftItems(current, snapshot.appControlContextItems, sameStoredDraftItem));
@@ -17757,9 +17804,9 @@ export function AgentChatPane({
         throw sendError;
       }
       // Typing went on while the send was in flight: keep the newer draft.
-      if (draftValueRef.current === sentDraft && selectedSessionIdRef.current === sentFromSessionId) {
-        setDraft("");
-        if (sentFromSessionId) draftsPerSessionRef.current.delete(sentFromSessionId);
+      if (stripPendingAttachmentTokens(draftValueRef.current) === sentDraft && selectedSessionIdRef.current === sentFromSessionId) {
+        setDraft(draftTextLeftAfterSend(draftValueRef.current, sentDraft));
+        if (sentFromSessionId) forgetSentDraft(draftsPerSessionRef.current, sentFromSessionId, draftStore.get());
       }
       openChatOnOtherMachine(continuation.targetSessionId, continuation);
       showToast({ tone: "success", title: `Sent to the chat on ${where}` });
@@ -17997,8 +18044,8 @@ export function AgentChatPane({
       // A size picked while the send was out stays for the next send.
       if (sizeId && peekNewComputerSize(chat.machineKey) === sizeId) pickNewComputerSize(chat.machineKey, null);
       // Text typed while the send was out stays in the box.
-      if (draftStore.get() === sentDraft) {
-        draftStore.set("");
+      if (stripPendingAttachmentTokens(draftStore.get()) === sentDraft) {
+        draftStore.set(draftTextLeftAfterSend(draftStore.get(), sentDraft));
         draftsPerSessionRef.current.delete(chat.chatId);
       }
       setCloudQueueSend({ chatId: chat.chatId, wake: answer.wake.state, launchId: answer.wake.launchId ?? null, text });
@@ -18095,7 +18142,7 @@ export function AgentChatPane({
     // and nothing is sent (Claude's SDK refuses `/login` as a turn).
     if (draft.trim() === "/login" && openSignInForLoginCommandRef.current?.()) {
       setDraft("");
-      if (selectedSessionId) draftsPerSessionRef.current.delete(selectedSessionId);
+      if (selectedSessionId) forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       return;
     }
     // In a subagent's transcript view, a runtime that can message its
@@ -18240,7 +18287,7 @@ export function AgentChatPane({
       };
       setError(null);
       setDraft("");
-      draftsPerSessionRef.current.delete(selectedSessionId);
+      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       setAttachments(keepEmptyArray);
       setContextAttachments(keepEmptyArray);
       setIosElementContextItems(keepEmptyArray);
@@ -18644,7 +18691,7 @@ export function AgentChatPane({
         setBusy(false);
       }
       if (renderSelectedSessionIdRef.current !== selectedSessionId) return;
-      if (liveDraftRef.current !== draft || attachmentsRef.current !== attachments) {
+      if (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments) {
         setError({ message: "Your message changed while a comment was saving, so nothing was sent. Send it again.", kind: "status" });
         return;
       }
@@ -18693,7 +18740,7 @@ export function AgentChatPane({
       // Claude Code's usage report as a sheet; nothing reaches the transcript.
       setError(null);
       setDraft("");
-      draftsPerSessionRef.current.delete(selectedSessionId);
+      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       setClaudeUsageSheetOpen(true);
       return;
     }
@@ -18701,7 +18748,7 @@ export function AgentChatPane({
       setBusy(true);
       setError(null);
       setDraft("");
-      draftsPerSessionRef.current.delete(selectedSessionId);
+      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       try {
         touchSession(selectedSessionId);
         await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.getContextUsage({ sessionId: selectedSessionId }, chatPin));
@@ -18724,7 +18771,7 @@ export function AgentChatPane({
       setBusy(true);
       setError(null);
       setDraft("");
-      draftsPerSessionRef.current.delete(selectedSessionId);
+      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       try {
         touchSession(selectedSessionId);
         await sendWithCloudWakeMark(selectedSessionId, chatRuntimePinRef.current, () => withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({
@@ -18752,7 +18799,7 @@ export function AgentChatPane({
       setBusy(true);
       setError(null);
       setDraft("");
-      draftsPerSessionRef.current.delete(selectedSessionId);
+      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       try {
         await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.codex.resetMemory({ sessionId: selectedSessionId }, chatPin));
       } catch (resetError) {
@@ -18783,7 +18830,7 @@ export function AgentChatPane({
       // The user may have switched chats, edited the text, or changed the
       // attachments while the declines were in flight: send nothing then.
       if (renderSelectedSessionIdRef.current !== selectedSessionId) return;
-      if (liveDraftRef.current !== draft || attachmentsRef.current !== attachments) {
+      if (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments) {
         setError({ message: "The approval was declined, but your message changed while that was sending, so nothing was sent. Send it again.", kind: "status" });
         return;
       }
@@ -18826,7 +18873,7 @@ export function AgentChatPane({
     if (!deferComposerClear) {
       lastUserDraftTextRef.current = "";
       setDraft("");
-      draftsPerSessionRef.current.delete(selectedSessionId);
+      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       setAttachments(keepEmptyArray);
       setContextAttachments(keepEmptyArray);
     }
@@ -19241,6 +19288,7 @@ export function AgentChatPane({
         return null;
       }
       sentPromptHistory.record(text);
+      clearSentAttachmentOriginals(attachmentDraftIdsAtSend, attachmentDraftIdsRef.current);
       // Skip refresh when we just created the session — createSession already triggered one.
       // A redundant refresh here causes flicker as it re-resolves session selection.
       if (!justCreatedSession) {
@@ -19282,6 +19330,7 @@ export function AgentChatPane({
           restore: { attachments: attachmentsSnapshot, contextAttachments: contextAttachmentsSnapshot },
         });
         forgetUnconfirmedSend(handedOff.identityKey, handedOff.clientSendId);
+        clearSentAttachmentOriginals(attachmentDraftIdsAtSend, attachmentDraftIdsRef.current);
       }
       // The pane closed while the call was out (its Work list went away, say):
       // no pane is left to put the text back or to check for it later, so it
@@ -22013,130 +22062,39 @@ export function AgentChatPane({
   const listCancelQueuedMessage = useLatestCallback(cancelQueuedMessageFromReceipt);
   const listRestoreCancelledQueue = useLatestCallback(restoreCancelledQueue);
 
-  // ── Annotating an attached image ──
-  //
-  // Saving an annotation stages the flattened picture on the chat's machine
-  // (by its pin, held on this device while a DAEX Cloud computer rests, the
-  // same way a paste is) and puts it over the same attachment: same draft id,
-  // same spot in the list, so its chip and its `[Image #k]` token stay where
-  // they are. The picture from before the first annotation is kept by the
-  // draft id (`draftAttachmentOriginal`), so "Revert to original" works after
-  // any number of annotations and after a machine switch.
-  const findAnnotationTarget = (target: ChatAttachmentAnnotateTarget) => {
-    const list = attachmentsRef.current;
-    const ids = attachmentDraftIdsRef.current;
-    let index = target.id ? ids.indexOf(target.id) : -1;
-    if (index < 0) index = list.findIndex((attachment) => attachment.path === target.path);
-    const attachment = index >= 0 ? list[index] : undefined;
-    const id = index >= 0 ? ids[index] : undefined;
-    // An attached image file; a linked picture (`image-url`) is not a file to draw on.
-    return attachment?.type === "image" && id ? { attachment, id } : null;
-  };
-  const readAnnotationOriginal = async (attachment: AgentChatFileRef): Promise<{ kind: "bytes"; data: string; filename: string }> => {
-    const filename = attachment.path.split(/[\/]/).pop() || "image.png";
-    const source = draftAttachmentSource(attachment.path);
-    if (source?.kind === "bytes") return { kind: "bytes", data: source.data, filename: source.filename };
-    if (isHeldAttachmentPath(attachment.path)) {
-      const held = await hydrateHeldAttachment(attachment.path);
-      if (held) return { kind: "bytes", data: held.data, filename: held.filename };
-    }
-    // Read back from the machine the file is on.
-    const { dataUrl } = await readAttachmentImageDataUrl(
-      attachment.path,
-      attachmentMachine(attachment.path) ?? activeComposerRuntimeBinding,
-    );
-    return { kind: "bytes", data: stripDataUrlPrefix(dataUrl), filename };
-  };
-  const stageAnnotationBytes = async (result: { data: string; filename: string; mimeType: string }): Promise<string> => {
-    const binding = activeComposerRuntimeBinding;
-    const pin = chatApiPin(binding, isBoundScopePaneRef.current);
-    const holdOnDevice = chatComputerRestingRef.current && Boolean(selectedSessionIdRef.current);
-    const bytes = base64ToBytes(result.data);
-    // The probe is a read of the chat's machine: a resting computer is not asked.
-    const mode = holdOnDevice
-      ? CONSERVATIVE_ATTACHMENT_STAGING_MODE
-      : await readAttachmentStagingMode(pin, agentChatApiRef.current);
-    const plan = planAttachmentStaging({ mode, sourcePath: null, requiresByteConversion: false });
-    const rejection = attachmentPlanRejection(plan, result.filename, bytes.byteLength);
-    if (rejection) throw new Error(rejection);
-    const staged = await stageAttachmentBytesFromFile({
-      file: new File([bytes], result.filename, { type: result.mimeType || "image/png" }),
-      filename: result.filename,
-      requiresHeicConversion: false,
-      pin,
+  // ── Annotating an attached image (`draftAttachmentAnnotation.ts`) ──
+  const draftAnnotationHandlers = useDraftAttachmentAnnotation({
+    attachmentsRef,
+    attachmentDraftIdsRef,
+    setAttachmentsWithIds,
+    onAttachmentPathMoved: (oldPath, newPath) => {
+      // A selected element's picture is this attachment: the selection follows it.
+      const retarget = <T extends { metadata?: Record<string, unknown> | null }>(items: T[]): T[] => {
+        let changed = false;
+        const next = items.map((item) => {
+          if (item.metadata?.attachmentPath !== oldPath) return item;
+          changed = true;
+          return { ...item, metadata: { ...item.metadata, attachmentPath: newPath } };
+        });
+        return changed ? next : items;
+      };
+      setIosElementContextItems(retarget);
+      setAppControlContextItems(retarget);
+      setBuiltInBrowserContextItems(retarget);
+      for (const linked of [linkedIosAttachmentPathsRef.current, linkedAppControlAttachmentPathsRef.current, linkedBuiltInBrowserAttachmentPathsRef.current]) {
+        if (!linked.delete(oldPath)) continue;
+        linked.add(newPath);
+      }
+    },
+    stagingTarget: () => ({
+      binding: activeComposerRuntimeBinding,
+      pin: chatApiPin(activeComposerRuntimeBinding, isBoundScopePaneRef.current),
+      holdOnDevice: chatComputerRestingRef.current && Boolean(selectedSessionIdRef.current),
       api: agentChatApiRef.current,
-      holdOnDevice,
-    });
-    // The bytes go with the draft on a machine switch, and draw its preview.
-    rememberDraftAttachmentSource(staged.path, { kind: "bytes", data: result.data, filename: result.filename });
-    rememberAttachmentMachine(staged.path, binding);
-    return staged.path;
-  };
-  /** Puts the staged picture over the attachment `id`, wherever it is now. */
-  const putAnnotatedPath = (id: string, newPath: string) => {
-    const list = attachmentsRef.current;
-    const ids = attachmentDraftIdsRef.current;
-    const index = ids.indexOf(id);
-    const current = index >= 0 ? list[index] : undefined;
-    if (!current) {
-      // Taken out of the box while the picture saved: nothing to put it on.
-      if (isHeldAttachmentPath(newPath)) releaseHeldAttachments([newPath]);
-      return;
-    }
-    const oldPath = current.path;
-    if (oldPath === newPath) return;
-    setAttachmentsWithIds(list.map((attachment, at) => (at === index ? { ...attachment, path: newPath } : attachment)), ids);
-    // A selected element's picture is this attachment: the selection follows it.
-    const retarget = <T extends { metadata?: Record<string, unknown> | null }>(items: T[]): T[] => {
-      let changed = false;
-      const next = items.map((item) => {
-        if (item.metadata?.attachmentPath !== oldPath) return item;
-        changed = true;
-        return { ...item, metadata: { ...item.metadata, attachmentPath: newPath } };
-      });
-      return changed ? next : items;
-    };
-    setIosElementContextItems(retarget);
-    setAppControlContextItems(retarget);
-    setBuiltInBrowserContextItems(retarget);
-    for (const linked of [linkedIosAttachmentPathsRef.current, linkedAppControlAttachmentPathsRef.current, linkedBuiltInBrowserAttachmentPathsRef.current]) {
-      if (!linked.delete(oldPath)) continue;
-      linked.add(newPath);
-    }
-    if (isHeldAttachmentPath(oldPath)) releaseHeldAttachments([oldPath]);
-  };
-  const handleAnnotateAttachment = useLatestCallback(async (target: ChatAttachmentAnnotateTarget, result: ChatAttachmentAnnotateResult) => {
-    const found = findAnnotationTarget(target);
-    if (!found) throw new Error("That image isn't attached anymore.");
-    if (result.reverted) {
-      const newPath = await stageAnnotationBytes(result);
-      putAnnotatedPath(found.id, newPath);
-      return;
-    }
-    // The picture before the first annotation, read once and kept by id.
-    if (!draftAttachmentOriginal(found.id)) {
-      rememberDraftAttachmentOriginal(found.id, await readAnnotationOriginal(found.attachment));
-    }
-    const newPath = await stageAnnotationBytes(result);
-    putAnnotatedPath(found.id, newPath);
-  });
-  const handleRevertAttachmentAnnotation = useLatestCallback(async (target: ChatAttachmentAnnotateTarget) => {
-    const found = findAnnotationTarget(target);
-    if (!found) throw new Error("That image isn't attached anymore.");
-    const original = draftAttachmentOriginal(found.id);
-    if (!original) throw new Error("The original picture isn't kept anymore. Remove the image and attach it again.");
-    const newPath = await stageAnnotationBytes({
-      data: original.data,
-      filename: original.filename,
-      mimeType: draftAttachmentImageMimeType(original.filename),
-    });
-    putAnnotatedPath(found.id, newPath);
-    // Back to where it started: the next annotation reads this picture again.
-    clearDraftAttachmentOriginal(found.id);
-  });
-  const canRevertAttachmentAnnotation = useLatestCallback((target: ChatAttachmentAnnotateTarget): boolean => {
-    const found = findAnnotationTarget(target);
-    return Boolean(found && draftAttachmentOriginal(found.id));
+    }),
+    reader: chatScope?.agentChat.getImageDataUrl ?? null,
+    scopeKey: companionStateKey,
+    mountedRef: paneMountedRef,
   });
 
   /**
@@ -23948,9 +23906,7 @@ export function AgentChatPane({
             onPromptHistoryNavigate={handlePromptHistoryNavigate}
             attachments={attachments}
             attachmentDraftIds={attachmentDraftIds}
-            onAnnotateAttachment={handleAnnotateAttachment}
-            onRevertAttachmentAnnotation={handleRevertAttachmentAnnotation}
-            canRevertAttachmentAnnotation={canRevertAttachmentAnnotation}
+            annotationHandlers={draftAnnotationHandlers}
             composerMachineBinding={composerMachineBinding}
             composerMachineLabel={launchRunsOnAdeCloud ? ADE_CLOUD_NAME : null}
             machineChipAction={machineChipAction}

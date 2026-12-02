@@ -4903,6 +4903,10 @@ private struct WorkChatComposerDraftInput: View {
     guard !draftState.isSendInFlight(for: key),
           restoredDraftKey == key,
           restoringDraftKey != key else { return }
+    // The one place annotation originals are dropped (besides a confirmed
+    // send): whatever is no longer staged here. Behind the same guards, so an
+    // unconfirmed send's emptied tray does not cost its images their revert.
+    WorkImageAnnotationOriginals.shared.retain(only: Set(inputAttachments.map(\.id)))
     workChatPersistComposerAttachments(
       inputAttachments,
       text: draftState.boundPersistenceKey == key ? draftState.text : nil,
@@ -4912,10 +4916,15 @@ private struct WorkChatComposerDraftInput: View {
 
   /// Restores the staged attachments for this chat one slot at a time, in the
   /// order they were staged and under the ids they had: each slot from its
-  /// host ref, or from its own cached bytes when that one ref is gone, or not
-  /// at all. Tokens in the text follow (`[Image #k]` is renumbered around a
-  /// slot that did not come back), and the result is written back at once so
-  /// the stored text and numbering agree again.
+  /// host ref, or from its own cached bytes when that one ref is gone, or as a
+  /// ref-only tile when the host could not be reached. Tokens in the text
+  /// follow (`[Image #k]` is renumbered around a slot saved nowhere), and the
+  /// result is written back at once so the stored text and numbering agree
+  /// again — unless a ref went unresolved, when the stored entry is left
+  /// exactly as it was for the host to answer next time.
+  ///
+  /// A cancelled restore (the key changed, the view went away) touches
+  /// nothing: the stored entry stays whole and the next run starts over.
   @MainActor
   private func restoreDraftAttachments() async {
     let key = draftPersistenceKey
@@ -4944,17 +4953,31 @@ private struct WorkChatComposerDraftInput: View {
     let service = syncService
     let chatSessionId = composerChatSessionId
     let owner = entry.attachmentOwner
-    let restore = await workChatRestoreDraftAttachments(entry, for: key) { ref, id in
-      try await workChatInputAttachment(
-        fromRef: ref,
-        id: id,
-        syncService: service,
-        chatSessionId: chatSessionId,
-        projectId: owner?.projectId,
-        projectRootPath: owner?.rootPath
-      )
+    let restore: WorkChatDraftAttachmentRestore
+    do {
+      restore = try await workChatRestoreDraftAttachments(entry, for: key) { ref, id in
+        try await workChatInputAttachment(
+          fromRef: ref,
+          id: id,
+          syncService: service,
+          chatSessionId: chatSessionId,
+          projectId: owner?.projectId,
+          projectRootPath: owner?.rootPath
+        )
+      }
+    } catch {
+      // Only cancellation reaches here. Mark `key` as never restored (not
+      // `previousKey`: that tray was already flushed and cleared, and naming
+      // it again would flush the empty tray over its draft), so no autosave
+      // can write over the stored entry and the next run restores it again.
+      abandonDraftRestore(key)
+      return
     }
     if restoringDraftKey == key { restoringDraftKey = nil }
+    guard !Task.isCancelled else {
+      abandonDraftRestore(key)
+      return
+    }
     guard draftPersistenceKey == key, restoredDraftKey == key else { return }
     // Anything staged while the restore ran stays, after the restored tiles.
     let current = inputAttachments
@@ -4973,8 +4996,17 @@ private struct WorkChatComposerDraftInput: View {
     if merged.map(\.id) != current.map(\.id) {
       inputAttachments = merged
     }
-    guard !draftState.isSendInFlight(for: key) else { return }
+    // An unresolved ref came back as a ref-only tile, so the tray still names
+    // every saved slot; but the stored entry is the copy that must survive,
+    // so it is not rewritten from a restore that could not reach the host.
+    guard !restore.hasUnresolvedRefs, !draftState.isSendInFlight(for: key) else { return }
     workChatPersistComposerAttachments(merged, text: renumbered, for: key)
+  }
+
+  @MainActor
+  private func abandonDraftRestore(_ key: String) {
+    if restoringDraftKey == key { restoringDraftKey = nil }
+    if restoredDraftKey == key { restoredDraftKey = "" }
   }
 
   private func composerOverflowMenu() -> some View {

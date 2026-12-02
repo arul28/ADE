@@ -10,13 +10,10 @@ import {
   createAnnotationState,
   dragCropHandle,
   eraseMarks,
-  flattenAnnotationsToPng,
   hitTestMarks,
   layoutTextLabel,
-  mosaicBlockSize,
   nextCalloutNumber,
   normalizeCrop,
-  pixelateRegion,
   redo,
   setCrop,
   smoothStrokePath,
@@ -26,6 +23,7 @@ import {
   type AnnotationRect,
   type AnnotationState,
 } from "./imageAnnotationEngine";
+import { flattenAnnotationsToPng, mosaicBlockSize, pixelateRegion } from "./imageAnnotationRaster";
 
 const pen = (id: string, points: Array<[number, number]>, size = 4): AnnotationMark => ({
   id,
@@ -42,7 +40,7 @@ const arrow = (id: string, from: [number, number], to: [number, number]): Annota
   from: { x: from[0], y: from[1] },
   to: { x: to[0], y: to[1] },
 });
-const callout = (id: string, number: number, at: [number, number] = [50, 50]): AnnotationMark => ({
+const callout = (id: string, number: number, at: [number, number] = [50, 50], layoutBounds?: AnnotationRect): AnnotationMark => ({
   id,
   kind: "callout",
   color: "#0A84FF",
@@ -50,6 +48,7 @@ const callout = (id: string, number: number, at: [number, number] = [50, 50]): A
   number,
   radius: 12,
   at: { x: at[0], y: at[1] },
+  layoutBounds,
 });
 const blur = (id: string, rect: AnnotationRect): AnnotationMark => ({ id, kind: "blur", color: "#000000", size: 4, rect });
 
@@ -142,41 +141,50 @@ describe("eraser hit testing", () => {
 });
 
 describe("redaction", () => {
-  it("overwrites every pixel in the rect with its block's average and leaves the rest alone", () => {
-    const width = 8;
-    const height = 4;
-    const data = new Uint8ClampedArray(width * height * 4);
-    for (let i = 0; i < width * height; i += 1) {
-      data[i * 4] = i * 7;
-      data[i * 4 + 1] = 255 - i * 5;
-      data[i * 4 + 2] = (i * 31) % 256;
-      data[i * 4 + 3] = 255;
+  it("replaces the rect with uniform blocks set by the mark's seed, keeps no source pixel, and leaves the rest alone", () => {
+    const width = 40;
+    const height = 24;
+    // Dark "ink" on light "paper", like text in a screenshot.
+    const source = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const ink = (x + y) % 3 === 0 || x % 5 === 0;
+        source.set(ink ? [20, 20, 20, 255] : [240, 240, 240, 255], (y * width + x) * 4);
+      }
     }
-    const original = new Uint8ClampedArray(data);
-    pixelateRegion({ data, width, height }, { x: 0, y: 0, width: 4, height: 4 }, 4);
+    const rect = { x: 4, y: 4, width: 24, height: 16 };
+    const redact = (seed: number) => {
+      const data = new Uint8ClampedArray(source);
+      pixelateRegion({ data, width, height }, rect, 8, seed);
+      return data;
+    };
+    const out = redact(0x9e3779b9);
+    const pixel = (data: Uint8ClampedArray, x: number, y: number) => Array.from(data.slice((y * width + x) * 4, (y * width + x) * 4 + 4));
 
-    const pixel = (x: number, y: number) => Array.from(data.slice((y * width + x) * 4, (y * width + x) * 4 + 4));
-    const first = pixel(0, 0);
-    for (let y = 0; y < 4; y += 1) for (let x = 0; x < 4; x += 1) expect(pixel(x, y)).toEqual(first);
-    // No original pixel value survives inside the block.
-    for (let y = 0; y < 4; y += 1) {
-      for (let x = 0; x < 4; x += 1) {
-        const i = (y * width + x) * 4;
-        if (original[i] !== first[0] || original[i + 1] !== first[1] || original[i + 2] !== first[2]) continue;
-        throw new Error("an original pixel survived the redaction");
+    const inside = new Set<string>();
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const within = x >= 4 && x < 28 && y >= 4 && y < 20;
+        if (!within) {
+          expect(pixel(out, x, y)).toEqual(pixel(source, x, y));
+          continue;
+        }
+        inside.add(pixel(out, x, y).join(","));
+        // Blurred, quantized and jittered: no pixel keeps its own ink or paper value.
+        expect(pixel(out, x, y)).not.toEqual(pixel(source, x, y));
       }
     }
-    for (let y = 0; y < 4; y += 1) {
-      for (let x = 4; x < 8; x += 1) {
-        const i = (y * width + x) * 4;
-        expect(Array.from(data.slice(i, i + 4))).toEqual(Array.from(original.slice(i, i + 4)));
-      }
-    }
+    // At most one colour per grid cell: a 24x16 rect on an 8px grid of any phase spans 4x3 cells.
+    expect(inside.size).toBeLessThanOrEqual(12);
+    // The same seed always redacts the same way (the preview and the PNG agree),
+    // and another seed gives another grid and jitter over the same rect.
+    expect(redact(0x9e3779b9)).toEqual(out);
+    expect(redact(0x12345678)).not.toEqual(out);
   });
 
   it("uses blocks coarse enough to hide text on large and small captures", () => {
     expect(mosaicBlockSize({ width: 3840, height: 2160 })).toBeGreaterThanOrEqual(40);
-    expect(mosaicBlockSize({ width: 300, height: 200 })).toBeGreaterThanOrEqual(8);
+    expect(mosaicBlockSize({ width: 300, height: 200 })).toBeGreaterThanOrEqual(16);
   });
 });
 
@@ -237,13 +245,26 @@ describe("geometry", () => {
  * redaction lands in the output and that the PNG covers only the crop.
  */
 function installFakeCanvas() {
-  const canvases: Array<{ width: number; height: number; pixels: Uint8ClampedArray; transform: { sx: number; sy: number; tx: number; ty: number } }> = [];
+  const canvases: Array<{
+    width: number;
+    height: number;
+    pixels: Uint8ClampedArray;
+    transform: { sx: number; sy: number; tx: number; ty: number };
+    /** Where marks drew, in image space: callout circles and label lines. */
+    drawn: Array<[string, ...Array<string | number>]>;
+  }> = [];
   vi.stubGlobal("Path2D", class {
     constructor(public d?: string) {}
   });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
     const canvas = this;
-    const record = { width: canvas.width, height: canvas.height, pixels: new Uint8ClampedArray(canvas.width * canvas.height * 4), transform: { sx: 1, sy: 1, tx: 0, ty: 0 } };
+    const record: (typeof canvases)[number] = {
+      width: canvas.width,
+      height: canvas.height,
+      pixels: new Uint8ClampedArray(canvas.width * canvas.height * 4),
+      transform: { sx: 1, sy: 1, tx: 0, ty: 0 },
+      drawn: [],
+    };
     canvases.push(record);
     const stack: Array<typeof record.transform> = [];
     const ctx = {
@@ -288,8 +309,8 @@ function installFakeCanvas() {
       stroke: () => {},
       fill: () => {},
       beginPath: () => {},
-      arc: () => {},
-      fillText: () => {},
+      arc: (x: number, y: number) => record.drawn.push(["arc", x, y]),
+      fillText: (text: string, x: number, y: number) => record.drawn.push(["fillText", text, x, y]),
       strokeText: () => {},
     };
     return ctx as unknown as CanvasRenderingContext2D;
@@ -304,14 +325,14 @@ describe("flattenAnnotationsToPng", () => {
     vi.unstubAllGlobals();
   });
 
-  it("outputs only the crop and pixelates a redaction at its place inside the crop", async () => {
+  it("outputs only the crop and redacts a blur at its place inside the crop", async () => {
     const canvases = installFakeCanvas();
     let state = createAnnotationState(200, 100);
     state = setCrop(state, { x: 40, y: 20, width: 100, height: 60 });
     state = addMark(state, blur("secret", { x: 60, y: 30, width: 40, height: 20 }));
     const image = { width: 200, height: 100 } as ImageBitmap;
 
-    const result = await flattenAnnotationsToPng(image, state);
+    const result = await flattenAnnotationsToPng(image, state.doc);
 
     expect(result).toEqual({ data: "AAAA", mimeType: "image/png", width: 100, height: 60 });
     const out = canvases[0]!;
@@ -319,15 +340,52 @@ describe("flattenAnnotationsToPng", () => {
     // Outside the redaction the crop shows the source pixel it maps to.
     expect(at(0, 0)).toEqual([40, 20, 0]);
     expect(at(99, 59)).toEqual([139, 79, 0]);
-    // Inside it (source 60..100 x 30..50 → output 20..60 x 10..30) every
-    // 8px block of the image's grid is one colour: its average.
+    // Inside it (source 60..100 x 30..50 → output 20..60 x 10..30) the pixels
+    // are 16px blocks: a 40x20 rect spans at most 4x3 cells of any phase.
     const inside = new Set<string>();
     for (let y = 10; y < 30; y += 1) for (let x = 20; x < 60; x += 1) inside.add(at(x, y).join(","));
-    expect(inside.size).toBeLessThanOrEqual(24);
-    // The block over source 64..72 x 32..40 holds the average of its source coordinates.
-    for (let y = 32; y < 40; y += 1) for (let x = 64; x < 72; x += 1) expect(at(x - 40, y - 20)).toEqual([68, 36, 0]);
+    expect(inside.size).toBeLessThanOrEqual(12);
     // Right next to it, untouched.
     expect(at(19, 15)).toEqual([59, 35, 0]);
     expect(at(60, 15)).toEqual([100, 35, 0]);
+  });
+
+  it("clips existing callouts and labels at a crop without moving or rewrapping them", async () => {
+    const canvases = installFakeCanvas();
+    let state = createAnnotationState(200, 100);
+    // A callout past the crop's right edge and a label that runs over it.
+    state = addMark(state, callout("c", 1, [150, 50]));
+    state = addMark(state, { id: "t", kind: "text", color: "#FFFFFF", size: 4, at: { x: 120, y: 40 }, text: "a label that runs past the crop", fontSize: 10 });
+    const image = { width: 200, height: 100 } as ImageBitmap;
+
+    await flattenAnnotationsToPng(image, state.doc);
+    await flattenAnnotationsToPng(image, setCrop(state, { x: 40, y: 20, width: 100, height: 60 }).doc);
+
+    const [whole, cropped] = canvases;
+    expect(whole!.drawn.find(([op]) => op === "arc")).toEqual(["arc", 150, 50]);
+    expect(cropped!.drawn).toEqual(whole!.drawn);
+  });
+
+  it("keeps callouts and labels made inside a crop inside it", async () => {
+    const canvases = installFakeCanvas();
+    const crop = { x: 40, y: 20, width: 100, height: 60 };
+    let state = setCrop(createAnnotationState(200, 100), crop);
+    // Placed at the crop's right edge, as a click there would place them.
+    state = addMark(state, callout("c", 1, [140, 50], crop));
+    state = addMark(state, { id: "t", kind: "text", color: "#FFFFFF", size: 4, at: { x: 120, y: 40 }, text: "a label that runs past the crop", fontSize: 10, layoutBounds: crop });
+    const image = { width: 200, height: 100 } as ImageBitmap;
+
+    await flattenAnnotationsToPng(image, state.doc);
+
+    const drawn = canvases[0]!.drawn;
+    const [, cx] = drawn.find(([op]) => op === "arc")! as [string, number, number];
+    expect(cx + 12).toBeLessThanOrEqual(crop.x + crop.width);
+    // The label wraps onto several lines, every one inside the crop (the fake measures 8px a character).
+    const lines = drawn.filter(([op, text]) => op === "fillText" && text !== "1") as Array<[string, string, number, number]>;
+    expect(lines.length).toBeGreaterThan(1);
+    for (const [, text, x] of lines) {
+      expect(x).toBeGreaterThanOrEqual(crop.x);
+      expect(x + text.length * 8).toBeLessThanOrEqual(crop.x + crop.width);
+    }
   });
 });

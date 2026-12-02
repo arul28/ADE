@@ -18,7 +18,6 @@ import { useAppearanceStore } from "../../state/appearanceStore";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 import { readAttachmentImageDataUrl } from "../../lib/attachmentImage";
-import { Banner } from "../ui/notice";
 import type { ChatAttachmentAnnotateCallbacks } from "./chatAttachmentAnnotationTypes";
 import type { ImageAnnotatorSaveResult } from "./ImageAnnotator";
 
@@ -30,13 +29,8 @@ const ImageAnnotator = lazy(() => import("./ImageAnnotator").then((module) => ({
 
 const IMAGE_PATH_PATTERN = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
 
-type AnnotateSource =
-  | { status: "loading" }
-  | { status: "ready"; dataUrl: string }
-  | { status: "error"; message: string };
-
 /** `shot.jpg` → `shot.png`: the annotator always writes a PNG. */
-export function annotatedFilename(title: string): string {
+function annotatedFilename(title: string): string {
   const base = title.trim() || "image";
   const dot = base.lastIndexOf(".");
   const stem = dot > 0 ? base.slice(0, dot) : base;
@@ -108,24 +102,12 @@ export function ChatAttachmentPreviewModal({
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const [state, setState] = useState<ResolveState>({ status: "loading" });
   const [annotating, setAnnotating] = useState(false);
-  const [annotateSource, setAnnotateSource] = useState<AnnotateSource>({ status: "loading" });
-  const [annotateAttempt, setAnnotateAttempt] = useState(0);
   // The marked-up picture, shown in place of the file as soon as it is saved,
   // so the edit shows at once instead of after the re-staged file is read.
   const [editedImageUrl, setEditedImageUrl] = useState<string | null>(null);
   // Bumped on save and revert so the viewer reads the attachment afresh.
   const [viewerEpoch, setViewerEpoch] = useState(0);
   const chatImageReader = useChatImageReader();
-  const annotationRef = useRef(annotation);
-  annotationRef.current = annotation;
-  const fallbackRef = useRef(fallbackImageDataUrl);
-  fallbackRef.current = fallbackImageDataUrl;
-  const editedRef = useRef(editedImageUrl);
-  editedRef.current = editedImageUrl;
-  const readerRef = useRef(chatImageReader);
-  readerRef.current = chatImageReader;
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
 
   // A personal chat's files are in its own store, not in any project
   // workspace, and with no project open there is no file service to ask.
@@ -208,40 +190,24 @@ export function ChatAttachmentPreviewModal({
   }, []);
 
   // The pixels the annotator draws on: the latest edit, else the bytes the
-  // tile already holds, else the owner's loader, else a read on the
-  // attachment's own machine. Read once per open (or Retry), never per render.
-  useEffect(() => {
-    if (!annotating) return undefined;
-    let cancelled = false;
-    setAnnotateSource({ status: "loading" });
-    Promise.resolve()
-      .then(async () => {
-        const known = editedRef.current ?? fallbackRef.current;
-        if (known) return known;
-        const loader = annotationRef.current?.loadImageDataUrl;
-        if (loader) return loader();
-        const result = await readAttachmentImageDataUrl(attachmentPath, pinRef.current, { reader: readerRef.current });
-        return result.dataUrl;
-      })
-      .then((dataUrl) => {
-        if (!cancelled) setAnnotateSource({ status: "ready", dataUrl });
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setAnnotateSource({ status: "error", message: plainErrorText(error, "The image couldn't be read.") });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-    // `attachmentPath` is read at open time; a re-stage while open must not reload the annotator.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [annotating, annotateAttempt]);
+  // tile already holds, else a read on the attachment's own machine. The
+  // annotator calls this once per open (or Retry) and owns the loading and
+  // error states.
+  const loadAnnotationSource = async (): Promise<string> => {
+    const known = editedImageUrl ?? fallbackImageDataUrl;
+    if (known) return known;
+    const result = await readAttachmentImageDataUrl(attachmentPath, pin, { reader: chatImageReader });
+    return result.dataUrl;
+  };
 
   const saveAnnotation = async (result: ImageAnnotatorSaveResult) => {
-    const callbacks = annotationRef.current;
-    if (!callbacks) throw new Error("This attachment can no longer be changed.");
-    await callbacks.onSave({ data: result.data, mimeType: result.mimeType, filename: annotatedFilename(title) });
+    if (!annotation) throw new Error("This attachment can no longer be changed.");
+    await annotation.onSave({
+      data: result.data,
+      mimeType: result.mimeType,
+      filename: annotatedFilename(title),
+      originalDataUrl: result.originalDataUrl,
+    });
     setEditedImageUrl(`data:${result.mimeType};base64,${result.data}`);
     setViewerEpoch((n) => n + 1);
     setAnnotating(false);
@@ -249,9 +215,8 @@ export function ChatAttachmentPreviewModal({
   };
 
   const revertAnnotation = async () => {
-    const callbacks = annotationRef.current;
-    if (!callbacks?.onRevertToOriginal) return;
-    await callbacks.onRevertToOriginal();
+    if (!annotation?.onRevertToOriginal) return;
+    await annotation.onRevertToOriginal();
     setEditedImageUrl(null);
     setViewerEpoch((n) => n + 1);
     setAnnotating(false);
@@ -320,7 +285,8 @@ export function ChatAttachmentPreviewModal({
           {canAnnotate && !annotating ? (
             <button
               type="button"
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-fg/10 bg-black/40 px-2 text-[11px] text-white/80 transition-colors hover:bg-black hover:text-white"
+              className="kit-btn kit-btn-ghost shrink-0"
+              data-size="sm"
               title="Draw, label, blur or crop this image"
               data-testid="chat-attachment-annotate"
               onClick={() => setAnnotating(true)}
@@ -343,37 +309,16 @@ export function ChatAttachmentPreviewModal({
         </div>
         <div className={annotating ? "flex min-h-0 flex-1 flex-col" : "min-h-0 flex-1"}>
           {annotating && annotation ? (
-            annotateSource.status === "loading" ? (
-              <Centered>Opening {title}…</Centered>
-            ) : annotateSource.status === "error" ? (
-              <div className="flex h-full items-center justify-center p-6">
-                <Banner
-                  layout="inline"
-                  model={{
-                    id: "chat-attachment-annotate-load",
-                    tone: "error",
-                    title: "The image couldn't be opened for markup",
-                    detail: annotateSource.message,
-                    report: false,
-                    actions: [
-                      { label: "Retry", onClick: () => setAnnotateAttempt((n) => n + 1) },
-                      { label: "Back to preview", variant: "secondary", onClick: stopAnnotating },
-                    ],
-                  }}
-                />
-              </div>
-            ) : (
-              <Suspense fallback={<Centered>Opening {title}…</Centered>}>
-                <ImageAnnotator
-                  imageDataUrl={annotateSource.dataUrl}
-                  title={title}
-                  canRevertToOriginal={annotation.canRevertToOriginal === true}
-                  onSave={saveAnnotation}
-                  onRevertToOriginal={annotation.onRevertToOriginal ? revertAnnotation : undefined}
-                  onCancel={stopAnnotating}
-                />
-              </Suspense>
-            )
+            <Suspense fallback={<Centered>Opening {title}…</Centered>}>
+              <ImageAnnotator
+                loadImageDataUrl={loadAnnotationSource}
+                title={title}
+                canRevertToOriginal={annotation.canRevertToOriginal === true}
+                onSave={saveAnnotation}
+                onRevertToOriginal={annotation.onRevertToOriginal ? revertAnnotation : undefined}
+                onCancel={stopAnnotating}
+              />
+            </Suspense>
           ) : editedImageUrl ? (
             <div className="flex h-full items-center justify-center p-4">
               <img

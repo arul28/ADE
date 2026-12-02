@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ImageAnnotator } from "./ImageAnnotator";
 
 /**
@@ -74,7 +74,7 @@ async function renderAnnotator(props: Partial<Parameters<typeof ImageAnnotator>[
   render(
     // Stands in for the preview dialog, which closes on an Escape that reaches it.
     <div onKeyDown={outerKeyDown}>
-      <ImageAnnotator imageDataUrl="data:image/png;base64,AAAA" title="shot.png" {...props} onSave={onSave} onCancel={onCancel} />
+      <ImageAnnotator loadImageDataUrl={async () => "data:image/png;base64,AAAA"} title="shot.png" {...props} onSave={onSave} onCancel={onCancel} />
     </div>,
   );
   const root = await screen.findByTestId("image-annotator");
@@ -171,9 +171,27 @@ describe("ImageAnnotator", () => {
     const second = await renderAnnotator();
     drawStroke(second.canvas, [10, 10], [100, 100]);
     fireEvent.keyDown(second.root, { key: "Escape" });
+    const confirm = await screen.findByRole("alertdialog");
+    expect(within(confirm).getByText("Discard your markup?")).toBeTruthy();
+    // Pressing the toolbar's Cancel while it is open never stacks another confirm.
+    fireEvent.click(within(second.root).getByText("Cancel"));
+    await act(async () => {});
+    expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
     expect(second.onCancel).not.toHaveBeenCalled();
-    expect(screen.getByText("Discard your markup?")).toBeTruthy();
+
+    // Escape in the confirm keeps editing: the marks stay.
+    await act(async () => {
+      fireEvent.keyDown(confirm, { key: "Escape" });
+    });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(second.onCancel).not.toHaveBeenCalled();
+    expect(markCount(second.canvas)).toBe(1);
+
     fireEvent.keyDown(second.root, { key: "Escape" });
+    const again = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(within(again).getByRole("button", { name: "Discard" }));
+    });
     expect(second.onCancel).toHaveBeenCalledTimes(1);
   });
 
@@ -188,7 +206,13 @@ describe("ImageAnnotator", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Done" }));
     });
-    expect(onSave).toHaveBeenCalledWith({ data: "UE5H", mimeType: "image/png", width: 400, height: 200 });
+    expect(onSave).toHaveBeenCalledWith({
+      data: "UE5H",
+      mimeType: "image/png",
+      width: 400,
+      height: 200,
+      originalDataUrl: "data:image/png;base64,AAAA",
+    });
     expect(await screen.findByText("Couldn't save the markup")).toBeTruthy();
     expect(screen.getByText(/could not be staged/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Done" }).hasAttribute("disabled")).toBe(false);

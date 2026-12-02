@@ -12,7 +12,9 @@ import UIKit
 ///
 /// In memory and bounded: a draft image is at most a few MB of JPEG, the
 /// composer holds at most `workChatInputAttachmentLimit` of them, and an
-/// original only matters while its attachment is still staged.
+/// original only matters while its attachment is still staged. The in-chat
+/// composer calls `retain(only:)` with its tray on every persist; the bound
+/// covers the other composers.
 @MainActor
 final class WorkImageAnnotationOriginals {
   static let shared = WorkImageAnnotationOriginals()
@@ -66,6 +68,13 @@ final class WorkImageAnnotationOriginals {
       order.removeAll { $0 == id }
     }
   }
+
+  /// Drops every original whose attachment is no longer in `ids`.
+  func retain(only ids: Set<UUID>) {
+    guard originals.keys.contains(where: { !ids.contains($0) }) else { return }
+    originals = originals.filter { ids.contains($0.key) }
+    order.removeAll { !ids.contains($0) }
+  }
 }
 
 // MARK: - In-place byte replacement
@@ -82,6 +91,10 @@ final class WorkImageAnnotationOriginals {
 enum WorkImageAnnotationEdit {
   /// `attachments` with `id`'s bytes replaced by `annotated`, or nil when the
   /// id is not a staged image or the picture could not be encoded.
+  ///
+  /// Saved as lossless PNG, like desktop's annotator, so ink and text edges
+  /// stay crisp; JPEG (the composer's usual sizing) only when the PNG would be
+  /// over the image upload limit.
   static func applying(
     _ annotated: UIImage,
     to id: UUID,
@@ -94,11 +107,26 @@ enum WorkImageAnnotationEdit {
     guard let index = attachments.firstIndex(where: { $0.id == id }),
           attachments[index].kind == .image else { return nil }
     let current = attachments[index]
-    guard var replacement = workChatInputAttachment(
+    var replacement: WorkChatInputAttachment
+    if let png = annotated.pngData(), !png.isEmpty, png.count <= workChatInputAttachmentMaxBytes {
+      replacement = WorkChatInputAttachment(
+        id: id,
+        image: annotated,
+        uploadData: png,
+        filename: annotatedFilename(current.filename, fileExtension: "png"),
+        mimeType: "image/png",
+        kind: .image,
+        state: .ready
+      )
+    } else if let jpeg = workChatInputAttachment(
       from: annotated,
-      filename: annotatedFilename(current.filename),
+      filename: annotatedFilename(current.filename, fileExtension: "jpg"),
       id: id
-    ) else { return nil }
+    ) {
+      replacement = jpeg
+    } else {
+      return nil
+    }
     originals.rememberIfAbsent(current)
     replacement.revision = current.revision + 1
     uploads.release([id])
@@ -118,7 +146,6 @@ enum WorkImageAnnotationEdit {
     let originals = originals ?? .shared
     let uploads = uploads ?? .shared
     guard let index = attachments.firstIndex(where: { $0.id == id }),
-          originals.hasOriginal(for: id),
           let original = originals.take(id) else { return nil }
     let current = attachments[index]
     uploads.release([id])
@@ -137,11 +164,11 @@ enum WorkImageAnnotationEdit {
     return next
   }
 
-  /// The annotated bytes are JPEG whatever the source was, so the name says
-  /// so; the stem stays the user's.
-  static func annotatedFilename(_ filename: String) -> String {
+  /// The name says what the annotated bytes are (PNG, or JPEG when the PNG
+  /// was too large) whatever the source was; the stem stays the user's.
+  static func annotatedFilename(_ filename: String, fileExtension: String) -> String {
     let stem = (filename as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
-    return "\(stem.isEmpty ? "image" : stem).jpg"
+    return "\(stem.isEmpty ? "image" : stem).\(fileExtension)"
   }
 }
 
@@ -360,6 +387,10 @@ private struct WorkImageAnnotatorCanvas: UIViewRepresentable {
 /// Markup for a staged composer image: PencilKit's own tools (pen, marker,
 /// pencil, eraser, lasso, ruler, colour, width) with Apple Pencil and finger.
 ///
+/// iOS deliberately uses native PencilKit ink (`PKCanvasView` + `PKToolPicker`)
+/// rather than porting desktop/web's annotator; blur/redact, crop, text and
+/// callouts live only there.
+///
 /// Only draft images come here; a sent message's pictures stay read-only.
 struct WorkImageAnnotatorSheet: View {
   let image: UIImage
@@ -405,7 +436,7 @@ struct WorkImageAnnotatorSheet: View {
             }
             .disabled(!model.canRedo)
 
-            Menu {
+            ADEMenu {
               Button(role: .destructive) {
                 model.clear()
               } label: {

@@ -8,12 +8,15 @@
  * (`annotationScale`), so a 4K retina screenshot and a 600px crop both get
  * strokes that look the same weight on screen.
  *
- * Geometry is produced once, as SVG path strings, and used twice: the live
- * preview draws them in an `<svg>`, and the flattener strokes the same strings
- * on a canvas through `Path2D`. What the user sees is what the PNG gets.
+ * Geometry is produced once and used twice: paths as SVG strings (stroked in
+ * the live `<svg>` and on the canvas through `Path2D`), callout badges through
+ * `calloutGeometry`, arrowheads through `arrowGeometry` and
+ * `arrowHeadStrokeWidth`, and labels through `layoutTextLabel`. The preview
+ * and the flattener (`imageAnnotationRaster.ts`) both read these, so what the
+ * user sees is what the PNG gets.
  *
- * Nothing here touches React. The only DOM use is `flattenAnnotationsToPng`
- * and `createMosaicDataUrl`, which need a canvas.
+ * Nothing here touches React or the DOM; the canvas work (redaction, the PNG,
+ * text measuring) lives in `imageAnnotationRaster.ts`.
  */
 
 export type AnnotationTool =
@@ -58,7 +61,7 @@ export const HIGHLIGHTER_OPACITY = 0.38;
 const HIGHLIGHTER_WIDTH_MULTIPLIER = 4;
 const HISTORY_LIMIT = 100;
 /** The font every text label and callout number uses, in preview and output alike. */
-export const ANNOTATION_FONT_FAMILY = `-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
+const ANNOTATION_FONT_FAMILY = `-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
 const TEXT_LINE_HEIGHT = 1.25;
 
 type MarkBase = {
@@ -70,9 +73,25 @@ type MarkBase = {
 
 export type FreehandMark = MarkBase & { kind: "pen" | "highlighter"; points: AnnotationPoint[] };
 export type ArrowMark = MarkBase & { kind: "arrow"; from: AnnotationPoint; to: AnnotationPoint };
-export type BoxMark = MarkBase & { kind: "rectangle" | "ellipse" | "blur"; rect: AnnotationRect };
-export type TextMark = MarkBase & { kind: "text"; at: AnnotationPoint; text: string; fontSize: number };
-export type CalloutMark = MarkBase & { kind: "callout"; at: AnnotationPoint; number: number; radius: number };
+export type BoxMark = MarkBase & {
+  kind: "rectangle" | "ellipse" | "blur";
+  rect: AnnotationRect;
+  /**
+   * Blur only: a random 32-bit seed picked when the mark is made. It sets the
+   * redaction's grid phase and jitter, so the preview and the PNG agree while
+   * nobody can derive them from the visible rect. A mark without one falls
+   * back to a hash of its rect.
+   */
+  seed?: number;
+};
+/**
+ * Text and callouts remember the rect they were placed in (`layoutBounds`):
+ * the crop, or the whole image, at creation. They wrap and clamp inside it for
+ * good, so a later crop clips them without moving them, and a mark made inside
+ * a crop stays inside it. A mark without one lays out in the whole image.
+ */
+export type TextMark = MarkBase & { kind: "text"; at: AnnotationPoint; text: string; fontSize: number; layoutBounds?: AnnotationRect };
+export type CalloutMark = MarkBase & { kind: "callout"; at: AnnotationPoint; number: number; radius: number; layoutBounds?: AnnotationRect };
 
 export type AnnotationMark = FreehandMark | ArrowMark | BoxMark | TextMark | CalloutMark;
 
@@ -170,6 +189,13 @@ export function nextCalloutNumber(doc: AnnotationDocument): number {
   return max + 1;
 }
 
+/** A random 32-bit seed for a new blur mark (see `BoxMark.seed`). */
+export function createRedactionSeed(): number {
+  const crypto = globalThis.crypto;
+  if (typeof crypto?.getRandomValues === "function") return crypto.getRandomValues(new Uint32Array(1))[0]!;
+  return Math.floor(Math.random() * 0x1_0000_0000) >>> 0;
+}
+
 let markCounter = 0;
 export function createMarkId(): string {
   markCounter += 1;
@@ -182,7 +208,16 @@ export function createMarkId(): string {
 
 /** The rect the output covers: the crop, or the whole image. */
 export function outputBounds(doc: AnnotationDocument): AnnotationRect {
-  return doc.crop ?? { x: 0, y: 0, width: doc.width, height: doc.height };
+  return doc.crop ?? imageBounds(doc);
+}
+
+/**
+ * The whole image: the space marks lay out in unless they carry their own
+ * `layoutBounds`. A crop only clips them; it never moves a callout or rewraps
+ * a label. New marks are placed inside `outputBounds` when they are made.
+ */
+export function imageBounds(doc: Pick<AnnotationDocument, "width" | "height">): AnnotationRect {
+  return { x: 0, y: 0, width: doc.width, height: doc.height };
 }
 
 /**
@@ -190,7 +225,7 @@ export function outputBounds(doc: AnnotationDocument): AnnotationRect {
  * edge is 1:1; a 4K capture is ~3.8; a small crop never goes below 0.5 so a
  * thin stroke stays visible.
  */
-export function annotationScale(bounds: { width: number; height: number }): number {
+function annotationScale(bounds: { width: number; height: number }): number {
   return Math.max(0.5, Math.max(bounds.width, bounds.height) / 1000);
 }
 
@@ -424,7 +459,7 @@ export function ellipsePath(rect: AnnotationRect): string {
 }
 
 /** Relative luminance (0..1) of a `#RRGGBB` colour. */
-export function colorLuminance(hex: string): number {
+function colorLuminance(hex: string): number {
   const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
   if (!match) return 0;
   const value = parseInt(match[1]!, 16);
@@ -445,7 +480,7 @@ export type TextMeasure = (text: string, fontSize: number) => number;
 /** A width guess for when no canvas is around (tests, a renderer without 2D). */
 export const approximateTextMeasure: TextMeasure = (text, fontSize) => text.length * fontSize * 0.56;
 
-export type TextLayout = {
+type TextLayout = {
   lines: string[];
   x: number;
   /** Baseline y of the first line. */
@@ -514,12 +549,50 @@ export function annotationFont(fontSize: number): string {
 }
 
 /** A callout's centre, pulled inside `bounds` so the whole badge shows. */
-export function calloutCenter(mark: Pick<CalloutMark, "at" | "radius">, bounds: AnnotationRect): AnnotationPoint {
+function calloutCenter(mark: Pick<CalloutMark, "at" | "radius">, bounds: AnnotationRect): AnnotationPoint {
   const r = mark.radius * 1.15;
   return {
     x: clamp(mark.at.x, bounds.x + r, Math.max(bounds.x + r, bounds.x + bounds.width - r)),
     y: clamp(mark.at.y, bounds.y + r, Math.max(bounds.y + r, bounds.y + bounds.height - r)),
   };
+}
+
+export type CalloutGeometry = {
+  center: AnnotationPoint;
+  label: string;
+  fontSize: number;
+  /** Text y for a middle baseline (the number sits a hair below true centre). */
+  textY: number;
+  ringColor: string;
+  ringWidth: number;
+  textColor: string;
+};
+
+/** Everything a numbered badge draws with, for the preview and the PNG alike. */
+export function calloutGeometry(mark: CalloutMark, bounds: AnnotationRect): CalloutGeometry {
+  const center = calloutCenter(mark, bounds);
+  const label = String(mark.number);
+  const fontSize = mark.radius * (label.length > 1 ? 1.0 : 1.2);
+  const textColor = contrastColor(mark.color);
+  return {
+    center,
+    label,
+    fontSize,
+    textY: center.y + fontSize * 0.04,
+    ringColor: textColor === "#FFFFFF" ? "rgba(255,255,255,0.92)" : "rgba(17,17,17,0.85)",
+    ringWidth: Math.max(1.5, mark.radius * 0.14),
+    textColor,
+  };
+}
+
+/** The rect a text or callout mark lays out in: its own, else `fallback` (the whole image). */
+export function markLayoutBounds(mark: TextMark | CalloutMark, fallback: AnnotationRect): AnnotationRect {
+  return mark.layoutBounds ?? fallback;
+}
+
+/** The outline width of an arrowhead (it is filled and stroked) for an arrow's stroke. */
+export function arrowHeadStrokeWidth(size: number): number {
+  return Math.max(1, size * 0.5);
 }
 
 // ---------------------------------------------------------------------------
@@ -587,7 +660,7 @@ function insideRect(p: AnnotationPoint, r: AnnotationRect, slack = 0): boolean {
 }
 
 /** How far `point` is from `mark`'s ink, or Infinity when it is not a hit within `tolerance`. */
-export function markHitDistance(
+function markHitDistance(
   mark: AnnotationMark,
   point: AnnotationPoint,
   tolerance: number,
@@ -620,12 +693,12 @@ export function markHitDistance(
     case "blur":
       return insideRect(point, mark.rect, tolerance) ? 0 : Infinity;
     case "text": {
-      const layout = layoutTextLabel(mark, bounds, measure);
+      const layout = layoutTextLabel(mark, markLayoutBounds(mark, bounds), measure);
       const box = { x: layout.x, y: layout.y - mark.fontSize * 0.95, width: layout.width, height: layout.height };
       return insideRect(point, box, tolerance) ? 0 : Infinity;
     }
     case "callout": {
-      const center = calloutCenter(mark, bounds);
+      const center = calloutCenter(mark, markLayoutBounds(mark, bounds));
       const distance = Math.hypot(point.x - center.x, point.y - center.y) - mark.radius;
       return distance <= tolerance ? Math.max(0, distance) : Infinity;
     }
@@ -657,306 +730,10 @@ export function hitTestMarks(
 }
 
 // ---------------------------------------------------------------------------
-// Redaction
-// ---------------------------------------------------------------------------
-
-/** Mosaic block size for an image: coarse enough that small text cannot be read back. */
-export function mosaicBlockSize(doc: { width: number; height: number }): number {
-  return Math.max(8, Math.round(Math.max(doc.width, doc.height) / 90));
-}
-
-type PixelBuffer = { data: Uint8ClampedArray; width: number; height: number };
-
-/**
- * Pixelates `rect` of `pixels` in place: every block of the grid (anchored at
- * `gridOrigin`, so the preview's mosaic lines up with the output's) is filled
- * with its average colour. The original pixels are overwritten, so nothing
- * under a redaction can be recovered from the PNG.
- */
-export function pixelateRegion(
-  pixels: PixelBuffer,
-  rect: AnnotationRect,
-  blockSize: number,
-  gridOrigin: AnnotationPoint = { x: 0, y: 0 },
-): void {
-  const x0 = clamp(Math.floor(rect.x), 0, pixels.width);
-  const y0 = clamp(Math.floor(rect.y), 0, pixels.height);
-  const x1 = clamp(Math.ceil(rect.x + rect.width), 0, pixels.width);
-  const y1 = clamp(Math.ceil(rect.y + rect.height), 0, pixels.height);
-  if (x1 <= x0 || y1 <= y0) return;
-  const size = Math.max(1, Math.round(blockSize));
-  const startX = gridOrigin.x + Math.floor((x0 - gridOrigin.x) / size) * size;
-  const startY = gridOrigin.y + Math.floor((y0 - gridOrigin.y) / size) * size;
-  const { data, width } = pixels;
-  for (let by = startY; by < y1; by += size) {
-    const cy0 = Math.max(by, y0);
-    const cy1 = Math.min(by + size, y1);
-    for (let bx = startX; bx < x1; bx += size) {
-      const cx0 = Math.max(bx, x0);
-      const cx1 = Math.min(bx + size, x1);
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let a = 0;
-      let count = 0;
-      for (let y = cy0; y < cy1; y += 1) {
-        for (let x = cx0; x < cx1; x += 1) {
-          const i = (y * width + x) * 4;
-          r += data[i]!;
-          g += data[i + 1]!;
-          b += data[i + 2]!;
-          a += data[i + 3]!;
-          count += 1;
-        }
-      }
-      if (count === 0) continue;
-      r = Math.round(r / count);
-      g = Math.round(g / count);
-      b = Math.round(b / count);
-      a = Math.round(a / count);
-      for (let y = cy0; y < cy1; y += 1) {
-        for (let x = cx0; x < cx1; x += 1) {
-          const i = (y * width + x) * 4;
-          data[i] = r;
-          data[i + 1] = g;
-          data[i + 2] = b;
-          data[i + 3] = a;
-        }
-      }
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Canvas output
-// ---------------------------------------------------------------------------
-
-export type AnnotationImageSource = HTMLImageElement | ImageBitmap;
-
-function sourceSize(image: AnnotationImageSource): { width: number; height: number } {
-  if (typeof HTMLImageElement !== "undefined" && image instanceof HTMLImageElement) {
-    return { width: image.naturalWidth || image.width, height: image.naturalHeight || image.height };
-  }
-  return { width: image.width, height: image.height };
-}
-
-function create2dCanvas(width: number, height: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) throw new Error("This window can't draw images right now.");
-  return { canvas, ctx };
-}
-
-/** Width of text in the annotation font, measured on `ctx`. */
-export function canvasTextMeasure(ctx: CanvasRenderingContext2D): TextMeasure {
-  return (text, fontSize) => {
-    ctx.font = annotationFont(fontSize);
-    return ctx.measureText(text).width;
-  };
-}
-
-let sharedMeasureCtx: CanvasRenderingContext2D | null | undefined;
-/**
- * The measure the live preview uses: the same font on a canvas, so a label
- * wraps on screen exactly where it will wrap in the PNG. Falls back to an
- * estimate where there is no 2D canvas.
- */
-export function browserTextMeasure(): TextMeasure {
-  if (sharedMeasureCtx === undefined) {
-    try {
-      sharedMeasureCtx = typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null;
-    } catch {
-      sharedMeasureCtx = null;
-    }
-  }
-  return sharedMeasureCtx ? canvasTextMeasure(sharedMeasureCtx) : approximateTextMeasure;
-}
-
-/**
- * A blocky copy of the whole image (one pixel per mosaic block), for the live
- * preview to show inside each blur rect with `image-rendering: pixelated`.
- * Null when there is no 2D canvas.
- */
-export function createMosaicDataUrl(image: AnnotationImageSource, doc: { width: number; height: number }): string | null {
-  try {
-    const block = mosaicBlockSize(doc);
-    const width = Math.max(1, Math.ceil(doc.width / block));
-    const height = Math.max(1, Math.ceil(doc.height / block));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    // One mosaic pixel per block, anchored at the image's origin like the output's grid.
-    ctx.drawImage(image, 0, 0, doc.width / block, doc.height / block);
-    return canvas.toDataURL("image/png");
-  } catch {
-    return null;
-  }
-}
-
-function drawMark(
-  ctx: CanvasRenderingContext2D,
-  mark: AnnotationMark,
-  bounds: AnnotationRect,
-  measure: TextMeasure,
-): void {
-  ctx.save();
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  switch (mark.kind) {
-    case "pen":
-    case "highlighter": {
-      ctx.strokeStyle = mark.color;
-      ctx.lineWidth = mark.kind === "highlighter" ? highlighterWidth(mark.size) : mark.size;
-      if (mark.kind === "highlighter") ctx.globalAlpha = HIGHLIGHTER_OPACITY;
-      ctx.stroke(new Path2D(smoothStrokePath(mark.points)));
-      break;
-    }
-    case "arrow": {
-      const geometry = arrowGeometry(mark.from, mark.to, mark.size, bounds);
-      ctx.strokeStyle = mark.color;
-      ctx.fillStyle = mark.color;
-      ctx.lineWidth = mark.size;
-      ctx.stroke(new Path2D(geometry.shaft));
-      const head = new Path2D(geometry.head);
-      ctx.lineWidth = Math.max(1, mark.size * 0.5);
-      ctx.fill(head);
-      ctx.stroke(head);
-      break;
-    }
-    case "rectangle":
-      ctx.strokeStyle = mark.color;
-      ctx.lineWidth = mark.size;
-      ctx.stroke(new Path2D(rectanglePath(mark.rect, mark.size)));
-      break;
-    case "ellipse":
-      ctx.strokeStyle = mark.color;
-      ctx.lineWidth = mark.size;
-      ctx.stroke(new Path2D(ellipsePath(mark.rect)));
-      break;
-    case "text": {
-      const layout = layoutTextLabel(mark, bounds, measure);
-      ctx.font = annotationFont(mark.fontSize);
-      ctx.textBaseline = "alphabetic";
-      ctx.lineWidth = layout.outline * 2;
-      ctx.strokeStyle = contrastColor(mark.color);
-      ctx.fillStyle = mark.color;
-      layout.lines.forEach((line, index) => {
-        const y = layout.y + index * layout.lineHeight;
-        ctx.strokeText(line, layout.x, y);
-        ctx.fillText(line, layout.x, y);
-      });
-      break;
-    }
-    case "callout": {
-      const center = calloutCenter(mark, bounds);
-      ctx.beginPath();
-      ctx.arc(center.x, center.y, mark.radius, 0, Math.PI * 2);
-      ctx.fillStyle = mark.color;
-      ctx.fill();
-      ctx.lineWidth = Math.max(1.5, mark.radius * 0.14);
-      ctx.strokeStyle = contrastColor(mark.color) === "#FFFFFF" ? "rgba(255,255,255,0.92)" : "rgba(17,17,17,0.85)";
-      ctx.stroke();
-      const label = String(mark.number);
-      const fontSize = mark.radius * (label.length > 1 ? 1.0 : 1.2);
-      ctx.font = annotationFont(fontSize);
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = contrastColor(mark.color);
-      ctx.fillText(label, center.x, center.y + fontSize * 0.04);
-      break;
-    }
-    case "blur":
-      // Drawn on the pixels by the flattener, not here.
-      break;
-  }
-  ctx.restore();
-}
-
-/**
- * Renders the picture at full natural resolution (cropped to the active crop)
- * and returns PNG base64 without the `data:` prefix. Marks draw in order; a
- * blur rect pixelates the pixels already drawn under it, so a redaction
- * destroys both the screenshot's pixels and any mark beneath it, while a mark
- * added after it stays crisp on top.
- */
-export async function flattenAnnotationsToPng(
-  image: AnnotationImageSource,
-  state: AnnotationState | AnnotationDocument,
-): Promise<{ data: string; mimeType: "image/png"; width: number; height: number }> {
-  const doc = "doc" in state ? state.doc : state;
-  const natural = sourceSize(image);
-  const sx = natural.width / doc.width;
-  const sy = natural.height / doc.height;
-  const bounds = outputBounds(doc);
-  const width = Math.max(1, Math.round(bounds.width * sx));
-  const height = Math.max(1, Math.round(bounds.height * sy));
-  const { canvas, ctx } = create2dCanvas(width, height);
-  const measure = canvasTextMeasure(ctx);
-  const block = mosaicBlockSize(doc);
-
-  ctx.save();
-  ctx.scale(sx, sy);
-  ctx.translate(-bounds.x, -bounds.y);
-  ctx.drawImage(image, 0, 0, doc.width, doc.height);
-  ctx.restore();
-
-  for (const mark of doc.marks) {
-    if (mark.kind === "blur") {
-      const rect = {
-        x: (mark.rect.x - bounds.x) * sx,
-        y: (mark.rect.y - bounds.y) * sy,
-        width: mark.rect.width * sx,
-        height: mark.rect.height * sy,
-      };
-      const x = Math.max(0, Math.floor(rect.x));
-      const y = Math.max(0, Math.floor(rect.y));
-      const w = Math.min(width, Math.ceil(rect.x + rect.width)) - x;
-      const h = Math.min(height, Math.ceil(rect.y + rect.height)) - y;
-      if (w <= 0 || h <= 0) continue;
-      const pixels = ctx.getImageData(x, y, w, h);
-      pixelateRegion(
-        pixels,
-        { x: rect.x - x, y: rect.y - y, width: rect.width, height: rect.height },
-        block * sx,
-        { x: -bounds.x * sx - x, y: -bounds.y * sy - y },
-      );
-      ctx.putImageData(pixels, x, y);
-      continue;
-    }
-    ctx.save();
-    ctx.scale(sx, sy);
-    ctx.translate(-bounds.x, -bounds.y);
-    drawMark(ctx, mark, bounds, measure);
-    ctx.restore();
-  }
-
-  const dataUrl = canvas.toDataURL("image/png");
-  const comma = dataUrl.indexOf(",");
-  return { data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType: "image/png", width, height };
-}
-
-/** Decodes a data URL (or any URL the renderer may load) into an image element. */
-export function loadAnnotationImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.decoding = "async";
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("The image couldn't be decoded."));
-    image.src = src;
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function clamp(value: number, min: number, max: number): number {
+export function clamp(value: number, min: number, max: number): number {
   if (max < min) return min;
   return Math.min(max, Math.max(min, value));
 }

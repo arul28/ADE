@@ -10,8 +10,12 @@ export type ChatAttachmentAnnotateResult = {
   filename: string;
   /** MIME type of `data`, typically "image/png" for flattened annotations. */
   mimeType: string;
-  /** True when the result came from reverting back to the original bytes. */
-  reverted?: boolean;
+  /**
+   * Data URL of the pixels that were opened for annotation, so the first edit
+   * can snapshot the original bytes without re-reading from disk or a remote
+   * machine.
+   */
+  originalDataUrl?: string;
 };
 
 export type ChatAttachmentAnnotateTarget = {
@@ -28,9 +32,22 @@ export type ChatAttachmentAnnotateCallbacks = {
   canRevertToOriginal?: boolean;
   /** Restore original pre-annotation bytes onto the same attachment ID. */
   onRevertToOriginal?: () => Promise<void>;
-  /**
-   * Optional loader returning a `data:image/...` URL for the current attachment
-   * pixels when the preview modal does not already have them in memory.
-   */
-  loadImageDataUrl?: () => Promise<string>;
 };
+
+export type ChatAttachmentAnnotationHandlers = {
+  save: (target: ChatAttachmentAnnotateTarget, result: ChatAttachmentAnnotateResult) => Promise<void>;
+  revert?: (target: ChatAttachmentAnnotateTarget) => Promise<void>;
+  canRevert?: (target: ChatAttachmentAnnotateTarget) => boolean;
+};
+
+export function annotationCallbacksFor(
+  handlers: ChatAttachmentAnnotationHandlers | null | undefined,
+  target: ChatAttachmentAnnotateTarget,
+): ChatAttachmentAnnotateCallbacks | null {
+  if (!handlers) return null;
+  return {
+    onSave: (result) => handlers.save(target, result),
+    canRevertToOriginal: handlers.canRevert?.(target) ?? false,
+    onRevertToOriginal: handlers.revert ? () => handlers.revert!(target) : undefined,
+  };
+}

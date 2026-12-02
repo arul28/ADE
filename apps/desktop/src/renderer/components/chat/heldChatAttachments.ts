@@ -67,6 +67,25 @@ type StoredHeldMeta = { path: string; size: number; savedAt: number };
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
+/** The last time each kind of stored-copy failure was logged, so a broken store warns once a minute, not per file. */
+const lastStoredCopyWarnAt = new Map<string, number>();
+const STORED_COPY_WARN_INTERVAL_MS = 60_000;
+
+function warnStoredCopy(what: string, error: unknown): void {
+  const now = Date.now();
+  const last = lastStoredCopyWarnAt.get(what);
+  if (last != null && now - last < STORED_COPY_WARN_INTERVAL_MS) return;
+  lastStoredCopyWarnAt.set(what, now);
+  console.warn(`[chat] held-attachments stored copy: ${what} failed`, error instanceof Error ? error.message : String(error));
+}
+
+/**
+ * Reads of the stored copy still running, by path. A release (or a change of
+ * account) marks them, so a read that lands after it never puts the bytes back
+ * in memory.
+ */
+const hydrating = new Map<string, Set<{ released: boolean }>>();
+
 function storedCopyAvailable(): boolean {
   return typeof indexedDB !== "undefined" && typeof window !== "undefined" && !isWebClientMode();
 }
@@ -93,7 +112,8 @@ function openStoredCopy(): Promise<IDBDatabase | null> {
       let request: IDBOpenDBRequest;
       try {
         request = indexedDB.open(DB_NAME, DB_VERSION);
-      } catch {
+      } catch (error) {
+        warnStoredCopy("open", error);
         resolve(null);
         return;
       }
@@ -112,8 +132,14 @@ function openStoredCopy(): Promise<IDBDatabase | null> {
         resolve(db);
         void pruneStoredCopy(db, null);
       };
-      request.onerror = () => resolve(null);
-      request.onblocked = () => resolve(null);
+      request.onerror = () => {
+        warnStoredCopy("open", request.error ?? new Error("IndexedDB open failed"));
+        resolve(null);
+      };
+      request.onblocked = () => {
+        warnStoredCopy("open", new Error("IndexedDB open blocked by another window"));
+        resolve(null);
+      };
     });
   }
   return dbPromise;
@@ -135,8 +161,8 @@ async function pruneStoredCopy(db: IDBDatabase, keepPath: string | null): Promis
       total -= meta.size;
     }
     if (doomed.length) await deleteStored(db, doomed);
-  } catch {
-    // Best effort.
+  } catch (error) {
+    warnStoredCopy("prune", error);
   }
 }
 
@@ -166,38 +192,48 @@ function storeHeldCopy(path: string, entry: HeldAttachment): void {
     // Released (or the account changed) while the write ran: the copy goes too.
     if (!held.has(path)) await deleteStored(db, [path]);
     else await pruneStoredCopy(db, path);
-  }).catch(() => {
+  }).catch((error) => {
     // Best effort: the memory copy stays the only one.
+    warnStoredCopy("write", error);
   });
 }
 
 function dropStoredCopies(paths: readonly string[]): void {
   if (!paths.length || !storedCopyAvailable()) return;
-  void openStoredCopy().then((db) => (db ? deleteStored(db, paths) : undefined)).catch(() => {});
+  void openStoredCopy()
+    .then((db) => (db ? deleteStored(db, paths) : undefined))
+    .catch((error) => warnStoredCopy("delete", error));
 }
 
 /**
  * A held file's bytes: from memory, else from the stored copy (a reload),
  * which then fills memory again. Null when neither has them.
  */
-export function hydrateHeldAttachment(
-  path: string,
-): Promise<{ data: string; filename: string; mimeType: string | null } | null> {
-  return hydrateHeld(path);
-}
-
-async function hydrateHeld(path: string): Promise<HeldAttachment | null> {
+export async function hydrateHeldAttachment(path: string): Promise<HeldAttachment | null> {
   const inMemory = held.get(path);
   if (inMemory) return inMemory;
   if (!isHeldAttachmentPath(path)) return null;
-  const db = await openStoredCopy().catch(() => null);
-  if (!db) return null;
+  const read = { released: false };
+  let reads = hydrating.get(path);
+  if (!reads) {
+    reads = new Set();
+    hydrating.set(path, reads);
+  }
+  reads.add(read);
   let stored: StoredHeldBytes | undefined;
   try {
+    const db = await openStoredCopy();
+    if (!db) return null;
     stored = await requestResult(db.transaction(BYTES_STORE, "readonly").objectStore(BYTES_STORE).get(path)) as StoredHeldBytes | undefined;
-  } catch {
+  } catch (error) {
+    warnStoredCopy("read", error);
     return null;
+  } finally {
+    reads.delete(read);
+    if (!reads.size && hydrating.get(path) === reads) hydrating.delete(path);
   }
+  // Released (or the account changed) while the read ran: the bytes stay gone.
+  if (read.released) return null;
   if (!stored || typeof stored.data !== "string" || !stored.data) return null;
   // Read while another read of the same file ran: keep the first.
   const raced = held.get(path);
@@ -215,9 +251,14 @@ async function hydrateHeld(path: string): Promise<HeldAttachment | null> {
   return entry;
 }
 
+function markReadsReleased(path: string): void {
+  for (const read of hydrating.get(path) ?? []) read.released = true;
+}
+
 registerAccountOwnedCache("heldChatAttachments", () => {
   held.clear();
   heldChars = 0;
+  for (const path of hydrating.keys()) markReadsReleased(path);
   if (!storedCopyAvailable()) return;
   void openStoredCopy().then(async (db) => {
     if (!db) return;
@@ -225,7 +266,7 @@ registerAccountOwnedCache("heldChatAttachments", () => {
     transaction.objectStore(BYTES_STORE).clear();
     transaction.objectStore(META_STORE).clear();
     await transactionDone(transaction);
-  }).catch(() => {});
+  }).catch((error) => warnStoredCopy("clear on account change", error));
 });
 
 function newId(): string {
@@ -265,7 +306,7 @@ export function holdAttachmentBytes(args: { data: string; filename: string; mime
  * after a reload; rejects, saying what to do, once its bytes are gone.
  */
 export async function heldAttachmentImageDataUrl(path: string): Promise<{ dataUrl: string }> {
-  const entry = await hydrateHeld(path);
+  const entry = await hydrateHeldAttachment(path);
   if (!entry) throw new Error(heldAttachmentGoneMessage(path));
   return { dataUrl: `data:${entry.mimeType || "image/png"};base64,${entry.data}` };
 }
@@ -286,6 +327,7 @@ export function releaseHeldAttachments(paths: readonly string[]): void {
   for (const path of paths) {
     if (!isHeldAttachmentPath(path)) continue;
     released.push(path);
+    markReadsReleased(path);
     const entry = held.get(path);
     if (!entry) continue;
     held.delete(path);
@@ -336,7 +378,7 @@ export async function stageHeldAttachments(
       staged.push(attachment);
       continue;
     }
-    const entry = held.get(attachment.path) ?? await hydrateHeld(attachment.path);
+    const entry = held.get(attachment.path) ?? await hydrateHeldAttachment(attachment.path);
     if (!entry) throw new Error(heldAttachmentGoneMessage(attachment.path));
     let copy = entry.staged.get(args.machineKey);
     if (!copy) {

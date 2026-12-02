@@ -10,7 +10,7 @@ private let workChatAttachmentPreviewMinimumPixels: CGFloat = 96
 // apps/desktop/src/shared/chatAttachmentLimits.ts: the phone always stages
 // attachments as base64 over sync, which is the leg that cap governs. Change
 // both together.
-private let workChatInputAttachmentMaxBytes = 10 * 1024 * 1024
+let workChatInputAttachmentMaxBytes = 10 * 1024 * 1024
 private let workChatInputAttachmentInitialMaxDimension: CGFloat = 2400
 private let workChatInputAttachmentMinimumMaxDimension: CGFloat = 960
 let workChatInputAttachmentLimit = 10
@@ -927,7 +927,6 @@ struct WorkChatInputAttachmentTray: View {
             canRevertAnnotation: WorkImageAnnotationOriginals.shared.hasOriginal(for: attachment.id),
             onRemove: {
               attachments.removeAll { $0.id == attachment.id }
-              WorkImageAnnotationOriginals.shared.forget([attachment.id])
               preview = nil
             },
             onAnnotate: { annotated in
@@ -994,7 +993,6 @@ struct WorkChatInputAttachmentTray: View {
               }
             } onRemove: {
               attachments.removeAll { $0.id == attachment.id }
-              WorkImageAnnotationOriginals.shared.forget([attachment.id])
             }
           }
         }

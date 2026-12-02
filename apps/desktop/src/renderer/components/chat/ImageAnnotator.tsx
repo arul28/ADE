@@ -1,5 +1,4 @@
 import {
-  memo,
   useCallback,
   useEffect,
   useId,
@@ -27,6 +26,7 @@ import {
   TextT,
   Trash,
 } from "@phosphor-icons/react";
+import { confirmDialog } from "../ui/dialog";
 import { Banner } from "../ui/notice";
 import { cn } from "../ui/cn";
 import { plainErrorText } from "../../lib/plainError";
@@ -38,8 +38,7 @@ import {
   annotationFont,
   appendStrokePoint,
   arrowGeometry,
-  browserTextMeasure,
-  calloutCenter,
+  arrowHeadStrokeWidth,
   calloutRadiusForStroke,
   canRedo,
   canUndo,
@@ -50,20 +49,17 @@ import {
   contrastColor,
   createAnnotationState,
   createMarkId,
-  createMosaicDataUrl,
+  createRedactionSeed,
   dragCropHandle,
   ellipsePath,
   eraseMarks,
-  flattenAnnotationsToPng,
   fontSizeForStroke,
   hasEdits,
   highlighterWidth,
   hitTestMarks,
-  layoutTextLabel,
-  loadAnnotationImage,
-  mosaicBlockSize,
   nextCalloutNumber,
   normalizeCrop,
+  imageBounds,
   outputBounds,
   rectFromPoints,
   rectanglePath,
@@ -72,22 +68,32 @@ import {
   smoothStrokePath,
   strokeWidthFor,
   undo,
-  type AnnotationDocument,
   type AnnotationMark,
   type AnnotationPoint,
   type AnnotationRect,
   type AnnotationState,
   type AnnotationStrokePreset,
   type AnnotationTool,
+  type BoxMark,
   type CropHandle,
   type TextMeasure,
 } from "./imageAnnotationEngine";
+import {
+  browserTextMeasure,
+  createRedactionPreview,
+  flattenAnnotationsToPng,
+  loadAnnotationImage,
+  type RedactionPreview,
+} from "./imageAnnotationRaster";
+import { CropOverlay, MarksLayer, cropHandleAt, cursorFor, findMarkNode } from "./ImageAnnotatorMarks";
 
 export type ImageAnnotatorSaveResult = {
   data: string;
   mimeType: "image/png";
   width: number;
   height: number;
+  /** The data URL the annotator opened: the pixels before this markup. */
+  originalDataUrl: string;
 };
 
 type ToolSpec = { id: AnnotationTool; label: string; key: string; icon: ReactNode };
@@ -124,7 +130,8 @@ type Gesture =
   | { kind: "erase"; ids: Set<string> }
   | { kind: "crop"; handle: CropHandle | "new"; origin: AnnotationPoint; start: AnnotationRect };
 
-type TextDraft = { at: AnnotationPoint; value: string; color: string; fontSize: number };
+/** `layoutBounds` is the rect the label was placed in (the crop, or the whole image). */
+type TextDraft = { at: AnnotationPoint; value: string; color: string; fontSize: number; layoutBounds: AnnotationRect };
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -134,6 +141,9 @@ function isTypingTarget(target: EventTarget | null): boolean {
 /**
  * The image annotator the chat attachment preview opens.
  *
+ * It owns opening the picture too: `loadImageDataUrl` is read once per open,
+ * or per Retry, so there is one "Opening…" and one load error, here.
+ *
  * The picture is an `<svg>` whose viewBox is the image's natural pixel space,
  * so marks are stored and drawn in that one space and the PNG matches the
  * preview. A drag in progress (a stroke, a shape, an erase) is drawn by
@@ -141,49 +151,53 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * pen stroke never re-renders the marks, the toolbar or the image.
  */
 export function ImageAnnotator({
-  imageDataUrl,
+  loadImageDataUrl,
   title,
   canRevertToOriginal = false,
   onSave,
   onRevertToOriginal,
   onCancel,
 }: {
-  imageDataUrl: string;
+  /** Reads the pixels to mark up, as a data URL. */
+  loadImageDataUrl: () => Promise<string>;
   title: string;
   canRevertToOriginal?: boolean;
   onSave: (result: ImageAnnotatorSaveResult) => Promise<void>;
   onRevertToOriginal?: () => Promise<void>;
   onCancel: () => void;
 }) {
-  const [imageState, setImageState] = useState<
+  const [source, setSource] = useState<
     | { status: "loading" }
-    | { status: "ready"; image: HTMLImageElement }
+    | { status: "ready"; image: HTMLImageElement; dataUrl: string }
     | { status: "error"; message: string }
   >({ status: "loading" });
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [state, setState] = useState<AnnotationState | null>(null);
+  // Read when a load starts, so a new loader identity on each parent render
+  // never reloads the picture under the user's marks.
+  const loaderRef = useRef(loadImageDataUrl);
+  loaderRef.current = loadImageDataUrl;
 
   useEffect(() => {
     let cancelled = false;
-    setImageState({ status: "loading" });
-    loadAnnotationImage(imageDataUrl)
-      .then((image) => {
-        if (cancelled) return;
-        setImageState({ status: "ready", image });
-        setState(createAnnotationState(image.naturalWidth || image.width, image.naturalHeight || image.height));
+    setSource({ status: "loading" });
+    Promise.resolve()
+      .then(() => loaderRef.current())
+      .then(async (dataUrl) => ({ dataUrl, image: await loadAnnotationImage(dataUrl) }))
+      .then(({ dataUrl, image }) => {
+        if (!cancelled) setSource({ status: "ready", image, dataUrl });
       })
       .catch((error: unknown) => {
-        if (!cancelled) setImageState({ status: "error", message: plainErrorText(error, "The image couldn't be opened.") });
+        if (!cancelled) setSource({ status: "error", message: plainErrorText(error, "The image couldn't be opened.") });
       });
     return () => {
       cancelled = true;
     };
-  }, [imageDataUrl, loadAttempt]);
+  }, [loadAttempt]);
 
-  if (imageState.status === "loading" || (imageState.status === "ready" && !state)) {
+  if (source.status === "loading") {
     return <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-fg/55">Opening {title}…</div>;
   }
-  if (imageState.status === "error") {
+  if (source.status === "error") {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-6">
         <Banner
@@ -192,7 +206,7 @@ export function ImageAnnotator({
             id: "annotator-image-error",
             tone: "error",
             title: "The image couldn't be opened for markup",
-            detail: imageState.message,
+            detail: source.message,
             report: false,
             actions: [
               { label: "Retry", onClick: () => setLoadAttempt((n) => n + 1) },
@@ -205,10 +219,10 @@ export function ImageAnnotator({
   }
   return (
     <AnnotatorWorkspace
-      image={imageState.image}
-      imageDataUrl={imageDataUrl}
-      state={state!}
-      setState={setState}
+      // A new picture starts a new markup session (fresh history).
+      key={source.dataUrl}
+      image={source.image}
+      imageDataUrl={source.dataUrl}
       canRevertToOriginal={canRevertToOriginal}
       onSave={onSave}
       onRevertToOriginal={onRevertToOriginal}
@@ -220,8 +234,6 @@ export function ImageAnnotator({
 function AnnotatorWorkspace({
   image,
   imageDataUrl,
-  state,
-  setState,
   canRevertToOriginal,
   onSave,
   onRevertToOriginal,
@@ -229,13 +241,14 @@ function AnnotatorWorkspace({
 }: {
   image: HTMLImageElement;
   imageDataUrl: string;
-  state: AnnotationState;
-  setState: (update: (previous: AnnotationState | null) => AnnotationState | null) => void;
   canRevertToOriginal: boolean;
   onSave: (result: ImageAnnotatorSaveResult) => Promise<void>;
   onRevertToOriginal?: () => Promise<void>;
   onCancel: () => void;
 }) {
+  const [state, setState] = useState<AnnotationState>(() =>
+    createAnnotationState(image.naturalWidth || image.width, image.naturalHeight || image.height),
+  );
   const instanceId = useId().replace(/:/g, "");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -258,28 +271,46 @@ function AnnotatorWorkspace({
   }, []);
   const [cropDraft, setCropDraft] = useState<AnnotationRect | null>(null);
   const [busy, setBusy] = useState<null | "saving" | "reverting">(null);
+  // Set before the first await of a save or revert, so a second Cmd/Ctrl+Enter
+  // or a click right after one never starts a second run before `busy` renders.
+  const busyRef = useRef(false);
   const [error, setError] = useState<{ title: string; message: string } | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // True while the discard confirm is open, so a second Escape or Cancel never stacks another.
+  const confirmingDiscardRef = useRef(false);
+  const discardAbortRef = useRef<AbortController | null>(null);
   const [layoutTick, setLayoutTick] = useState(0);
 
   const doc = state.doc;
   const bounds = useMemo(() => outputBounds(doc), [doc]);
+  // Marks lay out in the whole image unless they carry their own
+  // `layoutBounds`, so a crop clips them without moving them; `bounds` places
+  // and sizes new marks.
+  const layoutBounds = useMemo(() => imageBounds(doc), [doc]);
   const cropping = tool === "crop";
   // While cropping the whole image shows, so the crop can grow back out.
   const view: AnnotationRect = cropping ? { x: 0, y: 0, width: doc.width, height: doc.height } : bounds;
   const measure = useMemo<TextMeasure>(() => browserTextMeasure(), []);
-  const hasBlur = doc.marks.some((mark) => mark.kind === "blur") || tool === "blur";
-  const docWidth = doc.width;
-  const docHeight = doc.height;
-  const mosaicUrl = useMemo(
-    () => (hasBlur ? createMosaicDataUrl(image, { width: docWidth, height: docHeight }) : null),
-    [hasBlur, image, docWidth, docHeight],
-  );
+  // Each blur mark's preview is computed once (a mark never changes in place),
+  // from the same blocks the PNG gets.
+  const redactionFor = useMemo(() => {
+    const cache = new WeakMap<BoxMark, RedactionPreview | null>();
+    const size = { width: doc.width, height: doc.height };
+    return (mark: BoxMark): RedactionPreview | null => {
+      let preview = cache.get(mark);
+      if (preview === undefined) {
+        preview = createRedactionPreview(image, size, mark);
+        cache.set(mark, preview);
+      }
+      return preview;
+    };
+  }, [image, doc.width, doc.height]);
   const dirty = canUndo(state) || hasEdits(doc);
 
-  // Focus lands on the annotator so its shortcuts work straight away.
+  // Focus lands on the annotator so its shortcuts work straight away. A
+  // discard confirm still open when the annotator goes away is withdrawn.
   useEffect(() => {
     rootRef.current?.focus({ preventScroll: true });
+    return () => discardAbortRef.current?.abort();
   }, []);
 
   // The text field is placed in screen pixels; re-place it when the stage resizes.
@@ -317,8 +348,8 @@ function AnnotatorWorkspace({
     if (!draft) return;
     setTextDraft(null);
     const mark = textMarkFromDraft(draft);
-    if (mark) setState((previous) => (previous ? addMark(previous, mark) : previous));
-  }, [setState, setTextDraft]);
+    if (mark) setState((previous) => addMark(previous, mark));
+  }, [setTextDraft]);
 
   const cancelText = useCallback(() => setTextDraft(null), [setTextDraft]);
 
@@ -332,9 +363,7 @@ function AnnotatorWorkspace({
     });
     if (next === "crop") setCropDraft(doc.crop ?? { x: 0, y: 0, width: doc.width, height: doc.height });
     else setCropDraft(null);
-    setConfirmDiscard(false);
   }, [commitText, doc.crop, doc.width, doc.height, textDraft]);
-
 
   const leaveCrop = useCallback(() => {
     setCropDraft(null);
@@ -342,28 +371,28 @@ function AnnotatorWorkspace({
   }, []);
 
   const applyCrop = () => {
-    if (cropDraft) setState((previous) => (previous ? setCrop(previous, cropDraft) : previous));
+    if (cropDraft) setState((previous) => setCrop(previous, cropDraft));
     leaveCrop();
     focusRoot();
   };
 
   const resetCrop = () => {
-    setState((previous) => (previous ? setCrop(previous, null) : previous));
+    setState((previous) => setCrop(previous, null));
     setCropDraft({ x: 0, y: 0, width: doc.width, height: doc.height });
     focusRoot();
   };
 
   const doUndo = () => {
     if (textDraft) cancelText();
-    setState((previous) => (previous ? undo(previous) : previous));
+    setState(undo);
   };
-  const doRedo = () => setState((previous) => (previous ? redo(previous) : previous));
-  const doClear = () => setState((previous) => (previous ? clearMarks(previous) : previous));
+  const doRedo = () => setState(redo);
+  const doClear = () => setState(clearMarks);
 
   // ---- save / revert / cancel ----
 
   const save = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
     let current = state;
     const draft = textDraftRef.current;
     if (draft) {
@@ -380,40 +409,59 @@ function AnnotatorWorkspace({
       onCancel();
       return;
     }
+    busyRef.current = true;
     setBusy("saving");
     setError(null);
     try {
-      const result = await flattenAnnotationsToPng(image, current);
-      await onSave(result);
+      const result = await flattenAnnotationsToPng(image, current.doc);
+      await onSave({ ...result, originalDataUrl: imageDataUrl });
     } catch (saveError) {
       setError({ title: "Couldn't save the markup", message: plainErrorText(saveError, "The marked-up image couldn't be saved.") });
+    } finally {
+      busyRef.current = false;
       setBusy(null);
-      return;
     }
-    setBusy(null);
   };
 
   const revert = async () => {
-    if (busy || !onRevertToOriginal) return;
+    if (busyRef.current || !onRevertToOriginal) return;
+    busyRef.current = true;
     setBusy("reverting");
     setError(null);
     try {
       await onRevertToOriginal();
     } catch (revertError) {
       setError({ title: "Couldn't restore the original", message: plainErrorText(revertError, "The original image couldn't be restored.") });
+    } finally {
+      busyRef.current = false;
       setBusy(null);
-      return;
     }
-    setBusy(null);
   };
 
-  const requestCancel = () => {
-    if (busy) return;
-    if (dirty) {
-      setConfirmDiscard(true);
+  const requestCancel = async () => {
+    if (busyRef.current || confirmingDiscardRef.current) return;
+    if (!dirty) {
+      onCancel();
       return;
     }
-    onCancel();
+    confirmingDiscardRef.current = true;
+    const abort = new AbortController();
+    discardAbortRef.current = abort;
+    try {
+      const discard = await confirmDialog({
+        title: "Discard your markup?",
+        message: "Your unsaved annotations will be lost.",
+        confirmLabel: "Discard",
+        destructive: true,
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted) return;
+      if (discard) onCancel();
+      else focusRoot();
+    } finally {
+      confirmingDiscardRef.current = false;
+      if (discardAbortRef.current === abort) discardAbortRef.current = null;
+    }
   };
 
   // ---- keyboard ----
@@ -429,15 +477,11 @@ function AnnotatorWorkspace({
         cancelGesture();
         return;
       }
-      if (confirmDiscard) {
-        onCancel();
-        return;
-      }
       if (cropping) {
         leaveCrop();
         return;
       }
-      requestCancel();
+      void requestCancel();
       return;
     }
     if (mod && key === "z") {
@@ -506,9 +550,9 @@ function AnnotatorWorkspace({
     path.setAttribute("opacity", "1");
     head.setAttribute("fill", gesture.color);
     head.setAttribute("stroke", gesture.color);
-    head.setAttribute("stroke-width", String(Math.max(1, gesture.size * 0.5)));
+    head.setAttribute("stroke-width", String(arrowHeadStrokeWidth(gesture.size)));
     if (gesture.tool === "arrow") {
-      const geometry = arrowGeometry(gesture.anchor, gesture.current, gesture.size, bounds);
+      const geometry = arrowGeometry(gesture.anchor, gesture.current, gesture.size, layoutBounds);
       path.setAttribute("d", geometry.shaft);
       head.setAttribute("d", geometry.head);
       return;
@@ -520,7 +564,7 @@ function AnnotatorWorkspace({
 
   const eraseAt = (gesture: Extract<Gesture, { kind: "erase" }>, point: AnnotationPoint, m: ViewMapping) => {
     const candidates = doc.marks.filter((mark) => !gesture.ids.has(mark.id));
-    const hit = hitTestMarks(candidates, point, ERASER_SCREEN_TOLERANCE / m.scale, bounds, measure);
+    const hit = hitTestMarks(candidates, point, ERASER_SCREEN_TOLERANCE / m.scale, layoutBounds, measure);
     if (!hit) return;
     gesture.ids.add(hit.id);
     if (svgRef.current) findMarkNode(svgRef.current, hit.id)?.setAttribute("opacity", "0.2");
@@ -531,7 +575,6 @@ function AnnotatorWorkspace({
     const m = mapping();
     const raw = toNatural(event.clientX, event.clientY, m);
     const point = clampPoint(raw, cropping ? view : bounds);
-    setConfirmDiscard(false);
     setError(null);
 
     if (tool === "text") {
@@ -545,6 +588,7 @@ function AnnotatorWorkspace({
         value: "",
         color,
         fontSize: fontSizeForStroke(strokeWidthFor(strokePreset, bounds), bounds),
+        layoutBounds: bounds,
       });
       return;
     }
@@ -553,17 +597,16 @@ function AnnotatorWorkspace({
 
     if (tool === "callout") {
       const size = strokeWidthFor(strokePreset, bounds);
-      setState((previous) => previous
-        ? addMark(previous, {
-            id: createMarkId(),
-            kind: "callout",
-            at: point,
-            number: nextCalloutNumber(previous.doc),
-            radius: calloutRadiusForStroke(size, bounds),
-            color,
-            size,
-          })
-        : previous);
+      setState((previous) => addMark(previous, {
+        id: createMarkId(),
+        kind: "callout",
+        at: point,
+        number: nextCalloutNumber(previous.doc),
+        radius: calloutRadiusForStroke(size, bounds),
+        color,
+        size,
+        layoutBounds: bounds,
+      }));
       return;
     }
 
@@ -649,29 +692,25 @@ function AnnotatorWorkspace({
     const m = mapping();
     clearDraft();
     if (gesture.kind === "stroke") {
-      setState((previous) => previous
-        ? addMark(previous, { id: createMarkId(), kind: gesture.tool, points: gesture.points, color: gesture.color, size: gesture.size })
-        : previous);
+      setState((previous) => addMark(previous, { id: createMarkId(), kind: gesture.tool, points: gesture.points, color: gesture.color, size: gesture.size }));
       return;
     }
     if (gesture.kind === "shape") {
       const minimum = MIN_SHAPE_SCREEN_PX / m.scale;
       if (gesture.tool === "arrow") {
         if (Math.hypot(gesture.current.x - gesture.anchor.x, gesture.current.y - gesture.anchor.y) < minimum * 2) return;
-        setState((previous) => previous
-          ? addMark(previous, { id: createMarkId(), kind: "arrow", from: gesture.anchor, to: gesture.current, color: gesture.color, size: gesture.size })
-          : previous);
+        setState((previous) => addMark(previous, { id: createMarkId(), kind: "arrow", from: gesture.anchor, to: gesture.current, color: gesture.color, size: gesture.size }));
         return;
       }
       const rect = rectFromPoints(gesture.anchor, gesture.current);
       if (rect.width < minimum || rect.height < minimum) return;
-      setState((previous) => previous
-        ? addMark(previous, { id: createMarkId(), kind: gesture.tool as "rectangle" | "ellipse" | "blur", rect, color: gesture.color, size: gesture.size })
-        : previous);
+      const mark: BoxMark = { id: createMarkId(), kind: gesture.tool as BoxMark["kind"], rect, color: gesture.color, size: gesture.size };
+      if (mark.kind === "blur") mark.seed = createRedactionSeed();
+      setState((previous) => addMark(previous, mark));
       return;
     }
     if (gesture.kind === "erase") {
-      if (gesture.ids.size > 0) setState((previous) => (previous ? eraseMarks(previous, gesture.ids) : previous));
+      if (gesture.ids.size > 0) setState((previous) => eraseMarks(previous, gesture.ids));
       return;
     }
     if (gesture.kind === "crop") {
@@ -831,7 +870,7 @@ function AnnotatorWorkspace({
               {reverting ? "Reverting…" : "Revert to original"}
             </button>
           ) : null}
-          <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" disabled={Boolean(busy)} onClick={requestCancel}>
+          <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" disabled={Boolean(busy)} onClick={() => void requestCancel()}>
             Cancel
           </button>
           <button
@@ -859,23 +898,6 @@ function AnnotatorWorkspace({
           <button type="button" className="kit-btn kit-btn-primary" data-size="sm" onClick={applyCrop}>
             Apply crop
           </button>
-        </div>
-      ) : null}
-      {confirmDiscard ? (
-        <div className="shrink-0 px-2 pt-2">
-          <Banner
-            layout="inline"
-            model={{
-              id: "annotator-discard",
-              tone: "warning",
-              title: "Discard your markup?",
-              detail: "The image stays as it was. Press Esc again to discard.",
-              actions: [
-                { label: "Discard", onClick: onCancel },
-                { label: "Keep editing", variant: "secondary", onClick: () => { setConfirmDiscard(false); focusRoot(); } },
-              ],
-            }}
-          />
         </div>
       ) : null}
       {error ? (
@@ -920,10 +942,9 @@ function AnnotatorWorkspace({
           <g clipPath={cropping ? undefined : `url(#${instanceId}-bounds)`}>
             <MarksLayer
               marks={doc.marks}
-              bounds={bounds}
+              bounds={layoutBounds}
               measure={measure}
-              mosaicUrl={mosaicUrl}
-              doc={doc}
+              redactionFor={redactionFor}
               instanceId={instanceId}
             />
             <path ref={draftPathRef} fill="none" strokeLinecap="round" strokeLinejoin="round" pointerEvents="none" />
@@ -953,13 +974,8 @@ function AnnotatorWorkspace({
               // The label owns its keys: tool letters, undo and Escape never reach
               // the annotator or the preview dialog while typing.
               event.stopPropagation();
-              if (event.key === "Escape") {
-                event.preventDefault();
-                commitText();
-                focusRoot();
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey) {
+              // Escape or Enter finishes the label; Shift+Enter adds a line.
+              if (event.key === "Escape" || (event.key === "Enter" && !event.shiftKey)) {
                 event.preventDefault();
                 commitText();
                 focusRoot();
@@ -976,250 +992,9 @@ function AnnotatorWorkspace({
   );
 }
 
-function findMarkNode(svg: SVGSVGElement, id: string): Element | null {
-  for (const node of svg.querySelectorAll("[data-mark-id]")) if (node.getAttribute("data-mark-id") === id) return node;
-  return null;
-}
-
 function textMarkFromDraft(draft: TextDraft): AnnotationMark | null {
   const text = draft.value.replace(/\s+$/, "");
   if (!text.trim()) return null;
-  return { id: createMarkId(), kind: "text", at: draft.at, text, fontSize: draft.fontSize, color: draft.color, size: 0 };
-}
-
-function cursorFor(tool: AnnotationTool): string {
-  switch (tool) {
-    case "text":
-      return "text";
-    case "eraser":
-      return "cell";
-    default:
-      return "crosshair";
-  }
-}
-
-function cropHandleAt(rect: AnnotationRect, point: AnnotationPoint, tolerance: number): CropHandle | null {
-  const left = Math.abs(point.x - rect.x) <= tolerance;
-  const right = Math.abs(point.x - (rect.x + rect.width)) <= tolerance;
-  const top = Math.abs(point.y - rect.y) <= tolerance;
-  const bottom = Math.abs(point.y - (rect.y + rect.height)) <= tolerance;
-  const withinX = point.x >= rect.x - tolerance && point.x <= rect.x + rect.width + tolerance;
-  const withinY = point.y >= rect.y - tolerance && point.y <= rect.y + rect.height + tolerance;
-  if (!withinX || !withinY) return null;
-  const vertical = top ? "n" : bottom ? "s" : "";
-  const horizontal = left ? "w" : right ? "e" : "";
-  const handle = `${vertical}${horizontal}`;
-  if (handle) return handle as CropHandle;
-  return "move";
-}
-
-const CropOverlay = memo(function CropOverlay({
-  rect,
-  doc,
-  handleSize,
-}: {
-  rect: AnnotationRect;
-  doc: AnnotationDocument;
-  handleSize: number;
-}) {
-  const stroke = Math.max(1, handleSize / 6);
-  const corners: Array<{ id: CropHandle; x: number; y: number }> = [
-    { id: "nw", x: rect.x, y: rect.y },
-    { id: "ne", x: rect.x + rect.width, y: rect.y },
-    { id: "sw", x: rect.x, y: rect.y + rect.height },
-    { id: "se", x: rect.x + rect.width, y: rect.y + rect.height },
-    { id: "n", x: rect.x + rect.width / 2, y: rect.y },
-    { id: "s", x: rect.x + rect.width / 2, y: rect.y + rect.height },
-    { id: "w", x: rect.x, y: rect.y + rect.height / 2 },
-    { id: "e", x: rect.x + rect.width, y: rect.y + rect.height / 2 },
-  ];
-  return (
-    <g pointerEvents="none" data-testid="annotator-crop-overlay">
-      <path
-        d={`M0 0H${doc.width}V${doc.height}H0Z M${rect.x} ${rect.y}V${rect.y + rect.height}H${rect.x + rect.width}V${rect.y}Z`}
-        fill="rgba(0,0,0,0.55)"
-        fillRule="evenodd"
-      />
-      <rect x={rect.x} y={rect.y} width={rect.width} height={rect.height} fill="none" stroke="white" strokeWidth={stroke} />
-      {[1, 2].map((i) => (
-        <g key={i} stroke="rgba(255,255,255,0.35)" strokeWidth={stroke * 0.6}>
-          <line x1={rect.x + (rect.width * i) / 3} y1={rect.y} x2={rect.x + (rect.width * i) / 3} y2={rect.y + rect.height} />
-          <line x1={rect.x} y1={rect.y + (rect.height * i) / 3} x2={rect.x + rect.width} y2={rect.y + (rect.height * i) / 3} />
-        </g>
-      ))}
-      {corners.map((corner) => (
-        <rect
-          key={corner.id}
-          x={corner.x - handleSize / 2}
-          y={corner.y - handleSize / 2}
-          width={handleSize}
-          height={handleSize}
-          rx={handleSize / 4}
-          fill="white"
-          stroke="rgba(0,0,0,0.6)"
-          strokeWidth={stroke * 0.6}
-        />
-      ))}
-    </g>
-  );
-});
-
-const MarksLayer = memo(function MarksLayer({
-  marks,
-  bounds,
-  measure,
-  mosaicUrl,
-  doc,
-  instanceId,
-}: {
-  marks: readonly AnnotationMark[];
-  bounds: AnnotationRect;
-  measure: TextMeasure;
-  mosaicUrl: string | null;
-  doc: AnnotationDocument;
-  instanceId: string;
-}) {
-  const block = mosaicBlockSize(doc);
-  return (
-    <>
-      {marks.map((mark) => (
-        <MarkShape
-          key={mark.id}
-          mark={mark}
-          bounds={bounds}
-          measure={measure}
-          mosaicUrl={mosaicUrl}
-          block={block}
-          doc={doc}
-          instanceId={instanceId}
-        />
-      ))}
-    </>
-  );
-});
-
-function MarkShape({
-  mark,
-  bounds,
-  measure,
-  mosaicUrl,
-  block,
-  doc,
-  instanceId,
-}: {
-  mark: AnnotationMark;
-  bounds: AnnotationRect;
-  measure: TextMeasure;
-  mosaicUrl: string | null;
-  block: number;
-  doc: AnnotationDocument;
-  instanceId: string;
-}) {
-  switch (mark.kind) {
-    case "pen":
-    case "highlighter":
-      return (
-        <path
-          data-mark-id={mark.id}
-          d={smoothStrokePath(mark.points)}
-          fill="none"
-          stroke={mark.color}
-          strokeWidth={mark.kind === "highlighter" ? highlighterWidth(mark.size) : mark.size}
-          strokeOpacity={mark.kind === "highlighter" ? HIGHLIGHTER_OPACITY : undefined}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      );
-    case "arrow": {
-      const geometry = arrowGeometry(mark.from, mark.to, mark.size, bounds);
-      return (
-        <g data-mark-id={mark.id} stroke={mark.color} strokeLinecap="round" strokeLinejoin="round">
-          <path d={geometry.shaft} fill="none" strokeWidth={mark.size} />
-          <path d={geometry.head} fill={mark.color} strokeWidth={Math.max(1, mark.size * 0.5)} />
-        </g>
-      );
-    }
-    case "rectangle":
-      return (
-        <path data-mark-id={mark.id} d={rectanglePath(mark.rect, mark.size)} fill="none" stroke={mark.color} strokeWidth={mark.size} strokeLinejoin="round" />
-      );
-    case "ellipse":
-      return <path data-mark-id={mark.id} d={ellipsePath(mark.rect)} fill="none" stroke={mark.color} strokeWidth={mark.size} />;
-    case "blur": {
-      const clipId = `${instanceId}-blur-${mark.id}`;
-      const { rect } = mark;
-      if (!mosaicUrl) {
-        return <rect data-mark-id={mark.id} x={rect.x} y={rect.y} width={rect.width} height={rect.height} fill="rgba(60,60,64,0.96)" />;
-      }
-      const cols = Math.ceil(doc.width / block);
-      const rows = Math.ceil(doc.height / block);
-      return (
-        <g data-mark-id={mark.id}>
-          <clipPath id={clipId}>
-            <rect x={rect.x} y={rect.y} width={rect.width} height={rect.height} />
-          </clipPath>
-          <image
-            href={mosaicUrl}
-            x={0}
-            y={0}
-            width={cols * block}
-            height={rows * block}
-            preserveAspectRatio="none"
-            clipPath={`url(#${clipId})`}
-            style={{ imageRendering: "pixelated" }}
-          />
-        </g>
-      );
-    }
-    case "text": {
-      const layout = layoutTextLabel(mark, bounds, measure);
-      return (
-        <text
-          data-mark-id={mark.id}
-          x={layout.x}
-          y={layout.y}
-          fill={mark.color}
-          stroke={contrastColor(mark.color)}
-          strokeWidth={layout.outline * 2}
-          strokeLinejoin="round"
-          paintOrder="stroke"
-          style={{ font: annotationFont(mark.fontSize), whiteSpace: "pre" }}
-        >
-          {layout.lines.map((line, index) => (
-            <tspan key={index} x={layout.x} y={layout.y + index * layout.lineHeight}>
-              {line || " "}
-            </tspan>
-          ))}
-        </text>
-      );
-    }
-    case "callout": {
-      const center = calloutCenter(mark, bounds);
-      const label = String(mark.number);
-      const fontSize = mark.radius * (label.length > 1 ? 1.0 : 1.2);
-      const textColor = contrastColor(mark.color);
-      return (
-        <g data-mark-id={mark.id}>
-          <circle
-            cx={center.x}
-            cy={center.y}
-            r={mark.radius}
-            fill={mark.color}
-            stroke={textColor === "#FFFFFF" ? "rgba(255,255,255,0.92)" : "rgba(17,17,17,0.85)"}
-            strokeWidth={Math.max(1.5, mark.radius * 0.14)}
-          />
-          <text
-            x={center.x}
-            y={center.y + fontSize * 0.04}
-            fill={textColor}
-            textAnchor="middle"
-            dominantBaseline="central"
-            style={{ font: annotationFont(fontSize) }}
-          >
-            {label}
-          </text>
-        </g>
-      );
-    }
-  }
+  const { at, fontSize, color, layoutBounds } = draft;
+  return { id: createMarkId(), kind: "text", at, text, fontSize, color, size: 0, layoutBounds };
 }

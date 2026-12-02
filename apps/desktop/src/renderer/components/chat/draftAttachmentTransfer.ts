@@ -209,10 +209,9 @@ export function useDraftAttachmentTransfer(args: {
   setAttachments: Dispatch<SetStateAction<AgentChatFileRef[]>>;
   /**
    * Puts each moved attachment (by its old path) in place, keeping its stable
-   * draft id and its spot in the list and the text. Without it the list is
-   * mapped with `setAttachments`.
+   * draft id and its spot in the list and the text.
    */
-  replaceAttachmentPaths?: (moved: ReadonlyMap<string, AgentChatFileRef>) => void;
+  replaceAttachmentPaths: (moved: ReadonlyMap<string, AgentChatFileRef>) => void;
   attachmentOwnerBindingRef: MutableRefObject<OpenProjectBinding | null>;
   getLinkedVisualAttachmentPaths: () => ReadonlySet<string>;
   visualContextCount: number;
@@ -390,13 +389,7 @@ export function useDraftAttachmentTransfer(args: {
           transferred[index]!,
         ]),
       );
-      if (replaceAttachmentPaths) {
-        replaceAttachmentPaths(transferredPaths);
-      } else {
-        setAttachments((currentAttachments) => currentAttachments.map(
-          (attachment) => transferredPaths.get(attachment.path) ?? attachment,
-        ));
-      }
+      replaceAttachmentPaths(transferredPaths);
       attachmentOwnerMachineIdRef.current = currentMachine.id;
       attachmentOwnerBindingRef.current = currentMachine.binding;
       setPending(false);

@@ -470,21 +470,22 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
       )
     )
 
-    let restore = await workChatRestoreDraftAttachments(entry, for: draftKey) { ref, id in
+    let restore = try await workChatRestoreDraftAttachments(entry, for: draftKey) { ref, id in
       WorkChatInputAttachment(id: id, filename: ref.path, kind: workChatAttachmentRefKind(ref), hostRef: ref, state: .ready)
     }
     XCTAssertEqual(restore.attachments.map(\.id), tray.map(\.id))
     XCTAssertEqual(restore.attachments[1].uploadData, Data("b-bytes".utf8), "the un-uploaded slot comes back from the cache")
-    XCTAssertTrue(restore.droppedIds.isEmpty)
+    XCTAssertFalse(restore.hasUnresolvedRefs)
     XCTAssertEqual(restore.renumberedText(text), text)
   }
 
-  /// One lost host ref costs one slot, never the set: the failed ref comes
-  /// back from its OWN cached bytes by id, a slot with no copy anywhere is
-  /// dropped, and the text's tokens are renumbered around it so the image
-  /// after it keeps pointing at itself.
+  /// A failed host ref never deletes a slot. It comes back from its OWN
+  /// cached bytes by id; with no cached copy (the phone is offline, the host
+  /// asleep) it comes back as a ref-only tile and `hasUnresolvedRefs` is set,
+  /// so the composer's autosave keeps the ref for when the host answers. Only
+  /// a slot saved nowhere is dropped, and the text is renumbered around it.
   @MainActor
-  func testOneFailedRefFallsBackToItsOwnCacheAndAMissingSlotRenumbersTheText() async throws {
+  func testAnUnresolvedRefIsKeptAndOnlyASlotSavedNowhereIsDropped() async throws {
     let draftKey = key()
     defer { WorkComposerDraftStore.clear(draftKey) }
 
@@ -509,24 +510,70 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
       hostRef: AgentChatFileRef(path: "/live/3.jpg", type: "image"),
       state: .ready
     )
-    let text = "a [Image #1] b [Image #2] c [Image #3]"
-    workChatPersistComposerAttachments([first, second, third], text: text, for: draftKey)
+    // Not uploaded and over the cache's cap: named in the order, saved nowhere.
+    let fourth = WorkChatInputAttachment(
+      uploadData: Data(count: WorkComposerDraftAttachmentCache.maxBytesPerKey + 1),
+      filename: "4.jpg",
+      kind: .image,
+      state: .ready
+    )
+    let text = "a [Image #1] b [Image #2] c [Image #3] d [Image #4]"
+    workChatPersistComposerAttachments([first, second, third, fourth], text: text, for: draftKey)
     let entry = try XCTUnwrap(WorkComposerDraftStore.loadEntry(draftKey))
 
-    let restore = await workChatRestoreDraftAttachments(entry, for: draftKey) { ref, id in
-      guard ref.path.hasPrefix("/live/") else {
-        throw NSError(domain: "ADE", code: 28, userInfo: [NSLocalizedDescriptionKey: "host lost it"])
-      }
+    let restore = try await workChatRestoreDraftAttachments(entry, for: draftKey) { ref, id in
+      guard ref.path.hasPrefix("/live/") else { throw URLError(.notConnectedToInternet) }
       return WorkChatInputAttachment(id: id, filename: "3.jpg", kind: .image, hostRef: ref, state: .ready)
     }
 
-    XCTAssertEqual(restore.attachments.map(\.id), [first.id, third.id])
-    XCTAssertEqual(restore.attachments.first?.uploadData, Data("first".utf8))
-    XCTAssertNil(restore.attachments.first?.hostRef, "a cache fallback uploads again")
-    XCTAssertEqual(restore.attachments.last?.hostRef?.path, "/live/3.jpg")
-    XCTAssertEqual(restore.fellBackIds, [first.id])
-    XCTAssertEqual(restore.droppedIds, [second.id])
-    XCTAssertEqual(restore.renumberedText(text), "a [Image #1] b  c [Image #2]")
+    XCTAssertEqual(restore.attachments.map(\.id), [first.id, second.id, third.id])
+    XCTAssertTrue(restore.hasUnresolvedRefs)
+    XCTAssertEqual(restore.attachments[0].uploadData, Data("first".utf8))
+    XCTAssertNil(restore.attachments[0].hostRef, "a cache fallback uploads again")
+    XCTAssertEqual(restore.attachments[1].hostRef?.path, "/gone/2.jpg", "the unreachable ref is kept, not dropped")
+    XCTAssertEqual(restore.attachments[1].kind, .image)
+    XCTAssertEqual(restore.attachments[2].hostRef?.path, "/live/3.jpg")
+    XCTAssertEqual(restore.renumberedText(text), "a [Image #1] b [Image #2] c [Image #3] d ")
+
+    // The composer's next autosave writes the restored tray; the unreachable
+    // ref must still be in the stored draft afterwards, under its id.
+    workChatPersistComposerAttachments(restore.attachments, text: restore.renumberedText(text), for: draftKey)
+    let saved = try XCTUnwrap(WorkComposerDraftStore.loadEntry(draftKey))
+    XCTAssertEqual(saved.attachmentOrder, [first.id, second.id, third.id].map(\.uuidString))
+    XCTAssertTrue(saved.attachmentIds.contains(second.id.uuidString))
+    XCTAssertTrue(saved.attachments.contains { $0.path == "/gone/2.jpg" })
+  }
+
+  /// A restore cancelled mid-fetch (a tab switch) must stop, not count the
+  /// slot and every slot after it as lost. A cancelled fetch often surfaces
+  /// as a transport error rather than `CancellationError`; the task's own
+  /// cancellation decides.
+  @MainActor
+  func testACancelledRestorePropagatesCancellationInsteadOfDroppingSlots() async throws {
+    let draftKey = key()
+    defer { WorkComposerDraftStore.clear(draftKey) }
+    let refOnly = WorkChatInputAttachment(
+      filename: "1.jpg",
+      kind: .image,
+      hostRef: AgentChatFileRef(path: "/slow/1.jpg", type: "image"),
+      state: .ready
+    )
+    workChatPersistComposerAttachments([refOnly], text: "see [Image #1]", for: draftKey)
+    let entry = try XCTUnwrap(WorkComposerDraftStore.loadEntry(draftKey))
+
+    let task = Task { @MainActor in
+      try await workChatRestoreDraftAttachments(entry, for: draftKey) { _, _ in
+        withUnsafeCurrentTask { $0?.cancel() }
+        throw URLError(.cancelled)
+      }
+    }
+    do {
+      let restore = try await task.value
+      XCTFail("a cancelled restore returned \(restore.attachments.count) tiles instead of throwing")
+    } catch {
+      XCTAssertTrue(error is CancellationError, "got \(error)")
+    }
+    XCTAssertEqual(WorkComposerDraftStore.loadEntry(draftKey), entry, "the stored draft is untouched")
   }
 
   /// Annotating replaces the bytes under the SAME id and slot, drops the
@@ -565,7 +612,8 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
     XCTAssertNil(annotated[1].hostRef)
     XCTAssertNil(uploads.ref(for: id), "the stale upload is released so the new bytes upload")
     XCTAssertNotEqual(annotated[1].uploadData, originalBytes)
-    XCTAssertEqual(annotated[1].filename, "shot.jpg")
+    XCTAssertEqual(annotated[1].filename, "shot.png", "annotations save as lossless PNG")
+    XCTAssertEqual(annotated[1].mimeType, "image/png")
     XCTAssertTrue(annotated[1].isReady)
     XCTAssertNotEqual(
       workChatAttachmentSignature(annotated),

@@ -17,10 +17,10 @@ import { fgTint } from "../lanes/laneDesignTokens";
 import { ChatInlineAudio } from "./ChatInlineMedia";
 import { isInlineAudioAttachment } from "./chatInlineMediaUtils";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
-import type {
-  ChatAttachmentAnnotateCallbacks,
-  ChatAttachmentAnnotateResult,
-  ChatAttachmentAnnotateTarget,
+import {
+  annotationCallbacksFor,
+  type ChatAttachmentAnnotateCallbacks,
+  type ChatAttachmentAnnotationHandlers,
 } from "./chatAttachmentAnnotationTypes";
 /**
  * The preview popup pulls in the whole Files viewer platform — Monaco, the PDF
@@ -898,12 +898,8 @@ type ChatAttachmentTrayProps = {
    * its open preview popup) mounted instead of remounting it mid-save.
    */
   attachmentDraftIds?: readonly string[];
-  /** Re-stage a marked-up image onto the same attachment. Set: image previews offer Annotate. */
-  onAnnotateAttachment?: (target: ChatAttachmentAnnotateTarget, result: ChatAttachmentAnnotateResult) => Promise<void>;
-  /** Put an attachment's pre-markup bytes back. */
-  onRevertAttachmentAnnotation?: (target: ChatAttachmentAnnotateTarget) => Promise<void>;
-  /** True when the attachment has pre-markup bytes to go back to. */
-  canRevertAttachmentAnnotation?: (target: ChatAttachmentAnnotateTarget) => boolean;
+  /** Save, revert and can-revert for marked-up images. Set: image previews offer Annotate. */
+  annotationHandlers?: ChatAttachmentAnnotationHandlers | null;
   className?: string;
 };
 
@@ -925,9 +921,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
   highlightedPath = null,
   onHoverAttachment,
   attachmentDraftIds,
-  onAnnotateAttachment,
-  onRevertAttachmentAnnotation,
-  canRevertAttachmentAnnotation,
+  annotationHandlers = null,
   className,
 }, ref) {
   if (!attachments.length && !contextAttachments.length && !pendingImageAttachments.length) return null;
@@ -941,6 +935,10 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
       chipTone = "border-[color:color-mix(in_srgb,var(--chat-accent)_22%,transparent)] bg-[color:color-mix(in_srgb,var(--chat-accent)_10%,transparent)] text-fg/82";
       break;
   }
+
+  // An id array out of step with `attachments` (mid re-stage) would key a tile
+  // or aim an edit at the wrong attachment; fall back to paths until it lines up.
+  const draftIdsAligned = attachmentDraftIds?.length === attachments.length;
 
   return (
     <div
@@ -967,7 +965,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
         />
       ))}
       {attachments.map((attachment, index) => {
-        const draftId = attachmentDraftIds?.[index] ?? null;
+        const draftId = draftIdsAligned ? attachmentDraftIds?.[index] ?? null : null;
         const itemKey = draftId ?? attachment.path;
         const highlighted = highlightedPath === attachment.path;
         const onHoverChange = onHoverAttachment
@@ -997,16 +995,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
           );
         }
         if (attachment.type === "image") {
-          const target: ChatAttachmentAnnotateTarget = { id: draftId, path: attachment.path };
-          const annotation: ChatAttachmentAnnotateCallbacks | null = onAnnotateAttachment
-            ? {
-                onSave: (result) => onAnnotateAttachment(target, result),
-                canRevertToOriginal: canRevertAttachmentAnnotation?.(target) ?? false,
-                onRevertToOriginal: onRevertAttachmentAnnotation
-                  ? () => onRevertAttachmentAnnotation(target)
-                  : undefined,
-              }
-            : null;
+          const annotation = annotationCallbacksFor(annotationHandlers, { id: draftId, path: attachment.path });
           return (
             <ImageAttachmentPreview
               key={itemKey}

@@ -233,10 +233,10 @@ import {
   removeChipWithTrailingSpace,
   updatePendingAttachmentChipNode,
 } from "./composerPendingAttachmentChip";
-import type {
-  ChatAttachmentAnnotateCallbacks,
-  ChatAttachmentAnnotateResult,
-  ChatAttachmentAnnotateTarget,
+import {
+  annotationCallbacksFor,
+  type ChatAttachmentAnnotateCallbacks,
+  type ChatAttachmentAnnotationHandlers,
 } from "./chatAttachmentAnnotationTypes";
 import { ComposerMachineChipPopover } from "./MachineChipCard";
 import { ADE_CLOUD_NAME, CloudMark } from "../remoteTargets/cloudBrand";
@@ -2579,9 +2579,7 @@ function AgentChatComposerImpl({
   onPromptHistoryNavigate,
   attachments,
   attachmentDraftIds,
-  onAnnotateAttachment,
-  onRevertAttachmentAnnotation,
-  canRevertAttachmentAnnotation,
+  annotationHandlers,
   composerMachineBinding = null,
   composerMachineLabel = null,
   scheduledSendContext = null,
@@ -2861,11 +2859,11 @@ function AgentChatComposerImpl({
    * out of step: chips fall back to the path.
    */
   attachmentDraftIds?: readonly string[];
-  /** Save an annotated image over the same attachment (same id, same spot). */
-  onAnnotateAttachment?: (target: ChatAttachmentAnnotateTarget, result: ChatAttachmentAnnotateResult) => Promise<void>;
-  /** Put the attachment back to the picture it had before any annotation. */
-  onRevertAttachmentAnnotation?: (target: ChatAttachmentAnnotateTarget) => Promise<void>;
-  canRevertAttachmentAnnotation?: (target: ChatAttachmentAnnotateTarget) => boolean;
+  /**
+   * Save an annotated image over the same attachment (same id, same spot),
+   * and put it back to the picture it had before any annotation.
+   */
+  annotationHandlers?: ChatAttachmentAnnotationHandlers | null;
   /** Effective runtime owning this composer and its prompt stashes. */
   composerMachineBinding?: OpenProjectBinding | null;
   /**
@@ -5718,21 +5716,6 @@ function AgentChatComposerImpl({
   };
 
   /**
-   * Keep the editor's attachment chips in step with the tray. Returns true when
-   * the serialized draft may have changed.
-   *
-   *  1. A chip whose attachment left the tray leaves with it; every other chip
-   *     takes its attachment's current number (removing Image 1 renumbers the
-   *     old Image 2 chip in place).
-   *  2. A plain-text token whose attachment exists becomes a chip — a restored
-   *     draft, a pasted token. One with no such attachment stays text.
-   *  3. Queued chips whose attachment has landed are inserted.
-   *  4. Uploading tokens take their pending record's state; one whose record
-   *     is gone (removed, cancelled) leaves, unless its chip is still queued.
-   *     A placeholder in the text (a draft rebuilt mid-upload) becomes the
-   *     uploading token again while its record lives, and goes otherwise.
-   */
-  /**
    * Step 1 alone: each attachment chip follows its attachment by id (its path
    * when it has no id), taking the current number, path and thumbnail; a chip
    * whose attachment left goes. Returns true when the serialized draft changed.
@@ -5761,6 +5744,21 @@ function AgentChatComposerImpl({
     return changed;
   }, [updateAttachmentChipNode]);
 
+  /**
+   * Keep the editor's attachment chips in step with the tray. Returns true when
+   * the serialized draft may have changed.
+   *
+   *  1. A chip whose attachment left the tray leaves with it; every other chip
+   *     takes its attachment's current number (removing Image 1 renumbers the
+   *     old Image 2 chip in place).
+   *  2. A plain-text token whose attachment exists becomes a chip — a restored
+   *     draft, a pasted token. One with no such attachment stays text.
+   *  3. Queued chips whose attachment has landed are inserted.
+   *  4. Uploading tokens take their pending record's state; one whose record
+   *     is gone (removed, cancelled) leaves, unless its chip is still queued.
+   *     A placeholder in the text (a draft rebuilt mid-upload) becomes the
+   *     uploading token again while its record lives, and goes otherwise.
+   */
   const reconcileAttachmentChipsInEditor = useCallback((editor: HTMLElement): boolean => {
     const current = attachmentsRef.current;
     const ids = attachmentChipIdsRef.current;
@@ -9582,16 +9580,11 @@ function AgentChatComposerImpl({
     };
   }, [attachmentChipPreview, attachments, chipIds, imagePreviewUrls]);
   const attachmentPreviewAnnotation = useMemo((): ChatAttachmentAnnotateCallbacks | null => {
-    if (!attachmentPreviewTarget || !onAnnotateAttachment) return null;
+    if (!attachmentPreviewTarget || !annotationHandlers) return null;
     const attachment = attachments.find((entry) => entry.path === attachmentPreviewTarget.path);
     if (!attachment || attachment.type !== "image") return null;
-    const target: ChatAttachmentAnnotateTarget = { id: attachmentPreviewTarget.id, path: attachmentPreviewTarget.path };
-    return {
-      onSave: (result) => onAnnotateAttachment(target, result),
-      canRevertToOriginal: canRevertAttachmentAnnotation?.(target) ?? false,
-      ...(onRevertAttachmentAnnotation ? { onRevertToOriginal: () => onRevertAttachmentAnnotation(target) } : {}),
-    };
-  }, [attachmentPreviewTarget, attachments, canRevertAttachmentAnnotation, onAnnotateAttachment, onRevertAttachmentAnnotation]);
+    return annotationCallbacksFor(annotationHandlers, { id: attachmentPreviewTarget.id, path: attachmentPreviewTarget.path });
+  }, [annotationHandlers, attachmentPreviewTarget, attachments]);
   const attachmentPreviewDialog = useMemo(() => (
     <ChatAttachmentPreviewDialog
       target={attachmentPreviewTarget}
@@ -10085,9 +10078,7 @@ function AgentChatComposerImpl({
               ref={attachmentTrayRef}
               attachments={attachments}
               attachmentDraftIds={attachmentDraftIds}
-              onAnnotateAttachment={onAnnotateAttachment}
-              onRevertAttachmentAnnotation={onRevertAttachmentAnnotation}
-              canRevertAttachmentAnnotation={canRevertAttachmentAnnotation}
+              annotationHandlers={annotationHandlers}
               contextAttachments={contextAttachments}
               pendingImageAttachments={pendingImageAttachments}
               imagePreviewUrls={imagePreviewUrls}

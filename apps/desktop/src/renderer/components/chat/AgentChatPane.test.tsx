@@ -9634,6 +9634,51 @@ describe("AgentChatPane draft image attachments keep their place", () => {
     }
   });
 
+  it("brings back the newer draft, not the older saved copy, when storage fills after a save", async () => {
+    const first = buildSession("session-1", { title: "First chat", lastActivityAt: "2026-03-24T05:57:45.700Z" });
+    const second = buildSession("session-2", { title: "Second chat", lastActivityAt: "2026-03-24T05:57:45.600Z" });
+    installAdeMocks({ sessions: [first, second] });
+    seedDrawerStore();
+    const savedForFirst = () => {
+      const key = Object.keys(window.localStorage).find((entry) => entry.startsWith("ade.chat.composerDraft") && entry.includes("session-1"));
+      return key ? readSaved(key) : null;
+    };
+    renderTabbedPane(first);
+    const firstTab = await screen.findByRole("button", { name: /First chat/i });
+    const secondTab = await screen.findByRole("button", { name: /Second chat/i });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Old words" } });
+    // The first save lands.
+    await waitFor(() => expect(savedForFirst()?.text).toBe("Old words"));
+
+    // Then the disk fills: later edits stay in the pane only.
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("ade.chat.composerDraft")) throw new DOMException("quota", "QuotaExceededError");
+      realSetItem.call(this, key, value);
+    });
+    try {
+      addToDraft({ sessionId: "session-1" }, { path: SHOT, type: "image" });
+      fireEvent.change(await screen.findByRole("textbox"), { target: { value: "New words [Image #1]" } });
+      await waitFor(() => expect(attachmentChips()).toHaveLength(1));
+
+      fireEvent.click(secondTab);
+      await waitFor(() => expect(attachmentChips()).toHaveLength(0));
+      fireEvent.click(firstTab);
+
+      await waitFor(() => {
+        const chips = attachmentChips();
+        expect(chips).toHaveLength(1);
+        expect(chips[0]!.dataset.composerAttachmentPath).toBe(SHOT);
+        expect(chips[0]!.parentElement?.textContent).toContain("New words");
+      });
+      expect(screen.getByRole("textbox").textContent).not.toContain("Old words");
+      // The older copy is still what storage holds: the restore came from memory.
+      expect(savedForFirst()?.text).toBe("Old words");
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
   it("annotates an attached image on the chat's machine in place and reverts it under the same id", async () => {
     if (typeof Blob.prototype.arrayBuffer !== "function") {
       // jsdom's Blob predates arrayBuffer; staging the flattened picture reads it.

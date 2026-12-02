@@ -186,21 +186,13 @@ export function renumberAttachmentTokens(
   previous: readonly LabelableAttachment[],
   next: readonly LabelableAttachment[],
 ): string {
-  const tokens = parseAttachmentTokens(text);
-  if (!tokens.length) return text;
-  const nextLabels = labelAttachments(next);
-  const nextIndexByPath = new Map(next.map((attachment, index) => [attachment.path, index]));
-  let out = "";
-  let cursor = 0;
-  for (const token of tokens) {
+  if (!parseAttachmentTokens(text).length) return text;
+  const nextIndexByPath = indexByPath(next);
+  return rewriteAttachmentTokens(text, next, (token) => {
     const previousAttachment = resolveAttachmentToken(previous, token);
-    if (!previousAttachment) continue;
-    const nextIndex = nextIndexByPath.get(previousAttachment.path);
-    out += text.slice(cursor, token.start);
-    if (nextIndex != null) out += nextLabels[nextIndex]!.token;
-    cursor = token.end;
-  }
-  return out + text.slice(cursor);
+    if (!previousAttachment) return undefined;
+    return nextIndexByPath.get(previousAttachment.path) ?? null;
+  });
 }
 
 /**
@@ -248,6 +240,32 @@ export function normalizeAttachmentOrdinalIds(value: unknown): AttachmentOrdinal
   return { image: read(record.image), file: read(record.file) };
 }
 
+/** First index of each path in `attachments`. */
+function indexByPath(attachments: readonly LabelableAttachment[]): Map<string, number> {
+  const out = new Map<string, number>();
+  attachments.forEach((attachment, index) => {
+    if (!out.has(attachment.path)) out.set(attachment.path, index);
+  });
+  return out;
+}
+
+/** First index of each non-empty id in `ids`, ignoring ids past the end of `attachments`. */
+function indexByIds(
+  attachments: readonly LabelableAttachment[],
+  ids: readonly (string | null | undefined)[],
+): Map<string, number> {
+  const out = new Map<string, number>();
+  ids.forEach((id, index) => {
+    if (typeof id === "string" && id.length && index < attachments.length && !out.has(id)) out.set(id, index);
+  });
+  return out;
+}
+
+/**
+ * Rewrites each token in `text` to the label of `next[nextIndexOf(token)]`.
+ * `nextIndexOf` returns `undefined` for a token that named nothing before (it
+ * stays as typed) and `null` for one whose attachment left (it is dropped).
+ */
 function rewriteAttachmentTokens(
   text: string,
   next: readonly LabelableAttachment[],
@@ -283,14 +301,8 @@ export function renumberAttachmentTokensByIds(
   nextIds: readonly (string | null | undefined)[],
 ): string {
   if (!parseAttachmentTokens(text).length) return text;
-  const nextIndexById = new Map<string, number>();
-  nextIds.forEach((id, index) => {
-    if (typeof id === "string" && id.length && index < next.length && !nextIndexById.has(id)) nextIndexById.set(id, index);
-  });
-  const nextIndexByPath = new Map<string, number>();
-  next.forEach((attachment, index) => {
-    if (!nextIndexByPath.has(attachment.path)) nextIndexByPath.set(attachment.path, index);
-  });
+  const nextIndexById = indexByIds(next, nextIds);
+  const nextIndexByPath = indexByPath(next);
   return rewriteAttachmentTokens(text, next, (token) => {
     const previousIndex = attachmentIndexForOrdinal(previous, token.kind, token.ordinal);
     if (previousIndex < 0) return undefined;
@@ -317,10 +329,7 @@ export function remapAttachmentTokensByOrdinalMap(
   nextIds: readonly (string | null | undefined)[],
 ): string {
   if (!parseAttachmentTokens(text).length) return text;
-  const nextIndexById = new Map<string, number>();
-  nextIds.forEach((id, index) => {
-    if (typeof id === "string" && id.length && index < next.length && !nextIndexById.has(id)) nextIndexById.set(id, index);
-  });
+  const nextIndexById = indexByIds(next, nextIds);
   return rewriteAttachmentTokens(text, next, (token) => {
     const id = ordinalIds[token.kind][token.ordinal];
     if (!id) return undefined;
