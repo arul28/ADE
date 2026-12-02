@@ -5096,13 +5096,27 @@ export function createPrService({
       blockingConflict: block,
       blockingConflicts: [block],
     });
-    if (
-      projectRepo
-      && (
-        projectRepo.owner.toLowerCase() !== repo.owner.toLowerCase()
-        || projectRepo.name.toLowerCase() !== repo.name.toLowerCase()
-      )
-    ) {
+    const sameRepoName = (a: GitHubRepoRef, b: GitHubRepoRef): boolean =>
+      a.owner.toLowerCase() === b.owner.toLowerCase()
+      && a.name.toLowerCase() === b.name.toLowerCase();
+    let repoMismatch = projectRepo != null && !sameRepoName(projectRepo, repo);
+    if (projectRepo && repoMismatch) {
+      // A renamed or transferred repo keeps working through GitHub's redirect, so
+      // an old origin URL (arul28/ADE) still names the same repo as the PR list's
+      // current name (arul28/DAEX). Ask GitHub for the current name of each side
+      // before calling it a mismatch; only this mismatch path pays for the lookups.
+      const currentName = async (ref: GitHubRepoRef): Promise<GitHubRepoRef> => {
+        try {
+          const current = await githubService.getRepository(ref.owner, ref.name);
+          return { owner: current.owner, name: current.name };
+        } catch {
+          return ref;
+        }
+      };
+      const [projectCurrent, requestCurrent] = await Promise.all([currentName(projectRepo), currentName(repo)]);
+      repoMismatch = !sameRepoName(projectCurrent, requestCurrent);
+    }
+    if (projectRepo && repoMismatch) {
       return finishEarly(createLaneFromPrBranchBlock(
         "project_repo_mismatch",
         `This project's GitHub remote is ${projectRepo.owner}/${projectRepo.name}, but the request targets ${repo.owner}/${repo.name}. Open the matching project before creating a lane from this PR.`,
