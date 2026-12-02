@@ -89802,14 +89802,18 @@ export function createAgentChatService(args: {
       await runtime.session.connection.request(rewind.listMethod, rewind.listParams({ sessionId }), { timeoutMs: 15_000 }),
     );
     const selected = turns[index]!;
-    const nextAt = turns[index + 1]?.at ?? null;
     // The host writes the message a moment before the prompt goes out.
     const START_SLACK_MS = 5_000;
-    const byTime = selected.at == null ? undefined : points
-      .filter((point) => point.startedAtMs != null
-        && point.startedAtMs >= selected.at! - START_SLACK_MS
-        && (nextAt == null || point.startedAtMs < nextAt))
-      .sort((a, b) => a.startedAtMs! - b.startedAtMs!)[0];
+    // Each message, in order, takes the earliest point not yet taken: a short
+    // turn's point can start inside the next message's slack, and must not
+    // also be read as the next message's point (that would rewind one turn too far).
+    const timedPoints = points.filter((point) => point.startedAtMs != null);
+    const byTime = selected.at == null || !timedPoints.length ? undefined : matchRewindPoint({
+      messages: turns,
+      points: timedPoints.map((point) => ({ at: point.startedAtMs!, value: point })),
+      messageId,
+      startSlackMs: START_SLACK_MS,
+    }) ?? undefined;
     const indexed = points.filter((point) => point.promptIndex != null);
     const promptCount = indexed.reduce((max, point) => Math.max(max, point.promptIndex! + 1), 0);
     const point = byTime ?? (promptCount === turns.length ? indexed.find((entry) => entry.promptIndex === index) : undefined);
