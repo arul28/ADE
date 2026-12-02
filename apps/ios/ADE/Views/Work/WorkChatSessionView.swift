@@ -2461,6 +2461,36 @@ struct WorkChatSessionView: View {
     isStreamingTurn || cloudHeld?.isWorking == true
   }
 
+  /// No turn runs yet, but a message DAEX Cloud holds is on its way (the
+  /// computer wakes for it): the composer offers Stop, as the desktop's
+  /// starting state does.
+  var cloudHeldStartingOnly: Bool {
+    !isStreamingTurn && cloudHeld?.isWorking == true
+  }
+
+  /// Stop. While only held messages are on their way, it takes back the ones
+  /// still queued; when one already reached the computer, it also stops the
+  /// turn that message starts (none started yet is not an error).
+  @MainActor
+  func interruptOrTakeBackCloudHeld(_ mode: AgentChatStopMode) async {
+    guard cloudHeldStartingOnly, let held = cloudHeld else {
+      await onInterrupt(mode)
+      return
+    }
+    let priorError = errorMessage
+    let takeBack = await held.takeBackQueued()
+    if !takeBack.nothingReachedComputer {
+      await onInterrupt(mode)
+      if let nextError = errorMessage, nextError != priorError,
+         nextError.range(of: #"no active turn|nothing to (stop|interrupt)|not running"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        $errorMessage.wrappedValue = priorError
+      }
+    }
+    if let failure = takeBack.failure, errorMessage == priorError {
+      $errorMessage.wrappedValue = "\(Brand.name) couldn't take the message back. \(failure)"
+    }
+  }
+
   /// One stand-in user message at the held send's time, so the working
   /// line's clock starts at the send, not at the transcript's last row.
   var cloudHeldWorkingAnchor: [WorkChatEnvelope] {
@@ -2928,13 +2958,13 @@ struct WorkChatSessionView: View {
             // Show Stop while a live turn has current transcript activity. The
             // broader live hint can lag after `done`; this stricter gate keeps the
             // composer from showing Stop after the completed-turn separator appears.
-            showInterrupt: shouldShowInterruptControl,
+            showInterrupt: shouldShowInterruptControl || cloudHeldStartingOnly,
             activeSendModesAvailable: activeSendModesAvailable,
             queueAwareStopAvailable: queueAwareStopAvailable,
             interruptInFlight: actionInFlight,
             onInterrupt: { mode in
               await runSessionAction {
-                await onInterrupt(mode)
+                await interruptOrTakeBackCloudHeld(mode)
               }
             },
             onOpenModelPicker: !chatSummaryContext.isAvailable

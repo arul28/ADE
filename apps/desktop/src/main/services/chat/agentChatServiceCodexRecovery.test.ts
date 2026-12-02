@@ -1381,6 +1381,121 @@ describe("createAgentChatService", () => {
       }
     });
 
+    it("does not replay what it already showed live when it reconciles a quiet turn, and posts the restart card on the first pass", async () => {
+      vi.useFakeTimers();
+      try {
+        const events: AgentChatEventEnvelope[] = [];
+        const commands = ["npm test", "npm run lint", "npm run build"];
+        const commandItem = (index: number, status: string) => ({
+          id: `cmd-${index}`,
+          type: "commandExecution",
+          command: commands[index],
+          cwd: "/tmp",
+          status,
+          exitCode: status === "completed" ? 0 : null,
+          aggregatedOutput: "ok",
+        });
+        mockState.codexResponseOverrides.set("thread/turns/list", () => ({
+          data: [{
+            id: "turn-1",
+            status: "inProgress",
+            items: [
+              { id: "msg-1", type: "agentMessage", text: "Already streamed." },
+              ...commands.map((_, index) => commandItem(index, "completed")),
+            ],
+          }],
+          nextCursor: null,
+        }));
+        const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+        const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+        await service.sendMessage({ sessionId: session.id, text: "Run the task." }, { awaitDispatch: true });
+
+        mockState.emitCodexPayload({ method: "item/started", params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage" } } });
+        mockState.emitCodexPayload({ method: "item/agentMessage/delta", params: { turnId: "turn-1", itemId: "msg-1", delta: "Already streamed." } });
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage", text: "Already streamed." } } });
+        commands.forEach((_, index) => {
+          mockState.emitCodexPayload({ method: "item/started", params: { turnId: "turn-1", item: commandItem(index, "inProgress") } });
+          mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: commandItem(index, "completed") } });
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        // A finished command leaves the bar on the turn's own activity.
+        const activities = events.filter((event) => event.event.type === "activity");
+        expect(activities.at(-1)?.event).not.toMatchObject({ activity: "running_command" });
+        const before = {
+          commands: events.filter((event) => event.event.type === "command").length,
+          terminalLists: mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/backgroundTerminals/list").length,
+        };
+
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        await waitForFakeTimers(() => {
+          expect(events.some((event) => event.event.type === "codex_turn_stalled" && event.event.reason === "no_progress")).toBe(true);
+        });
+
+        const texts = events.filter((event) => event.event.type === "text").map((event) => event.event.type === "text" ? event.event.text : "");
+        expect(texts.filter((text) => text.includes("Already streamed."))).toHaveLength(1);
+        expect(events.filter((event) => event.event.type === "command")).toHaveLength(before.commands);
+        expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/backgroundTerminals/list")).toHaveLength(before.terminalLists);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not replay the items saved before a restart when a live item arrives before the first reconcile", async () => {
+      installRealTranscriptParser();
+      vi.useFakeTimers();
+      try {
+        const events: AgentChatEventEnvelope[] = [];
+        const commandItem = (id: string, command: string, status: string) => ({
+          id,
+          type: "commandExecution",
+          command,
+          cwd: "/tmp",
+          status,
+          exitCode: status === "completed" ? 0 : null,
+          aggregatedOutput: "ok",
+        });
+        mockState.codexResponseOverrides.set("thread/turns/list", () => ({
+          data: [{
+            id: "turn-1",
+            status: "inProgress",
+            items: [
+              { id: "msg-0", type: "agentMessage", text: "Shown before the restart." },
+              commandItem("cmd-0", "npm test", "completed"),
+              commandItem("cmd-1", "npm run lint", "completed"),
+            ],
+          }],
+          nextCursor: null,
+        }));
+        const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+        const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+        await service.sendMessage({ sessionId: session.id, text: "Run the task." }, { awaitDispatch: true });
+
+        // The transcript a brain restart leaves: items this runtime never saw live.
+        writeTestTranscriptEnvelopes(session.id, [
+          { sessionId: session.id, timestamp: "2026-12-02T10:00:00.000Z", sequence: 1, event: { type: "text", text: "Shown before ", itemId: "msg-0", turnId: "turn-1" } },
+          { sessionId: session.id, timestamp: "2026-12-02T10:00:00.001Z", sequence: 2, event: { type: "text", text: "the restart.", itemId: "msg-0", turnId: "turn-1" } },
+          { sessionId: session.id, timestamp: "2026-12-02T10:00:01.000Z", sequence: 3, event: { type: "command", command: "npm test", cwd: "/tmp", output: "ok", itemId: "cmd-0", turnId: "turn-1", status: "completed", exitCode: 0, durationMs: null } },
+        ] as AgentChatEventEnvelope[]);
+        // One live item after the resume, before the first reconcile pass.
+        mockState.emitCodexPayload({ method: "item/started", params: { turnId: "turn-1", item: commandItem("cmd-1", "npm run lint", "inProgress") } });
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: commandItem("cmd-1", "npm run lint", "completed") } });
+        await vi.advanceTimersByTimeAsync(1_000);
+        const commandsBefore = events.filter((event) => event.event.type === "command").length;
+
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        await waitForFakeTimers(() => {
+          expect(events.some((event) => event.event.type === "codex_turn_stalled" && event.event.reason === "no_progress")).toBe(true);
+        });
+
+        expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/turns/list")).toBe(true);
+        expect(events.filter((event) => event.event.type === "text")).toHaveLength(0);
+        expect(events.filter((event) => event.event.type === "command")).toHaveLength(commandsBefore);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not complete a reconciled MCP tool call while app-server still reports it running", async () => {
       vi.useFakeTimers();
       try {

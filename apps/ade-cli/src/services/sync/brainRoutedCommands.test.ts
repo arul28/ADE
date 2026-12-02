@@ -44,6 +44,43 @@ function startBrain(ledgerPath: string, answer: (payload: SyncCommandPayload) =>
   return { run, execute };
 }
 
+describe("brain routed command descriptors", () => {
+  // A roster socket's hello_ok joins these with the ingress's own machine-wide
+  // descriptors (`machine.*`, `machine_stats.*`). Advertising one again here
+  // would list it twice, once as a project command the phone or browser would
+  // then send to a project instead of the machine.
+  it("advertises each routable project command once, never the ingress's own or a local-only one", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brain-ledger-"));
+    dirs.push(dir);
+    const handler = createBrainRoutedCommandHandler<BrainRoutedCommandPeer>({
+      router: {
+        resolveProjectId: ({ projectId }) => projectId ?? null,
+        listDescriptors: async () => [
+          { action: "lanes.list", scope: "project", policy: { viewerAllowed: true } },
+          { action: "lanes.list", scope: "project", policy: { viewerAllowed: true } },
+          { action: "chat.send", scope: "project", policy: { viewerAllowed: false, controllerAllowed: true } },
+          { action: "machine_stats.getMemoryPressure", scope: "runtime", policy: { viewerAllowed: true } },
+          { action: "machine_stats.stopProcessGroup", scope: "runtime", policy: { viewerAllowed: false, controllerAllowed: true } },
+          { action: "machine.updateAndRestart", scope: "runtime", policy: { viewerAllowed: false } },
+          { action: "personalChats.list", scope: "runtime", policy: { viewerAllowed: true } },
+          { action: "lanes.presence.announce", scope: "project", policy: { viewerAllowed: true } },
+          { action: "files.writeText", scope: "project", policy: { viewerAllowed: false, localOnly: true } },
+          { action: "git.push", scope: "project", policy: { viewerAllowed: false, requiresApproval: true } },
+        ],
+        getDescriptor: async () => null,
+        execute: vi.fn(),
+      },
+      send: () => true,
+      onRosterDirty: () => {},
+      ledgerPath: path.join(dir, "sync-brain-command-ledger.json"),
+    });
+    const advertised = await handler.advertisedDescriptors();
+    expect(advertised.map((descriptor) => descriptor.action)).toEqual(["lanes.list", "chat.send"]);
+    expect(advertised.some((descriptor) => descriptor.action.startsWith("machine_stats."))).toBe(false);
+    expect(advertised.some((descriptor) => descriptor.action.startsWith("machine."))).toBe(false);
+  });
+});
+
 describe("brain routed command ledger", () => {
   // A phone that lost a create's answer repeats it under the same id; the
   // brain may have restarted in between. The kept answer must come back

@@ -593,10 +593,8 @@ import { mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegi
 import { assembleAdeChatContextParts, type AdeChatContextPart, type AdeChatContextPreview, type AdeChatMainText } from "./adeChatContextPreview";
 import { providerOwnMcpServerNames } from "../mcp/mcpProviderConfigScan";
 import {
-  mcpOAuthTokenState,
-  mcpOAuthVaultKey,
+  mcpRegistrySignInGap,
   mcpRegistryState,
-  parseMcpOAuthToken,
   sameMcpServerUrl,
   type McpRegistryServer,
   type McpRegistryState,
@@ -629,6 +627,7 @@ import { reportCtoLearning } from "../analytics/ctoLearningProductAnalytics";
 import { parseStructuredOutput, withTimeout } from "../ai/utils";
 import {
   evictOldestEntries,
+  evictOldestSetEntries,
   fileSizeOrZero,
   getErrorMessage,
   hasNullByte,
@@ -3393,6 +3392,8 @@ type PendingClaudeApproval = {
   request?: PendingInputRequest;
 };
 
+type CodexLiveItem = { type: string; state: "started" | "completed"; text: string };
+
 type CodexRuntime = {
   kind: "codex";
   agentSkillRoots: string[];
@@ -3495,6 +3496,17 @@ type CodexRuntime = {
   recentNotificationKeys: Set<string>;
   emittedErrorKeys: Set<string>;
   reconciledItemSignaturesByTurn: Map<string, Set<string>>;
+  /**
+   * The Codex items this runtime already put in the transcript, per turn: the
+   * state each reached (from the live item events, a transcript seed, or a
+   * reconcile that emitted it) and, for an `agentMessage`, the text shown.
+   * The quiet-turn reconcile reads it so `thread/turns/list` re-emits only
+   * what was missed (a new item, dropped text, or a start whose completion
+   * never arrived), never a message or command the user already sees.
+   */
+  liveItemsByTurn: Map<string, Map<string, CodexLiveItem>>;
+  /** Turns whose saved transcript items are already merged into `liveItemsByTurn`. */
+  seededTranscriptTurns: Set<string>;
   stallReconcileInFlight: Set<string>;
   mcpStartupNoticeKeys: Set<string>;
   acceptedSteersByTurnId: Map<string, Map<string, AcceptedCodexSteer>>;
@@ -7212,8 +7224,6 @@ const RECENT_TRANSCRIPT_MAX_BYTES = 4 * 1024 * 1024;
 /** How many 2 MB history pages back a reaction on an older CTO reply looks for it (64 MB). */
 const REACTION_LOOKUP_MAX_PAGES = 32;
 const MAX_SESSION_MAP_ENTRIES = 200;
-/** The turn-wide mark of a Codex stall probe, for answer text streamed without an item id. */
-const CODEX_LIVE_TEXT_ANY_ITEM = "*";
 const CODEX_GOAL_BUDGET_CLEAR_RETRY_BACKOFF_MS = 30_000;
 
 /** Codex refusing a thread because it is archived ("session … is archived. Run `codex unarchive …`"). */
@@ -13877,11 +13887,13 @@ export function createAgentChatService(args: {
     if (!managed || !managed.runtime || !adeHome) return none;
     const launched = mcpRegistryLaunchedBySession.get(managed);
     if (!launched || launched.epoch !== runtimeTeardownEpoch(managed)) return none;
+    // The real vault reader: a server held back for a missing sign-in must
+    // read as held back here too, not as a new server the chat lacks.
     const current = resolveMcpRegistryForLaunch({
       adeHome,
       projectRoot: args.projectRoot,
       provider: managed.session.provider,
-      readSecret: () => null,
+      readSecret: (vaultKey) => args.readAccountSecret?.(vaultKey) ?? null,
     }).servers ?? {};
     const callerOwns = (name: string) => Object.hasOwn(managed.session.mcpServers ?? {}, name);
     const removed = [...launched.passed].filter((name) => !Object.hasOwn(current, name) && !callerOwns(name)).sort();
@@ -31450,6 +31462,96 @@ export function createAgentChatService(args: {
     quietTurns.arm({ sessionId: managed.session.id, provider: "codex", turnId: normalizedTurnId });
   };
 
+  const CODEX_LIVE_ITEMS_MAX_PER_TURN = 2_048;
+  const CODEX_LIVE_ITEM_TURNS_MAX = 64;
+  /**
+   * Set while one reconcile pass replays items, so the commands it recovers
+   * ask for the background-terminal list once after the pass, not once each.
+   */
+  const codexBackgroundTerminalRefreshBatch = new WeakMap<CodexRuntime, { pending: boolean }>();
+
+  const peekCodexLiveItems = (runtime: CodexRuntime, turnId: string): Map<string, CodexLiveItem> | null =>
+    runtime.liveItemsByTurn.get(turnId) ?? null;
+
+  const ensureCodexLiveItems = (runtime: CodexRuntime, turnId: string): Map<string, CodexLiveItem> => {
+    let items = runtime.liveItemsByTurn.get(turnId);
+    if (!items) {
+      items = new Map();
+      runtime.liveItemsByTurn.set(turnId, items);
+      evictOldestEntries(runtime.liveItemsByTurn, CODEX_LIVE_ITEM_TURNS_MAX);
+    }
+    return items;
+  };
+
+  const noteCodexLiveItem = (
+    runtime: CodexRuntime,
+    turnId: string,
+    itemId: string,
+    type: string,
+    state: "started" | "completed",
+  ): CodexLiveItem => {
+    const items = ensureCodexLiveItems(runtime, turnId);
+    const existing = items.get(itemId);
+    if (existing) {
+      // A completion is never undone by a late or replayed start.
+      if (state === "completed") existing.state = "completed";
+      if (type && !existing.type) existing.type = type;
+      return existing;
+    }
+    const entry: CodexLiveItem = { type, state, text: "" };
+    items.set(itemId, entry);
+    evictOldestEntries(items, CODEX_LIVE_ITEMS_MAX_PER_TURN);
+    return entry;
+  };
+
+  /**
+   * Drops what the runtime remembers of a turn's items (reconciled
+   * signatures, live items, the transcript seed), or of every turn when no
+   * turn id is given. All three go together: a seed kept without its items
+   * would stop the next pass from reading the transcript.
+   */
+  const forgetCodexTurnRecords = (runtime: CodexRuntime, turnId?: string): void => {
+    if (turnId === undefined) {
+      runtime.reconciledItemSignaturesByTurn.clear();
+      runtime.liveItemsByTurn.clear();
+      runtime.seededTranscriptTurns.clear();
+      return;
+    }
+    runtime.reconciledItemSignaturesByTurn.delete(turnId);
+    runtime.liveItemsByTurn.delete(turnId);
+    runtime.seededTranscriptTurns.delete(turnId);
+  };
+
+  /**
+   * After a tool-like item finishes, the bottom bar goes back to the turn's
+   * own activity unless another item of the turn is still running; otherwise
+   * it would say "Running command" until the turn ends.
+   */
+  const settleCodexItemActivity = (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    turnId: string | undefined,
+    itemId: string,
+  ): void => {
+    if (!turnId) return;
+    const items = peekCodexLiveItems(runtime, turnId);
+    if (items) {
+      for (const [otherId, entry] of items) {
+        if (otherId !== itemId && entry.state === "started" && CODEX_OPEN_WORK_ITEM_TYPES.has(entry.type)) return;
+      }
+    }
+    emitChatEvent(managed, { type: "activity", ...initialTurnActivity(managed.session), turnId });
+  };
+
+  const requestCodexBackgroundTerminalRefresh = (managed: ManagedChatSession, runtime: CodexRuntime): void => {
+    const batch = codexBackgroundTerminalRefreshBatch.get(runtime);
+    if (batch) {
+      batch.pending = true;
+      return;
+    }
+    void refreshCodexBackgroundTerminals(managed, runtime);
+  };
+
   const markCodexTurnProgress = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
@@ -45822,7 +45924,7 @@ export function createAgentChatService(args: {
     runtime.agentMessageTextByTurn.clear();
     runtime.agentMessagePhaseByItemId.clear();
     runtime.recentNotificationKeys.clear();
-    runtime.reconciledItemSignaturesByTurn.clear();
+    forgetCodexTurnRecords(runtime);
     settleCodexPendingInputs(managed, runtime);
     markSessionIdleWithFreshCache(managed);
     stopActiveCodexSubagents(managed, runtime, interruptedTurnId, summary);
@@ -48425,6 +48527,7 @@ export function createAgentChatService(args: {
       runtime.itemTurnIdByItemId.delete(itemId);
       return completedTurnId;
     })();
+    if (turnId) noteCodexLiveItem(runtime, turnId, itemId, itemType, eventKind);
     // A stall probe must not replay this item as if it were new progress.
     if (turnId && item.id != null && isCodexReconciledItemUseful(item)) {
       rememberLiveCodexItem(runtime, turnId, itemId, eventKind);
@@ -48513,12 +48616,14 @@ export function createAgentChatService(args: {
     }
 
     if (itemType === "commandExecution") {
-      emitChatEvent(managed, {
-        type: "activity",
-        activity: "running_command",
-        detail: String(item.command ?? "command"),
-        turnId,
-      });
+      if (eventKind === "started") {
+        emitChatEvent(managed, {
+          type: "activity",
+          activity: "running_command",
+          detail: String(item.command ?? "command"),
+          turnId,
+        });
+      }
       const status = mapCommandStatus(
         String(item.status ?? (eventKind === "completed" ? "completed" : "inProgress"))
       );
@@ -48542,9 +48647,10 @@ export function createAgentChatService(args: {
       if (eventKind === "completed") {
         runtime.commandOutputByItemId.delete(itemId);
         runtime.commandOutputStorageClosedItemIds.delete(itemId);
+        settleCodexItemActivity(managed, runtime, turnId, itemId);
       }
       if (commandSource !== "userShell") {
-        void refreshCodexBackgroundTerminals(managed, runtime);
+        requestCodexBackgroundTerminalRefresh(managed, runtime);
       }
       return;
     }
@@ -48568,12 +48674,14 @@ export function createAgentChatService(args: {
 
       runtime.fileChangesByItemId.set(itemId, changes.map((change) => ({ path: change.path, kind: change.kind })));
       evictOldestEntries(runtime.fileChangesByItemId, MAX_SESSION_MAP_ENTRIES);
-      emitChatEvent(managed, {
-        type: "activity",
-        activity: "editing_file",
-        detail: changes[0]?.path ?? "Applying file change",
-        turnId,
-      });
+      if (eventKind === "started") {
+        emitChatEvent(managed, {
+          type: "activity",
+          activity: "editing_file",
+          detail: changes[0]?.path ?? "Applying file change",
+          turnId,
+        });
+      }
 
       const status = mapCommandStatus(
         String(item.status ?? (eventKind === "completed" ? "completed" : "inProgress"))
@@ -48589,18 +48697,19 @@ export function createAgentChatService(args: {
           status
         });
       }
+      if (eventKind === "completed") settleCodexItemActivity(managed, runtime, turnId, itemId);
       return;
     }
 
     if (itemType === "toolCall") {
-      const nextActivity = activityForToolName(String(item.tool ?? "tool"));
-      emitChatEvent(managed, {
-        type: "activity",
-        activity: nextActivity.activity,
-        detail: nextActivity.detail,
-        turnId,
-      });
       if (eventKind === "started") {
+        const nextActivity = activityForToolName(String(item.tool ?? "tool"));
+        emitChatEvent(managed, {
+          type: "activity",
+          activity: nextActivity.activity,
+          detail: nextActivity.detail,
+          turnId,
+        });
         emitChatEvent(managed, {
           type: "tool_call",
           tool: String(item.tool ?? "tool"),
@@ -48619,6 +48728,7 @@ export function createAgentChatService(args: {
           turnId,
           status: status === "failed" ? "failed" : "completed"
         });
+        settleCodexItemActivity(managed, runtime, turnId, itemId);
       }
       return;
     }
@@ -48626,13 +48736,13 @@ export function createAgentChatService(args: {
     if (itemType === "mcpToolCall") {
       const mcp = normalizeCodexMcpToolSource(item);
       const label = `${mcp.server}:${mcp.tool}`;
-      emitChatEvent(managed, {
-        type: "activity",
-        activity: "tool_calling",
-        detail: mcp.appContext?.appName ?? label,
-        turnId,
-      });
       if (eventKind === "started") {
+        emitChatEvent(managed, {
+          type: "activity",
+          activity: "tool_calling",
+          detail: mcp.appContext?.appName ?? label,
+          turnId,
+        });
         emitChatEvent(managed, {
           type: "tool_call",
           tool: label,
@@ -48655,6 +48765,7 @@ export function createAgentChatService(args: {
           status: failed ? "failed" : "completed",
           ...(resourceLinks.length ? { resourceLinks } : {}),
         });
+        settleCodexItemActivity(managed, runtime, turnId, itemId);
       }
       return;
     }
@@ -48804,7 +48915,10 @@ export function createAgentChatService(args: {
         });
         emitChatEvent(managed, sleep.call);
       }
-      if (eventKind === "completed") emitChatEvent(managed, sleep.result);
+      if (eventKind === "completed") {
+        emitChatEvent(managed, sleep.result);
+        settleCodexItemActivity(managed, runtime, turnId, itemId);
+      }
       return;
     }
 
@@ -49078,18 +49192,21 @@ export function createAgentChatService(args: {
           turnId,
           status: success ? "completed" : "failed",
         });
+        settleCodexItemActivity(managed, runtime, turnId, itemId);
       }
       return;
     }
 
     // webSearch items → web_search events
     if (itemType === "webSearch") {
-      emitChatEvent(managed, {
-        type: "activity",
-        activity: "web_searching",
-        detail: String(item.query ?? "Searching the web"),
-        turnId,
-      });
+      if (eventKind === "started") {
+        emitChatEvent(managed, {
+          type: "activity",
+          activity: "web_searching",
+          detail: String(item.query ?? "Searching the web"),
+          turnId,
+        });
+      }
       let status: "running" | "completed" | "failed" = "running";
       if (eventKind === "completed") {
         status = String(item.status ?? "completed") === "failed" ? "failed" : "completed";
@@ -49113,6 +49230,7 @@ export function createAgentChatService(args: {
         turnId,
         status,
       });
+      if (eventKind === "completed") settleCodexItemActivity(managed, runtime, turnId, itemId);
       return;
     }
 
@@ -49313,6 +49431,43 @@ export function createAgentChatService(args: {
   }
 
   /**
+   * A turn this runtime resumed (after a brain restart, or attached to a turn
+   * already running) learns what the transcript already holds for it, once,
+   * before a reconcile pass replays `thread/turns/list`; otherwise every item
+   * the user already sees would be emitted a second time. The seed runs once
+   * per turn even when live events already arrived after the resume: those
+   * events cover only the items after the restart. The transcript also holds
+   * those live events, so its text for an item is never shorter than the
+   * live text, and a live completion is never set back to started.
+   */
+  function seedCodexLiveItemsFromTranscript(managed: ManagedChatSession, runtime: CodexRuntime, turnId: string): void {
+    if (runtime.seededTranscriptTurns.has(turnId)) return;
+    runtime.seededTranscriptTurns.add(turnId);
+    evictOldestSetEntries(runtime.seededTranscriptTurns, CODEX_LIVE_ITEM_TURNS_MAX);
+    const saved = new Map<string, CodexLiveItem>();
+    for (const envelope of readTranscriptEnvelopes(managed, { includeBuffered: true })) {
+      const event = envelope.event as { type?: string; turnId?: string; itemId?: string; status?: string; text?: string };
+      if (event.turnId !== turnId || typeof event.itemId !== "string" || !event.itemId) continue;
+      let entry = saved.get(event.itemId);
+      if (!entry) {
+        entry = { type: "", state: "started", text: "" };
+        saved.set(event.itemId, entry);
+      }
+      if (event.type === "text" && typeof event.text === "string") {
+        entry.type = "agentMessage";
+        entry.text += event.text;
+      } else if (event.type === "reasoning" || event.type === "tool_result" || event.status === "completed" || event.status === "failed") {
+        entry.state = "completed";
+      }
+    }
+    for (const [itemId, seeded] of saved) {
+      const entry = noteCodexLiveItem(runtime, turnId, itemId, seeded.type, seeded.state);
+      if (seeded.text.length > entry.text.length) entry.text = seeded.text;
+      rememberLiveCodexItem(runtime, turnId, itemId, entry.state);
+    }
+  }
+
+  /**
    * Items the live stream already delivered, kept beside the reconciled
    * signatures (a `live:` key never collides with a JSON signature), so they
    * share the turn's cap and are dropped with it. One key per item: its
@@ -49326,36 +49481,34 @@ export function createAgentChatService(args: {
   }
 
   /**
-   * Answer text the live stream showed for an item (or, with no item id, for
-   * the turn). An answer's prose comes only in its deltas, never on its item
-   * events, so its completion alone does not prove the text was shown.
-   */
-  function rememberLiveCodexText(runtime: CodexRuntime, turnId: string, itemId: string | undefined): void {
-    const key = `live:text:${itemId ?? CODEX_LIVE_TEXT_ANY_ITEM}`;
-    if (!hasReconciledItemSignature(runtime, turnId, key)) rememberReconciledItemSignature(runtime, turnId, key);
-  }
-
-  /**
    * A stall probe's item that the live stream already showed in the same
    * state. Replaying it is not progress: it would hold the quiet card off for
-   * another full budget while the provider is still silent, and an answer
-   * replayed whole shows its paragraph twice. An answer whose text never
-   * arrived live is not "seen": the probe then restores it. An async question
+   * another full budget while the provider is still silent. An async question
    * has no text deltas; its live completion raised its card, so a read-back
-   * must not raise a card the user dismissed.
+   * must not raise a card the user dismissed. An answer is not checked here:
+   * its text decides (see `emitCodexReconciledItem`).
    */
   function wasCodexItemSeenLive(runtime: CodexRuntime, turnId: string, item: Record<string, unknown>, itemId: string): boolean {
-    if (
-      stringOrNull(item.type) === "agentMessage"
-      && !codexAsyncQuestionRequest(item, itemId, turnId, null)
-      && !hasReconciledItemSignature(runtime, turnId, `live:text:${itemId}`)
-      && !hasReconciledItemSignature(runtime, turnId, `live:text:${CODEX_LIVE_TEXT_ANY_ITEM}`)
-    ) {
-      return false;
-    }
     if (hasReconciledItemSignature(runtime, turnId, `live:completed:${itemId}`)) return true;
     return isCodexReconciledItemInProgress(item.status)
       && hasReconciledItemSignature(runtime, turnId, `live:started:${itemId}`);
+  }
+
+  /**
+   * The part of an answer's final text the user has not seen. Text the deltas
+   * already streamed is not news: only a suffix whose deltas were dropped is.
+   * An item-scoped stream is matched by the item's own text; a turn-scoped
+   * stream (deltas with no item id) by the turn's text. Text that does not
+   * continue what was shown is skipped rather than shown twice.
+   */
+  function codexAnswerTextMissing(runtime: CodexRuntime, turnId: string, text: string, streamed: string): string | null {
+    if (streamed.length) {
+      return text.startsWith(streamed) ? text.slice(streamed.length) || null : null;
+    }
+    const turnText = runtime.agentMessageTextByTurn.get(turnId) ?? "";
+    if (turnText.includes(text)) return null;
+    if (turnText.length && text.startsWith(turnText)) return text.slice(turnText.length) || null;
+    return text;
   }
 
   function emitCodexReconciledItem(
@@ -49367,10 +49520,22 @@ export function createAgentChatService(args: {
   ): boolean {
     if (!isCodexReconciledItemUseful(item)) return false;
     const itemId = stringOrNull(item.id) ?? `reconciled:${turnId}:${itemIndex}`;
-    if (wasCodexItemSeenLive(runtime, turnId, item, itemId)) return false;
+    const itemType = stringOrNull(item.type) ?? "";
+    // An answer's completion does not prove its text was shown (its prose
+    // comes only in deltas, and the last ones can drop), so the text below
+    // decides for an answer. Every other item is matched by its live state.
+    const isAnswer = itemType === "agentMessage" && !codexAsyncQuestionRequest(item, itemId, turnId, null);
+    if (!isAnswer && wasCodexItemSeenLive(runtime, turnId, item, itemId)) return false;
     const signature = codexReconciledItemSignature(item, itemId);
     if (hasReconciledItemSignature(runtime, turnId, signature)) return false;
-    const itemType = stringOrNull(item.type) ?? "";
+    const reconciledState = isCodexReconciledItemInProgress(item.status) ? "started" : "completed";
+    // What the transcript already shows of this item, from its live events or
+    // an earlier pass. Only an item with an id of its own can be matched.
+    const live = stringOrNull(item.id) ? peekCodexLiveItems(runtime, turnId)?.get(itemId) ?? null : null;
+    const alreadySeen = (): false => {
+      rememberReconciledItemSignature(runtime, turnId, signature);
+      return false;
+    };
     if (itemType === "agentMessage") {
       // Same rule as the live handler: a recovered async question is a card,
       // not prose. Without this the recovery sweep renders the question as an
@@ -49382,22 +49547,22 @@ export function createAgentChatService(args: {
         stringOrNull(item.threadId),
       );
       if (asyncRequest) {
+        // The live item event already raised this question.
+        if (live) return alreadySeen();
         raiseAsyncQuestion(managed, asyncRequest);
+        noteCodexLiveItem(runtime, turnId, itemId, itemType, reconciledState);
         rememberReconciledItemSignature(runtime, turnId, signature);
         return true;
       }
       const text = stringOrNull(item.text ?? item.content ?? item.message);
       if (!text) return false;
-      const normalizedText = normalizeCodexAssistantDelta(runtime, {
-        turnId,
-        itemId,
-        delta: text,
-      });
-      if (!normalizedText) return false;
+      const missingText = codexAnswerTextMissing(runtime, turnId, text, live?.text ?? "");
+      if (!missingText) return alreadySeen();
+      noteCodexLiveItem(runtime, turnId, itemId, itemType, reconciledState).text = text;
       const phase = codexMessagePhase(item);
       emitChatEvent(managed, {
         type: "text",
-        text: normalizedText,
+        text: missingText,
         itemId,
         turnId,
         ...(phase ? { phase } : {}),
@@ -49409,6 +49574,9 @@ export function createAgentChatService(args: {
       rememberReconciledItemSignature(runtime, turnId, signature);
       return true;
     }
+    // Every other item: one the transcript already shows in this state (or
+    // completed) is not news; a start whose completion was missed is.
+    if (live && (live.state === "completed" || reconciledState === "started")) return alreadySeen();
     if (itemType === "reasoning") {
       const summary = Array.isArray(item.summary)
         ? item.summary.filter((entry): entry is string => typeof entry === "string")
@@ -49418,26 +49586,33 @@ export function createAgentChatService(args: {
         : [];
       const text = [...summary, ...content].join("\n").trim();
       if (!text) return false;
+      // Reasoning streams its text live; a started one already shows it.
+      if (live) return alreadySeen();
       emitChatEvent(managed, {
         type: "reasoning",
         text,
         itemId,
         turnId,
       });
+      noteCodexLiveItem(runtime, turnId, itemId, itemType, reconciledState);
       rememberReconciledItemSignature(runtime, turnId, signature);
       return true;
     }
     if (itemType === "mcpToolCall") {
       const mcp = normalizeCodexMcpToolSource(item);
       const label = `${mcp.server}:${mcp.tool}`;
-      emitChatEvent(managed, {
-        type: "tool_call",
-        tool: label,
-        args: item.arguments ?? null,
-        mcp,
-        itemId,
-        turnId,
-      });
+      // A call the transcript shows started needs only its result.
+      if (!live) {
+        emitChatEvent(managed, {
+          type: "tool_call",
+          tool: label,
+          args: item.arguments ?? null,
+          mcp,
+          itemId,
+          turnId,
+        });
+      }
+      noteCodexLiveItem(runtime, turnId, itemId, itemType, reconciledState);
       if (!isCodexReconciledItemInProgress(item.status)) {
         const resourceLinks = item.error ? [] : parseMcpResultResourceLinks(item.result);
         emitChatEvent(managed, {
@@ -49450,6 +49625,7 @@ export function createAgentChatService(args: {
           status: item.error ? "failed" : "completed",
           ...(resourceLinks.length ? { resourceLinks } : {}),
         });
+        settleCodexItemActivity(managed, runtime, turnId, itemId);
       }
       rememberReconciledItemSignature(runtime, turnId, signature);
       return true;
@@ -49460,6 +49636,8 @@ export function createAgentChatService(args: {
       const sleep = codexSleepToolEvents(item, itemId, turnId);
       emitChatEvent(managed, sleep.call);
       emitChatEvent(managed, sleep.result);
+      noteCodexLiveItem(runtime, turnId, itemId, itemType, "completed");
+      settleCodexItemActivity(managed, runtime, turnId, itemId);
       rememberReconciledItemSignature(runtime, turnId, signature);
       return true;
     }
@@ -49606,7 +49784,7 @@ export function createAgentChatService(args: {
     runtime.agentMessageTextByTurn.clear();
     runtime.agentMessagePhaseByItemId.clear();
     runtime.recentNotificationKeys.clear();
-    runtime.reconciledItemSignaturesByTurn.delete(turnId);
+    forgetCodexTurnRecords(runtime, turnId);
     const usage = normalizeUsagePayload(turn.usage ?? turn.totalUsage);
     markSessionIdleWithFreshCache(managed);
     drainPendingPlanFollowups(managed, runtime);
@@ -49737,10 +49915,20 @@ export function createAgentChatService(args: {
           return;
         }
         const items = codexTurnItems(currentTurn);
+        seedCodexLiveItemsFromTranscript(managed, runtime, turnId);
         let recoveredUsefulItem = false;
-        items.forEach((item, index) => {
-          recoveredUsefulItem = emitCodexReconciledItem(managed, runtime, item, index, turnId) || recoveredUsefulItem;
-        });
+        // One background-terminal refresh for the whole pass, however many
+        // missed commands it recovers.
+        const refreshBatch = { pending: false };
+        codexBackgroundTerminalRefreshBatch.set(runtime, refreshBatch);
+        try {
+          items.forEach((item, index) => {
+            recoveredUsefulItem = emitCodexReconciledItem(managed, runtime, item, index, turnId) || recoveredUsefulItem;
+          });
+        } finally {
+          codexBackgroundTerminalRefreshBatch.delete(runtime);
+        }
+        if (refreshBatch.pending) void refreshCodexBackgroundTerminals(managed, runtime);
         if (isTerminalCodexTurnStatusValue(currentTurn.status)) {
           await finishCodexTurnFromReconciledState(managed, runtime, currentTurn, turnId);
           return;
@@ -50116,7 +50304,7 @@ export function createAgentChatService(args: {
       runtime.agentMessageTextByTurn.clear();
       runtime.agentMessagePhaseByItemId.clear();
       runtime.recentNotificationKeys.clear();
-      runtime.reconciledItemSignaturesByTurn.clear();
+      forgetCodexTurnRecords(runtime);
       setSessionActive(managed);
       scheduleCodexNoFirstEventWatchdog(managed, runtime, turnId);
       if (!turnId || runtime.startedTurnId !== turnId) {
@@ -50189,7 +50377,7 @@ export function createAgentChatService(args: {
       runtime.agentMessageTextByTurn.clear();
       runtime.agentMessagePhaseByItemId.clear();
       runtime.recentNotificationKeys.clear();
-      runtime.reconciledItemSignaturesByTurn.delete(turnId);
+      forgetCodexTurnRecords(runtime, turnId);
       const usage = normalizeUsagePayload(turn?.usage ?? turn?.totalUsage);
       markSessionIdleWithFreshCache(managed);
       drainPendingPlanFollowups(managed, runtime);
@@ -50281,7 +50469,7 @@ export function createAgentChatService(args: {
       if (!normalizedDelta?.length) {
         return;
       }
-      if (emitTurnId) rememberLiveCodexText(runtime, emitTurnId, itemId);
+      if (itemId && emitTurnId) noteCodexLiveItem(runtime, emitTurnId, itemId, "agentMessage", "started").text += normalizedDelta;
       const phase = itemId ? runtime.agentMessagePhaseByItemId.get(itemId) : undefined;
       emitChatEvent(managed, {
         type: "text",
@@ -50440,7 +50628,7 @@ export function createAgentChatService(args: {
       runtime.agentMessageTextByTurn.clear();
       runtime.agentMessagePhaseByItemId.clear();
       runtime.recentNotificationKeys.clear();
-      runtime.reconciledItemSignaturesByTurn.clear();
+      forgetCodexTurnRecords(runtime);
       settleCodexPendingInputs(managed, runtime);
       markSessionIdleWithFreshCache(managed);
       emitChatEvent(managed, {
@@ -51455,6 +51643,8 @@ export function createAgentChatService(args: {
       recentNotificationKeys: new Set<string>(),
       emittedErrorKeys: new Set<string>(),
       reconciledItemSignaturesByTurn: new Map<string, Set<string>>(),
+      liveItemsByTurn: new Map<string, Map<string, CodexLiveItem>>(),
+      seededTranscriptTurns: new Set<string>(),
       stallReconcileInFlight: new Set<string>(),
       mcpStartupNoticeKeys: new Set<string>(),
       acceptedSteersByTurnId: new Map<string, Map<string, AcceptedCodexSteer>>(),
@@ -64465,7 +64655,7 @@ export function createAgentChatService(args: {
       managed.runtime.agentMessageTextByTurn.clear();
       managed.runtime.agentMessagePhaseByItemId.clear();
       managed.runtime.recentNotificationKeys.clear();
-      managed.runtime.reconciledItemSignaturesByTurn.clear();
+      forgetCodexTurnRecords(managed.runtime);
       if (isCodexAppServerUnresponsiveError(error)) {
         teardownRuntime(managed, "handle_close", { codexAppServerUnresponsive: true });
       }
@@ -93136,14 +93326,12 @@ ${schedule.prompt}`
         return [];
       }
       const rows = registry.servers.map((server) => {
-        const token = server.url && args.readAccountSecret
-          ? parseMcpOAuthToken(args.readAccountSecret(mcpOAuthVaultKey(server.name)))
-          : null;
+        const readSecret = args.readAccountSecret;
         const runtimeStatus = mcpMentionStatusByServer.get(server.name);
         return {
           server,
           state: mcpRegistryState(server, registry.off),
-          needsSignIn: Boolean(token && mcpOAuthTokenState(token, server) === "expired"),
+          needsSignIn: readSecret != null && mcpRegistrySignInGap(server, readSecret) != null,
           toolNames: runtimeStatus?.toolNames ?? [],
           toolCount: runtimeStatus?.toolCount ?? null,
           lastError: runtimeStatus?.lastError ?? null,
@@ -93392,7 +93580,14 @@ ${schedule.prompt}`
     const adeHome = args.machineAdeHome?.trim();
     if (adeHome) {
       try {
-        const registry = resolveMcpRegistryForLaunch({ adeHome, projectRoot, provider, readSecret: () => null });
+        // Values stay here; the vault is read only so a server held back for
+        // a missing sign-in is not listed as one the chat gets.
+        const registry = resolveMcpRegistryForLaunch({
+          adeHome,
+          projectRoot,
+          provider,
+          readSecret: (vaultKey) => args.readAccountSecret?.(vaultKey) ?? null,
+        });
         const own = providerOwnMcpServerNames(provider, { cwd });
         for (const [name, server] of Object.entries(registry.servers ?? {})) {
           if (!own.has(name)) mcpServers.push({ name, type: server.type });

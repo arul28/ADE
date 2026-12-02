@@ -415,7 +415,15 @@ import { resolvePendingInputs, type DerivedPendingInput } from "./pendingInput";
 import { deriveRuntimeState, userMessageVisibleText, type PendingSteerEntry } from "./chatRuntimeState";
 export { deriveRuntimeState, type PendingSteerEntry } from "./chatRuntimeState";
 import { AskQuestionComposer } from "./AskQuestionComposer";
-import { findUserMessageForTurn, parentUserMessageAt, resolveTurnActive, rowSaysTurnEnded } from "./chatTurnState";
+import {
+  findUserMessageForTurn,
+  parentUserMessageAt,
+  resolveTurnActive,
+  rowSaysTurnEnded,
+} from "./chatTurnState";
+import { clearChatSendStart, noteChatSendAccepted, noteChatSendStarting } from "./chatSendStarts";
+import { useComposerSendStart } from "./useComposerSendStart";
+import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { useFreeModelsDraft } from "./useFreeModelsDraft";
 import { useModelUpgradeSuggestion } from "./useModelUpgradeSuggestion";
@@ -452,6 +460,7 @@ import {
   adoptRetainedSession,
   configureChatSessionRetention,
   holdRetainedChatFlushes,
+  releaseAllRetainedChatSessions,
   releaseRetainedChatSession,
   retainChatSession,
 } from "./chatSessionRetention";
@@ -507,6 +516,7 @@ import { useFollowLaneMoves } from "../cloudLane/useFollowLaneMoves";
 import { useChatCloudLaneJob } from "../cloudLane/cloudLaneStores";
 import { chatAccountQueueRoute } from "./chatAccountQueueRoute";
 import { CloudLaneHeaderButton } from "../cloudLane/CloudLaneHeaderButton";
+import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
 import { CloudLaneDeletingSoonBand } from "../cloudLane/CloudLaneDeletingSoonBand";
 import { newerLaunchDefaults, publishLaunchDefaults, readAccountLaunchDefaults } from "./accountLaunchDefaults";
 import { AdeCloudTray, CloudSizeButton, useCloudLaneWithoutComputerForChat } from "./AdeCloudComposerParts";
@@ -2300,6 +2310,19 @@ export function clearAgentChatSessionViewCacheForSessions(
   }
   return cleared;
 }
+
+// The view cache holds transcripts read through other machines' copies, and
+// the retention subscriptions keep filling it from them. A sign-out or a
+// change of account drops both (the open sends drop themselves, in
+// `chatSendStarts.ts`). The entries carry no copy key, so this computer's own
+// chats go too: they are read again on their next open, which a rare account
+// change can afford.
+registerAccountOwnedCache("agentChatSessionViews", () => {
+  // Release first: a release flushes buffered events into the cache.
+  releaseAllRetainedChatSessions();
+  agentChatSessionViewCacheBySessionId.clear();
+  lastLockedSessionSummaryById.clear();
+});
 
 /**
  * Which of a pane's previously-known sessions have left its roster.
@@ -4354,6 +4377,11 @@ function errorMessage(error: unknown): string {
 
 function isTurnAlreadyActiveError(error: unknown): boolean {
   return /turn is already active|already active/i.test(errorMessage(error));
+}
+
+/** A Stop that found no turn to stop: with a send still starting, that is not a failure. */
+function isNothingToStopError(error: unknown): boolean {
+  return /no active turn|nothing to (?:stop|interrupt)|not running/i.test(errorMessage(error));
 }
 
 function isNoActiveTurnToSteerError(error: unknown): boolean {
@@ -7603,6 +7631,24 @@ export function AgentChatPane({
     Boolean(pendingInput)
     || (Boolean(composerSessionId) && selectedSession?.awaitingInput === true);
   const turnActive = composerSessionId ? (turnActiveBySession[composerSessionId] ?? false) : false;
+  // A send this window made whose turn the transcript does not show yet shows
+  // the turn as starting (`useComposerSendStart`).
+  const { sendStarting, composerTurnActive } = useComposerSendStart({
+    composerSessionId,
+    renderedSessionId,
+    events: selectedEvents,
+    turnActive,
+    turnActiveHeld: composerSessionId ? turnActiveBySessionState[composerSessionId] === true : false,
+    computerResting: chatComputerResting,
+    computerGone: chatComputerGone,
+    machineEntry: chatMachineEntry,
+    cloudLaneComputers: chatCloudLaneComputers,
+    queuedOpen: cloudQueuedBubbles.open,
+  });
+  const composerTurnStateRef = useRef({ real: turnActive, starting: sendStarting });
+  composerTurnStateRef.current = { real: turnActive, starting: sendStarting };
+  const cloudQueueRef = useRef(cloudQueue);
+  cloudQueueRef.current = cloudQueue;
   // A sponsored card under the last finished reply, only on a Free-plan chat on
   // an ADE Cloud computer (the slot and the server both check); never in a
   // subagent view. Memoized so the transcript list keeps its memo.
@@ -9580,6 +9626,11 @@ export function AgentChatPane({
       rememberLockedSessionSummary(summary);
     } else if (!keepHeld) {
       lastLockedSessionSummaryById.delete(lockSessionId);
+      // Its machine says, past the confirm window, that the chat is gone: a
+      // switch no longer drops a locked pane's chats, so drop this one here.
+      releaseRetainedChatSession(lockSessionId);
+      clearAgentChatSessionViewCacheForSessions([lockSessionId]);
+      clearChatSendStart(lockSessionId);
     }
     const remembered = keepHeld ? lastLockedSessionSummaryById.get(lockSessionId) ?? null : null;
     setSessions((prev) => {
@@ -9919,6 +9970,7 @@ export function AgentChatPane({
     // for a chat that is being cleared or has just been deleted.
     releaseRetainedChatSession(sessionId);
     deleteAgentChatSessionViewCache(sessionId);
+    clearChatSendStart(sessionId);
     if (detachedHistorySessionsRef.current.delete(sessionId)) {
       setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
     }
@@ -11166,10 +11218,20 @@ export function AgentChatPane({
         setEventsBySession((prev) => pruneSessionRecord(prev, keep));
       }
     }
+    // A locked pane's roster is only the chat it shows, so a chat leaves it on
+    // every switch: that says nothing about the chat being gone. Releasing
+    // it here threw away the view cache built to make the switch back
+    // instant (the Work tab then showed a cold skeleton for a chat it had
+    // just shown). The chat it left stays in the view cache, bound by its
+    // byte ceiling, and in the retention set, bound by its own count and TTL.
+    // A delete from this pane and a "not found" summary read still drop it at
+    // once (the delete paths, `clearSessionView`, `refreshLockedSessionSummary`),
+    // as does a change of account (`agentChatSessionViews`).
+    if (lockedSingleSessionMode) return;
     // The view cache is module-level and outlives every pane, so a chat that
     // leaves this pane's roster (deleted, archived, or its project/lane closed)
-    // would otherwise keep a whole transcript resident until eight newer chats
-    // pushed it out. Release its retention subscription too.
+    // would otherwise keep a whole transcript resident until newer chats
+    // pushed it out of the byte ceiling. Release its retention subscription too.
     const departed = selectDepartedChatSessionViewCacheSessions(
       previous,
       roster,
@@ -18392,6 +18454,7 @@ export function AgentChatPane({
       };
 
       const sendMessageOrSteerIfBusy = async (retryOnStaleSteer = true) => {
+        const sendAttemptId = sendIdentity?.record.clientSendId ?? "";
         try {
           // Compact first queues the message behind the compaction; the brain's
           // queued row shows it, not a bubble that reads as already sent.
@@ -18411,6 +18474,16 @@ export function AgentChatPane({
           }
           sendTiming.attach(sessionId);
           sendTiming.mark("sendCalled");
+          // Shows the turn as starting until its first event arrives (see
+          // `useComposerSendStart`); this send's own failure drops it below.
+          // Codex's /goal can answer with no turn, so it is left out.
+          if (!isCodexGoalSlashCommand) {
+            noteChatSendStarting(
+              sessionId,
+              sendAttemptId,
+              eventsBySessionRef.current[sessionId] ?? peekAgentChatSessionViewCache(sessionId)?.events,
+            );
+          }
           await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({
             sessionId,
             clientSubmittedAtMs: sendTiming.enterAtMs,
@@ -18431,14 +18504,18 @@ export function AgentChatPane({
           sendTiming.mark("sendResolved");
           // The account's queue took it (an asleep ADE Cloud computer): its
           // queued bubble takes this one's place, and goes with a Cancel.
-          if (adeCloudQueueHoldsMessage(sendIdentity?.record.clientSendId ?? "")) setOptimisticOutgoingMessageSynced(null);
+          const queuedByAccount = adeCloudQueueHoldsMessage(sendAttemptId);
+          if (queuedByAccount) setOptimisticOutgoingMessageSynced(null);
+          noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
           // The answer confirms it: this message is not waiting to be retried.
-          forgetUnconfirmedSend(identityKey, sendIdentity?.record.clientSendId ?? "");
+          forgetUnconfirmedSend(identityKey, sendAttemptId);
         } catch (sendError) {
           // Race condition: the turn may have started between our state check
           // and the backend call. If so, automatically fall back to steer
           // instead of surfacing a confusing error to the user.
           if (!isCodexGoalSlashCommand && isTurnAlreadyActiveError(sendError)) {
+            // A turn already runs: the message joins it, and real state shows it.
+            clearChatSendStart(sessionId, sendAttemptId);
             try {
               // Capture the result so a stale-turn-active race still flows
               // through the queue_full restore path and the inline send-now
@@ -18500,6 +18577,8 @@ export function AgentChatPane({
     } catch (submitError) {
       // The list update goes before the error path's own updates, as before.
       pendingSendListPatchRef.current?.flush();
+      // The send failed: no "Thinking" is left behind for it.
+      if (handedOff) clearChatSendStart(handedOff.sessionId, handedOff.clientSendId);
       // A call that gave up after the message left keeps the mark: the wake usually still delivers it.
       cloudWake?.settle(submitError, handedOff != null);
       // One plain sentence: a pinned call's failure arrives inside Electron's
@@ -19084,8 +19163,42 @@ export function AgentChatPane({
 
   const interrupt = useCallback(async (mode: AgentChatStopMode = "stop_and_clear") => {
     if (!selectedSessionId) return;
+    const startingOnly = !composerTurnStateRef.current.real && composerTurnStateRef.current.starting;
+    clearChatSendStart(selectedSessionId);
     // Let the stop button disappear immediately while the main-process interrupt finishes.
     setTurnActiveBySession((prev) => ({ ...prev, [selectedSessionId]: false }));
+    if (startingOnly) {
+      // No turn runs yet. Messages the account's queue still holds never
+      // reached the computer: Stop takes them back, as their own Cancel does.
+      const queue = cloudQueueRef.current;
+      const open = queue.address ? queue.messages : [];
+      let allTakenBack = open.length > 0;
+      for (const message of open) {
+        if (message.state !== "queued") {
+          allTakenBack = false;
+          continue;
+        }
+        await queue.cancel(message.messageId).catch((cancelError: unknown) => {
+          allTakenBack = false;
+          setError(plainErrorText(cancelError, `${BRAND.NAME} couldn't take the message back.`));
+        });
+      }
+      if (allTakenBack) return;
+      // The machine has the message: stop the turn it starts. With none
+      // started yet there is nothing to stop, which is not an error.
+      try {
+        await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.interrupt(
+          { sessionId: selectedSessionId, mode },
+          chatPin,
+        ));
+      } catch (interruptError) {
+        // Nothing ran yet; a turn that starts after this shows, with its own Stop.
+        if (!isNothingToStopError(interruptError)) {
+          console.warn("[AgentChatPane] interrupt during send start failed", interruptError);
+        }
+      }
+      return;
+    }
     try {
       touchSession(selectedSessionId);
       await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.interrupt(
@@ -22214,6 +22327,8 @@ export function AgentChatPane({
     selectedTaskProgress?.done,
     selectedTaskProgress?.total,
     chatRuntimePinKey,
+    isRemoteChat,
+    chatComputerResting,
     composerDriftLaneId,
     laneDisplayLabel,
     forceDraft,
@@ -22240,6 +22355,12 @@ export function AgentChatPane({
         onClick={() => workSidebar.setTool("side-chat")}
       />
       <CloudLaneHeaderButton laneId={headerCloudLaneId} turnRunning={turnActive} />
+      {/* This chat's machine short of memory; nothing while it is healthy or resting. */}
+      <MachineStressHeaderButton
+        pin={chatRuntimePin}
+        machineName={isRemoteChat ? chatMachineName : null}
+        active={!chatComputerResting}
+      />
       {hasAttachedTerminal ? (
         <button
           type="button"
@@ -23038,7 +23159,7 @@ export function AgentChatPane({
               && inlineApprovalError.itemId === pendingInput.itemId
               ? inlineApprovalError.message
               : null}
-            turnActive={turnActive}
+            turnActive={composerTurnActive}
             sendOnEnter={sendOnEnter}
             busy={
               busy
@@ -24063,8 +24184,11 @@ export function AgentChatPane({
                         chatSources={subagentView ? null : selectedChatSources}
                         showStreamingIndicator={subagentView
                           ? subagentTranscriptLoading || subagentViewSnapshot?.status === "running"
-                          : turnActive && selectedSession?.status !== "ended"}
-                        sessionTurnActive={turnActive}
+                          // A send still starting shows "Thinking" unless the
+                          // waking line below already says what it waits for.
+                          : (turnActive || (sendStarting && !cloudWakingSince && !cloudQueueWait))
+                            && selectedSession?.status !== "ended"}
+                        sessionTurnActive={composerTurnActive}
                         trailing={sponsoredSlot}
                         // A send waking the computer, or messages the account's
                         // queue holds for it (their bubbles sit just above).

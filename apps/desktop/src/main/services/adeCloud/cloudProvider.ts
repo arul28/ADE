@@ -116,7 +116,7 @@ export type CloudProvider = {
    * The machine asks to be slept (idle three minutes); the server stops instead at 0 hours. `backupReportId`
    * names the lane backup report it made just before: it rests with those backups. Answers with the new status.
    */
-  requestIdleSleep(id: string, options?: { backupReportId?: string | null }): Promise<string>;
+  requestIdleSleep(id: string, options?: { backupReportId?: string | null; signal?: AbortSignal }): Promise<string>;
   /**
    * "Keep it" on an idle cleanup warning (`POST .../keep`): the idle clock
    * restarts with no wake and no hours. Optional: only ADE's server has it.

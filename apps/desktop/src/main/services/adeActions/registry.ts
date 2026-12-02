@@ -269,6 +269,8 @@ import {
 } from "../remoteWork/remoteWorkCopyService";
 import type { RemoteWorkCopyListing } from "../../../shared/types/remoteWork";
 import { machineStatsReader } from "../machineStats/machineStatsService";
+import { memoryPressureReader } from "../machineStats/memoryPressure";
+import { readMemoryHogs, stopProcessGroup } from "../machineStats/memoryHogs";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { parseLinearGraphQLInput } from "../cto/linearGraphQLInput";
 import type { CtoMemoryTags } from "../cto/ctoMemoryService";
@@ -4301,7 +4303,21 @@ function buildMachineStatsDomainService(runtime: AdeRuntime) {
     keepAwake: async () => (await runtime.keepAwakeService?.getSnapshot()) ?? null,
     logger: runtime.logger,
   });
-  return { get: () => reader.get() };
+  const pressure = memoryPressureReader();
+  return {
+    get: () => reader.get(),
+    /** The early memory-stress warning (a chat header, Service status). One 15 s cache per brain. */
+    getMemoryPressure: () => pressure.get(),
+    /** The biggest memory users by app, read when a person opens the list. */
+    listMemoryHogs: (args: unknown) => readMemoryHogs({
+      limit: isRecord(args) && typeof args.limit === "number" ? args.limit : undefined,
+    }),
+    /** Person-only (`ADE_ACTION_USER_ONLY`); checks the group on this machine before any signal. */
+    stopProcessGroup: (args: unknown) => stopProcessGroup(args, {
+      readPressure: (options) => pressure.get(options),
+      logger: runtime.logger,
+    }),
+  };
 }
 
 function requireTerminalWatchService(runtime: AdeRuntime): NonNullable<AdeRuntime["terminalWatchService"]> {

@@ -52,7 +52,13 @@ import type {
   PasswordsProject,
   PasswordsStatus, PasswordUseRecord,
 } from "../shared/types/passwords";
-import type { MachineStats } from "../shared/types/machineStats";
+import type {
+  MachineMemoryHogs,
+  MachineMemoryPressure,
+  MachineStats,
+  StopProcessGroupArgs,
+  StopProcessGroupResult,
+} from "../shared/types/machineStats";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { HostReachabilityReport } from "../shared/connectionDiagnosis";
 import type { NewLaneDefaults } from "../shared/laneStart";
@@ -12817,6 +12823,18 @@ const adeBridge = {
   machineStats: {
     get: async (pin?: OpenProjectBinding | null): Promise<MachineStats | null> =>
       callPinnedOrBoundRuntimeActionOr<MachineStats | null>(pin, "machine_stats", "get", {}, async () => null),
+    // The early memory-stress warning (chat headers, Service status). Null without a runtime.
+    getMemoryPressure: async (pin?: OpenProjectBinding | null): Promise<MachineMemoryPressure | null> =>
+      callPinnedOrBoundRuntimeActionOr<MachineMemoryPressure | null>(pin, "machine_stats", "getMemoryPressure", {}, async () => null),
+    listMemoryHogs: async (args: { limit?: number } = {}, pin?: OpenProjectBinding | null): Promise<MachineMemoryHogs> =>
+      callPinnedOrBoundRuntimeActionOr<MachineMemoryHogs>(pin, "machine_stats", "listMemoryHogs", { args }, async () => {
+        throw new Error("This window has no runtime to read the machine's processes.");
+      }),
+    // Person-only on the brain; the renderer confirms first.
+    stopProcessGroup: async (args: StopProcessGroupArgs, pin?: OpenProjectBinding | null): Promise<StopProcessGroupResult> =>
+      callPinnedOrBoundRuntimeActionOr<StopProcessGroupResult>(pin, "machine_stats", "stopProcessGroup", { args }, async () => {
+        throw new Error("This window has no runtime to close the app on.");
+      }),
   },
   terminal: {
     list: async (

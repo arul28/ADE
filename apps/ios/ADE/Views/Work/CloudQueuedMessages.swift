@@ -160,9 +160,26 @@ struct WorkCloudHeldThread {
   var onDismiss: @MainActor (String) -> Void
 
   /// The agent is on it: a message the server still moves, or one it just
-  /// delivered that the transcript does not show yet.
+  /// delivered that the transcript does not show yet. Not while a sign-in
+  /// holds the chat (one message waits for it, and every later one behind
+  /// it): that needs the person, and the rows say so (desktop `cloudQueueWaitLine`).
   var isWorking: Bool {
-    messages.contains { $0.isMoving || $0.state == "delivered" }
+    guard !messages.contains(where: { $0.state == "waiting_for_sign_in" }) else { return false }
+    return messages.contains { $0.isMoving || $0.state == "delivered" }
+  }
+
+  /// Stop before any turn runs: the messages still queued never reached the
+  /// computer, so Stop takes them back, as their own Cancel does (desktop
+  /// `interrupt`'s starting-only path). True when every held message was
+  /// still queued, so no turn can have started and nothing else needs
+  /// stopping. `failure` is the server's sentence for one that couldn't be taken back.
+  @MainActor
+  func takeBackQueued() async -> (nothingReachedComputer: Bool, failure: String?) {
+    var failure: String?
+    for message in messages where message.state == "queued" {
+      if let sentence = await onCancel(message.messageId) { failure = failure ?? sentence }
+    }
+    return (messages.allSatisfy { $0.state == "queued" } && failure == nil, failure)
   }
 
   /// When the oldest of those was sent, for the working line's clock.

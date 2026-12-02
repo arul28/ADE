@@ -3130,6 +3130,10 @@ export type SyncRemoteCommandAction =
   | "account.getMachineInventory"
   | "account.getConnectionRoutes"
   | "account.setRelayEnabled"
+  | "machine_stats.get"
+  | "machine_stats.getMemoryPressure"
+  | "machine_stats.listMemoryHogs"
+  | "machine_stats.stopProcessGroup"
   | ProviderAccountRemoteCommandAction
   | "usage.getAdeStats"
   | "usage.getGithubContributions"

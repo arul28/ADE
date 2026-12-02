@@ -145,7 +145,7 @@ export function trackedCliTakesMcpServers(provider: string): provider is Tracked
  * project and computer, not already started by the provider's own config
  * (`chatUserMcp.registryServers`), with every value they name in hand. A
  * terminal has no line to say a server started without its key, so such a
- * server (or one whose sign-in ran out) is left out, and so is one with a
+ * server (or one that wants a sign-in, or whose sign-in ran out) is left out, and so is one with a
  * per-tool filter the CLI's config cannot carry.
  */
 /** Every provider a terminal launch hands registry servers to. */
@@ -181,10 +181,10 @@ function trackedCliRegistryServers(args: {
     readSecret: (vaultKey) => registrySecretReader?.(vaultKey) ?? null,
   });
   if (!registry.servers) return {};
-  const incomplete = new Set([
-    ...registry.missing.map((entry) => entry.split(":")[0]!.trim()),
-    ...registry.signInExpired,
-  ]);
+  // A server that wants a sign-in this account lacks is already held back
+  // (`registry.withheld`): a CLI handed its bare URL can open a browser tab
+  // on every 401.
+  const incomplete = new Set(registry.missing.map((entry) => entry.split(":")[0]!.trim()));
   const complete: CallerMcpServers = {};
   const filters = FILTER_SUPPORT[args.provider] ?? { allow: false, deny: false };
   for (const [name, server] of Object.entries(registry.servers)) {

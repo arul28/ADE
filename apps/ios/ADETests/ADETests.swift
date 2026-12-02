@@ -4011,6 +4011,56 @@ final class ADETests: XCTestCase {
     XCTAssertEqual(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [], [], "A relaunch must not bring the old account's cloud computers back.")
   }
 
+  /// Stop before any turn runs takes back only what never reached the
+  /// computer: every queued message is cancelled, and the turn needs a stop
+  /// too when one message already left or a take-back failed. A chat held by
+  /// a provider sign-in is not "working": it waits for the person.
+  @MainActor
+  func testCloudHeldStopTakesBackQueuedOnlyAndSignInWaitIsNotWorking() async {
+    final class Cancels { var ids: [String] = [] }
+    func thread(_ states: [String], refusing: Set<String> = [], cancels: Cancels = Cancels()) -> WorkCloudHeldThread {
+      WorkCloudHeldThread(
+        messages: states.enumerated().map { CloudChatQueuedMessage(messageId: "send-\($0.offset)", state: $0.element, text: "Run the tests.") },
+        onCancel: { id in
+          cancels.ids.append(id)
+          return refusing.contains(id) ? "It already reached the computer." : nil
+        },
+        onPutBack: nil,
+        onDismiss: { _ in }
+      )
+    }
+
+    let allQueued = Cancels()
+    let clean = await thread(["queued", "queued"], cancels: allQueued).takeBackQueued()
+    XCTAssertTrue(clean.nothingReachedComputer)
+    XCTAssertNil(clean.failure)
+    XCTAssertEqual(allQueued.ids, ["send-0", "send-1"])
+
+    let refused = Cancels()
+    let failed = await thread(["queued", "queued"], refusing: ["send-1"], cancels: refused).takeBackQueued()
+    XCTAssertFalse(failed.nothingReachedComputer, "A take-back that failed may have started a turn: the turn must be stopped too.")
+    XCTAssertEqual(failed.failure, "It already reached the computer.")
+    XCTAssertEqual(refused.ids, ["send-0", "send-1"], "One refusal must not skip the other queued messages.")
+
+    let leftAlready = Cancels()
+    let sent = await thread(["sending", "queued"], cancels: leftAlready).takeBackQueued()
+    XCTAssertFalse(sent.nothingReachedComputer, "A message on its way to the agent can start a turn.")
+    XCTAssertNil(sent.failure)
+    XCTAssertEqual(leftAlready.ids, ["send-1"], "Only a queued message is taken back.")
+
+    for (states, working) in [
+      (["queued"], true),
+      (["sending"], true),
+      (["delivered"], true),
+      (["waiting_for_sign_in"], false),
+      (["waiting_for_sign_in", "queued"], false),
+      (["queued", "waiting_for_sign_in"], false),
+      (["failed"], false),
+    ] {
+      XCTAssertEqual(thread(states).isWorking, working, "isWorking for \(states)")
+    }
+  }
+
   /// No lost or doubled message: a message ADE Cloud holds for an asleep
   /// chat is drawn from the send until the chat's own message (same send
   /// id) shows, never missing between the server's "delivered" and the
