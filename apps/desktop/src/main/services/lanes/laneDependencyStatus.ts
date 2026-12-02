@@ -77,6 +77,13 @@ const LOCKFILE_RULES: Record<string, LockfileRule> = {
 const LOCKFILE_NAMES = Object.keys(LOCKFILE_RULES);
 const MAX_LOCKFILES = 50;
 const STATUS_CACHE_MS = 20_000;
+/**
+ * The most the two git reads (lockfiles, ignored .env files) may take
+ * together. They run at once; one that runs past this leaves its part of the
+ * answer to the last read (or the root folder alone), so the whole status
+ * stays well inside the brain's 30 s action budget on a big Windows checkout.
+ */
+const DEPENDENCY_READ_DEADLINE_MS = 10_000;
 /** Git's checkout and an install that finishes in the same second share a timestamp. */
 const MTIME_SLACK_MS = 2_000;
 const BASELINE_FILE = "dependency-baselines.json";
@@ -140,19 +147,38 @@ function writeBaselines(cacheDir: string, baselines: Baselines, logger?: LaneDep
   }
 }
 
+/** The lockfiles in the project's root folder alone. */
+function rootLockfiles(projectRoot: string): string[] {
+  return LOCKFILE_NAMES.filter((name) => statOrNull(path.join(projectRoot, name))?.isFile());
+}
+
+/** `promise`'s value, or null once `ms` pass first. */
+async function withinDeadline<T>(promise: Promise<T>, ms: number): Promise<{ value: T } | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([promise.then((value) => ({ value })), deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Lockfiles git knows about (tracked or not ignored), so `node_modules` and nested repos are never walked. */
 async function listLockfiles(projectRoot: string): Promise<{ files: string[]; truncated: boolean }> {
   const pathspecs = LOCKFILE_NAMES.map((name) => `:(glob)**/${name}`);
   const result = await runGit(
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...pathspecs],
-    { cwd: projectRoot, timeoutMs: 15_000 },
+    { cwd: projectRoot, timeoutMs: DEPENDENCY_READ_DEADLINE_MS },
   ).catch(() => null);
   let files: string[];
   if (result && result.exitCode === 0) {
     files = [...new Set(result.stdout.split("\0").map((entry) => entry.trim()).filter(Boolean))];
   } else {
-    // Not a git checkout: look at the root only.
-    files = LOCKFILE_NAMES.filter((name) => statOrNull(path.join(projectRoot, name))?.isFile());
+    // Not a git checkout (or git ran out of time): look at the root only.
+    files = rootLockfiles(projectRoot);
   }
   files = files.filter((file) => LOCKFILE_RULES[path.posix.basename(file)] && fs.existsSync(path.join(projectRoot, file)));
   files.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
@@ -340,7 +366,23 @@ export async function readLaneDependencyStatus(
     };
   }
   const platform = deps.platform ?? process.platform;
-  const { files, truncated } = await listLockfiles(deps.projectRoot);
+  // Both git reads at once, under one deadline (DEPENDENCY_READ_DEADLINE_MS).
+  const [lockfileRead, envFileRead] = await Promise.all([
+    withinDeadline(listLockfiles(deps.projectRoot), DEPENDENCY_READ_DEADLINE_MS),
+    // One bounded git read, inside this cached call (never per render).
+    withinDeadline(listIgnoredDotenvFiles(deps.projectRoot, deps.logger), DEPENDENCY_READ_DEADLINE_MS),
+  ]);
+  if (!lockfileRead || !envFileRead) {
+    deps.logger?.warn("lane_dependency_status.read_deadline", {
+      lockfiles: lockfileRead ? "read" : "late",
+      envFiles: envFileRead ? "read" : "late",
+      hadCache: Boolean(cached),
+    });
+  }
+  // A late read keeps what the last status found, or the root folder's lockfiles.
+  const { files, truncated } = lockfileRead?.value ?? (cached
+    ? { files: cached.status.folders.map((folder) => folder.lockfile), truncated: cached.status.truncated }
+    : { files: rootLockfiles(deps.projectRoot), truncated: false });
   const baselines = readBaselines(deps.cacheDir);
   const before = JSON.stringify(baselines);
   const folders: LaneDependencyFolderStatus[] = [];
@@ -363,8 +405,7 @@ export async function readLaneDependencyStatus(
     defaultTemplateId: deps.getDefaultTemplateId(),
     templateCount: deps.getTemplateCount(),
     checkedAt: new Date().toISOString(),
-    // One bounded git read, inside this cached call (never per render).
-    envFiles: await listIgnoredDotenvFiles(deps.projectRoot, deps.logger),
+    envFiles: envFileRead?.value ?? cached?.status.envFiles ?? [],
   };
   statusCache.set(deps.projectRoot, { at: Date.now(), status });
   return status;

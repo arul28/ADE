@@ -53,9 +53,6 @@ enum CtoPreviewData {
         systemPromptExtension: "Open PRs as drafts.\nAsk before landing anything on main.",
         onboardingState: nil,
         modelPreferences: CtoModelPreferences(provider: "claude", model: "claude-sonnet-5", reasoningEffort: nil, modelId: "anthropic/claude-sonnet-5"),
-        fallbackModels: [
-          CtoModelPreferences(provider: "codex", model: "gpt-5.5", reasoningEffort: nil, modelId: "openai/gpt-5.5"),
-        ],
         avatar: look,
         personality: "friendly",
         updatedAt: nil
@@ -201,8 +198,53 @@ enum CtoPreviewData {
     )
   }
 
+  /// The models the Brain page's pickers list in the fixture (no machine to ask).
+  static var modelCatalog: CloudModelCatalog {
+    try! JSONDecoder().decode(CloudModelCatalog.self, from: Data(#"""
+    {"providers":[
+      {"provider":"claude","label":"Claude","remoteSignIn":"desktop","defaultModelId":"anthropic/claude-sonnet-5","models":[
+        {"id":"anthropic/claude-sonnet-5","displayName":"Claude Sonnet 5","reasoningTiers":["low","medium","high"]},
+        {"id":"anthropic/claude-opus-5","displayName":"Claude Opus 5","reasoningTiers":["low","medium","high"]},
+        {"id":"anthropic/claude-haiku-5","displayName":"Claude Haiku 5"}]},
+      {"provider":"codex","label":"Codex","remoteSignIn":"desktop","defaultModelId":"openai/gpt-5.5","models":[
+        {"id":"openai/gpt-5.5","displayName":"GPT-5.5","reasoningTiers":["low","medium","high"]}]},
+      {"provider":"cursor","label":"Cursor","remoteSignIn":"desktop","defaultModelId":"cursor/composer-2","models":[
+        {"id":"cursor/composer-2","displayName":"Composer 2"}]}
+    ]}
+    """#.utf8))
+  }
+
+  /// The CTO's chain as a home answers it: moved to its first backup, with
+  /// the "Move on when" triggers a current brain lists.
+  static var fallbackChain: AgentChatFallbackChainView {
+    AgentChatFallbackChainView(
+      sessionId: "fixture-cto",
+      // On backup 1: the chat runs on it now.
+      provider: "codex",
+      modelId: "openai/gpt-5.5",
+      fallbackChain: AgentChatFallbackChain(
+        steps: [
+          AgentChatFallbackStep(modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high"),
+          AgentChatFallbackStep(modelId: "anthropic/claude-opus-5", provider: "claude", account: .mostRoom),
+          AgentChatFallbackStep(modelId: "cursor/composer-2", provider: "cursor"),
+        ],
+        end: "wait",
+        returnWhenReset: true,
+        triggers: [.usageLimit, .overloaded]
+      ),
+      fallbackChainState: AgentChatFallbackChainState(
+        stepIndex: 0,
+        origin: .init(label: "Claude Sonnet 5", provider: "claude", modelId: "anthropic/claude-sonnet-5", model: "claude-sonnet-5"),
+        returnAt: iso(minutesFromNow: 42)
+      ),
+      allowedStepProviders: ctoLiveRedirectProviders,
+      supportedTriggers: AgentChatFallbackTrigger.allCases,
+      detectableTriggers: [.usageLimit, .overloaded, .modelUnavailable, .access]
+    )
+  }
+
   static func store() -> CtoStore {
-    CtoStore(fixtureSnapshot: snapshot, fixtureMemory: memory, fixtureSkillTexts: skillTexts, fixtureArchive: archive, routines: routines, children: children, library: library, needs: needs)
+    CtoStore(fixtureSnapshot: snapshot, fixtureMemory: memory, fixtureSkillTexts: skillTexts, fixtureArchive: archive, routines: routines, children: children, library: library, needs: needs, fallbackChain: fallbackChain)
   }
 
   static func live(turnActive: Bool = false, step: String? = nil) -> CtoLiveModel {

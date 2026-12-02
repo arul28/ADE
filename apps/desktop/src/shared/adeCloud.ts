@@ -63,6 +63,7 @@ export type {
   CloudSponsoredAd,
   CloudAdProofAnswer,
   CloudAdSentRequest,
+  CloudAdStartedRequest,
   CloudAdsState,
   CloudComputerPrice,
   CloudFullPriceReason,
@@ -396,8 +397,19 @@ export function cloudMachineRunsAndroid(machine: Pick<CloudMachine, "type" | "sh
 }
 
 /**
+ * What the size picker calls a full computer of this shape (`cloudTiers`:
+ * Large is a full 4 CPU / 8 GB, X-Large a full 4 / 16). The shape's own label
+ * names the standard computer of that shape.
+ */
+export function cloudFullComputerSizeLabel(shape: CloudShape): string {
+  if (shape.id === "4x8") return "Large";
+  if (shape.id === "4x16") return "X-Large";
+  return shape.label;
+}
+
+/**
  * The first half of {@link cloudAndroidNeedsVmMessage}: that this computer
- * can't run the emulator, that a full computer of Medium or bigger can, and
+ * can't run the emulator, that a full computer (Large or X-Large) can, and
  * what that uses in credits. `kind` is what this computer is now.
  */
 export function cloudAndroidNeedsVmCost(boxShape: CloudShape | null, kind: CloudMachineKind = "box"): string {
@@ -405,8 +417,8 @@ export function cloudAndroidNeedsVmCost(boxShape: CloudShape | null, kind: Cloud
   const rate = cloudHoursRate("vm", vmShape.id);
   const boxRate = boxShape ? cloudHoursRate(kind, boxShape.id) : null;
   const more = boxRate == null ? "" : boxRate > 0 ? `, about ${(rate - boxRate).toFixed(1).replace(/\.0$/, "")} more than this computer` : "; this Small computer uses none";
-  return "This computer can't run the Android emulator. A full computer can, at Medium or bigger. "
-    + `A ${vmShape.label} full computer uses about ${rate} credits for each hour it's awake${more}.`;
+  return "This computer can't run the Android emulator. A full computer can (Large or X-Large). "
+    + `A ${cloudFullComputerSizeLabel(vmShape)} full computer uses about ${rate} credits for each hour it's awake${more}.`;
 }
 
 /**
@@ -1176,6 +1188,8 @@ export type CloudMachineActionArgs = {
    * caller pushed its work first.
    */
   keepLane?: { branchRef: string | null } | null;
+  /** For `delete`: go only while the computer still rests from this rest (`CloudLaneDeleteOptions.onlyIfRestedAt`). */
+  onlyIfRestedAt?: number;
 };
 
 export type CloudMachineActionResult = {
@@ -1217,19 +1231,35 @@ export function describeCloudMachineSize(
   machine: Pick<CloudMachine, "type" | "resources" | "shapeId">,
   catalog: Pick<CloudCatalog, "sizes"> = CLOUD_CATALOG_FALLBACK,
 ): string {
-  const kind = machine.type === "vm" ? "vm" : "default";
   const resources = machine.resources;
-  const sized = resources
-    ? catalog.sizes.find((entry) => entry.type === kind && entry.cpu === resources.cpu && entry.memoryGb === resources.memoryGb)
-    : undefined;
-  const name = sized
-    ? (sized.tier ? sized.label : null)
-    : machine.shapeId ? cloudShapeById(machine.shapeId).label : null;
+  const shape = resources ?? (machine.shapeId ? cloudShapeById(machine.shapeId) : null);
+  const name = shape ? cloudSizeName(cloudMachineKindOf(machine.type), shape, catalog) : null;
   const size = resources ? `${resources.cpu} CPU · ${resources.memoryGb} GB` : null;
   // Only when the provider says it: a grown disk is the one size a resize can't undo.
   const diskGb = resources?.diskGb;
   const disk = typeof diskGb === "number" && Number.isFinite(diskGb) && diskGb > 0 ? `${diskGb} GB disk` : null;
   return [machine.type === "vm" ? "Full computer" : null, name, size, disk].filter(Boolean).join(" · ");
+}
+
+/**
+ * A size's name for this kind of computer: the catalog's lane size of that
+ * kind and shape, the name the size list and the pickers use (a full
+ * 4 CPU / 8 GB computer is Large, a standard one Medium). Null for a size
+ * with no lane size of its own: its catalog label only repeats the CPU and
+ * memory. A shape the catalog doesn't list keeps its own name on a standard
+ * computer, and the full computer's name (`cloudFullComputerSizeLabel`).
+ */
+export function cloudSizeName(
+  kind: CloudMachineKind,
+  shape: Pick<CloudShape, "cpu" | "memoryGb">,
+  catalog: Pick<CloudCatalog, "sizes"> = CLOUD_CATALOG_FALLBACK,
+): string | null {
+  const type = cloudInstanceType(kind);
+  const sized = catalog.sizes.find((entry) => entry.type === type && entry.cpu === shape.cpu && entry.memoryGb === shape.memoryGb);
+  if (sized) return sized.tier ? sized.label ?? null : null;
+  const known = cloudShapeFor(shape);
+  if (!known) return null;
+  return kind === "vm" ? cloudFullComputerSizeLabel(known) : known.label;
 }
 
 /** The kind of machine this instance type is. */

@@ -25,6 +25,23 @@ to inspect or control an existing DAEX-owned terminal session.
 4. Use `daex actions list --text` or `daex actions list --domain <domain> --text` as the escape hatch for service methods without a typed command.
 5. Before running an action, `daex actions describe <domain.action> --text` prints its read/write access, description, documented input fields and an example (actions without a documented contract say so).
 
+## Wrong operating system or missing hardware?
+
+When a check needs a system or hardware this machine does not have (Mac
+window behaviour from Windows, a Windows installer from a Mac, an iPhone build
+with no Mac), do not stop at "cannot be verified from here". Look first:
+
+```bash
+daex machines list --projects --text   # which machines are online, and their projects
+daex devices --text                    # simulators, emulators, screens and apps on each
+```
+
+If one fits, ask the person once with `daex chat ask` ("Your Mac Studio is
+online. Run the Mac check there?"). Asking is the next step, not the end:
+once they say yes, run it there yourself with `--machine "<name>"`. How:
+**Other machines on the account** below and `references/machines.md`; devices
+and their limits: daex-computer-use `references/other-machines.md`.
+
 ## Detail files
 
 Rarely needed detail lives next to this file. Read one when its topic comes
@@ -128,6 +145,11 @@ and wakes you if you are idle. Two opt-outs, used only when the user asks:
 - `--no-report`: linked to you, but it does not report back. Nothing is posted
   to you when it finishes.
 - `--no-parent`: a separate top-level chat that does not report back.
+
+A DAEX Free Model (`opencode/ade-free/<alias>`) runs only in a chat of its own:
+a chat you start under yourself on one is refused at creation (with or
+without `--no-report`), and so is your message to such a chat linked to you.
+Use `--no-parent` for one, and only when the user asks.
 
 DAEX is a mesh. You can read, message, interrupt, or stop any chat, whoever
 started it, but act on a chat that is not yours only when the user asks.
@@ -403,7 +425,9 @@ another account, move this same chat there: `daex chat continue-on-account
 `daex chat switch-account <session> --account <email>` to name one.
 `daex chat status <session> --text` shows a `resume` line while a limit is live. To resume early, switch
 accounts, or answer the user's questions about limits, read
-`references/usage-limits.md`.
+`references/usage-limits.md`. When the user wants other models to take over at
+a limit, set the chat's fallback chain: `daex chat fallback set --step <model>…`
+(same file).
 
 ### Scheduled work
 
@@ -505,7 +529,8 @@ daex files push --machine "Windows PC" ./fixture.bin test/   # one file into you
 - An offline machine fails at once and nothing is queued; retry later.
 - Ask the user before you use another machine, and say which one and why
   ("Your Windows PC is online. Run the Windows tests there?"). Do not spread
-  work across machines on your own.
+  work across machines on your own. Asking is not a reason to stop: once they
+  say yes, do the work there.
 - Running a command there (tests on Windows) and moving this chat to another
   machine ("continue this on the Mac mini"): `references/machines.md`.
 

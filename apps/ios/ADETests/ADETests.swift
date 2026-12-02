@@ -1677,12 +1677,6 @@ final class ADETests: XCTestCase {
     )
   }
 
-  func testShellCliPermissionModeDoesNotInheritRuntimeMode() {
-    XCTAssertNil(workCliPermissionMode(provider: "shell", runtimeMode: "plan"))
-    XCTAssertEqual(workCliPermissionMode(provider: "codex", runtimeMode: "plan"), "plan")
-    XCTAssertEqual(workCliPermissionMode(provider: "claude", runtimeMode: "auto"), "auto")
-  }
-
   func testWorkStartShellSessionRequestUsesShellDefaultsAndScope() {
     let request = workStartShellSessionRequest(
       laneId: "lane-work",
@@ -1919,88 +1913,81 @@ final class ADETests: XCTestCase {
     XCTAssertEqual(service.pendingOperationCount, 0)
   }
 
-  func testMobileRuntimeModeOptionsMirrorDesktopAndTuiProviders() {
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "claude"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "codex"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "opencode"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "cursor"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "droid"), "auto-high")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "muse"), "allowAll")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "copilot"), "full-auto")
-    XCTAssertEqual(workRuntimeModeOptions(provider: "claude").map(\.id), ["default", "auto", "edit", "plan", "full-auto"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "codex").map(\.id), ["default", "edit", "plan", "full-auto", "config-toml"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "opencode").map(\.id), ["plan", "edit", "full-auto", "config-toml"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "cursor").map(\.id), ["default", "plan", "edit", "full-auto"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "cursor").map(\.title), ["Agent", "Plan", "Ask", "Full auto"])
-    XCTAssertEqual(workRuntimeModeLabel(provider: "cursor", mode: "full-auto"), "Full auto")
-    XCTAssertEqual(workRuntimeModeOptions(provider: "droid").map(\.id), ["read-only", "auto-low", "auto-medium", "auto-high", "agi"])
-    // Pi chats gate bash/edit/write behind an approval card, so `default` grants
-    // those tools (ask-first) and `plan` is the read-only tier. Labelling
-    // `default` "Read-only" told mobile users a mode that can run bash cannot
-    // touch the workspace.
-    XCTAssertEqual(workRuntimeModeOptions(provider: "pi").map(\.id), ["plan", "default", "edit", "full-auto"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "pi").map(\.title), ["Read-only", "Ask first", "Edit access", "Full access"])
-    XCTAssertEqual(workRuntimeModeLabel(provider: "pi", mode: "default"), "Ask first")
-    XCTAssertEqual(workRuntimeModeLabel(provider: "pi", mode: "plan"), "Read-only")
-    XCTAssertEqual(workRuntimeModeLabel(provider: "pi", mode: "full-auto"), "Full access")
-    XCTAssertEqual(workRuntimeWireFields(provider: "pi", mode: "plan").permissionMode, "plan")
-    XCTAssertEqual(workInitialRuntimeMode(makeAgentChatSessionSummary(
-      provider: "pi",
-      model: "pi/work/openai-codex/gpt-5.4",
-      status: "active",
-      permissionMode: "plan"
-    )), "plan")
+  /// What each access pick sends to the machine, as desktop sends it
+  /// (`summarizeNativeControls` for a chat, `cliPermissionModeForProvider`
+  /// for a CLI start): a host reads the provider's own field, and an older
+  /// one only the generic word. And how a session the desktop made reads back.
+  func testAccessPickSendsTheFieldsTheHostReads() {
+    func chatFields(_ provider: String, _ mode: String) -> [String: String] {
+      let w = workRuntimeWireFields(provider: provider, mode: mode)
+      let fields: [String: String?] = [
+        "permissionMode": w.permissionWord, "interactionMode": w.interactionMode,
+        "claudePermissionMode": w.claudePermissionMode, "codexApprovalPolicy": w.codexApprovalPolicy,
+        "codexSandbox": w.codexSandbox, "codexConfigSource": w.codexConfigSource,
+        "opencodePermissionMode": w.opencodePermissionMode, "droidPermissionMode": w.droidPermissionMode,
+        "musePermissionMode": w.musePermissionMode, "copilotPermissionMode": w.copilotPermissionMode,
+        "devinPermissionMode": w.devinPermissionMode, "cursorModeId": w.cursorModeId,
+      ]
+      return fields.compactMapValues { $0 }
+    }
+    // The fields `WorkChatStartCalls.startCli` sends.
+    func cliFields(_ provider: String, _ mode: String) -> [String: String] {
+      let w = workRuntimeWireFields(provider: provider, mode: mode)
+      let fields: [String: String?] = [
+        "permissionMode": workCliPermissionMode(provider: provider, runtimeMode: mode),
+        "droidPermissionMode": w.droidPermissionMode, "musePermissionMode": w.musePermissionMode,
+        "devinPermissionMode": w.devinCliPermissionMode,
+      ]
+      return fields.compactMapValues { $0 }
+    }
 
-    let claudeAuto = workRuntimeWireFields(provider: "claude", mode: "auto")
-    XCTAssertEqual(claudeAuto.permissionMode, "auto")
-    XCTAssertEqual(claudeAuto.claudePermissionMode, "auto")
-    XCTAssertEqual(claudeAuto.interactionMode, "default")
+    let chats: [(provider: String, mode: String, expected: [String: String])] = [
+      ("claude", "auto", ["permissionMode": "auto", "claudePermissionMode": "auto", "interactionMode": "default"]),
+      ("codex", "edit", ["permissionMode": "edit", "codexApprovalPolicy": "untrusted", "codexSandbox": "workspace-write", "codexConfigSource": "flags"]),
+      ("cursor", "edit", ["permissionMode": "edit", "cursorModeId": "ask"]),
+      ("cursor", "full-auto", ["permissionMode": "full-auto", "cursorModeId": "full-auto"]),
+      ("opencode", "default", ["permissionMode": "edit", "opencodePermissionMode": "edit"]),
+      ("droid", "auto-high", ["permissionMode": "full-auto", "droidPermissionMode": "auto-high"]),
+      ("droid", "agi", ["permissionMode": "full-auto", "droidPermissionMode": "agi"]),
+      ("muse", "read-only", ["permissionMode": "plan", "interactionMode": "default", "musePermissionMode": "denyUnmatched"]),
+      ("pi", "default", ["permissionMode": "default"]),
+      ("pi", "plan", ["permissionMode": "plan"]),
+      ("devin", "normal", ["permissionMode": "plan", "devinPermissionMode": "ask", "opencodePermissionMode": "plan"]),
+      ("devin", "smart", ["permissionMode": "auto", "devinPermissionMode": "smart", "opencodePermissionMode": "edit"]),
+    ]
+    for c in chats {
+      XCTAssertEqual(chatFields(c.provider, c.mode), c.expected, "chat \(c.provider) \(c.mode)")
+    }
 
-    let codexEdit = workRuntimeWireFields(provider: "codex", mode: "edit")
-    XCTAssertEqual(codexEdit.permissionMode, "edit")
-    XCTAssertEqual(codexEdit.codexApprovalPolicy, "untrusted")
-    XCTAssertEqual(codexEdit.codexSandbox, "workspace-write")
+    let clis: [(provider: String, mode: String, expected: [String: String])] = [
+      ("devin", "normal", ["devinPermissionMode": "normal", "permissionMode": "default"]),
+      ("devin", "accept-edits", ["devinPermissionMode": "accept-edits", "permissionMode": "edit"]),
+      ("devin", "smart", ["devinPermissionMode": "smart", "permissionMode": "auto"]),
+      ("devin", "bypass", ["devinPermissionMode": "bypass", "permissionMode": "full-auto"]),
+      ("devin", "ask", ["devinPermissionMode": "ask", "permissionMode": "plan"]),
+      ("devin", "plan", ["devinPermissionMode": "plan", "permissionMode": "plan"]),
+      ("droid", "agi", ["droidPermissionMode": "agi", "permissionMode": "default"]),
+      ("droid", "auto-high", ["droidPermissionMode": "auto-high", "permissionMode": "full-auto"]),
+      ("muse", "read-only", ["musePermissionMode": "denyUnmatched", "permissionMode": "plan"]),
+      ("codex", "plan", ["permissionMode": "plan"]),
+      ("claude", "auto", ["permissionMode": "auto"]),
+      ("shell", "plan", [:]),
+    ]
+    for c in clis {
+      XCTAssertEqual(cliFields(c.provider, c.mode), c.expected, "CLI \(c.provider) \(c.mode)")
+    }
 
-    let cursorAsk = workRuntimeWireFields(provider: "cursor", mode: "edit")
-    XCTAssertEqual(cursorAsk.permissionMode, "edit")
-    XCTAssertEqual(cursorAsk.cursorModeId, "ask")
-
-    let cursorFullAuto = workRuntimeWireFields(provider: "cursor", mode: "full-auto")
-    XCTAssertEqual(cursorFullAuto.permissionMode, "full-auto")
-    XCTAssertEqual(cursorFullAuto.cursorModeId, "full-auto")
-
-    let opencodeLegacyDefault = workRuntimeWireFields(provider: "opencode", mode: "default")
-    XCTAssertEqual(opencodeLegacyDefault.permissionMode, "edit")
-    XCTAssertEqual(opencodeLegacyDefault.opencodePermissionMode, "edit")
-    XCTAssertEqual(workInitialRuntimeMode(makeAgentChatSessionSummary(
-      provider: "opencode",
-      status: "active",
-      permissionMode: "default"
-    )), "edit")
-
-    let droidHigh = workRuntimeWireFields(provider: "droid", mode: "auto-high")
-    XCTAssertEqual(droidHigh.permissionMode, "full-auto")
-    XCTAssertEqual(droidHigh.droidPermissionMode, "auto-high")
-
-    let droidAgi = workRuntimeWireFields(provider: "droid", mode: "agi")
-    XCTAssertEqual(droidAgi.permissionMode, "plan")
-    XCTAssertEqual(droidAgi.droidPermissionMode, "agi")
-    XCTAssertEqual(workDroidRuntimeMode(droidPermissionMode: "agi", permissionMode: "plan"), "agi")
+    // A session made elsewhere reads back as the pick that made it.
+    let readBack: [(summary: AgentChatSessionSummary, expected: String)] = [
+      (makeAgentChatSessionSummary(provider: "pi", model: "pi/work/openai-codex/gpt-5.4", status: "active", permissionMode: "plan"), "plan"),
+      (makeAgentChatSessionSummary(provider: "pi", model: "pi/work/openai-codex/gpt-5.4", status: "active", permissionMode: "full-auto"), "full-auto"),
+      (makeAgentChatSessionSummary(provider: "opencode", status: "active", permissionMode: "default"), "edit"),
+    ]
+    for c in readBack {
+      XCTAssertEqual(workInitialRuntimeMode(c.summary), c.expected, "\(c.summary.provider) \(c.summary.permissionMode ?? "")")
+    }
+    XCTAssertEqual(workDroidRuntimeMode(droidPermissionMode: "agi", permissionMode: "full-auto"), "agi")
     XCTAssertEqual(workDroidModeFromPermissionMode("edit"), "auto-low")
-
-    let piAskFirst = workRuntimeWireFields(provider: "pi", mode: "default")
-    XCTAssertEqual(piAskFirst.permissionMode, "default")
-    XCTAssertNil(piAskFirst.claudePermissionMode)
-    XCTAssertNil(piAskFirst.opencodePermissionMode)
-
-    let piEdit = workRuntimeWireFields(provider: "pi", mode: "edit")
-    XCTAssertEqual(piEdit.permissionMode, "edit")
-    XCTAssertEqual(workInitialRuntimeMode(makeAgentChatSessionSummary(
-      provider: "pi",
-      model: "pi/work/openai-codex/gpt-5.4",
-      status: "active",
-      permissionMode: "full-auto"
-    )), "full-auto")
   }
 
   func testResolvedWorkArchivedSessionIdsKeepsLocalOverrideForKnownChat() {
@@ -8494,6 +8481,154 @@ final class ADETests: XCTestCase {
       XCTAssertEqual(nsError.domain, "ADE")
       XCTAssertEqual(nsError.code, 15)
     }
+  }
+
+  /// `chat.getFallbackChain`'s answer from a current brain (triggers listed)
+  /// and from one before triggers: both decode, extra or odd fields drop alone.
+  func testFallbackChainViewDecodesWithAndWithoutTriggers() throws {
+    let current = #"""
+    {
+      "sessionId": "cto-1", "provider": "claude", "modelId": "anthropic/claude-sonnet-5",
+      "fallbackChain": {
+        "steps": [
+          {"modelId": "openai/gpt-5.5", "provider": "codex", "reasoningEffort": "high"},
+          {"modelId": "anthropic/claude-opus-5", "provider": "claude", "account": {"kind": "account", "instanceId": "claude-2"}, "accountLabel": "work@example.com"},
+          {"modelId": "anthropic/claude-haiku-5", "provider": "claude", "account": {"kind": "most_room"}},
+          {"provider": "cursor"},
+          {"modelId": "cursor/composer-2", "provider": "cursor", "account": {"kind": "future_rule"}, "newField": 1}
+        ],
+        "end": "stop", "returnWhenReset": true, "updatedAt": "2026-12-01T10:00:00.000Z",
+        "triggers": ["overloaded", "not_a_trigger", "access"]
+      },
+      "fallbackChainState": {"stepIndex": 1, "origin": {"provider": "claude", "model": "claude-sonnet-5", "label": "Claude Sonnet 5"}, "returnAt": "2026-12-01T11:00:00.000Z", "limited": [], "lastMove": null, "pendingMove": null},
+      "supported": true, "allowedStepProviders": ["claude", "codex", "cursor", "opencode", "copilot"],
+      "canFallFromCurrent": true, "limitedNow": {"resetAt": null}, "notes": ["A note."],
+      "supportedTriggers": ["usage_limit", "overloaded", "model_unavailable", "budget", "access", "cli_missing"],
+      "detectableTriggers": ["usage_limit", "overloaded"],
+      "somethingNew": {"x": 1}
+    }
+    """#
+    let view = try JSONDecoder().decode(AgentChatFallbackChainView.self, from: Data(current.utf8))
+    let chain = try XCTUnwrap(view.fallbackChain)
+    // The step with no model is dropped; an unknown account rule reads as none.
+    XCTAssertEqual(chain.steps.map(\.modelId), ["openai/gpt-5.5", "anthropic/claude-opus-5", "anthropic/claude-haiku-5", "cursor/composer-2"])
+    XCTAssertEqual(chain.steps[0].reasoningEffort, "high")
+    XCTAssertEqual(chain.steps[1].account, .account(instanceId: "claude-2"))
+    XCTAssertEqual(chain.steps[1].accountLabel, "work@example.com")
+    XCTAssertEqual(chain.steps[2].account, .mostRoom)
+    XCTAssertNil(chain.steps[3].account)
+    XCTAssertEqual(chain.end, "stop")
+    XCTAssertTrue(chain.returnWhenReset)
+    // Known values only, in table order, with the usage limit always on.
+    XCTAssertEqual(chain.triggers, [.usageLimit, .overloaded, .access])
+    XCTAssertEqual(view.activeStepIndex, 1)
+    XCTAssertEqual(view.fallbackChainState?.origin?.label, "Claude Sonnet 5")
+    XCTAssertTrue(view.limitedNow)
+    XCTAssertEqual(view.supportedTriggers, AgentChatFallbackTrigger.allCases)
+    XCTAssertEqual(view.detectableTriggers, [.usageLimit, .overloaded])
+
+    // A brain from before triggers: no triggers anywhere, so the page hides
+    // the toggles and the chain moves on at a usage limit only.
+    let older = #"""
+    {
+      "sessionId": "cto-1", "provider": "codex", "modelId": null,
+      "fallbackChain": {"steps": [{"modelId": "anthropic/claude-sonnet-5", "provider": "claude"}], "end": "wait", "returnWhenReset": false, "updatedAt": "2026-11-30T09:00:00.000Z"},
+      "fallbackChainState": null, "supported": true, "canFallFromCurrent": true, "limitedNow": null, "notes": []
+    }
+    """#
+    let old = try JSONDecoder().decode(AgentChatFallbackChainView.self, from: Data(older.utf8))
+    XCTAssertEqual(old.fallbackChain?.triggers, [.usageLimit])
+    XCTAssertEqual(old.fallbackChain?.end, "wait")
+    XCTAssertNil(old.supportedTriggers)
+    XCTAssertNil(old.detectableTriggers)
+    XCTAssertNil(old.activeStepIndex)
+    XCTAssertFalse(old.limitedNow)
+    XCTAssertNil(old.allowedStepProviders)
+
+    // No chain, and a chat that cannot carry one.
+    let unsupported = #"{"sessionId": "sub-1", "provider": "claude", "fallbackChain": {"steps": []}, "supported": false, "unsupportedReason": "A subagent chat does not use a fallback chain."}"#
+    let none = try JSONDecoder().decode(AgentChatFallbackChainView.self, from: Data(unsupported.utf8))
+    XCTAssertNil(none.fallbackChain)
+    XCTAssertFalse(none.supported)
+    XCTAssertEqual(none.unsupportedReason, "A subagent chat does not use a fallback chain.")
+  }
+
+  /// `chat.setFallbackChain`'s payload: `chain: null` clears it (the host
+  /// refuses a missing key), and triggers go only when the brain lists them.
+  func testSetFallbackChainRequestEncodesClearAndTriggers() throws {
+    func json(_ request: AgentChatSetFallbackChainRequest) throws -> [String: Any] {
+      try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    }
+    let cleared = try json(AgentChatSetFallbackChainRequest(sessionId: "cto-1", chain: nil))
+    XCTAssertEqual(cleared["sessionId"] as? String, "cto-1")
+    XCTAssertTrue(cleared.keys.contains("chain"))
+    XCTAssertTrue(cleared["chain"] is NSNull)
+
+    let step = AgentChatFallbackStepInput(modelId: "anthropic/claude-opus-5", reasoningEffort: nil, account: .account(instanceId: "claude-2"))
+    let olderBrain = try json(AgentChatSetFallbackChainRequest(
+      sessionId: "cto-1",
+      chain: AgentChatFallbackChainInput(steps: [step], end: "stop", returnWhenReset: true, triggers: nil)
+    ))
+    let chain = try XCTUnwrap(olderBrain["chain"] as? [String: Any])
+    XCTAssertFalse(chain.keys.contains("triggers"))
+    XCTAssertEqual(chain["end"] as? String, "stop")
+    XCTAssertEqual(chain["returnWhenReset"] as? Bool, true)
+    let sentStep = try XCTUnwrap((chain["steps"] as? [[String: Any]])?.first)
+    XCTAssertEqual(sentStep["modelId"] as? String, "anthropic/claude-opus-5")
+    XCTAssertFalse(sentStep.keys.contains("reasoningEffort"))
+    XCTAssertEqual(sentStep["account"] as? [String: String], ["kind": "account", "instanceId": "claude-2"])
+
+    let mostRoom = AgentChatFallbackStepInput(modelId: "openai/gpt-5.5", reasoningEffort: "high", account: .mostRoom)
+    let current = try json(AgentChatSetFallbackChainRequest(
+      sessionId: "cto-1",
+      chain: AgentChatFallbackChainInput(steps: [mostRoom], end: "wait", returnWhenReset: false, triggers: ["usage_limit", "overloaded"])
+    ))
+    let currentChain = try XCTUnwrap(current["chain"] as? [String: Any])
+    XCTAssertEqual(currentChain["triggers"] as? [String], ["usage_limit", "overloaded"])
+    XCTAssertEqual((currentChain["steps"] as? [[String: Any]])?.first?["account"] as? [String: String], ["kind": "most_room"])
+  }
+
+  /// A brain from before fallback chains lists neither command. The phone
+  /// shows the chain as unavailable and never sends, or queues, either call.
+  @MainActor
+  func testFallbackChainIsUnavailableAndUnsentWhenBrainOmitsCommands() async throws {
+    let service = SyncService(database: makeControllerHydrationDatabase(baseURL: makeTemporaryDirectory()))
+    try service.applyHelloPayloadForTesting([
+      "brain": ["deviceId": "host-1", "deviceName": "Mac Studio"],
+      "features": [
+        "projectCatalog": false,
+        "commandRouting": [
+          "mode": "allowlisted",
+          "actions": [[
+            "action": "chat.send",
+            "policy": ["viewerAllowed": true, "queueable": true],
+          ]],
+        ],
+        "mobileCompatibility": [
+          "contractVersion": 1,
+          "mode": "full",
+          "requiredActions": ["chat.send"],
+          "missingActions": [],
+        ],
+      ],
+    ])
+    service.configureConnectedTransportForTesting()
+
+    XCTAssertEqual(service.hostCompatibilityMode, .full)
+    do {
+      _ = try await service.getChatFallbackChain(sessionId: "cto-1")
+      XCTFail("An unadvertised chain read must be refused before transport")
+    } catch {
+      XCTAssertEqual((error as NSError).code, 15)
+      XCTAssertEqual(error.localizedDescription, SyncService.fallbackChainNeedsUpdateMessage)
+    }
+    do {
+      _ = try await service.setChatFallbackChain(sessionId: "cto-1", chain: nil)
+      XCTFail("An unadvertised chain save must be refused before transport")
+    } catch {
+      XCTAssertEqual((error as NSError).code, 15)
+    }
+    XCTAssertTrue(service.pendingOperationsForTesting().isEmpty)
   }
 
   @MainActor
@@ -16698,6 +16833,61 @@ final class ADETests: XCTestCase {
 
     XCTAssertEqual(service.chatSummaryCache["chat-title-2"]?.title, "Keep me")
     XCTAssertEqual(service.chatSummaryCache["chat-title-2"]?.permissionMode, "edit")
+  }
+
+  /// A model change made somewhere else. The notice updates the cached summary
+  /// and leaves a stamped change for the open chat. `null` clears a field, an
+  /// absent field keeps it, and a notice with no model (a mode change, or an
+  /// older computer) is no model change.
+  @MainActor
+  func testSessionMetaUpdatedModelChangeFoldsNullAndAbsentFields() throws {
+    let service = SyncService(database: makeDatabase(baseURL: makeTemporaryDirectory()))
+    let sessionId = "chat-model-1"
+    let summaryPayload: [String: Any] = [
+      "sessionId": sessionId,
+      "laneId": "lane-1",
+      "provider": "claude",
+      "model": "sonnet",
+      "modelId": "anthropic/claude-sonnet-5",
+      "reasoningEffort": "high",
+      "title": "Chat",
+      "status": "running",
+      "startedAt": "2026-07-08T00:00:00.000Z",
+      "lastActivityAt": "2026-07-08T00:00:00.000Z",
+    ]
+    service.cacheChatSummary(try JSONDecoder().decode(
+      AgentChatSessionSummary.self,
+      from: try JSONSerialization.data(withJSONObject: summaryPayload)
+    ))
+    func apply(_ event: [String: Any]) throws {
+      let payload: [String: Any] = [
+        "sessionId": sessionId,
+        "timestamp": "2026-07-08T00:00:05.000Z",
+        "event": event.merging(["type": "session_meta_updated"]) { current, _ in current },
+      ]
+      let envelope = try JSONDecoder().decode(
+        AgentChatEventEnvelope.self,
+        from: try JSONSerialization.data(withJSONObject: payload)
+      )
+      service.applyChatSessionMetaModeUpdateIfNeeded(envelope: envelope, rawPayload: payload)
+    }
+
+    try apply(["permissionMode": "edit"])
+    XCTAssertNil(service.chatLiveModelChanges[sessionId])
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.modelId, "anthropic/claude-sonnet-5")
+
+    try apply(["provider": "opencode", "model": "gpt-5.5", "modelId": "opencode/openai/gpt-5.5"])
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.provider, "opencode")
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.model, "gpt-5.5")
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.modelId, "opencode/openai/gpt-5.5")
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.reasoningEffort, "high")
+    XCTAssertEqual(service.chatLiveModelChanges[sessionId]?.stamp, 1)
+
+    try apply(["provider": "opencode", "model": "big-pickle", "modelId": NSNull(), "reasoningEffort": NSNull()])
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.model, "big-pickle")
+    XCTAssertNil(service.chatSummaryCache[sessionId]?.modelId)
+    XCTAssertNil(service.chatSummaryCache[sessionId]?.reasoningEffort)
+    XCTAssertEqual(service.chatLiveModelChanges[sessionId]?.stamp, 2)
   }
 
   func testWorkSubagentSnapshotsDecodeCanonicalDottedLifecycleEvents() throws {

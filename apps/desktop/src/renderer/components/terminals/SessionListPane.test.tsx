@@ -35,25 +35,6 @@ vi.mock("./useLanePrs", async (importOriginal) => ({
   useLanePrsByLaneId: () => lanePrsByLaneIdForTest,
 }));
 
-// The Apple claims hook reads the runtime; tests seed its lane map directly.
-const { laneAppleDevicesForTest } = vi.hoisted(() => ({
-  laneAppleDevicesForTest: new Map<string, { udid: string; name: string | null; running: boolean | null }>(),
-}));
-vi.mock("../apple/useLaneAppleDevices", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../apple/useLaneAppleDevices")>()),
-  useLaneAppleDevices: () => laneAppleDevicesForTest,
-}));
-
-// The Mac Desktop hook reads the runtime too; tests seed its lane set directly.
-const { laneMacDesktopsForTest } = vi.hoisted(() => ({ laneMacDesktopsForTest: new Set<string>() }));
-vi.mock("./useLaneMacDesktops", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./useLaneMacDesktops")>()),
-  useLaneDesktopSeats: () => ({
-    lanes: laneMacDesktopsForTest,
-    kinds: new Map([...laneMacDesktopsForTest].map((laneId) => [laneId, "mac" as const])),
-  }),
-}));
-
 function makePr(overrides: Partial<PrSummary> = {}): PrSummary {
   return {
     id: "pr-1",

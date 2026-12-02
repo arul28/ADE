@@ -2542,7 +2542,7 @@ describe("automationService integration", () => {
       getLaneBaseAndBranch: () => ({ baseRef: "main", branchRef: "main", worktreePath: projectRoot })
     } as any;
     const budgetCapService = {
-      checkBudget: vi.fn(() => ({ allowed: false, reason: "Budget exceeded" })),
+      checkSpendCap: vi.fn(async () => ({ action: "block", message: "Budget exceeded", noticeKey: "k", capSource: "account" })),
     };
 
     const service = createAutomationService({
@@ -2560,12 +2560,11 @@ describe("automationService integration", () => {
 
     try {
       await expect(service.triggerManually({ id: "agent-budget" })).rejects.toThrow("Budget exceeded");
-      expect(budgetCapService.checkBudget).toHaveBeenCalledWith(
-        "automation-rule",
-        "agent-budget",
-        expect.any(String),
-        { runScopeId: expect.any(String) },
-      );
+      expect(budgetCapService.checkSpendCap).toHaveBeenCalledWith({
+        surface: "automation",
+        provider: expect.any(String),
+        automationRuleId: "agent-budget",
+      });
       expect(createSession).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
@@ -3031,7 +3030,7 @@ describe("automationService integration", () => {
     const projectId = "proj";
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-automation-budget-provider-"));
     const createSession = vi.fn(async () => ({ id: "session-1" }));
-    const checkBudget = vi.fn(() => ({ allowed: false, reason: "Budget exceeded" }));
+    const checkSpendCap = vi.fn(async () => ({ action: "block", message: "Budget exceeded", noticeKey: "k", capSource: "account" }));
 
     const rule = {
       id: "agent-budget-provider",
@@ -3082,15 +3081,13 @@ describe("automationService integration", () => {
         createSession,
       } as any,
       budgetCapService: {
-        checkBudget,
+        checkSpendCap,
       } as any,
     });
 
     try {
       await expect(service.triggerManually({ id: "agent-budget-provider" })).rejects.toThrow("Budget exceeded");
-      expect(checkBudget).toHaveBeenCalledWith("automation-rule", "agent-budget-provider", "codex", {
-        runScopeId: expect.any(String),
-      });
+      expect(checkSpendCap).toHaveBeenCalledWith({ surface: "automation", provider: "codex", automationRuleId: "agent-budget-provider" });
       expect(createSession).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });

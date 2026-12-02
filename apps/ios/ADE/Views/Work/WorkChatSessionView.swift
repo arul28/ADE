@@ -1002,7 +1002,8 @@ struct WorkChatSessionView: View {
   /// its own queue or the host predates `chat.moveSteer`.
   let onMoveSteer: (@MainActor (String, Int) async -> Void)?
   /// True when the chat now runs on the model.
-  let onSelectModel: @MainActor (String) async -> Bool
+  /// The model id, and its provider when the picker named it.
+  let onSelectModel: @MainActor (String, String?) async -> Bool
   let onSelectRuntimeMode: @MainActor (String) async -> Bool
   let onSelectEffort: @MainActor (String) async -> Void
   let onSelectCodexFastMode: @MainActor (Bool) async -> Bool
@@ -1441,7 +1442,7 @@ struct WorkChatSessionView: View {
       defer { signInFreeModelSwitching = false }
       // A switch that failed shows its error and keeps the card: a resend
       // would run on the signed-out model again.
-      guard await onSelectModel(modelId) else { return }
+      guard await onSelectModel(modelId, nil) else { return }
       dismissedSignInFailureId = signIn.key
       providerSignedOutBeforeSendKey = nil
       if signIn.reason == .failedTurn { resendAfterSignIn() }
@@ -2307,11 +2308,17 @@ struct WorkChatSessionView: View {
     return sponsoredInstanceId
   }
 
-  /// The ADE Free Models state of a chat that shows their cards: never a
-  /// subagent's view. Personal chats count: they are on any machine too.
+  /// The ADE Free Models state of a chat that shows their cards: a chat of
+  /// its own, also one under a parent it does not report to (the desktop's
+  /// rule, `chatReportsToParent`). Never a chat that reports to its parent:
+  /// the brain refuses its turns, so it sends no "seen" report and shows no
+  /// card. Personal chats count: they are on any machine too.
   var sponsoredChatFreeModels: CloudFreeModelsState? {
     guard let sponsoredFreeModels, chatSummaryContext.isAvailable,
-          chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
+          !workChatReportsToParent(
+            spawnKind: chatSummaryContext.spawnKind,
+            parentSessionId: chatSummaryContext.orchestrationParentSessionId
+          ) else { return nil }
     return sponsoredFreeModels
   }
 
@@ -2991,6 +2998,10 @@ struct WorkChatSessionView: View {
         await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
+        // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).
+        if let service = syncServiceReference.service {
+          await cloudNotePersonStart(fleetKey: service.chatThreadKey(for: sessionId)?.machineKey, sync: service)
+        }
         await syncServiceReference.service?.wakeSavedCloudChatComputer(sessionId: sessionId)
       },
       // Live and reachable: a link that drops turns this false, and the citations ask the account again.
@@ -3351,6 +3362,8 @@ struct WorkChatSessionView: View {
     Text(text)
       .font(.caption2)
       .lineLimit(inline ? 1 : nil)
+      // Stops with the prompt box under it, not at twice its size.
+      .dynamicTypeSize(...workComposerMaxDynamicType)
       .foregroundStyle(sessionStatus == "awaiting-input" ? ADEColor.warning : ADEColor.textMuted)
       .multilineTextAlignment(.leading)
       .padding(.horizontal, 10)
@@ -3721,7 +3734,11 @@ struct WorkChatSessionView: View {
             cloudCatalog: modelPickerCloudCatalog,
             // The chat's own machine: a chat elsewhere never downloads here.
             freeModelsMachine: isPersonalChat ? .automatic : (providerSignInHost.map { WorkFreeModelsMachine.host($0) } ?? .unreachable),
-            onSelect: { option, pickedReasoning, _, pickedFastMode in
+            adeFreeModelsBlockedInChat: workChatReportsToParent(
+              spawnKind: chatSummaryContext.spawnKind,
+              parentSessionId: chatSummaryContext.orchestrationParentSessionId
+            ),
+            onSelect: { option, pickedReasoning, pickedProvider, pickedFastMode in
               Task { @MainActor in
                 modelUpdateInFlight = true
                 defer { modelUpdateInFlight = false }
@@ -3730,7 +3747,7 @@ struct WorkChatSessionView: View {
                   // An older version picked by hand turns its newer-version pair down.
                   noteModelHandPicked(option.id)
                   // A change the machine refused is no answer.
-                  if await !onSelectModel(option.id) { modelUpgradeHandPicked = nil }
+                  if await !onSelectModel(option.id, pickedProvider) { modelUpgradeHandPicked = nil }
                 } else if (pickedReasoning ?? "") == chatSummaryContext.reasoningEffort,
                           pickedFastMode == chatSummaryContext.effectiveFastMode {
                   // The current older version picked again, no setting changed:
@@ -5514,7 +5531,7 @@ private struct WorkChatComposerTextField: View {
   /// the next line across the bottom of the folded card.
   private var foldedHeight: CGFloat {
     workComposerFoldedFieldHeight(
-      lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight
+      lineHeight: workComposerBodyFont().lineHeight
     )
   }
 

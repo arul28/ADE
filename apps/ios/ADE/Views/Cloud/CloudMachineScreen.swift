@@ -214,8 +214,8 @@ struct CloudMachineFacts: View {
         // Pricing v3: what it costs now while awake, and why it has the full price while ads are on.
         // A Mac's row comes an hour from the server and reads a minute.
         if machine.isAwake, let adWords = CloudAdPriceWords(accountStore.account), let listed = adWords.pricing.computer(machine.instanceId) {
-          let price = machine.isMac ? CloudMacWords.pricePerMinute(listed) : listed
-          fact("Price", adWords.priceNow(price, unit: machine.isMac ? .minute : .hour))
+          let price = CloudShownPrice(computer: listed, mac: machine.isMac)
+          fact("Price", adWords.priceNow(price))
           if let reason = adWords.reasonLine(price) {
             GridRow {
               Color.clear.frame(width: 1, height: 1)
@@ -295,7 +295,8 @@ func cloudLiveAgentsLine(_ activity: CloudComputerLiveStatus.Activity?, now: Dat
     let minutes = max(1, Int(((sleepsAt / 1000 - now.timeIntervalSince1970) / 60).rounded(.up)))
     return "None · sleeps in ~\(minutes) min"
   }
-  return activity.busy == true ? "Working" : nil
+  // Busy with no agent: someone used it lately, setup, a command or a timer due soon; the report names none.
+  return activity.busy == true ? "None · in use" : nil
 }
 
 /// The memory warning to show, or nil when memory is fine or unknown.
@@ -461,9 +462,7 @@ struct CloudMachineSizeCard: View {
     let sameKind = tier.type == current.type
     return Button { ask = tier } label: {
       HStack(spacing: 12) {
-        Image(systemName: tier.symbol)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(CloudBrandColor.mark)
+        CloudSizeIcon(tierId: tier.id, height: 11)
           .frame(width: 28, height: 28)
           .background(CloudBrandColor.violet.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         VStack(alignment: .leading, spacing: 2) {
@@ -522,6 +521,10 @@ struct CloudMachineControls: View {
   @State private var confirmFree = false
   @State private var confirmDeleteHeld = false
   @State private var confirmDeleteUnsaved = false
+  /// Sleep's question while work runs there (desktop's `confirmCloudSleep`).
+  @State private var sleepAsk: CloudSleepQuestion?
+  /// Sleep reads what runs on the computer before it asks: its button waits.
+  @State private var checkingSleep = false
 
   private var working: Bool { store.busy.contains(machine.instanceId) }
   private var busy: Bool { working || machine.isMoving || store.isMoving(machine.instanceId) }
@@ -587,11 +590,11 @@ struct CloudMachineControls: View {
           // A Mac starts and stops (its stop keeps only the drive); one the server
           // can't wake now, or whose drive is gone, offers no start.
           if machine.isAwake {
-            Button { ADEHaptics.light(); Task { await store.sleep(machine) } } label: {
+            Button { ADEHaptics.light(); Task { await askSleep() } } label: {
               Label(machine.isMac ? "Stop now" : "Sleep now", systemImage: machine.isMac ? "stop.circle" : "moon")
             }
               .buttonStyle(ADEKitButtonStyle())
-              .disabled(busy)
+              .disabled(busy || checkingSleep)
           } else if machine.isAsleep, machine.unavailable == nil, machine.macPhase != .driveLost, machine.macPhase != .stopping {
             Button { ADEHaptics.light(); Task { await store.wake(machine) } } label: {
               Label(machine.isMac ? "Start" : "Wake", systemImage: machine.isMac ? "play.circle" : "sun.max")
@@ -662,6 +665,12 @@ struct CloudMachineControls: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+    .alert(sleepAsk?.title ?? "", isPresented: Binding(get: { sleepAsk != nil }, set: { if !$0 { sleepAsk = nil } }), presenting: sleepAsk) { ask in
+      Button(ask.confirmLabel) { Task { await store.sleep(machine) } }
+      Button("Cancel", role: .cancel) {}
+    } message: { ask in
+      Text(ask.message)
+    }
     .confirmationDialog("Delete \(machine.displayName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
       Button("Delete it", role: .destructive) { Task { await store.deleteComputer(machine) } }
     } message: {
@@ -699,6 +708,28 @@ struct CloudMachineControls: View {
       } else {
         Text("\(Brand.name) pushes its work to GitHub, then removes the computer. The lane and its chats stay. Your next message makes a new computer.")
       }
+    }
+  }
+
+  /// Sleep (a Mac: Stop now) asks first while chats run there, as every
+  /// Sleep does. What runs comes from the computer's status read (an account
+  /// call that never wakes it); with no answer it asks anyway.
+  private func askSleep() async {
+    guard !checkingSleep else { return }
+    checkingSleep = true
+    defer { checkingSleep = false }
+    var running: Int?
+    if let client = await store.syncService.cloudServerClient() {
+      do {
+        running = cloudRunningCount(try await client.computerStatus(instanceId: machine.instanceId))
+      } catch {
+        CrashReporting.breadcrumb("cloud.machine", message: "status_read_failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
+      }
+    }
+    if let question = cloudSleepQuestion(running: running, mac: machine.isMac) {
+      sleepAsk = question
+    } else {
+      await store.sleep(machine)
     }
   }
 }
@@ -1141,6 +1172,10 @@ enum CloudLaneComputerDelete {
     let failure: String?
     /// The computer is gone but some of its saved chats are not.
     let chatsLeft: Bool
+    /// Nothing broke: the computer was used or woke since its work was read
+    /// (`CloudRefusalCode.deleteWaits`), so it stays and the person checks
+    /// again. `failure` holds the server's sentence.
+    var checkAgain = false
   }
 
   @MainActor
@@ -1150,29 +1185,26 @@ enum CloudLaneComputerDelete {
     accountMachineKey: String?,
     laneId: String,
     onlyChats: Set<String>? = nil,
+    onlyIfRestedAt: Double? = nil,
     sync: SyncService
   ) async -> Outcome {
     do {
       // Waits until ADE Cloud confirms the computer is gone.
-      guard try await client.deleteInstanceConfirmed(instanceId) else {
+      guard try await client.deleteInstanceConfirmed(instanceId, onlyIfRestedAt: onlyIfRestedAt) else {
         return Outcome(failure: "\(Brand.cloudName) took the delete but the computer is still there. Check again in a minute; if it stays, delete it again.", chatsLeft: true)
       }
+    } catch CloudServerClient.Failure.refused(let code, let message) where CloudRefusalCode.deleteWaits.contains(code) {
+      return Outcome(failure: message, chatsLeft: true, checkAgain: true)
     } catch {
       return Outcome(failure: cloudServerFailureMessage(error), chatsLeft: true)
     }
-    // Off the account's machines too, as the desktop's delete does: else the
-    // lane stays in Lanes and Work from the machine list.
+    // The account server takes a deleted computer off the account's machines
+    // itself (else the lane stays in Lanes and Work from the machine list).
+    // Drop this phone's copy of the row and read the list again.
     let account = AccountService.shared
-    if let key = accountMachineKey,
-       let row = account.machines.first(where: { $0.machineKey.caseInsensitiveCompare(key) == .orderedSame }) {
-      do {
-        try await account.removeMachineFromAccount(row)
-      } catch {
-        cloudLaneDeleteLog.notice("cloud_lane delete account_row=left error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
-      }
+    if let key = accountMachineKey {
+      account.dropMachineLocally(machineKey: key)
     }
-    // The server may have taken the row off already: read the list again so
-    // this phone's copy drops it either way.
     await account.loadMachines()
     // The chats go after the computer, so a last saved part can't bring one back.
     // No machine key: its saved chats can't be named, so none were deleted.
@@ -1215,6 +1247,24 @@ struct CloudLaneDeleteSheet: View {
   @State private var deleting = false
   /// Why the last delete didn't go through; it stays in the sheet, not only in a toast.
   @State private var failure: String?
+  /// The computer as the sheet read it when it opened: the work it warns
+  /// about and the rest the delete sends (`savedRestStamp`), from one read so
+  /// they can't disagree. The delete goes only while the computer still rests
+  /// from that read, so work added since, from any device, can't go unseen.
+  /// Nil until the read answers; Delete waits for it.
+  @State private var opened: OpenedRead?
+
+  struct OpenedRead {
+    let unpushed: Bool?
+    let restedAt: Double?
+  }
+
+  /// The work the sheet warns about: the opening read's, else (that read
+  /// failed or hasn't answered) the list's.
+  private var unpushed: Bool? {
+    if let opened { return opened.unpushed }
+    return target.unpushed
+  }
 
   var body: some View {
     NavigationStack {
@@ -1227,9 +1277,9 @@ struct CloudLaneDeleteSheet: View {
             .font(.subheadline)
             .foregroundStyle(ADEColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-          if target.unpushed != false {
+          if unpushed != false {
             ADESettingsNotice(
-              message: target.unpushed == true
+              message: unpushed == true
                 ? "This lane has work that isn't on GitHub. Deleting the lane deletes \(Brand.cloudName)'s saved copy too."
                 : "\(Brand.name) can't tell whether all of this lane's work is on GitHub. Deleting the lane deletes \(Brand.cloudName)'s saved copy too.",
               tone: .warn
@@ -1249,7 +1299,7 @@ struct CloudLaneDeleteSheet: View {
             }
           }
           .buttonStyle(ADEKitButtonStyle(tone: .crit, wide: true))
-          .disabled(deleting)
+          .disabled(deleting || opened == nil)
           .adeInspectable("CloudLane.Delete.Confirm")
         }
         .padding(16)
@@ -1266,8 +1316,23 @@ struct CloudLaneDeleteSheet: View {
     }
     .presentationDetents([.medium, .large])
     .interactiveDismissDisabled(deleting)
+    // One read as the sheet opens: what the person looks at is that rest's work.
+    .task {
+      if opened == nil { opened = await readOpened() }
+    }
     // A failure shows here, over the sheet that stays open.
     .cloudLaneActionsHost()
+  }
+
+  /// The computer's work and rest as the sheet opened, with no wake. A read
+  /// that failed keeps the list's work and sends no stamp (the delete then
+  /// goes as before); an awake computer, or one whose work isn't all saved,
+  /// has no stamp either.
+  private func readOpened() async -> OpenedRead {
+    guard let client = await syncService.cloudServerClient(),
+          let instance = try? await client.instance(target.instanceId)
+    else { return OpenedRead(unpushed: target.unpushed, restedAt: nil) }
+    return OpenedRead(unpushed: instance.laneWork?.unpushed, restedAt: instance.savedRestStamp)
   }
 
   private func delete() async {
@@ -1305,8 +1370,22 @@ struct CloudLaneDeleteSheet: View {
       instanceId: target.instanceId,
       accountMachineKey: target.accountMachineKey,
       laneId: target.laneId,
+      onlyIfRestedAt: opened?.restedAt,
       sync: syncService
     )
+    if outcome.checkAgain {
+      // Used or woken since its work was read: nothing broke and nothing was
+      // deleted. A plain notice; the sheet closes, and opening it again reads
+      // the work again.
+      actions.closeDelete()
+      actions.toast = ADEToastMessage(
+        text: "\(target.laneName) isn't deleted",
+        kind: .info,
+        detail: outcome.failure ?? "This computer was used after \(Brand.name) checked its work. Check again, then delete."
+      )
+      await syncService.refreshCloudServerInstances()
+      return
+    }
     if let why = outcome.failure {
       fail(why)
       return

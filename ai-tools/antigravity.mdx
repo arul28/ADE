@@ -1,0 +1,79 @@
+---
+title: "Antigravity"
+description: "Run Google's Antigravity CLI (agy) in DAEX as a chat or in a terminal, with a Google account, Gemini Enterprise, a Gemini API key or Agent Platform."
+icon: "google"
+---
+
+Antigravity is Google's coding agent CLI, `agy`. DAEX runs its own pinned copy for each machine, downloaded the first time it is needed, with agy's self-update turned off, and drives chats over the Agent Client Protocol (ACP).
+
+<Frame caption="Antigravity in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-antigravity.jpg" alt="The Antigravity page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+Open **Settings › Providers › Antigravity** (or the sign-in card in a chat), pick the machine, pick a method and choose **Sign in**:
+
+| Method | How it works |
+|---|---|
+| **Google account** (default) | Approve in a browser on any computer, then paste the code Google shows. Works for any machine, including the web app, your phone and DAEX Cloud. |
+| **Gemini Enterprise** | agy opens a browser and waits for it locally, so it completes only in a browser on the machine that runs Antigravity. |
+| **Gemini API key** | A `GEMINI_API_KEY` saved in DAEX, used only for this method. |
+| **Agent Platform** | A `GOOGLE_API_KEY`, or Google Cloud application default credentials plus a project and location. |
+
+The login is agy's own, shared with `agy` in your terminal. Other Google keys in your environment never pick the account; only the method you chose counts.
+
+- **DAEX Cloud.** agy keeps its login in the OS keyring. To let it reach your cloud computers, choose **Allow** on the computer that holds it; DAEX reads the keyring only then. You can also sign in with a Google account directly on the cloud computer.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | `agy acp` on DAEX's shared ACP host. | Typed events: turns, tool calls, subagents, approvals, usage. DAEX reads agy's session log for a turn's real outcome (quota and API errors). |
+| **CLI** | The `agy` program in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Plan** | Read-only: reads, searches and proposes a plan. | Yes | Yes |
+| **Ask** | Asks before running commands. | Yes | Yes |
+| **Accept edits** | Edits run without asking; commands still ask. | Yes | Yes |
+| **Auto** | agy judges which actions are safe. Not available for Gemini Enterprise accounts, which stay on Ask. | Yes | Yes |
+| **Full access** | Nothing prompts. In chats DAEX approves each request for you and records it. | Yes | Yes |
+
+There is no config passthrough. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker lists the models your Antigravity account offers, with reasoning effort where the model takes it. Antigravity is not available for [custom providers](/configuration/ai-providers#custom-providers), as a harness or as a source.
+
+## Known limits
+
+- No rewind or edit of earlier turns.
+- MCP servers must be local (stdio). Servers in agy's own `mcp_config.json` also load.
+- PDFs are not sent to the model; other files go by path.
+- The first time agy runs in a terminal on a machine, it opens its own setup (theme, then terms and data-use consent). Finish it once; DAEX does not skip it for you.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="A turn looks answered but nothing happened">
+    agy can report a failed turn as an answer. DAEX checks agy's session log and shows quota and API errors as errors. If you hit a quota, wait or switch method.
+  </Accordion>
+  <Accordion title="Gemini Enterprise sign-in never finishes">
+    It needs a browser on the machine running Antigravity. Sign in there, or use a Google account or API key instead.
+  </Accordion>
+  <Accordion title="Antigravity works on my computer but not on DAEX Cloud">
+    Choose **Allow** for the keyring on the computer that holds the login, or sign in with a Google account on the cloud computer.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

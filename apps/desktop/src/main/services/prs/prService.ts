@@ -139,7 +139,7 @@ import type { createAgentChatService } from "../chat/agentChatService";
 import type { IssueTracker } from "../cto/issueTracker";
 import type { LinearLiveStatusService } from "../cto/linearLiveStatusService";
 import { publishLinearPrCard } from "../cto/linearLaneCardService";
-import { parseSyntheticGithubPrId, syntheticGithubPrId } from "../../../shared/types/prs";
+import { parseSyntheticGithubPrId, requirePrGithubCoords, syntheticGithubPrId } from "../../../shared/types/prs";
 import { COMMIT_STATUS_APP_SLUG, rollupChecks, rollupPrChecks } from "../../../shared/prChecksRollup";
 import { describeAutoMergeFailure } from "../../../shared/prAutoMerge";
 import { classifyPrAuthor } from "../../../shared/prBotIdentity";
@@ -11725,7 +11725,8 @@ export function createPrService({
       return { id: asString(node.id).trim(), createdAt, reason: asString(node.reason).trim() || null };
     },
 
-    async getActionRunsByGithub(coords: PrGithubCoords): Promise<PrActionRun[]> {
+    async getActionRunsByGithub(input: PrGithubCoords): Promise<PrActionRun[]> {
+      const coords = requirePrGithubCoords(input, "prs.getActionRunsByGithub");
       return await getActionRunsByCoords(coords);
     },
 
@@ -11783,40 +11784,49 @@ export function createPrService({
       return buildActivityEvents(comments, reviews, checks, timelineEvents);
     },
 
-    async getActivityByGithub(coords: PrGithubCoords): Promise<PrActivityEvent[]> {
+    async getActivityByGithub(input: PrGithubCoords): Promise<PrActivityEvent[]> {
+      const coords = requirePrGithubCoords(input, "prs.getActivityByGithub");
       return await getActivityByCoords(coords);
     },
 
-    async getDetailByGithub(coords: PrGithubCoords): Promise<PrDetail> {
+    async getDetailByGithub(input: PrGithubCoords): Promise<PrDetail> {
+      const coords = requirePrGithubCoords(input, "prs.getDetailByGithub");
       const prId = syntheticGithubPrId(coords);
       return await getDetailSnapshotByCoords(coords, prId);
     },
 
-    async getFilesByGithub(coords: PrGithubCoords): Promise<PrFile[]> {
+    async getFilesByGithub(input: PrGithubCoords): Promise<PrFile[]> {
+      const coords = requirePrGithubCoords(input, "prs.getFilesByGithub");
       return await getFilesSnapshotByCoords(coords);
     },
 
-    async getCommitsByGithub(coords: PrGithubCoords): Promise<PrCommit[]> {
+    async getCommitsByGithub(input: PrGithubCoords): Promise<PrCommit[]> {
+      const coords = requirePrGithubCoords(input, "prs.getCommitsByGithub");
       return await getCommitsSnapshotByCoords(coords);
     },
 
-    async getStatusByGithub(coords: PrGithubCoords): Promise<PrStatus> {
+    async getStatusByGithub(input: PrGithubCoords): Promise<PrStatus> {
+      const coords = requirePrGithubCoords(input, "prs.getStatusByGithub");
       return await getStatusByCoords(coords);
     },
 
-    async getChecksByGithub(coords: PrGithubCoords): Promise<PrCheck[]> {
+    async getChecksByGithub(input: PrGithubCoords): Promise<PrCheck[]> {
+      const coords = requirePrGithubCoords(input, "prs.getChecksByGithub");
       return await getChecksByCoords(coords);
     },
 
-    async getReviewsByGithub(coords: PrGithubCoords): Promise<PrReview[]> {
+    async getReviewsByGithub(input: PrGithubCoords): Promise<PrReview[]> {
+      const coords = requirePrGithubCoords(input, "prs.getReviewsByGithub");
       return await getReviewsByCoords(coords);
     },
 
-    async getCommentsByGithub(coords: PrGithubCoords): Promise<PrComment[]> {
+    async getCommentsByGithub(input: PrGithubCoords): Promise<PrComment[]> {
+      const coords = requirePrGithubCoords(input, "prs.getCommentsByGithub");
       return await getCommentsByCoords(coords);
     },
 
-    async getReviewThreadsByGithub(coords: PrGithubCoords): Promise<PrReviewThread[]> {
+    async getReviewThreadsByGithub(input: PrGithubCoords): Promise<PrReviewThread[]> {
+      const coords = requirePrGithubCoords(input, "prs.getReviewThreadsByGithub");
       const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
       return await fetchReviewThreadsWhileQuiet(repo, Number(coords.githubPrNumber));
     },

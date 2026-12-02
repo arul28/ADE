@@ -456,3 +456,21 @@ extension SyncService {
     )
   }
 }
+
+extension SyncService {
+  /// Deletes a lane only when no session (a chat, a CLI, a shell, an
+  /// archived one too) ever ran in it. The machine checks and deletes in one
+  /// step, now or never: this is never queued, and an older machine refuses
+  /// the action and keeps the lane. True when the lane went.
+  func deleteLaneIfUnused(laneId: String, targetProjectId: String?, targetProjectRootPath: String?) async throws -> Bool {
+    let raw = try await sendCommand(
+      action: "lanes.deleteIfUnused",
+      args: ["laneId": laneId],
+      targetProjectId: targetProjectId,
+      targetProjectRootPath: targetProjectRootPath,
+      fallbackToActiveProjectScope: false,
+      queueWhenOffline: false
+    )
+    return (raw as? [String: Any])?["deleted"] as? Bool == true
+  }
+}

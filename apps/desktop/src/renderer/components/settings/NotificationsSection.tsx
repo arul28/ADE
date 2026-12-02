@@ -22,6 +22,7 @@ import {
   type AttentionDeliveryPolicy,
   type AttentionPolicyEventKind,
   type AttentionPreferenceScope,
+  attentionDeviceDisplayName,
 } from "../../../shared/types/attention";
 import { ACTIVITY_EVENT_CATALOG, ACTIVITY_EVENT_GROUPS } from "../../../shared/activityCatalog";
 import {
@@ -164,7 +165,7 @@ export function NotificationsSection() {
     devices: scoped
       ? model.phones.map((phone) => ({
         value: phone.deviceId,
-        label: phone.name ?? (phone.kind === "tablet" ? "iPad" : "iPhone"),
+        label: attentionDeviceDisplayName(phone),
       }))
       : [],
   }), [scoped, model.machines, model.phones, model.projects, model.projectScopesAvailable]);

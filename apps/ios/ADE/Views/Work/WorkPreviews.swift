@@ -603,7 +603,7 @@ func workPreviewChatSessionView(
     onDispatchSteerInline: nil,
     onDispatchSteerInterrupt: nil,
     onMoveSteer: nil,
-    onSelectModel: { _ in true },
+    onSelectModel: { _, _ in true },
     onSelectRuntimeMode: { _ in true },
     onSelectEffort: { _ in },
     onSelectCodexFastMode: { _ in true },
@@ -922,6 +922,64 @@ private struct WorkLanePickerMenuPreviewHost: View {
     onSaved: {}
   )
   .environmentObject(WorkPreviewData.syncService)
+}
+
+/// Two chats a person took over from a parent chat. Long-press each row: the
+/// one on a DAEX Free Model shows "Report back to …" grey, with its reason.
+private struct WorkReportBackMenuPreviewHost: View {
+  @State private var selectedSessionId: String?
+
+  private static func takenOverChat(id: String, title: String, provider: String, modelId: String) -> (TerminalSessionSummary, AgentChatSessionSummary) {
+    var summary = WorkPreviewData.chatSummary
+    summary.sessionId = id
+    summary.title = title
+    summary.provider = provider
+    summary.model = modelId
+    summary.modelId = modelId
+    summary.spawnKind = .peer
+    summary.orchestrationParentSessionId = "preview-parent-chat"
+    var session = WorkPreviewData.terminalSession
+    session.id = id
+    session.title = title
+    return (session, summary)
+  }
+
+  var body: some View {
+    let chats = [
+      Self.takenOverChat(id: "preview-free-chat", title: "Write the tests", provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash"),
+      Self.takenOverChat(id: "preview-paid-chat", title: "Review the app", provider: "claude", modelId: "anthropic/claude-sonnet-5"),
+    ]
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        ForEach(chats, id: \.0.id) { session, summary in
+          WorkSessionListRow(
+            session: session,
+            lane: WorkPreviewData.lane,
+            chatSummary: summary,
+            isArchived: false,
+            transitionNamespace: nil,
+            selectedSessionId: $selectedSessionId,
+            isSelecting: false,
+            isChecked: false,
+            onLongPressSelect: { _ in },
+            onToggleSelect: { _ in },
+            onOpen: { _ in },
+            onPin: { _ in },
+            onRename: { _ in },
+            onStopRuntime: { _ in },
+            onDelete: { _ in },
+            onCopyId: { _ in },
+            onCopyDeepLink: { _ in },
+            onGoToLane: { _ in },
+            parentChatTitle: "Fix checkout and write tests",
+            spawnKindUpdateAvailable: true
+          )
+        }
+      }
+      .padding(20)
+    }
+    .background(ADEColor.pageBackground)
+  }
 }
 
 private struct WorkPreviewSessionListScreen: View {
@@ -1546,9 +1604,27 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// the model chip's name/mark and the lane-selector layout are screenshotable
   /// with no pairing.
   case newChatDeepSeek = "new-chat-deepseek"
+  case newChatDevin = "new-chat-devin"
   /// The New Chat page remembered on Fable 5.1 on a machine that lists 5.2:
   /// it opens on 5.2 with the "newer version" notice (ADE-300).
   case newChatModelUpgrade = "new-chat-model-upgrade"
+  /// The real New Chat page with a Pro DAEX Cloud account seeded (its sizes,
+  /// the Mac offered, credits, the cloud model list): pick DAEX Cloud in the
+  /// machine menu for the joined pill and the computer sheet.
+  case newChatCloud = "new-chat-cloud"
+  /// The real Work tab whose New chat sends to a fake, slow machine
+  /// (`WorkPhoneLaunchPreviewMachine`): Send opens the start's page at once,
+  /// its steps move about once a second, then the chat shows in place.
+  /// `-fail` fails the agent step once (Retry then works); `-cli` starts a
+  /// CLI on this phone's own machine. `-lost-retry` loses the chat create's
+  /// answer once, and its Retry's repeat answers the chat; `-lost-unclear`
+  /// loses the first message's answer, and its Retry's check can't tell
+  /// whether it arrived (no Retry after that).
+  case newChatLaunch = "new-chat-launch"
+  case newChatLaunchFail = "new-chat-launch-fail"
+  case newChatLaunchCli = "new-chat-launch-cli"
+  case newChatLaunchLostUnclear = "new-chat-launch-lost-unclear"
+  case newChatLaunchLostRetry = "new-chat-launch-lost-retry"
   /// The real chat on Sonnet 5 on a machine that lists Sonnet 5.5: the
   /// composer offers the switch (ADE-300).
   case chatModelUpgrade = "chat-model-upgrade"
@@ -1562,6 +1638,9 @@ enum ADEPreviewScreen: String, CaseIterable {
   case modelPickerFreeSetup = "model-picker-free-setup"
   /// The Free page while OpenCode downloads: "Getting free models…".
   case modelPickerFreeDownloading = "model-picker-free-downloading"
+  /// Two chats taken over from a parent chat. Long-press a row for "Report
+  /// back to …": grey with its reason on the DAEX Free Model one.
+  case workReportBack = "work-report-back"
   /// New Chat on a machine with nothing signed in: it starts on the free
   /// default.
   case newChatFree = "new-chat-free"
@@ -1570,6 +1649,11 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The Hub's glass composer over a scrolling list; `-adePreviewFocusComposer`
   /// opens it. See `HubComposerPreviewHost` in `WorkNewChatScreen.swift`.
   case hubComposer = "hub-composer"
+  /// The real new personal chat page (its machine pill and model button in
+  /// the shared prompt box), with no machine behind it.
+  case personalNewChat = "personal-new-chat"
+  /// The real "Schedule send" sheet over a blank page, with its machine pill.
+  case draftSchedule = "draft-schedule"
   /// The Chat Info sheet built from a real transcript file
   /// (`-adeBenchTranscript <path>`). See `WorkChatInfoPreviewHost`.
   case chatInfo = "chat-info"
@@ -1590,6 +1674,9 @@ enum ADEPreviewScreen: String, CaseIterable {
   case settingsMachineUpdates = "settings-machine-updates"
   /// The Mac Studio's page with its ADE card and Update & restart.
   case settingsMachineUpdatePage = "settings-machine-update-page"
+  /// Settings › Agents with three spend caps and spend so far. See
+  /// `SpendCapPreviewHost` (`SettingsSpendCapPage.swift`).
+  case settingsSpendCap = "settings-spend-cap"
   /// The Work list's slim "Couldn't load your chats" notice. See
   /// `WorkLoadNoticePreviewHost`.
   case workLoadNotice = "work-load-notice"
@@ -1792,6 +1879,8 @@ struct ADEPreviewScreenHost: View {
       LanesRecentlyDeletedPreviewHost()
     case .settingsMachines:
       SettingsMachinesPreviewHost()
+    case .settingsSpendCap:
+      SpendCapPreviewHost()
     case .settingsMachinePage:
       SettingsMachinesPreviewHost(showsPage: true)
     case .settingsMachinePageFailing:
@@ -1934,8 +2023,22 @@ struct ADEPreviewScreenHost: View {
       WorkNewChatPreviewHost()
     case .newChatDeepSeek:
       WorkNewChatPreviewHost(usesGatewayModelFixture: true)
+    case .newChatDevin:
+      WorkNewChatPreviewHost(devinFixture: true)
     case .newChatModelUpgrade:
       WorkNewChatPreviewHost(modelUpgradeFixture: true)
+    case .newChatCloud:
+      WorkNewChatPreviewHost(cloudAccountFixture: true)
+    case .newChatLaunch:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil)
+    case .newChatLaunchFail:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: .agent)
+    case .newChatLaunchCli:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: false, failsAt: nil)
+    case .newChatLaunchLostUnclear:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil, lostAnswer: .openerUnclear)
+    case .newChatLaunchLostRetry:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil, lostAnswer: .chatCreate)
     case .chatModelUpgrade:
       NavigationStack {
         workPreviewChatSessionView(
@@ -1950,12 +2053,18 @@ struct ADEPreviewScreenHost: View {
       WorkFreeModelsPickerPreviewHost(opencode: .missing)
     case .modelPickerFreeDownloading:
       WorkFreeModelsPickerPreviewHost(opencode: .downloading)
+    case .workReportBack:
+      WorkReportBackMenuPreviewHost()
     case .newChatFree:
       WorkNewChatPreviewHost(freeModelsFixture: true)
     case .chatSignInFree:
       WorkFreeModelsSignInPreviewHost()
     case .hubComposer:
       HubComposerPreviewHost()
+    case .personalNewChat:
+      NavigationStack { PersonalChatNewScreen() }
+    case .draftSchedule:
+      WorkDraftSchedulePreviewHost()
     case .handoffSheet:
       WorkCrossMachineHandoffSheet(
         target: WorkCrossMachineHandoffPreviewData.target,
@@ -2485,6 +2594,28 @@ private enum WorkModelPickerPreviewData {
 
 /// Backdrop that opens `WorkQueuedSteerDetailSheet` on appear, so the fixture
 /// screenshot shows the sheet as the phone presents it.
+private struct WorkDraftSchedulePreviewHost: View {
+  @State private var presented = false
+
+  var body: some View {
+    ADEColor.surfaceBackground
+      .ignoresSafeArea()
+      .onAppear { presented = true }
+      .sheet(isPresented: $presented) {
+        WorkDraftScheduleSheet(
+          scope: WorkDraftScope(),
+          text: "Check the release notes before Friday",
+          attachments: [],
+          provider: "claude",
+          modelId: "claude-sonnet-5",
+          runtimeMode: "default",
+          onScheduled: { _ in }
+        )
+        .presentationDetents([.large])
+      }
+  }
+}
+
 private struct WorkQueuedSteerPreviewHost: View {
   @State private var presented = false
 
@@ -3706,4 +3837,515 @@ struct WorkThreadCommentsPreviewHost: View {
   }
 }
 
+// MARK: - Phone-run launch fixture (`-adePreviewScreen new-chat-launch[-fail|-cli]`)
+
+/// A slow machine that answers each step of a start after about a second,
+/// with made-up lanes, chats and terminals. `failsAt` fails that step once;
+/// a Retry then goes through. `lostAnswer` loses one answer once instead.
+@MainActor
+final class WorkPhoneLaunchPreviewMachine {
+  /// Which answer the machine loses once.
+  enum LostAnswer {
+    /// The chat create's: the Retry's repeat answers the chat.
+    case chatCreate
+    /// The first message's: the Retry's check can't tell whether it arrived.
+    case openerUnclear
+  }
+
+  let remoteRepo: WorkRemoteMachineRepo?
+  let failsAt: ChatLaunchStageId?
+  let lostAnswer: LostAnswer?
+  private var failed = false
+  private var answerLost = false
+
+  init(remoteRepo: WorkRemoteMachineRepo?, failsAt: ChatLaunchStageId?, lostAnswer: LostAnswer? = nil) {
+    self.remoteRepo = remoteRepo
+    self.failsAt = failsAt
+    self.lostAnswer = lostAnswer
+  }
+
+  /// The fixture's `workPhoneLaunchSource`: every start runs on this machine.
+  var source: WorkPhoneLaunchSource {
+    let repo = remoteRepo
+    return WorkPhoneLaunchSource(
+      checkout: { picked in repo ?? picked },
+      machineMayOwnStart: { _ in false },
+      answers: { _ in true }
+    ) { [self] plan, _, _, _, _, refreshLanes in
+      machine(plan, refreshLanes: refreshLanes)
+    }
+  }
+
+  func machine(_ plan: WorkPhoneLaunchPlan, refreshLanes: @escaping @MainActor () async -> Void) -> WorkPhoneLaunchMachine {
+    let now = ISO8601DateFormatter().string(from: Date())
+    func chat(_ run: WorkPhoneLaunchRun) -> AgentChatSessionSummary {
+      var chat = WorkPreviewData.chatSummary
+      chat.sessionId = "phone-preview-chat-\(run.launchId.prefix(8))"
+      chat.laneId = run.laneId ?? ""
+      chat.provider = run.plan.provider
+      chat.model = run.plan.modelId
+      chat.modelId = run.plan.modelId
+      chat.title = String(run.plan.displayText.prefix(60))
+      chat.startedAt = now
+      chat.lastActivityAt = now
+      chat.lastOutputPreview = nil
+      chat.summary = nil
+      return chat
+    }
+    return WorkPhoneLaunchMachine(
+      wake: nil,
+      createLane: { [self] run in
+        try await step(.lane)
+        var lane = WorkListPreviewData.hub
+        lane.id = "phone-preview-lane-\(run.launchId.prefix(8))"
+        lane.name = run.plan.newLaneName
+        lane.branchRef = "ade/\(run.plan.newLaneName.lowercased().replacingOccurrences(of: " ", with: "-"))"
+        return lane
+      },
+      deleteLane: { _, _ in },
+      findLateLane: { run in
+        var lane = WorkListPreviewData.hub
+        lane.id = "phone-preview-lane-\(run.launchId.prefix(8))"
+        lane.name = run.plan.newLaneName
+        return lane
+      },
+      deleteLaneIfUnused: { _, _ in true },
+      saveFiles: { [self] run in
+        try await step(.files)
+        return workCloudLaunchShownFiles(run.plan.files)
+      },
+      createChat: { [self] run in
+        try await step(.agent)
+        if lostAnswer == .chatCreate, !answerLost {
+          answerLost = true
+          throw AmbiguousChatCreationError(underlyingError: URLError(.timedOut))
+        }
+        return chat(run)
+      },
+      linkIssues: { _, _ in true },
+      send: { [self] _, _ in
+        try await step(.send)
+        if lostAnswer == .openerUnclear, !answerLost {
+          answerLost = true
+          throw NSError(domain: "ADE", code: 23, userInfo: [NSLocalizedDescriptionKey: "The machine didn't answer in time."])
+        }
+        return nil
+      },
+      openerCheck: { [self] _, _ in
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        return lostAnswer == .openerUnclear ? .unclear("a message has no send id") : .notDelivered
+      },
+      openerArrived: { _, _ in },
+      startCli: { [self] run in
+        try await step(.agent)
+        var session = WorkPreviewData.terminalSession
+        session.id = "phone-preview-cli-\(run.launchId.prefix(8))"
+        session.laneId = run.laneId ?? ""
+        session.laneName = run.laneName
+        session.toolType = workCliToolType(provider: run.plan.provider)
+        session.title = run.plan.displayText
+        session.status = "running"
+        session.startedAt = now
+        session.lastOutputPreview = nil
+        session.summary = nil
+        return session
+      },
+      holdSession: { _ in nil },
+      afterStart: { run in
+        // The list lists what the start made, as a machine's would.
+        guard let fixture = WorkRootPreviewFixture.active, let chat = run.chat else { return }
+        var row = WorkPreviewData.terminalSession
+        row.id = chat.sessionId
+        row.laneId = chat.laneId
+        row.laneName = run.laneName
+        row.toolType = toolTypeForProvider(chat.provider)
+        row.title = chat.title ?? ""
+        row.status = "running"
+        row.startedAt = now
+        row.lastOutputPreview = nil
+        row.summary = nil
+        var summaries = fixture.chatSummaries
+        summaries[chat.sessionId] = chat
+        WorkRootPreviewFixture.active = WorkRootPreviewFixture(
+          sessions: [row] + fixture.sessions,
+          lanes: fixture.lanes + (run.createdLane.map { [$0] } ?? []),
+          pullRequests: fixture.pullRequests,
+          chatSummaries: summaries
+        )
+        await refreshLanes()
+      }
+    )
+  }
+
+  private func step(_ stage: ChatLaunchStageId) async throws {
+    try await Task.sleep(nanoseconds: 1_100_000_000)
+    if stage == failsAt, !failed {
+      failed = true
+      throw NSError(domain: "ADE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Claude didn't start on Arul’s Mac Studio."])
+    }
+  }
+}
+
+/// Mounts the real `WorkRootScreen` over the Work list fixture with the fake
+/// machine in its environment, so New chat → Send runs the real page, the
+/// real setup card and the real chat or terminal destination.
+struct WorkPhoneLaunchPreviewHost: View {
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+  @StateObject private var drawer = ActivityDrawerModel()
+  @State private var seeded = false
+  @State private var machine: WorkPhoneLaunchPreviewMachine
+
+  init(onAnotherMachine: Bool, failsAt: ChatLaunchStageId?, lostAnswer: WorkPhoneLaunchPreviewMachine.LostAnswer? = nil) {
+    let repo = onAnotherMachine
+      ? WorkRemoteMachineRepo(
+          machineKey: "studio-preview",
+          machineName: "Arul’s Mac Studio",
+          projectId: WorkListPreviewData.projectId,
+          rootPath: "/Users/arul/Projects/ADE",
+          lanes: [],
+          chats: []
+        )
+      : nil
+    _machine = State(initialValue: WorkPhoneLaunchPreviewMachine(remoteRepo: repo, failsAt: failsAt, lostAnswer: lostAnswer))
+  }
+
+  var body: some View {
+    Group {
+      if seeded {
+        WorkRootScreen(isTabActive: true)
+      } else {
+        Color.clear
+      }
+    }
+    .environment(\.workPhoneLaunchSource, machine.source)
+    .environmentObject(drawer)
+    .onAppear(perform: seed)
+    .onReceive(syncService.$activeProjectId) { projectId in
+      guard seeded, projectId != WorkListPreviewData.projectId else { return }
+      syncService.setActiveProjectForTesting(projectId: WorkListPreviewData.projectId, rootPath: nil)
+    }
+  }
+
+  private func seed() {
+    guard !seeded else { return }
+    syncService.pinActiveProjectForPreview(projectId: WorkListPreviewData.projectId)
+    WorkRootPreviewFixture.active = WorkListPreviewData.fixture()
+    WorkSeenStore.stamp(WorkListPreviewData.seenSessionIds)
+    seeded = true
+  }
+}
+
+#endif
+
+#if DEBUG
+/// Fixture render of the real New Chat page — two lanes, Claude + Codex limits
+/// across several accounts, and a month of activity — so a simulator can
+/// screenshot it with no pairing. Reached with `-adePreviewScreen new-chat`.
+/// `-adePreviewFocusComposer` opens it with the composer expanded.
+struct WorkNewChatPreviewHost: View {
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+
+  /// `new-chat-deepseek`: start the composer on a gateway-routed model
+  /// (`opencode/opencode-go/deepseek-v4.1-flash`), seed the live catalog that
+  /// names it, and open on the long-branch lane — the inputs the model-chip and
+  /// layout fixes are about, provable with no pairing.
+  let usesGatewayModelFixture: Bool
+
+  init(usesGatewayModelFixture: Bool = false, freeModelsFixture: Bool = false, modelUpgradeFixture: Bool = false, cloudAccountFixture: Bool = false, devinFixture: Bool = false) {
+    self.usesGatewayModelFixture = usesGatewayModelFixture
+    if devinFixture {
+      // `new-chat-devin`: a machine that lists a Devin model, picked, so the
+      // access picker shows Devin's chat and CLI modes.
+      WorkComposerPreferences.save(
+        provider: "devin",
+        modelId: WorkNewChatPreviewFixtures.devinModelId,
+        runtimeMode: "bypass",
+        reasoningEffort: "",
+        codexFastMode: false
+      )
+      if let catalog = WorkNewChatPreviewFixtures.devinCatalog() {
+        SyncMenuSafePublisher.shared.service.seedPreviewChatModelCatalog(catalog)
+        WorkModelMentionDirectory.shared.record(catalog: catalog)
+      }
+    }
+    if cloudAccountFixture {
+      // `new-chat-cloud`: a Pro account offered the Mac, with ads on (both
+      // prices), and the server's cloud model list, read from no server.
+      _ = CloudPreviews.view("duo-cloud-v3-pro-on-sizes-mac")
+      AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.catalog, catalogError: nil, entries: [])
+    }
+    if modelUpgradeFixture {
+      // `new-chat-model-upgrade`: remembered on Fable 5.1 while the machine
+      // also lists Fable 5.2, so the page suggests 5.2.
+      WorkComposerPreferences.save(
+        provider: "claude",
+        modelId: "anthropic/claude-fable-5-1",
+        runtimeMode: "default",
+        reasoningEffort: "high",
+        codexFastMode: false
+      )
+      if let catalog = WorkNewChatPreviewFixtures.fableCatalog() {
+        SyncMenuSafePublisher.shared.service.seedPreviewChatModelCatalog(catalog)
+        WorkModelMentionDirectory.shared.record(catalog: catalog)
+      }
+    }
+    if freeModelsFixture {
+      // A new person's computer: nothing signed in, so the page starts on the
+      // free default and never saves it as the remembered model.
+      WorkFreeModelsStatusStore.shared.pinPreview(
+        status: WorkFreeModelsPreviewData.status,
+        freeModelIds: WorkFreeModelsPreviewData.freeModelIds
+      )
+      if let catalog = WorkFreeModelsPreviewData.catalog(includeFree: true) {
+        SyncMenuSafePublisher.shared.service.seedPreviewChatModelCatalog(catalog)
+        WorkModelMentionDirectory.shared.record(catalog: catalog)
+      }
+    }
+    MobileUsageQuotaStore.shared.pinPreviewSnapshot(WorkNewChatPreviewFixtures.quotaSnapshot())
+    WorkUsageActivityCarousel.previewStats = WorkNewChatPreviewFixtures.stats()
+    if usesGatewayModelFixture {
+      WorkComposerPreferences.save(
+        provider: "opencode",
+        modelId: WorkNewChatPreviewFixtures.gatewayModelId,
+        runtimeMode: "default",
+        reasoningEffort: "",
+        codexFastMode: false
+      )
+      if let catalog = WorkNewChatPreviewFixtures.gatewayCatalog() {
+        WorkModelMentionDirectory.shared.record(catalog: catalog)
+      }
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      WorkNewChatScreen(
+        lanes: WorkNewChatPreviewFixtures.lanes,
+        preferredLaneId: usesGatewayModelFixture
+          ? WorkNewChatPreviewFixtures.lanes[1].id
+          : WorkNewChatPreviewFixtures.lanes.first?.id,
+        activeProjectId: "preview-project",
+        activeProjectRootPath: "/Users/preview/Projects/ADE",
+        onStarted: { _, _, _, _, _ in },
+        onCliStarted: { _ in },
+        onRefreshLanes: {},
+        onCloudLaunchStarted: { _ in }
+      )
+    }
+  }
+}
+
+@MainActor
+enum WorkNewChatPreviewFixtures {
+  static let lanes: [LaneSummary] = [
+    lane(id: "preview-lane-primary", name: "Primary", type: "primary", branch: "main", color: "blue"),
+    lane(id: "preview-lane-glass", name: "Glass composer", type: "worktree", branch: "ade/glass-composer-4c06a9a3", color: "purple"),
+    lane(id: "preview-lane-usage", name: "Usage panel", type: "worktree", branch: "ade/usage-panel-19ab22", color: "green"),
+  ]
+
+  /// The gateway-routed model the chip fixture starts on: OpenCode Go fronts
+  /// DeepSeek, so the route names the gateway and the maker is the model.
+  static let gatewayModelId = "opencode/opencode-go/deepseek-v4.1-flash"
+
+  /// The host's `chat.modelCatalog` row for `gatewayModelId`, decoded from the
+  /// same JSON shape the wire carries so the fixture cannot drift from the
+  /// contract.
+  static func gatewayCatalog() -> AgentChatModelCatalog? {
+    let raw = """
+    {"fetchedAt":"2026-10-02T00:00:00.000Z","groups":[{"key":"opencode","displayName":"OpenCode","providers":[{"key":"opencode-go","displayName":"OpenCode Go","badgeColor":"#4D6BFE","modelCount":1,"subsections":[{"key":"opencode-go","label":"OpenCode Go","models":[{"id":"opencode/opencode-go/deepseek-v4.1-flash","runtimeModelId":"deepseek-v4.1-flash","provider":"opencode","providerKey":"opencode-go","groupKey":"opencode","displayName":"DeepSeek V4.1 Flash","description":"DeepSeek V4.1 Flash (OpenCode)","isDefault":false,"family":"opencode","supportsReasoning":true,"supportsTools":true,"isAvailable":true}]}]}]}]}
+    """
+    return try? JSONDecoder().decode(AgentChatModelCatalog.self, from: Data(raw.utf8))
+  }
+
+  /// A machine listing Fable 5.1 and Fable 5.2, in the wire's JSON shape.
+  static let devinModelId = "devin/swe-1.6"
+
+  /// One Devin model, as a machine with Devin signed in lists it.
+  static func devinCatalog() -> AgentChatModelCatalog? {
+    let row = #"{"id":"devin/swe-1.6","runtimeModelId":"swe-1.6","provider":"devin","providerKey":"devin","groupKey":"devin","displayName":"Devin SWE-1.6","isDefault":true,"family":"devin","reasoningEfforts":[],"isAvailable":true}"#
+    let raw = ##"{"fetchedAt":"2026-12-01T00:00:00.000Z","groups":[{"key":"devin","displayName":"Devin","providers":[{"key":"devin","displayName":"Devin","badgeColor":"#3B82F6","modelCount":1,"subsections":[{"key":"devin","label":"Devin","models":["##
+      + row + "]}]}]}]}"
+    return try? JSONDecoder().decode(AgentChatModelCatalog.self, from: Data(raw.utf8))
+  }
+
+  static func fableCatalog() -> AgentChatModelCatalog? {
+    func row(_ id: String, _ name: String) -> String {
+      #"{"id":"anthropic/\#(id)","runtimeModelId":"\#(id)","provider":"claude","providerKey":"anthropic","groupKey":"claude","displayName":"\#(name)","isDefault":false,"family":"anthropic","reasoningEfforts":[{"effort":"low","description":""},{"effort":"medium","description":""},{"effort":"high","description":""}],"isAvailable":true}"#
+    }
+    let raw = ##"{"fetchedAt":"2026-11-28T00:00:00.000Z","groups":[{"key":"claude","displayName":"Claude","providers":[{"key":"anthropic","displayName":"Anthropic","badgeColor":"#D97757","modelCount":2,"subsections":[{"key":"anthropic","label":"Anthropic","models":["##
+      + row("claude-fable-5-2", "Claude Fable 5.2") + "," + row("claude-fable-5-1", "Claude Fable 5.1")
+      + "]}]}]}]}"
+    return try? JSONDecoder().decode(AgentChatModelCatalog.self, from: Data(raw.utf8))
+  }
+
+  private static func lane(id: String, name: String, type: String, branch: String, color: String) -> LaneSummary {
+    LaneSummary(
+      id: id,
+      name: name,
+      description: nil,
+      laneType: type,
+      baseRef: "main",
+      branchRef: branch,
+      worktreePath: "/Users/preview/Projects/ADE/.ade/worktrees/\(id)",
+      attachedRootPath: nil,
+      isEditProtected: false,
+      status: LaneStatus(dirty: false, ahead: 0, behind: 0, remoteBehind: 0, rebaseInProgress: false),
+      color: color,
+      icon: .bolt,
+      tags: [],
+      folder: nil,
+      createdAt: iso(Date().addingTimeInterval(-86_400)),
+      archivedAt: nil,
+      devicesOpen: []
+    )
+  }
+
+  private static func iso(_ date: Date) -> String {
+    ISO8601DateFormatter().string(from: date)
+  }
+
+  private static func window(
+    _ provider: String,
+    _ type: String,
+    used: Double,
+    resetsIn seconds: TimeInterval,
+    duration: TimeInterval,
+    account: String
+  ) -> MobileUsageQuotaWindow {
+    MobileUsageQuotaWindow(
+      provider: provider,
+      windowType: type,
+      percentUsed: used,
+      resetsAt: iso(Date().addingTimeInterval(seconds)),
+      resetsInMs: seconds * 1000,
+      windowDurationMs: duration * 1000,
+      accountId: account
+    )
+  }
+
+  static func quotaSnapshot() -> MobileUsageQuotaSnapshot {
+    let fiveHours: TimeInterval = 5 * 3_600
+    let week: TimeInterval = 7 * 86_400
+    let machine = [MobileUsageAccountMachine(machineKey: "mac", label: "Arul's MacBook Pro", checkedAt: iso(Date()))]
+    return MobileUsageQuotaSnapshot(
+      windows: [
+        window("claude", "five_hour", used: 54, resetsIn: 1 * 3_600 + 49 * 60, duration: fiveHours, account: "claude-personal"),
+        window("claude", "weekly", used: 31, resetsIn: 3 * 86_400 + 5 * 3_600, duration: week, account: "claude-personal"),
+        window("claude", "five_hour", used: 12, resetsIn: 3 * 3_600 + 10 * 60, duration: fiveHours, account: "claude-work"),
+        window("claude", "weekly", used: 78, resetsIn: 1 * 86_400 + 2 * 3_600, duration: week, account: "claude-work"),
+        window("codex", "five_hour", used: 22, resetsIn: 4 * 3_600 + 2 * 60, duration: fiveHours, account: "codex-personal"),
+        window("codex", "weekly", used: 93, resetsIn: 2 * 86_400 + 7 * 3_600, duration: week, account: "codex-personal"),
+      ],
+      accounts: [
+        MobileUsageAccount(id: "claude-personal", provider: "claude", email: "arul@example.com", plan: "Claude Max", machines: machine, url: "https://claude.ai/settings/usage"),
+        MobileUsageAccount(id: "claude-work", provider: "claude", email: "arul@versic.dev", plan: "Claude Team", machines: machine, url: "https://claude.ai/settings/usage"),
+        MobileUsageAccount(id: "codex-personal", provider: "codex", email: "arul@example.com", plan: "ChatGPT Pro", machines: machine, url: "https://chatgpt.com/codex/settings/usage"),
+      ],
+      providerStatus: [
+        "claude": MobileUsageProviderStatus(state: "ok", lastSuccessAt: iso(Date()), source: "oauth", updatedAt: iso(Date()), accountUrl: "https://claude.ai/settings/usage"),
+        "codex": MobileUsageProviderStatus(state: "ok", lastSuccessAt: iso(Date()), source: "oauth", updatedAt: iso(Date()), accountUrl: "https://chatgpt.com/codex/settings/usage"),
+      ],
+      lastPolledAt: iso(Date().addingTimeInterval(-40)),
+      errors: [],
+      spendControlReached: false
+    )
+  }
+
+  /// `-adeUsageFixtureDays <n>`: a short history (a new install), one client.
+  static func stats() -> MobileAdeUsageStats? {
+    let calendar = Calendar(identifier: .gregorian)
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    let fixtureDays = UserDefaults.standard.integer(forKey: "adeUsageFixtureDays")
+    let sparse = fixtureDays > 0
+    var daily: [[String: Any]] = []
+    for offset in stride(from: (sparse ? fixtureDays : 70) - 1, through: 0, by: -1) {
+      guard let day = calendar.date(byAdding: .day, value: -offset, to: Date()) else { continue }
+      let seed = (offset * 37 + 11) % 100
+      let quiet = seed < 18
+      let input = quiet ? 0 : 40_000 + seed * 5_200
+      let output = quiet ? 0 : 12_000 + seed * 1_700
+      let cached = quiet ? 0 : 180_000 + seed * 21_000
+      daily.append([
+        "date": formatter.string(from: day),
+        "inputTokens": input,
+        "outputTokens": output,
+        "cachedTokens": cached,
+        "totalTokens": input + output + cached,
+        "sessions": quiet ? 0 : 1 + seed % 6,
+        "interactions": quiet ? 0 : 4 + seed % 30,
+        "commits": quiet ? 0 : seed % 5,
+        "insertions": quiet ? 0 : 60 + seed * 9,
+        "deletions": quiet ? 0 : 20 + seed * 4,
+        "filesChanged": quiet ? 0 : 2 + seed % 12,
+      ])
+    }
+    let activeDaily = daily.filter { ($0["totalTokens"] as? Int ?? 0) > 0 }
+    let summary: [String: Any] = sparse
+      ? [
+        "totalTokens": activeDaily.reduce(0) { $0 + ($1["totalTokens"] as? Int ?? 0) },
+        "chatSessions": activeDaily.reduce(0) { $0 + ($1["sessions"] as? Int ?? 0) },
+        "terminalSessions": 0,
+        "activeDays": activeDaily.count,
+        "totalInteractions": activeDaily.reduce(0) { $0 + ($1["interactions"] as? Int ?? 0) },
+      ]
+      : [
+        "totalTokens": 48_200_000,
+        "chatSessions": 212,
+        "terminalSessions": 41,
+        "activeDays": 57,
+        "totalInteractions": 1_930,
+      ]
+    let payload: [String: Any] = [
+      "generatedAt": iso(Date()),
+      "summary": summary,
+      "clients": sparse
+        ? [["client": "desktop", "interactions": 46, "activeDays": activeDaily.count, "sessions": 5]]
+        : [
+          ["client": "desktop", "interactions": 1_240, "activeDays": 55, "sessions": 180],
+          ["client": "mobile", "interactions": 410, "activeDays": 31, "sessions": 52],
+          ["client": "cli", "interactions": 280, "activeDays": 18, "sessions": 21],
+        ],
+      "daily": daily,
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+    return try? JSONDecoder().decode(MobileAdeUsageStats.self, from: data)
+  }
+}
+
+/// The Hub composer floating over a list, for `-adePreviewScreen hub-composer`.
+struct HubComposerPreviewHost: View {
+  @State private var expanded = ProcessInfo.processInfo.arguments.contains("-adePreviewFocusComposer")
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 10) {
+          ForEach(0..<14, id: \.self) { index in
+            VStack(alignment: .leading, spacing: 4) {
+              Text(["Glass composer", "Usage panel port", "Lane picker bubble", "Hub drawer"][index % 4])
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(ADEColor.textPrimary)
+              Text("Claude Opus 5 · \(index + 2)m ago")
+                .font(.caption)
+                .foregroundStyle(ADEColor.textSecondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ADEColor.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+          }
+        }
+        .padding(16)
+      }
+      .adeScreenBackground()
+      .navigationTitle("Hub")
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        HubInlineComposer(expanded: $expanded, onCreated: { _ in })
+      }
+    }
+  }
+}
 #endif

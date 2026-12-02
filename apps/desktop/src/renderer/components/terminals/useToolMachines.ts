@@ -8,10 +8,13 @@ import { sameMachineKey } from "../../../shared/machineAddress";
 import { fetchAccountMachines } from "../../lib/account";
 import { useReadRetryOnReconnect, useRemoteConnectionSnapshot } from "../../state/projectMachines";
 import { useAppStore } from "../../state/appStore";
-import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { adeCloudLaneComputerForMachine, isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { ADE_CLOUD_NAME } from "../../../shared/adeCloudMachine";
+import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 import { isCloudPhoneMissingAnswer } from "../../../shared/types/deviceSources";
 import { BRAND } from "../../../shared/brand";
+import { cloudMachineRunsAndroid } from "../../../shared/adeCloud";
+import { useCloudComputer } from "../remoteTargets/useCloudComputer";
 
 /**
  * One machine on the person's ADE account, as the tools pane's "runs on" rails
@@ -28,16 +31,22 @@ export type ToolMachine = {
   online: boolean;
   isChat: boolean;
   isViewer: boolean;
-  /** The chat's machine is one of the account's ADE Cloud computers (named "ADE Cloud"). */
+  /** The chat's machine is one of the account's DAEX Cloud computers (named "DAEX Cloud", or "DAEX Cloud Mac"). */
   adeCloud?: boolean;
   /** ADE Cloud: the account's cloud iPhone, not a machine of the person's (`ios@cloud`). */
   isCloudIphone?: boolean;
+  /**
+   * The chat's DAEX Cloud Linux computer can't run the Android emulator (a
+   * standard computer, or a full one too small: `cloudMachineRunsAndroid`).
+   * Unset while the account's computers are not read: no refusal before then.
+   */
+  cloudNoAndroid?: true;
 };
 
-/** The ADE Cloud iPhone as a chip in the iPhone's "runs on" row. Only the iPhone has it. */
+/** The DAEX Cloud iPhone as a chip in the iPhone's "runs on" row. Only the iPhone has it. */
 export const ADE_CLOUD_TOOL_MACHINE: ToolMachine = {
   key: "ade-cloud",
-  name: BRAND.CLOUD_NAME,
+  name: `${BRAND.CLOUD_NAME} iPhone`,
   platform: "darwin",
   online: true,
   isChat: false,
@@ -191,7 +200,7 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
   const targetId = binding?.kind === "remote" ? binding.targetId : null;
   const bindingName = binding ? machineNameForBinding(binding) : null;
 
-  return useMemo<ToolMachines>(() => {
+  const listed = useMemo<ToolMachines>(() => {
     const connections = snapshot?.connections ?? [];
     const connectedKeys = connections
       .filter((entry) => entry.state === "connected")
@@ -208,11 +217,21 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
     const cloudOf = (key: string, hostname: string | null) => isAdeCloudComputer({ machineKey: key, hostname }, cloudIndex);
     const chatTarget = targetId ? connections.find((entry) => entry.target.id === targetId)?.target ?? null : null;
     const chatOnCloud = chatTarget != null && cloudOf(chatKey, chatTarget.hostname);
+    // A cloud computer is Linux unless it is a DAEX Cloud Mac: the chat's host
+    // answers first, then the account's listing, then the lane's record.
+    const cloudChatPlatform = (key: string, hostname: string | null, listed: string | null): NodeJS.Platform =>
+      hostPlatform
+        ?? remoteMachineHostPlatform(listed)
+        ?? (adeCloudLaneComputerForMachine({ machineKey: key, hostname }, cloudIndex.computers)?.os === "mac" ? "darwin" : "linux");
+    const cloudChatMachine = (key: string, hostname: string | null, listed: string | null, online: boolean): ToolMachine => {
+      const platform = cloudChatPlatform(key, hostname, listed);
+      return { key, name: platform === "darwin" ? CLOUD_MAC_NAME : ADE_CLOUD_NAME, platform, online, isChat: true, isViewer: false, adeCloud: true };
+    };
     for (const machine of directory ?? []) {
       if (seen(machine.machineKey)) continue;
       if (cloudOf(machine.machineKey, null)) {
         if (!sameMachineKey(machine.machineKey, chatKey)) continue;
-        out.push({ key: machine.machineKey, name: ADE_CLOUD_NAME, platform: "linux", online: true, isChat: true, isViewer: false, adeCloud: true });
+        out.push(cloudChatMachine(machine.machineKey, null, machine.platform ?? null, true));
         continue;
       }
       const isViewer = Boolean(localKey && sameMachineKey(machine.machineKey, localKey));
@@ -233,7 +252,7 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
       if (!key || seen(key)) continue;
       if (cloudOf(key, entry.target.hostname)) {
         if (!sameMachineKey(key, chatKey)) continue;
-        out.push({ key, name: ADE_CLOUD_NAME, platform: "linux", online: entry.state === "connected", isChat: true, isViewer: false, adeCloud: true });
+        out.push(cloudChatMachine(key, entry.target.hostname, entry.target.lastSeenArch ?? null, entry.state === "connected"));
         continue;
       }
       out.push({
@@ -248,14 +267,13 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
     // The chat's machine always has a chip, whatever the directory said.
     if (!out.some((machine) => machine.isChat)) {
       const isViewer = !targetId;
-      out.unshift({
+      out.unshift(chatOnCloud ? cloudChatMachine(chatKey, chatTarget?.hostname ?? null, null, true) : {
         key: chatKey,
-        name: isViewer ? "This computer" : chatOnCloud ? ADE_CLOUD_NAME : bindingName ?? "This chat's machine",
+        name: isViewer ? "This computer" : bindingName ?? "This chat's machine",
         platform: hostPlatform ?? (isViewer ? viewerPlatformGuess() : null),
         online: true,
         isChat: true,
         isViewer,
-        ...(chatOnCloud ? { adeCloud: true } : {}),
       });
     }
     // The chat's machine, then this computer, then the online, then the rest.
@@ -263,9 +281,22 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
     out.sort((a, b) => rank(a) - rank(b));
     const chatMachine = out.find((machine) => machine.isChat) ?? null;
     if (chatMachine && !chatMachine.platform && hostPlatform) chatMachine.platform = hostPlatform;
-    if (cloudIphone === "on") out.push(ADE_CLOUD_TOOL_MACHINE);
+    // A chat on a DAEX Cloud Mac runs its own simulators at no extra cost: the cloud iPhone would charge on top.
+    const onCloudMac = Boolean(chatMachine?.adeCloud && chatMachine.platform === "darwin");
+    if (cloudIphone === "on" && !onCloudMac) out.push(ADE_CLOUD_TOOL_MACHINE);
     return { machines: out, read, cloudIphone, cloudIphoneLinkLost };
     // `bindingKey` stands for the binding's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bindingKey, bindingName, cloudIndex, cloudIphone, cloudIphoneLinkLost, directory, hostPlatform, localKey, read, snapshot, targetId]);
+
+  // A chat on a DAEX Cloud Linux computer: whether that computer runs the
+  // Android emulator comes from the account's computer list, found by the
+  // chat's pin (the same read and pin as the Android pane's notice). A cloud
+  // Mac never runs it, which its platform already says.
+  const chatOnCloudLinux = listed.machines.some((machine) => machine.isChat && machine.adeCloud === true && machine.platform !== "darwin");
+  const { box: chatCloudBox } = useCloudComputer(runtimePin, active && chatOnCloudLinux);
+  const noAndroid = chatOnCloudLinux && chatCloudBox != null && !cloudMachineRunsAndroid(chatCloudBox);
+  return useMemo<ToolMachines>(() => (noAndroid
+    ? { ...listed, machines: listed.machines.map((machine) => (machine.isChat ? { ...machine, cloudNoAndroid: true as const } : machine)) }
+    : listed), [listed, noAndroid]);
 }

@@ -22,6 +22,7 @@ import type {
   AgentChatRemoteWorkUse,
 } from "./chat";
 import type { ClaudePromptCache } from "../claudePromptCache";
+import type { SessionToolUse } from "../sessionToolUse";
 import type { SessionActivePrWatch } from "../prWatch";
 import type { ModelId } from "./core";
 import type { LaneLinearIssue, LaneType } from "./lanes";
@@ -538,7 +539,17 @@ export type TerminalSessionSummary = {
   sideChatSessionId?: string;
   /** Other machines the chat ran commands on (`ade shell start --machine`); their shells join the terminal tool. */
   remoteWork?: AgentChatRemoteWorkUse[];
-  /** Of those, the machines the current turn uses right now (`shared/chatRemoteWork.ts`). Drives the card's mark. */
+  /**
+   * The tools this session uses now (`shared/sessionToolUse.ts`): live uses
+   * only, from the brain that runs the session. Absent when none. Every "tool
+   * in use" mark reads this.
+   */
+  toolUse?: SessionToolUse[];
+  /**
+   * Sent only by brains older than the tool-use record: the machines in
+   * `remoteWork` the current turn uses. Read only by `sessionToolUseOf`, so a
+   * row from such a brain keeps its other-machine mark.
+   */
   remoteWorkActiveMachineKeys?: string[];
   /**
    * Identity key of the spawn parent, when the parent is an IDENTITY

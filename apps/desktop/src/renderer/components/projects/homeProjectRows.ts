@@ -13,6 +13,7 @@ import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdent
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { projectRecordScope } from "../../../shared/projectRecord";
 import { cachedGitRemoteIdentity } from "../lanes/laneMachines";
+import { isSystemTempPath } from "../../lib/pathUtils";
 import type { RemovalCopy, RemoveProjectTarget } from "./RemoveProjectDialog";
 import { repoKeyForUrl } from "./projectCopies";
 import {
@@ -32,7 +33,8 @@ import {
  * with or without a machine connection. This computer's recents only add
  * order ("last opened"), pins and the folders to open. A folder that is no
  * account project (no GitHub repository, or a lane worktree opened as a
- * project) shows in a second group, "Only on <computer>".
+ * project) shows in a second group, "Only on <computer>". Such a folder inside
+ * a system temp location (tests and agents leave many) never shows.
  *
  * Pure: the page and its hook feed it state they already hold.
  */
@@ -69,15 +71,17 @@ export type HomeLocalGroup = {
   key: string;
   /** "Only on <computer>"; null when the list has no account rows (signed out). */
   label: string | null;
+  /** The computer the folders are on. */
+  computerName: string;
   rows: HomeProjectRow[];
 };
 
 export type HomeProjectList = {
   accountRows: HomeProjectRow[];
   /**
-   * Account projects this computer's Home does not list ("From this list"),
-   * in the same order. They still count: the header shows "N hidden" and can
-   * show them again.
+   * What this computer's Home does not list: account projects ("From this
+   * list"), in the same order, then folders hidden by "Hide all" or a
+   * remove. The header shows "N hidden" and can show them again.
    */
   hiddenRows: HomeProjectRow[];
   localGroups: HomeLocalGroup[];
@@ -282,11 +286,12 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
 
   if (!projects) {
     // No account list (signed out, or not read yet): the recents, as before.
-    const groups = groupRecentProjects({ recentProjects: usable, remoteSnapshot: webMode ? null : input.remoteSnapshot });
+    const loose = usable.filter((recent) => !isSystemTempPath(recent.rootPath));
+    const groups = groupRecentProjects({ recentProjects: loose, remoteSnapshot: webMode ? null : input.remoteSnapshot });
     return {
       accountRows: [],
       hiddenRows: [],
-      localGroups: groups.length > 0 ? [{ key: "recents", label: null, rows: groups.map(localRow) }] : [],
+      localGroups: groups.length > 0 ? [{ key: "recents", label: null, computerName: input.thisMachineName, rows: groups.map(localRow) }] : [],
       accountCount: null,
     };
   }
@@ -310,6 +315,8 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
   }
   const factsById = new Map<string, RecentFacts>();
   const localCandidates: RecentProjectSummary[] = [];
+  /** Folders hidden from this list: listed under "N hidden", where they can show again. */
+  const hiddenLocal: RecentProjectSummary[] = [];
   for (const recent of usable) {
     const origin = originOfRecent(recent);
     const project = recent.worktreeOf
@@ -317,15 +324,17 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
       : (origin ? projectByOrigin.get(origin) : undefined)
         ?? (!origin && recent.kind !== "remote" ? projectByThisPath.get(recent.rootPath) : undefined);
     if (!project) {
+      // A throwaway folder in a temp location is no project anyone returns to.
+      if (isSystemTempPath(recent.rootPath)) continue;
       // On the web only a connected computer's folders show.
       if (webMode) {
         const computer = recent.remote ? input.webComputersByKey?.get(recent.remote.targetId) : undefined;
         if (!computer?.live) continue;
-        // Removed from this list here, and not opened since.
-        const hiddenAt = input.hidden.get(recentProjectLocationKey(recent));
-        if (hiddenAt != null && ms(recent.lastOpenedAt) <= hiddenAt) continue;
       }
-      localCandidates.push(recent);
+      // Hidden from this list here ("Hide all" on its group, or a removed
+      // folder of another computer), and not opened since.
+      const hiddenAt = input.hidden.get(recentProjectLocationKey(recent));
+      (hiddenAt != null && ms(recent.lastOpenedAt) <= hiddenAt ? hiddenLocal : localCandidates).push(recent);
       continue;
     }
     const facts = factsById.get(project.id) ?? { recents: [], lastOpenedAt: 0, pinned: false, iconDataUrl: null };
@@ -341,11 +350,12 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
   // project joins that project's row through its copies instead.
   if (!webMode) {
     const projectIds = new Set(projects.map((project) => project.id));
-    const listed = new Set(localCandidates.map(recentProjectLocationKey));
+    const listed = new Set([...localCandidates, ...hiddenLocal].map(recentProjectLocationKey));
     for (const connection of input.remoteSnapshot?.connections ?? []) {
       if (connection.state !== "connected") continue;
       for (const record of connection.projects ?? []) {
         if (record.exists === false || record.catalogVisibility === "system") continue;
+        if (isSystemTempPath(record.rootPath)) continue;
         if (record.accountProjectId && projectIds.has(record.accountProjectId)) continue;
         const origin = cachedGitRemoteIdentity(record.gitOriginUrl ?? null);
         if (origin && projectByOrigin.has(origin)) continue;
@@ -369,9 +379,8 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
         if (listed.has(key)) continue;
         // Removed from this list here, and not opened since.
         const hiddenAt = input.hidden.get(key);
-        if (hiddenAt != null && ms(summary.lastOpenedAt) <= hiddenAt) continue;
         listed.add(key);
-        localCandidates.push(summary);
+        (hiddenAt != null && ms(summary.lastOpenedAt) <= hiddenAt ? hiddenLocal : localCandidates).push(summary);
       }
     }
   }
@@ -437,7 +446,7 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
     const primary = group.primary;
     const machineKey = primary.summary.kind === "remote" ? primary.machineId : LOCAL_MACHINE_ID;
     const name = primary.summary.kind === "remote" ? primary.machineName : input.thisMachineName;
-    const entry = localGroups.get(machineKey) ?? { key: `local:${machineKey}`, label: `Only on ${name}`, rows: [] };
+    const entry = localGroups.get(machineKey) ?? { key: `local:${machineKey}`, label: `Only on ${name}`, computerName: name, rows: [] };
     entry.rows.push(localRow(group));
     localGroups.set(machineKey, entry);
   }
@@ -449,6 +458,10 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
   const shown: HomeProjectRow[] = [];
   const hiddenRows: HomeProjectRow[] = [];
   for (const { sortSeen: _sortSeen, hidden, ...row } of accountRows) (hidden ? hiddenRows : shown).push(row);
+  if (hiddenLocal.length > 0) {
+    const hiddenGroups = groupRecentProjects({ recentProjects: hiddenLocal, remoteSnapshot: webMode ? null : input.remoteSnapshot });
+    for (const group of hiddenGroups) hiddenRows.push(localRow(group));
+  }
   return {
     accountRows: shown,
     hiddenRows,
@@ -474,57 +487,86 @@ function localRow(group: RecentProjectGroup): HomeProjectRow {
 }
 
 /**
- * The remove window's target for a Home row of an account project: every
- * copy from the account list, each with the machine it goes to. A copy on a
- * computer this client has no live connection to is listed offline and is
- * never called. "From this computer" acts on this computer's copy, else the
+ * One copy as the remove window addresses it. A copy on a computer this
+ * client has no live connection to is offline and is never called.
+ */
+export function removalCopyOf(copy: RepositoryCopy): RemovalCopy {
+  if (copy.isThisMachine) {
+    return {
+      machine: { machineId: THIS_MACHINE_ID, name: THIS_MACHINE_NAME, targetId: null, isLocal: true, online: copy.address != null },
+      rootPath: copy.rootPath,
+      bindingKey: copy.rootPath,
+      projectId: null,
+    };
+  }
+  const address = copy.address?.kind === "remote" ? copy.address : null;
+  // A saved connection is addressed by its target id even while offline; a
+  // computer with no saved connection has no target at all.
+  const targetId = address?.targetId
+    ?? (copy.machineId.startsWith(ACCOUNT_MACHINE_TARGET_PREFIX) ? null : copy.machineId);
+  // The checkout id is that machine's own id of the folder, so a connected
+  // machine that has not listed the folder yet is still addressed.
+  const projectId = address?.projectId ?? copy.checkoutId;
+  const online = copy.online && targetId != null && projectId != null;
+  return {
+    machine: { machineId: copy.machineId, name: copy.machineName, targetId, isLocal: false, online },
+    rootPath: copy.rootPath,
+    bindingKey: targetId && projectId ? remoteProjectBindingKey(targetId, projectId) : `${copy.machineId}:${copy.rootPath}`,
+    projectId,
+  };
+}
+
+/**
+ * The remove window's target for a project's copies (a Home row, a Settings ›
+ * Projects row): every copy, each with the machine it goes to. "From this
+ * computer" acts on `current` when given, else this computer's copy, else the
  * first reachable one.
  */
+export function removeTargetForCopies(args: {
+  key: string;
+  displayName: string;
+  gitOriginUrl: string | null;
+  copies: readonly RepositoryCopy[];
+  accountProjectId: string | null;
+  current?: RepositoryCopy | null;
+  onRemoveFromList?: (() => void) | null;
+}): { groupId: string; recordScope: string | null; target: RemoveProjectTarget } {
+  const copies = args.copies.map(removalCopyOf);
+  const wanted = args.current;
+  const picked = wanted
+    ? copies.find((copy, index) => args.copies[index]!.machineId === wanted.machineId && copy.rootPath === wanted.rootPath) ?? null
+    : null;
+  const current = (picked?.machine.online ? picked : null)
+    ?? copies.find((copy) => copy.machine.isLocal && copy.machine.online)
+    ?? copies.find((copy) => copy.machine.online)
+    ?? null;
+  return {
+    groupId: args.key,
+    recordScope: projectRecordScope(args.gitOriginUrl),
+    target: {
+      projectName: args.displayName,
+      repoKey: repoKeyForUrl(args.gitOriginUrl),
+      current,
+      copies,
+      accountProjectId: args.accountProjectId,
+      onRemoveFromList: args.onRemoveFromList ?? null,
+    },
+  };
+}
+
+/** The remove window's target for a Home row of an account project, "From this list" first. */
 export function removeTargetForRow(
   row: HomeProjectRow,
   onRemoveFromList: () => void,
 ): { groupId: string; recordScope: string | null; target: RemoveProjectTarget } {
-  const gitOriginUrl = row.rp.gitOriginUrl ?? row.rp.remote?.gitOriginUrl ?? null;
-  const copies: RemovalCopy[] = row.copies.map((copy) => {
-    if (copy.isThisMachine) {
-      return {
-        machine: { machineId: THIS_MACHINE_ID, name: THIS_MACHINE_NAME, targetId: null, isLocal: true, online: copy.address != null },
-        rootPath: copy.rootPath,
-        bindingKey: copy.rootPath,
-        projectId: null,
-      };
-    }
-    const address = copy.address?.kind === "remote" ? copy.address : null;
-    // A saved connection is addressed by its target id even while offline; a
-    // computer with no saved connection has no target at all.
-    const targetId = address?.targetId
-      ?? (copy.machineId.startsWith(ACCOUNT_MACHINE_TARGET_PREFIX) ? null : copy.machineId);
-    // The checkout id is that machine's own id of the folder, so a connected
-    // machine that has not listed the folder yet is still addressed.
-    const projectId = address?.projectId ?? copy.checkoutId;
-    const online = copy.online && targetId != null && projectId != null;
-    return {
-      machine: { machineId: copy.machineId, name: copy.machineName, targetId, isLocal: false, online },
-      rootPath: copy.rootPath,
-      bindingKey: targetId && projectId ? remoteProjectBindingKey(targetId, projectId) : `${copy.machineId}:${copy.rootPath}`,
-      projectId,
-    };
+  return removeTargetForCopies({
+    key: row.key,
+    displayName: row.group.displayName,
+    gitOriginUrl: row.rp.gitOriginUrl ?? row.rp.remote?.gitOriginUrl ?? null,
+    copies: row.copies,
+    accountProjectId: row.kind === "account" ? row.key : null,
+    onRemoveFromList,
   });
-  const current = copies.find((copy) => copy.machine.isLocal && copy.machine.online)
-    ?? copies.find((copy) => copy.machine.online)
-    ?? null;
-  return {
-    groupId: row.key,
-    recordScope: projectRecordScope(gitOriginUrl),
-    target: {
-      projectName: row.group.displayName,
-      repoKey: repoKeyForUrl(gitOriginUrl),
-      current,
-      copies,
-      accountProjectId: row.kind === "account" ? row.key : null,
-      onRemoveFromList,
-    },
-  };
 }
 
 /** The scope a Home row's shared name is filed under, or null for a folder with no repository. */

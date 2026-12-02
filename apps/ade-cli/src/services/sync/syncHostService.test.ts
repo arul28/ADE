@@ -9119,6 +9119,9 @@ describe("CTO-gated Linear sync commands", () => {
         "chat.continueUsageLimitOnAlternate",
         // Switching accounts changes which login pays for the next turn.
         "chat.switchAccount",
+        // A chain moves the chat to other models and accounts.
+        "chat.getFallbackChain",
+        "chat.setFallbackChain",
         // A chat's sign-in card runs the machine's own agent sign-in; its
         // status carries the link and device code.
         "ai.cliLoginStart",
@@ -9185,6 +9188,9 @@ describe("CTO-gated Linear sync commands", () => {
         "chat.mcpAppRequest",
         // The phone's Chat Info account row moves a chat to another account.
         "chat.switchAccount",
+        // The Brain page's fallback chain editor.
+        "chat.getFallbackChain",
+        "chat.setFallbackChain",
         "cloud.write",
         // The phone's sign-in card.
         "ai.cliLoginStart",

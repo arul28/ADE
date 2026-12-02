@@ -538,6 +538,8 @@ export type RemoteRuntimeMachineProjectCapability =
   | "setIcon"
   /** `projects.inspectRemoval` + `projects.removeCopy`: remove a project, and its folder, on the host. */
   | "removeCopy"
+  /** `projects.copySize`: one copy's size on disk, measured with the project closed. */
+  | "copySize"
   /** `projects.accountList`: the account's projects as the host last read them; `accountProjectId` on `projects.list` rows. */
   | "accountList";
 

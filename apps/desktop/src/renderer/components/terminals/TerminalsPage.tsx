@@ -67,6 +67,10 @@ import type {
   WorkBoardWaitingReason,
 } from "../../../shared/types";
 import { parentChatRowId } from "../../../shared/runtimeClientNames";
+import { diagnosticKeyMark, useWorkSidebarClickDiagnostics } from "./workSidebarClickDiagnostics";
+import { remoteConnectionMarkNow, remoteTargetPhaseNow } from "../../state/projectMachines";
+import { cloudMachineWakesInFlightNow } from "../../lib/cloudMachineWake";
+import { isCloudConnectionTarget } from "../../state/cloudSavedChats";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
 import { buildDeeplink } from "../../../shared/deeplinks";
 import { machineIdForBinding } from "../../../shared/machineIdentity";
@@ -104,6 +108,7 @@ import { invalidateSessionListCache } from "../../lib/sessionListCache";
 import {
   selectActiveProjectRoot,
   selectActiveProjectStateKey,
+  rootAppStoreApi,
   useAppStore,
   useRootAppStore,
   type WorkDraftKind,
@@ -392,6 +397,47 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       return next.size === prev.size ? prev : next;
     });
   }, [selectableSessionsById]);
+
+  // TEMPORARY stuck-sidebar diagnostic (`workSidebarClickDiagnostics.ts`): what the Work page knows about a clicked row, read at check time.
+  const sidebarPaneRef = useRef<HTMLDivElement | null>(null);
+  const sidebarClickDiagnostics = useWorkSidebarClickDiagnostics(active, sidebarPaneRef, (id, binding) => {
+    const root = rootAppStoreApi.getState();
+    const rawMachines = Object.values(root.crossMachineLanesByMachineId ?? {});
+    const session = selectableSessionsById.get(id) ?? null;
+    const pin = binding ?? (session ? resolveSessionRuntimePin(session) : null);
+    const targetId = pin?.kind === "remote" ? pin.targetId : null;
+    const inOpenSessions = work.visibleSessions.some((entry) => entry.id === id);
+    return {
+      activeItemId: work.activeItemId,
+      opened: work.activeItemId === id && inOpenSessions,
+      activeInOpenSessions: work.visibleSessions.some((entry) => entry.id === work.activeItemId),
+      firstOpenId: work.visibleSessions[0]?.id ?? null,
+      inSessionsById: work.sessionsById.has(id),
+      inOpenItemIds: work.openItemIds.includes(id),
+      inOpenSessions,
+      inSidebarLookup: session != null,
+      inRawUnion: rawMachines.some((machine) => machine.sessions.some((entry) => entry.id === id)),
+      inRetained: crossMachineSlices.some((machine) => machine.sessions.some((entry) => entry.id === id)),
+      isForeignRow: binding != null || !selectableSessions.some((entry) => entry.id === id),
+      unionScopeMark: diagnosticKeyMark(root.crossMachineLaneScopeKey),
+      projectStateMark: diagnosticKeyMark(projectStateKey),
+      intendedCount: root.crossMachineLaneIntendedMachineIds?.length ?? null,
+      rawCount: rawMachines.length,
+      retainedCount: crossMachineSlices.length,
+      openCount: work.openItemIds.length,
+      viewMode: work.workViewMode,
+      focusGrid: focusGridMode,
+      machine: targetId
+        ? {
+            targetId,
+            phase: remoteTargetPhaseNow(targetId),
+            connected: remoteConnectionMarkNow(targetId) !== "",
+            cloud: isCloudConnectionTarget(targetId),
+          }
+        : { local: true },
+      cloudWakesInFlight: cloudMachineWakesInFlightNow(),
+    };
+  });
 
   const handleSelectSession = useCallback(
     (
@@ -2168,7 +2214,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // Picking a session of this project closes a shared lane in the view area.
   const listSelectSession = useLatestCallback((...args: Parameters<typeof handleSelectSession>) => {
     clearLaneShareWorkSelection();
-    return handleSelectSession(...args);
+    return sidebarClickDiagnostics.afterRowSelect(args[0], args[1], args[3] ?? null, handleSelectSession(...args));
   });
   // A new draft draws in the normal view, so starting one leaves the grid.
   const listShowDraftKind = useLatestCallback((...args: Parameters<typeof work.showDraftKind>) => {
@@ -2178,7 +2224,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   });
   const listSelectForeignRuntimeSession = useLatestCallback((...args: Parameters<typeof handleSelectForeignRuntimeSession>) => {
     clearLaneShareWorkSelection();
-    return handleSelectForeignRuntimeSession(...args);
+    return sidebarClickDiagnostics.afterRowSelect(args[0].id, args[2], args[1], handleSelectForeignRuntimeSession(...args));
   });
   const listClearSelection = useLatestCallback(() => {
     setSelectedSessionIds(new Set());
@@ -2230,7 +2276,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
 
   const sessionListPane = useMemo(
     () => (
-      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-tour="work.sessionsPane">
+      <div ref={sidebarPaneRef} className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-tour="work.sessionsPane">
           {/* Active-binding inventory only: this pane reads and filters foreign
               rows from its own cross-machine union subscription. */}
           <SessionListPane

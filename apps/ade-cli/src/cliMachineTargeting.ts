@@ -20,12 +20,13 @@ import {
   withRemoteShellArgs,
 } from "./cliRemoteWork";
 import { JsonRpcError } from "./jsonrpc";
+import { commandAsPlanned } from "./cliFlagValueVerbs";
 import { THIS_MACHINE_NAME } from "../../desktop/src/shared/machineIdentity";
 import { ADE_CLOUD_NAME } from "../../desktop/src/shared/adeCloudMachine";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { displayLegacyDefaultName } from "../../desktop/src/shared/legacyDefaultNames";
 import { pickLiveCheckout } from "../../desktop/src/shared/crossMachineHandoff";
-import { gitRemoteIdentity } from "../../desktop/src/main/services/github/githubSshAlias";
+import { gitRemoteIdentity, peerGitRemoteIdentity } from "../../desktop/src/main/services/github/githubSshAlias";
 import { samePathOnPlatform } from "../../desktop/src/shared/pathContainment";
 import { PROOF_DUPLICATE_CODE } from "../../desktop/src/shared/proofProvenance";
 import { MAC_DESKTOP_PROOF_BACKEND_NAME } from "../../desktop/src/shared/types/macDesktop";
@@ -212,12 +213,46 @@ function workCopySyncFromCode(value: string): "none" | "discard" | null {
 }
 
 /**
+ * Families with reads the plan repairs (a verb a value flag hid, put first;
+ * cliFlagValueVerbs.ts) whose builder refuses a first word that is none of
+ * its verbs: so the repair only ever changes an argv that fails as typed.
+ */
+const READ_REPAIRED_PRIMARIES: ReadonlySet<string> = new Set(["chat", "secrets", "providers"]);
+
+/**
  * Pull `--machine <name>`, `--all-machines`, `--machine-project <sel>`,
  * `--clone` and (for chat and lanes, while targeting a machine)
  * `--project <sel>` out of a supported command's own arguments into the
  * global options. Unsupported commands keep their flags and fail as before.
+ *
+ * A chat, secrets or providers read whose verb a value flag hid
+ * (`chat --session S read`) is handed on as the plan reads it, verb first
+ * ({@link commandAsPlanned}), so the lookup, the run here and the run there
+ * read one argv. The checks above that read a verb (`secrets` and
+ * `providers` on another machine) skip the values of the flags they know;
+ * the plan moves a verb only when no other word is a verb of the family, so
+ * they read that same verb, or a value and refuse, as they do as typed; and
+ * a planned verb that may not run on another machine hands on the argv as
+ * typed, so its refusal stands. The repair is applied here without a build
+ * first, which is exact only while each of these three builders refuses every
+ * first word missing from its verb set in cliFlagValueVerbs.ts.
+ * Every other command is handed on as typed.
  */
 export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
+  const targeted = targetAsTyped(parsed);
+  const typed = targeted.command[0]?.toLowerCase() ?? "";
+  const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
+  if (!READ_REPAIRED_PRIMARIES.has(primary)) return targeted;
+  const planned = commandAsPlanned(targeted.command);
+  const onlyVerbs = MACHINE_ONLY_VERBS[primary];
+  if (onlyVerbs && (targeted.options.machine || targeted.options.allMachines)) {
+    const verb = firstStandalonePositional(planned.slice(1))?.toLowerCase() ?? "";
+    if (!onlyVerbs.verbs.includes(verb)) return targeted;
+  }
+  return { ...targeted, command: planned };
+}
+
+function targetAsTyped(parsed: ParsedCli): ParsedCli {
   const typed = parsed.command[0]?.toLowerCase() ?? "";
   const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
   if (!MACHINE_TARGETABLE_PRIMARIES.has(primary)) {
@@ -287,6 +322,7 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
   let machineProject: string | null = null;
   let projectAlias: string | null = null;
   let machineClone = false;
+  let machineNoWake = false;
   let cloudSize: string | null = null;
   let cloudOs: string | null = null;
   let workCopySync: "none" | "discard" | null = null;
@@ -344,6 +380,8 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
     if (flag === "--machine-project") { machineProject = takeValue(); continue; }
     if (flag === "--all-machines" && inline == null) { allMachines = true; continue; }
     if (flag === "--clone" && inline == null && MACHINE_CLONE_PRIMARIES.has(primary)) { machineClone = true; continue; }
+    // A sleeping cloud computer stays asleep: the command fails instead of starting it.
+    if (flag === "--no-wake" && inline == null) { machineNoWake = true; continue; }
     // A one-off command that needs no code: no copy of it, no repository there.
     if (flag === "--no-code" && inline == null && workCopyVerb && primary === "shell") { scratch = true; continue; }
     // The size of a new ADE Cloud computer (`--machine cloud`); no chat or lane verb has a --size of its own.
@@ -370,6 +408,7 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
   }
   if (machine && allMachines) throw new CliUsageError("Use --machine <name> or --all-machines, not both.");
   if (machineClone && !machine) throw new CliUsageError("--clone sets the repository up on another machine; add --machine <name>.");
+  if (machineNoWake && !machine) throw new CliUsageError("--no-wake keeps a sleeping cloud computer asleep for a --machine command; add --machine <name>.");
   const usesWorkCopy = workCopyVerb && !commandFlags.has("--lane") && !commandFlags.has("--lane-id");
   if (codeChosen && !usesWorkCopy) {
     throw new CliUsageError(`${codeChosen} is for your code there; leave out --lane to use it.`);
@@ -431,6 +470,7 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
       allMachines,
       machineProject: machineProject ?? projectAlias,
       machineClone,
+      ...(machineNoWake ? { machineNoWake: true } : {}),
       // No --size stays null: the brain picks the person's saved size for new lanes.
       ...(cloudLane ? { cloudSize: sizeId, ...(cloudOs === "mac" ? { cloudOs: "mac" as const } : {}) } : {}),
       ...(usesWorkCopy
@@ -552,6 +592,23 @@ function remoteCallLabel(method: string, params: JsonObject | undefined): string
   return call?.domain != null && call.action != null ? `${call.domain}.${call.action}` : null;
 }
 
+/**
+ * A line for one `machines/wakeProgress` notice (`MachineWakeProgress`): a
+ * sleeping cloud computer this command started, and the wait for it.
+ */
+export function wakeProgressLine(progress: unknown): string | null {
+  if (!isRecord(progress) || typeof progress.machine !== "string") return null;
+  const name = progress.machine;
+  const seconds = typeof progress.elapsedMs === "number" ? Math.round(progress.elapsedMs / 1000) : 0;
+  const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+  if (progress.state === "starting") {
+    return `· ${name} is asleep: starting it${progress.mac === true ? " (a Mac takes a few minutes)" : ""}…`;
+  }
+  if (progress.state === "waiting") return `· still starting ${name}… ${elapsed}`;
+  if (progress.state === "online") return `· ${name} is up (${elapsed}).`;
+  return null;
+}
+
 /** How often a long call to another machine says it is still waiting. */
 const REMOTE_WAIT_PROGRESS_EVERY_MS = 30_000;
 
@@ -580,6 +637,39 @@ function startRemoteWaitProgress(label: string, machine: string): () => void {
  * its capture: that runs over there, its bytes are read back, and the proof
  * is filed in THIS chat's drawer.
  */
+/** The bridge's rules for a `--machine` call: whether it may start a sleeping cloud computer, and how long to wait for it. */
+type MachineCallRules = Pick<typeof import("./services/account/agentMachineBridge"), "machineCallStartsComputer" | "machineCallOuterBudgetMs">;
+
+/**
+ * Whether a command does work on the machine it targets: any of its steps
+ * would start a sleeping cloud computer (`machineCallStartsComputer`). Then
+ * every call of it may start one, its lookups too (the lane a chat create
+ * starts in, the draft an update reads first), so a lookup never fails a
+ * command that was allowed to start the computer. A step whose params are
+ * built from earlier answers is judged by the call it names (`calls`), never
+ * by its arguments; one that names none and can't be built without them
+ * counts as work: a step that can't be read never makes a command a read.
+ */
+export async function commandStartsComputer(steps: ReadonlyArray<{
+  method: string;
+  params?: JsonObject | ((values: JsonObject) => JsonObject | undefined);
+  calls?: { name: string; domain?: string; action?: string };
+}>): Promise<boolean> {
+  const { machineCallStartsComputer } = await import("./services/account/agentMachineBridge");
+  return steps.some((step) => {
+    if (typeof step.params !== "function") return machineCallStartsComputer(step.method, step.params);
+    if (step.calls) {
+      const { name, domain, action } = step.calls;
+      return machineCallStartsComputer(step.method, { name, arguments: domain || action ? { domain, action, args: {} } : {} });
+    }
+    try {
+      return machineCallStartsComputer(step.method, step.params({}));
+    } catch {
+      return true;
+    }
+  });
+}
+
 export async function createMachineRemoteConnection(
   options: GlobalOptions,
   machine: string,
@@ -591,20 +681,42 @@ export async function createMachineRemoteConnection(
   const socketPathOverride = options.socketPath?.trim() || null;
   const socketPath = await resolveMachineRuntimeSocketPath(socketPathOverride);
   const socketClient = await connectMachineRuntimeDaemon(options, socketPathOverride);
+  // A command that starts a sleeping cloud computer waits for it: say so on stderr, as it goes.
+  socketClient.onNotification("machines/wakeProgress", (progress) => {
+    const line = wakeProgressLine(progress);
+    if (line) process.stderr.write(`${line}\n`);
+  });
   let originCache: { value: string | null } | null = null;
   const localOriginUrl = (): string | null => {
     originCache ??= { value: getGitRemote(roots.projectRoot) };
     return originCache.value;
   };
 
+  /**
+   * Whether this call may start a sleeping cloud computer: never under
+   * `--no-wake`; every call of a command that does work there (its lookups
+   * too, such as the lane a chat create starts in: `machineCommandWakes`);
+   * else the brain decides by the call (`machineCallStartsComputer`).
+   */
+  const wakeFor = (method: string, params: JsonObject | undefined, rules: MachineCallRules): { wake?: boolean; mayWake: boolean } => {
+    if (options.machineNoWake) return { wake: false, mayWake: false };
+    if (options.machineCommandWakes) return { wake: true, mayWake: true };
+    return { mayWake: rules.machineCallStartsComputer(method, params) };
+  };
+
   /** The other machine's answer, and its display name when the brain says it. */
   const callRemoteAnswer = async (method: string, params?: JsonObject): Promise<{ result: unknown; machineName: string | null }> => {
     // A verb that runs long there too (an iOS build, a Gradle install, a test
     // run): this brain waits that verb's own budget for it, so this end
-    // waits a minute longer still, and says on stderr that it is waiting.
+    // waits longer still, and says on stderr that it is waiting.
     const label = remoteCallLabel(method, params);
     const longBudgetMs = remoteMachineLongCallBudgetMs(label);
     const progress = longBudgetMs != null && label ? startRemoteWaitProgress(label, machine) : null;
+    // Loaded only on a --machine call, as the brain's own copy is (`cli.ts`).
+    const rules = await import("./services/account/agentMachineBridge");
+    const { wake, mayWake } = wakeFor(method, params, rules);
+    // Every budget the brain spends on the call (a start, the connects, a clone, the command), and a margin.
+    const outerMs = rules.machineCallOuterBudgetMs({ timeoutMs: options.timeoutMs, label, mayWake, clone: options.machineClone === true });
     try {
       const answer = await socketClient.request("machines.call", {
         machine,
@@ -612,7 +724,8 @@ export async function createMachineRemoteConnection(
         request: { method, params: withoutLocalPaths(params) },
         timeoutMs: options.timeoutMs,
         ...(options.machineClone ? { clone: true } : {}),
-      }, longBudgetMs != null ? { timeoutMs: Math.max(options.timeoutMs, longBudgetMs + 60_000) } : undefined);
+        ...(wake !== undefined ? { wake } : {}),
+      }, { timeoutMs: Math.max(options.timeoutMs, outerMs) });
       const machineName = isRecord(answer) && isRecord(answer.machine) ? asString(answer.machine.name) : null;
       return { result: isRecord(answer) && "result" in answer ? answer.result : answer, machineName };
     } catch (error) {
@@ -1397,7 +1510,11 @@ async function executePlanOnAllMachines(
     process.stderr.write(`daex: ${String(roster.message ?? "Other machines are unavailable.")} Showing this machine only.\n`);
   }
   const roots = resolveRoots(options);
-  const localIdentity = gitRemoteIdentity(getGitRemote(roots.projectRoot));
+  const localOrigin = getGitRemote(roots.projectRoot);
+  // A call there is routed by the origin as written (`peerGitRemoteIdentity`);
+  // this machine's canonical form (an ssh alias resolved) names it as well.
+  const localIdentities = new Set([gitRemoteIdentity(localOrigin), peerGitRemoteIdentity(localOrigin)]
+    .filter((identity): identity is string => identity !== null));
   // The project a row came from, as that machine names it. A projects list is
   // its own project column.
   const projectNameOn = (machine: JsonObject | null): string | null => {
@@ -1416,7 +1533,7 @@ async function executePlanOnAllMachines(
     // The checkout the call itself is routed to (see `pickLiveCheckout`), not
     // the first registry entry with this origin.
     const match = pickLiveCheckout(projects
-      .filter((project) => localIdentity !== null && asString(project.origin) === localIdentity)
+      .filter((project) => localIdentities.has(asString(project.origin) ?? ""))
       .map((project) => ({
         name: asString(project.name),
         lastOpenedAt: typeof project.lastOpenedAt === "number" ? project.lastOpenedAt : 0,

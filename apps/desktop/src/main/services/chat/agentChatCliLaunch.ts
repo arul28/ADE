@@ -5,12 +5,11 @@ import {
   isLaunchProfile,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
+  trackedCliNativeModes,
 } from "../../../shared/cliLaunch";
-import type {
-  AgentChatLaunchCliArgs,
-  AgentChatLaunchCliResult,
-} from "../../../shared/types/chat";
+import type { AgentChatLaunchCliArgs, AgentChatLaunchCliResult } from "../../../shared/types/chat";
 import type { createLaneService } from "../lanes/laneService";
+import { cloudMacCliGuidance } from "../adeCloud/cloudComputerRules";
 import type { createPtyService } from "../pty/ptyService";
 import { awaitCliProviderLogin } from "../providerLogins/providerLoginHooks";
 import { resolveProviderInstanceForLaunch } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
@@ -105,6 +104,9 @@ export async function launchAgentChatCli(
   // the CLI `--session-id` so resume stays consistent.
   const sessionId = randomUUID();
   const permissionMode = arg.permissionMode ?? "full-auto";
+  // A provider's own mode, when the caller picked one the word cannot carry
+  // (Droid AGI, Devin Ask). Raw action args are checked here, not trusted.
+  const nativeModes = trackedCliNativeModes(provider, arg);
 
   await prepareHarnessLaunch({
     provider: providerKey,
@@ -156,6 +158,7 @@ export async function launchAgentChatCli(
   const launch = buildTrackedCliLaunchCommand({
     provider,
     permissionMode,
+    ...nativeModes,
     sessionActivityReportingEnabled: deps.sessionActivityReportingEnabled,
     ...(provider === "claude" ? { sessionId } : {}),
     model: trackedPreset?.model || arg.model || null,
@@ -185,6 +188,7 @@ export async function launchAgentChatCli(
     // rather than a half-configured one — the preset is dropped with a reason,
     // not silently ignored and not turned into a launch failure.
     ...(presetPlan ? { preset: presetPlan } : {}),
+    machineGuidance: cloudMacCliGuidance(),
   });
   // Keep the already-materialized command/env intact (notably Codex Computer
   // Use settings); the structured metadata is the durable identity seam that
@@ -200,6 +204,7 @@ export async function launchAgentChatCli(
     provider,
     targetId: provider === "claude" ? sessionId : null,
     permissionMode,
+    ...nativeModes,
     model: trackedPreset?.model || arg.model || null,
     reasoningEffort,
     fastMode: arg.fastMode ?? arg.codexFastMode ?? null,

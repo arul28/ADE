@@ -338,6 +338,8 @@ struct CloudSessionCopyScreen: View {
     guard let fleetKey, !waking else { return }
     waking = true
     wakeError = nil
+    // The person's own Wake: Pricing v3 counts it as use (at most 1.5 s).
+    await cloudNotePersonStart(fleetKey: fleetKey, sync: syncService)
     let up = await syncService.machineFleet?.connect(machineKey: fleetKey, timeout: .seconds(150)) ?? false
     waking = false
     if up {

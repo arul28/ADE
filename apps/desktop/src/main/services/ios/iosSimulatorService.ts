@@ -8715,6 +8715,14 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       const extra = laneDevices.findExtra(runtime.key, udid);
       return { released: true, device: { udid, name: extra?.name ?? null, extra: true } };
     },
+    /** The chats holding a device lease now: their "tool in use" marks (`sessionToolUseRecord.ts`). Not an action. */
+    deviceLeaseHoldingChats: (): Array<{ chat: string; acquiredAt: string; target: string | null }> =>
+      deviceLeases.holdingChats().map(({ chat, acquiredAt, key }) => {
+        // A lease key is the lane's key, or the lane's key and an extra device's udid.
+        const split = key.indexOf("\u0000");
+        const device = split < 0 ? laneDevices.get(key) : laneDevices.findExtra(key.slice(0, split), key.slice(split + 1));
+        return { chat, acquiredAt, target: device?.name ?? null };
+      }),
     deviceLeaseStatus: async (leaseArgs: { laneId?: string | null; chatSessionId?: string | null; deviceUdid?: string | null } = {}) => {
       const runtime = resolveRuntime(leaseArgs);
       const target = leaseTarget(runtime, leaseArgs.deviceUdid);

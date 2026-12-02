@@ -59,6 +59,35 @@ const OPENCODE_OPTIONS: ModelPermissionOption[] = [
   { value: "config-toml", label: "Config" },
 ];
 
+/**
+ * Pi's four tiers, as the generic words its backend reads from `permissionMode`
+ * (`piSdkToolPolicyForPermissionMode`): Read-only, Ask first (every bash, edit
+ * and write asks), Edit access, Full access. Labels and order match the iPhone.
+ */
+export type PiPermissionMode = "plan" | "default" | "edit" | "full-auto";
+
+export const PI_PERMISSION_MODE_LABELS: Record<PiPermissionMode, string> = {
+  plan: "Read-only",
+  default: "Ask first",
+  edit: "Edit access",
+  "full-auto": "Full access",
+};
+
+const PI_OPTIONS: ModelPermissionOption[] = (["plan", "default", "edit", "full-auto"] as const).map((value) => ({
+  value,
+  label: PI_PERMISSION_MODE_LABELS[value],
+}));
+
+/**
+ * A generic word as the Pi tier it runs as. Pi's backend reads `auto` and
+ * `config-toml` exactly like `default` (ask first), so they read back as it.
+ */
+export function piPermissionModeFromGeneric(mode: string | null | undefined): PiPermissionMode | undefined {
+  if (mode === "plan" || mode === "default" || mode === "edit" || mode === "full-auto") return mode;
+  if (mode === "auto" || mode === "config-toml") return "default";
+  return undefined;
+}
+
 const CURSOR_OPTIONS: ModelPermissionOption[] = CURSOR_AVAILABLE_MODE_IDS.map((id) => ({
   value: id,
   label: formatCursorModeLabel(id),
@@ -248,6 +277,7 @@ export function modelPermissionOptions(provider: string | null | undefined): Mod
   if (isDroidProvider(p)) return DROID_OPTIONS;
   if (p === "muse") return MUSE_OPTIONS;
   if (p === "devin") return DEVIN_OPTIONS;
+  if (p === "pi") return PI_OPTIONS;
   return OPENCODE_OPTIONS;
 }
 
@@ -312,7 +342,8 @@ export function legacyPermissionToNative(provider: string | null | undefined, le
   }
   if (p === "muse") return musePermissionModeFromLegacyPermissionMode(legacy) ?? null;
   if (p === "devin") return devinPermissionModeFromLegacyPermissionMode(legacy, "chat") ?? null;
-  // OpenCode / Pi / ACP tail: `default` and `auto` both mean the cautious
+  if (p === "pi") return piPermissionModeFromGeneric(legacy) ?? null;
+  // OpenCode / ACP tail: `default` and `auto` both mean the cautious
   // editing tier; `edit` is that tier's native name.
   switch (legacy) {
     case "plan": return "plan";

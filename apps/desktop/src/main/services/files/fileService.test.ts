@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createExternalFilesWorkspaceRegistry, createFileService } from "./fileService";
+import { projectAttachmentsDir } from "../../../shared/chatAttachmentStagingFs";
 import { createFileSearchIndexService, parseGitGrepRecord,
   gitGrepArgs } from "./fileSearchIndexService";
 
@@ -536,6 +537,48 @@ describe("fileService", () => {
       }
     } finally {
       removeTestTree(rootPath);
+    }
+  });
+
+  // A chat's picture, by the absolute path its transcript lists: readable for
+  // a lane of the project, from the attachments folder only, and only a picture.
+  it("reads a chat's picture only from the project's attachments folder, and never for a guest", async () => {
+    const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ade-file-service-chat-picture-")));
+    const laneRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-file-service-chat-picture-lane-"));
+    const service = createFileService({ laneService: createLaneServiceStub(laneRoot), projectRoot });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    try {
+      const attachments = projectAttachmentsDir(projectRoot);
+      const secrets = path.join(path.dirname(attachments), "secrets");
+      fs.mkdirSync(attachments, { recursive: true });
+      fs.mkdirSync(secrets, { recursive: true });
+      const picture = path.join(attachments, "shot.png");
+      const outside = path.join(secrets, "key.png");
+      fs.writeFileSync(picture, png);
+      fs.writeFileSync(outside, png);
+      fs.writeFileSync(path.join(attachments, "notes.png"), "TOKEN=1\n", "utf8");
+      const read = (filePath: string, guest = false) =>
+        service.readFile({ workspaceId: "workspace-1", path: filePath, ...(guest ? { refuseIgnored: true } : {}) });
+
+      await expect(read(picture)).resolves.toMatchObject({
+        content: png.toString("base64"),
+        encoding: "base64",
+        previewKind: "image",
+        mimeType: "image/png",
+      });
+      // The bytes decide, not the name.
+      await expect(read(path.join(attachments, "notes.png"))).rejects.toThrow(/PNG, JPEG, WebP or GIF/);
+      await expect(read(outside)).rejects.toThrow();
+      await expect(read(picture, true)).rejects.toThrow();
+      // Windows makes links only with Developer Mode or admin rights.
+      if (process.platform !== "win32") {
+        const link = path.join(attachments, "link.png");
+        fs.symlinkSync(outside, link);
+        await expect(read(link)).rejects.toThrow();
+      }
+    } finally {
+      removeTestTree(projectRoot);
+      removeTestTree(laneRoot);
     }
   });
 

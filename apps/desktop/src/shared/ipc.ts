@@ -118,6 +118,7 @@ export const IPC = {
   attentionPutMachinePreferences: "ade.attention.putMachinePreferences",
   attentionListDevices: "ade.attention.listDevices",
   attentionPutDevicePreferences: "ade.attention.putDevicePreferences",
+  attentionRenameDevice: "ade.attention.renameDevice",
   attentionPutProjectPreferences: "ade.attention.putProjectPreferences",
   attentionSetSessionMuted: "ade.attention.setSessionMuted",
   /** main -> focused window: an agent's message to show as a toast. */
@@ -234,6 +235,7 @@ export const IPC = {
   projectForgetRecent: "ade.project.forgetRecent",
   projectRetryOpen: "ade.project.retryOpen",
   projectInspectRemoval: "ade.project.inspectRemoval",
+  projectGetCopySize: "ade.project.getCopySize",
   projectRemoveCopy: "ade.project.removeCopy",
   projectReorderRecent: "ade.project.reorderRecent",
   projectSetRecentPinned: "ade.project.setRecentPinned",
@@ -268,6 +270,7 @@ export const IPC = {
   remoteRuntimeChooseProjectIcon: "ade.remoteRuntime.chooseProjectIcon",
   remoteRuntimeRemoveProjectIcon: "ade.remoteRuntime.removeProjectIcon",
   remoteRuntimeInspectProjectRemoval: "ade.remoteRuntime.inspectProjectRemoval",
+  remoteRuntimeGetProjectCopySize: "ade.remoteRuntime.getProjectCopySize",
   remoteRuntimeRemoveProjectCopy: "ade.remoteRuntime.removeProjectCopy",
   remoteRuntimeGetDefaultParentDir: "ade.remoteRuntime.getDefaultParentDir",
   remoteRuntimeGetHandoffStoragePreflight: "ade.remoteRuntime.getHandoffStoragePreflight",
@@ -522,6 +525,8 @@ export const IPC = {
   agentChatResumeUsageLimitNow: "ade.agentChat.resumeUsageLimitNow",
   agentChatContinueUsageLimitOnAlternate: "ade.agentChat.continueUsageLimitOnAlternate",
   agentChatSwitchAccount: "ade.agentChat.switchAccount",
+  agentChatGetFallbackChain: "ade.agentChat.getFallbackChain",
+  agentChatSetFallbackChain: "ade.agentChat.setFallbackChain",
   agentChatSetScheduledWorkPaused: "ade.agentChat.scheduledWork.pause",
   agentChatSetScheduledWorkItemPaused: "ade.agentChat.scheduledWork.pauseItem",
   agentChatRunScheduledWorkNow: "ade.agentChat.scheduledWork.runNow",
@@ -1208,6 +1213,12 @@ export const IPC = {
   accountPairMachineProgress: "account:pairMachineProgress",
   accountGetLocalMachineIdentity: "ade.account.getLocalMachineIdentity",
   accountRemoveMachine: "ade.account.removeMachine",
+  /** "Forget": hide an account machine from the list on every device; it stays signed in. */
+  accountForgetMachine: "ade.account.forgetMachine",
+  /** "Show again": list a forgotten machine again. */
+  accountUnforgetMachine: "ade.account.unforgetMachine",
+  /** "Sign out and remove" on THIS computer: leave the account, then sign out here. */
+  accountRemoveThisComputer: "ade.account.removeThisComputer",
   accountRepairMachinePairing: "ade.account.repairMachinePairing",
   accountStartSyncHost: "ade.account.startSyncHost",
   accountRepairSession: "ade.account.repairSession",
@@ -1257,6 +1268,8 @@ export const IPC = {
   cloudSponsoredHide: "ade.cloud.sponsoredHide",
   cloudSponsoredAd: "ade.cloud.sponsoredAd",
   cloudSponsoredSent: "ade.cloud.sponsoredSent",
+  /** A person pressed Start, Wake or Try again on a cloud computer (renderer only: no runtime action, CLI verb or MCP tool reaches it). */
+  cloudSponsoredStarted: "ade.cloud.sponsoredStarted",
   /** Reports a card's view to Gravity once half of it was on screen (the page itself may not reach outside hosts). */
   cloudSponsoredViewed: "ade.cloud.sponsoredViewed",
   /** ADE Free Models (account level, no pin): the answer to the one-time sheet, and a person's look at a chat that uses them. */

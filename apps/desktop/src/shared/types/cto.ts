@@ -49,13 +49,6 @@ export type CtoIdentity = {
    * that names it from any caller but the desktop.
    */
   crossMachineEnabled?: boolean | null;
-  /**
-   * Backup models, in order. When the main model fails for a reason a
-   * different model would not hit (usage or rate limit, sign-in, provider
-   * down), ADE moves the thread to the next one and sends the message again.
-   * Each entry passes the same live-redirect check as `modelPreferences`.
-   */
-  fallbackModels?: CtoModelPreferences[];
   /** How the CTO looks. Absent means the default look. */
   avatar?: CtoAvatarLook | null;
   /** How the CTO talks. Absent means "focused". */
@@ -108,9 +101,6 @@ export const DEFAULT_CTO_AVATAR_LOOK: CtoAvatarLook = {
   eyes: "caret",
   energy: "lively",
 };
-
-/** Most backup models the CTO keeps. */
-export const CTO_MAX_FALLBACK_MODELS = 3;
 
 export const CTO_PERSONALITIES = ["focused", "friendly", "playful"] as const;
 export type CtoPersonality = (typeof CTO_PERSONALITIES)[number];
@@ -373,6 +363,8 @@ export type CtoRefreshContextResult = {
   refreshed: boolean;
   /** Why nothing happened now, when `refreshed` is false. */
   reason?: string;
+  /** Refused for now only (busy, a refresh running, a write that failed): a later try can work. */
+  retryable?: boolean;
 };
 
 /** One message of the CTO's conversation, as `readHistory` hands it back. */
@@ -1111,7 +1103,17 @@ export type CtoNeed = {
   /** What the person must do, in one line. */
   line: string;
   setAt: string;
+  /**
+   * The machine the chat runs on, when it is not the CTO's home: `id` is the
+   * account machine key, `name` its name when the CTO knew it. Open the chat
+   * there, never on the CTO's machine. Absent from older hosts and for a chat
+   * on the CTO's own machine.
+   */
+  machine?: CtoNeedMachine;
 };
+
+/** The machine a need's chat runs on: the account machine key, and its name when the CTO knew it. */
+export type CtoNeedMachine = { id: string; name: string | null };
 
 /** The CTO's open needs, oldest first. Read with `cto.getNeeds` on the CTO's home machine. */
 export type CtoNeedsSnapshot = {

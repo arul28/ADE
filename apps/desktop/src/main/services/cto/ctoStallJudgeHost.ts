@@ -14,13 +14,17 @@ import {
   type CtoStallJudge,
   type KvDb,
 } from "./ctoStallJudge";
+import { createCtoRemoteChildren, type CtoRemoteChild, type CtoRemoteChildNote } from "./ctoRemoteChildren";
 
 /**
  * The chat service's side of the CTO stall judge: it reads the CTO's children
  * out of the chat service (loaded chats, saved rows, summaries, the PR cache)
  * as the judge's facts, and answers the CTO's `setNeed` and the clients'
- * `getNeeds`. Children on this machine only: a chat the CTO started on another
- * machine has no parent link here and keeps its check-back schedule.
+ * `getNeeds`. The judge watches children on this machine only: a chat the CTO
+ * started on another machine has no parent link here and keeps its check-back
+ * schedule. A "Waiting on you" line is the CTO's own record, so it may name a
+ * chat on another machine too, when the CTO's record of remote launches
+ * (`ctoRemoteChildren.ts`) shows the CTO started it.
  */
 
 /** What the host reads about a chat loaded in this brain. Memory only, so it is cheap on every chat event. */
@@ -48,16 +52,45 @@ export type CtoStallJudgeHostDeps = {
   /** Another live brain runs this chat. */
   ownedByAnotherBrain: (sessionId: string) => boolean;
   prForLane: (laneId: string) => PrSummary | null;
+  /**
+   * The child (a subagent) completed its last finished turn and its report for
+   * that turn woke this CTO no earlier than `movedAt` (`ctoChildReports.ts`).
+   * Memory only and cheap; false when that cannot be shown here.
+   */
+  childReportDelivered: (ctoSessionId: string, childSessionId: string, movedAt: string) => boolean;
   defaultTitle: (provider: AgentChatProvider) => string;
   wakeCto: (ctoSessionId: string, text: string) => Promise<void>;
+  /**
+   * A chat on another machine as this machine last saw it (the CTO's
+   * live-state read of that machine), by its machine id. Reads no network.
+   * Null when that read did not see it, or the CTO cannot reach other machines.
+   */
+  peekRemoteChat?: (machineId: string, sessionId: string) => { done: boolean; restedAt: string | null } | null;
 };
+
+/** The machine a CTO tool call named, resolved. */
+export type CtoNamedMachine = { machineId: string; name: string };
 
 export type CtoStallJudgeHost = {
   judge: CtoStallJudge;
   /** The CTO's "Waiting on you" lines. Read-only. */
   getCtoNeeds: () => Promise<CtoNeedsSnapshot>;
-  /** The CTO's `setNeed`. Refused for a chat this CTO did not start. */
-  setCtoNeed: (args: { ctoSessionId: string; childSessionId: string; line: string | null }) => Promise<{ set: boolean; line: string | null }>;
+  /**
+   * The CTO's `setNeed`. Refused for a chat this CTO did not start: a chat
+   * here must name the CTO as its parent, and a chat on another machine must
+   * be in the CTO's record of remote launches.
+   */
+  setCtoNeed: (args: {
+    ctoSessionId: string;
+    childSessionId: string;
+    line: string | null;
+    /** The machine the tool call named; null or absent for this machine. */
+    machine?: CtoNamedMachine | null;
+  }) => Promise<{ set: boolean; line: string | null }>;
+  /** `spawnChat` started a chat on another machine (or on DAEX Cloud, machine not known yet). */
+  noteRemoteChild: (child: CtoRemoteChildNote & { ctoSessionId: string }) => void;
+  /** The CTO's row for a chat it started on another machine, or null (`ctoRemoteChildren.ts`). */
+  findRemoteChild: (ctoSessionId: string, childSessionId: string) => CtoRemoteChild | null;
 };
 
 /** A chat silent this long that is not loaded is history; its summary is not read. */
@@ -177,7 +210,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     };
   };
 
-  const readChildFacts = async (childSessionId: string, nowMs: number): Promise<CtoChildFacts | null> => {
+  const readChildFacts = async (ctoSessionId: string, childSessionId: string, nowMs: number): Promise<CtoChildFacts | null> => {
     const row = deps.sessionRow(childSessionId);
     if (!row || row.archivedAt) return null;
     // Cheap skip before a summary: a chat that has not moved in a day is history.
@@ -195,6 +228,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     const snoozedUntilMs = row.snoozedUntil ? Date.parse(row.snoozedUntil) : Number.NaN;
     const pr = deps.prForLane(summary.laneId);
     const prIsThisChats = Boolean(pr && (!pr.chatSessionIds?.length || pr.chatSessionIds.includes(childSessionId)));
+    const turnActive = summary.status === "active" || Boolean(summary.currentTurnStartedAt) || Boolean(summary.turnAcceptedAt);
     return {
       sessionId: childSessionId,
       title: basics.title,
@@ -202,7 +236,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
       turnStartedAt: basics.turnStartedAt,
       lastTurnFailedAt: basics.lastTurnFailedAt,
       ended: Boolean(summary.archivedAt),
-      turnActive: summary.status === "active" || Boolean(summary.currentTurnStartedAt) || Boolean(summary.turnAcceptedAt),
+      turnActive,
       awaitingInput: basics.awaitingInput,
       pendingKind: basics.card?.kind ?? null,
       pendingText: basics.card?.text ?? null,
@@ -215,6 +249,9 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
         || Boolean(summary.nextWakeAt)
         || Boolean(summary.activePrWatch)
         || (summary.activeBackgroundTaskCount ?? 0) > 0,
+      // Only an idle child can be told by its report; a running or waiting one is not asked.
+      lastTurnReported: !turnActive && !basics.awaitingInput
+        && deps.childReportDelivered(ctoSessionId, childSessionId, ctoChildMovedAt(basics)),
       pr: pr && prIsThisChats && (pr.state === "open" || pr.state === "draft")
         ? {
             number: pr.githubPrNumber,
@@ -223,6 +260,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
             checks: pr.checksStatus,
             behindBaseBy: pr.behindBaseBy ?? null,
             review: pr.reviewStatus,
+            headSha: pr.headSha ?? null,
           }
         : null,
       lastWords: summary.lastOutputPreview?.trim() || summary.summary?.trim() || null,
@@ -245,6 +283,26 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     };
   };
 
+  /**
+   * A remote child as its need reads it, from this machine's last read of that
+   * machine (the pin is the machine id). Undefined when that read did not see
+   * it: the need is kept, never dropped as gone.
+   */
+  const readRemoteNeedChild = (machineId: string, childSessionId: string): CtoNeedChild | undefined => {
+    const seen = deps.peekRemoteChat?.(machineId, childSessionId);
+    if (!seen) return undefined;
+    return {
+      title: "",
+      laneId: null,
+      // It rested after a turn: a turn after the need is a move. A chat still
+      // working or waiting has not rested, and its need holds.
+      movedAt: seen.restedAt,
+      ended: seen.done,
+    };
+  };
+
+  const remoteChildren = createCtoRemoteChildren({ db: deps.db, logger: deps.logger });
+
   const judge = createCtoStallJudge({
     logger: deps.logger,
     db: deps.db,
@@ -254,12 +312,13 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
       const nowMs = Date.now();
       const facts: CtoChildFacts[] = [];
       for (const childSessionId of await ctoChildIds(ctoSessionId)) {
-        const child = await readChildFacts(childSessionId, nowMs);
+        const child = await readChildFacts(ctoSessionId, childSessionId, nowMs);
         if (child) facts.push(child);
       }
       return facts;
     },
     readNeedChild,
+    readRemoteNeedChild,
     ctoBusy: deps.ctoBusy,
     wakeCto: async (ctoSessionId, text) => {
       try {
@@ -284,13 +343,48 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
       if (!ctoSessionId) return { needs: [] };
       return { needs: await judge.listNeeds(ctoSessionId) };
     },
+    noteRemoteChild: (child) => remoteChildren.note(child),
+    findRemoteChild: (ctoSessionId, childSessionId) => remoteChildren.find(ctoSessionId, childSessionId),
     setCtoNeed: async (args) => {
       const childSessionId = args.childSessionId.trim();
+      const notStarted = () => new Error(`Chat '${childSessionId}' was not started by this CTO, so it cannot have a "Waiting on you" line.`);
+      /**
+       * A chat on another machine: the CTO's record of its remote launches is
+       * the proof. The line is the CTO's own, so it is kept here; only its
+       * child lives there. A row with no machine (a DAEX Cloud launch) takes
+       * the machine the call names.
+       */
+      const setRemote = (machine: CtoNamedMachine | null) => {
+        const launched = remoteChildren.find(args.ctoSessionId, childSessionId);
+        if (!launched) throw notStarted();
+        if (machine && launched.machineId && launched.machineId !== machine.machineId) {
+          throw new Error(`Chat '${childSessionId}' runs on ${launched.machineName ?? "another machine"}, not on ${machine.name}.`);
+        }
+        const machineId = launched.machineId ?? machine?.machineId ?? null;
+        if (!machineId) {
+          throw new Error(`Pass machine: the name of the DAEX Cloud computer chat '${childSessionId}' runs on (listMachines).`);
+        }
+        const result = judge.setNeed({
+          ctoSessionId: args.ctoSessionId,
+          childSessionId,
+          line: args.line,
+          childTitle: launched.title ?? undefined,
+          laneId: null,
+          machineId,
+          machineName: launched.machineName ?? machine?.name ?? null,
+        });
+        if (result.set) reportCtoStall(deps.analytics, "cto_need", "started");
+        return result;
+      };
+      if (args.machine) return setRemote(args.machine);
       // A read that fails is an error, not "not your chat".
       const summary = await deps.summary(childSessionId);
       const parentId = deps.loadedChat(childSessionId)?.parentId?.trim() || summary?.orchestrationParentSessionId?.trim() || null;
       if (parentId !== args.ctoSessionId) {
-        throw new Error(`Chat '${childSessionId}' was not started by this CTO, so it cannot have a "Waiting on you" line.`);
+        // Not a chat of this CTO's here: one it started on another machine
+        // is still its own, by its record.
+        if (!summary && remoteChildren.find(args.ctoSessionId, childSessionId)) return setRemote(null);
+        throw notStarted();
       }
       const row = deps.sessionRow(childSessionId);
       const basics = summary && row ? childBasics(childSessionId, row, summary) : null;

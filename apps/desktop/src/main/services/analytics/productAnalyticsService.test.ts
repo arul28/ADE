@@ -2801,6 +2801,7 @@ describe("product analytics producers", () => {
         outcome: "completed",
         provider: "codex",
         source: "runtime",
+        trigger: "automation",
       },
     });
     expect(captures[1]).toEqual({

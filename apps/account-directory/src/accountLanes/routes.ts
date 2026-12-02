@@ -1,4 +1,5 @@
 import { authenticate, type CallerTokenEnv } from "../callerToken";
+import { refuseSignedOutMachine } from "../machineGrants";
 import {
   ACCOUNT_LANE_INDEX_MAX_PER_ACCOUNT,
   ACCOUNT_LANE_INDEX_MAX_PER_MACHINE,
@@ -110,6 +111,9 @@ export async function handleAccountLanesRequest(request: Request, env: AccountLa
       ? fail("unavailable", "DAEX can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to see your lanes.", 401);
   }
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
+  const signedOut = await refuseSignedOutMachine(request, caller.userId, env);
+  if (signedOut) return signedOut;
   const response = request.method === "GET"
     ? await handleList(url, env, caller.userId, Date.now())
     : await handlePut(request, env, caller.userId, Date.now());

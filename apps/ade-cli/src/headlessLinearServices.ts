@@ -3610,6 +3610,7 @@ export function createHeadlessLinearServices(
   const issueTracker = createLinearIssueTrackerImpl({ client: linearClient, displayStore: args.db, logger: args.logger });
   const fileService = createFileServiceImpl({
     laneService: args.laneService,
+    projectRoot: args.projectRoot,
     onLaneWorktreeMutation: () => {},
   });
   const prService = createPrServiceImpl({

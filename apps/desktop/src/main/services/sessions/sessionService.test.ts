@@ -184,7 +184,7 @@ describe("sessionService resume metadata", () => {
     db.run(
       "update terminal_sessions set resume_metadata_json = ?, resume_command = ? where id = ?",
       [
-        JSON.stringify({ provider: "kimi", targetKind: "session", targetId: "k1", launch: { permissionMode: "auto" } }),
+        JSON.stringify({ provider: "kimi", targetKind: "session", targetId: "k1", launch: { permissionMode: "config-toml" } }),
         "kimi --auto -r k1",
         "session-kimi",
       ],
@@ -193,7 +193,7 @@ describe("sessionService resume metadata", () => {
     const listed = service.list({ limit: 50 });
     expect(listed.map((session) => session.id).sort()).toEqual(["session-claude", "session-kimi"]);
     expect(listed.find((session) => session.id === "session-kimi")?.resumeCommand).toBe("kimi --auto -r k1");
-    expect(service.get("session-kimi")?.resumeMetadata?.launch.permissionMode).toBe("auto");
+    expect(service.get("session-kimi")?.resumeMetadata?.launch.permissionMode).toBe("config-toml");
   });
 
   // A tracked CLI launched with `--instance` / `--preset` / `--credential` is

@@ -457,7 +457,12 @@ For desktop releases, update all release-doc surfaces:
 
 `docs.json` lists changelog **months**, not individual versions. Do not add a
 version there; every version page stays addressable at `/changelog/v<VERSION>`
-without being in the nav.
+without being in the nav. With `seo.indexing: "all"` every version page is
+in the docs sitemap too.
+
+New notes name the product DAEX (pages from before 2026-11-28 keep "ADE" as
+history; do not copy it forward), link `github.com/arul28/DAEX`, and use no em
+or en dashes.
 
 ### Docs drift gate
 

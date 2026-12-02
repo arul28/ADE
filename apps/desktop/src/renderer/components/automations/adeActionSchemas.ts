@@ -1538,7 +1538,6 @@ export const ADE_ACTION_SCHEMAS: readonly AdeActionSchema[] = [
   { domain: "budget", action: "checkBudget", label: "Check budget", description: "Advanced action — pass arguments as JSON.", params: [] },
   { domain: "budget", action: "getConfig", label: "Get budget config", description: "Return the configured budget caps.", params: [] },
   { domain: "budget", action: "getCumulativeUsage", label: "Get cumulative budget usage", description: "Advanced action — pass arguments as JSON.", params: [] },
-  { domain: "budget", action: "recordUsage", label: "Record budget usage", description: "Advanced action — pass arguments as JSON.", params: [] },
   { domain: "budget", action: "updateConfig", label: "Update budget config", description: "Advanced action — pass arguments as JSON.", params: [] },
 
   // ---------------------------------------------------------------------------

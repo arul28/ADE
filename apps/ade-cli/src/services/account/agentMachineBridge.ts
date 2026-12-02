@@ -17,7 +17,7 @@
  */
 import os from "node:os";
 import { isSecretBearingAdeAction } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
-import { normalizeGitRemoteIdentity, pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
+import { pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
 import { peerGitRemoteIdentity } from "../../../../desktop/src/main/services/github/githubSshAlias";
 import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
 import { sameRepository } from "../../../../desktop/src/shared/repositoryAliases";
@@ -56,9 +56,12 @@ import {
 } from "./machineBridge";
 import { SYNC_REMOTE_COMMAND_RESULT_MAX_BYTES } from "../sync/syncProtocol";
 import { isReplaySafeAdeAction } from "../../../../desktop/src/shared/adeActionAccess";
+import { cloudRemoteUseKind } from "../power/cloudKeepAwake";
+import { CLEANUP_ADE_TOOLS, isAdeToolWrite } from "../../adeToolAccess";
 import { isRuntimeTransportTimeoutError } from "../../../../desktop/src/shared/runtimeErrors";
 import { remoteActionResult } from "./agentRemoteRpc";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { CLOUD_WAKE_START_MS, WOKEN_MAC_CONNECT_WAIT_MS } from "../../../../desktop/src/shared/wokenMachine";
 
 const AGENT_PAIRED_STORE_FILE = "agent-paired-machines.json";
 /** Checkout picks one process remembers (`preferCheckoutWithCopy`): one per machine, repository and chat. */
@@ -124,10 +127,20 @@ export type MachineCallRequest = {
    */
   clone?: boolean;
   /**
-   * False: a sleeping ADE Cloud machine is left asleep and the call fails as
-   * offline. For housekeeping nobody waits on (a turn's device release).
+   * Whether a sleeping ADE Cloud machine is started for the call. Unset: only
+   * for work asked of it (`machineCallStartsComputer`); a read fails as asleep.
+   * False: never (`--no-wake`, housekeeping nobody waits on such as a turn's
+   * device release). True: always.
    */
   wake?: boolean;
+  /** Told while a start this call made waits for the computer (`MachineWakeProgress`). */
+  onWakeProgress?: (progress: MachineWakeProgress) => void;
+  /**
+   * Told the machine as the request is sent to it (again for a replay): the
+   * caller's mark shows while the call runs there. A throw is logged, never
+   * the call's failure.
+   */
+  onSend?: (machine: MachineCallResult["machine"]) => void;
 };
 
 export type MachineCallResult = {
@@ -179,6 +192,65 @@ function replaySafeCall(input: MachineCallRequest): boolean {
     && isReplaySafeAdeAction(toolArgs.domain, toolArgs.action);
 }
 
+/**
+ * Whether a call may start a sleeping cloud computer: only work asked of it,
+ * as that computer itself counts work (`cloudRemoteUseKind`, the tool writes
+ * of `adeToolAccess.ts`). A read, a status poll, a background write, a
+ * "still watching" note or a turn's own cleanup never starts one: a start
+ * bills from its first minute, and a read can be asked again once it is up.
+ */
+export function machineCallStartsComputer(method: string, params: Record<string, unknown> | undefined): boolean {
+  const call = isRecord(params) ? params : {};
+  const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+  if (method === "personalChats.call") return cloudRemoteUseKind("personalChats", text(call.action), call.args) === "work";
+  if (method !== "ade/actions/call") return false;
+  const name = text(call.name) ?? "";
+  if (name === "run_ade_action") {
+    const toolArgs = isRecord(call.arguments) ? call.arguments : {};
+    const domain = text(toolArgs.domain);
+    const action = text(toolArgs.action);
+    // A person watching a tool keeps an awake computer awake; it never starts one.
+    if (domain === "work_tools" && action === "noteWatching") return false;
+    return cloudRemoteUseKind(domain, action, toolArgs.args) === "work";
+  }
+  if (name === "work_copy_file") return true;
+  return isAdeToolWrite(name) && !CLEANUP_ADE_TOOLS.has(name);
+}
+
+/** A sleeping cloud computer this call does not start (a read, or `--no-wake`): nothing was started or run. */
+export class MachineAsleepError extends Error {
+  readonly code = "machine_asleep";
+  constructor(readonly machineName: string, why: "read" | "no_wake") {
+    super(
+      why === "no_wake"
+        ? `${machineName} is asleep, and --no-wake leaves it asleep, so nothing was run there. Run the command without --no-wake to start it.`
+        : `${machineName} is asleep. ${BRAND.NAME} doesn't start a computer for a read, so nothing was run there. Start it with \`daex cloud wake ${JSON.stringify(machineName)}\`, then run the command again.`,
+    );
+  }
+}
+
+/** A cloud computer this call started that did not come online in its budget: it was started, nothing was run. */
+export class MachineWakeTimeoutError extends Error {
+  readonly code = "machine_wake_timeout";
+  constructor(readonly machineName: string, waitedMs: number, mac: boolean) {
+    const minutes = Math.round(waitedMs / 60_000);
+    super(
+      `${BRAND.NAME} started ${machineName}, but it didn't come online within ${minutes === 1 ? "a minute" : `${minutes} minutes`}, so nothing was run there.`
+      + ` ${mac ? "A Mac can take several minutes to start. " : ""}It is still starting: run the command again in a minute.`,
+    );
+  }
+}
+
+/** What a call that starts a sleeping cloud computer reports while it waits (`MachineCallRequest.onWakeProgress`). */
+export type MachineWakeProgress = {
+  machine: string;
+  /** `starting`: the start was asked; `waiting`: still waiting (every 15 s); `online`: it came online. */
+  state: "starting" | "waiting" | "online";
+  mac: boolean;
+  elapsedMs: number;
+  budgetMs: number;
+};
+
 /** Typed so the CLI can say "offline" without parsing prose. */
 export class MachineOfflineError extends Error {
   readonly code = "machine_offline";
@@ -206,6 +278,12 @@ export type AgentMachineBridgeOptions = {
    */
   wakeForUse?: (machine: AdeAccountMachine) => Promise<boolean>;
   /**
+   * Whether an account machine is a cloud computer that is asleep or stopped
+   * (one account read, no wake); null when it isn't a cloud computer or that
+   * can't be read. A call that doesn't start it says so instead of "offline".
+   */
+  asleepForUse?: (machine: AdeAccountMachine) => Promise<boolean | null>;
+  /**
    * The account project an id names, as this machine last read the account's
    * list: its ids after merges and its repository addresses. With it, an id
    * also finds a folder there that has no account link yet (an older brain,
@@ -221,14 +299,38 @@ export type AgentMachineBridgeOptions = {
   accountProjects?: () => readonly AccountProjectView[] | null;
 };
 
-/** How long a woken machine gets to show online in the account before the call fails as offline. */
+/** How long a woken machine gets to show online in the account before the call fails (`MachineWakeTimeoutError`). */
 const WOKEN_MACHINE_ONLINE_WAIT_MS = 60_000;
+/** A DAEX Cloud Mac's start: NoMac's session, its boot job and the brain's start take minutes, not seconds. */
+const WOKEN_MAC_ONLINE_WAIT_MS = WOKEN_MAC_CONNECT_WAIT_MS;
 const WOKEN_MACHINE_POLL_MS = 1_000;
+/** How often a start's wait says it still waits (`onWakeProgress`). */
+const WOKEN_MACHINE_PROGRESS_EVERY_MS = 15_000;
 /**
  * How long connects to a just-woken machine are retried. Measured on a box
  * (2026-11-07): 20 s after a short sleep, more than 45 s after its own idle sleep.
  */
 const WOKEN_MACHINE_CONNECT_RETRY_MS = 90_000;
+
+/** What the caller of `machines.call` waits past the brain's own budgets: the reply and the hop to it. */
+const MACHINE_CALL_OUTER_MARGIN_MS = 60_000;
+
+/**
+ * How long the caller of `machines.call` (the CLI) waits for its answer: every
+ * budget the brain spends on it in turn, plus a margin. The command's own
+ * budget (`clampMachineCallTimeout`); when the call may start a sleeping cloud
+ * computer, the start request itself (`wakeForUse`: its retries, then a start
+ * that answers once the computer reached its new state), the longest wait to
+ * show online (a Mac's, since the caller can't tell the kind) and the
+ * connects retried after it; under `--clone`, the clone there. So the caller
+ * never gives up while the brain still waits or the command still runs.
+ */
+export function machineCallOuterBudgetMs(input: { timeoutMs?: number; label?: string | null; mayWake: boolean; clone?: boolean }): number {
+  return clampMachineCallTimeout(input.timeoutMs, input.label)
+    + (input.mayWake ? CLOUD_WAKE_START_MS + WOKEN_MAC_ONLINE_WAIT_MS + WOKEN_MACHINE_CONNECT_RETRY_MS : 0)
+    + (input.clone ? MACHINE_CLONE_TIMEOUT_MS : 0)
+    + MACHINE_CALL_OUTER_MARGIN_MS;
+}
 
 export type AgentMachineBridge = ReturnType<typeof createAgentMachineBridge>;
 
@@ -346,20 +448,49 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
 
   /**
    * A call to a sleeping cloud machine wakes it, then waits for the account to
-   * show it online (its brain reconnects a few seconds after the wake). Any
-   * other offline machine, or one that never comes back in time, is answered
-   * as offline by the caller.
+   * show it online (its brain reconnects a few seconds after the wake), for as
+   * long as that kind of computer takes to start: a Mac takes minutes. Null
+   * when nothing was started (not a cloud computer); a start that never comes
+   * online in time fails as such (`MachineWakeTimeoutError`), never as
+   * "offline, nothing was sent".
    */
-  const wakeIfSleepingCloudMachine = async (machine: AdeAccountMachine): Promise<AdeAccountMachine | null> => {
+  const wakeIfSleepingCloudMachine = async (
+    machine: AdeAccountMachine,
+    onProgress?: (progress: MachineWakeProgress) => void,
+  ): Promise<AdeAccountMachine | null> => {
     if (!options.wakeForUse || !(await options.wakeForUse(machine))) return null;
-    const deadline = Date.now() + WOKEN_MACHINE_ONLINE_WAIT_MS;
-    while (Date.now() < deadline) {
+    const mac = targetPathPlatform(machine.platform ?? null) === "darwin";
+    const budgetMs = mac ? WOKEN_MAC_ONLINE_WAIT_MS : WOKEN_MACHINE_ONLINE_WAIT_MS;
+    const startedAt = Date.now();
+    const report = (state: MachineWakeProgress["state"]) => {
+      try {
+        onProgress?.({ machine: machineName(machine), state, mac, elapsedMs: Date.now() - startedAt, budgetMs });
+      } catch {
+        // A progress line is never why a call fails.
+      }
+    };
+    options.logger?.info("agent_cross_machine.cloud_machine_woken", { machineKey: machine.machineKey, mac, budgetMs });
+    report("starting");
+    let reportedAt = startedAt;
+    while (Date.now() - startedAt < budgetMs) {
       await new Promise((resolve) => setTimeout(resolve, WOKEN_MACHINE_POLL_MS));
       const fresh = (await pool.listAccountMachines(true).catch(() => [])).find((candidate) => candidate.machineKey === machine.machineKey);
-      if (fresh?.online) return fresh;
+      if (fresh?.online) {
+        report("online");
+        return fresh;
+      }
+      if (Date.now() - reportedAt >= WOKEN_MACHINE_PROGRESS_EVERY_MS) {
+        reportedAt = Date.now();
+        report("waiting");
+      }
     }
-    return machine;
+    options.logger?.warn("agent_cross_machine.cloud_machine_wake_timed_out", { machineKey: machine.machineKey, mac, budgetMs });
+    throw new MachineWakeTimeoutError(machineName(machine), budgetMs, mac);
   };
+
+  /** Whether the machine is a cloud computer at rest (one account read, no wake); null when that can't be said. */
+  const asleepForUse = async (machine: AdeAccountMachine): Promise<boolean> =>
+    (await options.asleepForUse?.(machine).catch(() => null)) === true;
 
   /**
    * A machine that just woke shows online when its brain reopens the relay,
@@ -492,18 +623,25 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     let machine = await pool.selectMachine(input.machine);
     picked?.(machine.machineKey);
     if (pool.isThisMachine(machine)) throw new MachineIsLocalError(machineName(machine));
-    const mayWake = input.wake !== false;
-    const woke = !machine.online && mayWake ? await wakeIfSleepingCloudMachine(machine) : null;
+    // Only work asked of it starts a sleeping cloud computer; a read says it is asleep.
+    const mayWake = input.wake ?? machineCallStartsComputer(method, params);
+    const asleep = () => new MachineAsleepError(machineName(machine), input.wake === false ? "no_wake" : "read");
+    const woke = !machine.online && mayWake ? await wakeIfSleepingCloudMachine(machine, input.onWakeProgress) : null;
     if (woke) machine = woke;
-    if (!machine.online) throw new MachineOfflineError(machineName(machine), lastSeen(machine));
+    if (!machine.online) {
+      if (!mayWake && await asleepForUse(machine)) throw asleep();
+      throw new MachineOfflineError(machineName(machine), lastSeen(machine));
+    }
 
     let entry: Awaited<ReturnType<typeof pool.acquire>>;
     try {
       entry = woke ? await acquireWokenMachine(machine) : await pool.acquire(machine);
     } catch (error) {
       // The account still lists a cloud machine online for a few minutes after
-      // it falls asleep, so the first dial times out. Wake it then, once.
-      const late = woke || !mayWake ? null : await wakeIfSleepingCloudMachine(machine);
+      // it falls asleep, so the first dial times out. Wake it then, once, when
+      // the call may start it; otherwise say it is asleep.
+      if (!woke && !mayWake && await asleepForUse(machine)) throw asleep();
+      const late = woke || !mayWake ? null : await wakeIfSleepingCloudMachine(machine, input.onWakeProgress);
       if (!late) throw error;
       machine = late;
       entry = await acquireWokenMachine(machine);
@@ -602,6 +740,11 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     // A long verb (an iOS build, a Gradle install, a test run) gets the
     // budget it has on that machine itself, not the three-minute cap.
     const timeoutMs = clampMachineCallTimeout(input.timeoutMs, label);
+    try {
+      input.onSend?.({ machineKey: machine.machineKey, name: machineName(machine), platform: machine.platform ?? null });
+    } catch (error) {
+      options.logger?.warn("agent_cross_machine.on_send_failed", { method, error: errorMessage(error) });
+    }
     const raw = await pool.request(machine, entry, label, method, params, timeoutMs);
     // An action answer is checked (refusal and size) by the pool; any other
     // answer gets the same size cap here.
@@ -665,7 +808,10 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
           ...base,
           projects: records.map((record) => ({
             ...projectSummary(record),
-            origin: normalizeGitRemoteIdentity(record.gitOriginUrl),
+            // The identity the routing matches (`holdsRepositoryVia`), so a
+            // caller naming the project a call went to finds the same one:
+            // an ssh-over-443 origin is GitHub here too.
+            origin: peerGitRemoteIdentity(record.gitOriginUrl),
             lastOpenedAt: record.lastOpenedAt,
             ...(record.catalogVisibility ? { catalogVisibility: record.catalogVisibility } : {}),
             ...(record.exists !== undefined ? { exists: record.exists } : {}),

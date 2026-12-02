@@ -1139,15 +1139,15 @@ describe("createAgentChatService", () => {
         const send = vi.fn().mockResolvedValue(undefined);
         const limitText = `Claude AI usage limit reached|${Math.floor((Date.now() + 2 * 3_600_000) / 1000)}`;
         let streamCall = 0;
+        let limitedReplyRead = false;
         let finishActiveTurn!: () => void;
         const activeTurnGate = new Promise<void>((resolve) => { finishActiveTurn = resolve; });
         const stream = vi.fn(() => (async function* () {
           streamCall += 1;
-          if (streamCall === 1) {
-            yield { type: "system", subtype: "init", session_id: "sdk-limit-switch", slash_commands: [] };
-            return;
-          }
-          if (streamCall === 2) {
+          // The limited reply answers the foreground message. A count of
+          // reads gave it to the warm-up read when that one came second.
+          if (!limitedReplyRead && JSON.stringify(send.mock.calls).includes("Foreground work")) {
+            limitedReplyRead = true;
             yield {
               type: "assistant",
               message: { content: [{ type: "text", text: "Still working" }], usage: { input_tokens: 1, output_tokens: 1 } },
@@ -1162,6 +1162,10 @@ describe("createAgentChatService", () => {
               api_error_status: 429,
               usage: { input_tokens: 0, output_tokens: 0 },
             };
+            return;
+          }
+          if (streamCall === 1) {
+            yield { type: "system", subtype: "init", session_id: "sdk-limit-switch", slash_commands: [] };
             return;
           }
           yield { type: "result", usage: { input_tokens: 1, output_tokens: 1 } };

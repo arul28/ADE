@@ -23,13 +23,22 @@ import { trustedHttpsOrigin } from "./trustedOrigin";
 import { ACCOUNT_PROJECTS_CURSOR_FIELD } from "./accountProjects/contract";
 import { deleteMachineCopies, readAccountProjectsCursor } from "./accountProjects/store";
 import { dropAccountLanes } from "./accountLanes/routes";
-import { reportCloudFailure } from "./cloud/store";
+import { logCloud, reportCloudFailure } from "./cloud/store";
 import { computerStateOf } from "./cloud/projectOverview";
 import type { CloudComputerState } from "./cloud/contract";
+import {
+  escrowDeviceGrant,
+  MAX_REFRESH_TOKEN_CHARS,
+  refuseSignedOutMachine,
+  requestMachineKey,
+  revokeMachineGrants,
+  storeMachineGrant,
+  type MachineGrantEnv,
+} from "./machineGrants";
 
 export type { ActivityRelayOptions } from "./activityRelay";
 
-export type Env = CallerTokenEnv & ActivityRelayEnv & {
+export type Env = CallerTokenEnv & ActivityRelayEnv & Omit<MachineGrantEnv, keyof CallerTokenEnv> & {
   DB: D1Database;
   WEB_CLIENT_ORIGIN?: string;
   ONLINE_WINDOW_MS?: string;
@@ -159,12 +168,18 @@ type MachineRevocationRow = {
   machine_key: string;
   device_id: string | null;
   revoked_at: number;
+  /** The removal also signed the computer out; its refusals say `signOut: true`. */
+  signOut: boolean;
 };
 
 type MachineGateRow = {
   machine_key: string | null;
   device_id: string | null;
   revoked_at: number | null;
+  /** 1 for a removal that also signed the computer out (`reason` 'removed' or 'cloud_deleted'). */
+  sign_out: number | null;
+  /** Set while the person has hidden this machine from the list (`forgotten_machines`). */
+  forgotten_at: number | null;
   /** Set while the account's deletion still runs again (`account_erasures`). */
   account_deleted_at: number | null;
 };
@@ -191,7 +206,15 @@ type MachineRecord = {
 type AccountRoute =
   | { kind: "register" }
   | { kind: "list" }
-  | { kind: "machine"; machineKey: string };
+  | { kind: "machine"; machineKey: string }
+  /** POST hides the machine from the list ("Forget"); DELETE shows it again. */
+  | { kind: "forget"; machineKey: string }
+  /** POST: the computer's own sign-out ends its kept grants and keeps its row. */
+  | { kind: "signOut"; machineKey: string }
+  /** PUT: a signed-in computer hands over its grant's refresh token once. */
+  | { kind: "grant"; machineKey: string };
+
+const MACHINE_SUBROUTES = { forget: "forget", "sign-out": "signOut", grant: "grant" } as const;
 
 export const DEFAULT_ONLINE_WINDOW_MS = 150_000;
 /**
@@ -461,10 +484,14 @@ function routeAccount(pathname: string, method: string): AccountRoute | null {
   if (parts.length === 3 && parts[2] === "register" && method !== "PATCH" && method !== "DELETE") {
     return { kind: "register" };
   }
-  if (parts.length !== 3) return null;
+  const subroute = parts.length === 4 && Object.hasOwn(MACHINE_SUBROUTES, parts[3] ?? "")
+    ? MACHINE_SUBROUTES[parts[3] as keyof typeof MACHINE_SUBROUTES]
+    : null;
+  if (parts.length !== 3 && !subroute) return null;
   try {
     const machineKey = decodeURIComponent(parts[2] ?? "").trim();
-    return machineKey ? { kind: "machine", machineKey } : null;
+    if (!machineKey) return null;
+    return { kind: subroute ?? "machine", machineKey };
   } catch {
     return null;
   }
@@ -591,17 +618,18 @@ async function machineGate(
   env: Env,
   userId: string,
   machineKey: string,
-): Promise<{ revocation: MachineRevocationRow | null; accountDeletedAt: number | null }> {
+): Promise<{ revocation: MachineRevocationRow | null; forgottenAt: number | null; accountDeletedAt: number | null }> {
   const row = await env.DB.prepare(`
-    select r.machine_key, r.device_id, r.revoked_at,
+    select r.machine_key, r.device_id, r.revoked_at, r.sign_out, f.forgotten_at,
            (select e.deleted_at from account_erasures e where e.user_id = ?) as account_deleted_at
       from (select 1) as one
       left join revoked_machines r on r.user_id = ? and r.machine_key = ?
-  `).bind(userId, userId, machineKey).first<MachineGateRow>();
+      left join forgotten_machines f on f.user_id = ? and f.machine_key = ?
+  `).bind(userId, userId, machineKey, userId, machineKey).first<MachineGateRow>();
   const revocation = row?.machine_key != null && row.revoked_at != null
-    ? { machine_key: row.machine_key, device_id: row.device_id, revoked_at: row.revoked_at }
+    ? { machine_key: row.machine_key, device_id: row.device_id, revoked_at: row.revoked_at, signOut: Number(row.sign_out) === 1 }
     : null;
-  return { revocation, accountDeletedAt: row?.account_deleted_at ?? null };
+  return { revocation, forgottenAt: row?.forgotten_at ?? null, accountDeletedAt: row?.account_deleted_at ?? null };
 }
 
 /**
@@ -627,9 +655,9 @@ async function enforceRevocationGate(
     pairingProof: PairingProofBroker;
     refuse: RefusalLogger;
   },
-): Promise<Response | "repair" | null> {
+): Promise<Response | { repair: boolean; forgottenAt: number | null }> {
   const { userId, input, refuse } = args;
-  const { revocation, accountDeletedAt } = await machineGate(env, userId, input.machineKey);
+  const { revocation, forgottenAt, accountDeletedAt } = await machineGate(env, userId, input.machineKey);
   if (accountDeletedAt !== null) {
     // `machine_revoked`: the brain stops its heartbeat on it.
     refuse("directory.register_refused", "machine_revoked", "account deleted");
@@ -639,7 +667,11 @@ async function enforceRevocationGate(
       revokedAt: accountDeletedAt,
     }, { status: 403 });
   }
-  if (!revocation) return null;
+  if (!revocation) return { repair: false, forgottenAt };
+  // A removal that signed the computer out says so on every refusal, so the
+  // computer signs itself out too. Older removals (and keys revoked for other
+  // reasons, such as a DAEX Cloud key move) never carry it.
+  const signOut = revocation.signOut ? { signOut: true } : {};
 
   // `pairing` is honored ONLY together with proof of a freshly completed
   // interactive sign-in (either proof below). Everything else in this request
@@ -654,6 +686,7 @@ async function enforceRevocationGate(
       error: "machine removed from account",
       code: "machine_revoked",
       revokedAt: revocation.revoked_at,
+      ...signOut,
     }, { status: 403 });
   }
   // A removed machine is off the roster, so on a full account the write would
@@ -687,9 +720,10 @@ async function enforceRevocationGate(
       error: "Sign in again on this computer to reconnect it to your DAEX account",
       code: "pairing_authentication_required",
       revokedAt: revocation.revoked_at,
+      ...signOut,
     }, { status: 403 });
   }
-  return "repair";
+  return { repair: true, forgottenAt };
 }
 
 /**
@@ -744,10 +778,11 @@ async function completeRepair(
   }
   // Still proof for anything later in this request, never spendable again.
   await args.pairingProof.consume();
-  await env.DB
-    .prepare("delete from revoked_machines where user_id = ? and machine_key = ?")
-    .bind(userId, input.machineKey)
-    .run();
+  // A re-pair is a deliberate reconnect: the machine is listed again too.
+  await env.DB.batch([
+    env.DB.prepare("delete from revoked_machines where user_id = ? and machine_key = ?").bind(userId, input.machineKey),
+    env.DB.prepare("delete from forgotten_machines where user_id = ? and machine_key = ?").bind(userId, input.machineKey),
+  ]);
   return null;
 }
 
@@ -829,9 +864,40 @@ async function upsertMachine(
   env: Env,
   args: { userId: string; input: RegisterInput; nowMs: number },
 ): Promise<boolean> {
-  const { input } = args;
   if (await touchUnchangedMachine(env, args)) return true;
-  const result = await env.DB.prepare(`
+  // A plain beat never lists a computer that was forgotten after its gate read.
+  const result = await upsertMachineStatement(env, args, { unlessForgotten: true }).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * A forgotten computer's deliberate reconnect: the row and the end of its
+ * forgotten marker in one batch, as Forget writes them, so it is never in both
+ * tables. The marker goes only when the row went in (the cap can refuse it).
+ */
+async function upsertForgottenMachine(
+  env: Env,
+  args: { userId: string; input: RegisterInput; nowMs: number },
+): Promise<boolean> {
+  const [upserted] = await env.DB.batch([
+    upsertMachineStatement(env, args),
+    env.DB.prepare(`
+      delete from forgotten_machines
+       where user_id = ? and machine_key = ?
+         and exists (select 1 from machines where user_id = ? and machine_key = ?)
+    `).bind(args.userId, args.input.machineKey, args.userId, args.input.machineKey),
+  ]);
+  return (upserted?.meta?.changes ?? 0) > 0;
+}
+
+function upsertMachineStatement(
+  env: Env,
+  args: { userId: string; input: RegisterInput; nowMs: number },
+  options: { unlessForgotten?: boolean } = {},
+): D1PreparedStatement {
+  const { input } = args;
+  const unlessForgotten = options.unlessForgotten === true;
+  return env.DB.prepare(`
     insert into machines (
       user_id, machine_key, device_id, name, platform, device_type, pubkey,
       reachable_endpoints, power, sleep_state, sleep_state_at,
@@ -845,8 +911,9 @@ async function upsertMachine(
       (select nullif(trim(c.name), '') from cloud_computers c
         where c.user_id = ? and c.machine_key = ? and c.deleted_at is null
         order by c.created_at desc limit 1)
-     where exists (select 1 from machines where user_id = ? and machine_key = ?)
-        or (select count(*) from machines where user_id = ?) < ?
+     where (exists (select 1 from machines where user_id = ? and machine_key = ?)
+        or (select count(*) from machines where user_id = ?) < ?)
+       ${unlessForgotten ? "and not exists (select 1 from forgotten_machines where user_id = ? and machine_key = ?)" : ""}
     on conflict(user_id, machine_key) do update set
       device_id = excluded.device_id,
       -- coalesce, and not excluded.hardware_id: an anchor is optional on every
@@ -917,9 +984,9 @@ async function upsertMachine(
     input.machineKey,
     args.userId,
     MAX_MACHINES_PER_ACCOUNT,
+    ...(unlessForgotten ? [args.userId, input.machineKey] : []),
     input.retainRelayEndpoints ? 1 : 0,
-  ).run();
-  return (result.meta?.changes ?? 0) > 0;
+  );
 }
 
 /**
@@ -1049,6 +1116,28 @@ async function supersedePhantomDuplicates(
   return duplicates.map((row) => row.machine_key);
 }
 
+/** The row a register would write, for the answer to a forgotten machine's beat (nothing is written). */
+function registerInputRow(userId: string, input: RegisterInput, nowMs: number): MachineRow {
+  return {
+    user_id: userId,
+    machine_key: input.machineKey,
+    device_id: input.deviceId,
+    name: input.name,
+    custom_name: null,
+    platform: input.platform,
+    device_type: input.deviceType,
+    pubkey: input.pubkey,
+    reachable_endpoints: JSON.stringify(input.reachableEndpoints),
+    power: input.power ? JSON.stringify(input.power) : null,
+    sleep_state: input.sleepState,
+    sleep_state_at: input.sleepStateAt,
+    channel: input.channel,
+    ade_home: input.adeHome,
+    last_seen_at: nowMs,
+    created_at: null,
+  };
+}
+
 async function handleRegister(
   request: Request,
   env: Env,
@@ -1093,15 +1182,38 @@ async function handleRegister(
 
   const gate = await enforceRevocationGate(env, { userId, input, pairingProof, refuse });
   if (gate instanceof Response) return gate;
+  // A machine the person forgot stays signed in and keeps beating; its beat
+  // writes nothing and it stays off the list. Only a deliberate reconnect from
+  // that computer (`pairing: true`, no fresh sign-in needed: hiding is not a
+  // security boundary) or "Show again" lists it again.
+  if (gate.forgottenAt !== null && !input.pairing) {
+    return json({
+      ...machineRecord(registerInputRow(userId, input, nowMs)),
+      forgotten: true,
+      forgottenAt: gate.forgottenAt,
+    });
+  }
 
-  if (!(await upsertMachine(env, { userId, input, nowMs }))) {
+  const upserted = gate.forgottenAt !== null
+    ? await upsertForgottenMachine(env, { userId, input, nowMs })
+    : await upsertMachine(env, { userId, input, nowMs });
+  if (!upserted && gate.forgottenAt === null) {
+    // Forget landed between the gate and the write: answer as a forgotten beat.
+    const forgotten = await env.DB.prepare("select forgotten_at from forgotten_machines where user_id = ? and machine_key = ?")
+      .bind(userId, input.machineKey).first<{ forgotten_at: number }>();
+    if (forgotten) {
+      if (gate.repair) await pairingProof.release();
+      return json({ ...machineRecord(registerInputRow(userId, input, nowMs)), forgotten: true, forgottenAt: forgotten.forgotten_at });
+    }
+  }
+  if (!upserted) {
     // Another machine took the last slot after the gate looked. The revocation
     // still stands, and the grant goes back for the retry.
-    if (gate === "repair") await pairingProof.release();
+    if (gate.repair) await pairingProof.release();
     refuse("directory.register_refused", "too_many_machines", "account machine cap reached");
     return tooManyMachinesResponse();
   }
-  if (gate === "repair") {
+  if (gate.repair) {
     const failed = await completeRepair(request, env, {
       userId,
       input,
@@ -1165,7 +1277,7 @@ async function handleList(
   const dbDurationMs = performance.now() - dbStartedAt;
   const now = Date.now();
   const windowMs = onlineWindowMs(env);
-  const cloud = await cloudComputerTruth(env, userId);
+  const [cloud, forgotten] = await Promise.all([cloudComputerTruth(env, userId), forgottenMachines(env, userId)]);
   const machines = rows.map((row) => withCloudTruth({
     ...machineRecord(row),
     online: typeof row.last_seen_at === "number" && now - row.last_seen_at <= windowMs,
@@ -1173,7 +1285,33 @@ async function handleList(
     if (left.online !== right.online) return left.online ? -1 : 1;
     return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
   });
-  return withServerTiming(json({ machines }), authDurationMs, dbDurationMs);
+  return withServerTiming(json({ machines, forgotten }), authDurationMs, dbDurationMs);
+}
+
+/** Most forgotten machines one list answer names, newest first. */
+const MAX_FORGOTTEN_LISTED = 100;
+
+/**
+ * The machines the person hid from the list, newest first, for "Forgotten
+ * computers". One indexed read; a failure leaves the list as it was.
+ */
+async function forgottenMachines(
+  env: Env,
+  userId: string,
+): Promise<Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>> {
+  try {
+    const rows = (await env.DB.prepare(`
+      select machine_key, device_id, name, forgotten_at from forgotten_machines
+       where user_id = ?
+       order by forgotten_at desc
+       limit ?
+    `).bind(userId, MAX_FORGOTTEN_LISTED).all<{ machine_key: string; device_id: string | null; name: string | null; forgotten_at: number }>()).results ?? [];
+    // deviceId lets a browser match the computer it remembers by device and hide it too.
+    return rows.map((row) => ({ machineKey: row.machine_key, deviceId: row.device_id ?? null, name: row.name, forgottenAt: row.forgotten_at }));
+  } catch (error) {
+    reportCloudFailure("directory.forgotten_read_failed", { userId, message: scrubString(error instanceof Error ? error.message : String(error)) });
+    return [];
+  }
 }
 
 /**
@@ -1239,6 +1377,9 @@ async function handleDelete(
   relayOptions: ActivityRelayOptions,
 ): Promise<Response> {
   if (request.method !== "DELETE") return text("method not allowed", 405);
+  // A DAEX Cloud computer that still exists is billed: removing its row would
+  // hide a computer that keeps running. "Delete computer" removes it instead.
+  if (await isLiveCloudComputer(env, userId, machineKey)) return cloudComputerResponse();
   const existing = await env.DB.prepare(`
     select ${MACHINE_ROW_COLUMNS}
       from machines
@@ -1259,26 +1400,52 @@ async function handleDelete(
   // A key this account never registered and never revoked gets no row: there is
   // nothing to block, and a row per made-up key would let any signed-in caller
   // grow the table without bound. A retry finds the row the first pass wrote.
-  const known = existing ?? await env.DB.prepare(
-    "select 1 as found from revoked_machines where user_id = ? and machine_key = ?",
-  ).bind(userId, machineKey).first<{ found: number }>();
+  //
+  // A forgotten machine has no row but is still the account's: Remove signs it
+  // out too.
+  const known = existing ?? await env.DB.prepare(`
+    select 1 as found from revoked_machines where user_id = ?1 and machine_key = ?2
+    union all
+    select 1 as found from forgotten_machines where user_id = ?1 and machine_key = ?2
+    limit 1
+  `).bind(userId, machineKey).first<{ found: number }>();
+  const nowMs = Date.now();
+  let grants: { revoked: number; pending: number; unknown: boolean } = { revoked: 0, pending: 0, unknown: true };
   if (known) {
+    // `sign_out = 1`: the removal signs the computer out. Its next register
+    // (or any call naming its key) is refused with `signOut: true`.
     await env.DB.prepare(`
-      insert into revoked_machines(user_id, machine_key, device_id, revoked_at)
-      values (?, ?, ?, ?)
+      insert into revoked_machines(user_id, machine_key, device_id, revoked_at, reason, sign_out)
+      values (?, ?, ?, ?, 'removed', 1)
       on conflict(user_id, machine_key) do update set
         device_id = coalesce(excluded.device_id, revoked_machines.device_id),
-        revoked_at = excluded.revoked_at
-    `).bind(userId, machineKey, existing?.device_id ?? null, Date.now()).run();
-    await env.DB.prepare("delete from machines where user_id = ? and machine_key = ?")
-      .bind(userId, machineKey)
-      .run();
+        revoked_at = excluded.revoked_at,
+        reason = excluded.reason,
+        sign_out = 1
+    `).bind(userId, machineKey, existing?.device_id ?? null, nowMs).run();
+    await env.DB.batch([
+      env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
+      // Removing wins over hiding: the forget marker goes with the row.
+      env.DB.prepare("delete from forgotten_machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
+    ]);
+    // End the computer's sign-in at Clerk. A grant Clerk did not confirm stays
+    // queued for the minute cron, so a Clerk outage delays it, never drops it.
+    grants = await revokeMachineGrants(env, { userId, machineKey, nowMs });
+    logCloud("directory.machine_removed", {
+      correlationId,
+      grantsRevoked: grants.revoked,
+      grantsPending: grants.pending,
+      grantsUnknown: grants.unknown,
+    });
   }
+  const grantFields = { grantsRevoked: grants.revoked, grantsUnknown: grants.unknown };
   // Its folders leave the account's project list with it (also on a retry).
   await dropAccountProjectCopies(userId, [machineKey], env);
 
   const purged = await callActivityRelay(request, env, {
-    operation: "purge",
+    // `remove` tells the relay this key is signed out too, so its vault and
+    // settings refuse the key; a key this account never had is only purged.
+    operation: known ? "remove" : "purge",
     machineKey,
     correlationId,
     options: relayOptions,
@@ -1304,9 +1471,169 @@ async function handleDelete(
       machineRemoved: true,
       activityPurged: false,
       detail: purged.reason,
+      ...grantFields,
     }, { status: 502 });
   }
-  return json({ ok: true, machineKey });
+  return json({ ok: true, machineKey, ...grantFields });
+}
+
+/** A DAEX Cloud computer of this account that has not been deleted carries this key. */
+async function isLiveCloudComputer(env: Env, userId: string, machineKey: string): Promise<boolean> {
+  const row = await env.DB.prepare(`
+    select 1 as found from cloud_computers
+     where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null
+     limit 1
+  `).bind(userId, machineKey).first<{ found: number }>();
+  return Boolean(row);
+}
+
+function cloudComputerResponse(): Response {
+  return json({
+    error: "This is a DAEX Cloud computer. Delete it to remove it from your account.",
+    code: "cloud_computer",
+  }, { status: 409 });
+}
+
+/**
+ * "Forget": hide a machine from the account's list on every device. It stays
+ * signed in, and nothing is revoked: the row goes (its custom name with it, so
+ * it comes back like a new machine), its folders and lanes leave the account
+ * lists, and its Activity is purged without blocking the machine at the relay.
+ * Its heartbeat then writes nothing until a deliberate reconnect or "Show
+ * again" (`DELETE .../forget`).
+ */
+async function handleForget(
+  request: Request,
+  env: Env,
+  userId: string,
+  machineKey: string,
+  correlationId: string,
+  relayOptions: ActivityRelayOptions,
+): Promise<Response> {
+  if (request.method === "DELETE") {
+    await env.DB.prepare("delete from forgotten_machines where user_id = ? and machine_key = ?")
+      .bind(userId, machineKey)
+      .run();
+    return json({ ok: true, machineKey });
+  }
+  if (request.method !== "POST") return text("method not allowed", 405);
+  if (await isLiveCloudComputer(env, userId, machineKey)) return cloudComputerResponse();
+  const existing = await env.DB.prepare(`
+    select ${MACHINE_ROW_COLUMNS}
+      from machines
+     where user_id = ? and machine_key = ?
+  `).bind(userId, machineKey).first<MachineRow>();
+  let forgottenAt: number;
+  if (!existing) {
+    // Already forgotten: a retry keeps the first time and finishes the
+    // cleanup below again (both steps are idempotent).
+    const marker = await env.DB.prepare("select forgotten_at from forgotten_machines where user_id = ? and machine_key = ?")
+      .bind(userId, machineKey)
+      .first<{ forgotten_at: number }>();
+    if (!marker) return json({ error: "machine not found", code: "not_found" }, { status: 404 });
+    forgottenAt = marker.forgotten_at;
+  } else {
+    forgottenAt = Date.now();
+    // One batch: a marker without the row delete would list it anyway, a
+    // delete without the marker would bring it back on the next heartbeat.
+    await env.DB.batch([
+      env.DB.prepare(`
+        insert into forgotten_machines (user_id, machine_key, device_id, name, forgotten_at)
+        values (?, ?, ?, ?, ?)
+        on conflict (user_id, machine_key) do update set
+          device_id = excluded.device_id, name = excluded.name, forgotten_at = excluded.forgotten_at
+      `).bind(userId, machineKey, existing.device_id, existing.custom_name ?? existing.name, forgottenAt),
+      env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
+    ]);
+  }
+  await dropAccountProjectCopies(userId, [machineKey], env);
+  const purged = await callActivityRelay(request, env, {
+    operation: "forget",
+    machineKey,
+    correlationId,
+    options: relayOptions,
+  });
+  logCloud("directory.machine_forgotten", { correlationId, activityPurged: purged.ok });
+  if (!purged.ok) {
+    // Hidden, but its Activity is still there: answer like Remove does, so the
+    // client retries and the retry purges again.
+    logDirectoryRefusal({
+      event: "directory.forget_refused",
+      userId,
+      machineKey,
+      deviceId: existing?.device_id ?? null,
+      code: "activity_purge_failed",
+      correlationId,
+      reason: purged.reason,
+    });
+    return json({
+      ok: false,
+      error: "activity purge failed",
+      code: "activity_purge_failed",
+      machineKey,
+      machineForgotten: true,
+      forgottenAt,
+      activityPurged: false,
+      detail: purged.reason,
+    }, { status: 502 });
+  }
+  return json({ ok: true, machineKey, forgottenAt });
+}
+
+/**
+ * The computer's own "Sign out": end the grants kept for its key at Clerk, so
+ * the sign-in it just dropped cannot be used again. The row stays (it shows
+ * offline). Only the computer itself may ask: the call must name the same key
+ * in `X-ADE-Machine-Key`.
+ */
+async function handleSignOut(request: Request, env: Env, userId: string, machineKey: string): Promise<Response> {
+  if (request.method !== "POST") return text("method not allowed", 405);
+  if (requestMachineKey(request) !== machineKey) {
+    return json({ error: "only this computer can sign itself out", code: "not_this_machine" }, { status: 403 });
+  }
+  const grants = await revokeMachineGrants(env, { userId, machineKey, nowMs: Date.now() });
+  return json({ ok: true, grantsRevoked: grants.revoked });
+}
+
+/** A grant upload is one token in a small JSON body. */
+const MAX_GRANT_BODY_BYTES = 8 * 1024;
+
+/**
+ * A signed-in computer hands the server its grant's refresh token once (a
+ * sign-in the server did not see, or one from before grants were kept), so a
+ * later Remove can end it. The key must be one this account lists or hid and
+ * did not remove. Never revokes another grant: a computer that uploads a later
+ * token of the grant it already sent gets a second row for the same grant.
+ */
+async function handleGrantUpload(request: Request, env: Env, userId: string, machineKey: string): Promise<Response> {
+  if (request.method !== "PUT") return text("method not allowed", 405);
+  let raw: unknown;
+  try {
+    const body = await readBoundedBody(request, MAX_GRANT_BODY_BYTES);
+    if (!body.ok) return json({ error: "request body too large" }, { status: 413 });
+    raw = JSON.parse(body.text);
+  } catch {
+    return json({ error: "invalid request body" }, { status: 400 });
+  }
+  const refreshToken = isRecord(raw) ? requiredString(raw, "refreshToken") : null;
+  if (!refreshToken || refreshToken.length > MAX_REFRESH_TOKEN_CHARS) {
+    return json({ error: "invalid request body" }, { status: 400 });
+  }
+  const state = await env.DB.prepare(`
+    select
+      (select revoked_at from revoked_machines where user_id = ?1 and machine_key = ?2 and sign_out = 1) as signed_out_at,
+      exists (select 1 from machines where user_id = ?1 and machine_key = ?2)
+        or exists (select 1 from forgotten_machines where user_id = ?1 and machine_key = ?2) as known
+  `).bind(userId, machineKey).first<{ signed_out_at: number | null; known: number }>();
+  if (state?.signed_out_at != null) {
+    return json({ error: "this computer was removed from the account", code: "machine_signed_out", revokedAt: state.signed_out_at }, { status: 403 });
+  }
+  if (!Number(state?.known)) return json({ error: "machine not found", code: "not_found" }, { status: 404 });
+  // The removal check above can race Remove: the insert also queues the grant for revocation if Remove landed meanwhile.
+  const outcome = await storeMachineGrant(env, { userId, machineKey, refreshToken, nowMs: Date.now(), revokeOlder: false, queueIfSignedOut: true });
+  if (outcome === "unavailable") return json({ error: "grant storage is not configured", code: "grant_escrow_unavailable" }, { status: 503 });
+  if (outcome === "too_many") return json({ error: "too many grants on file for this computer", code: "too_many_grants" }, { status: 429 });
+  return new Response(null, { status: 204 });
 }
 
 async function handleRename(
@@ -1454,6 +1781,11 @@ async function handleRequestCore(
       ...args,
       nowMs: (options.now ?? Date.now)(),
     })),
+    // The new grant is kept so a later Remove can end it (`machineGrants.ts`).
+    escrowGrant: options.escrowGrant ?? ((args) => escrowDeviceGrant(env, {
+      ...args,
+      nowMs: (options.now ?? Date.now)(),
+    })),
   });
   if (deviceResponse) return deviceResponse;
 
@@ -1484,6 +1816,13 @@ async function handleRequestCore(
   }
   const userId = authentication.userId;
 
+  // A computer removed from the account is refused on every route but its
+  // register, whose own gate answers it (and lets a fresh sign-in re-pair).
+  if (route.kind !== "register") {
+    const signedOut = await refuseSignedOutMachine(request, userId, env);
+    if (signedOut) return timeMachineList ? withServerTiming(signedOut, authDurationMs, 0) : signedOut;
+  }
+
   const relayOptions = options.activityRelay ?? {};
   if (route.kind === "register") {
     return await handleRegister(
@@ -1496,6 +1835,11 @@ async function handleRequestCore(
     );
   }
   if (route.kind === "list") return await handleList(request, env, userId, authDurationMs);
+  if (route.kind === "forget") {
+    return await handleForget(request, env, userId, route.machineKey, correlationId, relayOptions);
+  }
+  if (route.kind === "signOut") return await handleSignOut(request, env, userId, route.machineKey);
+  if (route.kind === "grant") return await handleGrantUpload(request, env, userId, route.machineKey);
   if (request.method === "PATCH") {
     return await handleRename(request, env, userId, route.machineKey);
   }
@@ -1537,13 +1881,20 @@ export async function handleRequest(
       : correlatedResponse;
   };
   if (request.method === "OPTIONS") {
+    const requestedMethod = request.headers.get("access-control-request-method")?.toUpperCase();
+    // The hosted web client lists, renames, removes, forgets and shows again.
+    // Sign-out and the grant upload are a computer's own calls: no preflight.
     const allowedMethod = route?.kind === "list"
       ? "GET"
       : route?.kind === "machine"
-        ? request.headers.get("access-control-request-method")?.toUpperCase() === "PATCH"
+        ? requestedMethod === "PATCH"
           ? "PATCH"
           : "DELETE"
-        : null;
+        : route?.kind === "forget"
+          ? requestedMethod === "POST"
+            ? "POST"
+            : "DELETE"
+          : null;
     if (!allowedMethod) return finish(text("not found", 404));
     if (!corsOrigin) return finish(text("origin not allowed", 403));
     if (request.headers.get("access-control-request-method")?.toUpperCase() !== allowedMethod) {

@@ -19,7 +19,9 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   DELETE /cloud/instances/:id                { deleted: true }
  *   POST   /cloud/instances/:id/sleep          { status }
  *   POST   /cloud/instances/:id/start          { status }   ({ origin: "mcp" }: an outside agent asked; 403 `outside_agent_free_plan` on the free plan.
- *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits)
+ *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits.
+ *                                                            A person's own Start, Wake or Try again sends POST /cloud/sponsored/started first: the same proof, with no message)
+ *                                                            { cause: "machine_call" }: DAEX started it for a `--machine` call, logged as that, not as the person's Start
  *   POST   /cloud/instances/:id/stop           { status }
  *   POST   /cloud/instances/:id/idle           { status }   the computer asks to be slept ({ backupReportId }: it rests with that backup report)
  *   POST   /cloud/instances/:id/update         { status, templateVersion }   409 `update_in_progress`
@@ -39,7 +41,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   POST   /cloud/instances/:id/signed-url     { url, expiresAt }
  *   PUT    /cloud/instances/:id/name           { ok: true }
  *   PUT    /cloud/instances/:id/metadata       { ok: true }
- *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }
+ *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }   (a Mac that isn't running: 409 `try_again`, never started for it)
  *   POST   /cloud/instances/:id/move           CloudMoveRecord   (CloudMoveRequest; 201 new, 200 the same move again or the move of this computer already running)
  *   POST   /cloud/instances/:id/free           CloudFreeRecord   ({ freeId }: push every lane's work, then delete the computer and keep its lane; 201 new, 200 the same id again)
  *   GET    /cloud/frees/:free                  CloudFreeRecord
@@ -71,7 +73,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   DELETE /cloud/launches/:launch                      CloudLaunchRecord   (cancel; deletes the computer before the agent starts)
  *   POST   /cloud/launches/:launch/join                 CloudLaunchJoinResult   NO account token: the computer's join code (CloudLaunchJoinRequest)
  *   GET    /cloud/launches?active=1                     CloudLaunchList   (the caller's launches still in progress, and failures of the last day)
- *   POST   /cloud/launches/:launch/free-model           CloudLaunchRecord   (the chat starts on DAEX Free Models instead of waiting for its sign-in; 409 `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`)
+ *   POST   /cloud/launches/:launch/free-model           CloudLaunchRecord   (the chat starts on a free model instead of waiting for its sign-in: DAEX Free Models, else OpenCode Zen's with `?zenFreeModel=1`; 409 `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`)
  *   GET    /cloud/launches/:launch/messages             { messages: CloudLaunchMessage[] }
  *   POST   /cloud/launches/:launch/messages             CloudLaunchMessage   (CloudLaunchMessageRequest; 201 new, 200 the same id again; 409 `chat_ready` once the chat exists)
  *   POST   /cloud/launches/:launch/messages/:msg/claim  CloudLaunchMessage   (from the computer: { claimId }; 409 `message_taken`)
@@ -115,6 +117,9 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  * the same kind answers 409 `computer_deleting` too. A server that honors
  * `onlyIfSaved` says so on the instance (`deleteOnlyIfSaved`); a client
  * sends it only then, because an older server ignores it.
+ * `{ onlyIfRestedAt }` (the `backups.restedAt` a work check read the lane's
+ * work from): the same guard for any delete, and the rest must still be that
+ * one; else 409 `work_changed` (or the codes above), and nothing is deleted.
  * `POST /cloud/instances` with `{ moveFromInstanceId }` gives the new computer
  * that computer's disk (a move). A move never counts against the computer
  * limit (its computer replaces the old one).
@@ -240,6 +245,11 @@ export const CLOUD_PATHS = {
   /** The model picker's favorites, one list per account (`accountModelFavorites/`): not under `/cloud`, as `accountLanes`. */
   accountModelFavorites: "/account/model-favorites",
   /**
+   * The spend cap's counted dollars (`spendCap/`): `POST` a machine's finished
+   * pay-per-use turns, `GET` the totals of a project and of the account.
+   */
+  accountSpend: "/account/spend",
+  /**
    * The ADE Cloud iPhone (`phones.ts`): `GET` its `CloudPhoneState`; `POST`
    * `{ device?, attach?, providers?, needs? }` starts the account's phone or
    * answers its live one (`CloudPhoneStart`, a fresh token each time; with
@@ -297,6 +307,15 @@ export const CLOUD_PATHS = {
    * Pricing v3 doesn't reach the account.
    */
   sponsoredSent: "/cloud/sponsored/sent",
+  /**
+   * Pricing v3 (`adProof.ts`): `POST` `CloudAdStartedRequest`, a person
+   * pressed Start, Wake or Try again on a cloud computer in an app that shows
+   * ads. Sent before the start itself. Answers `CloudAdProofAnswer`. Never
+   * sent for a CLI's, an agent's, an automation's or any other wake, nor for
+   * a chat opened from a list. Answers 404 while Pricing v3 doesn't reach the
+   * account.
+   */
+  sponsoredStarted: "/cloud/sponsored/started",
   /**
    * ADE Free Models (`freeModels.ts`): Gravity's hosted models, paid for by
    * the sponsored cards in the chats that use them, on any plan and machine.
@@ -499,7 +518,12 @@ export type CloudInstance = {
    * lane's work saved (a cleanup may delete it with no wake), and the lanes
    * its last save couldn't save, each with why. Null before its first report.
    */
-  backups?: { saved: boolean; problems: CloudBackupProblem[] } | null;
+  /**
+   * `restedAt`: when it began the rest its backups are from (any start
+   * ends it); a delete that sends it back as `onlyIfRestedAt` goes only while
+   * that rest holds. Absent from an older server.
+   */
+  backups?: { saved: boolean; problems: CloudBackupProblem[]; restedAt?: number | null } | null;
   /** The files git ignores on it, as it last read them: no saved copy holds them. Null before its first read. */
   ignoredFiles?: CloudIgnoredFiles | null;
   /**
@@ -568,6 +592,13 @@ export const CLOUD_MAC_UNSUPPORTED_SENTENCES: Readonly<Record<CloudComputerActio
 export const CLOUD_MAC_SHAPE = { cpu: 6, memoryGb: 8, driveGb: 20 } as const;
 
 /**
+ * The bytes in one "GB" of a Mac's drive, on every surface: binary, as the
+ * volume is 20 GiB and `df -h` and the storage guard count it, so the size
+ * reads exactly 20 and a share of it matches the guard's lines.
+ */
+export const CLOUD_MAC_DRIVE_GB_BYTES = 1024 ** 3;
+
+/**
  * `CloudCatalog.mac`: what a DAEX Cloud Mac is and costs, for the Linux or
  * Mac pick, the composer and `ade cloud status`. Credits are in the
  * server's units (thousandths, as `multiplierMilli`); the catalog's credit
@@ -628,9 +659,15 @@ export type CloudMacState = {
   failure?: CloudMacStartFailure;
   drive: {
     sizeGb: number;
-    /** As the last stop saved it; null before its first save. */
+    /** As the last stop saved it, in `CLOUD_MAC_DRIVE_GB_BYTES` (binary) GB; null before its first save. */
     usedGb: number | null;
     savedAt: number | null;
+    /**
+     * While it runs: the drive as this run's brain last reported it (bytes,
+     * `at` when the server got it). Absent before this run's first report,
+     * while it isn't running, and from an older server.
+     */
+    live?: CloudMacDriveReport & { at: number };
   };
 };
 
@@ -719,7 +756,18 @@ export type CloudComputerActivityReport = {
    * An older brain leaves it out.
    */
   openTerminals?: number;
+  /**
+   * A DAEX Cloud Mac's drive (`~/drive`) now, in bytes, read with a statfs,
+   * and the NoMac session the brain runs in (`ADE_CLOUD_MAC_SESSION`, from
+   * its boot job): the server keeps it only for that session, so a report a
+   * past run sent late never reads as live. A Mac's brain sends a new report
+   * when its use moves by a whole percent of the drive. A Linux computer and
+   * an older brain leave it out; one with no session keeps nothing.
+   */
+  drive?: CloudMacDriveReport & { session: string };
 };
+
+export type CloudMacDriveReport = { usedBytes: number; totalBytes: number };
 
 /** How hard a computer pushes one of its limits, as the provider reads it. */
 export type CloudResourcePressure = "healthy" | "pressure" | "critical";
@@ -748,7 +796,11 @@ export type CloudComputerStatus = {
   memory: CloudResourcePressure | null;
   /** The provider thinks it was killed for using too much memory. */
   outOfMemory: boolean;
-  /** Its disk as the provider last measured it (bytes), or null. */
+  /**
+   * Its disk as the provider last measured it (bytes), or null. A DAEX Cloud
+   * Mac: its drive as this run's brain last reported it (`limitBytes` is the
+   * drive's size), null when it isn't running or this run sent none yet.
+   */
   disk: { usedBytes: number; limitBytes: number | null; at: number } | null;
   readAt: number;
 };
@@ -2720,6 +2772,81 @@ export type AccountModelFavoritesChange = {
   account?: string;
 };
 
+/* ---- The spend cap's counted dollars (`spendCap/`, migration 0090) ---- */
+
+/** Turns one `POST /account/spend` may carry. */
+export const ACCOUNT_SPEND_MAX_TURNS_PER_REPORT = 100;
+/**
+ * Turn rows one account may add or change in a UTC day, all machines
+ * together. A heavy pay-per-use day is a few hundred turns; this stops a
+ * loop, never a real day of work. A refused turn answers `daily_limit`.
+ */
+export const ACCOUNT_SPEND_MAX_WRITES_PER_DAY = 5_000;
+/** The oldest finished turn the server takes: a week and a day, so a weekly cap in any zone sees it. */
+export const ACCOUNT_SPEND_MAX_AGE_MS = 8 * 24 * 60 * 60_000;
+/** How long the server keeps a turn row. */
+export const ACCOUNT_SPEND_RETENTION_MS = 15 * 24 * 60 * 60_000;
+/** The most one turn may cost, in dollars; a larger figure is a bad reading. */
+export const ACCOUNT_SPEND_MAX_TURN_USD = 10_000;
+export const ACCOUNT_SPEND_TURN_KEY_MAX = 200;
+
+/**
+ * One finished pay-per-use chat turn, as a machine reports it. `turnKey` is
+ * the turn ledger's `<sessionId>:<turnId>`: a re-sent turn never counts twice,
+ * and a later correction (`costUsd` changed) replaces the stored figure.
+ */
+export type AccountSpendTurn = {
+  turnKey: string;
+  /** The project's repository address (`repo:<host>/<owner>/<name>`, `accountRepoScopeKey`). */
+  repoKey: string;
+  /** The DAEX provider id (`claude`, `opencode`, ...). */
+  provider: string;
+  costUsd: number;
+  /** True when DAEX priced the turn at list price rather than the provider's bill. */
+  estimated: boolean;
+  /** When the turn finished (epoch ms, the machine's clock). The server clamps it to its own now. */
+  finishedAt: number;
+};
+
+/** `POST /account/spend`. */
+export type AccountSpendReport = {
+  turns: AccountSpendTurn[];
+  /** The reporting machine's account machine key, for "across N computers". */
+  machineKey?: string | null;
+};
+
+export type AccountSpendTurnResult =
+  | { turnKey: string; ok: true; stored: "inserted" | "replaced" | "unchanged" }
+  /** `too_old`: finished before the window; `daily_limit`: the account's day is full; `invalid`: unreadable. */
+  | { turnKey: string; ok: false; code: "too_old" | "daily_limit" | "invalid" };
+
+export type AccountSpendReportResult = { results: AccountSpendTurnResult[] };
+
+/** Dollars of one window, with the providers that make them up. */
+export type AccountSpendSums = {
+  usd: number;
+  /** Some of `usd` is a list-price estimate. */
+  estimated: boolean;
+  byProvider: Record<string, { usd: number; estimated: boolean }>;
+  /** Computers that reported turns in the window (a machine that sent none is not counted). */
+  machines: number;
+};
+
+/**
+ * `GET /account/spend?repo=<repoKey>&day=<ms>&week=<ms>`: the counted dollars
+ * since the start of the caller's day and week (the caller computes both in
+ * the cap's time zone). `project` sums every address of the repository the
+ * account knows (a renamed repository keeps its turns). `project` is null
+ * with no `repo`.
+ */
+export type AccountSpendTotals = {
+  asOf: number;
+  dayStart: number;
+  weekStart: number;
+  project: { day: AccountSpendSums; week: AccountSpendSums } | null;
+  allProjects: { day: AccountSpendSums; week: AccountSpendSums };
+};
+
 /* ---- The server launcher (C6): a lane on a new computer for a caller with no computer ---- */
 
 /**
@@ -2893,8 +3020,8 @@ export type CloudServerLaunchRequest = {
      */
     messageId?: string;
     /**
-     * Set by the server when the person moved this waiting chat to a DAEX
-     * Free Model (`POST /cloud/launches/:id/free-model`): what it asked for
+     * Set by the server when the person moved this waiting chat to a free
+     * model (`POST /cloud/launches/:id/free-model`): what it asked for
      * first. A Retry that sends that first choice again keeps the free model.
      */
     switchedFrom?: { provider: string; modelId: string };
@@ -3337,9 +3464,14 @@ export type CloudLaunchSignIn = {
   /** From the computer: when the wait ends (epoch ms); the launch fails after it. Absent from an older computer. */
   expiresAt?: number | null;
   /**
-   * From the server, on a read (whatever the computer sent is dropped): DAEX
-   * Free Models reach this account and the chat can start on one instead
-   * (`POST /cloud/launches/:launch/free-model`). Null otherwise.
+   * From the server, on a read (whatever the computer sent is dropped): the
+   * free model the chat can start on instead
+   * (`POST /cloud/launches/:launch/free-model`): the first DAEX Free Model
+   * while they reach this account, else OpenCode Zen's free model (only to a
+   * client that sends `CLOUD_LAUNCH_ZEN_QUERY`, which also gets Zen's when
+   * the account said no to DAEX Free Models). Clients show `label` as sent.
+   * Null when the chat can't move (a continued chat, a chat already on a free
+   * model) or the account couldn't be read.
    */
   freeModel?: { modelId: string; label: string } | null;
   /** From the server, on a read: the account has DAEX on a computer of its own (sharing its sign-ins skips this step). */
@@ -3377,12 +3509,16 @@ export const CLOUD_SIGN_IN_TOO_MANY_CODES = "That's too many codes for one sign-
 
 /**
  * `POST /cloud/launches/:launch/free-model`: the person's own chat launch,
- * while it waits in its sign-in step, starts on DAEX Free Models instead
+ * while it waits in its sign-in step, starts on a free model instead
  * (`CloudLaunchSignIn.freeModel`), with its first message unchanged, on the
- * same computer. Once per launch: a second call answers the same record.
- * 409 `launch_not_waiting`, `free_models_unavailable` (the message says
- * why) or `free_models_consent` (the app asks for the Free Models yes, then
- * calls again).
+ * same computer: the first DAEX Free Model while they can take the chat,
+ * else OpenCode Zen's free model; Zen's too after the account said no to
+ * them. Once per launch: a second call answers the same record. 409
+ * `launch_not_waiting`; `free_models_consent` with no answer yet (the app
+ * asks for the Free Models yes, then calls again); for a client without
+ * `CLOUD_LAUNCH_ZEN_QUERY`, which never gets the Zen move, also
+ * `free_models_consent` after a no and `free_models_unavailable` (the message
+ * says why) when they can't take the chat.
  */
 export type CloudLaunchFreeModelErrorCode = "launch_not_waiting" | "free_models_unavailable" | "free_models_consent";
 
@@ -3515,6 +3651,16 @@ export const CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT = `Cancelled. Someone used its
  * delete it: without it, such a computer is kept (`keptComputerId`).
  */
 export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
+/**
+ * The query field a client sends on every `/cloud/launches` call when it
+ * knows OpenCode Zen's free model at the sign-in step: `?zenFreeModel=1`.
+ * Only then does `signIn.freeModel` name Zen's model, and does
+ * `POST .../free-model` move a chat to it (when DAEX Free Models can't take
+ * the chat, or the account said no to them). Without it, the step offers a
+ * DAEX Free Model or nothing, and the move answers `free_models_unavailable`
+ * when they can't take it. The precedent is `CLOUD_MODELS_FREE_QUERY`.
+ */
+export const CLOUD_LAUNCH_ZEN_QUERY = "zenFreeModel";
 /**
  * The reason a launch's own cleanup sends with its computer delete (every
  * desktop and CLI brain since server launches). The server refuses that delete
@@ -3928,7 +4074,15 @@ export type CloudCtoCopySummary = { available: boolean; copy: CloudCtoCopy | nul
  * the vault didn't answer).
  */
 export type CloudCarriedSignIns = { antigravity: boolean } & Partial<Record<string, boolean>>;
-export type CloudAccountSignInsWithCarried = CloudAccountSignIns & { carried?: CloudCarriedSignIns };
+/**
+ * Of the carried sign-ins, the ones that reach a DAEX Cloud computer, from the
+ * account setting `providerLogins.cloud` (`readCloudSetting`): `enabled`
+ * false when all of DAEX Cloud's sign-ins are switched off; `providers` the
+ * providers with a carried sign-in not switched off. Left out when the
+ * setting could not be read: a client then reads every carried sign-in as on.
+ */
+export type CloudCarriedSignInsOn = { enabled: boolean; providers: Partial<Record<string, boolean>> };
+export type CloudAccountSignInsWithCarried = CloudAccountSignIns & { carried?: CloudCarriedSignIns; carriedOn?: CloudCarriedSignInsOn };
 
 /** Linear and Jira requests one account may make in a minute, together. */
 export const CLOUD_INTEGRATION_REQUESTS_PER_MINUTE = 30;
@@ -4450,8 +4604,14 @@ export type CloudSponsoredConsentRequest = { consent: CloudSponsoredChoice; conf
 
 /* ---- ADE Free Models (`freeModels.ts`) ---- */
 
-/** Bumped when what a person agrees to for ADE Free Models changes: an older yes is asked again. */
-export const CLOUD_FREE_MODELS_TERMS_VERSION = 1;
+/**
+ * The newest version of what a person agrees to for ADE Free Models, bumped
+ * when it changes. Each app states the version its sheet showed with the
+ * answer (`CloudFreeModelsConsentRequest.termsVersion`), and the server keeps
+ * that one. Which versions still count as a yes, and which one lets a call go
+ * to another model provider: `freeModelsConsent.ts`.
+ */
+export const CLOUD_FREE_MODELS_TERMS_VERSION = 2;
 
 /**
  * ADE Free Models for this account, as `CloudAccountState.freeModels`.
@@ -4459,8 +4619,8 @@ export const CLOUD_FREE_MODELS_TERMS_VERSION = 1;
  * - `available`: they run for this person from where they are now; false
  *   with `reason` (`country`: outside the countries Gravity serves).
  * - `consent`: the person's answer to the one-time sheet (cards in these
- *   chats, and what Gravity receives). Null: never asked, or asked for an
- *   older `CLOUD_FREE_MODELS_TERMS_VERSION`.
+ *   chats, and who receives them). Null: never asked, or a yes to a version
+ *   that no longer counts (`FREE_MODELS_OLDEST_ANSWER_VERSION`).
  * - `format`: where cards show in these chats.
  * - `test`: Gravity's test ads (nothing paid). True until go-live.
  */
@@ -4501,7 +4661,14 @@ export type CloudFreeModelsLock = {
  */
 export type CloudFreeModelsThrottle = "slowed" | "paused";
 /** `PUT /cloud/free-models/consent`. */
-export type CloudFreeModelsConsentRequest = { consent: CloudSponsoredConsent };
+export type CloudFreeModelsConsentRequest = {
+  consent: CloudSponsoredConsent;
+  /**
+   * The version of the terms the app showed with this answer; left out by an
+   * app released before version 2, which showed version 1.
+   */
+  termsVersion?: number;
+};
 /** `POST /cloud/free-models/seen`: a person has this ADE Free Models chat open now, on this device. */
 export type CloudFreeModelsSeenRequest = { chatId: string; device: CloudSponsoredDevice };
 /**
@@ -4912,10 +5079,22 @@ export type CloudAdSentRequest = {
  * `not_cloud` (not the account's own computer or live iPhone, or not a
  * person's chat there; also the day's proofs for chats no computer saved yet
  * used up, so never shown as "doesn't use DAEX Cloud"), `repeat` (that message or reply already counted),
- * `unverified` (from the network of the account's own cloud computers).
+ * `unverified` (from the network of the account's own cloud computers),
+ * `awake` (a person's start of a computer that was already awake).
  */
-export type CloudAdProofRefusal = "off" | "ads_off" | "no_ads_here" | "not_cloud" | "repeat" | "unverified";
+export type CloudAdProofRefusal = "off" | "ads_off" | "no_ads_here" | "not_cloud" | "repeat" | "unverified" | "awake";
 export type CloudAdProofAnswer = { counted: boolean; reason?: CloudAdProofRefusal };
+
+/**
+ * `POST /cloud/sponsored/started`: a person pressed Start, Wake or Try again
+ * on one of the account's cloud computers, before the app starts it. Counted
+ * like a message the person sent there, so the computer has the price with
+ * ads from its first minute. `startId`: the press's own id; one counts once.
+ */
+export type CloudAdStartedRequest = {
+  instanceId: string;
+  startId: string;
+};
 
 /** `GET /public/pricing`: no auth, CORS `*`, never cached. For the website. */
 export const CLOUD_PUBLIC_PRICING_PATH = "/public/pricing";

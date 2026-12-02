@@ -33,6 +33,17 @@ export const EVENTS = Object.freeze({
   SIGNED_UP: "ade_signed_up",
   ACCOUNT_DELETED: "ade_account_deleted",
   WELCOME_EMAIL_SENT: "ade_welcome_email_sent",
+  LIFECYCLE_EMAIL_SENT: "ade_lifecycle_email_sent",
+  // DAEX Cloud, recorded server-side by the account-directory Worker
+  // (`apps/account-directory/src/cloud/analytics.ts`).
+  CLOUD_ACTION: "ade_cloud_action",
+  CLOUD_DAY: "ade_cloud_day",
+  CLOUD_REFERRAL: "ade_cloud_referral",
+  CLOUD_FREE_PLAN: "ade_cloud_free_plan",
+  CLOUD_SIGN_IN_STEP: "ade_cloud_sign_in_step",
+  CLOUD_IDLE_CLEANUP: "ade_cloud_idle_cleanup",
+  CLOUD_SAFETY: "ade_cloud_safety",
+  CLOUD_PHONE: "ade_cloud_phone",
   MARKETING_APP_OPENED: "ade_marketing_app_opened",
   MARKETING_SCREEN_VIEWED: "ade_marketing_screen_viewed",
   MARKETING_CTA_CLICKED: "ade_marketing_cta_clicked",
@@ -97,6 +108,8 @@ export const PROPERTIES = Object.freeze({
   USER_ACTION: "user_action",
   CTA_LABEL: "cta_label",
   REFERRING_DOMAIN: "$referring_domain",
+  // The page an event was sent from (an invite page's code is never in it).
+  PATHNAME: "$pathname",
   UTM_SOURCE: "utm_source",
   FIRST_OPEN: "first_open",
   POSITION: "position",
@@ -110,6 +123,8 @@ export const PROPERTIES = Object.freeze({
   // `production`, `beta`, `alpha`, `development`, or `ci`. Same words as Sentry.
   ENVIRONMENT: "environment",
   SIGNUP_METHOD: "signup_method",
+  // The site button a sign-up started from (`site_cloud_cta`, else `unknown`), from 2026-12.
+  SIGNUP_ENTRY: "signup_entry",
   SURVEY_NAME: "$survey_name",
   SURVEY_RESPONSE: "$survey_response",
   // PostHog's traffic classification, computed at query time from `$raw_user_agent`.
@@ -267,8 +282,9 @@ const eventNode = (event, customName, options = {}) => ({
 });
 
 /** Every button that starts a download: the Mac/Windows dialog openers, the dialog's own buttons, and iPhone. */
-// Buttons that start a download (or open TestFlight). download_for_mac and
-// download_for_windows only open the install dialog, so they are left out.
+// Buttons that start a download (or open TestFlight). download_for_mac,
+// download_for_windows and download_for_linux only open the install dialog,
+// so they are left out.
 const DOWNLOAD_CTA_LABELS = Object.freeze([
   "download_for_ios", "download_mac_arm64", "download_mac_x64", "download_windows_x64",
   "download_linux_x64_deb", "download_linux_arm64_deb",
@@ -298,6 +314,29 @@ const EXCLUDE_EXPECTED_BRAIN_FAILURES = eventProperty(PROPERTIES.EXPECTED_KIND, 
  * homepage 42.
  */
 const NOT_OPEN_LINK = eventProperty(PROPERTIES.SCREEN, ["open_link"], "is_not");
+
+/**
+ * A site visit that did not land on a link page (`/open`, `/pair`,
+ * `/invite`). Scanners load `/open` by the thousand: in the week to
+ * 2026-11-30 it sent 13,019 `ade_marketing_app_opened`, the homepage 632.
+ * Matched on the page address, which every site event carries; the site
+ * stops sending the visit from link pages from the first deploy after
+ * 2026-11-30.
+ */
+const NOT_LINK_PAGE = eventProperty(PROPERTIES.PATHNAME, ["/open", "/open/", "/pair", "/pair/", "/invite"], "is_not");
+
+/**
+ * Events that are not someone using an app: the website, the account
+ * server's own records (sign-up, deletion, welcome email) and DAEX Cloud's
+ * server-side events.
+ */
+const NON_APP_EVENTS = Object.freeze([
+  EVENTS.MARKETING_APP_OPENED, EVENTS.MARKETING_SCREEN_VIEWED, EVENTS.MARKETING_CTA_CLICKED,
+  EVENTS.MARKETING_FEATURE_USED, EVENTS.MARKETING_ERROR, EVENTS.MARKETING_ANALYTICS_BUDGET,
+  EVENTS.SIGNED_UP, EVENTS.ACCOUNT_DELETED, EVENTS.WELCOME_EMAIL_SENT, EVENTS.LIFECYCLE_EMAIL_SENT,
+  EVENTS.CLOUD_ACTION, EVENTS.CLOUD_DAY, EVENTS.CLOUD_REFERRAL, EVENTS.CLOUD_FREE_PLAN,
+  EVENTS.CLOUD_SIGN_IN_STEP, EVENTS.CLOUD_IDLE_CLEANUP, EVENTS.CLOUD_SAFETY, EVENTS.CLOUD_PHONE,
+]);
 
 /** The desktop "Star ADE on GitHub" pill's facts. */
 const STAR_PROMPT = eventProperty(PROPERTIES.FEATURE, "star_prompt");
@@ -446,10 +485,21 @@ const RETURNING_APP_USE = Object.freeze({
   properties: [eventProperty(PROPERTIES.CLIENT, ["account"], "is_not"), PERSON_ACTIVITY],
 });
 
+/**
+ * A person using a DAEX app (desktop, CLI, iOS, the hosted web client): any
+ * event a person caused (`PERSON_ACTIVITY`), never the website, an account
+ * webhook or a DAEX Cloud server record. The 1,000 MAU goal counts this.
+ */
+const APP_ACTIVE_USE = Object.freeze([
+  eventProperty(PROPERTIES.CLIENT, ["account"], "is_not"),
+  { type: "hogql", key: `event not in (${hogqlList(NON_APP_EVENTS)})`, value: null },
+  PERSON_ACTIVITY,
+]);
+
 const PMF_SURVEY = eventProperty(PROPERTIES.SURVEY_NAME, "[ade:pmf]", "icontains");
 
-function insight(key, name, description, query) {
-  return { key, name, description, query };
+function insight(key, name, description, query, options = {}) {
+  return { key, name, description, query, ...(options.adoptId ? { adoptId: options.adoptId } : {}) };
 }
 
 /**
@@ -460,15 +510,12 @@ function insight(key, name, description, query) {
 function volumeInsights() {
   return INGESTED_EVENT_CHUNKS.map((events, index) => {
     const first = index === 0;
-    const last = index === INGESTED_EVENT_CHUNKS.length - 1;
     const from = index * 26 + 1;
     return insight(
       first ? "monthly-analytics-volume" : index === 1 ? "monthly-analytics-volume-overflow" : `monthly-analytics-volume-${index + 1}`,
       first
         ? "30-day ingested analytics volume · events 1–26"
-        : last
-          ? "30-day ingested analytics volume · remaining events"
-          : `30-day ingested analytics volume · events ${from}–${from + 25}`,
+        : `30-day ingested analytics volume · events ${from}–${from + events.length - 1}`,
       first
         ? "First segment of PostHog's actual ingested count across ADE's closed event catalog, team installs included. Add the companion segments for the total. The goal line marks the current 1,000,000-event monthly Product Analytics free allowance."
         : "Companion segment for further ADE events, including pseudonymous identify calls and survey events. Add every segment for the total.",
@@ -505,11 +552,11 @@ export const dashboardSpec = Object.freeze({
         insight(
           "first-value-funnel",
           "Install to activation funnel",
-          "Fresh desktop install → project open → first completed work session within seven days. Existing installations are intentionally not backfilled as new installs.",
+          "Fresh desktop install → project open (optional: a first chat outside a project activates too) → first completed work session within seven days. Existing installations are intentionally not backfilled as new installs.",
           funnel({
             series: [
               eventNode(EVENTS.APP_INSTALLED, "Installed ADE"),
-              eventNode(EVENTS.PROJECT_OPENED, "Opened a project"),
+              { ...eventNode(EVENTS.PROJECT_OPENED, "Opened a project"), optionalInFunnel: true },
               eventNode(EVENTS.ACTIVATED, "Completed first work session"),
             ],
           }),
@@ -548,6 +595,73 @@ export const dashboardSpec = Object.freeze({
           trends({
             series: [eventNode(EVENTS.PROJECT_OPENED, "Project-opening installations", { math: "dau" })],
           }),
+        ),
+      ],
+    },
+    {
+      key: "growth-mau-goal",
+      name: "ADE Growth: 1,000 MAU goal",
+      description: "People using a DAEX app each day, week and month against the 1,000 monthly-active goal, plus the weekly path from site visit to activation. Real users only: no team installs or accounts, no app review or CI, no website, account-webhook or DAEX Cloud server records, and nothing the app did on its own.",
+      pinned: false,
+      // Built by hand on 2026-11-28 and adopted in place, so its link stays.
+      adoptId: 2277409,
+      insights: [
+        insight(
+          "mau-goal-active-users",
+          "App DAU / WAU / MAU (rolling) vs 1,000 goal",
+          "People who used a DAEX app (desktop, CLI, iOS, hosted web) each day, in the 7 and 30 days to each day, and new ones that day. Counts only what a person did: no website visits, account webhooks, DAEX Cloud server records, background work, team installs, app review or CI.",
+          trends({
+            series: [
+              eventNode(null, "DAU", { math: "dau", properties: [...APP_ACTIVE_USE] }),
+              eventNode(null, "WAU (rolling 7 days)", { math: "weekly_active", properties: [...APP_ACTIVE_USE] }),
+              eventNode(null, "MAU (rolling 30 days)", { math: "monthly_active", properties: [...APP_ACTIVE_USE] }),
+              eventNode(null, "New users", { math: "first_time_for_user", properties: [...APP_ACTIVE_USE] }),
+            ],
+            interval: "day",
+            dateFrom: "-90d",
+            goalLines: [{ label: "Goal 1,000 MAU", value: 1_000 }],
+          }),
+          { adoptId: 13445242 },
+        ),
+        insight(
+          "mau-goal-weekly-path",
+          "Weekly: site visitors → download clicks → installs → activated",
+          "Each week: site visitors (not landing on a link page), visitors pressing a download button, new desktop installs (machines; development builds left out), people who started a work session, and people who completed a first one. Team installs, app review and CI are left out.",
+          trends({
+            series: [
+              eventNode(EVENTS.MARKETING_APP_OPENED, "Site visitors", { math: "dau", properties: [NOT_LINK_PAGE] }),
+              eventNode(EVENTS.MARKETING_CTA_CLICKED, "Download clickers", {
+                math: "dau",
+                properties: [eventProperty(PROPERTIES.CTA_LABEL, DOWNLOAD_CTA_LABELS), NOT_OPEN_LINK],
+              }),
+              eventNode(EVENTS.APP_INSTALLED, "Desktop installs", {
+                ...MACHINES,
+                properties: [
+                  eventProperty(PROPERTIES.SURFACE, "desktop"),
+                  eventProperty(PROPERTIES.INSTALL_SOURCE, "development", "is_not"),
+                ],
+              }),
+              eventNode(EVENTS.WORK_SESSION_STARTED, "Started a work session", { math: "dau", properties: [PERSON_ACTIVITY] }),
+              eventNode(EVENTS.ACTIVATED, "Activated", { math: "dau" }),
+            ],
+            interval: "week",
+            dateFrom: "-180d",
+            display: "ActionsBar",
+          }),
+          { adoptId: 13445243 },
+        ),
+        insight(
+          "mau-goal-active-by-surface",
+          "App active users by surface (30d)",
+          "People who used a DAEX app in the last 30 days, by surface. Same definition of use as the MAU card: only what a person did, no website, account webhooks or DAEX Cloud server records.",
+          trends({
+            series: [eventNode(null, "Active users", { math: "dau", properties: [...APP_ACTIVE_USE] })],
+            dateFrom: "-30d",
+            interval: "month",
+            display: "ActionsBarValue",
+            breakdown: PROPERTIES.SURFACE,
+          }),
+          { adoptId: 13445245 },
         ),
       ],
     },
@@ -729,9 +843,9 @@ export const dashboardSpec = Object.freeze({
         insight(
           "weekly-marketing-visitors",
           "Weekly marketing visitors",
-          "Unique anonymous visitors who opened the public ADE website in each week.",
+          "Unique anonymous visitors who opened the public ADE website in each week. Leaves out visits that landed on a link page (`/open`, `/pair`, `/invite`), which link scanners load by the thousand.",
           trends({
-            series: [eventNode(EVENTS.MARKETING_APP_OPENED, "Marketing visitors", { math: "dau" })],
+            series: [eventNode(EVENTS.MARKETING_APP_OPENED, "Marketing visitors", { math: "dau", properties: [NOT_LINK_PAGE] })],
           }),
         ),
         insight(
@@ -756,7 +870,7 @@ export const dashboardSpec = Object.freeze({
           "Public-site visit → homepage view → a button that starts a download, opens TestFlight or opens the web app, within seven days. Marketing identities never enter product-retention metrics.",
           funnel({
             series: [
-              eventNode(EVENTS.MARKETING_APP_OPENED, "Visited the site"),
+              eventNode(EVENTS.MARKETING_APP_OPENED, "Visited the site", { properties: [NOT_LINK_PAGE] }),
               eventNode(EVENTS.MARKETING_SCREEN_VIEWED, "Viewed the homepage", {
                 properties: [eventProperty(PROPERTIES.SCREEN, "home")],
               }),
@@ -764,6 +878,27 @@ export const dashboardSpec = Object.freeze({
                 properties: [eventProperty(PROPERTIES.CTA_LABEL, [...DOWNLOAD_CTA_LABELS, "open_web_client"])],
               }),
             ],
+          }),
+        ),
+        insight(
+          "homepage-cloud-cta",
+          "Homepage cloud CTA: clicks → web sign-ups",
+          "Weekly: real visitors pressing the home page's \"Get a free cloud computer for your agents\" (cta_label cloud_signup), and web sign-ups after it (ade_signed_up with signup_entry site_cloud_cta, same browser within a week). No link pages or bots. Primary CTA since the first site deploy after 2026-11-30 (before: about 5% of real visitors pressed download).",
+          trends({
+            series: [
+              eventNode(EVENTS.MARKETING_CTA_CLICKED, "Cloud CTA clickers", {
+                math: "dau",
+                properties: [
+                  eventProperty(PROPERTIES.CTA_LABEL, "cloud_signup"),
+                  NOT_LINK_PAGE,
+                  eventProperty(PROPERTIES.IS_BOT, ["false"]),
+                ],
+              }),
+              eventNode(EVENTS.SIGNED_UP, "Web sign-ups from the CTA", {
+                properties: [eventProperty(PROPERTIES.SIGNUP_ENTRY, "site_cloud_cta")],
+              }),
+            ],
+            dateFrom: "-60d",
           }),
         ),
         insight(
@@ -1185,6 +1320,23 @@ export const dashboardSpec = Object.freeze({
           }),
         ),
         insight(
+          "lifecycle-email-return-7d",
+          "Lifecycle email: returned within 7 days, sent vs held out",
+          "Accounts a lifecycle email campaign reached (account directory, `lifecycleEmail/engine.ts`), by `variant`: `sent` got the email, `held_out` is the campaign's fixed ~10% that got none. Step 2: any use of a DAEX app within 7 days. The gap between the two rates is the lift. Filter on `campaign_id` for one campaign.",
+          (() => {
+            const query = funnel({
+              series: [
+                eventNode(EVENTS.LIFECYCLE_EMAIL_SENT, "Lifecycle email (sent or held out)"),
+                eventNode(null, "Used a DAEX app", { properties: [...APP_ACTIVE_USE] }),
+              ],
+              dateFrom: "-30d",
+              windowInterval: 7,
+            });
+            query.source.breakdownFilter = { breakdown: PROPERTIES.VARIANT, breakdown_type: "event" };
+            return query;
+          })(),
+        ),
+        insight(
           "weekly-account-deletions",
           "Weekly account deletions",
           "Accounts deleted each week, from the account directory's Clerk webhook. The deletion carries no internal flag of its own, so ADE's own accounts are left out by the `is_internal` person property their sign-up set.",
@@ -1425,7 +1577,7 @@ export const dashboardSpec = Object.freeze({
         insight(
           "pmf-answer-distribution",
           "Product-market fit answers",
-          "\"How would you feel if you could no longer use ADE?\" by answer, from the `[ade:pmf]` survey's first question. Very disappointed at 40% or more is the Sean Ellis bar.",
+          "\"How would you feel if you could no longer use DAEX?\" by answer, from the `[ade:pmf]` survey's first question. Very disappointed at 40% or more is the Sean Ellis bar.",
           trends({
             series: [eventNode(EVENTS.SURVEY_SENT, "PMF answers", { properties: [PMF_SURVEY] })],
             dateFrom: "-90d",

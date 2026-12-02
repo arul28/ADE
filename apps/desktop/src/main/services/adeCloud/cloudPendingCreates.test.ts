@@ -389,3 +389,53 @@ describe("a computer made or deleted from another device", () => {
     }
   });
 });
+
+// A push or a work check on a Mac waits for the Mac this push started: the server runs a
+// command only on a running Mac and never starts one for it. Only the provider is a stand-in.
+describe("a push on a Mac it just started", () => {
+  const MAC = `mac${"0123456789abcdef".repeat(2)}`;
+  type Read = "fails" | { status: string; mac?: { state: string; startFailed?: boolean; message?: string } };
+  it.each<[string, string, Read[], RegExp | null]>([
+    ["a read that fails right after the start reads again, and runs once it is running", MAC, ["fails", { status: "running" }], null],
+    ["a state from before the start (still stopped) reads again", MAC, [{ status: "stopped", mac: { state: "stopped" } }, { status: "starting", mac: { state: "starting" } }, { status: "running" }], null],
+    ["a start that failed ends the wait, and nothing runs", MAC, [{ status: "stopped", mac: { state: "stopped", startFailed: true, message: "No Mac was free." } }], /^The Mac didn't start, so nothing was run\. No Mac was free\.$/],
+    ["a Mac that never comes up stops after 6 minutes, and nothing runs", MAC, [{ status: "starting", mac: { state: "starting" } }], /didn't finish starting within 6 minutes, so nothing was run/],
+    ["a Mac no read answers for 6 minutes says its state couldn't be read, not that it is starting", MAC, ["fails"], /couldn't read its state for 6 minutes, so nothing was run/],
+    ["any other computer runs at once, with no read", "box0abcdef", [], null],
+  ])("%s", async (_label, instanceId, reads, refusal) => {
+    let nowMs = 1_000_000;
+    let reading = 0;
+    let running = false;
+    const ran: string[] = [];
+    const provider = {
+      startInstance: async () => "running",
+      getInstance: async () => {
+        const read = reads[Math.min(reading, reads.length - 1)];
+        reading += 1;
+        if (!read || read === "fails") throw new Error("read failed");
+        running = read.status === "running";
+        return { id: instanceId, os: "mac", ...read };
+      },
+      exec: async (id: string) => {
+        if (id.startsWith("mac") && !running) throw new Error("The Mac isn't running yet.");
+        ran.push(id);
+        return { exitCode: 1, stdout: "", stderr: "" };
+      },
+    } as never;
+    const machines = createCloudMachines({
+      client: async () => provider,
+      removeAccountMachine: async () => {},
+      logger: quiet,
+      now: () => nowMs,
+      sleep: async (ms) => { nowMs += ms; },
+    });
+    const pushed = await machines.runPushWork(instanceId, { check: false });
+    if (refusal) {
+      expect(pushed.error).toMatch(refusal);
+      expect(ran).toEqual([]);
+    } else {
+      expect(ran).toEqual([instanceId]);
+      if (reads.length === 0) expect(reading).toBe(0);
+    }
+  });
+});

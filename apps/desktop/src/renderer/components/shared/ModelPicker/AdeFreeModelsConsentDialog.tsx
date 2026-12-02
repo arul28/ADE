@@ -22,9 +22,20 @@ import "./adeFreeModelsConsent.css";
  * server): shorten the words, never drop or soften a fact.
  */
 
+/**
+ * The version of the terms this sheet's text states, sent with every answer
+ * it saves. Its own number, not the server's newest: bump it only with a
+ * change to the text below that the server's terms version matches.
+ */
+export const ADE_FREE_MODELS_SHEET_TERMS_VERSION = 2;
+
 type Fact = { tone: "ads" | "data" | "open" | "region"; icon: typeof Megaphone; lead: string; detail: ReactNode };
 
-/** What these chats send Gravity, one chip each. */
+/**
+ * What these chats send Gravity, one chip each. Another model provider that
+ * runs one (through OpenRouter) gets the first three, never the IP address or
+ * the hashed email.
+ */
 const SENT = ["Your messages", "The agent's replies", "Files and tool output it reads", "Your IP address", "Your account email, hashed"];
 
 const FACTS: readonly Fact[] = [
@@ -37,7 +48,7 @@ const FACTS: readonly Fact[] = [
   {
     tone: "data",
     icon: ShareNetwork,
-    lead: "Gravity, who hosts them, gets everything these chats send the model",
+    lead: "Gravity, who hosts them, and other model providers get everything these chats send the model",
     detail: (
       <>
         <span className="ade-fmc-chips">
@@ -61,12 +72,12 @@ const FACTS: readonly Fact[] = [
   },
 ];
 
-function AdeFreeModelsConsentDialog({ onDone }: { onDone: (granted: boolean) => void }) {
+function AdeFreeModelsConsentDialog({ onDone }: { onDone: (answer: CloudSponsoredConsent | null) => void }) {
   const [busy, setBusy] = useState<CloudSponsoredConsent | null>(null);
   const answer = (consent: CloudSponsoredConsent) => {
     setBusy(consent);
-    void setCloudFreeModelsConsent(consent).then(
-      () => onDone(consent === "granted"),
+    void setCloudFreeModelsConsent(consent, ADE_FREE_MODELS_SHEET_TERMS_VERSION).then(
+      () => onDone(consent),
       (error: unknown) => {
         setBusy(null);
         showToast({ tone: "error", title: "Couldn't save your answer", message: ipcErrorMessage(error) || "Try again in a moment." });
@@ -88,7 +99,7 @@ function AdeFreeModelsConsentDialog({ onDone }: { onDone: (granted: boolean) => 
       bodyPadding={false}
       dismissible={busy === null}
       onOpenChange={(open) => {
-        if (!open && busy === null) onDone(false);
+        if (!open && busy === null) onDone(null);
       }}
       actions={[
         { label: "Not now", variant: "secondary", busy: busy === "declined", disabled: busy !== null, onClick: () => answer("declined") },
@@ -105,7 +116,7 @@ function AdeFreeModelsConsentDialog({ onDone }: { onDone: (granted: boolean) => 
           </div>
           <NoticeCloseButton
             onClick={() => {
-              if (busy === null) onDone(false);
+              if (busy === null) onDone(null);
             }}
             label={`Close ${title}`}
             title="Close"
@@ -131,25 +142,32 @@ function AdeFreeModelsConsentDialog({ onDone }: { onDone: (granted: boolean) => 
   );
 }
 
-let asking: Promise<boolean> | null = null;
+let asking: Promise<CloudSponsoredConsent | null> | null = null;
 
 /**
- * Opens the sheet and resolves true once the account said yes. A no is saved
- * too (the person is asked again on their next pick); closing it saves
- * nothing. One sheet at a time: a second ask gets the open one's answer.
+ * Opens the sheet and resolves with the answer once the account saved it:
+ * "granted", "declined" (the person is asked again on their next pick), or
+ * null when it was closed with no answer (nothing saved). A failed save keeps
+ * the sheet open with its toast. One sheet at a time: a second ask gets the
+ * open one's answer.
  */
-export function askAdeFreeModelsConsent(): Promise<boolean> {
+export function askAdeFreeModelsConsentAnswer(): Promise<CloudSponsoredConsent | null> {
   if (asking) return asking;
-  asking = new Promise<boolean>((resolve) => {
+  asking = new Promise<CloudSponsoredConsent | null>((resolve) => {
     openDialog((close) => (
       <AdeFreeModelsConsentDialog
-        onDone={(granted) => {
+        onDone={(answer) => {
           asking = null;
-          resolve(granted);
+          resolve(answer);
           close();
         }}
       />
     ), { key: "ade-free-models-consent" });
   });
   return asking;
+}
+
+/** `askAdeFreeModelsConsentAnswer`, true only for a saved yes. */
+export function askAdeFreeModelsConsent(): Promise<boolean> {
+  return askAdeFreeModelsConsentAnswer().then((answer) => answer === "granted");
 }

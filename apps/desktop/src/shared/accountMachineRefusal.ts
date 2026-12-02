@@ -10,10 +10,17 @@ import type { SyncAccountDirectoryHealth } from "./types/sync";
  * the thing that reports it.
  */
 
-/** The codes the directory answers with; see `apps/account-directory/src/directory.ts`. */
+/**
+ * The codes the directory answers with; see `apps/account-directory/src/directory.ts`.
+ * `machine_signed_out` is the answer of any account route (and the push
+ * relay's vault, settings and passwords) to a request whose
+ * `X-ADE-Machine-Key` names a computer removed from the account
+ * (`apps/account-directory/src/machineGrants.ts`).
+ */
 export const ACCOUNT_MACHINE_REFUSAL_CODES = [
   "machine_revoked",
   "pairing_authentication_required",
+  "machine_signed_out",
 ] as const;
 
 export type AccountMachineRefusalCode = typeof ACCOUNT_MACHINE_REFUSAL_CODES[number];
@@ -59,6 +66,13 @@ export type ThisMachineRefusal = {
   code: AccountMachineRefusalCode;
   /** ISO time of the removal, when the brain knows it. */
   revokedAt: string | null;
+  /**
+   * The removal signed this computer out: the refusal carried `signOut: true`
+   * or was `machine_signed_out`. The brain signs itself out on it. False for
+   * an older refusal that carries no sign-out flag. Optional so values built
+   * before it read as false.
+   */
+  signOut?: boolean;
   /** Epoch ms at which the automatic repair stopped, or null while it may still run. */
   recoveryGaveUpAt: number | null;
 };
@@ -73,7 +87,7 @@ export function readThisMachineRefusal(
   health: SyncAccountDirectoryHealth | null | undefined,
 ): ThisMachineRefusal | null {
   const code = readAccountRefusalCode(health);
-  if (code !== "machine_revoked" && code !== "pairing_authentication_required") return null;
+  if (code !== "machine_revoked" && code !== "pairing_authentication_required" && code !== "machine_signed_out") return null;
   const revokedAt = typeof health?.revokedAt === "string" && Number.isFinite(Date.parse(health.revokedAt))
     ? health.revokedAt
     : null;
@@ -81,6 +95,7 @@ export function readThisMachineRefusal(
   return {
     code,
     revokedAt,
+    signOut: code === "machine_signed_out" || health?.signOut === true,
     recoveryGaveUpAt: typeof gaveUp === "number" && Number.isFinite(gaveUp) ? gaveUp : null,
   };
 }

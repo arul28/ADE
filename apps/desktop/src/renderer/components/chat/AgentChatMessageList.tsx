@@ -591,13 +591,21 @@ function SubagentAnswerUnsentNoticeRow({
   );
 }
 
+function quietTurnCardIsOwnSession(event: CodexTurnStalledEvent, sessionId: string | null | undefined): boolean {
+  const source = event.sourceSessionId?.trim();
+  return !source || source === sessionId?.trim();
+}
+
 function QuietTurnCard({
   event,
   sessionId,
+  turnEnded,
   onRecover,
 }: {
   event: CodexTurnStalledEvent;
   sessionId: string | null | undefined;
+  /** The turn this card is about is over: its recovery actions no longer apply. */
+  turnEnded: boolean;
   onRecover?: (args: AgentChatRecoverCodexTurnArgs) => Promise<AgentChatRecoverCodexTurnResult>;
 }) {
   const [pendingAction, setPendingAction] = useState<AgentChatRecoverCodexTurnArgs["action"] | null>(null);
@@ -650,8 +658,9 @@ function QuietTurnCard({
     return parts.join(" · ");
   })();
 
+  const actionsDisabled = !targetSessionId || !onRecover || pendingAction != null || turnEnded;
   const recover = useCallback(async (action: AgentChatRecoverCodexTurnArgs["action"]) => {
-    if (!targetSessionId || !onRecover || pendingAction) return;
+    if (!targetSessionId || !onRecover || pendingAction || turnEnded) return;
     setPendingAction(action);
     setErrorMessage(null);
     setResultMessage(null);
@@ -663,7 +672,7 @@ function QuietTurnCard({
     } finally {
       setPendingAction(null);
     }
-  }, [event.turnId, onRecover, pendingAction, resultLabels, targetSessionId]);
+  }, [event.turnId, onRecover, pendingAction, resultLabels, targetSessionId, turnEnded]);
 
   return (
     <div className="w-fit max-w-[var(--chat-content-width,52rem)] rounded-lg border border-amber-300/16 bg-amber-500/[0.055] px-3 py-2.5 font-sans text-[length:calc(var(--chat-font-size)*11/14)] text-amber-100/78">
@@ -692,7 +701,7 @@ function QuietTurnCard({
             <button
               key={option}
               type="button"
-              disabled={!targetSessionId || !onRecover || pendingAction != null}
+              disabled={actionsDisabled}
               className={cn(
                 "rounded-md border px-2.5 py-1 font-sans text-[length:calc(var(--chat-font-size)*10/14)] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/45 disabled:pointer-events-none disabled:opacity-45",
                 option === "restart_resume_thread"
@@ -723,7 +732,7 @@ function QuietTurnCard({
                 <button
                   key={option}
                   type="button"
-                  disabled={!targetSessionId || !onRecover || pendingAction != null}
+                  disabled={actionsDisabled}
                   className="rounded-md border border-amber-200/10 bg-transparent px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*9.5/14)] text-amber-100/55 transition-colors hover:border-amber-200/22 hover:bg-amber-300/[0.07] hover:text-amber-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/45 disabled:pointer-events-none disabled:opacity-45"
                   onClick={() => void recover(option)}
                 >
@@ -732,6 +741,11 @@ function QuietTurnCard({
               ))}
             </div>
           ) : null}
+        </div>
+      ) : null}
+      {turnEnded && !resultMessage ? (
+        <div className="mt-2 text-[length:calc(var(--chat-font-size)*10/14)] text-amber-100/48" role="status">
+          This turn ended.
         </div>
       ) : null}
       {resultMessage ? (
@@ -3954,6 +3968,9 @@ function renderEvent(
       <QuietTurnCard
         event={event}
         sessionId={options?.sessionId}
+        // `turnActive` is scoped to this row's turn. A card about another
+        // chat's turn (a subagent's) cannot be judged by this chat's turn.
+        turnEnded={!options?.turnActive && quietTurnCardIsOwnSession(event, options?.sessionId)}
         onRecover={options?.onQuietTurnRecovery}
       />
     );
@@ -4809,7 +4826,12 @@ function renderEvent(
           title={recovery?.kind === "capacity" ? "Model at capacity" : undefined}
           repeatCount={envelope.repeatCount ?? 1}
           disabled={Boolean(options?.sessionTurnActive)}
-          {...(freeModelsRefusal === "locked" ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } } : {})}
+          {...(freeModelsRefusal === "locked"
+            ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } }
+            : errorCategory === "budget"
+              // A send the spend cap refused (`agentChatService` refusedBySpendCap).
+              ? { action: { label: "Change spend cap", to: "/settings?tab=project-agents#budget-cap" } }
+              : {})}
           onRetry={options?.onRetryProviderFailure
             ? () => options.onRetryProviderFailure!(event.turnId ?? null)
             : undefined}

@@ -43,11 +43,12 @@ import {
   type CloudProvider,
   type CloudUpdateChannel,
   type CloudUpdateCheck,
-  type CloudWakeAdProof,
+  type CloudStartOptions,
 } from "./cloudProvider";
 import { cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import { markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LIFECYCLE_REQUEST_MS } from "../../../shared/wokenMachine";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -56,7 +57,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 /** A create returns once the computer is running, which takes tens of seconds. */
 const CREATE_TIMEOUT_MS = 5 * 60_000;
 /** Lifecycle calls answer once the computer reached its new state. */
-const LIFECYCLE_TIMEOUT_MS = 3 * 60_000;
+const LIFECYCLE_TIMEOUT_MS = CLOUD_LIFECYCLE_REQUEST_MS;
 const BACKUP_TIMEOUT_MS = 15 * 60_000;
 /** The server applies an exec's own timeout; this leaves room for its answer. */
 const EXEC_RESPONSE_GRACE_MS = 10_000;
@@ -95,6 +96,8 @@ export type CloudDeleteContext = {
   reason?: string;
   /** The lane the computer was made for stays, as a lane without a computer (`CloudLaneWithoutComputer`). */
   keepLane?: { branchRef: string | null } | null;
+  /** Delete only while the computer still rests from this rest (`backups.restedAt`); else 409 and nothing goes. */
+  onlyIfRestedAt?: number;
 };
 
 const BAD_RESPONSE = `${BRAND.CLOUD_NAME} answered with something ${BRAND.NAME} could not read.`;
@@ -311,6 +314,7 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
           who: context?.who ?? deps.deviceName?.() ?? null,
           reason: context?.reason ?? "user",
           ...(context?.keepLane ? { keepLane: { branchRef: context.keepLane.branchRef } } : {}),
+          ...(typeof context?.onlyIfRestedAt === "number" ? { onlyIfRestedAt: context.onlyIfRestedAt } : {}),
         },
       });
     },
@@ -356,9 +360,12 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       return statusOf(await request("POST", instancePath(id, "idle"), { body, timeoutMs: LIFECYCLE_TIMEOUT_MS }), "sleeping");
     },
 
-    async startInstance(id: string, options?: { origin?: "mcp"; adProof?: CloudWakeAdProof }): Promise<string> {
+    async startInstance(id: string, options?: CloudStartOptions): Promise<string> {
       // An outside agent's wake never carries a person's message.
-      const body = options?.origin === "mcp" ? { origin: "mcp" } : options?.adProof ? { adProof: options.adProof } : {};
+      const body = {
+        ...(options?.origin === "mcp" ? { origin: "mcp" } : options?.adProof ? { adProof: options.adProof } : {}),
+        ...(options?.cause ? { cause: options.cause } : {}),
+      };
       return statusOf(await request("POST", instancePath(id, "start"), { body, timeoutMs: LIFECYCLE_TIMEOUT_MS }), "running");
     },
 

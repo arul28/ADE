@@ -411,6 +411,7 @@ const MACHINE_PROJECT_METHOD_CAPABILITY = new Map<string, RemoteRuntimeMachinePr
   ["projects.removeIcon", "setIcon"],
   ["projects.inspectRemoval", "removeCopy"],
   ["projects.removeCopy", "removeCopy"],
+  ["projects.copySize", "copySize"],
   ["projects.accountList", "accountList"],
 ]);
 
@@ -425,6 +426,7 @@ const MACHINE_PROJECT_CAPABILITY_LABEL: Record<RemoteRuntimeMachineProjectCapabi
   listMyGitHubRepos: "listing GitHub repositories on the remote machine",
   setIcon: "changing project icons",
   removeCopy: "removing projects with their folders",
+  copySize: "measuring a project's size",
   accountList: "reading the account's project list",
 };
 

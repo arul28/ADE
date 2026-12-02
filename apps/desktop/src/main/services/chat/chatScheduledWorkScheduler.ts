@@ -1,4 +1,5 @@
-import { isKnownTimeZone, nextCronFireAt as nextChatScheduledCronFireAt } from "../../../shared/chatScheduledWork";
+import { nextCronFireAt as nextChatScheduledCronFireAt } from "../../../shared/chatScheduledWork";
+import { isKnownTimeZone } from "../../../shared/timeZones";
 import {
   AUTO_RESUME_SCHEDULED_WORK_SOURCE,
   UPDATE_RESUME_SCHEDULED_WORK_SOURCE,

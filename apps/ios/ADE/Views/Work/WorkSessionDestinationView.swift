@@ -476,6 +476,9 @@ struct WorkSessionDestinationView: View {
   @State var duoColumnWidth: CGFloat = 0
   @State var chatSummary: AgentChatSessionSummary?
   @State var chatSummaryRefreshGeneration = 0
+  /// The live model change (`SyncService.chatLiveModelChanges`) this view's
+  /// summary already holds: applied by the reconcile, or older than a fetch.
+  @State var appliedLiveModelChangeStamp = 0
   /// The last title another computer's roster gave this chat (see
   /// `followRemoteRosterTitle`).
   @State private var remoteRosterTitleSeen: String?
@@ -514,6 +517,8 @@ struct WorkSessionDestinationView: View {
   /// Tools menus (phone ⋯, Duo rail, iPad toolbar).
   @StateObject var toolsRelay = WorkChatToolsRelay()
   @State var localEchoMessages: [WorkLocalEchoMessage] = []
+  /// Picks held while a turn ran (`heldModelPick`).
+  @ObservedObject var heldPicks = WorkHeldModelPickStore.shared
   /// Post-send reconciliation runs behind the composer rather than in front of
   /// it, so `sending` can drop the moment the host accepts the message. Chained
   /// rather than fire-and-forget: two quick sends must not interleave two
@@ -969,6 +974,12 @@ struct WorkSessionDestinationView: View {
     return "\(laneId)|\(syncService.prsProjectionRevision)|\(githubKey)"
   }
 
+  /// This chat's turn runs now: the header's Sleep asks first without
+  /// waiting on the computer's status read, and picks wait for the next send.
+  var chatTurnRuns: Bool {
+    shouldSteerActiveTurn || liveTurnActiveHint == true
+  }
+
   /// Trailing nav-bar overflow menu for chat sessions: proof drawer plus lane
   /// shortcuts when the session is lane-backed.
   @ViewBuilder
@@ -976,7 +987,7 @@ struct WorkSessionDestinationView: View {
     HStack(spacing: 8) {
       // An ADE Cloud chat's computer: asleep, waking or awake. Shown before
       // the chat's row loads too (an asleep chat with nothing cached).
-      CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey)
+      CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, turnRunning: chatTurnRuns)
       if let session, isChatSession(session) {
         if currentSideChatSessionId != nil {
           WorkSideChatHeaderButton { openSideChatPanel() }
@@ -989,7 +1000,7 @@ struct WorkSessionDestinationView: View {
   /// The same three parts as the ⋯, as rail buttons (the Duo's outer display).
   @ViewBuilder
   var sessionRailControls: some View {
-    CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true)
+    CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true, turnRunning: chatTurnRuns)
     if let session, isChatSession(session) {
       WorkChatRailButtons(
         model: headerMenuModel(session),
@@ -2070,6 +2081,9 @@ struct WorkSessionDestinationView: View {
         }
         if chatSummary == nil {
           chatSummary = initialChatSummary
+          // A model change heard on an earlier visit is not news to this one:
+          // the chat opens on its summary, and only a later change applies.
+          appliedLiveModelChangeStamp = syncService.chatLiveModelChanges[sessionId]?.stamp ?? 0
         }
         if lastKnownChatSummary == nil {
           lastKnownChatSummary = initialChatSummary
@@ -2214,6 +2228,12 @@ struct WorkSessionDestinationView: View {
       }
       .onReceive(remoteRosterTitlePublisher) { title in
         followRemoteRosterTitle(title)
+      }
+      // A model change heard live shows at once. The summary is then read
+      // once, for what a model change takes with it (Fast, the preset).
+      .onReceive(syncService.chatLiveModelChangeHeard.filter { [sessionId] in $0 == sessionId }) { _ in
+        reconcileChatSummaryModeFromCacheIfNeeded()
+        Task { await refreshChatSummaryFromHost() }
       }
       // One subscription while the chat has no row; it ends with the first row.
       .task(id: RemoteRosterRowWait(sessionId: sessionId, machineKey: remoteRosterRowMachineKey, waiting: session == nil)) {
@@ -2710,7 +2730,7 @@ struct WorkSessionDestinationView: View {
       restoreCancelledQueueAction = nil
     }
     var summaryContext = WorkChatSummaryRenderContext(
-      composerChatSummary,
+      workSummaryShowingHeldPick(composerChatSummary, heldModelPick(for: sessionId)),
       parentTitle: composerChatSummary?.orchestrationParentSessionId.flatMap { parentId in
         syncService.chatSummaryCache[parentId]?.title
       }
@@ -3061,10 +3081,22 @@ struct WorkSessionDestinationView: View {
   /// patched cache via `composerChatSummary`, so nothing to do here.
   @MainActor
   func reconcileChatSummaryModeFromCacheIfNeeded() {
-    guard var current = chatSummary,
-          let cached = syncService.chatSummaryCache[sessionId],
+    guard var current = chatSummary else { return }
+    // A model or effort changed on another client, with no turn to refetch
+    // the summary. Each change applies once, so neither a stale cache nor an
+    // old change can undo a newer fetch. A pick held for the next send is not
+    // in the summary; it overlays it (`workSummaryShowingHeldPick`).
+    if let change = syncService.chatLiveModelChanges[sessionId],
+       change.stamp != appliedLiveModelChangeStamp {
+      appliedLiveModelChangeStamp = change.stamp
+      current.applyModelChange(change)
+    }
+    guard let cached = syncService.chatSummaryCache[sessionId],
           cached.sessionId == current.sessionId
-    else { return }
+    else {
+      if current != chatSummary { chatSummary = current }
+      return
+    }
     current.mergeModeFields(from: cached)
     // The host renames Claude chats shortly after the first turn; that title
     // rides a `session_meta_updated` event that SyncService folds into the
@@ -3167,6 +3199,9 @@ struct WorkSessionDestinationView: View {
   func refreshChatSummaryFromHost() async {
     chatSummaryRefreshGeneration &+= 1
     let refreshGeneration = chatSummaryRefreshGeneration
+    // A model change heard before this read is in its answer; one heard
+    // while it ran is laid over the answer (`settlingLiveModelChange`).
+    let liveModelChangeStampAtStart = syncService.chatLiveModelChanges[sessionId]?.stamp ?? 0
     if chatSummary == nil, let cached = syncService.chatSummaryCache[sessionId] {
       chatSummary = cached
     }
@@ -3187,7 +3222,10 @@ struct WorkSessionDestinationView: View {
        let rawSummary = try? await syncService.fetchChatSummary(sessionId: sessionId) {
       guard refreshGeneration == chatSummaryRefreshGeneration else { return }
       // A fetch that started before the brain cleared the move still carries it.
-      let fetchedSummary = syncService.withCrossMachineHandoffClearApplied(rawSummary)
+      let fetchedSummary = settlingLiveModelChange(
+        heardAfter: liveModelChangeStampAtStart,
+        over: syncService.withCrossMachineHandoffClearApplied(rawSummary)
+      )
       if chatSummary != fetchedSummary {
         chatSummary = fetchedSummary
       }
@@ -3207,12 +3245,33 @@ struct WorkSessionDestinationView: View {
           let rawFallback = summaries.first(where: { $0.sessionId == sessionId })
     else { return }
     guard refreshGeneration == chatSummaryRefreshGeneration else { return }
-    let fallbackSummary = syncService.withCrossMachineHandoffClearApplied(rawFallback)
+    let fallbackSummary = settlingLiveModelChange(
+      heardAfter: liveModelChangeStampAtStart,
+      over: syncService.withCrossMachineHandoffClearApplied(rawFallback)
+    )
 
     if chatSummary != fallbackSummary {
       chatSummary = fallbackSummary
     }
     syncService.cacheChatSummary(fallbackSummary)
+  }
+
+  /// A summary read's answer, with the model change heard while the read ran
+  /// laid over it: that change is as new as the answer or newer, and the
+  /// per-frame reconcile may have applied it to the summary this answer
+  /// replaces. Every change heard up to now then counts as held.
+  @MainActor
+  func settlingLiveModelChange(
+    heardAfter stampAtStart: Int,
+    over answer: AgentChatSessionSummary
+  ) -> AgentChatSessionSummary {
+    var settled = answer
+    let change = syncService.chatLiveModelChanges[sessionId]
+    if let change, change.stamp > stampAtStart {
+      settled.applyModelChange(change)
+    }
+    appliedLiveModelChangeStamp = max(appliedLiveModelChangeStamp, change?.stamp ?? 0)
+    return settled
   }
 
   /// Re-read this session's row from the phone's local replicated DB. Cheap
@@ -4480,6 +4539,9 @@ struct WorkChatGlassHeader<TrailingControls: View>: View {
     .padding(.horizontal, 16)
     .padding(.vertical, 4)
     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    // Stops growing where the pills and the prompt box stop, so the largest
+    // text sizes keep a title that fits beside the back button.
+    .dynamicTypeSize(...workComposerMaxDynamicType)
     .workChatGlass(in: Capsule(style: .continuous))
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)

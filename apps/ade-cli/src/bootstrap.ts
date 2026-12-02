@@ -211,6 +211,7 @@ import {
   type UsageTrackingHost,
 } from "../../desktop/src/main/services/usage/usageTrackingService";
 import { createBudgetCapService } from "../../desktop/src/main/services/usage/budgetCapService";
+import { installedSpendCapAccount } from "../../desktop/src/main/services/usage/spendCapAccount";
 import { getSharedTurnUsageLedger } from "../../desktop/src/main/services/usage/turnUsageLedger";
 import {
   attachSharedUsageResearchUploader,
@@ -253,6 +254,7 @@ import { addFeatureFoundSink, createFeatureFoundRecorder } from "../../desktop/s
 import {
   captureAutomationRunOnChangedAnalytics,
   captureChatAccountSwitchedAnalytics,
+  captureFallbackChainAnalytics,
   captureNewLaneLaunchAnalytics,
   capturePendingInputDismissedAnalytics,
   captureSessionImportAnalytics,
@@ -398,10 +400,13 @@ import type { AndroidEmulatorServiceApi } from "../../desktop/src/shared/types/a
 import { createAutomationService, dispatchLaneAutomation } from "../../desktop/src/main/services/automations/automationService";
 import { createAutomationPlannerService } from "../../desktop/src/main/services/automations/automationPlannerService";
 import {
+  cloudPhoneHolder,
+  watchCloudPhoneHolder,
   createAutomationAdeActionLookup,
   getAdeActionDomainServices,
   requestSessionAttentionForRuntime,
 } from "../../desktop/src/main/services/adeActions/registry";
+import { createSessionToolUseRecord, hostDesktopKind, type SessionToolUseRecord } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
 import { createLaneWorktreeLockService, LaneWorktreeLockedError, type LaneWorktreeLockService } from "../../desktop/src/main/services/lanes/laneWorktreeLockService";
 import {
   createDefaultBranchAutoPullService,
@@ -452,6 +457,7 @@ import {
   noteCliTurnEndedForMcp,
   notePrChangesForMcp,
   notePrEventForMcp,
+  noteChatProofForMcp,
   registerMcpChatSource,
   findTurnFinalReply,
 } from "./services/remoteMcp/remoteMcpEventHub";
@@ -669,6 +675,8 @@ export type AdeRuntime = {
   userBrowserAttachService?: UserBrowserAttachService | null;
   /** Read-only Work tools-pane state for iOS and the hosted web client. */
   workToolsStateService?: WorkToolsStateService | null;
+  /** Which tools each session uses now (`sessionToolUseRecord.ts`): the rows' and headers' marks. */
+  sessionToolUse?: SessionToolUseRecord | null;
   /**
    * The local desktop app said hello: re-check that its bridge answers, so
    * recording, demo videos and scene previews use it straight away.
@@ -1664,6 +1672,27 @@ export async function createAdeRuntime(args: {
         pushPublisherForPtySignals?.handleSessionSettled(projectId, event.sessionId);
       }
     });
+    // Which tools each session uses now (`sessionToolUseRecord.ts`): the marks
+    // on its row (pushed as a session change) and on its chat header (pushed
+    // as the chat's meta update, once the chat service exists).
+    const notifyChatToolUse: { current: ((sessionId: string) => void) | null } = { current: null };
+    const sessionToolUse = createSessionToolUseRecord({
+      logger,
+      onChanged: (sessionIds) => {
+        for (const sessionId of sessionIds) {
+          // A hold names a chat of any project on this brain (the cloud iPhone is the machine's).
+          if (!sessionService.get(sessionId)) continue;
+          sessionService.notifyChanged(sessionId);
+          notifyChatToolUse.current?.(sessionId);
+        }
+      },
+    });
+    sessionToolUse.setHoldSource("cloud-iphone", () => {
+      const holder = cloudPhoneHolder();
+      return holder ? [{ sessionId: holder.chatSessionId, tool: "cloud-iphone" as const, since: holder.since }] : [];
+    });
+    // A phone call from any project's chat may move the holder off one of this project's rows.
+    teardown.push(watchCloudPhoneHolder(() => sessionToolUse.refreshHolds()));
     const processRegistry = createProcessRegistryService({
       db,
       logger,
@@ -1897,6 +1926,10 @@ export async function createAdeRuntime(args: {
       newLaneSettings,
     });
 
+    // The spend cap (budgetCapService.ts), made further down; the chat
+    // service's send check and the account sync below reach it late-bound.
+    let spendCapServiceRef: ReturnType<typeof createBudgetCapService> | null = null;
+
     // Automation rules follow the account too: rows per rule under the
     // repository, each run only by its home computer. Rules already in
     // `.ade/local.yaml` move once the store has synced (so another computer's
@@ -1930,6 +1963,8 @@ export async function createAdeRuntime(args: {
               // (write-if-absent), and the old per-computer new-lane choices.
               projectConfigService.moveSettingsToAccount();
               newLaneSettings.adoptLegacySettings();
+              // The old spend cap in `.ade/local.yaml` moves to the account once.
+              spendCapServiceRef?.moveLocalCapToAccount();
             }
             const moved = projectConfigService.migrateAutomationRulesToAccount();
             const settled = projectConfigService.reconcileAutomationRules({ confirmed: confirmed && moved.moved === 0 });
@@ -2210,6 +2245,13 @@ export async function createAdeRuntime(args: {
       diskPressureMonitor,
       // An ADE Cloud computer that the server deletes now opens no new terminal (`cloudDeleteFreeze.ts`).
       ...(isAdeCloudComputer() ? { launchRefusal: () => cloudDeleteFreezeRefusal() } : {}),
+      // The spend cap warns a CLI (it can't be stopped mid-turn); late-bound, made below.
+      launchSpendNotice: async ({ provider }) => {
+        const decision = await spendCapServiceRef?.checkSpendCap({ surface: "cli", provider });
+        return decision && decision.action !== "allow" && decision.message
+          ? `${decision.message} CLI sessions are warned, not stopped.`
+          : null;
+      },
       onSessionEnded: (event) => {
         void sessionDeltaService.computeSessionDelta(event.sessionId).catch((error) => {
           logger.warn("runtime.session_delta_compute_failed", {
@@ -2456,7 +2498,13 @@ export async function createAdeRuntime(args: {
       projectId,
       projectRoot,
       logger,
-      onEvent: (event) => pushEvent("runtime", { type: "computer_use_event", event }),
+      onEvent: (event) => {
+        pushEvent("runtime", { type: "computer_use_event", event });
+        // DAEX MCP Events: a picture or video filed in a chat is `chat.proof` (the hub keeps only chat-owned proof).
+        if (event.type !== "artifact-ingested") return;
+        const [artifact] = computerUseArtifactBrokerService.listArtifacts({ artifactId: event.artifactId, limit: 1 });
+        if (artifact) noteChatProofForMcp(mcpProjectId, artifact);
+      },
     });
     /**
      * Apple device settings are per computer (Settings › This computer › Apple
@@ -3051,6 +3099,25 @@ export async function createAdeRuntime(args: {
     // Read-only view of the Work tools pane for iOS and the hosted web client.
     // Built here because it is the first point where BOTH of its sources exist:
     // the in-process App Control service and the desktop browser bridge.
+    // The tools a session holds past its turn: a device lease, the screen's input lease.
+    if (iosSimulatorService) {
+      sessionToolUse.setHoldSource("ios-simulator", () =>
+        iosSimulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt, target }) => ({ sessionId: chat, tool: "ios-simulator" as const, since: acquiredAt, target })));
+    }
+    if (androidEmulatorService) {
+      sessionToolUse.setHoldSource("android-emulator", () =>
+        androidEmulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt, target }) => ({ sessionId: chat, tool: "android-emulator" as const, since: acquiredAt, target })));
+    }
+    if (macDesktopService) {
+      const desktopKind = hostDesktopKind();
+      sessionToolUse.setHoldSource("desktop", () =>
+        macDesktopService.agentLeaseHolders().map((sessionId) => ({ sessionId, tool: "desktop" as const, desktopKind })));
+      // A lease the person took back, one that lapsed on a read, or a screen that went away.
+      const unsubscribeToolHolds = macDesktopService.subscribe((event) => {
+        if (event.type === "lease-changed" || event.type === "display-destroyed") sessionToolUse.refreshHolds();
+      });
+      teardown.push(() => unsubscribeToolHolds());
+    }
     const workToolsStateService = createWorkToolsStateService({
       projectRoot,
       // Deliberately `getStatusForRuntime`, not `getStatus`: the aggregator
@@ -3350,6 +3417,8 @@ export async function createAdeRuntime(args: {
     let linearAgentRuntime: LinearAgentRuntime | null = null;
     if (resolvedArgs.chatRuntime === "agent") {
       agentChatService = createAgentChatService({
+        mcpHubProjectId: mcpProjectId,
+        sessionToolUse,
         listActivePrWatches: () => headlessLinearServices.prService.chatWatchStore.activeBySession(),
         machineAdeHome: resolveMachineAdeLayout().adeDir,
         // One value per machine: this brain decides its own resumes.
@@ -3415,6 +3484,12 @@ export async function createAdeRuntime(args: {
         issueTrackerService,
         prService: headlessLinearServices.prService,
         diskPressureMonitor,
+        // The spend cap, asked before a send starts a turn (budgetCapService.checkSpendCap).
+        spendCapGate: async (gate) => spendCapServiceRef
+          ? await spendCapServiceRef.checkSpendCap(gate)
+          : { action: "allow", message: null, noticeKey: null, capSource: "none" },
+        // The CTO's getBudgetStatus tool reads the same caps and spend.
+        getBudgetService: () => spendCapServiceRef,
         // An ADE Cloud computer that the server deletes now takes no new turn (`cloudDeleteFreeze.ts`).
         ...(isAdeCloudComputer() ? { turnStartRefusal: () => cloudDeleteFreezeRefusal() } : {}),
         // A scheduled wake on an ADE Cloud computer that just started: when the chat's provider isn't
@@ -3664,6 +3739,13 @@ export async function createAdeRuntime(args: {
           surface: "api",
           provider,
         }),
+        onFallbackChainOutcome: ({ action, outcome, provider }) => captureFallbackChainAnalytics({
+          analytics: productAnalyticsService,
+          surface: "api",
+          action: action === "set" ? "fallback_chain_set" : "fallback_chain_moved",
+          outcome,
+          provider,
+        }),
         onSessionEnded: (event) => {
           pushEvent("runtime", { type: "agent_chat_session_ended", ...event });
         },
@@ -3675,6 +3757,14 @@ export async function createAdeRuntime(args: {
     }
     agentChatServiceHolder.current = agentChatService;
     if (agentChatService) {
+      // The headless chat service (no agent runtime) has neither: it runs no
+      // chat, so nothing shares a process and no header waits on a push.
+      const toolUseChats: Partial<Pick<typeof agentChatService, "publishToolUse" | "toolCallerIsAmbiguous">> = agentChatService;
+      const publishToolUse = typeof toolUseChats.publishToolUse === "function" ? toolUseChats.publishToolUse : null;
+      const toolCallerIsAmbiguous = typeof toolUseChats.toolCallerIsAmbiguous === "function" ? toolUseChats.toolCallerIsAmbiguous : null;
+      notifyChatToolUse.current = publishToolUse;
+      // Chats that share an agent process (Kimi, Grok, Devin, Antigravity on one lane) show no marks.
+      sessionToolUse.setCallerGuard(toolCallerIsAmbiguous);
       // A restored deleted lane takes back the chats its delete kept.
       const restoreChats = agentChatService;
       laneService.setOnDeletedLaneRestored((args) => restoreChats.reopenDeletedChatsWithLane(args));
@@ -4794,7 +4884,43 @@ export async function createAdeRuntime(args: {
       logger,
       projectConfigService,
       usageTrackingService,
+      projectRoot,
+      // The account's cap (repository and all-projects rows) and its counted
+      // dollars; signed out, or a folder with no GitHub origin, keeps this
+      // computer's cap in `.ade/local.yaml`.
+      account: accountSettingsStore
+        ? {
+            readSetting: (scope, key) => accountSettingsStore.get(scope, key),
+            writeSetting: (scope, key, value) => accountSettingsStore.set(scope, key, value),
+            signedIn: () => accountAuthService.getStatus().signedIn,
+            accountUserId: () => accountAuthService.getStatus().userId ?? null,
+            repositoryKeys: ctoRepoKeys,
+            spend: installedSpendCapAccount,
+            computerName: () => os.hostname().replace(/\.local$/i, ""),
+            machineKey: () => {
+              try {
+                return cloudRelayStore.getMachineIdentity().machineKey;
+              } catch (error) {
+                logger.warn("budgetCap.machine_key_failed", { error: error instanceof Error ? error.message : String(error) });
+                return null;
+              }
+            },
+          }
+        : null,
+      ledger: getSharedTurnUsageLedger(resolveMachineAdeLayout().adeDir, logger).store,
     });
+    spendCapServiceRef = budgetCapService;
+    // The rules' sync above moves the old cap once the account answered; it
+    // may have answered before this service existed, so ask once more here.
+    if (accountSettingsStore) {
+      void accountSettingsStore.sync()
+        .then((status) => {
+          if (status === "ready") budgetCapService.moveLocalCapToAccount();
+        })
+        .catch((error: unknown) => {
+          logger.warn("budgetCap.account_sync_failed", { error: error instanceof Error ? error.message : String(error) });
+        });
+    }
     // Cloud tunnel relay (phone → Cloudflare DO → this brain). The store
     // instance is shared with the sync service so the relay candidate in
     // pairingConnectInfo and the tunnel client use one machine identity.
@@ -4833,6 +4959,7 @@ export async function createAdeRuntime(args: {
       const { createSyncService } = await import("./services/sync/syncService");
       syncService = createSyncService({
         db,
+        sessionToolUse,
         usageTrackingService,
         jevService,
         getProxyService: () => getProxyService(),
@@ -5012,7 +5139,7 @@ export async function createAdeRuntime(args: {
         if (link.machineId) return ctoCrossMachine?.peekRemoteChat?.(link.machineId, link.sessionId) ?? null;
         // The row with its chat's live state: a stored chat row reads "running"
         // between turns, so only the projection can say it came to rest.
-        const row = await getSessionWithChatProjection({ sessionService, ptyService, agentChatService, logger }, link.sessionId);
+        const row = await getSessionWithChatProjection({ sessionService, ptyService, agentChatService, sessionToolUse, logger }, link.sessionId);
         if (!row) return null;
         return { done: isTerminalSessionDone(row), restedAt: sessionRestedAt(row), statusLine: row.statusNote?.trim() || null };
       },
@@ -5130,6 +5257,7 @@ export async function createAdeRuntime(args: {
       builtInBrowserService: builtInBrowserBridge,
       userBrowserAttachService,
       workToolsStateService,
+      sessionToolUse,
       noteDesktopAppConnected: () => {
         // A probe already in flight may have started before this desktop was
         // listening, so ask again once it settles.

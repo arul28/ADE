@@ -67,6 +67,11 @@ import { createDiskPressureMonitor, type DiskPressureMonitor, type DiskPressureS
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripHostOnlyChatMetadata } from "../../../shared/chatAutoResume";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../../../shared/chatFallbackChain";
 import { IPC } from "../../../shared/ipc";
 import {
   editorTargetDefinition,
@@ -410,6 +415,9 @@ import type {
   AdeAccountLocalMachineIdentity,
   AdeAccountMachine,
   AdeAccountMachineRemovalResult,
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
   MachineConnectionRoutes,
   AdeAccountMachinesResult,
   AdeAccountMachinePairResult,
@@ -1077,7 +1085,7 @@ import {
   type BrowserLoginImportService,
 } from "../builtInBrowser/loginImport";
 import { ipcHandlerTimeoutMs, PROJECT_ACCOUNT_LIST_TIMEOUT_MS, readRuntimeActionRequest } from "./ipcTimeouts";
-import { readGlobalState, writeGlobalState, reorderRecentProjects, setRecentProjectPinned, recentProjectKey, addRecentProjectsWithoutEviction } from "../state/globalState";
+import { readGlobalState, readGlobalStateForUpdate, writeGlobalState, reorderRecentProjects, setRecentProjectPinned, recentProjectKey, addRecentProjectsWithoutEviction } from "../state/globalState";
 import { discoverOnboardingProjects, listOnboardingProjectChats } from "../onboarding/onboardingDiscoveryClient";
 import { resolveOnboardingFolder } from "../onboarding/onboardingProjectDiscovery";
 import type { RecentProject } from "../state/globalState";
@@ -1089,6 +1097,8 @@ import {
   getSharedAccountAuthService,
   setSharedAccountRefreshBroker,
 } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
+import { readLocalAccountMachineKey } from "../../../../../ade-cli/src/services/account/accountMachineSignOut";
+import { setCloudApiMachineIdentity } from "../../../shared/cloudApiClient";
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
 import type { PushRelayClient } from "../../../../../ade-cli/src/services/push/pushRelayClient";
@@ -1146,8 +1156,10 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
   StorageSnapshot,
 } from "../../../shared/types/storage";
+import { measureProjectCopySize } from "../storage/projectCopySize";
 import type { createBudgetCapService } from "../usage/budgetCapService";
 import type { createSyncHostService } from "../sync/syncHostService";
 import type { createSyncService } from "../sync/syncService";
@@ -1158,7 +1170,7 @@ import {
 } from "../lanes/laneListSnapshotService";
 import type { AdeProjectService } from "../projects/adeProjectService";
 import type { ConfigReloadService } from "../projects/configReloadService";
-import type { createProjectScaffoldService } from "../projects/projectScaffoldService";
+import { projectCloneFailureKind, type createProjectScaffoldService, type ProjectCloneFailureKind } from "../projects/projectScaffoldService";
 import type { createAdeCliService } from "../cli/adeCliService";
 import { getErrorMessage, isPathEscapeError, isRecord, nowIso, resolvePathWithinRoot } from "../shared/utils";
 import { withDeadline, withTimeout } from "../shared/withTimeout";
@@ -2019,6 +2031,7 @@ export function registerIpc({
     | "setAttentionSessionMuted"
     | "listAttentionDevices"
     | "putAttentionDevicePreferences"
+    | "renameAttentionDevice"
     | "putAttentionProjectPreferences"
   > | null;
 }) {
@@ -2451,6 +2464,9 @@ export function registerIpc({
         customName: "[redacted]",
       };
     }
+    if (channel === IPC.attentionRenameDevice) {
+      return { ...record, customName: "[redacted]" };
+    }
     if (channel === IPC.accountGetLocalMachineIdentity) {
       return {
         ...record,
@@ -2458,7 +2474,12 @@ export function registerIpc({
         deviceId: "[redacted]",
       };
     }
-    if (channel === IPC.accountRemoveMachine) {
+    if (
+      channel === IPC.accountRemoveMachine
+      || channel === IPC.accountForgetMachine
+      || channel === IPC.accountUnforgetMachine
+      || channel === IPC.accountRemoveThisComputer
+    ) {
       return {
         ...record,
         machineKey: "[redacted]",
@@ -3536,6 +3557,20 @@ export function registerIpc({
       return attentionAccountCoordinator.putDevicePreferences(
         request.deviceId,
         request.preferences,
+        request.accountOwnerId,
+      );
+    },
+  );
+
+  handle(
+    IPC.attentionRenameDevice,
+    async (_event, input: unknown) => {
+      const request = input && typeof input === "object" && !Array.isArray(input)
+        ? input as { accountOwnerId?: unknown; deviceId?: unknown; customName?: unknown }
+        : {};
+      return attentionAccountCoordinator.renameDevice(
+        request.deviceId,
+        request.customName,
         request.accountOwnerId,
       );
     },
@@ -4956,7 +4991,9 @@ export function registerIpc({
   handle(IPC.projectListThisComputer, async (): Promise<RecentProjectSummary[] | null> => {
     const pool = localRuntimeConnectionPool;
     if (!pool || pool.getStatus().connectionState !== "connected") return null;
-    const records = await pool.projects().catch((error: unknown) => {
+    // Bounded well under the 30 s IPC timer, so a busy brain answers `null`
+    // (Home keeps its last catalog) instead of an IPC timeout.
+    const records = await pool.projects({ timeoutMs: 10_000 }).catch((error: unknown) => {
       // Home keeps its last catalog; it reads again on its next open.
       getCtx().logger.warn("project.list_this_computer_failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -5167,6 +5204,29 @@ export function registerIpc({
     },
   );
 
+  // How often a clone (onboarding's first step for many people) works, and
+  // why it fails, in a closed set. Nothing about the repository or the folder.
+  // The 1 h dedupe bounds a retry loop to 24 events per key per day.
+  const captureProjectClone = (outcome: "completed" | "failed", failureKind?: ProjectCloneFailureKind) => {
+    try {
+      productAnalyticsService?.capture({
+        event: "ade_feature_used",
+        surface: "desktop",
+        properties: {
+          feature: "projects",
+          action: "project_clone",
+          outcome,
+          ...(failureKind ? { failure_kind: failureKind } : {}),
+        },
+        projectId: null,
+        dedupeKey: `project_clone:${outcome}:${failureKind ?? ""}`,
+        minimumIntervalMs: 60 * 60 * 1_000,
+      });
+    } catch {
+      // Counting a clone must never change its result.
+    }
+  };
+
   handle(
     IPC.projectClone,
     async (_event, arg: CloneProjectInput): Promise<CloneProjectResult> => {
@@ -5188,8 +5248,10 @@ export function registerIpc({
           ...(name ? { name } : {}),
         }, { reuseExistingCheckout: true });
       } catch (error) {
+        captureProjectClone("failed", projectCloneFailureKind(error));
         return surfaceCodedError(error);
       }
+      captureProjectClone("completed");
       // A new copy is one of this computer's projects at once, as a clone on
       // another machine joins that machine's list: the tab bar and the Add
       // project form see it without a separate open. The reopen-on-launch
@@ -5323,6 +5385,33 @@ export function registerIpc({
     const rootPath = typeof arg?.rootPath === "string" ? arg.rootPath.trim() : "";
     if (!rootPath) throw new Error("Project path is required.");
     return await projectRemoval.inspect(rootPath);
+  });
+
+  // One copy's size on this computer (Settings › Projects), measured with the
+  // project closed. Only a folder this computer knows as a project. The brain
+  // measures a project it registered (`projects.copySize`), off this process;
+  // a recent it does not list, or no brain, is measured here.
+  handle(IPC.projectGetCopySize, async (_event, arg: { rootPath?: string }): Promise<StorageCopySize> => {
+    const given = typeof arg?.rootPath === "string" && arg.rootPath.trim() ? path.resolve(arg.rootPath.trim()) : "";
+    if (!given) throw new Error("Project path is required.");
+    const registry = (localProjectRegistryForAuthorization ??= new ProjectRegistry());
+    const registered = registry.findAtRootPath(given);
+    const known = registered?.rootPath
+      ?? listLocalRecentProjectSummaries().find((project) => pathsEqual(path.resolve(project.rootPath), given))?.rootPath
+      ?? null;
+    if (!known) {
+      getCtx().logger.warn("project.copy_size_refused", { reason: "unknown_project" });
+      throw new AdeExpectedError(`${BRAND.NAME} doesn't know that project on this computer.`, "user");
+    }
+    const pool = localRuntimeConnectionPool;
+    if (pool && registered) {
+      try {
+        return await pool.callSync<StorageCopySize>("projects.copySize", { projectId: registered.projectId }, { timeoutMs: 30_000 });
+      } catch (error) {
+        getCtx().logger.warn("project.copy_size_brain_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return await measureProjectCopySize(known);
   });
 
   handle(
@@ -5552,8 +5641,12 @@ export function registerIpc({
   });
   handle(IPC.projectMoveStatus, async (_event, arg: { projectRoot?: unknown }) => {
     if (!projectMoveController) return null;
-    const { root, controller } = projectMoveRoot(arg?.projectRoot);
-    return controller.status(root);
+    // A status read, not an action: a project this computer does not know
+    // (a remote tab, a folder since removed) has no move to report.
+    const requested = typeof arg?.projectRoot === "string" ? arg.projectRoot.trim() : "";
+    const root = requested ? resolveRequestedProjectRoot(requested) : null;
+    if (!root) return null;
+    return projectMoveController.status(root);
   });
   handle(IPC.projectMoveAttention, async () => projectMoveController?.attention() ?? { records: [], nextReminderAt: null });
   handle(IPC.projectMoveCleanup, async (_event, arg: ProjectMoveCleanupArgs) => {
@@ -10266,6 +10359,22 @@ export function registerIpc({
   );
 
   handle(
+    IPC.agentChatGetFallbackChain,
+    async (_event, arg: AgentChatGetFallbackChainArgs): Promise<AgentChatFallbackChainView> => {
+      const ctx = ensureAgentChatContext();
+      return ctx.agentChatService.getFallbackChain(arg);
+    },
+  );
+
+  handle(
+    IPC.agentChatSetFallbackChain,
+    async (_event, arg: AgentChatSetFallbackChainArgs): Promise<AgentChatFallbackChainView> => {
+      const ctx = ensureAgentChatContext();
+      return ctx.agentChatService.setFallbackChain(withoutRendererRuntimeActor(arg));
+    },
+  );
+
+  handle(
     IPC.agentChatSetScheduledWorkPaused,
     async (_event, arg: AgentChatSetScheduledWorkPausedArgs): Promise<AgentChatSetScheduledWorkPausedResult> => {
       const ctx = ensureAgentChatContext();
@@ -12993,11 +13102,26 @@ export function registerIpc({
         minimumIntervalMs: 60 * 60 * 1_000,
       });
     },
+    // Forget, Show again and Sign out and remove: the same funnel and hour.
+    recordMachineAccountAction: (action, outcome) => {
+      productAnalyticsService?.capture({
+        event: "ade_feature_used",
+        surface: "desktop",
+        properties: { feature: "connections", action, outcome },
+        projectId: null,
+        dedupeKey: `${action}:${outcome}`,
+        minimumIntervalMs: 60 * 60 * 1_000,
+      });
+    },
+    getLocalMachineKey: () => runtimeBridge.getLocalMachineIdentity().machineKey,
     logger: {
       info: (message, meta) => getCtx().logger.info(message, meta),
       warn: (message, meta) => getCtx().logger.warn(message, meta),
     },
   });
+  // DAEX Cloud calls from this app name this computer (`X-ADE-Machine-Key`), so
+  // a computer removed from the account is told so. The brain signs it out.
+  setCloudApiMachineIdentity({ machineKey: () => readLocalAccountMachineKey() });
   accountRollupFetcher = createAccountRollupFetcher({
     listMachines: () => accountBridge.listMachines(),
     resolveTargetIdForMachineKey: runtimeBridge.resolveTargetIdForMachineKey,
@@ -13613,7 +13737,29 @@ export function registerIpc({
     onCaptureError: (error) => getCtx().logger.warn("account.sign_in_analytics_failed", {
       errorKind: error instanceof Error ? error.name : "unknown",
     }),
+    pending: {
+      save: (source) => {
+        const state = readGlobalStateForUpdate(globalStatePath);
+        writeGlobalState(globalStatePath, {
+          ...state,
+          pendingAccountSignIn: { source, startedAt: new Date().toISOString() },
+        });
+      },
+      clear: () => {
+        const state = readGlobalStateForUpdate(globalStatePath);
+        if (!state.pendingAccountSignIn) return;
+        const { pendingAccountSignIn: _ended, ...rest } = state;
+        writeGlobalState(globalStatePath, rest);
+      },
+    },
   });
+  {
+    // A sign-in the last launch left open: the app quit while it waited.
+    const leftOpen = readGlobalState(globalStatePath).pendingAccountSignIn;
+    if (leftOpen) {
+      accountSignInAnalytics.abandonedLastLaunch(leftOpen.source === "device_code" ? "device_code" : "browser");
+    }
+  }
 
   handle(IPC.accountStartLogin, async (): Promise<AdeAccountLoginStart> => {
     try {
@@ -13799,6 +13945,30 @@ export function registerIpc({
       arg: { machineKey?: string },
     ): Promise<AdeAccountMachineRemovalResult> => {
       return await accountBridge.removeMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  // "Forget" and "Show again" are account-wide: one account call, no pin.
+  handle(
+    IPC.accountForgetMachine,
+    async (_event, arg: { machineKey?: string }): Promise<AdeAccountMachineForgetResult> => {
+      return await accountBridge.forgetMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  handle(
+    IPC.accountUnforgetMachine,
+    async (_event, arg: { machineKey?: string }): Promise<AdeAccountMachineUnforgetResult> => {
+      return await accountBridge.unforgetMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  // "Sign out and remove" on THIS computer: its own account removal, then a
+  // local sign-out. This computer only, by definition, so no pin.
+  handle(
+    IPC.accountRemoveThisComputer,
+    async (): Promise<AdeAccountThisComputerRemovalResult> => {
+      return await accountBridge.removeThisComputer();
     },
   );
 

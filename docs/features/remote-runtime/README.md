@@ -256,7 +256,10 @@ the tab back to another checkout; only a repo that lives nowhere else closes.
 
 1. **Connections › Machines** lists same-account machines, plus Bonjour and
    Tailscale discovery (this machine's own advertisement removed, routes for one
-   machine merged). Discovery also runs at launch and on wake.
+   machine merged). Discovery also runs at launch and on wake. Its **Remove
+   from account…** signs a machine out and **Forget…** only hides it; see
+   `docs/features/sync-and-multi-device/README.md` › Remove from account and
+   Forget.
 2. **Same-account connect** dials the directory-verified Relay; when the row
    carries the host's Ed25519 `pubkey`, adoption may also use Tailscale and LAN
    with sealed `ade-adopt-v1`
@@ -534,7 +537,11 @@ Each machine connection measures itself; nothing is global.
   person's Connect join the dial in flight.
 - **A slow connect says so.** A connect that has not finished in 150 s reads
   "<machine> is taking longer than expected to connect. DAEX is still trying."
-  A late success still turns it connected.
+  A DAEX Cloud Mac the connect starts gets its own wait (about 11 minutes:
+  the start request, `CLOUD_WAKE_START_MS`, plus `wokenMachineConnectWaitMs`),
+  armed as the start request goes out (the wake hook's `onStarting`), so a slow
+  start request never reads as a failure. A Mac that never answers still ends
+  in its own failure. A late success still turns it connected.
 - **Reads after a reconnect are cheap.** The conditional result cache
   (`conditionalActionCache.ts`) keeps results with the host's etag across a
   redial, so the first reads after it can come back "not modified". It is

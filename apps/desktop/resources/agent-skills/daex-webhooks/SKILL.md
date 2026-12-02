@@ -148,3 +148,6 @@ daex automations delete <rule-id>             # also stops its URL
   prompt includes request fields, DAEX prefixes a note telling the agent to treat
   them as data. Keep your own prompts phrased as the task ("Triage this
   issue …"), never as "do whatever the body says".
+- This skill is for calls coming in. To send a chat's updates out to an app
+  (a bot that wants to hear when a chat finishes), the app calls `follow` over
+  DAEX MCP with its own URL; see the `daex-mcp-client` skill.

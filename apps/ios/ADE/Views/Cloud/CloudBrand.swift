@@ -4,7 +4,8 @@ import SwiftUI
 // the logo (a violet-to-rose cloud with one lit gold window), the sky behind
 // the hero and the current plan, and the palette (`--adec-*` in the
 // desktop's `cloudBrand.css`). Everything here is drawn once and holds still:
-// no animation, so it costs nothing while the page is open.
+// no animation, so it costs nothing while the page is open. The one
+// exception, `CloudSizeIcon`, moves only when its size changes.
 
 enum CloudBrandColor {
   static let violetLight = Color(red: 0.769, green: 0.710, blue: 0.992) // #c4b5fd
@@ -73,6 +74,74 @@ struct CloudLogo: View {
         .offset(x: unit * 14, y: unit * 9.2)
     }
     .frame(width: width, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+/// How full a size's cloud is (the desktop's `CloudSizeIcon`): a quarter,
+/// a half, three quarters, full. An unknown size reads as Small.
+func cloudSizeLevel(_ tierId: String?) -> CGFloat {
+  switch tierId {
+  case "medium": return 0.5
+  case "large": return 0.75
+  case "xlarge": return 1
+  default: return 0.25
+  }
+}
+
+/// A Linux size's mark (the desktop's `CloudSizeIcon`): the cloud filled
+/// from its base a quarter (Small) to full (X-Large). A new size springs the
+/// fill to its level in place; the spring is a transform, so it costs no
+/// layout. `vivid` fills it with the logo's violet-to-rose, for the sky.
+struct CloudSizeIcon: View {
+  let tierId: String?
+  /// The cloud's height; it is 1.5 times as wide.
+  var height: CGFloat = 12
+  var vivid = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// The cloud's top and base as shares of the shape's box (`CloudLogoShape`).
+  private static let top: CGFloat = 0.04
+  private static let base: CGFloat = 0.9
+
+  var body: some View {
+    let level = cloudSizeLevel(tierId)
+    let fillTop = height * (Self.base - level * (Self.base - Self.top))
+    ZStack {
+      CloudLogoShape()
+        .fill(vivid ? Color.white.opacity(0.14) : ADEColor.textPrimary.opacity(0.10))
+      Rectangle()
+        .fill(vivid
+          ? AnyShapeStyle(LinearGradient(colors: [CloudBrandColor.violetLight, CloudBrandColor.violet, CloudBrandColor.rose], startPoint: .top, endPoint: .bottom))
+          : AnyShapeStyle(CloudBrandColor.mark))
+        .offset(y: fillTop)
+        .mask(CloudLogoShape())
+      CloudLogoShape()
+        .stroke(vivid ? Color.white.opacity(0.45) : CloudBrandColor.mark.opacity(0.62), lineWidth: max(0.8, height * 0.075))
+    }
+    .frame(width: height * 1.5, height: height)
+    .animation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(.bouncy(duration: 0.38, extraBounce: 0.12)), value: level)
+    .accessibilityHidden(true)
+  }
+}
+
+/// What a DAEX Cloud computer runs: Tux (Simple Icons' `linux`, the desktop's
+/// `BrandMark`, as the `LinuxLogo` asset) or the Apple logo. Takes the
+/// foreground style around it.
+struct CloudKindLogo: View {
+  let mac: Bool
+  var size: CGFloat = 13
+
+  var body: some View {
+    Group {
+      if mac {
+        Image(systemName: "apple.logo").resizable()
+      } else {
+        Image("LinuxLogo").renderingMode(.template).resizable()
+      }
+    }
+    .scaledToFit()
+    .frame(width: size, height: size)
     .accessibilityHidden(true)
   }
 }

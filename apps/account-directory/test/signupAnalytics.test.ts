@@ -65,6 +65,26 @@ describe("Clerk sign-up webhook", () => {
     expect(JSON.stringify(captures[0])).not.toContain("person@example.com");
   });
 
+  // The client writes unsafe_metadata, so only closed-list values pass.
+  it.each([
+    ["no metadata", undefined, "unknown", "unknown", "unknown"],
+    ["known values", { daex_signup_surface: "web_client", daex_signup_source: "producthunt", daex_signup_entry: "site_cloud_cta" }, "web_client", "producthunt", "site_cloud_cta"],
+    ["free text", { daex_signup_surface: "person@example.com", daex_signup_source: "https://example.com/?q=me", daex_signup_entry: "example.com" }, "unknown", "unknown", "unknown"],
+    ["a non-string", { daex_signup_surface: ["ios"], daex_signup_source: 7, daex_signup_entry: true }, "unknown", "unknown", "unknown"],
+  ])("records the sign-up's surface, source and entry from %s", async (_label, metadata, surface, source, entry) => {
+    const body = { ...userCreated, data: { ...userCreated.data, unsafe_metadata: metadata } };
+    expect((await handleSignupAnalyticsRequest(delivery(body), ENV)).status).toBe(200);
+    expect(captures[0]).toMatchObject({
+      properties: {
+        signup_surface: surface,
+        signup_source: source,
+        signup_entry: entry,
+        $set_once: { signup_surface: surface, signup_source: source, signup_entry: entry },
+      },
+    });
+    expect(JSON.stringify(captures[0])).not.toContain("example.com");
+  });
+
   it.each([
     ["a tampered body", delivery(userCreated, { tamper: true }), 401],
     ["a stale delivery", delivery(userCreated, { timestamp: NOW_SECONDS - 3_600 }), 401],

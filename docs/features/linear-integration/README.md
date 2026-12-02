@@ -254,6 +254,16 @@ Uses the brain's connection (no key needed): `attach`, `detach`, `issues`,
 `--template`; links to the session's issue unless `--standalone`; near-duplicates
 refused without `--allow-duplicate`); `edit <id>`; single-field `set-*`, `assign`,
 `label`, `unlabel` (`none` clears); `relate <id> --blocks|--blocked-by|--related|--duplicate-of`.
+Lifecycle verbs run with no confirmation and print the command that undoes
+them: `archive`, `restore` (archive or trash), `delete` (Linear's trash, kept
+30 days; never a permanent delete), `cancel`, `reopen`, `duplicate <id> --of
+<id>`, `comment-edit`, `comment-delete` (its text stays in the output). The CTO
+has the same verbs as tools (`archiveLinearIssue` … `deleteLinearComment`).
+`issue --images` and `issue-comments --images` download the Linear-hosted
+pictures (`linearImages.ts`: `uploads.linear.app` only, https, PNG/JPEG/WebP/GIF
+checked by bytes, 10 per call, 10 MB each, the credential dropped on any
+redirect off that host) into `.ade/cache/linear/<issue>/` on the machine that
+runs the command; the CTO's `getLinearIssue` takes `images: true`.
 `issueCliFields.ts` resolves names; `--assignee me` is the connected user; an
 ambiguous name is an error listing matches.
 

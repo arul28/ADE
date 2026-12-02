@@ -21,11 +21,46 @@ brain event is declared but never captured, or a dashboard in
 | Source | Events | Declared in |
 |---|---|---|
 | Desktop, brain, CLI, hosted web client | `ade_*` | `PRODUCT_ANALYTICS_EVENTS`, `apps/desktop/src/shared/types/productAnalytics.ts`; properties allowlisted in `productAnalyticsPolicy.ts` |
+| Hosted web client before a computer connects | `ade_app_opened` (`source: web_client_boot`), `ade_feature_used` (`feature: onboarding`, `action: web_gate_viewed` / `web_signed_in` / `web_no_machine` / `web_machine_picked` / `web_cloud_started`, `source: web_pre_connect`) | `apps/desktop/src/renderer/webclient/preConnectAnalytics.ts` (its own closed list), sent from the browser through `app.ade-app.dev/_t/batch/` (`webclient/public/_worker.js`) |
 | In-app surveys (desktop) | `survey shown`, `survey dismissed`, `survey sent` | the same list; sent only by `main/services/analytics/surveyService.ts` |
 | iOS | `ade_mobile_*` | `ADEAnalyticsEventName`, `apps/ios/ADE/Services/ProductAnalytics.swift` |
 | Marketing site | `ade_marketing_*` | `MARKETING_ANALYTICS_EVENTS`, `apps/web/src/lib/marketingAnalytics.ts` |
 | Account directory (server) | `ade_signed_up`, `ade_account_deleted` | `apps/account-directory/src/signupAnalytics.ts` (Clerk webhook) |
+| DAEX Cloud (account server) | `ade_cloud_*` | `apps/account-directory/src/cloud/analytics.ts` |
 | PostHog identify | `$identify` | desktop `productAnalyticsService.ts`, iOS `ProductAnalytics.swift` |
+
+The hosted web client sends most events through the connected computer, which
+adds that computer's common properties. Before any computer answers there is
+nothing to send through, so the web client's own small path covers the way in:
+the page opening (every open, `source: web_client_boot`; the computer-routed
+open is `source: renderer_startup` and only fires once a computer answers, so
+count web opens on `web_client_boot`), the sign-in card, the sign-in, an
+account with no computer yet, the first computer picked, and a DAEX Cloud chat
+started from the web. It honors the web client's opt-out, Do Not Track and
+automated browsers, sends `surface: web`, `client: web`, `is_internal` (a
+development build, or a browser marked with `?ade_internal=1`), at most 20
+events per browser a day with a dedupe window per step, signed out under an
+anonymous browser id with no person profile, signed in under the account hash.
+It is production-only (`app.ade-app.dev`, `VITE_POSTHOG_PROJECT_TOKEN` from
+deploy-web.yml).
+
+`ade_signed_up` carries `signup_surface` (`desktop`, `ios`, `web_client`,
+`site`, `cli`, `unknown`) and `signup_source` (the first touch: `google`,
+`bing`, `chatgpt`, `perplexity`, `claude`, `producthunt`, `github`, `x`,
+`reddit`, `hn`, `youtube`, `linkedin`, `direct`, `other`, `unknown`) and
+`signup_entry` (the site button that opened the web app within the week
+before: `site_cloud_cta`, else `unknown`). Each
+client suggests them in the Clerk sign-up's `unsafe_metadata`
+(`daex_signup_surface`, `daex_signup_source`, `daex_signup_entry`): the web client's sign-in card
+(`web_client`, or `desktop` / `cli` on the `/sign-in?surface=` page those open),
+the iPhone app (`ios`). The Clerk webhook keeps only values on its closed lists
+and writes `unknown` otherwise. Only the web client knows a source: the
+marketing site adds its stored first touch, as one slug, to links into the web
+app (`?daex_src=`, `apps/web/src/lib/signupSource.ts`), the home page's cloud
+button adds `?daex_entry=site_cloud_cta`, and the web client keeps both until
+the sign-up. Desktop, CLI and iPhone sign-ups that never passed
+through the web app record the surface only. Sign-ups before 2026-12 and
+reconcile backfills read `unknown` for both.
 
 ## Naming rules
 
@@ -219,6 +254,64 @@ them in PostHog and update this list in the same branch.
 - **Download clicks leave out the `/open` link page** from 2026-11-05. Link
   scanners load it and press each footer link once; they were most of the
   iPhone "download" clicks.
+- **`ade_marketing_app_opened` is mostly link scanners on `/open`** until the
+  first site deploy after 2026-11-30: in the week to 2026-11-30, 13,019 of
+  about 13,700 visits landed on `/open`, the homepage 632. The managed
+  visitor cards and the homepage funnel leave out visits whose `$pathname` is
+  a link page (`/open`, `/pair`, `/invite`). From that deploy the site no
+  longer sends the visit from a link page (those send
+  `ade_marketing_screen_viewed` only) and the visit carries `screen`, the page
+  it landed on. Site events before about 2026-10-26 have no `$pathname`, so
+  that history cannot be cleaned and reads high.
+- **Site events wait for a person** from the first site deploy after
+  2026-12-01. Scanners claim to be ordinary browsers, so the user-agent
+  filter above misses them. Nothing from the site (events or replay) is sent
+  until the page sees several trusted mouse moves, a touch, a key press or a
+  scroll wheel (`isMarketingVisitorVerified` in
+  `apps/web/src/lib/marketingAnalyticsBrowser.ts`). Events captured before
+  that wait in memory, before any quota or dedupe, and go out with their own
+  page and `timestamp` once it happens; a browser that passed once is
+  remembered. A person who leaves without moving the mouse or touching the
+  page is not counted. Expect site visits to drop to real people from that
+  deploy.
+- **"Filter out internal and test users" also leaves out the `/open` link
+  page** (`screen` is not `open_link`), set 2026-12-01, and new insights have
+  it on by default. That cleans the history for any chart, not only the
+  managed ones: site screen views for the week to 2026-12-01 read 891, not
+  14,380. App, brain and iOS events are untouched.
+- **The home page's primary button changed from download to cloud sign-up**
+  from the first site deploy after 2026-11-30. The hero and the last screen
+  lead with "Get a free cloud computer for your agents" (`cta_label:
+  cloud_signup`, to the web app's sign-up with `?daex_entry=site_cloud_cta`);
+  the download buttons sit below it in a secondary style, and a phone gets one
+  Download button that opens the phone dialog (`download_on_iphone`,
+  `download_on_android`). Download clicks per visitor step down at that
+  deploy by design. Baseline before it: about 5% of real site visitors
+  pressed the download CTA (4 of about 85 real non-`/open` viewers on
+  2026-11-30). Read conversion on the "Homepage cloud CTA" card.
+- **`ade_signed_up` has `signup_surface`, `signup_source` and
+  `signup_entry`** from the first account-directory deploy after 2026-11-30;
+  earlier sign-ups, and reconcile backfills, have none or `unknown`. Desktop
+  and CLI sign-ups name their surface only from the first desktop and CLI
+  release after that date (older builds read `unknown`); iPhone sign-ups from
+  the first iOS build after it.
+- **Hosted web client opens before a computer connects** are counted from the
+  first web client deploy after 2026-11-30 (`ade_app_opened` with `source:
+  web_client_boot`, and the `web_*` onboarding steps). Before it, a web
+  visitor who never connected a computer sent nothing.
+- **iPhone machine actions** are counted from the first iOS build after
+  2026-11-30: `ade_mobile_feature_used` with `feature: machines` and `action`
+  `removed_from_account` (signs the computer out), `forgotten` (hides it from
+  the machine list; it stays signed in) or `shown_again`, outcome `completed`
+  or `failure`, once per action and outcome a session. Earlier builds sent
+  nothing for machine actions.
+- **Linux installs on 2026-11-08 to 2026-11-10 are mostly not people.**
+  Linux machines on builds 1.2.198 and 1.2.130-beta.1 to beta.4 sent
+  `ade_app_installed` with no `environment` and no `is_internal`, so the
+  real-user filters keep them: 26 of November's 230 raw install distinct ids
+  (15 machines by `machine_id`). They look like early DAEX Cloud computer
+  images being built and tested. Read November's new-install count without
+  them.
 - **`error_kind` on a failed chat turn** says why it failed (`rate_limit`,
   `permission`, `budget`, `network`, `busy`, `cli_missing`) from the first
   desktop release after 1.2.129-beta.8; earlier it is always `other`. From
@@ -252,6 +345,19 @@ them in PostHog and update this list in the same branch.
 - **`$ai_generation` and `$exception`** start with the first release after
   1.2.128. They have their own allowances and are left out of the 30-day
   product-analytics volume cards.
+- **Qwen, Kimi, Grok, Copilot, Devin and Antigravity read as `other`** in
+  `$ai_provider` and had no `provider` on `ade_work_session_completed` until
+  the first desktop release after 2026-11-30, which names them. A chart of
+  `other` steps down at that release; the turns moved, they did not stop.
+- **Failed turns started by DAEX itself count as failures until the first
+  desktop release after 2026-11-30.** From that release `$ai_generation`,
+  the turn's `ade_error` and `ade_work_session_completed` carry `trigger`
+  (`user`, `restart_resume`, `scheduled_wake`, `automation`, `other`); filter
+  to `trigger = user` for a person's failed message. Earlier builds send no
+  `trigger`, so a chat DAEX continued after a restart and that failed (often
+  `session_lost`) reads as the person's failure there. The same release reads
+  Copilot's typed `context_limit` and `policy` errors as `context_too_long`
+  and `plan`, so Copilot's `other` steps down at it.
 
 ## Sources of truth
 
