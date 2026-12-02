@@ -166,7 +166,8 @@ import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useProjectTabStripOverflow } from "./useProjectTabStripOverflow";
 import { AdeWordmark } from "../ui/AdeWordmark";
-import { machineLabelForMachine } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudComputer, machineLabelForMachine, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { ADE_CLOUD_MACHINE_ID } from "../../../shared/adeCloudMachine";
 import { BRAND } from "../../../shared/brand";
 
 /** What the window shows in front: the binding, and whether Home covers it. */
@@ -875,7 +876,22 @@ export function TopBar({
     Boolean(project?.rootPath) &&
     hasGitHubRemote === false &&
     hasOrigin === false;
-  const connectedRemoteCount = remoteSnapshot?.connectedCount ?? 0;
+  // Other computers online, as a person counts them: every DAEX Cloud computer
+  // is part of the one DAEX Cloud, so any number of awake cloud lanes count once.
+  const cloudIndex = useAdeCloudLaneComputers();
+  const connectedRemoteCount = useMemo(() => {
+    const machines = new Set<string>();
+    for (const connection of remoteSnapshot?.connections ?? []) {
+      if (connection.state !== "connected") continue;
+      const cloud = isAdeCloudComputer({
+        hostname: connection.target.hostname ?? null,
+        machineKey: connection.target.pairedMachine?.machineKey ?? null,
+        targetId: connection.target.id,
+      }, cloudIndex);
+      machines.add(cloud ? ADE_CLOUD_MACHINE_ID : connection.target.id);
+    }
+    return machines.size;
+  }, [cloudIndex, remoteSnapshot]);
   const remoteStatusCount = Math.max(connectedRemoteCount, openRemoteProjectTabs.length);
   const remoteConnected = connectedRemoteCount > 0;
   const syncConnected = isSyncConnected(syncSnapshot);

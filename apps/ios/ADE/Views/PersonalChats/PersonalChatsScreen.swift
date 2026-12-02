@@ -636,7 +636,12 @@ struct PersonalChatNewScreen: View {
       symbol: machineSymbol(machineKey: syncService.focusedMachineKey, name: syncService.focusedMachineDisplayName),
       isLive: syncService.canInvokeRemoteAction("personalChats.create")
     )
-    let remote = machineFleet.machines.filter { machineFleet.isLive($0.machineKey) }.map { machine in
+    // A DAEX Cloud computer belongs to one lane (or a CTO): a chat with no
+    // project started there would strand when it sleeps, so it is no choice
+    // here, as on desktop and the web. Chats already on one still list.
+    let remote = machineFleet.machines.filter {
+      machineFleet.isLive($0.machineKey) && !syncService.isCloudFleetKey($0.machineKey)
+    }.map { machine in
       WorkNewChatMachineOption(
         machineKey: machine.machineKey,
         name: machine.name,

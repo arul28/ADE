@@ -22,7 +22,7 @@ export type TimelineMachineTag = {
 /** One machine the timeline reads from: a view of the shared machine model. */
 export type HistoryMachineSource = Pick<
   LaneMachine,
-  "machineId" | "machineName" | "pin" | "online" | "isThisMachine" | "isActiveBinding"
+  "machineId" | "machineName" | "pin" | "online" | "isThisMachine" | "isActiveBinding" | "isAdeCloud"
 >;
 
 export type TimelineRecord = OperationRecord & TimelineMachineTag;

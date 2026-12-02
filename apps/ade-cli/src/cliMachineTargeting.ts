@@ -1469,6 +1469,19 @@ export function machineListLabel(name: string, cloud: boolean): string {
   return `${ADE_CLOUD_NAME} · ${shown}`;
 }
 
+/**
+ * The line under a machine list that shows ADE Cloud computers. An agent sees
+ * each cloud lane's own computer (it may need to reach one); the person sees
+ * all of them as one machine, "ADE Cloud", in every app. The agent names it
+ * the way the person sees it.
+ */
+export function cloudComputersListNote(anyCloud: boolean): string[] {
+  if (!anyCloud) return [];
+  return [
+    `Each "${ADE_CLOUD_NAME} · <lane>" row is one cloud lane's own computer. People see all of them as one machine, "${ADE_CLOUD_NAME}": call it that when you talk to them, and pass the row's key to --machine to reach one.`,
+  ];
+}
+
 async function withMachineBrain<T>(
   options: GlobalOptions,
   run: (client: SocketJsonRpcClient) => Promise<T>,
@@ -2003,7 +2016,8 @@ export function formatMachinesRoster(value: unknown): string {
   }
   if (state !== "ok") return asString(record.message) ?? `The ${BRAND.NAME} account machine directory is unavailable.`;
   const machines = firstArray(record, ["machines"]);
-  return renderTable(
+  const note = cloudComputersListNote(machines.some((machine) => machine.cloud === true));
+  return [renderTable(
     ["machine", "key", "status", "platform", "last seen", "projects"],
     machines.map((machine) => {
       const label = machineListLabel(String(machine.name ?? ""), machine.cloud === true);
@@ -2020,7 +2034,7 @@ export function formatMachinesRoster(value: unknown): string {
     }),
     `${BRAND.NAME} machines\n(no machines on this account)`,
     { fullColumns: ["key"] },
-  );
+  ), ...(note.length ? ["", ...note] : [])].join("\n");
 }
 
 /** How long a "which machine has this chat" lookup may delay an error. */

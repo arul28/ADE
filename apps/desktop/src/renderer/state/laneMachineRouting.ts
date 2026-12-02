@@ -43,9 +43,12 @@ import { distinctMachineNames, machineIdOfSlot, THIS_MACHINE_ID, THIS_MACHINE_NA
 import { formatMachineVersions } from "../../shared/machineVersions";
 import type { MachineAddress } from "../../shared/repositoryTab";
 import { ADE_CLOUD_MACHINE_ID } from "../../shared/adeCloudMachine";
+import { isAdeCloudBinding } from "../../shared/adeCloud/binding";
 import {
   adeCloudLaneComputerForMachine,
+  adeCloudCloudComputersNow,
   adeCloudLaneComputersNow,
+  isAdeCloudComputer,
   machineLabelForMachine,
   useAdeCloudLaneComputers,
   type AdeCloudComputerId,
@@ -123,6 +126,14 @@ export type LaneMachine = {
    * none of `MACHINE_SCOPE_LATER_DOMAINS`.
    */
   machineScopeDomains?: readonly string[];
+  /**
+   * One of the account's ADE Cloud computers (`isAdeCloudComputer`). Each
+   * cloud lane has its own computer underneath, but ADE Cloud is one machine
+   * to the person: a list that names or groups machines folds every entry
+   * with this set into one "ADE Cloud" (`ADE_CLOUD_MACHINE_ID`). Routing still
+   * uses each computer's own pin.
+   */
+  isAdeCloud?: boolean;
 };
 
 /** One lane, tagged with the machine that owns it. */
@@ -181,6 +192,21 @@ type AdeCloudLaneGroup = {
  */
 export function shouldShowMachineChips(machineCount: number): boolean {
   return machineCount > 1;
+}
+
+/**
+ * The machine a person sees a machine as: every ADE Cloud computer is the one
+ * `ADE_CLOUD_MACHINE_ID`, and a computer's checkouts are the computer. Lists
+ * and pickers that name or count machines key on this; routing keeps each
+ * computer's own id and pin.
+ */
+export function personMachineId(machine: Pick<LaneMachine, "machineId" | "isAdeCloud">): string {
+  return machine.isAdeCloud ? ADE_CLOUD_MACHINE_ID : machineIdOfSlot(machine.machineId);
+}
+
+/** How many machines a person sees among these (`personMachineId`): all of ADE Cloud counts once. */
+export function personMachineCount(machines: readonly Pick<LaneMachine, "machineId" | "isAdeCloud">[]): number {
+  return new Set(machines.map(personMachineId)).size;
 }
 
 /** What a machine chip renders. */
@@ -479,6 +505,9 @@ export function buildAllMachineLanes(input: {
     machineLabelForMachine({ hostname, machineKey: machineId, name }, laneComputers);
   const shownName = (binding: OpenProjectBinding | null, machineId: string, name: string): string =>
     labelFor(binding?.kind === "remote" ? binding.hostname ?? null : null, machineId, name);
+  const cloudIndex = { computers: laneComputers, cloudComputers: input.adeCloud?.cloudComputers ?? adeCloudCloudComputersNow() };
+  const isCloud = (machineId: string, hostname: string | null, binding: OpenProjectBinding | null): boolean =>
+    isAdeCloudBinding(binding) || isAdeCloudComputer({ hostname, machineKey: machineId, targetId: binding?.kind === "remote" ? binding.targetId : null }, cloudIndex);
   const active = activeMachineFor(activeBinding);
   const activeSlice = input.machines[active.machineId];
   const connectionById = new Map((input.connections ?? []).map((connection) => [connection.target.id, connection]));
@@ -510,6 +539,7 @@ export function buildAllMachineLanes(input: {
     // The tab's remote reports its machine route like every other machine (none for a local tab).
     ...connectionMachineScope(activeConnection),
   };
+  if (activeBinding?.kind === "remote" && isCloud(active.machineId, activeMachine.hostname, activeBinding)) activeMachine.isAdeCloud = true;
   const machines: LaneMachine[] = [activeMachine];
   const lanes: MachineLane[] = [];
   const lanesByMachineId = new Map<string, LaneSummary[]>();
@@ -555,6 +585,7 @@ export function buildAllMachineLanes(input: {
       brainVersion: connection?.version?.trim() || null,
       ...connectionMachineScope(connection),
     };
+    if (!isThisMachine && isCloud(ownMachineId, machine.hostname, binding)) machine.isAdeCloud = true;
     machines.push(machine);
     prsByMachineId.set(entry.machineId, entry.prs);
     sessionsByMachineId.set(entry.machineId, entry.sessions);
@@ -573,7 +604,7 @@ export function buildAllMachineLanes(input: {
   const machinesWithoutRepo: LaneMachine[] = [];
   if (input.connections || input.thisMachineDeviceId !== undefined) {
     const listed = new Set(machines.map((machine) => machine.machineId));
-    const noRepo = (overrides: Pick<LaneMachine, "machineId" | "machineName" | "online" | "isThisMachine" | "deviceId" | "hostname" | "version" | "brainVersion" | "machineScope" | "machineScopeDomains">): LaneMachine => ({
+    const noRepo = (overrides: Pick<LaneMachine, "machineId" | "machineName" | "online" | "isThisMachine" | "deviceId" | "hostname" | "version" | "brainVersion" | "machineScope" | "machineScopeDomains" | "isAdeCloud">): LaneMachine => ({
       ...overrides,
       isActiveBinding: false,
       binding: null,
@@ -598,7 +629,9 @@ export function buildAllMachineLanes(input: {
       .filter((connection) => !listed.has(connection.target.id))
       .sort((a, b) => Number(connectionOnline(b)) - Number(connectionOnline(a)));
     for (const connection of rest) {
+      const cloud = isCloud(connection.target.id, connection.target.hostname ?? null, null);
       machinesWithoutRepo.push(noRepo({
+        ...(cloud ? { isAdeCloud: true } : {}),
         machineId: connection.target.id,
         machineName: labelFor(connection.target.hostname ?? null, connection.target.id, connection.target.name?.trim() || connection.target.hostname || connection.target.id),
         online: connectionOnline(connection),
@@ -615,8 +648,11 @@ export function buildAllMachineLanes(input: {
   // Two computers that share a name ("Arul's Mac Studio" twice) are told
   // apart here, once, for every list and picker built from this.
   // A computer with two checkouts is one computer here: its slices share its label.
+  // ADE Cloud computers all read "ADE Cloud" on purpose: they are one machine
+  // to the person, never "ADE Cloud (tag)".
   const namedOnce = new Map<string, LaneMachine>();
   for (const machine of [...machines, ...machinesWithoutRepo]) {
+    if (machine.isAdeCloud) continue;
     const ownId = machineIdOfSlot(machine.machineId);
     if (!namedOnce.has(ownId)) namedOnce.set(ownId, machine);
   }

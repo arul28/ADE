@@ -28,7 +28,7 @@ import { firstRowPerMachine, reconnectingRowNote, sliceUpdatedAtMs, useCrossMach
 import { machineIdForBinding, machineIdOfSlot } from "../../../shared/machineIdentity";
 import { describeMachineUpdatingShort } from "../../../shared/machineUpdating";
 import { useMachinesUpdating, useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
-import { useAdeCloudLaneComputers, useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
+import { machineLabelForBinding, useAdeCloudLaneComputers, useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { workFilterMachineId } from "../../state/workFilterMachine";
 import { ADE_CLOUD_MACHINE_ID, ADE_CLOUD_NAME } from "../../../shared/adeCloud/binding";
 import { useLaneNamePending } from "../../state/sessionMetadataGeneratingStore";
@@ -1031,7 +1031,8 @@ type SettleMachineGroup = {
 
 /** The machine a settle toast names: this computer, or the other one by name. */
 function settleMachineName(pin: OpenProjectBinding): string {
-  return pin.kind === "remote" ? pin.runtimeName || "another computer" : "this computer";
+  // A DAEX Cloud computer reads "DAEX Cloud", never the name it was made with.
+  return pin.kind === "remote" ? machineLabelForBinding(pin) || pin.runtimeName || "another computer" : "this computer";
 }
 
 /** One error toast naming every machine a bulk settle (or its undo) did not reach. */
@@ -1052,7 +1053,8 @@ function reportSettleFailures(
     error: firstError,
   });
   showToast({
-    title: `${action} failed on ${failed.map((group) => group.machineName).join(", ")}`,
+    // Several DAEX Cloud computers are one "DAEX Cloud": each name once.
+    title: `${action} failed on ${[...new Set(failed.map((group) => group.machineName))].join(", ")}`,
     message: plainErrorText(firstError, `${BRAND.NAME} couldn't finish that.`),
     tone: "error",
   });

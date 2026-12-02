@@ -514,10 +514,10 @@ const NO_LANES: readonly LaneSummary[] = [];
 
 /** Whether a machine of the list is one of the account's ADE Cloud computers (a lane's, a CTO home, any). */
 export function isAdeCloudProjectMachine(
-  machine: Pick<ProjectMachine, "hostname" | "machineId" | "isThisMachine">,
+  machine: Pick<ProjectMachine, "hostname" | "machineId" | "isThisMachine"> & Partial<Pick<ProjectMachine, "isAdeCloud">>,
   index?: Parameters<typeof isAdeCloudComputer>[1],
 ): boolean {
-  return !machine.isThisMachine && isAdeCloudComputer({ hostname: machine.hostname, machineKey: machine.machineId }, index);
+  return !machine.isThisMachine && (machine.isAdeCloud === true || isAdeCloudComputer({ hostname: machine.hostname, machineKey: machine.machineId }, index));
 }
 
 /**

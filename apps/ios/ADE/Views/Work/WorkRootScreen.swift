@@ -363,7 +363,8 @@ struct WorkRootSyncInputs: Equatable {
       primaryName: sync.focusedMachineDisplayName,
       primaryIsLive: isLive,
       remote: remoteMachineRepos,
-      isLive: { fleet?.isLive($0) ?? false }
+      isLive: { fleet?.isLive($0) ?? false },
+      isCloud: { sync.isCloudFleetKey($0) }
     )
     #if DEBUG
     // The fixture has no machine to probe Cursor credentials on; show the entry

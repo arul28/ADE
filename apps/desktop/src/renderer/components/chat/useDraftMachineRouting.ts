@@ -8,7 +8,7 @@ import type {
 } from "../../../shared/types";
 import type { CrossMachineMachineLanes } from "../../state/appStore";
 import { requestCrossMachineLanesForMachine } from "../../state/crossMachineLanes";
-import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudLaneComputerMachine, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import {
   AUTO_CREATE_LANE_OPTION_ID,
   autoCreateLaneOptionId,
@@ -20,7 +20,6 @@ import {
 import {
   canCreateLaneOnMachine,
   deriveLaneMachineOptions,
-  isAdeCloudLaneComputer,
   type LaneMachineOption,
   type LaneMachineProjectRef,
 } from "../lanes/laneMachines";
@@ -580,8 +579,10 @@ export function useDraftMachineRouting({
    */
   const machineIsCloudLaneComputer = useMemo(() => {
     const option = derivedMachineOptions.find((candidate) => candidate.id === machineId);
-    return option ? isAdeCloudLaneComputer(option, cloudIndex.computers) : false;
-  }, [cloudIndex.computers, derivedMachineOptions, machineId]);
+    return option
+      ? isAdeCloudLaneComputerMachine({ hostname: option.hostname, machineKey: option.machineKey ?? null, targetId: option.targetId }, cloudIndex.computers, cloudIndex.cloudComputers)
+      : false;
+  }, [cloudIndex.computers, cloudIndex.cloudComputers, derivedMachineOptions, machineId]);
   const selectorLanes = useMemo<RoutedDraftLane[]>(() => {
     if (!enabled) return (availableLanes ?? lanes) as RoutedDraftLane[];
     // Strictly the picked machine's lanes. A lane id from another machine is

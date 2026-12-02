@@ -56,6 +56,7 @@ import {
   MACHINE_ROW_KEY,
   cloudComputerKeysOf,
   commandStartsComputer,
+  cloudComputersListNote,
   createMachineRemoteConnection,
   machineListLabel,
   markCloudComputers,
@@ -42176,6 +42177,7 @@ function formatAccountMachines(value: unknown): string {
     // machine on this account is actually asleep, so the hint never becomes
     // noise on a list of awake machines.
     ...(anyAsleep ? ["A machine listed asleep wakes when you connect to it."] : []),
+    ...cloudComputersListNote(machines.some(({ cloud }) => cloud)),
   ].join("\n");
 }
 

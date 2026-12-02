@@ -96,7 +96,7 @@ func workParseRemoteLaneId(_ laneId: String) -> (machineKey: String, laneId: Str
 /// machine.
 func workRemoteLaneMachineName(_ laneId: String, options: [WorkMachineFilterOption]) -> String? {
   guard let machineKey = workParseRemoteLaneId(laneId)?.machineKey else { return nil }
-  return options.first { $0.id == machineKey }?.name
+  return options.first { $0.id == machineKey || $0.machineKeys.contains(machineKey) }?.name
 }
 
 /// The computer a Work row's session runs on, for the row's long-press menu.
@@ -295,6 +295,9 @@ struct WorkMachineFilterOption: Identifiable, Equatable {
   let id: String
   let name: String
   let isLive: Bool
+  /// The machines the choice stands for, beyond `id`: the one "ADE Cloud"
+  /// choice (`ADECloudMachine.id`) stands for every ADE Cloud computer.
+  var machineKeys: Set<String> = []
 }
 
 /// The focused machine first, then every other machine with a checkout of the
@@ -303,12 +306,25 @@ func workMachineFilterOptions(
   primaryName: String,
   primaryIsLive: Bool,
   remote: [WorkRemoteMachineRepo],
-  isLive: (String) -> Bool
+  isLive: (String) -> Bool,
+  /// Whether a machine is an ADE Cloud computer (`SyncService.isCloudFleetKey`).
+  isCloud: (String) -> Bool = { _ in false }
 ) -> [WorkMachineFilterOption] {
   var seen: Set<String> = [workPrimaryMachineFilterId]
   var others: [WorkMachineFilterOption] = []
+  // ADE Cloud is one machine to the person: every cloud lane's computer is the
+  // one "ADE Cloud" choice (the Lane filter tells its lanes apart). It is never
+  // listed as offline: a sleeping computer wakes on a send.
+  var cloudKeys: Set<String> = []
   for repo in remote where seen.insert(repo.machineKey).inserted {
+    if isCloud(repo.machineKey) {
+      cloudKeys.insert(repo.machineKey)
+      continue
+    }
     others.append(WorkMachineFilterOption(id: repo.machineKey, name: repo.machineName, isLive: isLive(repo.machineKey)))
+  }
+  if !cloudKeys.isEmpty {
+    others.append(WorkMachineFilterOption(id: ADECloudMachine.id, name: ADECloudMachine.name, isLive: true, machineKeys: cloudKeys))
   }
   others.sort { lhs, rhs in
     if lhs.isLive != rhs.isLive { return lhs.isLive }
@@ -326,6 +342,16 @@ func workMachineFilterId(laneId: String) -> String {
 
 /// Newline-separated, because a fleet machine key is not guaranteed free of
 /// commas.
+/// The machine ids a Machine filter selection matches: a choice that stands
+/// for several machines (the one "ADE Cloud") matches each of them.
+func workExpandMachineFilter(_ ids: Set<String>, options: [WorkMachineFilterOption]) -> Set<String> {
+  var expanded = ids
+  for option in options where ids.contains(option.id) {
+    expanded.formUnion(option.machineKeys)
+  }
+  return expanded
+}
+
 func workParseMachineFilter(_ raw: String) -> Set<String> {
   Set(raw.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
 }

@@ -268,14 +268,14 @@ export function AutomationsWorkspace({
   const [draftTarget, setDraftTarget] = useState<LaneMachine | null>(null);
   /**
    * The machines "Runs on" offers. A rule's run makes its lane on the machine,
-   * so a lane's own ADE Cloud computer (one lane per computer) is left out,
+   * so an ADE Cloud computer (one lane per computer) is left out,
    * except the machine a saved rule already runs on or the draft holds.
    */
   const { computers: adeCloudLaneComputers } = useAdeCloudLaneComputers();
   const ruleMachineChoices = useMemo(
     () => machines.filter((machine) =>
       machine.machineId === draftTarget?.machineId
-      || !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId }, adeCloudLaneComputers)),
+      || (!machine.isAdeCloud && !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId }, adeCloudLaneComputers))),
     [adeCloudLaneComputers, draftTarget?.machineId, machines],
   );
   /**

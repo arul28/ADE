@@ -57,10 +57,12 @@ import { WorkspacePicker, type WorkspacePickerMachineGroup } from "./WorkspacePi
 import {
   machineBlockedReason,
   machineChipFor,
+  personMachineCount,
   shouldShowMachineChips,
   useAllMachineLanes,
   type MachineChipModel,
 } from "../../../state/laneMachineRouting";
+import { ADE_CLOUD_MACHINE_ID, ADE_CLOUD_NAME } from "../../../../shared/adeCloudMachine";
 import { CreatePromptModal } from "./overlays";
 import { FilesSearchPanel } from "./FilesSearchPanel";
 import { setPendingReveal } from "./pendingReveals";
@@ -670,7 +672,7 @@ function FilesWorkbenchOnCopy({
 
   /* ---- Lanes on every machine (routed Files tab) ---- */
 
-  const multiMachine = shouldShowMachineChips(allMachineLanes.machines.length);
+  const multiMachine = shouldShowMachineChips(personMachineCount(allMachineLanes.machines));
   const currentMachineChip = useMemo<MachineChipModel | null>(() => {
     const machine = machinePin
       ? allMachineLanes.machines.find((candidate) => candidate.binding?.key === machinePin.key) ?? null
@@ -695,20 +697,47 @@ function FilesWorkbenchOnCopy({
     const listedLaneIds = isAdeCloudBinding(projectBinding)
       ? new Set(workspaces.map((workspace) => workspace.laneId).filter((laneId): laneId is string => Boolean(laneId)))
       : null;
+    // ADE Cloud is one machine to the person: every cloud lane's computer lists
+    // its lane under one "ADE Cloud" group. Each lane still opens on its own
+    // computer (`targets`). An asleep lane opens from its chat, which wakes it.
+    let cloudGroup: WorkspacePickerMachineGroup | null = null;
+    const asleepCloudLanes: WorkspacePickerMachineGroup["lanes"] = [];
     for (const machine of allMachineLanes.machines) {
       if (machine.machineId === currentMachineChip.machineId) continue;
       const lanes = allMachineLanes.lanes.filter(
         (row) => row.machineId === machine.machineId && !listedLaneIds?.has(row.lane.id),
       );
       if (lanes.length === 0) continue;
+      const options = () => lanes.map((row) => {
+        const value = `lane-on-machine:${targets.size}`;
+        targets.set(value, { machineId: machine.machineId, laneId: row.lane.id });
+        return { value, name: row.lane.name, branchRef: row.lane.branchRef ?? null };
+      });
+      if (machine.isAdeCloud) {
+        if (!machine.online || !machine.routable) {
+          asleepCloudLanes.push(...options());
+          continue;
+        }
+        if (!cloudGroup) {
+          cloudGroup = { machine: { machineId: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME, online: true, isThisMachine: false }, disabledReason: null, lanes: [] };
+          groups.push(cloudGroup);
+        }
+        cloudGroup.lanes.push(...options());
+        continue;
+      }
       groups.push({
         machine: machineChipFor(machine),
         disabledReason: machineBlockedReason(machine),
-        lanes: lanes.map((row) => {
-          const value = `lane-on-machine:${targets.size}`;
-          targets.set(value, { machineId: machine.machineId, laneId: row.lane.id });
-          return { value, name: row.lane.name, branchRef: row.lane.branchRef ?? null };
-        }),
+        lanes: options(),
+      });
+    }
+    // Only asleep cloud lanes: listed, not openable here (a read must not wake
+    // a computer). Beside an awake one they are left out, as a pick would do nothing.
+    if (!cloudGroup && asleepCloudLanes.length > 0) {
+      groups.push({
+        machine: { machineId: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME, online: true, isThisMachine: false },
+        disabledReason: `${ADE_CLOUD_NAME} lanes are asleep. A message in a lane's chat wakes it.`,
+        lanes: asleepCloudLanes,
       });
     }
     return { groups, targets };

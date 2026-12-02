@@ -19656,18 +19656,18 @@ export function AgentChatPane({
   const isHiddenCloudComputer = useCallback((option: { id: string; targetId: string | null; hostname: string | null; isBound?: boolean }) => {
     if (!option.targetId || option.isBound || option.id === selectedDraftMachineId) return false;
     return isAdeCloudComputer(
-      { hostname: option.hostname, machineKey: draftMachineKeyByTargetId.get(option.targetId) ?? null },
+      { hostname: option.hostname, machineKey: draftMachineKeyByTargetId.get(option.targetId) ?? null, targetId: option.targetId },
       adeCloudIndex,
     );
   }, [adeCloudIndex, draftMachineKeyByTargetId, selectedDraftMachineId]);
-  const hasCloudComputers = adeCloudIndex.computers.length > 0 || adeCloudIndex.cloudComputers.length > 0;
+  // Not gated on the index: a cloud connection or a saved slice is known before the account list is read.
   const laneMachineOptions = useMemo(
-    () => (hasCloudComputers ? routedLaneMachineOptions.filter((option) => !isHiddenCloudComputer(option)) : routedLaneMachineOptions),
-    [hasCloudComputers, isHiddenCloudComputer, routedLaneMachineOptions],
+    () => routedLaneMachineOptions.filter((option) => !isHiddenCloudComputer(option)),
+    [isHiddenCloudComputer, routedLaneMachineOptions],
   );
   const draftCloneMachineOptions = useMemo(
-    () => (hasCloudComputers ? routedCloneMachineOptions.filter((option) => !isHiddenCloudComputer(option)) : routedCloneMachineOptions),
-    [hasCloudComputers, isHiddenCloudComputer, routedCloneMachineOptions],
+    () => routedCloneMachineOptions.filter((option) => !isHiddenCloudComputer(option)),
+    [isHiddenCloudComputer, routedCloneMachineOptions],
   );
   // The auto-create row says where a new lane would start ("from origin/main"),
   // read from the saved new-lane defaults of the machine the draft launches on.

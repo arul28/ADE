@@ -139,6 +139,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
       online: machine.online,
       isThisMachine: machine.isThisMachine,
       isActiveBinding: machine.isActiveBinding,
+      ...(machine.isAdeCloud ? { isAdeCloud: true } : {}),
     })),
     [allMachineLanes.machines],
   );
@@ -150,6 +151,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
       machine.machineName,
       machine.online ? 1 : 0,
       machine.isActiveBinding ? 1 : 0,
+      machine.isAdeCloud ? 1 : 0,
       pinKey(machine.pin),
     ].join("\u0000"))
     .join("\u0001");

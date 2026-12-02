@@ -3,11 +3,13 @@ import type { CloudMachine } from "../../shared/adeCloud";
 import type { CloudLaneMachine } from "../../shared/cloudLaneLaunch";
 import { laneComputersOf, parseSavedLaneComputers, savedLaneComputers, type LaneComputer } from "../../shared/laneComputer";
 import { accountScopedCopy } from "./accountScopedStorage";
-import { machineNameForBinding } from "../../shared/machineIdentity";
+import { machineIdOfSlot, machineNameForBinding } from "../../shared/machineIdentity";
+import { savedChatsMachineKey } from "../../shared/cloudSavedChats";
+import { isAdeCloudTargetId } from "../../shared/adeCloud/binding";
 import type { OpenProjectBinding } from "../../shared/types/core";
 import { chatLaunchStore } from "./chatLaunchStore";
 import { ADE_CLOUD_NAME } from "../../shared/adeCloudMachine";
-import { cloudConnectionMachineKey } from "./cloudSavedChats";
+import { cloudConnectionMachineKey, isCloudConnectionTarget, subscribeCloudConnectionTargets } from "./cloudSavedChats";
 
 /**
  * The account's ADE Cloud lane computers as last read, kept after the read's
@@ -102,6 +104,13 @@ const saved = accountScopedCopy({
     emit();
   },
 });
+// Which connections are cloud computers is part of the answer `isAdeCloudComputer`
+// gives: a list that subscribes to the index folds a connection into ADE Cloud the
+// moment the saved chats list names it (it notifies only on a change).
+subscribeCloudConnectionTargets(() => {
+  state = { ...state };
+  emit();
+});
 // Older builds kept the account's computer ids apart, with no account named: dropped.
 try {
   if (typeof window !== "undefined") window.localStorage.removeItem(LEGACY_CLOUD_COMPUTERS_STORAGE_KEY);
@@ -195,6 +204,11 @@ export function subscribeAdeCloudLaneComputers(listener: () => void): () => void
 
 const readState = () => state;
 
+/** Every ADE Cloud computer of the last read, a lane computer or not, for code outside React. */
+export function adeCloudCloudComputersNow(): readonly AdeCloudComputerId[] {
+  return state.cloudComputers;
+}
+
 /** The lane computers as last read, for code outside React. */
 export function adeCloudLaneComputersNow(): readonly AdeCloudLaneComputer[] {
   return state.computers;
@@ -271,19 +285,50 @@ export function useAdeCloudLaneForBinding(binding: OpenProjectBinding | null | u
 }
 
 /**
+ * The account keys a machine may go by. Lists name a machine by whatever id
+ * they hold: its account key, a `cloud-saved:<key>` slice id, or its
+ * connection's target id (which the saved chats list maps to the computer's
+ * key, `cloudConnectionMachineKey`). Each is tried, so a caller that passes a
+ * target id as `machineKey` still finds the computer.
+ */
+function accountKeysOf(machine: { machineKey?: string | null; targetId?: string | null }): string[] {
+  const keys = new Set<string>();
+  for (const [raw, isKey] of [[machine.machineKey, true], [machine.targetId, false]] as const) {
+    const id = raw?.trim() ?? "";
+    if (!id) continue;
+    const slot = machineIdOfSlot(id);
+    const saved = savedChatsMachineKey(slot);
+    if (saved) keys.add(saved);
+    else if (isKey) keys.add(slot);
+    const connected = cloudConnectionMachineKey(id) ?? cloudConnectionMachineKey(slot);
+    if (connected) keys.add(connected);
+  }
+  return [...keys];
+}
+
+function matchesComputer(
+  computer: { instanceId: string; machineKey: string | null },
+  host: string,
+  keys: readonly string[],
+): boolean {
+  return (host !== "" && computer.instanceId.toLowerCase() === host)
+    || (computer.machineKey != null && keys.includes(computer.machineKey));
+}
+
+/**
  * The ADE Cloud lane computer a machine stands for, by its remote host name
- * (a lane computer's target carries its ADE Cloud id) or its machine key.
+ * (a lane computer's target carries its ADE Cloud id), its machine key, or its
+ * connection's id. A computer reached through the relay has the relay's host
+ * name, so the account key its connection maps to decides.
  */
 export function adeCloudLaneComputerForMachine(
-  // `targetId`: the connection's id. A computer reached through the relay has
-  // the relay's host name, so the account key its connection maps to decides.
   machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
   computers: readonly AdeCloudLaneComputer[] = state.computers,
 ): AdeCloudLaneComputer | null {
   const host = machine.hostname?.trim().toLowerCase() ?? "";
-  const key = machine.machineKey?.trim() || (machine.targetId ? cloudConnectionMachineKey(machine.targetId) ?? "" : "");
-  if (!host && !key) return null;
-  return computers.find((computer) => (host && computer.instanceId.toLowerCase() === host) || (key && computer.machineKey === key)) ?? null;
+  const keys = accountKeysOf(machine);
+  if (!host && keys.length === 0) return null;
+  return computers.find((computer) => matchesComputer(computer, host, keys)) ?? null;
 }
 
 /**
@@ -300,35 +345,48 @@ export function isAdeCloudLaneComputerMachine(
 ): boolean {
   if (adeCloudLaneComputerForMachine(machine, computers)) return true;
   const host = machine.hostname?.trim().toLowerCase() ?? "";
-  const key = machine.machineKey?.trim() || (machine.targetId ? cloudConnectionMachineKey(machine.targetId) ?? "" : "");
-  if (!host && !key) return false;
-  return cloudComputers.some((computer) => computer.hasLane === true
-    && ((host !== "" && computer.instanceId.toLowerCase() === host) || (key !== "" && computer.machineKey === key)));
+  const keys = accountKeysOf(machine);
+  if (!host && keys.length === 0) return false;
+  return cloudComputers.some((computer) => computer.hasLane === true && matchesComputer(computer, host, keys));
 }
 
 /**
- * Whether a machine is an ADE Cloud computer of the account, with a lane or
- * not: by its remote host name (the computer's ADE Cloud id) or its machine
- * key. A React caller passes the index it subscribes to.
+ * Whether a machine is one of the account's ADE Cloud computers, with a lane
+ * or not, asleep, awake or never connected here. ADE Cloud is one machine to
+ * the person, so every list that names machines folds these into one "ADE
+ * Cloud" entry; this is the test they share.
+ *
+ * Signs that need no index come first, so a list built before the account's
+ * computers are read still folds them: the ADE Cloud target itself, a
+ * `cloud-saved:` slice (only cloud computers save chats to the account), and a
+ * connection the saved chats list names as a cloud computer's. Then the index:
+ * the host name (the computer's ADE Cloud id), or any account key the machine
+ * goes by (`accountKeysOf`). A React caller passes the index it subscribes to.
  */
 export function isAdeCloudComputer(
-  machine: { hostname?: string | null; machineKey?: string | null },
+  machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
   index: Pick<IndexState, "computers" | "cloudComputers"> = state,
 ): boolean {
+  for (const raw of [machine.machineKey, machine.targetId]) {
+    const id = raw?.trim() ?? "";
+    if (!id) continue;
+    const slot = machineIdOfSlot(id);
+    if (isAdeCloudTargetId(slot) || savedChatsMachineKey(slot) != null || isCloudConnectionTarget(id) || isCloudConnectionTarget(slot)) return true;
+  }
   return adeCloudInstanceIdForMachine(machine, index) != null;
 }
 
 /** The ADE Cloud id of a machine that is one of the account's ADE Cloud computers; else null. */
 export function adeCloudInstanceIdForMachine(
-  machine: { hostname?: string | null; machineKey?: string | null },
+  machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
   index: Pick<IndexState, "computers" | "cloudComputers"> = state,
 ): string | null {
   const lane = adeCloudLaneComputerForMachine(machine, index.computers);
   if (lane) return lane.instanceId;
   const host = machine.hostname?.trim().toLowerCase() ?? "";
-  const key = machine.machineKey?.trim() ?? "";
-  if (!host && !key) return null;
-  return index.cloudComputers.find((computer) => (host && computer.instanceId.toLowerCase() === host) || (key && computer.machineKey === key))?.instanceId ?? null;
+  const keys = accountKeysOf(machine);
+  if (!host && keys.length === 0) return null;
+  return index.cloudComputers.find((computer) => matchesComputer(computer, host, keys))?.instanceId ?? null;
 }
 
 /**
@@ -349,7 +407,7 @@ export function machineLabelForBinding(
   computers: readonly AdeCloudLaneComputer[] = state.computers,
 ): string {
   if (adeCloudLaneForBinding(binding, computers)) return ADE_CLOUD_NAME;
-  if (binding?.kind === "remote" && isAdeCloudComputer({ hostname: binding.hostname }, { computers, cloudComputers: state.cloudComputers })) {
+  if (binding?.kind === "remote" && isAdeCloudComputer({ hostname: binding.hostname, targetId: binding.targetId }, { computers, cloudComputers: state.cloudComputers })) {
     return ADE_CLOUD_NAME;
   }
   return machineNameForBinding(binding);

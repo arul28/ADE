@@ -15,6 +15,7 @@ import { cloudBoxContext, useCloudBoxActions, type CloudBoxContext } from "./use
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { useCloudMachines } from "./useCloudMachines";
+import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { BRAND } from "../../../shared/brand";
 import { isCloudMacMachine } from "../../../shared/cloudMac";
 import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
@@ -128,6 +129,14 @@ export function useCloudMachineGroup(args: {
     if (!machineKey) return null;
     return cloudByMachineKey.get(machineKey) ?? cloudBoxes.find((box) => box.machineKey === machineKey) ?? null;
   }, [cloudBoxes, cloudByMachineKey, rowAccountMachine]);
+  // A row the account (or a cloud connection) knows as an ADE Cloud computer,
+  // for when the provider's list did not answer and no box stands for it.
+  const cloudIndex = useAdeCloudLaneComputers();
+  const rowIsCloudComputer = useCallback((row: MachineRow): boolean => isAdeCloudComputer({
+    machineKey: rowAccountMachine(row)?.machineKey ?? (row.kind === "saved" ? row.target.pairedMachine?.machineKey ?? null : null),
+    hostname: row.kind === "saved" ? row.target.hostname ?? null : null,
+    targetId: row.kind === "saved" ? row.target.id : null,
+  }, cloudIndex), [cloudIndex, rowAccountMachine]);
 
   const cloudActions = useCloudBoxActions({
     refresh: cloudMachines.refresh,
@@ -249,6 +258,10 @@ export function useCloudMachineGroup(args: {
       if (box && !matchedBoxIds.has(box.instanceId)) {
         matchedBoxIds.add(box.instanceId);
         cloudRows.push({ row, section, box });
+      } else if (cloudResult?.state !== "ok" && rowIsCloudComputer(row)) {
+        // ADE Cloud is one machine: with no box list to show it in the group,
+        // a cloud computer still never lists as one of the person's own.
+        continue;
       } else {
         listedSections[section].push(row);
       }
