@@ -137,7 +137,7 @@ running, the ADE repository open, and its lanes changing under other agents.
 |---|---|---|---|
 | Child processes started (app + brain) | 762 per 5 min (152/min) | 293 per 5 min (59/min) | 400 per 5 min |
 | `gh auth token` runs (brain, one per GitHub credential read before) | 207 | 5 | 12 (one per 30 s TTL) |
-| Machine-wide `ps` runs (Electron main, top bar load indicator) | 152 (every 2 s) | 30 (every 10 s while calm) | 40 |
+| Machine-wide `ps` runs (Electron main, resource usage sampler) | 152 (every 2 s) | 30 (every 10 s while calm) | 40 |
 | CPU in those child processes | ~6.4% of a core | ~1.2% of a core | 2% |
 | Electron main / brain process CPU (`process-cpu.sh`) | 1.7% / 4.3% | 1.3% / 4.4% | 15% / 10% (the Processes table) |
 | Brain resource-pressure sample (`resourcePressureMonitor.ts`, machine brain, on the existing 5-minute watchdog tick): child processes and brain CPU per tick | — (new) | 1 `sysctl` per 5 min on macOS (1.2 ms each), 0 on Linux, 0 on Windows unless under 15% of memory is free; 2.4 ms brain CPU per tick; an episode (at most one per breach, re-armed after 30 healthy min) adds 3 spawns (`ps`, `ps`, `footprint`) and ~1.3 s off the loop. Micro-measured with `vite-node` (20 ticks, real readers) on a Mac16,9 (M4 Max), 2026-11-06; the app-level `spawn-trace`/`process-cpu.sh` pass was not run (no dev app or brain may run in this lane) | 2 spawns per 5 min; 10 ms per tick |
@@ -147,6 +147,13 @@ get-url`, `worktree list`, `rev-parse` from the lane list and the search
 index's lane re-index) and a `launchctl print` service probe every 15 s
 (5 ms each). On a repository nobody else is changing, the git share should
 be far smaller; it was not measured that way.
+
+On 2026-12-02, a five-minute simulated renderer run on Linux compared the
+desktop responsiveness badge change with `ed9ab41fe`. It measured 10 resource IPC reads
+while calm and 150 under sustained reported CPU load, both before and after.
+The new badge observes Chromium long tasks and schedules a recovery timer only
+during an incident. The macOS process-spawn row above retains its measured
+machine baseline.
 
 ### Chat and typing
 

@@ -4,7 +4,8 @@ import { ModernRow, ModernRows, ModernSection } from "../primitives";
 import { useSettingsMachineScope } from "../SettingsMachineScope";
 import { BrainRepairButton } from "../BrainRepairButton";
 import { useBrainRepair } from "../../../hooks/useBrainRepair";
-import { appResourcePressureLevel } from "../../../lib/resourcePressure";
+import { appResourcePressureLevel, resourceUsageDetails } from "../../../lib/resourcePressure";
+import { useWindowResponsiveness } from "../../../lib/windowResponsiveness";
 import { formatBytes } from "../../../lib/format";
 import {
   formatDurationMs,
@@ -44,6 +45,7 @@ export function HealthService({ data }: { data: HealthData }) {
   const { loadDiagnostics } = data;
   const repair = useBrainRepair(() => void loadDiagnostics());
   const [refreshing, setRefreshing] = React.useState(false);
+  const responsiveness = useWindowResponsiveness();
 
   if (!isThisMachine) {
     return (
@@ -95,6 +97,13 @@ export function HealthService({ data }: { data: HealthData }) {
           </button>
         )}
       >
+        {responsiveness !== "responsive" ? (
+          <p className="ade-modern-note">
+            {responsiveness === "hidden"
+              ? "This window is responding slowly. The top-bar badge is hidden until the slowdown clears."
+              : "This window is responding slowly. Updates and input may be delayed."}
+          </p>
+        ) : null}
         <div className="ade-health-chart-grid">
           <div className="ade-health-chart-panel">
             <div className="ade-health-chart-head">
@@ -135,7 +144,7 @@ export function HealthService({ data }: { data: HealthData }) {
           </div>
           <div className="ade-health-chart-panel">
             <div className="ade-health-chart-head">
-              <span className="kit-eyebrow">Memory</span>
+              <span className="kit-eyebrow">CPU and memory</span>
               {memory ? (
                 <span className="kit-num ade-health-chart-value">{formatBytes(memory.bytes)}</span>
               ) : null}
@@ -147,6 +156,12 @@ export function HealthService({ data }: { data: HealthData }) {
                 {memory.processCount === 1 ? "One service process" : `${memory.processCount} service processes`}, not counting agents or shells.
               </span>
             ) : pending}
+            {usage ? resourceUsageDetails(usage).map((detail) => (
+              <span key={detail} className="ade-modern-muted">{detail}</span>
+            )) : null}
+            {usage?.processSample?.status === "unavailable" ? (
+              <span className="ade-modern-muted">Terminal process metrics are temporarily unavailable.</span>
+            ) : null}
           </div>
         </div>
       </ModernSection>

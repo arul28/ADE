@@ -209,6 +209,7 @@ let animations: FakeAnimation[];
 let reducedMotion: boolean;
 let resourceUsage: ReturnType<typeof vi.fn>;
 const originalAdeDescriptor = Object.getOwnPropertyDescriptor(window, "ade");
+const originalMatchMedia = window.matchMedia;
 
 beforeEach(async () => {
   animations = [];
@@ -224,12 +225,16 @@ beforeEach(async () => {
     animations.push(animation);
     return animation as unknown as Animation;
   };
-  window.matchMedia = vi.fn().mockImplementation(() => ({ matches: reducedMotion })) as unknown as typeof window.matchMedia;
+  window.matchMedia = (query) => ({
+    ...originalMatchMedia.call(window, query),
+    matches: reducedMotion,
+  });
 });
 
 afterEach(() => {
   document.body.innerHTML = "";
   delete (HTMLElement.prototype as { animate?: unknown }).animate;
+  window.matchMedia = originalMatchMedia;
   if (originalAdeDescriptor) Object.defineProperty(window, "ade", originalAdeDescriptor);
   else delete (window as unknown as { ade?: unknown }).ade;
 });
