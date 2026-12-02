@@ -2080,7 +2080,9 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   15% free, the Xcode build data at 10%; new agent work pauses at 5% free).
 - **A Mac's drive care** (`cloudMacDriveCare.ts`), stage A: on the
   keep-awake's minute check (no timer of its own), below 15% free and at most
-  once an hour (also across restarts: the last report's time), the brain
+  once an hour (10 minutes after a run that left a cache because its tool ran:
+  Xcode's app stays open about 70 s after each build; also across restarts:
+  the last report), the brain
   removes download caches in a fixed order (what is usually biggest and
   quickest first; nothing is measured before) until 20% is free: Xcode build
   data of an earlier Mac session (only while Xcode's DerivedData link is
