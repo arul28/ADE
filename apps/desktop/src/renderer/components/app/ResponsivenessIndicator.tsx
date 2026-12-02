@@ -1,7 +1,6 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { WarningCircle } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
-import { settingsRouteFor } from "../../../shared/settingsManifest";
 import {
   hideWindowSlowdown,
   useWindowResponsiveness,
@@ -16,17 +15,31 @@ import { HeaderSheet } from "./HeaderSheet";
 
 const TITLE = `${BRAND.NAME} is responding slowly`;
 
-export function ResponsivenessIndicator() {
+type ResponsivenessIndicatorProps = {
+  onOpenServiceStatus: () => void;
+  focusFallback: React.RefObject<HTMLDivElement>;
+};
+
+export function ResponsivenessIndicator(props: ResponsivenessIndicatorProps) {
   useWindowResponsivenessMonitor();
   const responsiveness = useWindowResponsiveness();
-  return responsiveness === "slow" ? <SlowdownControl /> : null;
+  return responsiveness === "slow" ? <SlowdownControl {...props} /> : null;
 }
 
-function SlowdownControl() {
+function SlowdownControl({ onOpenServiceStatus, focusFallback }: ResponsivenessIndicatorProps) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+
+  // Hide or recovery removes both the sheet and its trigger. Give keyboard
+  // users a stable place to continue tabbing when either still has focus.
+  useLayoutEffect(() => () => {
+    const active = document.activeElement;
+    if (active === triggerRef.current || panelRef.current?.contains(active)) {
+      focusFallback.current?.focus({ preventScroll: true });
+    }
+  }, [focusFallback]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,7 +89,7 @@ function SlowdownControl() {
               casing="sentence"
               onClick={() => {
                 setOpen(false);
-                window.location.hash = `#${settingsRouteFor("storage.diagnostics")}`;
+                onOpenServiceStatus();
               }}
             >
               Service status

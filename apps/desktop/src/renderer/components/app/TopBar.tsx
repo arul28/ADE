@@ -723,6 +723,13 @@ export function TopBar({
   const standaloneSettingsOpen = useAppStore((s) => s.standaloneSettingsOpen);
   const setStandaloneSettingsOpen = useAppStore((s) => s.setStandaloneSettingsOpen);
   const isSettingsTabOpen = settingsRouteActive && !hasProject && standaloneSettingsOpen;
+  const trailingControlsRef = useRef<HTMLDivElement>(null);
+  const openSettings = (path: string) => {
+    // The new-tab state holds the welcome page in front of the route.
+    cancelNewTab();
+    if (!hasProject) setStandaloneSettingsOpen(true);
+    onNavigate?.(path);
+  };
   const personalChatsTabOpen = useAppStore((s) => s.personalChatsTabOpen);
   const closePersonalChatsTab = useAppStore((s) => s.closePersonalChatsTab);
   const browserTabOpen = useAppStore((s) => s.browserTabOpen);
@@ -3320,10 +3327,15 @@ export function TopBar({
           simply overflow that padding at narrow widths and slide back under
           them, so it clips instead. Feedback, help, and zoom live in the
           settings sidebar. */}
-      <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+      <div ref={trailingControlsRef} tabIndex={-1} className="flex min-w-0 items-center gap-2 overflow-hidden">
         {!webMode ? <AutoUpdateControl /> : null}
         {!webMode ? <AccountBalanceIndicator /> : null}
-        {!webMode ? <ResponsivenessIndicator /> : null}
+        {!webMode ? (
+          <ResponsivenessIndicator
+            onOpenServiceStatus={() => openSettings(settingsRouteFor("storage.diagnostics"))}
+            focusFallback={trailingControlsRef}
+          />
+        ) : null}
         <StoragePressureIndicator enabled={workspaceProjectOpen} />
 
         {/* App-global voice capture — visible from any tab while recording. */}
@@ -3361,13 +3373,7 @@ export function TopBar({
               data-tour="project.settings"
               aria-label="Settings"
               style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              onClick={() => {
-                // Leave the new-tab state first: it is what holds the welcome
-                // page in front, so a bare navigate would leave Settings behind it.
-                cancelNewTab();
-                setStandaloneSettingsOpen(true);
-                onNavigate?.("/settings");
-              }}
+              onClick={() => openSettings("/settings")}
             >
               <GearSix size={14} weight="regular" />
             </button>

@@ -13,8 +13,7 @@ import { RecordingPill } from "./RecordingPill";
  * capture is reachable from anywhere. Done/cancel here drive the same singleton
  * recorder the composer uses, so either surface can finish a recording.
  *
- * Renders nothing while idle (phase === "idle"), like the neighbouring
- * ResourcePressureIndicator.
+ * Renders nothing while idle (phase === "idle").
  */
 export function GlobalVoiceCaptureIndicator() {
   const phase = useRootAppStore((s) => s.dictationPhase);
