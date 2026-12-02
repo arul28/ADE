@@ -9,7 +9,10 @@
  *   person is in, else the one used last, read at the press. A pop-up bound to
  *   another project is bound again first. The window shows when its page says
  *   that project's box is on screen (`ready` with the show's number), never
- *   before, so no empty window flashes.
+ *   before, so no empty window flashes and no window without a box takes the
+ *   keyboard. A page that has its show and never answers is destroyed after
+ *   `readyTimeoutMs`, so the next press starts fresh; one still loading gets
+ *   up to `loadTimeoutMs` from the press.
  * - Shown: the key again, Escape, a click into another app, another DAEX
  *   window taking the keyboard, or an open in a project window hides it. Not
  *   while the pop-up's own file dialog has the keyboard. Every hide is logged
@@ -77,13 +80,18 @@ export type QuickPromptWindowControllerDeps<Project, Binding> = {
   now: () => number;
   log?: (event: string, fields: Record<string, unknown>) => void;
   idleDestroyMs?: number;
-  /** A page that never says it is ready is shown after this anyway, so the key never looks dead. */
+  /** A page that had its show this long and never said it is ready is destroyed, never shown. */
   readyTimeoutMs?: number;
+  /** A page still loading this long after the press is destroyed, never shown. */
+  loadTimeoutMs?: number;
 };
 
 export const QUICK_PROMPT_IDLE_DESTROY_MS = 10 * 60_000;
-export const QUICK_PROMPT_READY_TIMEOUT_MS = 3_000;
-/** The zoom a page that never answered is shown at (DAEX's default display zoom). */
+/** The box paints well inside this (its own wait for the box is 2.5 s). */
+export const QUICK_PROMPT_READY_TIMEOUT_MS = 8_000;
+/** A cold page on a busy machine (a dev build loads the whole renderer). */
+export const QUICK_PROMPT_LOAD_TIMEOUT_MS = 60_000;
+/** The zoom used to place a window whose page gave none (DAEX's default display zoom). */
 const DEFAULT_ZOOM_FACTOR = zoomFactorForDisplay(DEFAULT_ZOOM);
 
 type Phase =
@@ -99,6 +107,7 @@ export type QuickPromptPressOutcome = "opening" | "hidden" | "no-window";
 export function createQuickPromptWindowController<Project, Binding>(deps: QuickPromptWindowControllerDeps<Project, Binding>) {
   const idleDestroyMs = deps.idleDestroyMs ?? QUICK_PROMPT_IDLE_DESTROY_MS;
   const readyTimeoutMs = deps.readyTimeoutMs ?? QUICK_PROMPT_READY_TIMEOUT_MS;
+  const loadTimeoutMs = deps.loadTimeoutMs ?? QUICK_PROMPT_LOAD_TIMEOUT_MS;
   let phase: Phase = { kind: "none" };
   let seqCounter = 0;
   /** The project key the window is bound to now. */
@@ -164,15 +173,39 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
   const showNow = (
     handle: QuickPromptPopupHandle,
     pending: { pressedAt: number; cold: boolean },
-    how: "ready" | "ready-timeout",
     zoomFactor: number,
   ): void => {
     clearTimers();
     // The phase first: anything the window's own show sets off finds it shown.
     phase = { kind: "shown", handle };
-    handle.show(deps.placement(zoomFactor));
-    deps.log?.("quick_prompt.popup_shown", { cold: pending.cold, how, ms: Math.max(0, Math.round(deps.now() - pending.pressedAt)) });
+    handle.show(deps.placement(Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : DEFAULT_ZOOM_FACTOR));
+    deps.log?.("quick_prompt.popup_shown", { cold: pending.cold, ms: Math.max(0, Math.round(deps.now() - pending.pressedAt)) });
   };
+
+  /**
+   * The wait for show `seq`'s ready. A page that has its show and never
+   * answers is broken: it goes, and the next press makes a new one. A page
+   * still loading waits, up to `loadTimeoutMs` from the press.
+   */
+  const armReadyDeadline = (handle: QuickPromptPopupHandle, seq: number): unknown =>
+    deps.setTimer(function onDeadline() {
+      if (phase.kind !== "pending" || phase.handle !== handle || phase.seq !== seq) return;
+      const waitedMs = Math.round(deps.now() - phase.pressedAt);
+      if (!listening && waitedMs < loadTimeoutMs) {
+        phase = { ...phase, readyTimer: deps.setTimer(onDeadline, readyTimeoutMs) };
+        return;
+      }
+      deps.log?.("quick_prompt.popup_ready_timeout", { seq, listening, ms: waitedMs, busy: isBusy(handle) });
+      // A page with a launch under way stays (hidden) so the launch finishes;
+      // the idle clock takes it after.
+      if (isBusy(handle)) {
+        clearTimers();
+        if (lastShow?.sent) deps.sendHidden(handle);
+        park(handle);
+        return;
+      }
+      destroy("ready-timeout");
+    }, readyTimeoutMs);
 
   const hide = (reason: QuickPromptHideReason): void => {
     if (phase.kind === "pending") {
@@ -207,13 +240,7 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
       deps.bind(handle, target);
       boundKey = target.key;
     }
-    const readyTimer = deps.setTimer(() => {
-      if (phase.kind !== "pending" || phase.handle !== handle || phase.seq !== seq) return;
-      // Shown anyway, so the key never looks dead; a page still loading gets
-      // this show when it listens (`onLoaded`).
-      deps.log?.("quick_prompt.popup_ready_timeout", { seq, listening });
-      showNow(handle, phase, "ready-timeout", DEFAULT_ZOOM_FACTOR);
-    }, readyTimeoutMs);
+    const readyTimer = armReadyDeadline(handle, seq);
     phase = { kind: "pending", handle, seq, pressedAt, cold, readyTimer };
     lastShow = { seq, projectKey: target.key, sent: false };
     sendLastShow(handle);
@@ -256,9 +283,13 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
         onLoaded: () => {
           if (!created || handleOf() !== created) return;
           listening = true;
-          // A show asked for before the page listened (shown by the ready
-          // timeout or still waiting) goes now; a hidden one is not wanted.
-          if (phase.kind === "pending" || phase.kind === "shown") sendLastShow(created);
+          // A show asked for before the page listened goes now, with the
+          // page's full wait from here; a hidden one is not wanted.
+          if (phase.kind === "pending") {
+            sendLastShow(created);
+            deps.clearTimer(phase.readyTimer);
+            phase = { ...phase, readyTimer: armReadyDeadline(created, phase.seq) };
+          }
         },
         onBlur: () => {
           if (created) autoHide(created, "blur");
@@ -273,7 +304,7 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     /** The page says the box for show `seq` is on screen and takes typing, at this zoom. */
     ready(webContentsId: number, seq: number, zoomFactor: number): void {
       if (phase.kind !== "pending" || phase.handle.webContentsId !== webContentsId || phase.seq !== seq) return;
-      showNow(phase.handle, phase, "ready", zoomFactor);
+      showNow(phase.handle, phase, zoomFactor);
     },
     hide,
     /** Another DAEX window took the keyboard: the person is in DAEX now, not in the box. */

@@ -89,18 +89,30 @@ describe("quick prompt pop-up controller", () => {
     expect(popups.made[0]!.visible).toBe(false);
   });
 
-  // The key never looks dead, and a window shown before its page listened
-  // still gets its show: never an empty window holding the keyboard.
-  it("shows a page that has not answered after the ready timeout, and sends the show once the page listens", () => {
+  // A window without its box never shows or takes the keyboard. A page still
+  // loading waits for its show; one that has it and never answers goes, so
+  // the next press starts fresh.
+  it("never shows a page that has not answered: a slow load still shows on its ready, a silent page is destroyed", () => {
     const { controller, popups, shows } = harness();
     controller.press();
-    vi.advanceTimersByTime(QUICK_PROMPT_READY_TIMEOUT_MS);
-    expect(popups.made[0]!.visible).toBe(true);
-    expect(shows).toEqual([]);
+    vi.advanceTimersByTime(QUICK_PROMPT_READY_TIMEOUT_MS * 2);
+    expect(popups.made[0]!.visible).toBe(false);
+    expect(popups.made[0]!.destroyed).toBe(false);
     popups.made[0]!.events.onLoaded();
     expect(shows).toEqual([{ id: 100, seq: 1, projectKey: "local:/a" }]);
-    popups.made[0]!.events.onLoaded();
-    expect(shows).toHaveLength(1);
+    vi.advanceTimersByTime(QUICK_PROMPT_READY_TIMEOUT_MS - 1);
+    controller.ready(100, 1, 1.1);
+    expect(popups.made[0]!.visible).toBe(true);
+
+    controller.hide("escape");
+    controller.press();
+    vi.advanceTimersByTime(QUICK_PROMPT_READY_TIMEOUT_MS);
+    expect(popups.made[0]!.visible).toBe(false);
+    expect(popups.made[0]!.destroyed).toBe(true);
+    controller.ready(100, 2, 1.1);
+    expect(popups.made[0]!.visible).toBe(false);
+    expect(controller.press()).toBe("opening");
+    expect(popups.made).toHaveLength(2);
   });
 
   // A page that never loads must not keep a window alive.

@@ -120,7 +120,10 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
   fs.writeFileSync(statePath, JSON.stringify({ quickPrompt: saved }));
   const localWindow = new electron.FakeBrowserWindow();
   const remoteWindow = new electron.FakeBrowserWindow();
-  const windows = { owner: localWindow as InstanceType<typeof electron.FakeBrowserWindow> };
+  const windows = {
+    owner: localWindow as InstanceType<typeof electron.FakeBrowserWindow> | null,
+    broughtForward: [] as unknown[],
+  };
   registered = registerQuickPrompt({
     logger,
     globalStatePath: statePath,
@@ -138,7 +141,7 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
     },
     bindPopupSession: () => {},
     releasePopupSession: () => {},
-    bringForward: () => {},
+    bringForward: (win) => { windows.broughtForward.push(win); },
     openProjectWindow: () => {},
   });
   const setSettings = (patch: unknown) =>
@@ -198,6 +201,7 @@ describe("registerQuickPrompt", () => {
   // window, never the page of a pop-up that was closed and made again. A chat
   // it opens goes to the window showing the press's project, by the key main
   // gave the page with the show, with the chat's own pin; never without one.
+  // An open no window can take leaves the pop-up on screen to say so.
   it("hands a chat open from the pop-up's current page to the press's project window, pin and all", async () => {
     const { localWindow, remoteWindow, windows } = start({ enabled: true, accelerator: KEY });
     const send = (channel: string, senderId: number, input?: unknown) =>
@@ -210,16 +214,28 @@ describe("registerQuickPrompt", () => {
     electron.shortcuts.get(KEY)!();
     const popup = electron.FakeBrowserWindow.made.at(-1)!;
     await send(IPC.quickPromptPopupListening, popup.webContents.id);
-    const show = popup.webContents.sent.find(([channel]) => channel === IPC.quickPromptPopupShow)?.[1] as { projectKey: string | null };
+    const show = popup.webContents.sent.find(([channel]) => channel === IPC.quickPromptPopupShow)?.[1] as { seq: number; projectKey: string | null };
     expect(show.projectKey).toBe(REMOTE_BINDING.key);
+    await send(IPC.quickPromptPopupReady, popup.webContents.id, { seq: show.seq, zoomFactor: 1 });
+    expect(popup.isVisible()).toBe(true);
 
     // The person is back in the other window by the time they press Open.
     windows.owner = localWindow;
     const open = { kind: "chat", sessionId: "chat-1", laneId: "lane-1", pin: REMOTE_BINDING, projectKey: show.projectKey };
     await expect(send(IPC.quickPromptPopupOpenInMain, localWindow.webContents.id, open)).rejects.toThrow();
     await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, { ...open, pin: null })).resolves.toEqual({ ok: false });
+    await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, { ...open, pin: { kind: "remote", key: REMOTE_BINDING.key } })).resolves.toEqual({ ok: false });
+    // No window shows the project and none is in use: refused, the pop-up stays up.
+    windows.owner = null;
+    await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, { ...open, projectKey: "local:/Users/me/gone" })).resolves.toEqual({ ok: false });
+    expect(popup.isVisible()).toBe(true);
+    expect(windows.broughtForward).toEqual([]);
+
+    windows.owner = localWindow;
     await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, open)).resolves.toEqual({ ok: true });
-    expect(openedIn(remoteWindow)).toEqual([open]);
+    expect(popup.isVisible()).toBe(false);
+    expect(windows.broughtForward).toEqual([remoteWindow]);
+    expect(openedIn(remoteWindow)).toEqual([{ ...open, pin: expect.objectContaining(REMOTE_BINDING) }]);
     expect(openedIn(localWindow)).toEqual([]);
 
     popup.destroy();

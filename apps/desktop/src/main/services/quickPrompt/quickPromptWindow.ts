@@ -183,6 +183,10 @@ export function createQuickPromptPopupWindow(args: {
   const onGone = (): void => {
     if (gone) return;
     gone = true;
+    // Gone while up (its renderer died) after DAEX came forward: no hide will
+    // bring DAEX's windows back, so they come back now, the last used one with
+    // the keyboard. Otherwise they stay kept, as after any hide.
+    if (activatedWhilePopupUp) restoreKeptHiddenWindows({ focus: true });
     events.onGone();
   };
   win.webContents.on("render-process-gone", (_event, details) => {
