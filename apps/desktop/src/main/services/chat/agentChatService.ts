@@ -7275,8 +7275,15 @@ async function resumeCodexThread<T>(
   options?: CodexRequestOptions,
   stopSignal?: AbortSignal,
 ): Promise<T> {
-  const response = await retryAfterCodexUnarchive(runtime, params.threadId, () =>
-    runtime.request<T>("thread/resume", params, options));
+  let response: T;
+  try {
+    response = await retryAfterCodexUnarchive(runtime, params.threadId, () =>
+      runtime.request<T>("thread/resume", params, options));
+  } catch (error) {
+    // A resume that fails after Stop (its deadline, say) is the Stop's, not a resume failure.
+    if (stopSignal?.aborted) throw codexResumeStoppedError();
+    throw error;
+  }
   if (stopSignal?.aborted) throw codexResumeStoppedError();
   return response;
 }
@@ -64053,7 +64060,13 @@ export function createAgentChatService(args: {
       // left. A fresh provider thread is its answer: the message goes there.
       const recovery = managed.session.continuityRecovery;
       if (recovery?.state === "required" && recovery.supersededBySessionId && ctoRecoversContinuityInPlace(managed.session)) {
-        recoverCtoInPlace(managed);
+        const refresh = recoverCtoInPlace(managed);
+        // Refused (the CTO is busy: a turn, an account move, background work):
+        // say why, instead of the recovery refusal below. A busy refusal is
+        // owed and runs when the work settles, so the next send gets through.
+        if (!refresh.refreshed) {
+          throw markExpected(new Error(refresh.reason ?? "The CTO could not get a fresh thread yet. Try again in a moment."), "user");
+        }
       }
       assertContinuityDispatchAllowed(managed);
     }

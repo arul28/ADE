@@ -1419,9 +1419,13 @@ describe("explicit provider-thread continuity recovery", () => {
     service.forceDisposeAll();
   });
 
-  it("a Stop during an in-flight resume that then succeeds starts no turn and leaves the thread out of recovery", async () => {
+  it.each([
+    { outcome: "succeeds", answer: { thread: { id: "thread-1" } } },
+    // A resume that fails after Stop is the Stop's, not a lost thread.
+    { outcome: "fails", answer: { error: { code: -32000, message: "thread not found" } } },
+  ])("a Stop during an in-flight resume that then $outcome starts no turn and leaves the thread out of recovery", async ({ answer }) => {
     const session = await createPersistedCodexThread();
-    mockState.codexResponseOverrides.set("thread/resume", { thread: { id: "thread-1" } });
+    mockState.codexResponseOverrides.set("thread/resume", answer);
     mockState.delayedCodexMethods.add("thread/resume");
     const { service } = createService();
 
