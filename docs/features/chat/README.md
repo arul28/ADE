@@ -1151,8 +1151,11 @@ When a chat's provider is not downloaded or signed out, the error carries an
   (≤ every 15 s), never on a timer.
 - Signed-out models stay listed and selectable with **Sign in**; only other
   reasons dim a row.
-- **Claude 401 fast-fail:** the first definitive auth signal ends the turn
-  (`failClaudeTurnUnauthenticated`, `CLAUDE_RUNTIME_AUTH_ERROR`). On macOS DAEX
+- **Claude 401 fast-fail:** a definitive auth signal ends the turn
+  (`failClaudeTurnUnauthenticated`, `CLAUDE_RUNTIME_AUTH_ERROR`). The first
+  sign-in `api_retry` of a turn is not one: Claude Code refreshes a token that
+  ran out and sends the request again, so only a second one in the same turn,
+  a failed refresh, or an auth error result ends it. On macOS DAEX
   first checks the keychain item (`probeClaudeKeychainLogin`); an unanswering
   keychain retries once after 15 s rather than showing a sign-out.
 
@@ -1758,7 +1761,11 @@ steered (amber, with actions), Sent after turn, Steer failed, Couldn't send.
   silences (pending approval, open tool) are watched again; anything else posts
   one "<Provider> hasn't answered" card with **Restart** / **Keep waiting**. It
   never restarts or re-sends by itself; restart is the user's, sent with the
-  chat's pin.
+  chat's pin. Before a Codex card, DAEX reads the turn back
+  (`thread/turns/list`); an item the live stream already showed in the same
+  state is not progress and is not shown again. An answer counts as shown only
+  when its text arrived live, so lost text is restored. An async question has
+  no text; its live card counts as shown, so a dismissed card stays dismissed.
 - **The stall banner:** no progress for 5 min (`TURN_STALL_AFTER_MS`,
   `shared/sessionStatusPresentation.ts`) with no open work shows "No new
   activity for 5m" with **Interrupt**. Progress is `isTurnProgressEvent`
