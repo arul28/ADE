@@ -173,6 +173,8 @@ function windowWords(minutes: number): string | null {
 
 /** Why a computer has the ad price while ads read off here: an ad time that began earlier has not ended. */
 export const CLOUD_AD_TIME_HOLDS_LINE = "This computer keeps the price with ads until its current ad time ends.";
+/** `CLOUD_AD_TIME_HOLDS_LINE` for the cloud iPhone. */
+export const CLOUD_PHONE_AD_TIME_HOLDS_LINE = "The phone keeps the price with ads until its current ad time ends.";
 
 /**
  * Why a computer's price is not the one the switch suggests, in one line: why
@@ -336,18 +338,21 @@ export function cloudHoursBothText(leftMilli: number, pair: CloudRatePair, view:
 /**
  * `cloudFullPriceReasonLine` for the iPhone. The phone has the price with ads
  * only while a message or a finished reply in the chat that drives it is
- * recent (the server's proof for the phone), so "not in use" says that, not
- * "no chat in use": a chat can drive the phone all through a long turn and
- * still bring no proof.
+ * recent (the server's proof for the phone), so "not in use" says what brings
+ * that price back, not "no chat in use": a chat can drive the phone all
+ * through a long turn and still bring no proof.
  */
 export function cloudPhoneFullPriceReasonLine(
   price: Pick<CloudPrice, "now" | "reason"> & Partial<Pick<CloudPrice, "rateMilli" | "otherRateMilli">>,
   view: CloudAdsView | null,
 ): string | null {
   const line = cloudFullPriceReasonLine(price, view);
+  // Ads off, yet the ad price: the phone's own words, not "This computer".
+  if (line === CLOUD_AD_TIME_HOLDS_LINE) return CLOUD_PHONE_AD_TIME_HOLDS_LINE;
   if (!line || price.reason !== "not_in_use" || !view) return line;
-  const span = windowWords(view.windowMinutes);
-  return span ? `Full price: no message or reply in its chat ${span}` : "Full price: no message or reply in its chat lately";
+  // Says what brings the price with ads back, never a claim about the past:
+  // a message sent before this chat took the phone brought no proof for it.
+  return "Full price until the next message or reply in its chat";
 }
 
 /**

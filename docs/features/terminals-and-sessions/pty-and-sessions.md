@@ -226,7 +226,7 @@ callers and never rejects; `classifyProcessRoles` gives each pid one role
 (Electron, `ade-runtime`, `ade-pty-host`, `provider-agent`, `shell`,
 `unknown`); with nothing active it skips `ps`. `ade.app.getResourceUsage`
 caches 900 ms and may reuse the last `ps` for 10–30 s while trees are far
-below pressure lines; Settings › Health asks `fresh: true`.
+below pressure lines. Settings › Advanced › Service status asks `fresh: true`.
 
 ### Send-or-continue (`sendToSession`)
 

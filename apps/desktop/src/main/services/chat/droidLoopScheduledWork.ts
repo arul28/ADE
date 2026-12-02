@@ -5,8 +5,8 @@
  *
  * Droid keeps a loop in its local daemon and runs it only while the session is
  * open (`runPolicy.whenSessionInactive: "hold"`), so a loop dies with the
- * chat's Droid process. DAEX state wins: the mirrored row is DAEX's own cron
- * and DAEX delivers it; Droid's copy is advisory.
+ * chat's Droid process. The mirrored row is DAEX's own cron: while that
+ * process runs, DAEX holds it and Droid sends the prompt; after, DAEX sends it.
  *
  * Shapes, from the pinned droid 1.23.0 binary's tool schemas:
  * - `loop_create` input `{ prompt, cron, waitForSchedule? }`, result

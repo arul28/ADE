@@ -1910,7 +1910,7 @@ import {
   mapDroidSdkRunResultToDoneEvent,
   type DroidSdkEventMapperState,
 } from "./droidSdkEventMapper";
-import { droidLoopScheduleId, droidLoopToolAction, readDroidLoopToolResult } from "./droidLoopScheduledWork";
+import { DROID_LOOP_SCHEDULE_PREFIX, droidLoopScheduleId, droidLoopToolAction, readDroidLoopToolResult } from "./droidLoopScheduledWork";
 import {
   describeMuseError,
   isMuseErrorKind,
@@ -65536,9 +65536,10 @@ export function createAgentChatService(args: {
 
   /**
    * Mirrors a successful Droid loop tool call into DAEX's durable scheduler,
-   * as `handleClaudeScheduledWorkPostToolUse` does for Claude's crons. DAEX
-   * state wins: the row is DAEX's own UTC cron and DAEX delivers it; Droid's
-   * loop lives only while this chat's Droid process does.
+   * as `handleClaudeScheduledWorkPostToolUse` does for Claude's crons. The
+   * row is DAEX's own UTC cron. Droid's loop lives only while this chat's Droid
+   * process does, so DAEX holds the row while that process runs (Droid sends
+   * the prompt) and sends it itself after; cancelling the row ends the process.
    */
   const mirrorDroidLoopToolEvent = (managed: ManagedChatSession, runtime: DroidRuntime, ev: AgentChatEvent): void => {
     if (ev.type !== "tool_call" && ev.type !== "tool_result") return;
@@ -80656,6 +80657,23 @@ export function createAgentChatService(args: {
       };
     }
     const cancelled = await scheduledWorkScheduler.cancel(normalizedScheduleId) ?? existing;
+    if (existing.id.startsWith(DROID_LOOP_SCHEDULE_PREFIX)) {
+      // Droid has no call that stops its loop from outside, and the loop lives
+      // only as long as the chat's Droid process. Between turns, end that
+      // process (the next message starts it again). Mid-turn, say the
+      // cancellation is not confirmed yet: Droid's copy runs until the process ends.
+      const managed = managedSessions.get(normalizedSessionId);
+      if (managed?.runtime?.kind === "droid") {
+        if (managed.session.status === "active") {
+          return {
+            schedule: toScheduledWorkItem(cancelled),
+            providerCancellationRequested: false,
+            providerCancellationConfirmed: false,
+          };
+        }
+        teardownRuntime(managed, "paused_run");
+      }
+    }
     return {
       schedule: toScheduledWorkItem(cancelled),
       providerCancellationRequested: false,
@@ -91813,6 +91831,10 @@ export function createAgentChatService(args: {
       // A computer that the server deletes now refuses every turn: wait quietly, the same way.
       if (turnStartRefusal?.()) return true;
       const liveManaged = managedSessions.get(schedule.sessionId);
+      // A mirrored Droid loop is still Droid's own while this chat's Droid
+      // process lives: its daemon sends the prompt itself. DAEX sends it only
+      // once that process is gone (the loop died with it), so it never sends twice.
+      if (schedule.id.startsWith(DROID_LOOP_SCHEDULE_PREFIX) && liveManaged?.runtime?.kind === "droid") return true;
       const liveRuntime = liveManaged?.runtime?.kind === "claude" ? liveManaged.runtime : null;
       // Never enqueue a scheduler-owned wake behind a foreground turn. Queued
       // input is owned by that turn's runtime lifecycle and can be discarded
