@@ -464,8 +464,10 @@ export function createCloudMacDriveCare(options: {
       let heldBy: string | null = null;
       if (targets) {
         for (const [index, target] of targets.entries()) {
-          // Again right before each move: a tool that started, or a path that moved, since the last folder.
+          // Again right before each move: enough free now, a tool that started, or a path that moved, since the last folder.
           if (index > 0) {
+            const spaceNow = readSpace(drive);
+            if (spaceNow && spaceNow.freeBytes / spaceNow.totalBytes >= STAGE_A_TARGET_FREE) break;
             heldBy = await familyRuns(item.family);
             if (heldBy) break;
           }
