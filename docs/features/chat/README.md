@@ -1034,7 +1034,11 @@ the running thread's reported limit is authoritative. See
 - **Lane-scoped:** every session has a `laneId`; `resolveLaneLaunchContext`
   resolves the cwd. Edits stay inside the lane worktree; read-only inspection
   elsewhere is allowed.
-- **Identity sessions** (`identityKey: "cto"`) are left out of the Work list.
+- **Identity sessions** (`identityKey: "cto"`) are left out of the Work list,
+  and so are side chats. When the chat summary read fails, both lists
+  (`session.list` and the phone and web `work.listSessions`) check each chat
+  row by id (`chatRowsHiddenAfterFailedRead`) and keep a row only if its own
+  check fails.
 
 ### Plan handoff
 

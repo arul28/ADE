@@ -1020,8 +1020,9 @@ jobs:
           cd apps/desktop && npx vitest run
           src/main/services/prs/prChatLinkStore.test.ts
           src/main/services/prs/prAsync.test.ts
-          src/main/services/sessions/settleRaceMatrix.test.ts
           src/main/services/chat/turnEndQuestionCheck.test.ts
+          && npx vitest run src/main/services/sessions/sessionSettle.test.ts
+          -t "settle race matrix"
 
       # The CRDT/sync layer. These suites are gated on `isCrsqliteAvailable()`,
       # which resolves `vendor/crsqlite/<platform>-<arch>/`. darwin-arm64,
