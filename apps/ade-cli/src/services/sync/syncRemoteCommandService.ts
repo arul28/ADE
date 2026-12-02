@@ -1,6 +1,6 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
 import { isLaneShareGuestCommand } from "./laneShareGuestPolicy";
-import { fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
+import { chatRowsHiddenAfterFailedRead, fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
 import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { awaitCliProviderLogin } from "../../../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { readGithubContributionCalendar } from "../../../../desktop/src/main/services/usage/githubActivityStats";
@@ -2877,19 +2877,32 @@ async function listRemoteWorkSessions(
 ) {
   const sessions = args.ptyService.enrichSessions(args.sessionService.list(filters));
   const laneId = typeof filters.laneId === "string" ? filters.laneId.trim() : "";
-  const allChats = await args.agentChatService
-    ?.listSessions(laneId || undefined, { includeIdentity: true })
-    .catch(() => [] as AgentChatSessionSummary[]) ?? [];
-
-  const identitySessionIds = new Set(
-    allChats.filter((chat) => Boolean(chat.identityKey)).map((chat) => chat.sessionId),
-  );
-  const visibleSessions = identitySessionIds.size > 0
-    ? sessions.filter((session) => !identitySessionIds.has(session.id))
+  let allChats: AgentChatSessionSummary[] = [];
+  // The CTO thread has its own page and a side chat lives inside its main
+  // chat, so neither is a Work row (the desktop list hides both the same way).
+  const hiddenSessionIds = new Set<string>();
+  if (args.agentChatService) {
+    try {
+      allChats = await args.agentChatService.listSessions(laneId || undefined, {
+        includeIdentity: true,
+        includeSideChats: true,
+      });
+    } catch (error) {
+      args.logger.warn("sessions.chat_projection_failed", { laneId: laneId || null, error: getErrorMessage(error) });
+      for (const id of await chatRowsHiddenAfterFailedRead(args.agentChatService, sessions, args.logger)) {
+        hiddenSessionIds.add(id);
+      }
+    }
+  }
+  for (const chat of allChats) {
+    if (chat.identityKey || chat.sideChatParentSessionId) hiddenSessionIds.add(chat.sessionId);
+  }
+  const visibleSessions = hiddenSessionIds.size > 0
+    ? sessions.filter((session) => !hiddenSessionIds.has(session.id))
     : sessions;
 
   const chatSummaryBySessionId = new Map(
-    allChats.filter((chat) => !chat.identityKey).map((chat) => [chat.sessionId, chat] as const),
+    allChats.filter((chat) => !hiddenSessionIds.has(chat.sessionId)).map((chat) => [chat.sessionId, chat] as const),
   );
   const withToolUse = (rows: TerminalSessionSummary[]) => args.sessionToolUse?.withToolUse(rows) ?? rows;
   if (chatSummaryBySessionId.size === 0) {

@@ -516,7 +516,6 @@ import { useFollowLaneMoves } from "../cloudLane/useFollowLaneMoves";
 import { useChatCloudLaneJob } from "../cloudLane/cloudLaneStores";
 import { chatAccountQueueRoute } from "./chatAccountQueueRoute";
 import { CloudLaneHeaderButton } from "../cloudLane/CloudLaneHeaderButton";
-import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
 import { CloudLaneDeletingSoonBand } from "../cloudLane/CloudLaneDeletingSoonBand";
 import { newerLaunchDefaults, publishLaunchDefaults, readAccountLaunchDefaults } from "./accountLaunchDefaults";
 import { AdeCloudTray, CloudSizeButton, useCloudLaneWithoutComputerForChat } from "./AdeCloudComposerParts";
@@ -22355,12 +22354,6 @@ export function AgentChatPane({
         onClick={() => workSidebar.setTool("side-chat")}
       />
       <CloudLaneHeaderButton laneId={headerCloudLaneId} turnRunning={turnActive} />
-      {/* This chat's machine short of memory; nothing while it is healthy or resting. */}
-      <MachineStressHeaderButton
-        pin={chatRuntimePin}
-        machineName={isRemoteChat ? chatMachineName : null}
-        active={!chatComputerResting}
-      />
       {hasAttachedTerminal ? (
         <button
           type="button"

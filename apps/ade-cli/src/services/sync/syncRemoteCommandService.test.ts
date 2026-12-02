@@ -2069,6 +2069,38 @@ describe("createSyncRemoteCommandService", () => {
     expect(list[0]).toMatchObject({ status: "running", runtimeState: "idle", lastTurnFailedAt: failedAt });
   });
 
+  it.each([
+    { read: "succeeds", readFails: false },
+    { read: "fails", readFails: true },
+  ])("keeps the CTO thread and side chats out of work.listSessions when the chat read $read", async ({ readFails }) => {
+    const row = (id: string, toolType = "claude-chat") => ({ id, laneId: "lane-1", status: "completed", runtimeState: "idle", toolType });
+    const rows = [row("work-chat"), row("cto-thread"), row("side-chat"), row("unknown-chat"), row("shell", "shell")];
+    const listSessions = readFails
+      ? vi.fn().mockRejectedValue(new Error("chat folder unreadable"))
+      : vi.fn().mockResolvedValue([
+        { sessionId: "work-chat", laneId: "lane-1" },
+        { sessionId: "cto-thread", laneId: "lane-1", identityKey: "cto" },
+        { sessionId: "side-chat", laneId: "lane-1", sideChatParentSessionId: "work-chat" },
+      ]);
+    const getSessionIdentityKey = vi.fn(async (id: string) => {
+      if (id === "unknown-chat") throw new Error("state unreadable");
+      return id === "cto-thread" ? "cto" : null;
+    });
+    const getSessionSideChatParentId = vi.fn(async (id: string) => (id === "side-chat" ? "work-chat" : null));
+    const { service, logger } = createService({
+      sessionService: { list: vi.fn().mockReturnValue(rows) },
+      agentChatService: { listSessions, getSessionIdentityKey, getSessionSideChatParentId },
+    });
+
+    const list = await service.execute(makePayload("work.listSessions", {})) as Array<Record<string, unknown>>;
+
+    expect(list.map((session) => session.id)).toEqual(["work-chat", "unknown-chat", "shell"]);
+    expect(listSessions).toHaveBeenCalledWith(undefined, { includeIdentity: true, includeSideChats: true });
+    const warned = logger.warn.mock.calls.map(([event]) => event);
+    expect(warned).toEqual(readFails ? ["sessions.chat_projection_failed", "sessions.chat_visibility_check_failed"] : []);
+    expect(getSessionIdentityKey).toHaveBeenCalledTimes(readFails ? 4 : 0);
+  });
+
   it("refuses work.updateSessionMeta title writes when Cursor owns the chat name", async () => {
     const updateMeta = vi.fn();
     const getSessionSummary = vi.fn().mockResolvedValue({
