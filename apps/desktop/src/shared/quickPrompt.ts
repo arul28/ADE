@@ -247,6 +247,8 @@ export const QUICK_PROMPT_COPY = {
   startedWhere: (laneName: string, machineName: string | null) =>
     machineName ? `In ${laneName} on ${machineName}` : `In ${laneName}`,
   startedOpen: "Open",
+  /** Open on a new cloud lane, until its computer has the project (the chat's machine is not known before). */
+  startedOpenAwaitsComputer: `Starting the ${BRAND.CLOUD_NAME} computer…`,
   startedMachineUnknown: `It's in the Work tab. ${BRAND.NAME} can't tell which machine it's on, so it can't open it from here.`,
   newPrompt: "New prompt",
   startedInProject: (laneName: string, projectName: string | null) =>

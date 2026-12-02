@@ -187,6 +187,8 @@ export type OpenLaunchedDraftSessionInput = BackgroundLaunchNotice & {
   pin?: OpenProjectBinding | null;
   /** A new lane's launch, handed over before its host answered: `sessionId` is its launch id. */
   launchPending?: boolean;
+  /** A new DAEX Cloud lane: its machine is the launch's `cloud.binding` once known, so `pin` is absent. */
+  pinFromCloudLaunch?: boolean;
 };
 
 export type RendererOwnedLaunchDeps = {

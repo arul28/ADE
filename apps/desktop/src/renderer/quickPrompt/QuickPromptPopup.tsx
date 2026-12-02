@@ -375,13 +375,13 @@ function QuickPromptPopup() {
     },
   }), [projectKey]);
 
-  const openStarted = useCallback((started: Started): Promise<boolean> => {
-    if (!started.pin) return Promise.resolve(false);
+  const openStarted = useCallback((started: Started, pin: OpenProjectBinding | null): Promise<boolean> => {
+    if (!pin) return Promise.resolve(false);
     const open: QuickPromptOpenInMain = {
       kind: "chat",
       sessionId: started.sessionId,
       laneId: started.laneId,
-      pin: started.pin,
+      pin,
       projectKey,
     };
     return openInMain(open);
@@ -402,7 +402,7 @@ function QuickPromptPopup() {
         <StartedCard
           key={view.started.sessionId}
           started={view.started}
-          onOpen={() => openStarted(view.started)}
+          onOpen={(pin) => openStarted(view.started, pin)}
           onNewPrompt={() => {
             setView({ kind: "composer" });
             setComposerKey((key) => key + 1);
@@ -536,18 +536,24 @@ function launchAwaitsResult(started: Started): boolean {
  * Where the started chat's launch is now; a chat handed over with its result
  * has started. `gone`: the launch left the store (a runtime without
  * brain-owned launches hands it to the box's own chain, or it was deleted).
+ * `pin`: the chat's machine. A new cloud lane's is its new computer, from the
+ * launch once the computer has the project, and kept from then on; null
+ * before, never the tab's project.
  */
-function useStartedPhase(started: Started): { phase: StartedPhase | "gone"; error: string | null } {
+function useStartedLaunch(started: Started): { phase: StartedPhase | "gone"; error: string | null; pin: OpenProjectBinding | null } {
   const snapshot = useChatLaunchSnapshot(started.launchId);
   const seenRef = useRef(false);
   if (snapshot) seenRef.current = true;
-  if (!started.launchId) return { phase: "started", error: null };
-  if (!snapshot) return { phase: seenRef.current ? "gone" : "starting", error: null };
-  if (snapshot.phase === "cancelled") return { phase: "cancelled", error: null };
+  const cloudPinRef = useRef<OpenProjectBinding | null>(null);
+  if (started.pinFromCloudLaunch && snapshot?.cloud?.binding) cloudPinRef.current = snapshot.cloud.binding;
+  const pin = started.pinFromCloudLaunch ? cloudPinRef.current : started.pin;
+  if (!started.launchId) return { phase: "started", error: null, pin };
+  if (!snapshot) return { phase: seenRef.current ? "gone" : "starting", error: null, pin };
+  if (snapshot.phase === "cancelled") return { phase: "cancelled", error: null, pin };
   // Failed wins over an agent that started (`isChatLaunchSucceeded`, the rule every launch card uses).
-  if (snapshot.phase === "failed") return { phase: "failed", error: snapshot.error?.trim() || null };
-  if (isChatLaunchSucceeded(snapshot)) return { phase: "started", error: null };
-  return { phase: "starting", error: null };
+  if (snapshot.phase === "failed") return { phase: "failed", error: snapshot.error?.trim() || null, pin };
+  if (isChatLaunchSucceeded(snapshot)) return { phase: "started", error: null, pin };
+  return { phase: "starting", error: null, pin };
 }
 
 function StartedCard({
@@ -558,14 +564,16 @@ function StartedCard({
   onGone,
 }: {
   started: Started;
-  /** Resolves true once a window took the chat. */
-  onOpen: () => Promise<boolean>;
+  /** Opens the chat on `pin`, its machine; resolves true once a window took it. */
+  onOpen: (pin: OpenProjectBinding) => Promise<boolean>;
   onNewPrompt: () => void;
   onPutBack: () => void;
   onGone: () => void;
 }) {
-  const machineName = started.pin?.kind === "remote" ? started.pin.runtimeName : null;
-  const { phase: launchPhase, error } = useStartedPhase(started);
+  const { phase: launchPhase, error, pin } = useStartedLaunch(started);
+  const machineName = pin?.kind === "remote" ? pin.runtimeName : null;
+  // A new cloud lane's Open waits for its computer: before that, no machine has the chat.
+  const awaitsComputer = started.pinFromCloudLaunch && !pin;
   const phase: StartedPhase = launchPhase === "gone" ? "starting" : launchPhase;
   useEffect(() => {
     if (launchPhase === "gone") onGone();
@@ -601,9 +609,10 @@ function StartedCard({
     else arm();
   };
   const open = () => {
+    if (!pin) return;
     hold("open", true);
     // A refused Open keeps its hold: the card stays until the person acts.
-    void onOpen().then((opened) => {
+    void onOpen(pin).then((opened) => {
       if (opened) hold("open", false);
     });
   };
@@ -617,7 +626,7 @@ function StartedCard({
       })
       .finally(() => setRetrying(false));
   };
-  const where = started.pin ? QUICK_PROMPT_COPY.startedWhere(started.laneName, machineName) : QUICK_PROMPT_COPY.startedMachineUnknown;
+  const where = pin || awaitsComputer ? QUICK_PROMPT_COPY.startedWhere(started.laneName, machineName) : QUICK_PROMPT_COPY.startedMachineUnknown;
   const title = phase === "starting"
     ? QUICK_PROMPT_COPY.starting
     : phase === "failed"
@@ -667,9 +676,9 @@ function StartedCard({
                 {QUICK_PROMPT_COPY.newPrompt}
               </button>
             ) : null}
-            {started.pin && phase !== "cancelled" ? (
-              <button type="button" autoFocus className={mainButton} onClick={open}>
-                {QUICK_PROMPT_COPY.startedOpen}
+            {(pin || awaitsComputer) && phase !== "cancelled" ? (
+              <button type="button" autoFocus className={mainButton} disabled={!pin} onClick={open}>
+                {pin ? QUICK_PROMPT_COPY.startedOpen : QUICK_PROMPT_COPY.startedOpenAwaitsComputer}
               </button>
             ) : null}
           </>

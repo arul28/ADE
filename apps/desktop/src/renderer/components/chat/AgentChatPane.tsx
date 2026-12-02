@@ -1688,6 +1688,13 @@ export type QuickPromptDraftLaunch = {
   sessionId: string;
   pin: OpenProjectBinding | null;
   launchId: string | null;
+  /**
+   * A new DAEX Cloud lane: the chat runs on the computer its launch makes, so
+   * `pin` is null and the machine is the launch's `cloud.binding`, read from
+   * `chatLaunchStore` once the computer has the project. Never the tab's
+   * project, which only names the repository to clone.
+   */
+  pinFromCloudLaunch: boolean;
 };
 
 /**
@@ -14337,8 +14344,9 @@ export function AgentChatPane({
         laneId: launch.laneId,
         laneName: launch.laneName,
         sessionId: launch.sessionId,
-        pin: launch.pin ?? null,
+        pin: launch.pinFromCloudLaunch ? null : launch.pin ?? null,
         launchId: launch.launchPending ? launch.sessionId : null,
+        pinFromCloudLaunch: launch.pinFromCloudLaunch === true,
       });
       return;
     }
@@ -15510,7 +15518,17 @@ export function AgentChatPane({
     // A chat opens its thread now, so the composer can clear with it.
     if (kind !== "cli") clearDraftLaunchComposer(snapshot);
     if (opensNow) {
-      openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat", pin: launchBinding, launchPending: true });
+      // A new DAEX Cloud lane's chat runs on its new computer, not on
+      // `launchBinding` (the repository to clone): its pin is the launch's
+      // `cloud.binding`, known once the computer has the project.
+      openLaunchedDraftSession({
+        laneId: newLaneId,
+        laneName,
+        sessionId: launchId,
+        draftKind: "chat",
+        launchPending: true,
+        ...(cloud ? { pinFromCloudLaunch: true } : { pin: launchBinding }),
+      });
     }
     if (cloud) return true;
     // A runtime that predates brain-owned launches rejects the action; that one

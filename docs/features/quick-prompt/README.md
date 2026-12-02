@@ -99,6 +99,17 @@ pin until the person acts). The pin is never guessed: a launch with no machine
 recorded shows "Started" without **Open**, and says the chat is in the Work
 tab.
 
+A new DAEX Cloud lane is the one hand-off whose machine does not exist at
+Send: the chat runs on the computer its launch makes, and the tab's project
+it was sent from only names the repository to clone. So it is handed over
+with no pin (`QuickPromptDraftLaunch.pinFromCloudLaunch`), and the card reads
+the pin from the launch, `snapshot.cloud.binding`, once the computer has the
+project (the same pin Work's launch rows route by), and keeps it. Until then
+**Open** is disabled and reads "Starting the DAEX Cloud computer…". Sending
+the tab's project as the pin would make Work remember it for the chat, and
+every call to the chat would go to this computer ("Chat session '…' was not
+found") until the cloud computer's slice listed it.
+
 A same-lane chat, Cursor and Devin Cloud reach the pop-up only once their
 launch answered. A new lane (here or on another machine) and a new DAEX Cloud
 lane are handed over at once, with their launch id
