@@ -48,6 +48,26 @@ export const STAGE_A_START_FREE = 0.15;
 export const STAGE_A_TARGET_FREE = 0.2;
 /** Stage B: below this share free after stage A, the build data of the projects in use goes too. */
 export const STAGE_B_START_FREE = 0.1;
+/**
+ * The agents hear the drive fill before anything goes: one note per step as
+ * the free share falls under it, never again until the share is back above
+ * the step by {@link WARN_STEP_MARGIN}.
+ */
+const WARN_STEPS: ReadonlyArray<{ below: number; note: (free: string) => string }> = [
+  {
+    below: 0.2,
+    note: (free) => `This Mac's drive (~/drive) has ${free} free. At 15% free DAEX deletes download caches by itself, at 10% the Xcode build data (DerivedData) of the projects here (the next build is then a full one), and at 5% new agent work pauses. Keep new files, clones and build output small, and delete what the task does not need (\`du -hd1 ~/drive\` shows what uses it).`,
+  },
+  {
+    below: 0.12,
+    note: (free) => `This Mac's drive (~/drive) has only ${free} free. At 10% free DAEX deletes the Xcode build data (DerivedData) of the projects here, so the next xcodebuild is a full build. Free space now if you can: build output that git ignores, clones and files the task does not need. Never delete .git, ~/drive/.ade or ~/drive/.daex.`,
+  },
+  {
+    below: 0.07,
+    note: (free) => `This Mac's drive (~/drive) has only ${free} free. At 5% free new agent work pauses until there is space again. Delete what the task does not need, and keep the next step small.`,
+  },
+];
+const WARN_STEP_MARGIN = 0.02;
 /** At most one run an hour: rebuilt caches refill, and a run that freed little must not churn. */
 export const STAGE_A_EVERY_MS = 60 * 60_000;
 /** Xcode build data of a project unused this long goes in stage A. */
@@ -242,6 +262,8 @@ export function createCloudMacDriveCare(options: {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   logger?: { info(event: string, data?: unknown): void; warn(event: string, data?: unknown): void };
+  /** A note for the agents of the chats in use, ahead of their next turn: the drive passed a warning step. Never awaited. */
+  warnAgents?: (note: string) => unknown;
 }): CloudMacDriveCare {
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
@@ -251,6 +273,20 @@ export function createCloudMacDriveCare(options: {
   const reportFile = path.join(options.adeHome, "cloud", "mac-drive-care.json");
   let running: Promise<CloudMacDriveCareReport | null> | null = null;
   let lastRunAt: number | null = null;
+  /** How many warning steps the agents heard (in memory: a restart may say the deepest one again, once). */
+  let warned = 0;
+
+  const warnIfLower = (space: Space): void => {
+    const share = space.freeBytes / space.totalBytes;
+    while (warned > 0 && share >= WARN_STEPS[warned - 1]!.below + WARN_STEP_MARGIN) warned -= 1;
+    const deepest = WARN_STEPS.filter((step) => share < step.below).length;
+    if (deepest <= warned) return;
+    warned = deepest;
+    const free = `${Math.round(share * 100)}% (${sizeText(space.freeBytes)})`;
+    void Promise.resolve(options.warnAgents?.(WARN_STEPS[deepest - 1]!.note(free))).catch((error: unknown) => {
+      options.logger?.warn("cloud.mac_drive_warn_failed", { error: error instanceof Error ? error.message : String(error) });
+    });
+  };
 
   /**
    * The folder's real path when it is safe to empty: inside the drive, on the
@@ -546,11 +582,12 @@ export function createCloudMacDriveCare(options: {
   return {
     check(reasons) {
       try {
+        const space = readSpace(drive);
+        if (space) warnIfLower(space);
         // A setup may be installing into these caches right now.
         if (running || reasons.includes("setup") || reasons.includes("lane_setup")) return null;
         lastRunAt ??= readLastRunAt();
         if (lastRunAt != null && now() - lastRunAt < STAGE_A_EVERY_MS) return null;
-        const space = readSpace(drive);
         if (!space || space.freeBytes / space.totalBytes >= STAGE_A_START_FREE) return null;
         return runOnce();
       } catch (error) {

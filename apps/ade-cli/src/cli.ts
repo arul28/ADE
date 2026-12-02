@@ -31938,19 +31938,9 @@ async function runServe(
       })
     : null;
   // A DAEX Cloud Mac's fixed drive: its caches and build data go when it runs low (`cloudMacDriveCare.ts`), on the keep-awake's checks.
-  const cloudMacDriveCareModule = cloudKeepAwakeModule && isAdeCloudMac() ? await import("./services/power/cloudMacDriveCare") : null;
-  const cloudMacDriveCare = cloudMacDriveCareModule
-    ? cloudMacDriveCareModule.createCloudMacDriveCare({
-        drive: path.join(os.homedir(), "drive"),
-        home: os.homedir(),
-        adeHome: layout.adeDir,
-        logger: headlessProjectLogger,
-      })
-    : null;
-  // A run that reached stage B: each chat used in the last 2 hours shows what went, and its agent reads a note on its next turn.
-  const tellChatsOfMacDriveCare = async (report: import("./services/power/cloudMacDriveCare").CloudMacDriveCareReport): Promise<void> => {
-    const notice = cloudMacDriveCareModule?.cloudMacDriveCareNotice(report);
-    if (!notice) return;
+  // The chats on this Mac used in the last 2 hours (at most 5 a project, newest first), for the drive's notes.
+  type MacDriveChatService = NonNullable<ReturnType<typeof scopeRegistry.getIfReady>>["runtime"]["agentChatService"];
+  const forRecentMacChats = async (event: string, tell: (chatService: NonNullable<MacDriveChatService>, sessionId: string) => void): Promise<void> => {
     const since = Date.now() - 2 * 60 * 60_000;
     let told = 0;
     for (const record of projectRegistry.list()) {
@@ -31962,15 +31952,34 @@ async function runServe(
           .sort((left, right) => Date.parse(right.lastActivityAt) - Date.parse(left.lastActivityAt))
           .slice(0, 5);
         for (const chat of recent) {
-          chatService.recordSystemNotice({ sessionId: chat.sessionId, message: notice.message, detail: notice.detail || null });
-          chatService.queueAgentNote({ sessionId: chat.sessionId, note: notice.agentNote });
+          tell(chatService, chat.sessionId);
           told += 1;
         }
       } catch (error) {
-        headlessProjectLogger.warn("cloud.mac_drive_care_notice_failed", { error: error instanceof Error ? error.message : String(error) });
+        headlessProjectLogger.warn(`${event}_failed`, { error: error instanceof Error ? error.message : String(error) });
       }
     }
-    headlessProjectLogger.info("cloud.mac_drive_care_notice", { chats: told });
+    headlessProjectLogger.info(event, { chats: told });
+  };
+  const cloudMacDriveCareModule = cloudKeepAwakeModule && isAdeCloudMac() ? await import("./services/power/cloudMacDriveCare") : null;
+  const cloudMacDriveCare = cloudMacDriveCareModule
+    ? cloudMacDriveCareModule.createCloudMacDriveCare({
+        drive: path.join(os.homedir(), "drive"),
+        home: os.homedir(),
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+        // Each warning step as the drive fills: the agents only, ahead of their next turn.
+        warnAgents: (note) => forRecentMacChats("cloud.mac_drive_warn", (chatService, sessionId) => chatService.queueAgentNote({ sessionId, note })),
+      })
+    : null;
+  // A run that reached stage B: each recent chat shows what went, and its agent reads a note on its next turn.
+  const tellChatsOfMacDriveCare = async (report: import("./services/power/cloudMacDriveCare").CloudMacDriveCareReport): Promise<void> => {
+    const notice = cloudMacDriveCareModule?.cloudMacDriveCareNotice(report);
+    if (!notice) return;
+    await forRecentMacChats("cloud.mac_drive_care_notice", (chatService, sessionId) => {
+      chatService.recordSystemNotice({ sessionId, message: notice.message, detail: notice.detail || null });
+      chatService.queueAgentNote({ sessionId, note: notice.agentNote });
+    });
   };
   // The computer's own word on its work, for a lane's status menu
   // (`cloudActivityReporter.ts`): its agents from each busy read, its idle

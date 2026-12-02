@@ -2103,6 +2103,11 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   went (`cloudMacDriveCareNotice`) and a note its agent reads on its next
   turn. A run that stays in stage A tells no chat. Agent CLI sessions in a
   terminal get no notice.
+  Before anything goes, the agents of those chats hear the drive fill: one
+  note ahead of the next turn as the free share falls under 20%, 12% and 7%
+  (what goes at the next step), never again for a step until the share is 2
+  points back above it. The steps live in memory: a restart may repeat the
+  deepest one, once.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).
