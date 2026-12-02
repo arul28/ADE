@@ -9920,13 +9920,24 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
      * check: when Tailscale is running but this host's publication is not, a
      * stale failure (Tailscale was stopped at boot) is retried here instead of
      * waiting for the next refresh. A no-op without a listening port or once
-     * disposed, and while the local route is not ready (the publish path would
-     * withhold Tailscale then anyway).
+     * disposed, when the loopback listener fails its fresh check, and while
+     * the local route is not ready (the publish path would withhold Tailscale
+     * then anyway).
      */
     async retryTailnetDiscovery(): Promise<void> {
       if (disposed) return;
       const port = getListeningPort();
       if (port == null) return;
+      // Re-validate the loopback listener first, as `refreshLanDiscovery`
+      // does: a program that took the port since must never get tailnet
+      // traffic from a forced serve. A shadowed port withholds Tailscale.
+      try {
+        await validateListeningPort(port, { force: true });
+      } catch (error) {
+        if (sharedListener && isLoopbackShadowedError(error)) void sharedListener.healNow();
+        return;
+      }
+      if (disposed || getListeningPort() !== port) return;
       const localRouteReady = sharedListener
         ? sharedListener.getLoopbackPort() != null
         : loopbackValidationStatus.port === port && loopbackValidationStatus.loopbackAdeValidated;
