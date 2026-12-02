@@ -581,6 +581,7 @@ the pane, else the newest linked chat, else a new lane chat.
 
 - `PrsContext` mounts cheaply: the first refresh paints from local rows and the cached snapshot with no GitHub fan-out.
 - Chat-side surfaces (`ChatGitToolbar`, `ChatPrPane`) take a `runtimePin` from the chat's binding; effects key on `pin.key`. A pinned toolbar skips the dirty-file count (`diff.getChanges` is unpinned) and shows "switch machines" instead of create-PR.
+- A chat on another machine whose live PR read finds nothing (a sleeping DAEX Cloud computer answers no read) shows the PR rows that machine's last lane read carried (`CrossMachineMachineLanes.prs`), picked by `pickChatLanePrs` as the asleep PR pane picks them, with no PR-watch pill. It reads again when the machine comes back online.
 - Opening the chat PR pane triggers a coalesced `prs.refresh({ prIds })`, no repo snapshot.
 
 ## Mobile snapshot

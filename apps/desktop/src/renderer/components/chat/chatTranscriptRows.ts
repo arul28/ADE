@@ -3318,7 +3318,9 @@ export function appendCollapsedChatTranscriptEvent(
       && existing.event.deliveryState === "queued"
       && (
         event.deliveryState === "inline"
-        || (event.deliveryState === "delivered" && Boolean(event.turnId) && event.turnId !== existing.event.turnId)
+        // Its own turn: a new turn id, or none (Codex writes the message
+        // before its turn has one). The open turn's id is a mid-turn command.
+        || (event.deliveryState === "delivered" && (!event.turnId || event.turnId !== existing.event.turnId))
       )
     ) {
       const queuedEvent = existing.event;

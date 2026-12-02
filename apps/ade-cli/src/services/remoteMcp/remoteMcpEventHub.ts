@@ -290,10 +290,13 @@ function noteSideEvent(projectId: string, envelope: AgentChatEventEnvelope): voi
   const turnId = ("turnId" in event && typeof event.turnId === "string" && event.turnId.trim()) || null;
   if (event.type === "user_message") {
     const metadata = event.metadata ?? null;
-    // A steer joins the turn that runs; it never names who started it.
-    if (!event.steerId) {
+    // A steer joins the turn that runs; it never names who started it. One
+    // queued and delivered as its own turn does; a delivered row of the turn
+    // already running is a mid-turn command (Codex's `!` shell).
+    const running = turnStarts.has(sessionId) ? runningTriggers.get(sessionId) : undefined;
+    const ofRunningTurn = turnId !== null && running?.turnId === turnId;
+    if (!event.steerId || (event.deliveryState === "delivered" && !ofRunningTurn)) {
       const trigger = mcpTurnTriggerOf(metadata);
-      const running = turnStarts.has(sessionId) ? runningTriggers.get(sessionId) : undefined;
       // The message a turn starts with may come just after the turn's start.
       if (running && (running.trigger === null || (turnId !== null && running.turnId === turnId))) running.trigger = trigger;
       else remember(pendingTriggers, sessionId, { turnId, trigger });

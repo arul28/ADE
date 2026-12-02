@@ -414,7 +414,7 @@ import { resolvePendingInputs, type DerivedPendingInput } from "./pendingInput";
 import { deriveRuntimeState, userMessageVisibleText, type PendingSteerEntry } from "./chatRuntimeState";
 export { deriveRuntimeState, type PendingSteerEntry } from "./chatRuntimeState";
 import { AskQuestionComposer } from "./AskQuestionComposer";
-import { findUserMessageForTurn, isParentUserMessage, resolveTurnActive, rowSaysTurnEnded } from "./chatTurnState";
+import { findUserMessageForTurn, parentUserMessageAt, resolveTurnActive, rowSaysTurnEnded } from "./chatTurnState";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { useFreeModelsDraft } from "./useFreeModelsDraft";
 import { useModelUpgradeSuggestion } from "./useModelUpgradeSuggestion";
@@ -12984,14 +12984,9 @@ export function AgentChatPane({
     let userEvent = failedTurnId ? findUserMessageForTurn(events, failedTurnId) : null;
     if (!failedTurnId) {
       for (let index = events.length - 1; index >= 0; index -= 1) {
-        const evt = events[index]?.event;
-        if (
-          evt != null
-          && isParentUserMessage(evt)
-          && typeof evt.text === "string"
-          && evt.text.trim().length > 0
-        ) {
-          userEvent = evt;
+        const parent = parentUserMessageAt(events, index);
+        if (parent && typeof parent.text === "string" && parent.text.trim().length > 0) {
+          userEvent = parent;
           break;
         }
       }
@@ -20808,8 +20803,8 @@ export function AgentChatPane({
   const lastParentUserText = useCallback((): string | null => {
     const events = readVisibleTranscript();
     for (let index = events.length - 1; index >= 0; index -= 1) {
-      const evt = events[index]?.event;
-      if (evt != null && isParentUserMessage(evt) && typeof evt.text === "string" && evt.text.trim()) return evt.text;
+      const parent = parentUserMessageAt(events, index);
+      if (parent && typeof parent.text === "string" && parent.text.trim()) return parent.text;
     }
     return null;
   }, [readVisibleTranscript]);
