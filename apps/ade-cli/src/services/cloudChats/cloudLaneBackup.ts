@@ -56,6 +56,7 @@ import {
 } from "../../../../account-directory/src/cloud/contract";
 import { CloudApiError, type CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
 import { runGit } from "../../../../desktop/src/main/services/git/git";
+import { GIT_NO_LAZY_FETCH_ENV } from "../../../../desktop/src/main/services/git/gitReadEnv";
 import { runGitWithGithubAuthFallback } from "../../../../desktop/src/main/services/git/gitTransportAuth";
 import {
   HANDOFF_GIT_BUNDLE_TOO_LARGE_MESSAGE,
@@ -162,7 +163,8 @@ export async function readGithubBase(cwd: string): Promise<GithubBase> {
   const unique = [...new Set(candidates)].sort();
   let held: string[] = [];
   if (unique.length) {
-    const checked = await runGit(["cat-file", "--batch-check"], { cwd, timeoutMs: 30_000, env: READ_ENV, stdin: `${unique.join("\n")}\n` });
+    // Held means here already: on a partial clone a missing head is not downloaded to answer.
+    const checked = await runGit(["cat-file", "--batch-check"], { cwd, timeoutMs: 30_000, env: { ...READ_ENV, ...GIT_NO_LAZY_FETCH_ENV }, stdin: `${unique.join("\n")}\n` });
     held = checked.stdout.split("\n").map((line) => line.split(" ")).filter((parts) => parts[1] === "commit" && SHA.test(parts[0] ?? "")).map((parts) => parts[0]!);
   }
   return { shas: held, key: createHash("sha256").update(held.join("\n")).digest("hex"), verified };

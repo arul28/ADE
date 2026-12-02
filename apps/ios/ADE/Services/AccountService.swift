@@ -869,10 +869,16 @@ final class AccountService: ObservableObject {
   @Published private(set) var identity: AccountIdentity?
   @Published private(set) var machines: [AccountMachine] = []
   @Published private(set) var machinesState: MachinesState = .idle
+  /// Machines someone chose Forget for, from the same list read, newest
+  /// first. They are still signed in; "Show again" lists them once more.
+  @Published private(set) var forgottenMachines: [AccountForgottenMachine] = []
 
 #if DEBUG
-  func seedPreviewMachines(_ previewMachines: [AccountMachine]) {
+  /// `loaded`: the list reads as loaded, as after a good read (the cloud
+  /// computer keys resolve only then).
+  func seedPreviewMachines(_ previewMachines: [AccountMachine], loaded: Bool = false) {
     machines = previewMachines
+    if loaded { machinesState = .loaded }
   }
 
   /// A fixture screen's signed-in account. Clerk is never configured there,
@@ -1221,6 +1227,7 @@ final class AccountService: ObservableObject {
     SessionReplay.syncIdentity()
     if previousOwnerId != nil { CrashReporting.setUser(accountId: nil) }
     machines = []
+    forgottenMachines = []
     machinesState = .idle
     // An owner signing out takes the saved project list with them.
     AccountProjectStore.shared.deactivate(deletingCacheOf: previousOwnerId)
@@ -1476,7 +1483,10 @@ final class AccountService: ObservableObject {
     lastError = nil
     do {
       let result = try await signInStep {
-        try await Self.finishSignUp(in: try await Clerk.shared.auth.signInWithOAuth(provider: provider))
+        try await Self.finishSignUp(in: try await Clerk.shared.auth.signInWithOAuth(
+          provider: provider,
+          unsafeMetadata: Self.signUpMetadata
+        ))
       }
       authenticationOutcome = Self.outcome(from: result)
       finishInteractiveSignIn()
@@ -1497,7 +1507,9 @@ final class AccountService: ObservableObject {
     lastError = nil
     do {
       let result = try await signInStep {
-        try await Self.finishSignUp(in: try await Clerk.shared.auth.signInWithApple())
+        try await Self.finishSignUp(in: try await Clerk.shared.auth.signInWithApple(
+          unsafeMetadata: Self.signUpMetadata
+        ))
       }
       authenticationOutcome = Self.outcome(from: result)
       finishInteractiveSignIn()
@@ -1523,7 +1535,8 @@ final class AccountService: ObservableObject {
       .failed,
       provider: failure.provider.rawValue,
       reason: failure.reason.rawValue,
-      errorCode: failure.errorCode
+      errorCode: failure.errorCode,
+      errorDetail: ProductAnalytics.errorDetail(for: error)
     )
   }
 
@@ -2485,7 +2498,7 @@ final class AccountService: ObservableObject {
     machinesReadsStarted += 1
     let readOrder = machinesReadsStarted
     do {
-      let fetched = try await directory.fetchMachines(
+      let list = try await directory.fetchMachineList(
         baseURL: baseURL,
         token: initialSession.token,
         refreshToken: { [weak self] in
@@ -2499,7 +2512,9 @@ final class AccountService: ObservableObject {
       guard isPairingCommitAuthorized(initialSession.authorization),
             readOrder > machinesReadApplied else { return }
       machinesReadApplied = readOrder
+      let fetched = list.machines
       machines = fetched
+      forgottenMachines = list.forgotten
       rememberFleetKeys(of: fetched, ownerId: requestedOwnerId)
       SyncService.shared?.adoptVerifiedAccountRelayMetadata(
         from: fetched,
@@ -2548,7 +2563,9 @@ final class AccountService: ObservableObject {
   }
 
   /// Removes `machine` from the account for every device (desktop "Remove from
-  /// account"), then drops it from the local list.
+  /// account"): the server signs that computer out of DAEX. Then drops it
+  /// from the local list. A DAEX Cloud computer is refused with
+  /// `AccountMachineActionCopy.cloudComputerError`.
   func removeMachineFromAccount(_ machine: AccountMachine) async throws {
     guard isSignedIn,
           let requestedOwnerId = identity?.userId,
@@ -2574,6 +2591,83 @@ final class AccountService: ObservableObject {
       throw AccountDirectoryClient.DirectoryError.unauthorized
     }
     machines.removeAll { $0.machineKey == machine.machineKey }
+    forgottenMachines.removeAll { $0.machineKey == machine.machineKey }
+  }
+
+  /// Forgets `machine` for the whole account (desktop "Forget…"): it leaves
+  /// the machine list on every device and stays signed in. Then drops it
+  /// from the local list and lists it under the forgotten machines.
+  func forgetMachineOnAccount(_ machine: AccountMachine) async throws {
+    guard isSignedIn,
+          let requestedOwnerId = identity?.userId,
+          let baseURL = AccountConfig.directoryBaseURL,
+          let initialSession = await pairingSession(),
+          initialSession.authorization.ownerId == requestedOwnerId,
+          isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    let forgottenAt = try await directory.forgetMachine(
+      baseURL: baseURL,
+      token: initialSession.token,
+      machineKey: machine.machineKey,
+      refreshToken: { [weak self] in
+        guard let self,
+              self.isPairingCommitAuthorized(initialSession.authorization) else { return nil }
+        return try? await self.freshRelaySession(
+          expectedAuthorization: initialSession.authorization
+        ).token
+      }
+    )
+    guard isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    machines.removeAll { $0.machineKey == machine.machineKey }
+    forgottenMachines.removeAll { $0.machineKey == machine.machineKey }
+    forgottenMachines.insert(
+      AccountForgottenMachine(
+        machineKey: machine.machineKey,
+        name: machine.rowLabel,
+        forgottenAt: forgottenAt ?? Date().timeIntervalSince1970 * 1000
+      ),
+      at: 0
+    )
+  }
+
+  /// "Show again" for a forgotten machine: the account lists it once more
+  /// from its next heartbeat. Drops it from the forgotten list here and reads
+  /// the machine list again.
+  func showForgottenMachine(_ machine: AccountForgottenMachine) async throws {
+    guard isSignedIn,
+          let requestedOwnerId = identity?.userId,
+          let baseURL = AccountConfig.directoryBaseURL,
+          let initialSession = await pairingSession(),
+          initialSession.authorization.ownerId == requestedOwnerId,
+          isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    try await directory.unforgetMachine(
+      baseURL: baseURL,
+      token: initialSession.token,
+      machineKey: machine.machineKey,
+      refreshToken: { [weak self] in
+        guard let self,
+              self.isPairingCommitAuthorized(initialSession.authorization) else { return nil }
+        return try? await self.freshRelaySession(
+          expectedAuthorization: initialSession.authorization
+        ).token
+      }
+    )
+    guard isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    forgottenMachines.removeAll { $0.machineKey == machine.machineKey }
+    await loadMachines()
+  }
+
+  /// Drops a machine row this phone still shows after the account server
+  /// already took it off (a deleted DAEX Cloud computer). No server call.
+  func dropMachineLocally(machineKey: String) {
+    machines.removeAll { $0.machineKey.caseInsensitiveCompare(machineKey) == .orderedSame }
   }
 
   // MARK: - Identity mapping
@@ -2587,7 +2681,11 @@ final class AccountService: ObservableObject {
         // The sign-in sheet shows "By continuing, you agree to ADE's Terms and
         // Privacy Policy" above every way in; Clerk requires the acceptance
         // while its legal-consent setting is on.
-        let signUp = try await Clerk.shared.auth.signUp(emailAddress: email, legalAccepted: true)
+        let signUp = try await Clerk.shared.auth.signUp(
+          emailAddress: email,
+          unsafeMetadata: Self.signUpMetadata,
+          legalAccepted: true
+        )
         _ = try await signUp.sendEmailCode()
       },
       verifySignIn: { code in
@@ -2604,6 +2702,12 @@ final class AccountService: ObservableObject {
       }
     )
   }
+
+  /// Where a sign-up made here comes from, attached to the Clerk sign-up as
+  /// `unsafe_metadata` (used only when the flow creates an account). A
+  /// suggestion: the account server's Clerk webhook keeps it only as a value of
+  /// its own closed list (`signupOrigin` in apps/account-directory/src/signupAnalytics.ts).
+  private static let signUpMetadata: JSON = .object(["daex_signup_surface": .string("ios")])
 
   /// Finishes a sign-up Clerk holds back only for the legal acceptance
   /// (ClerkKit's Google, GitHub and Apple transfer flow does not send it; the

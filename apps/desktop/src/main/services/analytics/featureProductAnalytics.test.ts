@@ -4,6 +4,7 @@ import {
   captureMcpServerSignInAnalytics,
   capturePasswordsAnalytics,
   captureChatAccountSwitchedAnalytics,
+  captureFallbackChainAnalytics,
   captureFeatureUsedAnalytics,
   captureNewLaneLaunchAnalytics,
   captureSecretRequestedAnalytics,
@@ -217,6 +218,8 @@ describe("webhook, secret-card, provider CLI update, and custom notification ana
     ["Passwords turned on", (analytics: FeatureAnalytics) => capturePasswordsAnalytics({ analytics, surface: "api", action: "passwords_switched", outcome: "enabled" }), "passwords", "passwords_switched", "enabled"],
     ["agent signed up", (analytics: FeatureAnalytics) => capturePasswordsAnalytics({ analytics, surface: "api", action: "agent_signed_up", outcome: "completed" }), "passwords", "agent_signed_up", "completed"],
     ["secrets exec failed", (analytics: FeatureAnalytics) => capturePasswordsAnalytics({ analytics, surface: "api", action: "secrets_exec", outcome: "failed" }), "passwords", "secrets_exec", "failed"],
+    ["fallback chain saved", (analytics: FeatureAnalytics) => captureFallbackChainAnalytics({ analytics, surface: "api", action: "fallback_chain_set", outcome: "enabled", provider: "anthropic" }), "chat", "fallback_chain_set", "enabled", "claude"],
+    ["fallback chain cleared", (analytics: FeatureAnalytics) => captureFallbackChainAnalytics({ analytics, surface: "api", action: "fallback_chain_set", outcome: "disabled", provider: "codex" }), "chat", "fallback_chain_set", "disabled", "codex"],
   ] as const)("%s survives the allowlist with only closed values", (_label, capture, feature, action, outcome, provider?: string) => {
     const { analytics, captured } = recorder();
     capture(analytics);

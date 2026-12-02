@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { verifyCallerToken } from "../src/callerToken";
 import { handleRequest, type Env } from "../src/directory";
 import worker from "../src/index";
+import { handleCloudRequest } from "../src/cloud/routes";
+import { runMachineGrantRevokes } from "../src/machineGrants";
+import { sqliteD1 } from "./sqliteD1";
 import {
   activityRelayStub,
+  completeDeviceLogin,
   DIRECTORY_AUTH_SECRET,
   deviceConfirmationRequest,
   FakeD1Database,
@@ -174,7 +178,7 @@ describe("machine directory", () => {
     expect(env.DB.rows).toHaveLength(1);
 
     const otherUserList = await handleRequest(request("GET", "/account/machines", secondToken), env);
-    expect(await otherUserList.json()).toEqual({ machines: [] });
+    expect(await otherUserList.json()).toEqual({ machines: [], forgotten: [] });
   });
 
   it.each([
@@ -211,6 +215,7 @@ describe("machine directory", () => {
           customName: expected,
         }),
       ],
+      forgotten: [],
     });
   });
 
@@ -548,7 +553,7 @@ describe("machine directory", () => {
 
     expect(deleted.status).toBe(200);
     expect(relay.calls).toEqual([{
-      url: `${RELAY_URL}/attention/account/machines/machine-a`,
+      url: `${RELAY_URL}/attention/account/machines/machine-a?signOut=1`,
       method: "DELETE",
       authorization: `Bearer ${token}`,
       directoryAuth: DIRECTORY_AUTH_SECRET,
@@ -584,7 +589,7 @@ describe("machine directory", () => {
     // The stub never follows a redirect itself, so the mode is what proves
     // the real runtime will not follow one either.
     expect(redirectModes).toEqual(["manual"]);
-    expect(relay.calls.map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a`]);
+    expect(relay.calls.map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a?signOut=1`]);
     expect(deleted.status).not.toBe(200);
   });
 
@@ -622,7 +627,7 @@ describe("machine directory", () => {
     await register(withBinding, token, "machine-a");
     const removed = await handleRequest(request("DELETE", "/account/machines/machine-a", token), withBinding);
     expect(removed.status).toBe(200);
-    expect(bound.calls.map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a`]);
+    expect(bound.calls.map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a?signOut=1`]);
 
     // No binding: no public-URL fallback (workers.dev refuses it with 1042).
     const unbound = makeEnv();
@@ -915,13 +920,14 @@ describe("machine directory", () => {
       activityRelayStub().options,
     );
     expect(deleted.status).toBe(200);
-    expect(await deleted.json()).toEqual({ ok: true, machineKey: "shared-machine" });
+    expect(await deleted.json()).toEqual({ ok: true, machineKey: "shared-machine", grantsRevoked: 0, grantsUnknown: true });
 
     const firstList = await handleRequest(request("GET", "/account/machines", firstToken), env);
     const secondList = await handleRequest(request("GET", "/account/machines", secondToken), env);
-    expect(await firstList.json()).toEqual({ machines: [] });
+    expect(await firstList.json()).toEqual({ machines: [], forgotten: [] });
     expect(await secondList.json()).toEqual({
       machines: [expect.objectContaining({ machineKey: "shared-machine" })],
+      forgotten: [],
     });
 
     const removed = await env.DB.prepare("delete from machines where user_id = ? and machine_key = ?")
@@ -1314,5 +1320,286 @@ describe("machine install", () => {
       channel: null,
       adeHome: null,
     }));
+  });
+});
+
+/**
+ * "Remove from account" signs the computer out; "Forget" only hides it. On
+ * the real schema: the gate, the list, the kept grants and their revoke at
+ * Clerk are SQL whose predicates are the contract.
+ */
+describe("Remove signs the computer out, Forget hides it", () => {
+  const SEAL_KEY = Buffer.alloc(32, 7).toString("base64");
+  const CLERK_REVOKE = "https://api.clerk.com/v1/oauth_applications/oa_daex/revoke_token";
+
+  function signOutHarness() {
+    const data = sqliteD1();
+    const env = makeEnv({
+      DB: data.DB as never,
+      MACHINE_GRANT_SEAL_KEY: SEAL_KEY,
+      CLERK_SECRET_KEY: "sk_test_daex",
+      CLERK_OAUTH_APPLICATION_ID: "oa_daex",
+    }) as unknown as Env;
+    let relayStatus = 200;
+    const relay = activityRelayStub(() => new Response(JSON.stringify({ ok: relayStatus === 200 }), { status: relayStatus }));
+    // Clerk is faked at the network boundary; everything else (the JWKS
+    // server) still goes out.
+    const revoked: string[] = [];
+    let clerkStatus = (_token: string) => 200;
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://api.clerk.com/")) return realFetch(input, init);
+      expect(url).toBe(CLERK_REVOKE);
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk_test_daex");
+      const token = (JSON.parse(String(init?.body)) as { token: string }).token;
+      const status = clerkStatus(token);
+      if (status === 200) revoked.push(token);
+      return new Response(status === 200 ? "{}" : "nope", { status });
+    });
+    const send = (method: string, path: string, token: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const built = request(method, path, token, body);
+      for (const [name, value] of Object.entries(headers)) built.headers.set(name, value);
+      return handleRequest(built, env, relay.options);
+    };
+    return {
+      data,
+      env,
+      relay,
+      revoked,
+      send,
+      clerk: (status: (token: string) => number) => { clerkStatus = status; },
+      relayAnswers: (status: number) => { relayStatus = status; },
+      registerAs: (token: string, machineKey: string, extra: Record<string, unknown> = {}) =>
+        send("POST", "/account/machines/register", token, { ...registerBody(machineKey), ...extra }),
+      keep: (token: string, machineKey: string, refreshToken: string) =>
+        send("PUT", `/account/machines/${machineKey}/grant`, token, { refreshToken }),
+      machineKeys: (userId = "user_1") =>
+        data.rows("select machine_key from machines where user_id = ? order by machine_key", userId).map((row) => row.machine_key),
+    };
+  }
+
+  it("refuses a removed machine with signOut, and never says signOut for a revocation from before", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+    expect((await h.registerAs(token, "machine-old")).status).toBe(200);
+    // A revocation written before removals signed out (no reason, sign_out 0).
+    h.data.exec("delete from machines where machine_key = 'machine-old'");
+    h.data.exec("insert into revoked_machines (user_id, machine_key, revoked_at) values ('user_1', 'machine-old', 5)");
+
+    const removed = await h.send("DELETE", "/account/machines/machine-a", token);
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toEqual({ ok: true, machineKey: "machine-a", grantsRevoked: 0, grantsUnknown: true });
+    expect(h.relay.calls.map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a?signOut=1`]);
+
+    const heartbeat = await h.registerAs(token, "machine-a");
+    expect(heartbeat.status).toBe(403);
+    expect(await heartbeat.json()).toMatchObject({ code: "machine_revoked", signOut: true });
+    // A caller-supplied `pairing` with no fresh sign-in is still refused, and still says signOut.
+    const stalePairing = await h.registerAs(token, "machine-a", { pairing: true });
+    expect(stalePairing.status).toBe(403);
+    expect(await stalePairing.json()).toMatchObject({ code: "pairing_authentication_required", signOut: true });
+    expect(h.machineKeys()).toEqual([]);
+
+    const legacy = await h.registerAs(token, "machine-old");
+    expect(legacy.status).toBe(403);
+    const legacyBody = await legacy.json() as Record<string, unknown>;
+    expect(legacyBody.code).toBe("machine_revoked");
+    expect(legacyBody).not.toHaveProperty("signOut");
+    const legacyPairing = await h.registerAs(token, "machine-old", { pairing: true });
+    expect(await legacyPairing.json()).not.toHaveProperty("signOut");
+
+    // A fresh sign-in still brings the removed machine back, and its sign-out mark goes with the revocation.
+    const repaired = await h.registerAs(await mintFreshAuthToken("user_1"), "machine-a", { pairing: true });
+    expect(repaired.status).toBe(200);
+    expect(h.data.rows("select machine_key from revoked_machines where machine_key = 'machine-a'")).toEqual([]);
+  });
+
+  it("ends exactly the removed machine's kept grants at Clerk, and queues one Clerk refused", async () => {
+    const h = signOutHarness();
+    const mine = await mintToken({ sub: "user_1" });
+    const theirs = await mintToken({ sub: "user_2" });
+    for (const key of ["machine-a", "machine-b"]) expect((await h.registerAs(mine, key)).status).toBe(200);
+    expect((await h.registerAs(theirs, "machine-a")).status).toBe(200);
+    for (const [token, key, refresh] of [
+      [mine, "machine-a", "rt-a-1"], [mine, "machine-a", "rt-a-2"], [mine, "machine-a", "rt-a-1"],
+      [mine, "machine-b", "rt-b-1"], [theirs, "machine-a", "rt-theirs"],
+    ] as const) {
+      expect((await h.keep(token, key, refresh)).status).toBe(204);
+    }
+    // Sealed at rest: the token itself is never in the table. (Whole tokens: the sealed base64url text can hold "rt-" by chance.)
+    const stored = h.data.rows("select sealed_refresh_token from machine_grants").map((row) => String(row.sealed_refresh_token));
+    expect(stored).toHaveLength(4);
+    expect(stored.filter((value) => ["rt-a-1", "rt-a-2", "rt-b-1", "rt-theirs"].some((token) => value.includes(token)))).toEqual([]);
+    // An unknown key keeps nothing.
+    expect((await h.keep(mine, "machine-z", "rt-z")).status).toBe(404);
+
+    const removed = await h.send("DELETE", "/account/machines/machine-a", mine);
+    expect(await removed.json()).toMatchObject({ ok: true, grantsRevoked: 2, grantsUnknown: false });
+    expect([...h.revoked].sort()).toEqual(["rt-a-1", "rt-a-2"]);
+    expect(h.data.rows("select user_id, machine_key from machine_grants order by user_id, machine_key")).toEqual([
+      { user_id: "user_1", machine_key: "machine-b" },
+      { user_id: "user_2", machine_key: "machine-a" },
+    ]);
+    // The removed key can hand over nothing more.
+    const late = await h.keep(mine, "machine-a", "rt-a-3");
+    expect(late.status).toBe(403);
+    expect(await late.json()).toMatchObject({ code: "machine_signed_out" });
+
+    // Clerk down: the removal stands, the grant stays queued, and the cron sends it later.
+    h.clerk(() => 503);
+    const removedB = await h.send("DELETE", "/account/machines/machine-b", mine);
+    expect(await removedB.json()).toMatchObject({ ok: true, grantsRevoked: 0, grantsUnknown: false });
+    const queued = h.data.rows("select revoke_next_at from machine_grants where user_id = 'user_1'");
+    expect(queued).toEqual([{ revoke_next_at: expect.any(Number) }]);
+    h.clerk(() => 200);
+    await runMachineGrantRevokes(h.env as never, Number(queued[0]!.revoke_next_at));
+    expect(h.revoked.at(-1)).toBe("rt-b-1");
+    expect(h.data.rows("select user_id from machine_grants")).toEqual([{ user_id: "user_2" }]);
+  });
+
+  it("keeps a device sign-in's grant and queues only that key's older grants for revocation", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    for (const key of ["machine-a", "machine-b"]) expect((await h.registerAs(token, key)).status).toBe(200);
+    expect((await h.keep(token, "machine-a", "rt-old")).status).toBe(204);
+    expect((await h.keep(token, "machine-b", "rt-b")).status).toBe(204);
+
+    await completeDeviceLogin(h.env as never, { machineKey: "machine-a", sub: "user_1" });
+    // The sign-in finished a few seconds ahead (the helper's clock); the cron runs after it.
+    await runMachineGrantRevokes(h.env as never, Date.now() + 60_000);
+    // The old grant of the key that signed in again is ended; the new one and other keys' are kept.
+    expect(h.revoked).toEqual(["rt-old"]);
+    expect(h.data.rows("select machine_key, revoke_next_at from machine_grants order by machine_key")).toEqual([
+      { machine_key: "machine-a", revoke_next_at: null },
+      { machine_key: "machine-b", revoke_next_at: null },
+    ]);
+    // The kept one is the device sign-in's: a Remove now ends it.
+    await h.send("DELETE", "/account/machines/machine-a", token);
+    expect(h.revoked).toEqual(["rt-old", "approved-refresh-token"]);
+  });
+
+  it("lets a computer end its own grants on sign-out, and only its own", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+    expect((await h.keep(token, "machine-a", "rt-a-1")).status).toBe(204);
+
+    const fromElsewhere = await h.send("POST", "/account/machines/machine-a/sign-out", token, undefined, { "x-ade-machine-key": "machine-b" });
+    expect(fromElsewhere.status).toBe(403);
+    expect(h.revoked).toEqual([]);
+
+    const own = await h.send("POST", "/account/machines/machine-a/sign-out", token, undefined, { "x-ade-machine-key": "machine-a" });
+    expect(await own.json()).toEqual({ ok: true, grantsRevoked: 1 });
+    expect(h.revoked).toEqual(["rt-a-1"]);
+    // Its row stays (it shows offline); nothing is revoked on the directory.
+    expect(h.machineKeys()).toEqual(["machine-a"]);
+    expect(h.data.rows("select machine_key from revoked_machines")).toEqual([]);
+  });
+
+  it("refuses a signed-out key on account routes, and never a request without the header", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    for (const key of ["machine-a", "machine-b"]) expect((await h.registerAs(token, key)).status).toBe(200);
+    h.data.exec("insert into revoked_machines (user_id, machine_key, revoked_at) values ('user_1', 'machine-old', 5)");
+    expect((await h.send("DELETE", "/account/machines/machine-a", token)).status).toBe(200);
+
+    const list = (key?: string) => h.send("GET", "/account/machines", token, undefined, key ? { "x-ade-machine-key": key } : {});
+    const refused = await list("machine-a");
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "machine_signed_out", revokedAt: expect.any(Number) });
+    for (const allowed of [undefined, "machine-b", "machine-old"]) expect((await list(allowed)).status).toBe(200);
+
+    // The same check guards the other account routes (one shown: DAEX Cloud).
+    const cloudRefused = await handleCloudRequest(new Request("https://directory.test/cloud/account", {
+      headers: { authorization: `Bearer ${token}`, "x-ade-machine-key": "machine-a" },
+    }), h.env as never);
+    expect(cloudRefused.status).toBe(403);
+    expect(await cloudRefused.json()).toMatchObject({ code: "machine_signed_out" });
+  });
+
+  it("keeps a forgotten machine off the list until a deliberate reconnect or Show again", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+    await h.send("PATCH", "/account/machines/machine-a", token, { customName: "Studio" });
+
+    const forgot = await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect(forgot.status).toBe(200);
+    expect(await forgot.json()).toMatchObject({ ok: true, machineKey: "machine-a", forgottenAt: expect.any(Number) });
+    // Hidden, not removed: nothing is revoked, here or at the relay, and Clerk is never called.
+    expect(h.relay.calls.map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a?revoke=0`]);
+    expect(h.data.rows("select machine_key from revoked_machines")).toEqual([]);
+    const listed = async () => await (await h.send("GET", "/account/machines", token)).json() as { machines: unknown[]; forgotten: unknown[] };
+    expect(await listed()).toMatchObject({ machines: [], forgotten: [{ machineKey: "machine-a", name: "Studio", forgottenAt: expect.any(Number) }] });
+
+    // Its heartbeat answers but writes nothing.
+    const beat = await h.registerAs(token, "machine-a");
+    expect(beat.status).toBe(200);
+    expect(await beat.json()).toMatchObject({ machineKey: "machine-a", forgotten: true });
+    expect(h.machineKeys()).toEqual([]);
+
+    // A deliberate reconnect from that computer needs no fresh sign-in.
+    expect((await h.registerAs(token, "machine-a", { pairing: true })).status).toBe(200);
+    expect(await listed()).toMatchObject({ machines: [{ machineKey: "machine-a", customName: null }], forgotten: [] });
+
+    // "Show again" from any client.
+    await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect((await h.send("DELETE", "/account/machines/machine-a/forget", token)).status).toBe(200);
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+    expect(h.machineKeys()).toEqual(["machine-a"]);
+
+    // Remove wins over Forget: the marker goes and the key is signed out.
+    await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect((await h.send("DELETE", "/account/machines/machine-a", token)).status).toBe(200);
+    expect(h.data.rows("select machine_key from forgotten_machines")).toEqual([]);
+    expect(h.data.rows("select reason, sign_out from revoked_machines")).toEqual([{ reason: "removed", sign_out: 1 }]);
+  });
+
+  it("answers a Forget whose Activity purge failed with 502 until a retry purges, and lists a reconnect in one write", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+
+    h.relayAnswers(503);
+    const failed = await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toMatchObject({ code: "activity_purge_failed", machineForgotten: true, activityPurged: false });
+    expect(h.machineKeys()).toEqual([]);
+
+    // The retry finds the marker and still asks the relay to purge.
+    h.relayAnswers(200);
+    const before = h.relay.calls.length;
+    const retried = await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect(retried.status).toBe(200);
+    expect(h.relay.calls.slice(before).map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a?revoke=0`]);
+
+    // A reconnect whose marker delete fails lists nothing: never in both tables.
+    h.data.exec("create trigger keep_forgotten before delete on forgotten_machines begin select raise(abort, 'unavailable'); end");
+    await h.registerAs(token, "machine-a", { pairing: true }).catch(() => null);
+    expect(h.machineKeys()).toEqual([]);
+    expect(h.data.rows("select machine_key from forgotten_machines")).toEqual([{ machine_key: "machine-a" }]);
+    h.data.exec("drop trigger keep_forgotten");
+    expect((await h.registerAs(token, "machine-a", { pairing: true })).status).toBe(200);
+    expect(h.machineKeys()).toEqual(["machine-a"]);
+    expect(h.data.rows("select machine_key from forgotten_machines")).toEqual([]);
+  });
+
+  it("offers neither Remove nor Forget for a DAEX Cloud computer that still exists", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-cloud")).status).toBe(200);
+    h.data.exec(`insert into cloud_computers (instance_id, user_id, type, cpu, memory_gb, disk_gb, multiplier_milli, machine_key, status, status_changed_at, created_at)
+      values ('inst-1', 'user_1', 'default', 2, 4, 4, 1000, 'machine-cloud', 'running', 1, 1)`);
+    for (const [method, path] of [["DELETE", "/account/machines/machine-cloud"], ["POST", "/account/machines/machine-cloud/forget"]] as const) {
+      const refused = await h.send(method, path, token);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ code: "cloud_computer" });
+    }
+    expect(h.machineKeys()).toEqual(["machine-cloud"]);
+    // Once the computer is deleted, its leftover row can go.
+    h.data.exec("update cloud_computers set deleted_at = 2 where instance_id = 'inst-1'");
+    expect((await h.send("DELETE", "/account/machines/machine-cloud", token)).status).toBe(200);
   });
 });

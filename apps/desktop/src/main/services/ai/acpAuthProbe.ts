@@ -175,7 +175,8 @@ function publishResult(
 ): void {
   switch (result.state) {
     case "ready":
-      reportProviderRuntimeReady(provider);
+      // A sign-in that works says nothing about a plan the provider refused.
+      reportProviderRuntimeReady(provider, { signInOnly: true });
       break;
     case "auth-failed":
       reportProviderRuntimeAuthFailure(provider, result.message);

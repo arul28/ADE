@@ -1,4 +1,5 @@
 import { authenticate, type CallerTokenEnv } from "../callerToken";
+import { refuseSignedOutMachine } from "../machineGrants";
 import {
   ACCOUNT_MODEL_FAVORITE_ID_MAX,
   ACCOUNT_MODEL_FAVORITES_MAX,
@@ -102,14 +103,16 @@ export async function handleAccountModelFavoritesRequest(request: Request, env: 
   if (requestOrigin && !corsOrigin) return fail("origin_not_allowed", "This origin can't call DAEX's model favorites.", 403);
   if (request.method !== "GET" && request.method !== "PUT") return fail("not_found", "That route was not found on your DAEX account.", 404);
   const caller = await authenticate(request, env);
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
+  const signedOut = caller.ok ? await refuseSignedOutMachine(request, caller.userId, env) : null;
   // A sign-in refusal carries the CORS headers too, so the web client can read it.
-  const response = !caller.ok
+  const response = signedOut ?? (!caller.ok
     ? caller.reason === "authentication unavailable"
       ? fail("unavailable", "DAEX can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to see your favorite models.", 401)
     : request.method === "GET"
       ? json(await readRow(env.DB, caller.userId))
-      : await handlePut(request, env, caller.userId, Date.now());
+      : await handlePut(request, env, caller.userId, Date.now()));
   if (!corsOrigin) return response;
   const headers = new Headers(response.headers);
   headers.set("access-control-allow-origin", corsOrigin);

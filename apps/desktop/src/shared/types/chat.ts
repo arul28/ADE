@@ -26,6 +26,7 @@ import type { ChatThreadComment, ChatThreadCommentSelection } from "../threadCom
 import type { ClaudePromptCache } from "../claudePromptCache";
 import type { ClaudePluginUiSnapshot } from "../claudePluginUi";
 import type { SessionActivePrWatch } from "../prWatch";
+import type { AgentChatFallbackChain, AgentChatFallbackChainState, AgentChatPortableFallbackPlace } from "../chatFallbackChain";
 import type { ModelId, UpdateChatContinueHold } from "./core";
 import type { CtoCapabilityMode } from "./cto";
 import type { FileDiff } from "./git";
@@ -42,6 +43,7 @@ export type { AgentChatClaudeUsageArgs, ClaudeUsageReport } from "../claudeUsage
 import type { CursorCloudServiceTier } from "./config";
 import type { ExternalSessionProvider } from "./externalSessions";
 import { BRAND } from "../brand";
+import type { SessionToolUse } from "../sessionToolUse";
 
 /** Plain-language causes the interrupted-turn card renders verbatim. */
 export const CHAT_STOP_REASON_BRAIN_RESTARTED = `the ${BRAND.NAME} brain restarted`;
@@ -419,8 +421,14 @@ export const AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES = [
   "plan", "ask", "assisted", "auto-edit", "full-auto",
 ] as const satisfies readonly AgentChatCopilotPermissionMode[];
 export type AgentChatCopilotContextTier = "default" | "long_context";
+export const AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES = [
+  "default", "long_context",
+] as const satisfies readonly AgentChatCopilotContextTier[];
 /** `balance` is Copilot's "Standard". `efficiency` is retired: kept only so saved values parse, then moved to `balance`. */
 export type AgentChatCopilotAutoTier = "efficiency" | "balance" | "intelligence";
+export const AGENT_CHAT_COPILOT_AUTO_TIER_VALUES = [
+  "efficiency", "balance", "intelligence",
+] as const satisfies readonly AgentChatCopilotAutoTier[];
 /**
  * Muse Code's own approval modes (MSP `ApprovalMode`), most cautious first. The
  * value is sent verbatim as `approvalMode` on `session/start` and
@@ -566,6 +574,13 @@ export type AgentChatSpawnCompletion = {
    * parent's completion row ("· on Mac mini") with a read hint.
    */
   childMachineName?: string;
+  /**
+   * Set when a CTO got this report as a quiet line on purpose: the chat was
+   * relinked to the CTO because the chat that started it is gone, and this
+   * turn neither failed nor carried a PR event. The stall judge counts such a
+   * line as told (`ctoChildReports.ts`).
+   */
+  ctoQuiet?: "orphan";
 };
 
 /**
@@ -584,6 +599,14 @@ export type SpawnCompletedNotice = {
   childSessionId: string | null;
   childTitle: string;
   childMachineName: string | null;
+  /** The child turn the notice reports; null when the detail has none. */
+  childTurnId: string | null;
+  /** How that turn ended; null when the detail lost its completion. */
+  status: AgentChatSpawnCompletion["status"] | null;
+  /** Whether the child reports back (`subagent`) or not (`peer`); null when the detail lost its completion. */
+  spawnKind: AgentChatSpawnKind | null;
+  /** Set when the CTO got this line quietly on purpose (`AgentChatSpawnCompletion.ctoQuiet`). */
+  ctoQuiet: "orphan" | null;
 };
 
 /**
@@ -623,6 +646,10 @@ export function readSpawnCompletedNotice(event: AgentChatEvent): SpawnCompletedN
       || SPAWN_COMPLETED_TITLE_PATTERN.exec(event.message)?.[1]?.trim()
       || "Chat",
     childMachineName: completion?.childMachineName?.trim() || null,
+    childTurnId: completion?.childTurnId?.trim() || null,
+    status: completion?.status ?? null,
+    spawnKind: completion?.spawnKind ?? null,
+    ctoQuiet: completion?.ctoQuiet === "orphan" ? "orphan" : null,
   };
 }
 
@@ -723,7 +750,9 @@ export type AgentChatHostContinuationMetadata = {
     /** The person answered a card the agent posted (an ADE Cloud size request), or the change it asked for ended. */
     | "card_answer"
     /** ADE's stall judge telling the CTO a chat it started is stuck. */
-    | "cto_stall_nudge";
+    | "cto_stall_nudge"
+    /** News from chats the CTO follows (`followChat`, `cto/ctoChatFollows.ts`). */
+    | "cto_follow";
   /**
    * The ADE row's one line for `reason` (`HOST_CONTINUATION_REASON_LABEL`),
    * stamped by the host so clients need no table of their own. Older hosts
@@ -746,6 +775,7 @@ export const HOST_CONTINUATION_REASON_LABEL: Readonly<Record<AgentChatHostContin
   interrupted_turn_recovery: "Resuming your last request after a restart",
   stall_nudge: "Asked for a status check",
   cto_stall_nudge: "A chat it started looks stuck",
+  cto_follow: "News from chats it follows",
   continuity_recovery: `Rebuilt this chat's thread from ${BRAND.NAME} history`,
   plan_followup: "Sent your plan decision",
   background_work_ended: "A background job it was waiting on finished",
@@ -1506,6 +1536,24 @@ export type AgentChatBoardMoveMetadata = {
 };
 
 /**
+ * The chat that sent a message, when that chat is not the person. Today only
+ * the CTO, from its `sendChatMessage`, `steerChat` and `spawnChat` tools, on
+ * its own machine or another. It travels in the message's metadata, so the
+ * machine that runs the chat reads it the same way.
+ */
+export type AgentChatSentByMetadata = {
+  kind: "cto";
+  /** The CTO thread that sent it, on the CTO's machine. */
+  sessionId?: string;
+};
+
+/** The metadata a CTO adds to a message it sends to a chat. */
+export function ctoSentByMetadata(ctoSessionId: string): { sentBy: AgentChatSentByMetadata } {
+  const sessionId = ctoSessionId.trim();
+  return { sentBy: { kind: "cto", ...(sessionId ? { sessionId } : {}) } };
+}
+
+/**
  * Who wrote a person-side message, draft or thread comment (lane sharing).
  * The host sets it from what it verified; a client value is always stripped
  * (`messageAuthor.ts`). Absent means the host's own user: every row written
@@ -1530,6 +1578,13 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
   plainPrompt?: true;
   /** Identifies the outside app that sent this person-side message through ADE MCP. */
   remoteMcp?: { connectionId: string; label: string };
+  /**
+   * A chat that sent this message on the person's behalf, when it is not the
+   * person: the CTO messaging or steering a chat (`AgentChatSentByMetadata`).
+   * A claim that only lowers trust: the message stops counting as the
+   * person's own, and the agent is told who sent it.
+   */
+  sentBy?: AgentChatSentByMetadata;
   /** Marks a synthetic unattended turn started by ADE's durable scheduler. */
   scheduledWake?: AgentChatScheduledWakeMetadata;
   /** Rides a `subagent` completion delivery so the renderer can render its
@@ -1578,9 +1633,10 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
   ctoMidTask?: true;
   /**
    * Set only by the host: ADE sent the person's failed CTO message again on a
-   * fresh context or a backup model. The same words, already shown once.
+   * fresh context. The same words, already shown once. (Older builds also
+   * wrote `reason: "model_fallback"`; readers check only that it is set.)
    */
-  ctoResend?: { reason: "overflow" | "model_fallback" };
+  ctoResend?: { reason: "overflow" };
 };
 
 export type AgentChatTerminalWatchWakeMetadata = {
@@ -1998,6 +2054,11 @@ export type AgentChatEvent =
           signInTarget?: string;
         };
       };
+      /**
+       * Codex's typed cause (`codexErrorInfo`, normalized), kept when a card
+       * replaced it in `errorInfo`, so the failure kind still reads it.
+       */
+      codexErrorKind?: string;
       runtime?: AgentChatRuntime;
     }
   | {
@@ -2739,6 +2800,8 @@ export type AgentChatEvent =
       title?: string;
       /** The chat's other-machine work changed (`AgentChatRemoteWorkUse`), whole. */
       remoteWork?: AgentChatRemoteWorkUse[];
+      /** The tools the chat uses now changed (`shared/sessionToolUse.ts`), whole; empty when none. */
+      toolUse?: SessionToolUse[];
       manuallyNamed?: boolean;
       claudeTag?: string | null;
       /** What Claude mods draw for this chat right now, whole. Never stored. */
@@ -2753,6 +2816,17 @@ export type AgentChatEvent =
       historyGeneration?: number;
       /** A PR watch on this chat started or stopped, so its row must re-read. Not chat activity. */
       prWatchChanged?: true;
+      /**
+       * The chat's model, preset or effort changed (a person, an agent, the
+       * CLI, a fallback, the provider itself). All five come together, so
+       * every open copy of the chat shows the chat's own model, not the one it
+       * opened with.
+       */
+      provider?: AgentChatProvider;
+      model?: string;
+      modelId?: ModelId | null;
+      presetId?: string | null;
+      reasoningEffort?: string | null;
       // Permission/interaction mode fields — emitted when a client (e.g. iOS)
       // changes the mode via updateSession so other renderers patch their
       // composer state without waiting for a turn-lifecycle event. All optional
@@ -2786,6 +2860,10 @@ export type AgentChatEvent =
        * See `AgentChatUsageLimitResume`.
        */
       usageLimitResume?: AgentChatUsageLimitResume | null;
+      /** The chat's fallback chain changed (set, cleared, or removed by a model change); null means none. */
+      fallbackChain?: AgentChatFallbackChain | null;
+      /** The chain's live state changed (a move, a return, a pending move). */
+      fallbackChainState?: AgentChatFallbackChainState | null;
       /** The chat moved to this provider account (a user switch or a usage-limit move). */
       instanceId?: string;
       spawnKind?: AgentChatSpawnKind;
@@ -3237,6 +3315,9 @@ export type AgentChatAcpConfigSnapshot = {
  * rejects the modes it cannot honor) at the launch/spawn boundary.
  */
 export type AgentChatAcpPermissionMode = "plan" | "default" | "auto-edit" | "auto" | "yolo";
+export const AGENT_CHAT_ACP_PERMISSION_MODE_VALUES = [
+  "plan", "default", "auto-edit", "auto", "yolo",
+] as const satisfies readonly AgentChatAcpPermissionMode[];
 
 /**
  * `"acp"` is one source for all four ACP providers: the permission round-trip
@@ -3474,6 +3555,14 @@ export type AgentChatSession = PersonalAttachmentRootsField & {
    * `false` is the per-chat opt-out. Subscription limits only, not API billing.
    */
   autoContinueAtUsageLimit?: boolean;
+  /**
+   * Backup models this chat moves down at a usage limit (`shared/chatFallbackChain.ts`).
+   * Absent or null: no chain, today's behaviour. Set with `chat.setFallbackChain`;
+   * a model change by a person or an agent removes it.
+   */
+  fallbackChain?: AgentChatFallbackChain | null;
+  /** The chain's live state: the step the chat is on, the model it returns to and when. */
+  fallbackChainState?: AgentChatFallbackChainState | null;
   /** Durable Cursor Cloud agent id once this session has been promoted to cloud. */
   cursorCloudAgentId?: string;
   /** Default runtime for new turns in this session (set on promotion). */
@@ -3718,6 +3807,10 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   acpPermissionMode?: AgentChatAcpPermissionMode;
   acpConfigSnapshot?: AgentChatAcpConfigSnapshot | null;
   autoContinueAtUsageLimit?: boolean;
+  /** See AgentChatSession.fallbackChain. */
+  fallbackChain?: AgentChatFallbackChain | null;
+  /** See AgentChatSession.fallbackChainState. */
+  fallbackChainState?: AgentChatFallbackChainState | null;
   /**
    * ISO instant this chat is parked waiting for a usage-limit reset. Distinct
    * from `nextWakeAt` (any scheduled wake) so the session list can read Parked
@@ -3758,6 +3851,8 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   currentTurnStartedAt?: string | null;
   /** Other machines this chat ran commands on; see `AgentChatRemoteWorkUse`. */
   remoteWork?: AgentChatRemoteWorkUse[] | null;
+  /** The tools this chat uses now (`shared/sessionToolUse.ts`); the header's marks. Absent when none. */
+  toolUse?: SessionToolUse[];
   /**
    * The brain accepted a turn that has not started yet: the provider runtime is
    * still coming up, so `status` stays "idle" for a moment after the send. Set
@@ -3931,7 +4026,19 @@ export type AgentChatTranscriptEntry = {
   itemId?: string;
   /** Codex narration/final label, kept separate through transcript flattening. */
   phase?: AgentChatTextPhase;
+  /**
+   * The pictures a user message carries, as saved on the chat's machine (at
+   * most `MAX_TRANSCRIPT_ENTRY_ATTACHMENTS`). `files_read` with the path reads
+   * one from the project's attachment folder.
+   */
+  attachments?: AgentChatTranscriptAttachment[];
 };
+
+/** One picture on a transcript entry: where it is saved, never its bytes. */
+export type AgentChatTranscriptAttachment = { path: string; type: "image" };
+
+/** The most pictures one transcript entry lists. */
+export const MAX_TRANSCRIPT_ENTRY_ATTACHMENTS = 10;
 
 /**
  * A turn that ended failed, with the error that ended it. A failed turn often
@@ -4906,6 +5013,12 @@ export type AgentChatLaunchCliArgs = {
   /** @deprecated Use fastMode. Accepted for older renderer/IPC callers. */
   codexFastMode?: boolean | null;
   permissionMode?: AgentChatPermissionMode;
+  /** Droid's own level; wins over `permissionMode` (the word cannot carry AGI). */
+  droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  /** Muse's own approval mode; wins over `permissionMode`. */
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's own terminal mode; wins over `permissionMode` (the word cannot carry Ask). */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   /** Prompt submitted to the CLI agent once it starts. */
   kickoffPrompt: string;
   /** Linear issues to attach to the new session before spawn. */
@@ -5209,6 +5322,19 @@ export type AgentChatCrossMachineHandoffCapsule = {
     url: string | null;
   }>;
   continuationPrompt: string;
+  /**
+   * The chat's fallback chain, when the move keeps its model. The destination
+   * checks it again there (an account travels by its email in `accountLabel`)
+   * and starts its live state fresh, except `fallbackPlace`. Absent from
+   * older sources.
+   */
+  fallbackChain?: AgentChatFallbackChain;
+  /**
+   * With `fallbackChain`, when the chat moves while on a backup: the step it
+   * is on, the model it left (its account by email) and its planned return,
+   * so it keeps going down and still goes back. Absent from older sources.
+   */
+  fallbackPlace?: AgentChatPortableFallbackPlace;
   /**
    * Absent = brief (v1 capsules). Fork capsules carry the provider-native
    * session history in `forkTransport` and the ADE transcript in
@@ -6286,8 +6412,8 @@ export const CTO_LIVE_REDIRECT_PROVIDERS = ["claude", "codex", "cursor", "openco
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
- * fresh provider thread (context nearly full, a compaction, an overflow, a
- * model fallback, or the person's "Refresh context"). The ADE session and its
+ * fresh provider thread (context nearly full, a compaction, an overflow, or
+ * the person's "Refresh context"). The ADE session and its
  * transcript stay the same; only the provider-side thread is new. The CTO page
  * draws it as a hairline divider.
  */
@@ -6793,6 +6919,15 @@ export type AgentChatContinueUsageLimitOnAlternateResult =
       /** Ready-to-render sentence; clients show it as-is. */
       message: string;
     };
+
+/**
+ * What `chat.updateSession` answers: the updated chat, plus
+ * `fallbackChainRemoved` when the update changed the chat's model and so
+ * removed its fallback chain (the chain as it was). Absent otherwise.
+ */
+export type AgentChatUpdateSessionResult = AgentChatSession & {
+  fallbackChainRemoved?: AgentChatFallbackChain;
+};
 
 /** Move a chat to another account of its provider, keeping its thread. */
 export type AgentChatSwitchAccountArgs = {

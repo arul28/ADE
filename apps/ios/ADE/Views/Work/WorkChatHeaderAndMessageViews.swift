@@ -1905,10 +1905,7 @@ struct WorkTurnEndMarkerView: View {
   @ViewBuilder
   private var runtimeGlyph: some View {
     if let asset = providerAssetName(marker.provider) {
-      Image(asset)
-        .resizable()
-        .scaledToFit()
-        .frame(width: 11, height: 11)
+      ADEProviderMark(assetName: asset, size: 11)
         .opacity(0.9)
     } else {
       Circle()
@@ -2618,6 +2615,7 @@ func workAdeMessageReasonLabel(_ reason: String) -> String {
   case "subagent_question": return "A subagent has a question"
   case "subagent_awaiting_user": return "A subagent is waiting on you"
   case "cto_stall_nudge": return "A chat it started looks stuck"
+  case "cto_follow": return "News from chats it follows"
   case "provider_schedule_cleanup": return "Cleaning up old provider schedules"
   case "cto_intro": return "Started the CTO's introduction"
   case "cto_handoff_note": return "Asked for a hand-off note"

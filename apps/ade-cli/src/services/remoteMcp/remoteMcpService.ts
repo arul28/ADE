@@ -627,6 +627,7 @@ export function createRemoteMcpService(args: {
   const events = createRemoteMcpEvents({
     machines,
     listProjects: args.listProjects,
+    ...(args.accountProjects ? { accountProjects: args.accountProjects } : {}),
     vault: args.vault,
     connection: (id) => store.list().find((connection) => connection.id === id) ?? null,
     servingHere: serving,

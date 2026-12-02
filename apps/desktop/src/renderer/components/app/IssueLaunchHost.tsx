@@ -194,6 +194,8 @@ export function IssueLaunchHost() {
           reasoningEffort: args.reasoningEffort,
           ...(args.fastMode !== undefined ? { fastMode: args.fastMode } : {}),
           ...(args.permissionMode != null ? { permissionMode: args.permissionMode } : {}),
+          ...(args.droidPermissionMode ? { droidPermissionMode: args.droidPermissionMode } : {}),
+          ...(args.devinPermissionMode ? { devinPermissionMode: args.devinPermissionMode } : {}),
           kickoffPrompt: args.kickoffPrompt,
           ...(args.linearIssues ? { linearIssues: args.linearIssues } : {}),
           ...(args.presetId ? { presetId: args.presetId } : {}),

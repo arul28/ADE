@@ -899,16 +899,21 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: node scripts/sentry/sentry-release.mjs upload --version "$env:RELEASE_TAG" --dist win-x64
 
+      # bash, as build-runtime-binaries' working Windows upload runs it. Under
+      # pwsh every upload exited 1: the @posthog/cli npm wrapper unpacks its
+      # Windows binary with Windows PowerShell's Expand-Archive, which fails
+      # ("Cannot find an overload for ExtractToDirectory") when it inherits
+      # the PowerShell 7 PSModulePath of a pwsh step.
       - name: Upload Windows source maps to PostHog
         if: ${{ !inputs.windows_proof }}
         continue-on-error: true
-        shell: pwsh
+        shell: bash
         env:
           POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
           POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: node scripts/posthog/upload-sourcemaps.mjs --version "$env:RELEASE_TAG"
+        run: node scripts/posthog/upload-sourcemaps.mjs --version "$RELEASE_TAG"
 
       # Everything below is deliberate clean-host evidence collection. It builds
       # the redacted proof bundle and its exact-SHA manifest, and never gates an

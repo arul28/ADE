@@ -13,6 +13,7 @@
  * this client is for the routes they don't call.
  */
 
+import { ACCOUNT_MACHINE_KEY_HEADER } from "./accountDirectory";
 import {
   CLOUD_CAPSULE_UPLOAD_HEADER,
   CLOUD_CHAT_PROOF_MIME,
@@ -37,6 +38,9 @@ import {
   type AccountLaneIndexRow,
   type AccountModelFavorites,
   type AccountModelFavoritesChange,
+  type AccountSpendReport,
+  type AccountSpendReportResult,
+  type AccountSpendTotals,
   type CloudAccess,
   type CloudComputerActivityReport,
   type CloudComputerStatus,
@@ -102,6 +106,7 @@ import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
 import {
   CLOUD_EDGE_PATHS,
   CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER,
+  CLOUD_LAUNCH_ZEN_QUERY,
   cloudInstanceEventWakesPath,
   type CloudAccountSecretKind,
   type CloudAccountSecrets,
@@ -121,16 +126,19 @@ import {
   type CloudFreeModelsState,
   type CloudAdProofAnswer,
   type CloudAdSentRequest,
+  type CloudAdStartedRequest,
   type CloudSponsoredAdAnswer,
   type CloudSponsoredAdRequest,
   type CloudSponsoredChoice,
   type CloudSponsoredConsent,
+  type CloudFreeModelsConsentRequest,
   type CloudSponsoredSeenRequest,
   type CloudSponsoredHideRequest,
   type CloudSponsoredState,
   type CloudPhoneState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
+import { markExpected } from "./expectedError";
 import type { CloudSponsoredRefusal } from "./adeCloud";
 import { cloudClientHeaders } from "./cloudClientHeaders";
 
@@ -145,6 +153,22 @@ export type CloudApiClientOptions = {
   /** Per call; a file upload gets four times this. */
   timeoutMs?: number;
 };
+
+/**
+ * This DAEX computer's machine identity for account calls, installed once per
+ * process by the brain and the desktop app (never by the hosted web client,
+ * so a browser never sends it). Every authorized call then carries
+ * `X-ADE-Machine-Key`, and a `403 machine_signed_out` (this computer was
+ * removed from the account) is reported to `onMachineSignedOut`.
+ */
+let processMachineIdentity: {
+  machineKey: () => string | null;
+  onMachineSignedOut?: (input: { revokedAt: string | null }) => void;
+} | null = null;
+
+export function setCloudApiMachineIdentity(identity: typeof processMachineIdentity): void {
+  processMachineIdentity = identity;
+}
 
 export class CloudApiError extends Error {
   constructor(
@@ -194,7 +218,8 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     // One limit for the whole call: the sign-in token's wait counts against it, and the fetch gets what is left.
     const limitMs = init.timeoutMs ?? timeoutMs;
     const startedAt = Date.now();
-    const outOfTime = () => new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0);
+    // The connection or the server's time, not a defect: marked so Sentry keeps it as a log, not an issue.
+    const outOfTime = () => markExpected(new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0), "network");
     // Every call says this build knows Pricing v3 (`cloudClientHeaders`): the server
     // treats a call without it as an older build (no `pricing`, the old ad rules).
     const headers: Record<string, string> = { accept: "application/json", ...cloudClientHeaders(), ...init.headers };
@@ -210,6 +235,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       const token = await Promise.race([tokenWait, late]).finally(() => clearTimeout(timer));
       if (!token) throw new CloudApiError(`Sign in to ${BRAND.NAME} to use ${BRAND.CLOUD_NAME}.`, "unauthorized", 401);
       headers.authorization = `Bearer ${token}`;
+      let machineKey: string | null = null;
+      try {
+        machineKey = processMachineIdentity?.machineKey()?.trim() || null;
+      } catch {
+        machineKey = null;
+      }
+      if (machineKey) headers[ACCOUNT_MACHINE_KEY_HEADER] = machineKey;
     }
     const leftMs = limitMs - (Date.now() - startedAt);
     if (leftMs <= 0) throw outOfTime();
@@ -223,7 +255,7 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     }
     const noAnswer = (error: unknown): CloudApiError => {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-      return new CloudApiError(timedOut ? `${BRAND.CLOUD_NAME} did not answer in time. Try again.` : `${BRAND.CLOUD_NAME} can't be reached. Check your connection.`, timedOut ? "timeout" : "network", 0);
+      return markExpected(new CloudApiError(timedOut ? `${BRAND.CLOUD_NAME} did not answer in time. Try again.` : `${BRAND.CLOUD_NAME} can't be reached. Check your connection.`, timedOut ? "timeout" : "network", 0), "network");
     };
     let response: Response;
     try {
@@ -246,6 +278,17 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       parsed = null;
     }
     if (!response.ok) {
+      if (response.status === 403 && parsed && typeof parsed === "object" && (parsed as { code?: unknown }).code === "machine_signed_out") {
+        const revokedAt = (parsed as { revokedAt?: unknown }).revokedAt;
+        try {
+          processMachineIdentity?.onMachineSignedOut?.({
+            revokedAt: typeof revokedAt === "number" && Number.isFinite(revokedAt) ? new Date(revokedAt).toISOString() : null,
+          });
+        } catch {
+          // The refusal below is still the caller's answer.
+        }
+        throw new CloudApiError(`This computer was removed from your ${BRAND.NAME} account and signed out.`, "machine_signed_out", 403);
+      }
       const error = parsed && typeof parsed === "object" ? (parsed as { error?: { code?: unknown; message?: unknown; reason?: unknown } }).error : undefined;
       throw new CloudApiError(
         typeof error?.message === "string" ? error.message : `${BRAND.CLOUD_NAME} answered ${response.status}.`,
@@ -259,6 +302,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
   }
 
   const launchPath = (launchId: string) => `${CLOUD_PATHS.launches}/${encodeURIComponent(launchId)}`;
+  /**
+   * A launch route's path with its query: every launch call says this client
+   * knows OpenCode Zen's free model at a launch's sign-in step
+   * (`CLOUD_LAUNCH_ZEN_QUERY`); the server offers it only then.
+   */
+  const launchUrl = (path: string, ...query: string[]) => `${path}?${[...query, `${CLOUD_LAUNCH_ZEN_QUERY}=1`].join("&")}`;
   const instancePath = (instanceId: string) => `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}`;
   const automationPath = (ruleId: string) => `${CLOUD_PATHS.automations}/${encodeURIComponent(ruleId)}`;
 
@@ -295,6 +344,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      */
     sponsoredSent: (input: CloudAdSentRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredSent, { body: input }),
     /**
+     * Pricing v3: a person pressed Start, Wake or Try again on a cloud
+     * computer, sent before the start. Only from a person's own button in an
+     * app, never from a CLI, an agent or any automatic wake.
+     */
+    sponsoredStarted: (input: CloudAdStartedRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredStarted, { body: input }),
+    /**
      * The account's cloud iPhone, read and stopped through the account
      * server: for a pane whose chat's computer can't answer (asleep, offline),
      * so a live phone that uses credits is never shown without its Stop.
@@ -310,8 +365,10 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     sponsoredAd: (input: CloudSponsoredAdRequest) => request<CloudSponsoredAdAnswer>("POST", CLOUD_PATHS.sponsoredAd, { body: input, timeoutMs: 10_000 }),
     /* ---- ADE Free Models (account level, `freeModels.ts`) ---- */
     /** The account's answer to the one-time ADE Free Models sheet, on every machine. */
-    freeModelsConsent: (consent: CloudSponsoredConsent) =>
-      request<CloudFreeModelsState>("PUT", CLOUD_PATHS.freeModelsConsent, { body: { consent } }),
+    freeModelsConsent: (consent: CloudSponsoredConsent, termsVersion?: number) =>
+      request<CloudFreeModelsState>("PUT", CLOUD_PATHS.freeModelsConsent, {
+        body: { consent, ...(termsVersion != null ? { termsVersion } : {}) } satisfies CloudFreeModelsConsentRequest,
+      }),
     /** A person has this ADE Free Models chat open on this device: its requests may run for a while. */
     freeModelsSeen: (input: CloudFreeModelsSeenRequest) => request<{ ok: boolean }>("POST", CLOUD_PATHS.freeModelsSeen, { body: input }),
     listComputers: async () => (await request<{ data: CloudInstance[] }>("GET", CLOUD_PATHS.instances)).data,
@@ -330,10 +387,10 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * message, Small).
      */
     startLaunch: (launch: CloudServerLaunchRequest | CloudLaunchStartRequest) =>
-      request<CloudLaunchRecord>("POST", CLOUD_PATHS.launches, { body: launch, timeoutMs: timeoutMs * 4 }),
-    launchStatus: (launchId: string) => request<CloudLaunchRecord>("GET", launchPath(launchId)),
+      request<CloudLaunchRecord>("POST", launchUrl(CLOUD_PATHS.launches), { body: launch, timeoutMs: timeoutMs * 4 }),
+    launchStatus: (launchId: string) => request<CloudLaunchRecord>("GET", launchUrl(launchPath(launchId))),
     /** The caller's launches still in progress (and failures of the last day). */
-    activeLaunches: () => request<CloudLaunchList>("GET", `${CLOUD_PATHS.launches}?active=1`),
+    activeLaunches: () => request<CloudLaunchList>("GET", launchUrl(CLOUD_PATHS.launches, "active=1")),
     /** The launch's messages, in order (row 1 is the first message). */
     launchMessages: (launchId: string) => request<{ messages: CloudLaunchMessage[] }>("GET", `${launchPath(launchId)}/messages`),
     /** A message for a chat launch whose chat doesn't exist yet; the same `messageId` is the same message. */
@@ -345,9 +402,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * that work too. Without it, a used computer is kept (`keptComputerId` on the answer).
      */
     cancelLaunch: (launchId: string, options: { deleteComputer?: boolean } = {}) =>
-      request<CloudLaunchRecord>("DELETE", options.deleteComputer ? `${launchPath(launchId)}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : launchPath(launchId)),
-    /** A chat waiting in its sign-in step starts on DAEX Free Models instead (409 `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`). */
-    launchFreeModel: (launchId: string) => request<CloudLaunchRecord>("POST", `${launchPath(launchId)}/free-model`, { body: {} }),
+      request<CloudLaunchRecord>("DELETE", options.deleteComputer ? launchUrl(launchPath(launchId), CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER) : launchUrl(launchPath(launchId))),
+    /** A chat waiting in its sign-in step starts on a free model instead, the server's pick (409 `launch_not_waiting`, `free_models_consent`, `free_models_unavailable`). */
+    launchFreeModel: (launchId: string) => request<CloudLaunchRecord>("POST", launchUrl(`${launchPath(launchId)}/free-model`), { body: {} }),
 
     /* ---- One computer ---- */
     computer: (instanceId: string) => request<CloudInstance>("GET", instancePath(instanceId)),
@@ -368,10 +425,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** The server wakes a sleeping computer first. `computerIdle` is needed to grow the disk of a running one. */
     resize: (instanceId: string, args: { cpu?: number; memory?: number; disk?: number; computerIdle?: boolean; origin?: "mcp" }) =>
       request<{ status: string }>("POST", `${instancePath(instanceId)}/resize`, { body: args, timeoutMs: LIFECYCLE_TIMEOUT_MS }),
-    /** `keepLane.onlyIfSaved`: only while it rests with every lane's work saved (409 otherwise, nothing deleted). */
+    /**
+     * `keepLane.onlyIfSaved`: only while it rests with every lane's work saved (409 otherwise, nothing deleted).
+     * `onlyIfRestedAt`: the same, and only while it still rests from that rest (409 `work_changed` otherwise).
+     */
     deleteComputer: (
       instanceId: string,
-      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean } } = {},
+      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean }; onlyIfRestedAt?: number } = {},
     ) =>
       request<{ deleted: true }>("DELETE", instancePath(instanceId), { body: args }),
     /** Runs a shell command on the computer; the server wakes a sleeping one for it (that uses hours). */
@@ -548,6 +608,15 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** Stars added and taken off, applied to the account's list; the list after it. Null from an older server. */
     changeModelFavorites: (change: AccountModelFavoritesChange) =>
       orNullOn404(() => request<AccountModelFavorites>("PUT", CLOUD_PATHS.accountModelFavorites, { body: change })),
+    /** A machine's finished pay-per-use turns for the spend cap; null from an older server. */
+    reportSpendTurns: (report: AccountSpendReport) =>
+      orNullOn404(() => request<AccountSpendReportResult>("POST", CLOUD_PATHS.accountSpend, { body: report })),
+    /** The spend cap's counted dollars since `dayStart` and `weekStart` (epoch ms); null from an older server. */
+    spendTotals: (args: { repoKey?: string | null; dayStart: number; weekStart: number }) => {
+      const query = new URLSearchParams({ day: String(Math.floor(args.dayStart)), week: String(Math.floor(args.weekStart)) });
+      if (args.repoKey) query.set("repo", args.repoKey);
+      return orNullOn404(() => request<AccountSpendTotals>("GET", `${CLOUD_PATHS.accountSpend}?${query.toString()}`));
+    },
 
     /* ---- The message queue for an existing cloud chat ---- */
     /**

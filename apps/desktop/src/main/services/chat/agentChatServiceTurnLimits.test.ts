@@ -6,6 +6,7 @@ import {
   createAgentChatService,
   createScheduledWorkDb,
   createService,
+  cursorModelsListMock,
   installRealTranscriptParser,
   mockState,
   path,
@@ -767,6 +768,214 @@ describe("createAgentChatService", () => {
           event.event.type === "system_notice"
           && typeof event.event.message === "string"
           && /^Paused: (?:limit resets|resumes) at /.test(event.event.message))).toBe(false);
+      });
+
+      describe("fallback chain", () => {
+        const codexChat = async (scheduledWork: ReturnType<typeof createScheduledWorkDb>) => {
+          const events: AgentChatEventEnvelope[] = [];
+          const { service } = createService({
+            db: scheduledWork.db,
+            onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+          });
+          const session = await service.createSession({
+            laneId: "lane-1",
+            provider: "codex",
+            model: "gpt-5.4",
+            modelId: "openai/gpt-5.4",
+          });
+          return { service, session, events };
+        };
+
+        // Don't continue does not stop a chain (as it does not stop Smart balance).
+        it.each([true, false])("skips a step whose provider is not on this machine and, at a stop end, arms nothing (auto-continue %s)", async (autoContinue) => {
+          const scheduledWork = createScheduledWorkDb();
+          const { service, session, events } = await codexChat(scheduledWork);
+          if (!autoContinue) await service.updateSession({ sessionId: session.id, autoContinueAtUsageLimit: false });
+          // The harness detects no CLI at all, so Qwen's CLI is not here.
+          service.setFallbackChain({
+            sessionId: session.id,
+            chain: { steps: [{ modelId: "qwen/qwen3-coder-plus" }], end: "stop" },
+          });
+
+          await failTurnAtUsageLimit(service, session.id, "turn-chain-stop", new Date(Date.now() + 30 * 60_000).toISOString());
+
+          await vi.waitFor(async () => {
+            const summary = await service.getSessionSummary(session.id);
+            expect(summary?.fallbackChainState?.lastMove).toMatchObject({
+              outcome: "stop",
+              skipped: [expect.objectContaining({ stepIndex: 0, reason: "unavailable" })],
+            });
+            expect(summary?.usageLimitResume?.state).toBe("opted_out");
+          });
+          // Stop records the limit for the person; nothing is armed, and the
+          // chat's own auto-continue setting is left as it was.
+          expect(await service.listScheduledWork({ sessionId: session.id })).toEqual([]);
+          expect((await service.getSessionSummary(session.id))?.autoContinueAtUsageLimit).toBe(autoContinue);
+          expect((await service.getSessionSummary(session.id))?.modelId).toBe("openai/gpt-5.4");
+          expect(events.some((event) => event.event.type === "system_notice"
+            && /no fallback model is left\. Stopped at the limit\./.test(event.event.message))).toBe(true);
+        });
+
+        // The whole move, through the real switch: the same chat leaves Codex
+        // for Cursor with its conversation, continues there, and when Cursor
+        // runs out too the chain's end decides.
+        it.each(["stop", "wait"] as const)("moves the chat to its backup on another provider, continues there, then applies the %s end", async (end) => {
+          const previousCursorKey = process.env.CURSOR_API_KEY;
+          process.env.CURSOR_API_KEY = "cursor-test-key";
+          // Cursor is set up here: its key works and its catalog lists the model.
+          cursorModelsListMock.mockResolvedValue([{ id: "composer-2" }]);
+          try {
+            const scheduledWork = createScheduledWorkDb();
+            const { service, session, events } = await codexChat(scheduledWork);
+            service.setFallbackChain({
+              sessionId: session.id,
+              chain: { steps: [{ modelId: "cursor/composer-2" }], end },
+            });
+            // Cursor is out of usage too: the continuation turn hits its limit.
+            mockState.cursorSendPromptError = new Error(
+              "Cursor SDK send failed: Cursor rate limited this request: [internal] Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM",
+            );
+
+            await failTurnAtUsageLimit(service, session.id, `turn-chain-move-${end}`, new Date(Date.now() + 30 * 60_000).toISOString());
+
+            await vi.waitFor(() => {
+              expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "").includes("Continue where you stopped. The last turn ended at Codex GPT-5.4's usage limit"))).toBe(true);
+            }, { timeout: 10_000, interval: 25 });
+            const continued = mockState.cursorSdkSendCalls.find((call) => String(call.promptText ?? "").includes("Continue where you stopped. The last turn ended at Codex GPT-5.4's usage limit"));
+            expect(String(continued?.promptText)).toContain("this chat now runs on Cursor");
+            // The conversation came along: the limited turn's own prompt is replayed to Cursor.
+            expect(String(continued?.promptText)).toContain("Ship the fix.");
+            expect(events.some((event) => event.sessionId === session.id && event.event.type === "system_notice"
+              && /^Codex ran out\. Continued on Cursor/.test(event.event.message))).toBe(true);
+
+            await vi.waitFor(async () => {
+              const summary = await service.getSessionSummary(session.id);
+              expect(summary?.fallbackChainState?.lastMove).toMatchObject({ outcome: end, toStepIndex: null });
+              expect(summary?.usageLimitResume?.state).toBeDefined();
+            }, { timeout: 10_000, interval: 25 });
+            const summary = await service.getSessionSummary(session.id);
+            // Same chat, now on the backup, which keeps its place and the model it left.
+            expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2" });
+            expect(summary?.fallbackChain?.steps).toHaveLength(1);
+            expect(summary?.fallbackChainState).toMatchObject({
+              stepIndex: 0,
+              origin: expect.objectContaining({ provider: "codex", modelId: "openai/gpt-5.4" }),
+              pendingMove: null,
+              limited: expect.arrayContaining([
+                expect.objectContaining({ provider: "codex", resetKnown: true }),
+                expect.objectContaining({ provider: "cursor" }),
+              ]),
+            });
+            // Stop arms nothing; wait leaves the ordinary resume path in charge.
+            if (end === "stop") expect(summary?.usageLimitResume?.state).toBe("opted_out");
+            else expect(summary?.usageLimitResume?.state).not.toBe("opted_out");
+          } finally {
+            mockState.cursorSendPromptError = null;
+            if (previousCursorKey === undefined) delete process.env.CURSOR_API_KEY;
+            else process.env.CURSOR_API_KEY = previousCursorKey;
+          }
+        });
+
+        // A failure other than a limit moves the chat only when its chain has
+        // that trigger on. Codex's typed error names the cause; its words do not.
+        // `policyCapacityUnavailable` gets a card of its own, which must not hide the cause.
+        // A backup whose own first turn fails the same way moves on to the next step:
+        // the move's continuation returns at dispatch, so that failure must not find
+        // the move still holding the chat.
+        it.each([
+          ["serverOverloaded", true, false],
+          ["serverOverloaded", false, false],
+          ["policyCapacityUnavailable", true, false],
+          ["serverOverloaded", true, true],
+        ] as const)("moves on an overloaded failure (%s) only when the chain has it on (%s), backup overloaded too (%s)", async (codexErrorInfo, overloadedOn, backupOverloaded) => {
+          const previousCursorKey = process.env.CURSOR_API_KEY;
+          process.env.CURSOR_API_KEY = "cursor-test-key";
+          cursorModelsListMock.mockResolvedValue([{ id: "composer-2" }, { id: "composer-2.5" }]);
+          if (backupOverloaded) mockState.cursorSendPromptError = new Error("Cursor SDK send failed: 503 Service Unavailable: the server is overloaded");
+          try {
+            const scheduledWork = createScheduledWorkDb();
+            const { service, session } = await codexChat(scheduledWork);
+            service.setFallbackChain({
+              sessionId: session.id,
+              chain: {
+                steps: [{ modelId: "cursor/composer-2" }, ...(backupOverloaded ? [{ modelId: "cursor/composer-2.5" }] : [])],
+                end: "stop",
+                ...(overloadedOn ? { triggers: ["overloaded"] } : {}),
+              },
+            });
+            const turnStartsBefore = codexTurnStarts();
+            const turn = service.runSessionTurn({ sessionId: session.id, text: "Ship the fix." });
+            await waitForNextCodexTurnStart(turnStartsBefore);
+            const error = { message: "The request could not be completed.", codexErrorInfo };
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-overloaded", status: "inProgress" } } });
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "error", params: { turnId: "turn-overloaded", error, willRetry: false } });
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn-overloaded", status: "failed", error } } });
+            await turn;
+
+            if (!overloadedOn) {
+              // The failed turn's done has committed: no move was queued, and none ran.
+              const summary = await service.getSessionSummary(session.id);
+              expect(summary).toMatchObject({ provider: "codex", modelId: "openai/gpt-5.4" });
+              expect(summary?.fallbackChainState?.pendingMove ?? null).toBeNull();
+              expect(summary?.fallbackChainState?.lastMove ?? null).toBeNull();
+              expect(mockState.cursorSdkSendCalls).toHaveLength(0);
+              return;
+            }
+            await vi.waitFor(() => {
+              expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "")
+                .includes("The last turn failed on Codex GPT-5.4 (provider overloaded)"))).toBe(true);
+            }, { timeout: 10_000, interval: 25 });
+            if (backupOverloaded) {
+              // Step 1's continuation failed overloaded too: the chat went on to step 2.
+              await vi.waitFor(async () => {
+                const summary = await service.getSessionSummary(session.id);
+                expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2.5" });
+                expect(summary?.fallbackChainState).toMatchObject({
+                  stepIndex: 1,
+                  limited: expect.arrayContaining([
+                    expect.objectContaining({ provider: "codex", failure: "overloaded" }),
+                    expect.objectContaining({ provider: "cursor", failure: "overloaded" }),
+                  ]),
+                });
+              }, { timeout: 10_000, interval: 25 });
+              await vi.waitFor(() => {
+                expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "")
+                  .includes("The last turn failed on Cursor Composer 2 (provider overloaded)"))).toBe(true);
+              }, { timeout: 10_000, interval: 25 });
+              return;
+            }
+            const summary = await service.getSessionSummary(session.id);
+            expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2" });
+            expect(summary?.fallbackChainState).toMatchObject({
+              stepIndex: 0,
+              lastMove: expect.objectContaining({ outcome: "moved" }),
+              // No reset for a failure: the left model counts as failed for 30 minutes.
+              limited: [expect.objectContaining({ provider: "codex", resetKnown: false, failure: "overloaded" })],
+            });
+          } finally {
+            mockState.cursorSendPromptError = null;
+            if (previousCursorKey === undefined) delete process.env.CURSOR_API_KEY;
+            else process.env.CURSOR_API_KEY = previousCursorKey;
+          }
+        });
+
+        it("is removed by a model change, and kept by an effort-only change", async () => {
+          const scheduledWork = createScheduledWorkDb();
+          const { service, session } = await codexChat(scheduledWork);
+          service.setFallbackChain({
+            sessionId: session.id,
+            chain: { steps: [{ modelId: "openai/gpt-5.5" }], end: "wait", returnWhenReset: true },
+          });
+
+          const effortOnly = await service.updateSession({ sessionId: session.id, reasoningEffort: "high" });
+          expect(effortOnly.fallbackChainRemoved).toBeUndefined();
+          expect((await service.getSessionSummary(session.id))?.fallbackChain?.steps).toHaveLength(1);
+
+          const switched = await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+          expect(switched.fallbackChainRemoved).toMatchObject({ steps: [expect.objectContaining({ modelId: "openai/gpt-5.5" })] });
+          expect((await service.getSessionSummary(session.id))?.fallbackChain).toBeUndefined();
+          expect(service.getFallbackChain({ sessionId: session.id }).fallbackChain).toBeNull();
+        });
       });
 
       it("replaces the pending auto-resume instead of stacking on a repeat usage limit", async () => {

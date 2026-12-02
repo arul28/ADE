@@ -26,6 +26,7 @@ import {
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   droidPermissionModeFromLegacyPermissionMode,
   isAgentChatDevinPermissionMode,
+  isAgentChatDroidPermissionMode,
   museCliApprovalFlag,
 } from "./types/chat";
 import { codexCliApprovalFlagValue } from "./codexApprovalPolicy";
@@ -536,6 +537,23 @@ export function isLaunchProfile(value: string | null | undefined): value is Laun
 
 export function isTrackedCliPermissionMode(value: string | null | undefined): value is AgentChatPermissionMode {
   return typeof value === "string" && (TRACKED_CLI_PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+/**
+ * The mode a CLI launch runs for a mode its provider has no tier for. `auto`
+ * (an AI reviewer decides approvals) has no Kimi, Pi or Copilot equivalent, so
+ * it runs as `edit`, the nearest tier below it (Kimi's `--auto`), instead of
+ * refusing the launch: a global or parent `auto` reached these CLIs and failed
+ * every retry. Every other mode is returned as it is, for
+ * `validateLaunchProfilePermissionMode` to judge. A person who names `auto`
+ * for one of these on the command line is still refused (`launchArgs.ts`).
+ */
+export function clampLaunchProfilePermissionMode<M extends AgentChatPermissionMode | null | undefined>(
+  profile: LaunchProfile,
+  permissionMode: M,
+): M | "edit" {
+  if (permissionMode === "auto" && (profile === "kimi" || profile === "pi" || profile === "copilot")) return "edit";
+  return permissionMode;
 }
 
 export function validateLaunchProfilePermissionMode(
@@ -1297,14 +1315,19 @@ export function buildTrackedCliLaunchCommand(args: {
   sessionActivityReportingEnabled?: boolean;
   /** The chat that started this CLI, so the CLI knows to report back to it. */
   spawnLineage?: AgentSpawnLineage | null;
+  /**
+   * The machine's own line for the session guidance, computed in the process
+   * that spawns the CLI (`cloudMacCliGuidance` on a DAEX Cloud Mac); null elsewhere.
+   */
+  machineGuidance?: string | null;
 }): TrackedCliLaunchCommand {
-  const permissionMode = args.permissionMode ?? "default";
+  const permissionMode = clampLaunchProfilePermissionMode(args.provider, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.provider, permissionMode);
   const initialPrompt = normalizeInitialPrompt(args.initialPrompt);
   const skillRoots = args.laneWorktreePath
     ? filterAdeAgentSkillRoots(getAgentSkillRootCandidates({ cwd: args.laneWorktreePath }))
     : getAdeAgentSkillRootsForPrompt();
-  const sessionGuidance = buildAdeCliSessionGuidance(skillRoots, args.spawnLineage);
+  const sessionGuidance = buildAdeCliSessionGuidance(skillRoots, args.spawnLineage, args.machineGuidance);
   // The preset lands LAST so it outranks the account env: a preset that names
   // its own config home must win over the instance patch, or a key-sourced
   // preset would run inside the user's own signed-in directory.
@@ -2031,6 +2054,37 @@ export function resolveMuseReasoningEffort(reasoningEffort: string | null | unde
 
 export function isMusePermissionMode(value: unknown): value is AgentChatMusePermissionMode {
   return typeof value === "string" && (AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES as readonly string[]).includes(value);
+}
+
+/** The provider's own modes a tracked CLI start carries beside the generic word. */
+export type TrackedCliNativeModes = {
+  droidPermissionMode?: AgentChatDroidPermissionMode;
+  musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
+};
+
+/**
+ * The native modes a tracked CLI start passes to `buildTrackedCliLaunchCommand`
+ * and its resume metadata, from untrusted input: only the launching provider's
+ * own mode, and only a real one. Anything else is left out, and the CLI starts
+ * from the word, which every client sends as the narrower fallback. Every CLI
+ * start (`launchAgentChatCli`, the phone's `work.startCliSession`) reads them
+ * here, so a resumed CLI keeps the mode it started with.
+ */
+export function trackedCliNativeModes(
+  provider: string,
+  raw: { droidPermissionMode?: unknown; musePermissionMode?: unknown; devinPermissionMode?: unknown },
+): TrackedCliNativeModes {
+  if (provider === "droid" && isAgentChatDroidPermissionMode(raw.droidPermissionMode)) {
+    return { droidPermissionMode: raw.droidPermissionMode };
+  }
+  if (provider === "muse" && isMusePermissionMode(raw.musePermissionMode)) {
+    return { musePermissionMode: raw.musePermissionMode };
+  }
+  if (provider === "devin" && isAgentChatDevinPermissionMode(raw.devinPermissionMode)) {
+    return { devinPermissionMode: raw.devinPermissionMode };
+  }
+  return {};
 }
 
 /**
@@ -2894,7 +2948,10 @@ function buildProviderResumeLaunchCommand(
   overrides: TrackedCliResumeOverrides,
   options: { platform?: NodeJS.Platform },
 ): TrackedCliLaunchCommand {
-  const permissionMode = overrides.permissionMode ?? metadata.launch.permissionMode;
+  const permissionMode = clampLaunchProfilePermissionMode(
+    metadata.provider,
+    overrides.permissionMode ?? metadata.launch.permissionMode,
+  );
   const hasPermissionModeOverride = overrides.permissionMode !== undefined;
   const codexApprovalPolicy = overrides.codexApprovalPolicy !== undefined
     ? overrides.codexApprovalPolicy
@@ -3299,7 +3356,7 @@ export function resolveLaunchFields<P extends LaunchProfile>(args: {
   initialInput?: string;
   initialInputDelayMs?: number;
 } {
-  const permissionMode = args.permissionMode ?? "default";
+  const permissionMode = clampLaunchProfilePermissionMode(args.profile, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.profile, permissionMode);
 
   const callerHasOverride =

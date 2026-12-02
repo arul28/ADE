@@ -3293,7 +3293,7 @@ final class WorkComposerPillEngine {
   private var thumbnails: [UUID: UIImage] = [:]
   private var pastedLineCounts: [UUID: Int] = [:]
 
-  var font: UIFont { UIFont.preferredFont(forTextStyle: .body) }
+  var font: UIFont { workComposerBodyFont() }
 
   var baseAttributes: [NSAttributedString.Key: Any] {
     [
@@ -3975,6 +3975,8 @@ final class WorkComposerPastingTextView: UITextView {
   /// Pills are rasterized with resolved colors; a light/dark or text-size
   /// change re-renders them.
   var onTraitsChange: (() -> Void)?
+  /// The field's placeholder, sized with the text on a text size change.
+  weak var placeholderLabel: UILabel?
   private var traitRegistration: (any UITraitChangeRegistration)?
 
   private var pastedImages: [UIImage] {
@@ -3990,6 +3992,10 @@ final class WorkComposerPastingTextView: UITextView {
     traitRegistration = registerForTraitChanges(
       [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]
     ) { (textView: WorkComposerPastingTextView, _: UITraitCollection) in
+      // The font is capped (`workComposerBodyFont`), so UIKit does not resize it.
+      let font = workComposerBodyFont()
+      textView.font = font
+      textView.placeholderLabel?.font = font
       textView.onTraitsChange?()
     }
   }
@@ -4200,7 +4206,7 @@ struct WorkPlainComposerTextView: UIViewRepresentable {
   var onOpenAttachment: ((UUID) -> Void)? = nil
 
   private var maxHeight: CGFloat {
-    ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight * 6) + 8
+    ceil(workComposerBodyFont().lineHeight * 6) + 8
   }
 
   func makeCoordinator() -> Coordinator {
@@ -4216,8 +4222,9 @@ struct WorkPlainComposerTextView: UIViewRepresentable {
     textView.textContainerInset = .zero
     textView.textContainer.lineFragmentPadding = 0
     textView.isScrollEnabled = false
-    textView.font = UIFont.preferredFont(forTextStyle: .body)
-    textView.adjustsFontForContentSizeCategory = true
+    // Sized by `workComposerBodyFont`, capped; a text size change sets it again.
+    textView.font = workComposerBodyFont()
+    textView.adjustsFontForContentSizeCategory = false
     textView.textColor = UIColor(ADEColor.textPrimary)
     textView.tintColor = UIColor(ADEColor.accent)
     textView.autocorrectionType = .yes
@@ -4335,15 +4342,19 @@ struct WorkPlainComposerTextView: UIViewRepresentable {
       guard let textView else { return }
       if placeholderLabel == nil {
         let label = UILabel()
-        label.numberOfLines = 0
-        label.font = UIFont.preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
+        // One line with an ellipsis, inside the field: a scroll view's own
+        // leading/trailing anchors do not bound the label's width.
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.font = workComposerBodyFont()
+        label.adjustsFontForContentSizeCategory = false
+        (textView as? WorkComposerPastingTextView)?.placeholderLabel = label
         label.textColor = UIColor(ADEColor.textMuted)
         label.translatesAutoresizingMaskIntoConstraints = false
         textView.addSubview(label)
         NSLayoutConstraint.activate([
           label.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
-          label.trailingAnchor.constraint(lessThanOrEqualTo: textView.trailingAnchor),
+          label.widthAnchor.constraint(lessThanOrEqualTo: textView.frameLayoutGuide.widthAnchor),
           label.topAnchor.constraint(equalTo: textView.topAnchor),
         ])
         placeholderLabel = label
@@ -4409,7 +4420,7 @@ struct WorkComposerTextView: UIViewRepresentable {
   var onFoldSwipeDown: (() -> Void)? = nil
 
   private var maxHeight: CGFloat {
-    ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight * CGFloat(max(1, maxLines))) + 8
+    ceil(workComposerBodyFont().lineHeight * CGFloat(max(1, maxLines))) + 8
   }
 
   func makeCoordinator() -> Coordinator {
@@ -4438,7 +4449,8 @@ struct WorkComposerTextView: UIViewRepresentable {
     textView.smartQuotesType = .no
     textView.smartDashesType = .no
     textView.tintColor = UIColor(ADEColor.accent)
-    textView.adjustsFontForContentSizeCategory = true
+    // Sized by the engine's capped font; a text size change sets it again.
+    textView.adjustsFontForContentSizeCategory = false
     textView.typingAttributes = context.coordinator.engine.baseAttributes
     textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -4845,8 +4857,9 @@ struct WorkComposerTextView: UIViewRepresentable {
       if placeholderLabel == nil {
         let label = UILabel()
         label.numberOfLines = 0
-        label.font = UIFont.preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = workComposerBodyFont()
+        label.adjustsFontForContentSizeCategory = false
+        (textView as? WorkComposerPastingTextView)?.placeholderLabel = label
         label.textColor = UIColor(ADEColor.textMuted)
         label.translatesAutoresizingMaskIntoConstraints = false
         textView.addSubview(label)

@@ -2,6 +2,11 @@ import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
@@ -167,7 +172,7 @@ import type {
   CtoCloudHomeEvent,
   CtoCloudHomeMethod,
 } from "../shared/ctoCloudHome";
-import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
+import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudAdStartedRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
 import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
@@ -292,6 +297,8 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
+  RemoteProjectCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -683,6 +690,9 @@ import type {
   AdeAccountLocalMachineIdentity,
   AdeAccountMachine,
   AdeAccountMachineRemovalResult,
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
   AdeAccountMachinePairingRepairResult,
   AdeAccountSyncHostStartResult,
   AdeAccountSessionRepairResult,
@@ -6443,6 +6453,9 @@ const adeBridge = {
     },
     inspectRemoval: async (rootPath: string): Promise<ProjectRemovalReport> =>
       ipcRenderer.invoke(IPC.projectInspectRemoval, { rootPath }),
+    // This computer's copy of a project, measured with no project open (Settings › Projects).
+    getCopySize: async (rootPath: string): Promise<StorageCopySize> =>
+      ipcRenderer.invoke(IPC.projectGetCopySize, { rootPath }),
     removeCopy: async (rootPath: string, request: ProjectRemovalRequest): Promise<ProjectRemovalOutcome> =>
       ipcRenderer.invoke(IPC.projectRemoveCopy, { rootPath, request }),
     retryOpen: async (rootPath: string): Promise<boolean> =>
@@ -6705,6 +6718,8 @@ const adeBridge = {
       projectId: string,
     ): Promise<RemoteProjectRemovalInspection> =>
       ipcRenderer.invoke(IPC.remoteRuntimeInspectProjectRemoval, { id, projectId }),
+    getProjectCopySize: async (id: string, projectId: string): Promise<RemoteProjectCopySize> =>
+      ipcRenderer.invoke(IPC.remoteRuntimeGetProjectCopySize, { id, projectId }),
     removeProjectCopy: async (
       id: string,
       projectId: string,
@@ -8073,6 +8088,17 @@ const adeBridge = {
         accountOwnerId,
         deviceId,
         preferences,
+      }),
+    // Account data on the relay, so no pin: the name is the same from every machine.
+    renameDevice: async (
+      accountOwnerId: string,
+      deviceId: string,
+      customName: string | null,
+    ): Promise<{ customName: string | null }> =>
+      ipcRenderer.invoke(IPC.attentionRenameDevice, {
+        accountOwnerId,
+        deviceId,
+        customName,
       }),
     putProjectPreferences: async (
       accountOwnerId: string,
@@ -10411,6 +10437,32 @@ const adeBridge = {
         "switchAccount",
         { args },
         () => ipcRenderer.invoke(IPC.agentChatSwitchAccount, args),
+      );
+      agentChatSummaryCache.clear();
+      return result;
+    },
+    getFallbackChain: async (
+      args: AgentChatGetFallbackChainArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatFallbackChainView> =>
+      await callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "chat",
+        "getFallbackChain",
+        { args },
+        () => ipcRenderer.invoke(IPC.agentChatGetFallbackChain, args),
+      ),
+    setFallbackChain: async (
+      args: AgentChatSetFallbackChainArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatFallbackChainView> => {
+      agentChatSummaryCache.clear();
+      const result = await callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "chat",
+        "setFallbackChain",
+        { args },
+        () => ipcRenderer.invoke(IPC.agentChatSetFallbackChain, args),
       );
       agentChatSummaryCache.clear();
       return result;
@@ -14911,6 +14963,13 @@ const adeBridge = {
     },
     removeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
       ipcRenderer.invoke(IPC.accountRemoveMachine, { machineKey }),
+    // Account calls: one account-wide answer, so no pin.
+    forgetMachine: (machineKey: string): Promise<AdeAccountMachineForgetResult> =>
+      ipcRenderer.invoke(IPC.accountForgetMachine, { machineKey }),
+    unforgetMachine: (machineKey: string): Promise<AdeAccountMachineUnforgetResult> =>
+      ipcRenderer.invoke(IPC.accountUnforgetMachine, { machineKey }),
+    removeThisComputer: (): Promise<AdeAccountThisComputerRemovalResult> =>
+      ipcRenderer.invoke(IPC.accountRemoveThisComputer),
     repairMachinePairing: (): Promise<AdeAccountMachinePairingRepairResult> =>
       ipcRenderer.invoke(IPC.accountRepairMachinePairing),
     startSyncHost: (): Promise<AdeAccountSyncHostStartResult> =>
@@ -15010,6 +15069,8 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.cloudSponsoredConsent, { consent, confirmed: confirmed === true, noticeSeen: noticeSeen === true }),
     // Pricing v3's message proof: account level, no pin (`instanceId` names the chat's own computer).
     sponsoredSent: (input: CloudAdSentRequest): Promise<CloudAdProofAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredSent, input),
+    // Pricing v3's proof of a person's Start, Wake or Try again press: account level, no pin.
+    sponsoredStarted: (input: CloudAdStartedRequest): Promise<CloudAdProofAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredStarted, input),
     sponsoredSeen: (input: CloudSponsoredSeenRequest): Promise<void> => ipcRenderer.invoke(IPC.cloudSponsoredSeen, input),
     // The account's cloud iPhone through the account server (no pin): a pane whose chat's computer can't answer.
     phoneAccountState: (): Promise<CloudPhoneState | null> => ipcRenderer.invoke(IPC.cloudPhoneAccountState),
@@ -15018,8 +15079,8 @@ const adeBridge = {
     sponsoredAd: (input: CloudSponsoredAdRequest): Promise<CloudSponsoredAdAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredAd, input),
     sponsoredViewed: (impUrl: string): Promise<boolean> => ipcRenderer.invoke(IPC.cloudSponsoredViewed, { impUrl }),
     // ADE Free Models: account level, no pin (the chat may be on any machine).
-    setFreeModelsConsent: (consent: CloudSponsoredConsent): Promise<CloudFreeModelsState | null> =>
-      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent }),
+    setFreeModelsConsent: (consent: CloudSponsoredConsent, termsVersion?: number): Promise<CloudFreeModelsState | null> =>
+      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent, termsVersion }),
     freeModelsSeen: (input: CloudFreeModelsSeenRequest): Promise<boolean> => ipcRenderer.invoke(IPC.cloudFreeModelsSeen, input),
     openCheckout: (plan?: CloudPaidPlanId, cleanup?: CloudPlanCleanupPick): Promise<CloudOpenCheckoutResult> =>
       ipcRenderer.invoke(IPC.cloudOpenCheckout, plan ? { plan, ...(cleanup ? { cleanup } : {}) } : undefined),

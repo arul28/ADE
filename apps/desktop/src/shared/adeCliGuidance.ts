@@ -295,15 +295,22 @@ export function buildCliSpawnReportGuidance(
   ].join("\n");
 }
 
-/** What a tracked provider CLI session is told: the bootstrap, then the screen rules. */
+/**
+ * What a tracked provider CLI session is told: the bootstrap, the machine's
+ * own line (`machineGuidance`, a DAEX Cloud Mac's from `cloudMacCliGuidance`),
+ * then the screen rules.
+ */
 export function buildAdeCliSessionGuidance(
   skillRoots: readonly string[] = getAdeAgentSkillRootsForPrompt(),
   spawnLineage?: AgentSpawnLineage | null,
+  machineGuidance?: string | null,
 ): string {
   const report = buildCliSpawnReportGuidance(spawnLineage);
+  const machine = machineGuidance?.trim();
   return [
     buildAdeCliAgentGuidance(skillRoots),
     "",
+    ...(machine ? [machine, ""] : []),
     ADE_CLI_SESSION_SCREEN_RULES,
     ...(report ? ["", report] : []),
   ].join("\n");
@@ -376,6 +383,9 @@ export function buildAdeBootstrapGuidance(
     // chat, where it stays in the transcript. Each command shows a card only
     // the user can answer, and the value never reaches the agent.
     "Credentials: never ask in chat. `daex secrets request` (a key), `daex integrations connect` (GitHub/Linear/Jira) and `daex mcp servers add` (MCP) show the user a card. Read only requested `daex secrets`; never print them or `.env` files.",
+    // Here, not only in the skills: an agent that hits a wrong-OS wall does
+    // not open a machines skill unless something tells it machines exist.
+    "Wrong OS or hardware here (a Mac window from Windows, a Windows installer from a Mac, an iPhone build with no Mac)? Before you call it unverifiable, run `daex machines list --projects --text` and `daex devices --text`; if one fits, ask once with `daex chat ask` naming the machine and why, wait for their yes, then run the check there with `--machine \"<name>\"`.",
     // One default per scenario: same chat and lane, subagents for other
     // models, and one wake per thing waited on, so an agent never polls.
     // `ade drafts` and `ade settings find` stay named here: without them the

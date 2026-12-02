@@ -189,6 +189,12 @@ export type FilesReadFileArgs = {
    * lane-sharing host sets it for every guest read.
    */
   refuseIgnored?: boolean;
+  /**
+   * Send a picture inline up to this many bytes instead of the editor's 1 MB
+   * (DAEX MCP's `files_read` asks for 2.5 MB). Capped at 2.5 MB
+   * (`MAX_INLINE_PICTURE_BYTES`); a lane-sharing guest's read keeps 1 MB.
+   */
+  maxImageBytes?: number;
 };
 
 export type FilesOpenExternalPathArgs = {

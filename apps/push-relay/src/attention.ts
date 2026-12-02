@@ -16,6 +16,7 @@ import {
 import {
   accountChangeMarks,
   apnsConfig,
+  boundedDisplayText,
   boundedText,
   constantTimeEqual,
   decodePathSegment,
@@ -97,9 +98,12 @@ const ATTENTION_PUBLISH_FEATURES = ["message"] as const;
  * `scope-event-policies`: project, machine and phone event policies merge per
  * event over the account's, and the projects route exists. Settings offers
  * per-scope events only when it sees this; an older relay let one scoped event
- * replace the account's whole map.
+ * replace the account's whole map. `device-names`: a phone's entry takes a
+ * `customName` (device PATCH only) and the device list returns it.
  */
-const ATTENTION_PREFERENCE_FEATURES = ["scope-event-policies"] as const;
+const ATTENTION_PREFERENCE_FEATURES = ["scope-event-policies", "device-names"] as const;
+/** A phone's custom name, as long as a computer's (`MAX_CUSTOM_NAME_CHARS` in the account directory). */
+const MAX_DEVICE_CUSTOM_NAME_CHARS = 80;
 const MAX_ACCOUNT_ATTENTION_ITEMS = 2_000;
 const ATTENTION_DEVICE_LEASE_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_NOTIFICATION_ATTEMPTS_PER_PUBLISH = 64;
@@ -755,6 +759,11 @@ function legacyMachineDeliveryPurgeStatements(
  * reachable through it immediately, not only once something clears the
  * revocation. The staleness sweep passes `revoke: false` precisely because the
  * machine was never removed — it just went quiet — so its own devices stay.
+ *
+ * `signOut` (the directory's "Remove from account") also marks the key signed
+ * out, so the vault, settings and passwords refuse a request naming it in
+ * `X-ADE-Machine-Key`. A later plain purge never clears the mark; only the
+ * directory's re-pair (which deletes the row) does.
  */
 async function purgeAccountMachineActivity(
   env: AttentionRelayEnv,
@@ -763,6 +772,7 @@ async function purgeAccountMachineActivity(
     machineKey: string;
     now: string;
     revoke: boolean;
+    signOut?: boolean;
   },
 ): Promise<AccountMachinePurgeResult> {
   const removedItemsRow = await env.DB.prepare(`
@@ -781,11 +791,12 @@ async function purgeAccountMachineActivity(
   ];
   if (args.revoke) {
     statements.push(env.DB.prepare(`
-      insert into attention_revoked_machines(user_id, machine_key, revoked_at)
-      values (?, ?, ?)
+      insert into attention_revoked_machines(user_id, machine_key, revoked_at, sign_out)
+      values (?, ?, ?, ?)
       on conflict(user_id, machine_key) do update set
-        revoked_at = excluded.revoked_at
-    `).bind(args.userId, args.machineKey, args.now));
+        revoked_at = excluded.revoked_at,
+        sign_out = max(attention_revoked_machines.sign_out, excluded.sign_out)
+    `).bind(args.userId, args.machineKey, args.now, args.signOut ? 1 : 0));
     statements.push(...legacyMachineDeliveryPurgeStatements(env, args.machineKey));
   }
   const revision = await commitAttentionRevision(
@@ -813,6 +824,32 @@ async function purgeAccountMachineActivity(
     revision,
     removedItems: Number(removedItemsRow?.count ?? 0),
   };
+}
+
+/**
+ * The refusal for a request whose `X-ADE-Machine-Key` names a computer the
+ * account removed and signed out, or null. No header, no read: one point
+ * lookup on the primary key otherwise.
+ */
+async function refuseSignedOutMachine(
+  request: Request,
+  env: AttentionRelayEnv,
+  userId: string,
+): Promise<Response | null> {
+  const machineKey = request.headers.get("x-ade-machine-key")?.trim() ?? "";
+  if (!machineKey || machineKey.length > 128) return null;
+  const row = await env.DB
+    .prepare("select revoked_at from attention_revoked_machines where user_id = ? and machine_key = ? and sign_out = 1")
+    .bind(userId, machineKey)
+    .first<{ revoked_at: string }>();
+  if (!row) return null;
+  const revokedAt = Date.parse(row.revoked_at);
+  return json({
+    ok: false,
+    error: "This computer was removed from your account and signed out. Sign in again to use it.",
+    code: "machine_signed_out",
+    revokedAt: Number.isFinite(revokedAt) ? revokedAt : null,
+  }, { status: 403 });
 }
 
 async function accountMachineRevokedAt(
@@ -2081,6 +2118,68 @@ function attentionDeviceOwnershipDeleteStatements(
       .prepare("delete from attention_devices where user_id = ? and device_id = ?")
       .bind(userId, deviceId),
   ];
+}
+
+/** Thrown from a prune's change when the document holds no name to remove, so nothing is written. */
+const NO_CUSTOM_NAME_TO_FORGET = new Error("no custom name to forget");
+
+/**
+ * Removes the name `userId` gave a phone as `deviceId`, once a registration
+ * that took the phone from that entry has committed: `customName` goes, and
+ * the entry too when the name was all it held; the phone's other overrides
+ * stay, as a sign-out leaves them. A document without that name (or without
+ * a row at all) is not written. The write stores only while the phone has no
+ * current registration on that entry, checked inside the storing statement:
+ * a phone that came back and was named again keeps its name, quietly. It
+ * never fails the registration: a refused or failed write is logged and the
+ * name stays, hidden (the phone is no longer on that entry) and clearable
+ * with a `null` PATCH. No Live Activity or other push follows.
+ */
+async function forgetDeviceCustomName(
+  env: AttentionRelayEnv,
+  userId: string,
+  deviceId: string,
+): Promise<void> {
+  // The scope PATCH refuses this id, so it never holds a name.
+  if (deviceId === "__proto__") return;
+  try {
+    // Fast path; the storing statement checks it again.
+    if (await attentionDeviceRegistered(env, userId, deviceId)) return;
+    const result = await mutateAttentionPreferences(env, userId, (current) => {
+      const devices = isRecord(current.devices) ? current.devices : {};
+      const entry = Object.prototype.hasOwnProperty.call(devices, deviceId) ? devices[deviceId] : null;
+      if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, "customName")) {
+        throw NO_CUSTOM_NAME_TO_FORGET;
+      }
+      const { customName: _forgotten, ...rest } = entry;
+      const nextDevices = { ...devices };
+      if (Object.keys(rest).length > 0) nextDevices[deviceId] = rest;
+      else delete nextDevices[deviceId];
+      return { ...current, devices: nextDevices };
+    }, { id: deviceId, registered: false });
+    // `deviceMismatch`: the phone is registered there again; its name stays.
+    if ("response" in result && !result.deviceMismatch) {
+      logDeviceNamePruneFailure(deviceId, `status ${result.response.status}`);
+    }
+  } catch (error) {
+    if (error === NO_CUSTOM_NAME_TO_FORGET) return;
+    logDeviceNamePruneFailure(deviceId, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** A recoverable prune failure, logged like a delivery error: no name, no token, the id's tail. */
+function logDeviceNamePruneFailure(deviceId: string, reason: string): void {
+  try {
+    console.warn(JSON.stringify({
+      ts: new Date().toISOString(),
+      svc: "ade-push-relay",
+      kind: "attention_device_name_prune_failed",
+      device: deviceId.slice(-6),
+      reason: reason.slice(0, 500),
+    }));
+  } catch {
+    console.warn("ade-push-relay attention_device_name_prune_failed");
+  }
 }
 
 /**
@@ -3533,6 +3632,10 @@ async function handlePreferences(
   const preservesMachines = !Object.prototype.hasOwnProperty.call(payload, "machines");
   const result = await mutateAttentionPreferences(env, userId, (current) => ({
     ...payload,
+    // A client that still sends its device map gets its overrides saved, but
+    // a phone's name is written only by the device PATCH: the stored names
+    // stay, and a name in the payload is ignored.
+    ...(!preservesDevices ? { devices: keepDeviceCustomNames(payload.devices, current.devices) } : {}),
     // Only the per-chat route writes the account mute list. A whole-document
     // save carries whatever list that client loaded, and letting it through
     // would undo a mute made on another device in the meantime.
@@ -3557,13 +3660,72 @@ async function handlePreferences(
   });
 }
 
+/**
+ * The device map a whole-document save sends, with each phone's stored
+ * `customName` put back and any name the payload carried dropped. A map that
+ * is not an object (`null`, a list, text) counts as no overrides, so it still
+ * keeps the names and the stored map stays an object.
+ */
+function keepDeviceCustomNames(sent: unknown, stored: unknown): Record<string, unknown> {
+  const storedDevices = isRecord(stored) ? stored : {};
+  const next: Record<string, unknown> = {};
+  for (const [deviceId, scope] of Object.entries(isRecord(sent) ? sent : {})) {
+    if (deviceId === "__proto__") continue;
+    if (!isRecord(scope)) {
+      next[deviceId] = scope;
+      continue;
+    }
+    const { customName: _sentName, ...rest } = scope;
+    next[deviceId] = rest;
+  }
+  for (const [deviceId, scope] of Object.entries(storedDevices)) {
+    if (deviceId === "__proto__" || !isRecord(scope) || typeof scope.customName !== "string") continue;
+    const sentScope = next[deviceId];
+    next[deviceId] = { ...(isRecord(sentScope) ? sentScope : {}), customName: scope.customName };
+  }
+  return next;
+}
+
+/**
+ * A phone with a current registration on the account: a live lease and an
+ * APNs token. Binds the user id, the device id and now (ISO).
+ */
+const REGISTERED_ATTENTION_DEVICE_SQL = `
+  select 1 from attention_devices
+  where user_id = ? and device_id = ? and lease_expires_at > ? and apns_token is not null
+`;
+
+async function attentionDeviceRegistered(
+  env: AttentionRelayEnv,
+  userId: string,
+  deviceId: string,
+): Promise<boolean> {
+  const found = await env.DB
+    .prepare(`${REGISTERED_ATTENTION_DEVICE_SQL} limit 1`)
+    .bind(userId, deviceId, new Date().toISOString())
+    .first();
+  return Boolean(found);
+}
+
+/**
+ * Read, change and store the account's preferences document by
+ * compare-and-swap, retrying when another save got in first.
+ *
+ * `device`: the write stores only while that phone has (`registered: true`)
+ * or has not (`registered: false`) a current registration on the account,
+ * checked inside the storing statement. When that no longer holds it stops
+ * with `deviceMismatch`: a 404 for a rename (a phone's name must not land
+ * after the phone moved away), and for a prune a sign that the phone is back
+ * and its name must stay.
+ */
 async function mutateAttentionPreferences(
   env: AttentionRelayEnv,
   userId: string,
   mutate: (current: Record<string, unknown>) => Record<string, unknown>,
+  device?: { id: string; registered: boolean },
 ): Promise<
   | { preferences: Record<string, unknown>; updatedAt: string }
-  | { response: Response }
+  | { response: Response; deviceMismatch?: true }
 > {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const row = await env.DB
@@ -3622,22 +3784,39 @@ async function mutateAttentionPreferences(
     const updatedAt = new Date(
       Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0),
     ).toISOString();
+    const registered = device
+      ? {
+          sql: `${device.registered ? "" : "not "}exists (${REGISTERED_ATTENTION_DEVICE_SQL})`,
+          binds: [userId, device.id, new Date().toISOString()],
+        }
+      : null;
     const committed = row
       ? await env.DB.prepare(`
           update attention_preferences
           set payload_json = ?, updated_at = ?
           where user_id = ? and updated_at = ? and payload_json = ?
+          ${registered ? `and ${registered.sql}` : ""}
           returning payload_json
-        `).bind(serialized, updatedAt, userId, row.updated_at, row.payload_json)
+        `).bind(serialized, updatedAt, userId, row.updated_at, row.payload_json, ...(registered?.binds ?? []))
         .first<{ payload_json: string }>()
       : await env.DB.prepare(`
           insert into attention_preferences(user_id, payload_json, updated_at)
-          values (?, ?, ?)
+          ${registered ? `select ?, ?, ? where ${registered.sql}` : "values (?, ?, ?)"}
           on conflict(user_id) do nothing
           returning payload_json
-        `).bind(userId, serialized, updatedAt)
+        `).bind(userId, serialized, updatedAt, ...(registered?.binds ?? []))
         .first<{ payload_json: string }>();
     if (committed) return { preferences, updatedAt };
+    // Nothing stored. A phone whose registration no longer matches `device`
+    // stops here; with it still matching, a save raced this one: retry.
+    if (device && (await attentionDeviceRegistered(env, userId, device.id)) !== device.registered) {
+      return {
+        response: device.registered
+          ? json({ ok: false, error: "device not found" }, { status: 404 })
+          : json({ ok: false, error: "device registered" }, { status: 409 }),
+        deviceMismatch: true,
+      };
+    }
   }
   return {
     response: json(
@@ -3711,21 +3890,33 @@ async function handleScopePreferences(
   if (!isRecord(payload)) {
     return json({ ok: false, error: `invalid ${noun} preferences` }, { status: 400 });
   }
+  const renames = Object.prototype.hasOwnProperty.call(payload, "customName");
+  if (renames && collection !== "devices") {
+    return json({ ok: false, error: "only a device has a custom name" }, { status: 400 });
+  }
+  const named = renames ? await readDeviceCustomNamePatch(env, userId, id, payload.customName) : null;
+  if (named && "response" in named) return named.response;
+  // `null` removes the key (`applyAttentionScopePatch`); the scope's other
+  // fields stay.
+  const scopePatch = named ? { ...payload, customName: named.customName } : payload;
   // Refuse a bad patch before touching the document; against an empty scope
   // it fails exactly when it would against the stored one.
-  const check = applyAttentionScopePatch({}, payload);
+  const check = applyAttentionScopePatch({}, scopePatch);
   if ("error" in check) return json({ ok: false, error: check.error }, { status: 400 });
+  // A name is stored only while the phone is still registered here (the last
+  // argument), so a rename that races the phone's move to another account
+  // cannot put back the name the move removed. Clearing needs no registration.
   const result = await mutateAttentionPreferences(env, userId, (current) => {
     const scopes = isRecord(current[collection]) ? current[collection] as Record<string, unknown> : {};
     const existing = isRecord(scopes[id]) ? scopes[id] as Record<string, unknown> : {};
-    const patched = applyAttentionScopePatch(existing, payload);
+    const patched = applyAttentionScopePatch(existing, scopePatch);
     const next = "scope" in patched ? patched.scope : existing;
     const nextScopes = { ...scopes };
     // An empty scope is no override at all: drop it rather than keep `{}`.
     if (Object.keys(next).length > 0) nextScopes[id] = next;
     else delete nextScopes[id];
     return { ...current, [collection]: nextScopes };
-  });
+  }, named?.customName ? { id, registered: true } : undefined);
   if ("response" in result) return result.response;
   await deliverAccountLiveActivity(env, userId);
   return json({
@@ -3736,35 +3927,86 @@ async function handleScopePreferences(
 }
 
 /**
+ * A phone's custom name from a device PATCH, the way a computer's rename takes
+ * one (`handleRename` in the account directory): a string or `null`, refused
+ * when it is longer than the limit, then cleaned (`boundedDisplayText`).
+ * Cleaning to nothing clears the name. Only a phone registered on this
+ * account can get a name; clearing one (`null`, or a name that cleans to
+ * nothing) is always allowed, so a phone that signed out never leaves a name
+ * its account cannot remove.
+ */
+async function readDeviceCustomNamePatch(
+  env: AttentionRelayEnv,
+  userId: string,
+  deviceId: string,
+  asked: unknown,
+): Promise<{ customName: string | null } | { response: Response }> {
+  if (asked !== null && typeof asked !== "string") {
+    return { response: json({ ok: false, error: "invalid custom name" }, { status: 400 }) };
+  }
+  if (typeof asked === "string" && asked.trim().length > MAX_DEVICE_CUSTOM_NAME_CHARS) {
+    return { response: json({ ok: false, error: "custom name too long" }, { status: 400 }) };
+  }
+  const customName = asked === null ? null : boundedDisplayText(asked, MAX_DEVICE_CUSTOM_NAME_CHARS);
+  if (customName === null) return { customName };
+  // The fast refusal; the write checks it again inside its own statement.
+  if (!(await attentionDeviceRegistered(env, userId, deviceId))) {
+    return { response: json({ ok: false, error: "device not found" }, { status: 404 }) };
+  }
+  return { customName };
+}
+
+/**
  * The account's phones and tablets, so Settings can choose which of them get
  * notifications. Only rows that can receive one (a current lease and an APNs
  * token), and only display fields: never a push token, bundle id or APNs
  * environment.
+ *
+ * `name` is the one to show: the account's custom name for the phone, else
+ * the name the phone reports. The custom name lives in the account's
+ * preferences (`devices[deviceId].customName`), so a registration renewal,
+ * which rewrites `device_name`, never touches it.
  */
 async function handleListAttentionDevices(
   env: AttentionRelayEnv,
   userId: string,
 ): Promise<Response> {
-  const result = await env.DB.prepare(`
-    select device_id, device_name, updated_at
-    from attention_devices
-    where user_id = ? and lease_expires_at > ? and apns_token is not null
-    order by updated_at desc
-    limit ?
-  `).bind(userId, new Date().toISOString(), MAX_ATTENTION_DEVICES).all<{
-    device_id: string;
-    device_name: string | null;
-    updated_at: string;
-  }>();
+  const [result, preferencesRow] = await Promise.all([
+    env.DB.prepare(`
+      select device_id, device_name, updated_at
+      from attention_devices
+      where user_id = ? and lease_expires_at > ? and apns_token is not null
+      order by updated_at desc
+      limit ?
+    `).bind(userId, new Date().toISOString(), MAX_ATTENTION_DEVICES).all<{
+      device_id: string;
+      device_name: string | null;
+      updated_at: string;
+    }>(),
+    env.DB
+      .prepare("select payload_json from attention_preferences where user_id = ? limit 1")
+      .bind(userId)
+      .first<{ payload_json: string }>(),
+  ]);
+  const preferences = readPreferences(preferencesRow?.payload_json);
+  const deviceScopes = isRecord(preferences.devices) ? preferences.devices : {};
   return json({
     ok: true,
     devices: result.results.map((device) => {
-      const name = device.device_name?.trim() || null;
+      const reportedName = device.device_name?.trim() || null;
+      const scope = Object.prototype.hasOwnProperty.call(deviceScopes, device.device_id)
+        ? deviceScopes[device.device_id]
+        : null;
+      const customName = isRecord(scope) && typeof scope.customName === "string" && scope.customName.trim()
+        ? scope.customName.trim()
+        : null;
       return {
         deviceId: device.device_id,
-        name,
-        // iOS reports "iOS" for both; the name is the only hint of an iPad.
-        kind: name && /\bipad\b/i.test(name) ? "tablet" : "phone",
+        name: customName ?? reportedName,
+        reportedName,
+        customName,
+        // iOS reports "iOS" for both; the reported name is the only hint of an iPad.
+        kind: reportedName && /\bipad\b/i.test(reportedName) ? "tablet" : "phone",
         lastSeenAt: device.updated_at,
       };
     }),
@@ -4091,12 +4333,36 @@ async function accountKnowsMachine(
  * (idle rows carry no expiry) and it keeps publishing new ones.
  */
 async function handleAccountMachineRemoval(
+  request: Request,
   env: AttentionRelayEnv,
+  url: URL,
   userId: string,
   machineKey: string,
 ): Promise<Response> {
   if (!requiredString(machineKey, 128)) {
     return json({ ok: false, error: "invalid machine key" }, { status: 400 });
+  }
+  // The directory's two variants: `?revoke=0` ("Forget": Activity out, the
+  // machine stays signed in and unblocked) and `?signOut=1` ("Remove from
+  // account": blocked and signed out). Both change what a machine may do, so
+  // both need directory provenance; the plain purge keeps working for the
+  // clients that call it themselves.
+  const keepUnblocked = url.searchParams.get("revoke") === "0";
+  const signOut = url.searchParams.get("signOut") === "1";
+  if (keepUnblocked || signOut) {
+    if (keepUnblocked && signOut) return json({ ok: false, error: "invalid removal" }, { status: 400 });
+    const provenance = assertDirectoryProvenance(request, env);
+    if ("response" in provenance) return provenance.response;
+    const now = new Date().toISOString();
+    // The directory checked that this account holds the key before asking.
+    const purge = await purgeAccountMachineActivity(env, { userId, machineKey, now, revoke: signOut, signOut });
+    return json({
+      ok: true,
+      machineKey,
+      revision: purge.revision,
+      removedItems: purge.removedItems,
+      revokedAt: signOut ? now : null,
+    });
   }
   const now = new Date().toISOString();
   // Revoke only a machine this account currently holds. `machineKey` is a path
@@ -4524,6 +4790,24 @@ async function handleDeviceRegistration(
   transferStatements.push(...conflicts.results.flatMap((conflict) =>
     attentionDeviceOwnershipDeleteStatements(env, conflict.user_id, conflict.device_id)
   ));
+  // The install now belongs to this account under this id, so an account it
+  // leaves, with or without signing out there first, loses the name it gave
+  // the phone, and so does an older id of it on this account (same push
+  // token), whether its row is deleted here or it signed out before. The
+  // pairs are the ones this request already acts on: every ownership row it
+  // read (this id, or this push token; the stale-epoch check above passed for
+  // each, and the batch releases the token's other rows) and every device row
+  // it deletes. This id's own name on this account stays. The names go once
+  // the batch below has committed (`forgetDeviceCustomName`).
+  const formerOwners = new Map<string, { userId: string; deviceId: string }>();
+  for (const former of [
+    ...ownershipRows.map((row) => ({ userId: row.user_id, deviceId: row.device_id })),
+    ...conflicts.results.map((conflict) => ({ userId: conflict.user_id, deviceId: conflict.device_id })),
+  ]) {
+    if (former.userId !== userId || former.deviceId !== deviceId) {
+      formerOwners.set(`${former.userId}\n${former.deviceId}`, former);
+    }
+  }
   transferStatements.push(
     env.DB.prepare(`
       insert into attention_devices(
@@ -4626,6 +4910,14 @@ async function handleDeviceRegistration(
       );
     }
     throw error;
+  }
+  // The move has committed, so none of these entries has a registration any
+  // more, and a name can be stored only with one (`mutateAttentionPreferences`'
+  // `device`): no rename can put a name back unless the phone registers there
+  // again, and then the prune leaves it. Awaited here, as this handler has no
+  // `waitUntil`; it never throws.
+  for (const former of formerOwners.values()) {
+    await forgetDeviceCustomName(env, former.userId, former.deviceId);
   }
   await deliverAccountLiveActivity(env, userId);
   return json({
@@ -4770,6 +5062,12 @@ async function handleAuthorizedAttentionAccountRequest(
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "attention" || parts[1] !== "account") return null;
   const route = parts.slice(2);
+  // A computer the account removed is signed out of the routes that hold the
+  // account's secrets and settings (`X-ADE-Machine-Key`, sent by DAEX builds).
+  if (route[0] === "settings" || route[0] === "vault" || route[0] === "passwords") {
+    const signedOut = await refuseSignedOutMachine(request, env, userId);
+    if (signedOut) return signedOut;
+  }
   // Account settings own their own module: they share this Worker's auth and
   // its D1 binding, but nothing else about Attention. Matched first because it
   // is a self-contained prefix and returns null when the path is not its own.
@@ -4852,7 +5150,9 @@ async function handleAuthorizedAttentionAccountRequest(
     const machineKey = decodePathSegment(route[1]);
     if (machineKey === null) return attentionRouteNotFound();
     return await handleAccountMachineRemoval(
+      request,
       env,
+      url,
       userId,
       machineKey,
     );

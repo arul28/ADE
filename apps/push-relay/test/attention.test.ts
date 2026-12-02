@@ -233,6 +233,8 @@ class SqliteD1Database {
         "../migrations/0011_live_activity_token_retention.sql",
         "../migrations/0012_attention_device_key.sql",
         "../migrations/0013_passwords.sql",
+        "../migrations/0014_retention_prune_indexes.sql",
+        "../migrations/0015_machine_sign_out.sql",
       ]) {
         this.native.exec(readFileSync(new URL(migration, import.meta.url), "utf8"));
       }
@@ -5928,6 +5930,343 @@ describe("account Attention contract", () => {
       database.close();
     }
   });
+
+  describe("a phone's custom name", () => {
+    // It lives in the account's preferences, beside the phone's notification
+    // overrides, and the device list shows it.
+    const PHONE = "/attention/account/devices/phone-1";
+    const NAME = "/attention/account/preferences/devices/phone-1";
+    const registration = {
+      apnsToken: "ab".repeat(32),
+      bundleId: "com.ade.ios",
+      apsEnvironment: "sandbox",
+      platform: "iOS",
+      deviceName: "iPhone",
+      ownershipEpoch: 1,
+    };
+    const overrides = { deviceDeliveryEnabled: false, eventPolicies: { pr_merged: "notify" } };
+    type Call = (method: string, path: string, body?: unknown) => Promise<Response>;
+    const ok = async (pending: Promise<Response>) => expect((await pending).status).toBe(200);
+    const rename = (call: Call) => ok(call("PATCH", NAME, { customName: "Work phone" }));
+    const signOut = (call: Call) => ok(call("DELETE", PHONE, { ownershipEpoch: 1, apnsToken: registration.apnsToken }));
+    /** The phone signs in to account B, after signing out of A or not. */
+    const moveToAccountB = async (call: Call, database: SqliteD1Database, signOutFirst: boolean) => {
+      await rename(call);
+      if (signOutFirst) await signOut(call);
+      const moved = await accountRoute(database, "account-b", "PUT", PHONE, { ...registration, ownershipEpoch: 2 });
+      const list = await accountRoute(database, "account-b", "GET", "/attention/account/devices");
+      expect((await list.json() as { devices: unknown }).devices).toEqual([{
+        deviceId: "phone-1",
+        kind: "phone",
+        lastSeenAt: expect.any(String),
+        name: "iPhone",
+        reportedName: "iPhone",
+        customName: null,
+      }]);
+      return moved;
+    };
+
+    it.each<{
+      name: string;
+      act: (call: Call, database: SqliteD1Database) => Promise<Response>;
+      status: number;
+      /** Account A's stored entry for phone-1; `undefined` when it has none. */
+      scope: Record<string, unknown> | undefined;
+      /** phone-1 in account A's device list; `null` when it is not listed. */
+      listed: { name: string; reportedName: string; customName: string | null } | null;
+      /** Other devices account A's list shows after phone-1. */
+      alsoListed?: Array<Record<string, unknown>>;
+      /** An entry the act must not create in account A's document. */
+      untouched?: ["devices" | "machines", string];
+    }>([
+      {
+        name: "a rename keeps the phone's overrides and delivery switch",
+        act: (call) => call("PATCH", NAME, { customName: "Work phone" }),
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a registration renewal keeps the custom name",
+        act: async (call) => {
+          await rename(call);
+          return call("PUT", PHONE, { ...registration, deviceName: "iPhone 17" });
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone 17", customName: "Work phone" },
+      },
+      {
+        name: "lease expiry, sign-out and registering again keep it",
+        act: async (call, database) => {
+          await rename(call);
+          database.native.prepare(
+            "update attention_devices set lease_expires_at = '2020-01-01T00:00:00.000Z' where device_id = 'phone-1'",
+          ).run();
+          await runAttentionMaintenance(makeAttentionEnv(database));
+          await ok(call("PUT", PHONE, registration));
+          await signOut(call);
+          return call("PUT", PHONE, registration);
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "clearing removes only the name",
+        act: async (call) => {
+          await rename(call);
+          return call("PATCH", NAME, { customName: null });
+        },
+        status: 200,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a phone that signed out can still have its name cleared, leaving no entry",
+        act: async (call) => {
+          await ok(call("PATCH", NAME, { customName: "Work phone", deviceDeliveryEnabled: null, eventPolicies: null }));
+          await signOut(call);
+          return call("PATCH", NAME, { customName: null });
+        },
+        status: 200,
+        scope: undefined,
+        listed: null,
+      },
+      {
+        name: "a name that cleans to nothing clears it, never storing an empty one",
+        act: async (call) => {
+          await rename(call);
+          return call("PATCH", NAME, { customName: " \u200B\u0007  " });
+        },
+        status: 200,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "control and bidi characters are cleaned out",
+        act: (call) => call("PATCH", NAME, { customName: "  Work\u202E\u0007   phone\u200F " }),
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a name over 80 characters is refused",
+        act: (call) => call("PATCH", NAME, { customName: "x".repeat(81) }),
+        status: 400,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a name that is not a string is refused",
+        act: (call) => call("PATCH", NAME, { customName: 42 }),
+        status: 400,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a phone the account has not registered is not found",
+        act: (call) => call("PATCH", "/attention/account/preferences/devices/ghost-phone", { customName: "Ghost" }),
+        status: 404,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+        untouched: ["devices", "ghost-phone"],
+      },
+      {
+        name: "another account cannot name this account's phone, and learns no more than for an unknown id",
+        act: async (call, database) => {
+          await rename(call);
+          const asB = (path: string) => accountRoute(database, "account-b", "PATCH", path, { customName: "Mine" });
+          const unknown = await asB("/attention/account/preferences/devices/ghost-phone");
+          const theirs = await asB(NAME);
+          expect(await theirs.clone().json()).toEqual(await unknown.json());
+          return theirs;
+        },
+        status: 404,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a phone that moves to another account loses this account's name for it",
+        act: (call, database) => moveToAccountB(call, database, false),
+        status: 200,
+        scope: overrides,
+        listed: null,
+      },
+      {
+        name: "a phone that signs out and then moves to another account loses it too",
+        act: (call, database) => moveToAccountB(call, database, true),
+        status: 200,
+        scope: overrides,
+        listed: null,
+      },
+      {
+        name: "a phone that registers again here under a new id loses the old id's name",
+        act: async (call) => {
+          await rename(call);
+          return call("PUT", "/attention/account/devices/phone-2", { ...registration, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: overrides,
+        listed: null,
+        alsoListed: [{
+          deviceId: "phone-2",
+          kind: "phone",
+          lastSeenAt: expect.any(String),
+          name: "iPhone",
+          reportedName: "iPhone",
+          customName: null,
+        }],
+        untouched: ["devices", "phone-2"],
+      },
+      {
+        name: "a phone that signs out and registers again here under a new id loses the old id's name",
+        act: async (call) => {
+          await rename(call);
+          await signOut(call);
+          return call("PUT", "/attention/account/devices/phone-2", { ...registration, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: overrides,
+        listed: null,
+        alsoListed: [{
+          deviceId: "phone-2",
+          kind: "phone",
+          lastSeenAt: expect.any(String),
+          name: "iPhone",
+          reportedName: "iPhone",
+          customName: null,
+        }],
+        untouched: ["devices", "phone-2"],
+      },
+      {
+        name: "a phone whose id holds a quote loses its name when it moves to another account",
+        act: async (call, database) => {
+          const QUOTED = `/attention/account/devices/${encodeURIComponent('phone"2')}`;
+          const quoted = { ...registration, apnsToken: "cd".repeat(32) };
+          await ok(call("PUT", QUOTED, quoted));
+          await ok(call("PATCH", `/attention/account/preferences/devices/${encodeURIComponent('phone"2')}`, { customName: "Quoted" }));
+          return accountRoute(database, "account-b", "PUT", QUOTED, { ...quoted, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+        untouched: ["devices", 'phone"2'],
+      },
+      {
+        name: "a rename that races the phone's move to another account stores nothing",
+        act: async (call, database) => {
+          await rename(call);
+          // The move lands between the rename's read of the document and its
+          // write, so the write misses, reads again, and tries once more.
+          const prepare = database.prepare.bind(database);
+          let moved = false;
+          database.prepare = (sql: string) => {
+            const statement = prepare(sql);
+            if (moved || !/^\s*update attention_preferences/i.test(sql)) return statement;
+            moved = true;
+            const first = statement.first.bind(statement);
+            statement.first = async <T,>() => {
+              await ok(accountRoute(database, "account-b", "PUT", PHONE, { ...registration, ownershipEpoch: 2 }));
+              return first<T>();
+            };
+            return statement;
+          };
+          return call("PATCH", NAME, { customName: "Late name" });
+        },
+        status: 404,
+        scope: overrides,
+        listed: null,
+      },
+      {
+        name: "a phone that comes back and is named again before the move's prune writes keeps the new name",
+        act: async (call, database) => {
+          await rename(call);
+          // The move's prune reads account A's document only after the phone
+          // registered there again and got a new name, then tries to write.
+          const prepare = database.prepare.bind(database);
+          let returned = false;
+          database.prepare = (sql: string) => {
+            const statement = prepare(sql);
+            if (returned || !/^select payload_json, updated_at from attention_preferences/i.test(sql.trim())) return statement;
+            returned = true;
+            const first = statement.first.bind(statement);
+            statement.first = async <T,>() => {
+              await ok(call("PUT", PHONE, { ...registration, ownershipEpoch: 3 }));
+              await ok(call("PATCH", NAME, { customName: "Back home" }));
+              return first<T>();
+            };
+            return statement;
+          };
+          return accountRoute(database, "account-b", "PUT", PHONE, { ...registration, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Back home" },
+        listed: { name: "Back home", reportedName: "iPhone", customName: "Back home" },
+      },
+      {
+        name: "a computer's entry takes no custom name",
+        act: (call) => call("PATCH", `/attention/account/preferences/machines/${MACHINE_KEY}`, { customName: "Studio" }),
+        status: 400,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+        untouched: ["machines", MACHINE_KEY],
+      },
+      {
+        name: "a whole-document save neither drops nor sets the name",
+        act: async (call) => {
+          await rename(call);
+          return call("PUT", "/attention/account/preferences", {
+            account: { notificationsEnabled: true },
+            devices: { "phone-1": { ...overrides, customName: "Sneaky" } },
+          });
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a whole-document save whose device map is not an object keeps the names",
+        act: async (call) => {
+          await rename(call);
+          for (const devices of [null, [], "x"]) {
+            await ok(call("PUT", "/attention/account/preferences", { account: { notificationsEnabled: true }, devices }));
+          }
+          return call("GET", "/attention/account/preferences");
+        },
+        status: 200,
+        scope: { customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+    ])("$name", async ({ act, status, scope, listed, alsoListed = [], untouched }) => {
+      const database = new SqliteD1Database();
+      try {
+        const call: Call = (method, path, body) => accountRoute(database, "account-a", method, path, body);
+        await ok(call("PUT", PHONE, registration));
+        database.native.prepare(`
+          insert into attention_preferences(user_id, payload_json, updated_at)
+          values ('account-a', ?, '2026-07-28T08:00:00.000Z')
+        `).run(JSON.stringify({ devices: { "phone-1": overrides } }));
+
+        expect((await act(call, database)).status).toBe(status);
+
+        const stored = JSON.parse(row<{ payload_json: string }>(
+          database,
+          "select payload_json from attention_preferences where user_id = 'account-a'",
+        )?.payload_json ?? "{}") as { devices?: Record<string, unknown>; machines?: Record<string, unknown> };
+        expect(stored.devices?.["phone-1"]).toEqual(scope);
+        if (untouched) expect(stored[untouched[0]]?.[untouched[1]]).toBeUndefined();
+        const list = await call("GET", "/attention/account/devices");
+        const { devices } = await list.json() as { devices: Array<Record<string, unknown>> };
+        expect(devices).toEqual([
+          ...(listed ? [{ deviceId: "phone-1", kind: "phone", lastSeenAt: expect.any(String), ...listed }] : []),
+          ...alsoListed,
+        ]);
+      } finally {
+        database.close();
+      }
+    });
+  });
 });
 
 describe("account machine lifecycle", () => {
@@ -6704,6 +7043,62 @@ describe("account machine lifecycle", () => {
       expect(fromDirectory.status).toBe(200);
       expect(await fromDirectory.json()).toMatchObject({ ok: true, restored: true });
       expect(revoked()).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("purges a forgotten machine without blocking it, marks a removed one signed out, and takes either only from the directory", async () => {
+    const database = new SqliteD1Database();
+    try {
+      const revoked = () => rows(database, "select machine_key, sign_out from attention_revoked_machines where user_id = 'account-a'");
+      for (const query of ["?revoke=0", "?signOut=1"]) {
+        await seedMachineActivity(database, { userId: "account-a", sessionId: `session${query.length}` });
+        const bare = await accountRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}${query}`);
+        expect(bare.status).toBe(403);
+        expect(await bare.json()).toMatchObject({ code: "directory_auth_required" });
+      }
+      expect(revoked()).toEqual([]);
+
+      // Forget: Activity out, nothing blocked.
+      const forgot = await directoryRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}?revoke=0`);
+      expect(forgot.status).toBe(200);
+      expect(await forgot.json()).toMatchObject({ ok: true, revokedAt: null });
+      expect(rows(database, "select item_id from attention_items where user_id = 'account-a'")).toEqual([]);
+      expect(revoked()).toEqual([]);
+
+      // Remove: blocked and signed out; a plain purge after it never clears the mark.
+      expect((await directoryRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}?signOut=1`)).status).toBe(200);
+      expect(revoked()).toEqual([{ machine_key: MACHINE_KEY, sign_out: 1 }]);
+      await seedMachineActivity(database, { userId: "account-a", sessionId: "after-removal" });
+      expect((await accountRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}`)).status).toBe(200);
+      expect(revoked()).toEqual([{ machine_key: MACHINE_KEY, sign_out: 1 }]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("refuses a signed-out machine key on the vault, settings and passwords, and never a request without it", async () => {
+    const database = new SqliteD1Database();
+    try {
+      database.native.prepare(`
+        insert into attention_revoked_machines (user_id, machine_key, revoked_at, sign_out)
+        values ('account-a', 'removed-key', '2026-11-30T10:00:00.000Z', 1), ('account-a', 'old-key', '2026-01-01T00:00:00.000Z', 0)
+      `).run();
+      for (const path of ["/attention/account/vault", "/attention/account/settings", "/attention/account/passwords/items"]) {
+        const refused = await accountRoute(database, "account-a", "GET", path, undefined, { headers: { "x-ade-machine-key": "removed-key" } });
+        expect(refused.status).toBe(403);
+        expect(await refused.json()).toMatchObject({ code: "machine_signed_out", revokedAt: Date.parse("2026-11-30T10:00:00.000Z") });
+        // No header, a revocation from before removals signed out, or another account's view of the key: never refused.
+        for (const [userId, headers] of [
+          ["account-a", {}],
+          ["account-a", { "x-ade-machine-key": "old-key" }],
+          ["account-b", { "x-ade-machine-key": "removed-key" }],
+        ] as const) {
+          const allowed = await accountRoute(database, userId, "GET", path, undefined, { headers });
+          expect(await allowed.text()).not.toContain("machine_signed_out");
+        }
+      }
     } finally {
       database.close();
     }

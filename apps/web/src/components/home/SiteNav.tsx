@@ -18,10 +18,32 @@ const PRODUCT_HUNT_BADGE =
   "https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1205327&theme=dark";
 const STARS_CACHE_KEY = "ade-github-stars";
 
-/** The visitor's desktop platform, so one button opens the right installer. */
+/**
+ * The visitor's desktop platform, so one button opens the right installer.
+ * Linux desktops and Chromebooks (`X11`, `Linux`, `CrOS`) get the Linux
+ * dialog; Android also says `Linux`, so it stays on the Mac default with
+ * every other phone.
+ */
 export function guessPlatform(): InstallPlatform {
   if (typeof navigator === "undefined") return "mac";
-  return /windows/i.test(navigator.userAgent) ? "windows" : "mac";
+  const userAgent = navigator.userAgent;
+  if (/windows/i.test(userAgent)) return "windows";
+  if (/x11|linux|cros/i.test(userAgent) && !/android/i.test(userAgent)) return "linux";
+  return "mac";
+}
+
+/**
+ * A phone or tablet, which cannot run DAEX itself: its Download button opens
+ * the phone dialog (the iPhone app, the web app) instead of an installer.
+ * iPadOS reports a Mac user agent, so a touch "Mac" is an iPad.
+ */
+export function guessPhone(): "ios" | "android" | null {
+  if (typeof navigator === "undefined") return null;
+  const userAgent = navigator.userAgent;
+  if (/android/i.test(userAgent)) return "android";
+  if (/iphone|ipad|ipod/i.test(userAgent)) return "ios";
+  if (/macintosh/i.test(userAgent) && navigator.maxTouchPoints > 1) return "ios";
+  return null;
 }
 
 function formatStars(count: number): string {
@@ -72,8 +94,9 @@ const CHANGELOG_URL = `${LINKS.docs}/changelog`;
  * download button. Below `md` the links move into a menu.
  */
 export function SiteNav() {
-  const { openInstall } = useInstallDialog();
+  const { openInstall, openPhone } = useInstallDialog();
   const platform = guessPlatform();
+  const phone = guessPhone();
   const stars = useGithubStars();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -169,9 +192,17 @@ export function SiteNav() {
           </a>
           <button
             type="button"
-            onClick={() => openInstall(platform)}
+            onClick={() => (phone ? openPhone(phone) : openInstall(platform))}
             data-ade-analytics-cta={
-              platform === "windows" ? MARKETING_CTA_LABELS.DOWNLOAD_WINDOWS : MARKETING_CTA_LABELS.DOWNLOAD_MAC
+              phone === "ios"
+                ? MARKETING_CTA_LABELS.DOWNLOAD_ON_IPHONE
+                : phone === "android"
+                  ? MARKETING_CTA_LABELS.DOWNLOAD_ON_ANDROID
+                  : platform === "windows"
+                    ? MARKETING_CTA_LABELS.DOWNLOAD_WINDOWS
+                    : platform === "linux"
+                      ? MARKETING_CTA_LABELS.DOWNLOAD_LINUX
+                      : MARKETING_CTA_LABELS.DOWNLOAD_MAC
             }
             data-ade-analytics-position={MARKETING_CTA_POSITIONS.NAVBAR}
             className="focus-ring inline-flex h-10 items-center gap-2 rounded-full bg-[color:var(--color-violet-bright)] px-[18px] text-[15px] font-semibold text-[#0a0a0f] shadow-[0_0_0_1px_rgba(196,181,253,0.4),0_6px_28px_-4px_rgba(167,139,250,0.75)] transition-[background-color,transform] duration-200 hover:-translate-y-px hover:bg-[#c4b5fd]"

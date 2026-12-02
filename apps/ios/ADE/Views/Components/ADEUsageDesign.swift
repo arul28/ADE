@@ -29,13 +29,21 @@ enum ADEUsageType {
   /// Eyebrow labels, axis ticks, footnotes.
   static let micro: CGFloat = 11
 
-  static func heroFont() -> Font { .system(size: hero, weight: .semibold).monospacedDigit() }
-  static func titleFont(_ weight: Font.Weight = .semibold) -> Font {
-    .system(size: title, weight: weight).monospacedDigit()
+  // `scale`: the text size's growth where a surface follows it
+  // (`adeUsageTextScale`); 1 keeps the fixed steps.
+  static func heroFont(scale: CGFloat = 1) -> Font { .system(size: hero * scale, weight: .semibold).monospacedDigit() }
+  static func titleFont(_ weight: Font.Weight = .semibold, scale: CGFloat = 1) -> Font {
+    .system(size: title * scale, weight: weight).monospacedDigit()
   }
-  static func bodyFont(_ weight: Font.Weight = .regular) -> Font { .system(size: body, weight: weight) }
-  static func detailFont(_ weight: Font.Weight = .regular) -> Font { .system(size: detail, weight: weight) }
-  static func microFont(_ weight: Font.Weight = .regular) -> Font { .system(size: micro, weight: weight) }
+  static func bodyFont(_ weight: Font.Weight = .regular, scale: CGFloat = 1) -> Font { .system(size: body * scale, weight: weight) }
+  static func detailFont(_ weight: Font.Weight = .regular, scale: CGFloat = 1) -> Font { .system(size: detail * scale, weight: weight) }
+  static func microFont(_ weight: Font.Weight = .regular, scale: CGFloat = 1) -> Font { .system(size: micro * scale, weight: weight) }
+}
+
+extension EnvironmentValues {
+  /// How much the usage type steps grow with the text size. 1 everywhere but
+  /// the New Chat usage card, which follows the text size up to a cap.
+  @Entry var adeUsageTextScale: CGFloat = 1
 }
 
 // MARK: - Headroom level

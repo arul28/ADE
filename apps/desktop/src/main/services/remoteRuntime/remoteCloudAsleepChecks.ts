@@ -51,6 +51,11 @@ export class CloudAsleepChecks {
     return this.cloudTargetIds.has(targetId);
   }
 
+  /** The question about this machine that is still out, or null. */
+  pendingCheck(targetId: string): Promise<boolean> | null {
+    return this.runningByTargetId.get(targetId) ?? null;
+  }
+
   aliveStamp(targetId: string): number {
     return this.aliveStampByTargetId.get(targetId) ?? 0;
   }

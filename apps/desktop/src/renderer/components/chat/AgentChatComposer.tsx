@@ -337,11 +337,17 @@ import {
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   OPENCODE_PERMISSION_OPTIONS,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
-import { devinModeFromControls, openCodePermissionModeForDevin } from "../../lib/nativeLaunchControls";
-import { devinChatPermissionMode } from "../../../shared/modelPermissions";
+import {
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
+} from "../../lib/nativeLaunchControls";
+import { devinChatPermissionMode, type PiPermissionMode } from "../../../shared/modelPermissions";
 import { chatApiPin, requireChatPin, withChatPin } from "./chatMachinePin";
 
 /** The Devin modes a parallel slot's OpenCode word carries without loss. */
@@ -973,7 +979,8 @@ function buildSlashCommands(
 
 // Clipped when it gives up width, so its label never runs over the next chip.
 const COMPOSER_TOOLBAR_PICKER_TRIGGER = "max-w-[min(9.5rem,34vw)] shrink min-w-0 overflow-hidden";
-const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger max-w-[min(9.5rem,34vw)] shrink min-w-[4.5rem]";
+// Its width limit follows the width of the prompt box (`.ade-chat-composer-model-trigger` in `index.css`).
+const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger shrink min-w-[4.5rem]";
 
 /**
  * Which machine this chat is executing on, next to the model and thinking-level
@@ -2511,6 +2518,7 @@ function AgentChatComposerImpl({
   providerRuntimeMissing,
   allowCliOnlyModels = false,
   offersAdeFreeModels = false,
+  adeFreeModelsBlockedInChat = false,
   openCodeAssumed = false,
   listsHarnessPresets = true,
   onOpenHarnessSettings,
@@ -2681,6 +2689,7 @@ function AgentChatComposerImpl({
   devinCloudHandoffAvailable = false,
   onHandoffToDevinCloud,
   fixedModelLabel = null,
+  modelAccessory = null,
   showAppControlToggle = false,
   appControlOpen = false,
   onToggleAppControl,
@@ -2754,6 +2763,8 @@ function AgentChatComposerImpl({
   allowCliOnlyModels?: boolean;
   /** The model picker may offer ADE Free Models (a chat a person watches; see ModelPicker). */
   offersAdeFreeModels?: boolean;
+  /** The chat reports to its parent: its picker shows ADE Free Models as unavailable (see ModelPicker). */
+  adeFreeModelsBlockedInChat?: boolean;
   /** The chat runs where OpenCode is always there (a new chat on ADE Cloud; see ModelPicker). */
   openCodeAssumed?: boolean;
   /** False on a tracked-CLI launch, where a preset would be dropped anyway. */
@@ -2899,8 +2910,15 @@ function AgentChatComposerImpl({
    * `options` is the picker's own selection shape: fast mode, a Cursor Cloud
    * service tier, and — when the row came from the harnesses tab or from a
    * stored key's declared models — the brain that row names.
+   * False when the pick is refused; `"pending"` while a question about it is
+   * open (the pick then applies, or not, on the answer). `onApplied` runs
+   * only when a `"pending"` pick is later applied after that answer.
    */
-  onModelChange: (modelId: string, options?: ModelPickerSelection) => boolean | void;
+  onModelChange: (
+    modelId: string,
+    options?: ModelPickerSelection,
+    onApplied?: () => void,
+  ) => boolean | void | "pending";
   onReasoningEffortChange: (reasoningEffort: string | null) => void;
   onFastModeChange?: (enabled: boolean, tier?: FastTier) => void;
   /** Codex Daybreak for this chat (or draft): see `shared/codexDaybreak.ts`. */
@@ -3099,6 +3117,11 @@ function AgentChatComposerImpl({
    * version it started with), so show it as a label instead of the picker.
    */
   fixedModelLabel?: string | null;
+  /**
+   * A small mark after the model and thinking-level controls (the chat's
+   * fallback chain). The pane hands a stable element.
+   */
+  modelAccessory?: React.ReactNode;
   showAppControlToggle?: boolean;
   appControlOpen?: boolean;
   onToggleAppControl?: () => void;
@@ -6872,6 +6895,12 @@ function AgentChatComposerImpl({
       if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
       else onOpenCodePermissionModeChange?.(value);
     },
+    // Pi's tier rides in the OpenCode word (`piPermissionModeFromControls`).
+    pi: (mode: PiPermissionMode) => {
+      const value = openCodePermissionModeForPi(mode);
+      if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
+      else onOpenCodePermissionModeChange?.(value);
+    },
     cursor: (value: string) => {
       if (parallelControlSlot) parallelControlSlot.onCursorModeChange(value);
       else onCursorModeChange?.(value);
@@ -7014,6 +7043,20 @@ function AgentChatComposerImpl({
           options={withoutPlanning(cursorModeOptions)}
           title={nativeLockTitle} disabled={nativeControlsDisabled || (!onCursorModeChange && !parallelControlSlot)}
           onSelect={permissionAppliers.cursor}
+        />
+      );
+    }
+
+    // Pi's "plan" tier is only its read-only tool set, not a planning mode,
+    // so a personal pane keeps it (no `withoutPlanning`).
+    if (sp === "pi") {
+      return (
+        <PermissionModePicker
+          ariaLabel="Pi permission mode"
+          selectedValue={piPermissionModeFromControls({ opencodePermissionMode: opmUse ?? "edit" })}
+          options={PI_PERMISSION_OPTIONS}
+          title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
+          onSelect={permissionAppliers.pi}
         />
       );
     }
@@ -8962,6 +9005,7 @@ function AgentChatComposerImpl({
             catalogScopeKey={modelCatalogScopeKey}
             allowCliOnlyModels={allowCliOnlyModels}
             offersAdeFreeModels={offersAdeFreeModels}
+            adeFreeModelsBlockedInChat={adeFreeModelsBlockedInChat}
             openCodeAssumed={openCodeAssumed}
             listsHarnessPresets={listsHarnessPresets}
             {...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {})}
@@ -9005,8 +9049,12 @@ function AgentChatComposerImpl({
             {...(onCopilotAutoTierChange ? { onCopilotAutoTierChange } : {})}
           />
           <ComposerModelHintChip chip={modelHint.chip} />
+          {modelAccessory}
         </>
       ) : null}
+      {/* A surface that hides model controls (the CTO) still shows the
+          chat's fallback chain mark: it says the chat is on a backup. */}
+      {hideModelControls ? modelAccessory : null}
       {/* The harness a Custom pick runs in, next to the model it applies
           to. Only a Custom pick gets one: every other model names its own
           provider already, in the trigger beside this. */}
@@ -9025,7 +9073,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, adeFreeModelsBlockedInChat, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial

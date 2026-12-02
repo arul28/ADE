@@ -1,12 +1,8 @@
 // First: folds DAEX_* env vars into the ADE_* names the code reads (shared/envAliases.ts).
 import "../../desktop/src/shared/envAliasesInit";
 import {
+  clampCliNativePermissionModes,
   clampGenericPermissionMode,
-  permissionFieldsForLevel,
-  permissionLevelForDevin,
-  permissionLevelForDroid,
-  permissionLevelForMuse,
-  permissionLevelRank,
   type PermissionLevel,
 } from "../../desktop/src/shared/permissionLadder";
 import { MUTATION_ADE_TOOLS, READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
@@ -48,6 +44,8 @@ import {
   type RemoteWorkPrepareWithinResult,
 } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
 import { createRemoteWorkScratchDir, forgetRemoteWorkScratchTerminal, noteRemoteWorkScratchTerminal, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
+import { hostDesktopKind } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
+import type { SessionToolUseTool } from "../../desktop/src/shared/sessionToolUse";
 import {
   createRemoteWorkFiles,
   RemoteWorkFileError,
@@ -97,6 +95,7 @@ import {
   isUserOnlyAdeAction,
   laneEnvironmentSetupDeps,
   listAllowedAdeActionNames,
+  noteCloudPhoneHolderMayHaveMoved,
   scopeAccountStatusForRole,
 } from "../../desktop/src/main/services/adeActions/registry";
 import { adeActionCallerRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
@@ -110,6 +109,7 @@ import { crossMachineMoveRelation, withoutCrossMachineCallerFields } from "../..
 import { runGit } from "../../desktop/src/main/services/git/git";
 import { parseDiffNameOnly, resolvePathWithinRoot } from "../../desktop/src/main/services/shared/utils";
 import { buildAdeCliInlineGuidance } from "../../desktop/src/shared/adeCliGuidance";
+import { cloudMacCliGuidance } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../../desktop/src/shared/adeActionAccess";
 import { isSceneParseFailure, parseSceneFence } from "../../desktop/src/shared/chatScene";
 import {
@@ -143,7 +143,8 @@ import {
 import { isExpectedFailure, isExpectedOutcome, isOfflineFetchError, isProgrammingError } from "../../desktop/src/shared/sentry/expectedFailure";
 import { describeFetchTransportFailure } from "../../desktop/src/shared/fetchTransportFailure";
 import { forwardLogToSentry } from "../../desktop/src/shared/sentry/logBridge";
-import { expectedErrorKind } from "../../desktop/src/shared/expectedError";
+import { expectedErrorKind, markExpected } from "../../desktop/src/shared/expectedError";
+import { BRAND } from "../../desktop/src/shared/brand";
 import { brainStackFrames } from "../../desktop/src/shared/runtimeActionReplyError";
 import {
   ADE_AGENT_SKILLS_DIRS_ENV,
@@ -174,10 +175,12 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
   resolveCleanShellLaunchFields,
+  clampLaunchProfilePermissionMode,
   validateLaunchProfilePermissionMode,
   type CliProvider,
   type LaunchProfile,
@@ -236,6 +239,7 @@ import {
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   CTO_REACTION_EMOJIS,
   CTO_REACT_TOOL_DESCRIPTION,
+  isAgentChatDevinPermissionMode,
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
 import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
@@ -4278,6 +4282,14 @@ const CLOUD_PHONE_SPEND_ACTIONS: ReadonlySet<string> = new Set(CLOUD_PHONE_SPEND
 const CLOUD_PHONE_CHAT_ACTIONS: ReadonlySet<string> = new Set(["getStatus", "stop", "build"]);
 
 /**
+ * Domains whose calls can take or let go of a tool a session holds (a device
+ * lease, the screen's input lease): after each one this project's tool-use
+ * record checks which rows' holds moved. The cloud iPhone is the machine's,
+ * so its calls tell every open project (`noteCloudPhoneHolderMayHaveMoved`).
+ */
+const SESSION_TOOL_HOLD_DOMAINS: ReadonlySet<string> = new Set(["ios_simulator", "android_emulator", "mac_desktop"]);
+
+/**
  * The `cloud` actions that spend money or delete something. The RPC server
  * stamps who is asking on them (see runTool), and each asks for approval
  * unless a person's own client is asking.
@@ -4372,6 +4384,10 @@ const CHAT_ACTION_SCOPE = new Map<string, "mesh" | "self">([
   ["continueUsageLimitOnAlternate", "self"],
   // Changes which login pays for a chat's next turn.
   ["switchAccount", "self"],
+  // A chat's fallback chain. An agent sets its own (the default target) or,
+  // when the user asks, another chat's, as it may change any chat's model.
+  ["getFallbackChain", "mesh"],
+  ["setFallbackChain", "mesh"],
   ["requestSessionAttention", "self"],
   ["clearAsk", "self"],
   // `ade devices use|current`: a chat picks and reads its own device sources.
@@ -4410,6 +4426,9 @@ const RUNTIME_ACTOR_CHAT_ACTIONS = new Set([
   "setCodexGoal",
   "setCodexGoalStatus",
   "clearCodexGoal",
+  // A fallback step is a model switch the chain makes later on its own, so
+  // an agent's chain is held to the ceiling its own model change would be.
+  "setFallbackChain",
 ]);
 
 /**
@@ -5972,6 +5991,7 @@ async function runCtoOperatorBridgeTool(
   const ctoChatSessionId = session.identity.chatSessionId?.trim() || session.identity.callerId;
   const tools = createCtoOperatorTools({
     currentSessionId: session.identity.callerId || "ade-cli-cto",
+    logger: runtime.logger,
     defaultLaneId,
     sessionService: runtime.sessionService,
     resolveExecutionLane: createCtoExecutionLaneResolver(runtime.laneService, runtime.logger),
@@ -6891,6 +6911,14 @@ async function runTool(args: {
     }
     const services = getAdeActionDomainServices(runtime);
     const service = services[domain];
+    // A brain with no sync service holds no lane shares: a coded answer the
+    // Lanes screen reads (`laneShareModel.ts`), not an unavailable domain.
+    if (!service && domain === "lane_share") {
+      throw markExpected(new JsonRpcError(
+        JsonRpcErrorCode.invalidParams,
+        encodeCodedErrorMessage("lane_share_no_runtime", `Lane sharing needs the project's ${BRAND.NAME} brain with sync on. Open the project in ${BRAND.NAME} and try again.`),
+      ), "environment");
+    }
     // No ADE Cloud for this account: the domain answers as if it weren't here.
     if (!service || (domain === "cloud" && !(await cloudActionsEnabled(runtime, services)))) {
       throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `Domain '${domain}' is unavailable in this runtime.`);
@@ -7855,15 +7883,29 @@ async function runTool(args: {
       }
       if (action === "launchCli" && actor?.kind === "agent") {
         // A terminal agent has no chat record to clamp later, so its
-        // permission word (full-auto when omitted) is capped here.
+        // permission word (full-auto when omitted) is capped here, and so are
+        // Droid's, Muse's and Devin's own modes, which win over the word when
+        // the CLI starts. A value that is no mode is dropped, as
+        // `launchAgentChatCli` would drop it.
         const ceiling = await agentCliPermissionCeiling(runtime, session, null);
         if (ceiling) {
+          const {
+            droidPermissionMode: droid,
+            musePermissionMode: muse,
+            devinPermissionMode: devin,
+            ...launchArgs
+          } = scopedObjectArgs;
           scopedObjectArgs = {
-            ...scopedObjectArgs,
+            ...launchArgs,
             permissionMode: clampGenericPermissionMode(
               asOptionalTrimmedString(scopedObjectArgs.permissionMode) ?? "full-auto",
               ceiling,
             ),
+            ...clampCliNativePermissionModes({
+              droidPermissionMode: isAgentChatDroidPermissionMode(droid) ? droid : null,
+              musePermissionMode: isMusePermissionMode(muse) ? muse : null,
+              devinPermissionMode: isAgentChatDevinPermissionMode(devin) ? devin : null,
+            }, ceiling),
           };
         }
       }
@@ -7874,7 +7916,50 @@ async function runTool(args: {
       const { connectionSignal: _callerSupplied, ...leaseArgs } = scopedObjectArgs;
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
-    if (prepareBeforeCall) await prepareBeforeCall();
+    const drivenDevice = isUserClient
+      ? null
+      : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
+        ? "apple"
+        : domain === "mac_desktop" && MAC_DESKTOP_AGENT_DRIVING_ACTIONS.has(action)
+          ? "mac-desktop"
+          : domain === "app_control" && APP_CONTROL_AGENT_DRIVING_ACTIONS.has(action)
+            ? "app-control"
+            : domain === "android_emulator" && ANDROID_AGENT_DRIVING_ACTIONS.has(action)
+              ? "android"
+              : null;
+    // The session's "tool in use" mark (`sessionToolUseRecord.ts`). A chat or
+    // a tracked CLI session alike: both reach here with their own id.
+    const toolUseSessionId = isUserClient ? null : asOptionalTrimmedString(session.identity.chatSessionId);
+    const usedTool: SessionToolUseTool | null = !toolUseSessionId
+      ? null
+      : drivenDevice === "apple"
+        ? "ios-simulator"
+        : drivenDevice === "android"
+          ? "android-emulator"
+          : drivenDevice === "mac-desktop"
+            ? "desktop"
+            : drivenDevice === "app-control"
+              ? "app-control"
+              : domain === "built_in_browser" && noteBrowserActivityOnSuccess
+                ? "browser"
+                : domain === "cloud_phone" && CLOUD_PHONE_SPEND_ACTIONS.has(action)
+                  ? "cloud-iphone"
+                  : null;
+    // Noted as the call starts, so a slow first call (a navigation, a wait)
+    // shows its mark while it runs; a call that fails takes it back.
+    const settleToolUse = toolUseSessionId && usedTool
+      ? runtime.sessionToolUse?.startUse({
+        sessionId: toolUseSessionId,
+        tool: usedTool,
+        ...(usedTool === "desktop" ? { desktopKind: hostDesktopKind() } : {}),
+      })
+      : undefined;
+    try {
+      if (prepareBeforeCall) await prepareBeforeCall();
+    } catch (error) {
+      settleToolUse?.(false);
+      throw error;
+    }
     try {
       if (!scopedResultHandled) {
         // Keep in step with `firstDispatchedAdeActionArg`, which guards read.
@@ -7891,12 +7976,18 @@ async function runTool(args: {
       }
     } catch (error) {
       undoBrowserActivityOnFailure?.();
+      settleToolUse?.(false);
       // A stop that failed still ended the recording in the desktop app.
       if (domain === "built_in_browser" && action === "stopRecording") noteBrowserRecording(session, false);
       throw error;
     } finally {
       afterScopedCall?.();
+      // A lease taken or let go, or the cloud iPhone's holder moved: the rows
+      // whose marks that changes are pushed (`sessionToolUseRecord.ts`).
+      if (domain === "cloud_phone") noteCloudPhoneHolderMayHaveMoved();
+      else if (SESSION_TOOL_HOLD_DOMAINS.has(domain)) runtime.sessionToolUse?.refreshHolds();
     }
+    settleToolUse?.(true);
     noteBrowserActivityOnSuccess?.();
     // A browser recording runs in the desktop app. The chat's "Recording"
     // status lives here, so the start and the stop are noted as they pass.
@@ -7925,17 +8016,6 @@ async function runTool(args: {
         }
       }
     }
-    const drivenDevice = isUserClient
-      ? null
-      : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
-        ? "apple"
-        : domain === "mac_desktop" && MAC_DESKTOP_AGENT_DRIVING_ACTIONS.has(action)
-          ? "mac-desktop"
-          : domain === "app_control" && APP_CONTROL_AGENT_DRIVING_ACTIONS.has(action)
-            ? "app-control"
-            : domain === "android_emulator" && ANDROID_AGENT_DRIVING_ACTIONS.has(action)
-              ? "android"
-              : null;
     if (domain === "app_control") {
       // Coarse usage facts only: the outcome, never the lane, chat or app. A
       // recording counts once it was filed as proof.
@@ -8072,23 +8152,21 @@ async function runTool(args: {
       : spawnKind === "subagent" && parentLevel === "full-auto"
         ? "full-auto"
         : configuredCliLaunchPermissionMode(runtime, provider) ?? requestedPermissionMode;
-    const permissionMode = cliCeiling
+    // A mode the provider has no tier for (`auto` on Kimi, Pi, Copilot) runs as its nearest one.
+    const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
-      : defaultPermissionMode;
-    const droidPermissionMode = cliCeiling && requestedDroidPermissionMode
-      && permissionLevelRank(permissionLevelForDroid(requestedDroidPermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("droid", cliCeiling).droidPermissionMode
-      : requestedDroidPermissionMode;
-    // Same ceiling rule as Droid: an agent's Muse child never runs above it.
-    const musePermissionMode = cliCeiling && requestedMusePermissionMode
-      && permissionLevelRank(permissionLevelForMuse(requestedMusePermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("muse", cliCeiling).musePermissionMode
-      : requestedMusePermissionMode;
-    // Same ceiling rule for Devin's own terminal mode.
-    const devinPermissionMode = cliCeiling && requestedDevinPermissionMode
-      && permissionLevelRank(permissionLevelForDevin(requestedDevinPermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("devin", cliCeiling).devinPermissionMode
-      : requestedDevinPermissionMode;
+      : defaultPermissionMode);
+    // Droid's, Muse's and Devin's own modes win over the word, so they are capped too.
+    const requestedNativeModes = {
+      droidPermissionMode: requestedDroidPermissionMode,
+      musePermissionMode: requestedMusePermissionMode,
+      devinPermissionMode: requestedDevinPermissionMode,
+    };
+    const {
+      droidPermissionMode,
+      musePermissionMode,
+      devinPermissionMode,
+    } = cliCeiling ? clampCliNativePermissionModes(requestedNativeModes, cliCeiling) : requestedNativeModes;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
     // The CTO is not an agent launcher, so it records nothing here.
@@ -8224,6 +8302,7 @@ async function runTool(args: {
             ...(trackedPreset?.model ? { model: trackedPreset.model } : {}),
           }
           : {}),
+        machineGuidance: cloudMacCliGuidance(),
       });
     })();
     const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider];

@@ -33,6 +33,13 @@ export function parseAccountProjectSelector(value: string): AccountProjectSelect
   return { kind: "repo", owner, name, repoKey: githubRepoKey("github.com", owner, name) };
 }
 
+const LOCAL_PROJECT_ID = /^project_[0-9a-f]{24}$/;
+
+/** Whether `value` is a machine registry's own project id (`project_<24 hex>`, `deriveProjectId`). */
+export function isLocalProjectId(value: string): boolean {
+  return LOCAL_PROJECT_ID.test(value.trim());
+}
+
 export type ResolvedAccountProject =
   | {
     kind: "found";

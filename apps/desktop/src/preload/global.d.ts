@@ -1,5 +1,10 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
@@ -14,7 +19,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../shared/projectRemoval";
-import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
+import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudAdStartedRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
@@ -217,7 +222,12 @@ import type {
 import type { EditorTarget, OpenPathInEditorRemote, OpenPathTarget } from "../shared/editorTargets";
 import type { InstalledBrowser } from "../shared/browserTargets";
 import type { MachineInventoryDetail } from "../shared/types/machineInventory";
-import type { MachineConnectionRoutes } from "../shared/types/account";
+import type {
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
+  MachineConnectionRoutes,
+} from "../shared/types/account";
 import type {
   AdeCleanupResult,
   AdeProjectEvent,
@@ -1249,6 +1259,8 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
+  RemoteProjectCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -1599,6 +1611,8 @@ declare global {
         switchToPath: (rootPath: string) => Promise<ProjectInfo>;
         /** The state of this computer's copy, for the remove dialog. */
         inspectRemoval?: (rootPath: string) => Promise<ProjectRemovalReport>;
+        /** This computer's copy: its checkout folder and its DAEX folder, measured with no project open. */
+        getCopySize?: (rootPath: string) => Promise<StorageCopySize>;
         /** Removes this computer's entry for a project and, when asked, moves its folder to the Trash. */
         removeCopy?: (rootPath: string, request: ProjectRemovalRequest) => Promise<ProjectRemovalOutcome>;
         forgetRecent: (keyOrRootPath: string) => Promise<RecentProjectSummary[]>;
@@ -1815,6 +1829,8 @@ declare global {
           id: string,
           projectId: string,
         ) => Promise<RemoteProjectRemovalInspection>;
+        /** The host's copy of a project, measured there with no project open. Only for a connected machine; never wakes one. */
+        getProjectCopySize?: (id: string, projectId: string) => Promise<RemoteProjectCopySize>;
         /** Removes the host's entry for a project and, when asked, deletes its folder there for good. */
         removeProjectCopy?: (
           id: string,
@@ -2392,6 +2408,16 @@ declare global {
           deviceId: string,
           preferences: AttentionScopePatch,
         ) => Promise<void>;
+        /**
+         * Name one phone on the account (`preferences.devices[deviceId].customName`),
+         * or clear its name with `null`. Account data on the relay, so no pin.
+         * Resolves to the name the relay stored. Absent on an older host.
+         */
+        renameDevice?: (
+          accountOwnerId: string,
+          deviceId: string,
+          customName: string | null,
+        ) => Promise<{ customName: string | null }>;
         /**
          * One project's override (`preferences.projects[projectId]`, keyed by
          * the machine-independent project id). Account-scoped, no pin. Absent
@@ -3131,6 +3157,16 @@ declare global {
           args: AgentChatSwitchAccountArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatSwitchAccountResult>;
+        /** The chat's fallback chain and live state. `pin` is the chat's machine copy. */
+        getFallbackChain: (
+          args: AgentChatGetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
+        /** Sets or (`chain: null`) clears the chat's fallback chain on its own machine. */
+        setFallbackChain: (
+          args: AgentChatSetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
         setScheduledWorkPaused: (
           args: AgentChatSetScheduledWorkPausedArgs,
           pin: OpenProjectBinding,
@@ -5208,7 +5244,20 @@ declare global {
         onPairMachineProgress: (
           cb: (progress: AdeAccountPairMachineProgress) => void,
         ) => () => void;
+        /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        /**
+         * "Forget": hide a machine from the account's list on every device; it
+         * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.
+         */
+        forgetMachine?: (machineKey: string) => Promise<AdeAccountMachineForgetResult>;
+        /** "Show again": list a forgotten machine again. Optional: older preloads lack it. */
+        unforgetMachine?: (machineKey: string) => Promise<AdeAccountMachineUnforgetResult>;
+        /**
+         * "Sign out and remove" on THIS computer: it leaves the account, then
+         * signs out here (even when offline). Optional: older preloads lack it.
+         */
+        removeThisComputer?: () => Promise<AdeAccountThisComputerRemovalResult>;
         /** Re-pairs THIS machine after an account-side removal. */
         repairMachinePairing: () => Promise<AdeAccountMachinePairingRepairResult>;
         /** Starts (or re-hosts) mobile sync on THIS machine. Optional: older preloads lack it. */
@@ -5327,6 +5376,11 @@ declare global {
          * holding the cloud iPhone (account level, no pin). Never throws.
          */
         sponsoredSent?: (input: CloudAdSentRequest) => Promise<CloudAdProofAnswer>;
+        /**
+         * Pricing v3: a person pressed Start, Wake or Try again on a cloud
+         * computer, before the start (account level, no pin). Never throws.
+         */
+        sponsoredStarted?: (input: CloudAdStartedRequest) => Promise<CloudAdProofAnswer>;
         sponsoredSeen?: (input: CloudSponsoredSeenRequest) => Promise<void>;
         /** The account's cloud iPhone through the account server (no pin), for a pane whose chat's computer can't answer. */
         phoneAccountState?: () => Promise<CloudPhoneState | null>;
@@ -5342,7 +5396,8 @@ declare global {
          * sheet, and a person's look at a chat that uses them (true once the
          * server has it). A missing method means the feature is off here.
          */
-        setFreeModelsConsent?: (consent: CloudSponsoredConsent) => Promise<CloudFreeModelsState | null>;
+        /** `termsVersion`: the version of the sheet's text shown with this answer; left out when none was shown. */
+        setFreeModelsConsent?: (consent: CloudSponsoredConsent, termsVersion?: number) => Promise<CloudFreeModelsState | null>;
         freeModelsSeen?: (input: CloudFreeModelsSeenRequest) => Promise<boolean>;
         /**
          * A tester's pick of who runs their ADE Cloud iPhones (account level,

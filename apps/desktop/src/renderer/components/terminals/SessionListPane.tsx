@@ -46,15 +46,6 @@ import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import { LaneCloudMarker } from "./LaneMachineMarker";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { laneCloudProvider } from "../../../shared/cloudLanes";
-import { LaneAppleDeviceMarker } from "../apple/LaneAppleDeviceMarker";
-import { useLaneAppleDevices, type LaneAppleDevice } from "../apple/useLaneAppleDevices";
-import { LaneAndroidDeviceMarker } from "../android/LaneAndroidDeviceMarker";
-import { useLaneAndroidDevices, type LaneAndroidDevice } from "../android/useLaneAndroidDevices";
-import { LaneMacDesktopMarker } from "./LaneMacDesktopMarker";
-import { laneDesktopSeat, useLaneDesktopSeats } from "./useLaneMacDesktops";
-import type { DesktopSeatKind } from "../../../shared/types/macDesktop";
-import { LaneWorkToolMarker } from "./LaneWorkToolMarker";
-import { LANE_APP_CONTROL_LABEL, laneBrowserLabel, useLaneWorkToolUse } from "./useLaneWorkToolUse";
 import { SessionCard } from "./SessionCard";
 import type { PressUndo } from "../../lib/pressActivation";
 import { ToolLogo } from "./ToolLogos";
@@ -597,7 +588,6 @@ function StickyGroupHeader({
   subLabel,
   prBadge = null,
   machineMarker = null,
-  appleDevice = null,
   headerAction = null,
   variant = "default",
   tone = "default",
@@ -641,8 +631,6 @@ function StickyGroupHeader({
    * on this machine, so local-only setups never render one.
    */
   machineMarker?: React.ReactNode;
-  /** Apple mark for `variant="lane"`, set when the lane holds a simulator. */
-  appleDevice?: React.ReactNode;
   /** Dims the whole group — used for lanes on a machine that has gone offline. */
   dimmed?: boolean;
   /** Compact action shown next to the count for non-lane headers. */
@@ -867,7 +855,6 @@ function StickyGroupHeader({
                 <LaneNamingLabel laneName={label} naming={namingLane} />
                 {showInlineCount ? ` (${count})` : null}
               </span>
-              {isLane ? appleDevice : null}
               {/* Branch sits immediately right of the label and expands to fill
                   whatever space is free, truncating only when it runs out. */}
               {showBranchCluster ? (
@@ -1303,17 +1290,6 @@ export const SessionListPane = React.memo(function SessionListPane({
   );
   const projectBinding = useAppStore((state) => state.projectBinding);
   const prsByLaneId = useLanePrsByLaneId();
-  // Keyed to the lane list, so claims refresh when the lanes do.
-  const laneAppleDevices = useLaneAppleDevices({ refreshKey: lanesProp });
-  // The Android twin reads again only when the set of lanes changes, or on an Android event.
-  const laneIdList = useMemo(() => lanesProp.map((lane) => lane.id), [lanesProp]);
-  const laneAndroidDevices = useLaneAndroidDevices({ laneIds: laneIdList });
-  // Which lanes hold a screen, and which kind (Mac, private or shared
-  // Windows): one status read plus display events for the whole list, not per row.
-  const laneDesktopSeats = useLaneDesktopSeats();
-  // The same for App Control apps and agent-owned browser tabs: one read and
-  // one subscription each for the whole list.
-  const laneToolUse = useLaneWorkToolUse();
   const deleteProgressByLaneId = useAppStore((state) => state.laneDeleteProgressByLaneId);
   const keybindings = useAppStore((state) => state.keybindings);
   const commandPaletteBinding = useMemo(
@@ -2865,18 +2841,8 @@ export const SessionListPane = React.memo(function SessionListPane({
      * Handed down so every card in a lane resolves the machine the same way.
      */
     machineMarker?: CrossMachineLaneMarker | null;
-    /** The Apple device a headerless lane holds; its card shows the mark. */
-    laneAppleDevice?: LaneAppleDevice | null;
-    /** The Android emulator a headerless lane holds; its card shows the mark. */
-    laneAndroidDevice?: LaneAndroidDevice | null;
-    /** The screen the headerless lane holds, or null; its card shows the mark. */
-    laneDesktop?: DesktopSeatKind | null;
     /** The headerless lane lives on a cloud; its card shows the mark. */
     laneCloud?: "devin" | "cursor" | null;
-    /** The headerless lane has a live App Control app; its card shows the mark. */
-    laneAppControl?: boolean;
-    /** Browser tabs an agent of the headerless lane owns; its card shows the mark. */
-    laneBrowserTabs?: number;
     /** Board cards only: the column states the status, so the card must not. */
     suppressStatusLabel?: boolean;
     /** A board card: shift-ranges walk the board's columns, not the sidebar. */
@@ -3021,13 +2987,8 @@ export const SessionListPane = React.memo(function SessionListPane({
         // and dev-server stop go there. Null only when the machine is unknown.
         runtimePin={foreignRow?.binding ?? resolveSessionRuntimePin(session)}
         machineMarker={options?.machineMarker ?? (showLaneIdentity ? markersByLaneId.get(foreignRow ? foreignLaneKey(foreignRow.machineId, session.laneId) : session.laneId) : null) ?? null}
-        laneAppleDevice={options?.laneAppleDevice ?? (showLaneIdentity && !foreignRow ? laneAppleDevices.get(session.laneId) : null) ?? null}
-        laneAndroidDevice={options?.laneAndroidDevice ?? (showLaneIdentity && !foreignRow ? laneAndroidDevices.get(session.laneId) : null) ?? null}
-        laneDesktop={options?.laneDesktop ?? (showLaneIdentity && !foreignRow ? laneDesktopSeat(laneDesktopSeats, session.laneId) : null) ?? null}
         // A card that names its lane also says the lane lives on a cloud.
         laneCloud={options?.laneCloud ?? (showLaneIdentity ? laneCloudProvider(sessionLane) : null)}
-        laneAppControl={options?.laneAppControl ?? (showLaneIdentity && !foreignRow && laneToolUse.appControl.has(session.laneId))}
-        laneBrowserTabs={options?.laneBrowserTabs ?? (showLaneIdentity && !foreignRow ? laneToolUse.browserTabs.get(session.laneId) : 0) ?? 0}
         // A card that names its lane carries the lane's quiet mark too.
         laneNote={showLaneIdentity ? laneNote?.label ?? null : null}
         laneNoteTitle={showLaneIdentity ? laneNote?.title ?? null : null}
@@ -3186,11 +3147,6 @@ export const SessionListPane = React.memo(function SessionListPane({
             })}`)
           : undefined,
       machineMarker: markersByLaneId.get(markerKey) ?? null,
-      laneAppleDevice: !foreignRow && lane ? laneAppleDevices.get(lane.id) ?? null : null,
-      laneAndroidDevice: !foreignRow && lane ? laneAndroidDevices.get(lane.id) ?? null : null,
-      laneDesktop: !foreignRow && lane ? laneDesktopSeat(laneDesktopSeats, lane.id) : null,
-      laneAppControl: !foreignRow && lane ? laneToolUse.appControl.has(lane.id) : false,
-      laneBrowserTabs: !foreignRow && lane ? laneToolUse.browserTabs.get(lane.id) ?? 0 : 0,
       laneActions,
     });
   };
@@ -3646,11 +3602,6 @@ export const SessionListPane = React.memo(function SessionListPane({
     // states the tier once, for everything under it.
     // The Working shelf is not quiet: its lanes keep their live cards and tails.
     const inQuietShelf = isQuietLaneShelf(laneShelfFor(lane.id)) && !sharedBranchInboxKeepIds.has(lane.id);
-    const laneAppleDevice = laneAppleDevices.get(lane.id) ?? null;
-    const laneAndroidDevice = laneAndroidDevices.get(lane.id) ?? null;
-    const laneDesktop = laneDesktopSeat(laneDesktopSeats, lane.id);
-    const laneAppControl = laneToolUse.appControl.has(lane.id);
-    const laneBrowserTabs = laneToolUse.browserTabs.get(lane.id) ?? 0;
     return (
       <StickyGroupHeader
         key={lane.id}
@@ -3668,19 +3619,6 @@ export const SessionListPane = React.memo(function SessionListPane({
         machineMarker={laneCloudProvider(lane)
           ? <LaneCloudMarker provider={laneCloudProvider(lane)!} />
           : null}
-        appleDevice={laneAppleDevice || laneAndroidDevice || laneDesktop || laneAppControl || laneBrowserTabs > 0 ? (
-          <>
-            {laneAppleDevice ? <LaneAppleDeviceMarker device={laneAppleDevice} /> : null}
-            {laneAndroidDevice ? <LaneAndroidDeviceMarker device={laneAndroidDevice} /> : null}
-            {laneDesktop ? <LaneMacDesktopMarker laneId={lane.id} kind={laneDesktop} /> : null}
-            {laneAppControl ? (
-              <LaneWorkToolMarker tool="app-control" laneId={lane.id} label={LANE_APP_CONTROL_LABEL} />
-            ) : null}
-            {laneBrowserTabs > 0 ? (
-              <LaneWorkToolMarker tool="browser" laneId={lane.id} label={laneBrowserLabel(laneBrowserTabs)} />
-            ) : null}
-          </>
-        ) : null}
         busyLabel={deleteProgress ? getLaneDeleteStatusLabel(deleteProgress) : null}
         // A lane of the tab's copy: the stop goes to that copy.
         onStopBusy={deleteProgress?.cancellable ? () => stopLaneDelete(lane.id, lane.name, tabCopyPin) : null}
@@ -3732,12 +3670,7 @@ export const SessionListPane = React.memo(function SessionListPane({
                 selectedLaneId: lane.id,
               })}`),
               machineMarker,
-              laneAppleDevice,
-              laneAndroidDevice,
-              laneDesktop,
               laneCloud: laneCloudProvider(lane),
-              laneAppControl,
-              laneBrowserTabs,
               laneActions: {
                 laneId: lane.id,
                 laneName: lane.name,

@@ -22,10 +22,13 @@ export function UsageLimitChip({
   sessionId,
   resume,
   runtimePin = null,
+  onAddBackup,
 }: {
   sessionId: string;
   resume: AgentChatUsageLimitResume;
   runtimePin?: OpenProjectBinding | null;
+  /** Present when the chat has no fallback chain and can take one: opens its editor. */
+  onAddBackup?: () => void;
 }) {
   const agentChatApi = useAgentChatApi();
   const [nowMs, setNowMs] = React.useState(() => Date.now());
@@ -81,6 +84,15 @@ export function UsageLimitChip({
         const result = await withChatPin(runtimePin, (chatPin) => send({ sessionId }, chatPin));
         return result.ok ? null : result.message;
       }),
+    });
+  }
+  if (onAddBackup && resume.state !== "resuming") {
+    actions.push({
+      label: "Add a backup",
+      title: "Pick backup models. When you save, this chat moves to the first one that can run and continues.",
+      disabled: busy,
+      testId: "usage-limit-add-backup",
+      onClick: onAddBackup,
     });
   }
   if (model.toggle) {

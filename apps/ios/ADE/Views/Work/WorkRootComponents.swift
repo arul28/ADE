@@ -956,6 +956,13 @@ struct WorkSessionListRow: View {
     )
   }
 
+  /// A DAEX Free Model runs only in a chat of its own, so the computer refuses
+  /// "Report back" for a chat on one. The item stays in the menu, grey, with
+  /// the reason (desktop: `reportBackBlocked` in `SessionContextMenu.tsx`).
+  fileprivate var reportBackBlockedByFreeModel: Bool {
+    workIsAdeFreeModel(chatSummary?.modelId) || workIsAdeFreeModel(chatSummary?.model)
+  }
+
   fileprivate var snoozeOptions: [WorkSnoozeOption] {
     workSnoozeOptions()
   }
@@ -1319,11 +1326,14 @@ struct WorkSessionListRow: View {
           Button {
             onPromoteToSubagent(session)
           } label: {
-            Label(
-              workReportingMenuLabel(.reportBack, parentTitle: parentChatTitle),
-              systemImage: "arrow.up.backward.and.arrow.down.forward"
-            )
+            // A menu item's second Text is its subtitle: the reason.
+            Text(workReportingMenuLabel(.reportBack, parentTitle: parentChatTitle))
+            if reportBackBlockedByFreeModel {
+              Text(workAdeFreeModelsReportBackBlockedLine)
+            }
+            Image(systemName: "arrow.up.backward.and.arrow.down.forward")
           }
+          .disabled(reportBackBlockedByFreeModel)
         }
         if canDemoteToPeer {
           Button {
@@ -1669,11 +1679,9 @@ struct WorkProviderLogo: View {
 
   var body: some View {
     if let assetName = providerAssetName(provider) {
-      let padded = size * 0.54
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: padded, height: padded)
+      // `ADEProviderMark` draws a one-colour mark in the text colour, so it
+      // shows on the light theme too.
+      ADEProviderMark(assetName: assetName, size: size * 0.54)
         .frame(width: size, height: size)
         .background(
           containerTint.opacity(0.16),
@@ -1816,10 +1824,7 @@ struct WorkProviderBareLogo: View {
 
   var body: some View {
     if let assetName = providerAssetName(provider) {
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: size, height: size)
+      ADEProviderMark(assetName: assetName, size: size)
     } else {
       // A provider with no bundled mark draws a symbol in its accent. Pi's
       // accent is near-black, which drew an invisible glyph on the dark page,

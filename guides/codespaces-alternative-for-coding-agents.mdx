@@ -1,0 +1,106 @@
+---
+title: "A GitHub Codespaces alternative for coding agents"
+description: "Codespaces gives you a cloud dev box. DAEX gives each coding agent task its own cloud computer, free on Small, with 13 agents and your own model plans."
+canonical: "https://ade-app.dev/docs/guides/codespaces-alternative-for-coding-agents"
+icon: "code-compare"
+---
+
+GitHub Codespaces is a cloud development environment for a person: a container with your editor, your extensions and your repository, opened in VS Code or the browser. DAEX is built for the other case, where coding agents do the work. Every agent task gets its own lane, and on **DAEX Cloud** each lane gets its own cloud computer, so five tasks run on five computers at once without stepping on each other. Small computers have no time limit, DAEX runs 13 coding agents, and they use the model plans you already pay for. If you want a cloud box to code in yourself, Codespaces is a great fit. If you want agents working in the cloud while you do something else, use DAEX.
+
+## The difference in one table
+
+Codespaces figures are from GitHub's public docs, as of December 2026.
+
+| | GitHub Codespaces | DAEX Cloud |
+|---|---|---|
+| Built for | A person's dev environment, in VS Code or the browser | Coding agents, one cloud computer per task (lane) |
+| Unit | One codespace per repository or branch you open | One lane per task, each with its own branch, computer, chats and terminals |
+| Setup | `devcontainer.json`, prebuilds | Clones from GitHub; a lane setup step if the project needs one |
+| Agents | Whatever you install and run yourself | 13 agents built in, as chats or as their own CLIs |
+| When you walk away | Stops after a period of inactivity (30 minutes by default, 5 to 240 minutes) | Keeps running while an agent works, sleeps a few minutes after the work stops, wakes when you or a schedule send it work |
+| Watch from your phone | Through a browser | Web app and iPhone app, with notifications |
+| Free usage | Personal accounts get a monthly quota of compute and storage ([GitHub's billing page](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces)) | Small computers with no time limit (on Free, while sponsored cards show; see below), up to 2 cloud computers on Free |
+| Model usage | Not included | Your own plans and keys; DAEX doesn't resell tokens |
+
+## Why a dev box is awkward for agents
+
+A codespace is shaped around one person and one editor. That works against agents in a few ways:
+
+- **One environment, many tasks.** If three agents share one codespace, they share one working tree. You end up juggling branches or stashes. In DAEX each task is a lane with its own worktree, so agents never touch each other's files. See [Lanes](/lanes/overview).
+- **Presence-based timeouts.** A codespace stops after a period without activity. An agent that runs for an hour while you're away is exactly the case you have to plan around.
+- **You install and sign in to each agent yourself,** in each codespace. DAEX ships its own tested copy of every agent and carries your sign-ins to each cloud computer.
+- **Following along means opening the editor.** DAEX shows each agent's live transcript, diff and approval cards on the desktop, the web and the iPhone app, and reading never wakes the cloud computer.
+
+## What DAEX Cloud gives you
+
+- **A computer per task.** Pick **DAEX Cloud** under **Run on** and DAEX makes a Linux computer for that one lane, clones your repository, and starts the agent. Small is 2 CPUs and 4 GB; Medium, Large and X-Large are there for heavier work like an Android emulator.
+- **13 agents.** Claude, Codex, Cursor, Droid, OpenCode, Pi, Muse, Qwen, Kimi, Grok, Copilot, Devin and Antigravity, each as a chat (typed transcript, tools, approvals) or as its own CLI in a terminal. See [Agents and models](/concepts/agents-and-models).
+- **Your existing plans.** Connect a Claude, ChatGPT, Copilot or other subscription, or an API key. See [Connect a provider](/getting-started/connect-provider).
+- **Sleep without losing work.** Before a computer sleeps, DAEX saves each lane's branch, changes and chats to your account. A message to a sleeping lane is held and delivered when it wakes.
+- **Review and ship.** Each lane can open its own pull request, so you review agent work one task at a time. See [Pull requests](/tools/pull-requests).
+
+<Frame caption="Each task is a lane with its own branch and chat. The next one is set to start on its own DAEX Cloud computer.">
+  <img src="/media/current/work-tab.jpg" alt="DAEX's Work tab with three lanes and the composer set to run on DAEX Cloud, size Small" />
+</Frame>
+
+## What it costs
+
+As of December 2026:
+
+- **Small computers have no time limit.** On a paid plan they never use credits. On the Free plan, Small uses no credits while sponsored cards show in your DAEX Cloud chats (offered in the US, Canada, the UK and Australia); otherwise it uses 5 credits an hour.
+- **The Free plan has up to 2 cloud computers,** one per cloud lane, asleep or not. Paid plans have more.
+- **Bigger sizes use credits** only while they're awake.
+
+Full plans and rates: [Pricing](/cloud/pricing). For Codespaces, see [GitHub's Codespaces billing page](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces); as of December 2026 it lists, for example, 120 hours of included compute and 15 GB-month of storage a month for GitHub Free personal accounts, counted with a per-machine multiplier (2 for a 2-core machine), and $0.18 an hour for a 2-core machine past that.
+
+## When to use each
+
+<CardGroup cols={2}>
+  <Card title="Pick Codespaces when" icon="github">
+    You want a full editor in the cloud for yourself. Your team already standardizes on `devcontainer.json` and prebuilds. You want VS Code in the browser or on your desktop, organization billing and policies through GitHub, or a quick environment for reviewing a pull request by hand.
+  </Card>
+  <Card title="Pick DAEX when" icon="robot">
+    Agents do most of the typing. You want several tasks running in parallel, each isolated, while your laptop is closed. You want to switch between agents and models, use the plans you already pay for, and follow and review from your phone.
+  </Card>
+</CardGroup>
+
+They also work together: keep Codespaces for hands-on editing, and send agent tasks to DAEX Cloud lanes that open pull requests against the same repository.
+
+## Start on the web
+
+<Steps>
+  <Step title="Sign in">
+    Open [app.ade-app.dev](https://app.ade-app.dev) and sign in. No install is needed.
+  </Step>
+  <Step title="Connect GitHub and open a repository">
+    DAEX Cloud clones from GitHub, starting from what you pushed.
+  </Step>
+  <Step title="Start a chat on DAEX Cloud">
+    Pick **DAEX Cloud** under **Run on**, keep the size on **Small**, choose an agent and send the task. Start another chat for the next task; each gets its own lane and computer.
+
+    <Frame>
+      <img src="/media/current/run-on-menu.jpg" alt="The Run on menu listing This computer, Studio Mac and DAEX Cloud" />
+    </Frame>
+  </Step>
+</Steps>
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="DAEX Cloud" icon="cloud" href="/cloud/overview">
+    How cloud lanes, sleep and credits work.
+  </Card>
+  <Card title="Run agents with your laptop closed" icon="laptop" href="/guides/run-coding-agents-with-laptop-closed">
+    What keeps running, what sleeps, and how to follow along.
+  </Card>
+  <Card title="Connect a provider" icon="key" href="/getting-started/connect-provider">
+    Bring the agents you already use.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    From sign-in to your first pull request.
+  </Card>
+</CardGroup>
+
+<Card title="Sign in to DAEX and start a cloud lane" icon="arrow-right-to-bracket" href="https://app.ade-app.dev" horizontal>
+  Free, no install. Give your next agent task its own cloud computer.
+</Card>

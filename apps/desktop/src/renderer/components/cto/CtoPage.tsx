@@ -7,10 +7,12 @@ import type {
   CtoIdentity,
   CtoSnapshot,
 } from "../../../shared/types";
+import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { pinKey } from "../../state/pinKey";
 import { useStableBinding } from "../../state/laneMachineRouting";
 import { usePinTargetsTab } from "../../state/crossMachineLanes";
@@ -31,8 +33,7 @@ import { CtoWelcome } from "./CtoWelcome";
 import { useCtoLiveState } from "./useCtoLiveState";
 import { useCtoActivityData } from "./useCtoActivityData";
 import { CtoWaitingOnYou } from "./CtoWaitingOnYou";
-import { openCtoChat } from "./ctoNavigation";
-import { useNavigate } from "react-router-dom";
+import { useCtoNeedOpener } from "./useCtoNeedOpener";
 import {
   CTO_PANEL_DOCK_MIN_WIDTH,
   ctoPageStage,
@@ -147,6 +148,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     if (!awayCloudInstanceId) return;
     setWaking(true);
     try {
+      // The person's own Wake: Pricing v3 counts it as use (at most 1.5 s, never fails the wake).
+      await noteCloudPersonStart(awayCloudInstanceId);
       // A paired computer wakes by connecting; one this app has no
       // connection to yet is woken through ADE Cloud.
       const target = ctoHome.home && !ctoHome.home.isThisMachine ? ctoHome.home.machineId : null;
@@ -171,6 +174,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const [homeCrossMachine, setHomeCrossMachine] = useState<boolean | null>(null);
   /** The CTO the page is showing now; a read answered for another is dropped. */
   const lastCacheKeyRef = useRef(sessionCacheKey);
+  /** Bumped by every chain save: a session read started before one is older than the page's chain. */
+  const chainSaveVersionRef = useRef(0);
   const isCurrentCto = (key: string) => lastCacheKeyRef.current === key;
 
   const [session, setSession] = useState<AgentChatSession | null>(() => ctoPrimarySessions.get(sessionCacheKey) ?? null);
@@ -261,10 +266,24 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   // Opening settings re-reads the identity: the phone, the CLI or a usage-limit
   // move may have changed the model or account since this page loaded.
+  // The session too: a chain saved from the composer, or a move down the
+  // chain, since this page read it (the settings page's chain and its
+  // "Change the main model?" check read it).
   useEffect(() => {
     if (!active) return;
     void loadSummary();
-  }, [active, loadSummary, settingsOpen]);
+    if (!settingsOpen || !ctoPin || !window.ade?.cto || !ctoPrimarySessions.has(sessionCacheKey)) return;
+    const key = sessionCacheKey;
+    const saveVersion = chainSaveVersionRef.current;
+    void window.ade.cto.ensureSession({}, ctoPin)
+      .then((next) => {
+        if (!isCurrentCto(key) || chainSaveVersionRef.current !== saveVersion) return;
+        ctoPrimarySessions.set(key, next);
+        setSession(next);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref; keyed on the pin's key
+  }, [active, ctoPin?.key, loadSummary, sessionCacheKey, settingsOpen]);
 
   // The CTO keeps the person's clock: routines and "now" use this zone even
   // when it lives on a computer in another one (ADE Cloud runs on UTC). Written
@@ -378,7 +397,19 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           },
         },
       }, ctoPin);
-      if (session) {
+      // On a fallback step, a thinking-level change of the main model is
+      // saved for when the chain brings the thread back; moving the thread to
+      // the main model now would be a model change, which removes the chain.
+      // Read where the chain is now: this page's copy of the session can be older.
+      const sameMain = selection.modelId === ctoIdentity?.modelPreferences?.modelId;
+      const keepsChainStep = sameMain && Boolean(session && window.ade.agentChat.getFallbackChain
+        ? await window.ade.agentChat.getFallbackChain({ sessionId: session.id }, ctoPin)
+          .then((view) => view.fallbackChainState?.origin)
+          // Unknown: this page's copy may be stale, so the thread is left as
+          // it is and only the preference is saved (the next ensure applies it).
+          .catch(() => true)
+        : session?.fallbackChainState?.origin);
+      if (session && !keepsChainStep) {
         const modelUpdate = selection.modelId === session.modelId
           ? { reasoningEffort: selection.reasoningEffort }
           : {};
@@ -401,7 +432,22 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     } finally {
       setSwitchingModel(false);
     }
-  }, [ctoPin, currentFastMode, refreshSession, session, sessionCacheKey, switchingModel]);
+  }, [ctoIdentity, ctoPin, currentFastMode, refreshSession, session, sessionCacheKey, switchingModel]);
+
+  /** The chain editor in settings saved: this page's copy of the CTO session shows it at once. */
+  const handleFallbackChainSaved = useCallback((view: AgentChatFallbackChainView) => {
+    chainSaveVersionRef.current += 1;
+    setSession((current) => {
+      if (!current || current.id !== view.sessionId) return current;
+      const next: AgentChatSession = {
+        ...current,
+        fallbackChain: view.fallbackChain,
+        fallbackChainState: view.fallbackChainState ?? null,
+      };
+      ctoPrimarySessions.set(sessionCacheKey, next);
+      return next;
+    });
+  }, [sessionCacheKey]);
 
   /**
    * Which account runs the main model (null: the provider's default). Saved
@@ -527,7 +573,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     libraryOpen: panelShown && panelTab === "library",
   });
   const runningChildren = useMemo(() => activity.children.filter((child) => child.running).length, [activity.children]);
-  const navigate = useNavigate();
+  // A need's chat opens on its own machine: the CTO's home, or the one the need names.
+  const needOpener = useCtoNeedOpener({ needs: activity.needs, ctoPin, pinTargetsTab, active });
   const waitingOnYou = useMemo(
     () => (activity.needs.length || activity.needsError
       ? (
@@ -535,11 +582,12 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           needs={activity.needs}
           error={activity.needsError}
           onRetry={activity.refresh}
-          onOpen={(need) => openCtoChat(navigate, need.childSessionId, need.laneId, ctoPin, pinTargetsTab)}
+          onOpen={needOpener.open}
+          machineName={needOpener.machineName}
         />
       )
       : null),
-    [activity.needs, activity.needsError, activity.refresh, ctoPin, navigate, pinTargetsTab],
+    [activity.needs, activity.needsError, activity.refresh, needOpener],
   );
 
   const baseAvatarState = welcomeWaking
@@ -845,6 +893,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               loadingModels={loadingModels}
               switchingModel={switchingModel}
               onModelChange={(modelId, reasoningEffort) => void handleModelChange(modelId, reasoningEffort)}
+              fallbackChain={session?.fallbackChain ?? null}
+              fallbackChainState={session?.fallbackChainState ?? null}
+              onFallbackChainSaved={handleFallbackChainSaved}
               onAccountChange={handleAccountChange}
               onFastModeChange={(enabled) => void handleFastModeChange(enabled)}
               onOpenProviderSettings={openProviderSettings}

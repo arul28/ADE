@@ -1092,6 +1092,232 @@ final class ChatLaunchTests: XCTestCase {
     XCTAssertEqual(store.entry(launchId: "x")?.projectId, "p2")
   }
 
+  // MARK: - A start the phone runs (`WorkPhoneLaunchRun`)
+
+  /// Retry after a lost or refused create, run against a scripted machine.
+  /// A lost answer's Retry sends the same create under the same command id
+  /// (the machine's ledger replays the first run's answer) and uses its
+  /// answer, with no read before it. An answered error renews the id.
+  /// A failure deletes a lane whose create answered at once and renews both
+  /// ids; it keeps a lane whose answer was lost once. Discard deletes a kept
+  /// lane only when no session is in it, naming a lane whose answer never
+  /// came by the same create again.
+  func testPhoneStartRetryNeverMakesASecondChatOrLaneAndKeepsItsIds() async throws {
+    let lost = NSError(domain: "ADE", code: 23, userInfo: [NSLocalizedDescriptionKey: "No answer."])
+    let refused = NSError(domain: "ADE", code: 99, userInfo: [NSLocalizedDescriptionKey: "Refused."])
+    let chatLost = AmbiguousChatCreationError(underlyingError: lost)
+    func lane(_ id: String) throws -> LaneSummary { try phoneDecoded(phoneLaneJSON(id), as: LaneSummary.self) }
+    func chat(_ id: String, lane: String = "lane-0") throws -> AgentChatSessionSummary {
+      try phoneDecoded(phoneChatJSON(id, laneId: lane), as: AgentChatSessionSummary.self)
+    }
+    struct Row {
+      let name: String
+      /// Nil starts in a new lane.
+      let existingLane: LaneSummary?
+      var laneCreates: [Result<LaneSummary, Error>] = []
+      var chatCreates: [Result<AgentChatSessionSummary, Error>] = []
+      /// The machine's answers to lanes.deleteIfUnused: true when the lane went.
+      var laneDeletes: [Result<Bool, Error>] = []
+      /// Every call in order (reads too); `idN` is the Nth distinct command id.
+      let calls: [String]
+      /// The card after Send and after each Retry.
+      let states: [String]
+      /// Discard after the last state.
+      var discards = false
+    }
+    let lane0 = try lane("lane-0")
+    let rows = [
+      // A lost chat.create answer.
+      Row(name: "lost chat answer: the Retry repeats the create under the same id and uses its answer", existingLane: lane0,
+          chatCreates: [.failure(chatLost), .success(try chat("chat-1"))],
+          calls: ["chat.create id1 lane-0", "chat.create id1 lane-0", "send chat-1"],
+          states: ["failed retry,discard", "completed chat-1"]),
+      Row(name: "lost chat answer twice in a new lane: the lane stays, both ids kept", existingLane: nil,
+          laneCreates: [.success(try lane("lane-1"))],
+          chatCreates: [.failure(chatLost), .failure(chatLost), .success(try chat("chat-1", lane: "lane-1"))],
+          calls: ["lanes.create id1", "chat.create id2 lane-1", "chat.create id2 lane-1", "chat.create id2 lane-1", "send chat-1"],
+          states: ["failed retry,discard", "failed retry,discard", "completed chat-1"]),
+      Row(name: "chat create refused: Retry sends a new id", existingLane: lane0,
+          chatCreates: [.failure(refused), .success(try chat("chat-1"))],
+          calls: ["chat.create id1 lane-0", "chat.create id2 lane-0", "send chat-1"],
+          states: ["failed retry,discard", "completed chat-1"]),
+      // A lost lanes.create answer.
+      Row(name: "lost lane answer: the Retry repeats the create under the same id and uses its answer", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))],
+          chatCreates: [.success(try chat("chat-1", lane: "lane-1"))],
+          calls: ["lanes.create id1", "lanes.create id1", "chat.create id2 lane-1", "send chat-1"],
+          states: ["failed retry,discard", "completed chat-1"]),
+      Row(name: "lane create refused: Retry sends a new id", existingLane: nil,
+          laneCreates: [.failure(refused), .success(try lane("lane-1"))], chatCreates: [.success(try chat("chat-1", lane: "lane-1"))],
+          calls: ["lanes.create id1", "lanes.create id2", "chat.create id3 lane-1", "send chat-1"],
+          states: ["failed retry,discard", "completed chat-1"]),
+      // What happens to the lane when the chat create is refused.
+      Row(name: "a lane that came from a replayed answer is never deleted; Retry runs in it", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))],
+          chatCreates: [.failure(refused), .success(try chat("chat-1", lane: "lane-1"))],
+          calls: ["lanes.create id1", "lanes.create id1", "chat.create id2 lane-1", "chat.create id3 lane-1", "send chat-1"],
+          states: ["failed retry,discard", "failed retry,discard", "completed chat-1"]),
+      Row(name: "a lane whose create answered here is deleted; Retry makes it again under new ids", existingLane: nil,
+          laneCreates: [.success(try lane("lane-1")), .success(try lane("lane-2"))],
+          chatCreates: [.failure(refused), .success(try chat("chat-1", lane: "lane-2"))],
+          calls: ["lanes.create id1", "chat.create id2 lane-1", "lanes.delete lane-1", "lanes.create id3", "chat.create id4 lane-2", "send chat-1"],
+          states: ["failed retry,discard", "completed chat-1"]),
+      // What Discard does to a lane the start kept.
+      Row(name: "Discard after a lost lane answer: the same create names the lane, which goes when empty", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))], laneDeletes: [.success(true)],
+          calls: ["lanes.create id1", "lanes.create id1 now", "lanes.deleteIfUnused lane-1"],
+          states: ["failed retry,discard"], discards: true),
+      Row(name: "Discard keeps a late lane with a session in it", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))], chatCreates: [.failure(refused)], laneDeletes: [.success(false)],
+          calls: ["lanes.create id1", "lanes.create id1", "chat.create id2 lane-1", "lanes.deleteIfUnused lane-1"],
+          states: ["failed retry,discard", "failed retry,discard"], discards: true),
+      Row(name: "Discard after a lost chat answer deletes the lane only when no chat is in it", existingLane: nil,
+          laneCreates: [.success(try lane("lane-1"))], chatCreates: [.failure(chatLost)], laneDeletes: [.success(true)],
+          calls: ["lanes.create id1", "chat.create id2 lane-1", "lanes.deleteIfUnused lane-1"],
+          states: ["failed retry,discard"], discards: true),
+      Row(name: "Discard keeps a late lane when the machine can't be asked now", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))], laneDeletes: [.failure(lost)],
+          calls: ["lanes.create id1", "lanes.create id1 now", "lanes.deleteIfUnused lane-1"],
+          states: ["failed retry,discard"], discards: true),
+      Row(name: "Discard leaves an existing lane alone", existingLane: lane0,
+          chatCreates: [.failure(refused)],
+          calls: ["chat.create id1 lane-0"],
+          states: ["failed retry,discard"], discards: true),
+    ]
+    for row in rows {
+      let script = ScriptedPhoneStartMachine()
+      script.laneCreates = row.laneCreates
+      script.chatCreates = row.chatCreates
+      script.laneDeletes = row.laneDeletes
+      let store = ChatLaunchStore()
+      let plan = WorkPhoneLaunchPlan(
+        kind: .chat, displayText: "Fix the login bug", sentText: "Fix the login bug", files: [], issues: [],
+        provider: "claude", modelId: "claude-sonnet-5", existingLane: row.existingLane, newLaneName: "fix-login-bug",
+        remoteRepo: nil, wakeName: nil, machineName: nil, projectId: "p1", projectRootPath: "/repo", originClientId: nil
+      )
+      let launchId = WorkPhoneLaunches.shared.begin(plan, machine: script.machine, target: nil, store: store).launchId
+      var states: [String] = []
+      for round in 0..<row.states.count {
+        if round > 0 {
+          guard let snapshot = store.snapshot(launchId: launchId), workChatLaunchCardActions(snapshot).contains(.retry),
+                let run = WorkPhoneLaunches.shared.run(launchId: launchId)
+          else { break }
+          await run.run()
+        }
+        for _ in 0..<500 where store.snapshot(launchId: launchId)?.phase == .running { await Task.yield() }
+        states.append(phoneStartState(launchId: launchId, store: store))
+      }
+      if row.discards {
+        XCTAssertTrue(WorkPhoneLaunches.shared.discard(launchId: launchId, store: store), "\(row.name): discard")
+        for _ in 0..<500 { await Task.yield() }
+      }
+      XCTAssertEqual(script.calls, row.calls, "\(row.name): calls")
+      XCTAssertEqual(states, row.states, "\(row.name): card")
+      WorkPhoneLaunches.shared.removeAll(store: store)
+    }
+  }
+
+  /// A repeated `lanes.create` or `chat.create` under one command id sends
+  /// that id as the request id and the same args (a lane's placeholder
+  /// branch comes from the id), so the machine's ledger answers the repeat
+  /// with the first call's lane or chat.
+  func testRepeatedLaneAndChatCreatesOnTheWire() async throws {
+    try await withConnectedService { service in
+      try service.applyHelloPayloadForTesting([
+        "brain": ["deviceId": "host-1", "deviceName": "Mac Studio"],
+        "features": [
+          "commandRouting": [
+            "actions": ["lanes.create", "chat.create"].map { ["action": $0, "policy": ["viewerAllowed": true]] as [String: Any] },
+          ],
+        ],
+      ])
+      let calls = WorkChatStartCalls(sync: service, request: WorkChatStartRequest(
+        provider: "claude", modelId: "claude-sonnet-5", reasoning: "", codexFastMode: false, cliFastMode: nil,
+        runtimeMode: "full-auto", wire: WorkRuntimeWireFields(), piMetadata: nil, presetId: nil, accountId: nil,
+        issues: [], rawText: "Fix the login bug", opener: "Fix the login bug", cliProvider: nil, namingSurface: .workNewChat
+      ))
+      let target = WorkChatStartTarget(machineKey: nil, projectId: "p1", projectRootPath: "/repo")
+      let commandId = "3f2a9c1e-7b4d-4e21-9a6f-0c8d2e5b7a10"
+      let creates: [(action: String, answer: [String: Any], id: String, call: @MainActor () async throws -> String)] = [
+        ("lanes.create", phoneLaneJSON("lane-1"), "lane-1", { try await calls.createLane(name: "fix-login-bug", target: target, commandId: commandId).id }),
+        ("chat.create", phoneChatJSON("chat-1", laneId: "lane-1"), "chat-1", { try await calls.createChat(laneId: "lane-1", target: target, commandId: commandId).sessionId }),
+      ]
+      for create in creates {
+        var sent: [(requestId: String, args: NSDictionary)] = []
+        for _ in 0..<2 {
+          let served = await serveCommands(service, answers: [create.action: create.answer], create.call)
+          XCTAssertEqual(try served.result.get(), create.id, create.action)
+          XCTAssertEqual(served.sent.map(\.action), [create.action], "\(create.action): nothing else is sent")
+          let first = try XCTUnwrap(served.sent.first)
+          sent.append((first.requestId, NSDictionary(dictionary: first.args)))
+        }
+        XCTAssertEqual(sent.map(\.requestId), [commandId, commandId], "\(create.action): the command id travels as the request id")
+        XCTAssertEqual(sent[0].args, sent[1].args, "\(create.action): a repeat sends the same args")
+      }
+    }
+  }
+
+  /// Runs `call` and plays the machine: each command it sends is answered
+  /// from `answers` by action as soon as it goes out, and one with no answer
+  /// fails at once by name. Paced by yields, never by the clock.
+  private func serveCommands<T>(
+    _ service: SyncService,
+    answers: [String: Any],
+    _ call: @escaping @MainActor () async throws -> T
+  ) async -> (result: Result<T, Error>, sent: [(action: String, requestId: String, args: [String: Any])]) {
+    service.resetOutboundEnvelopeCaptureForTesting()
+    let outcome = ServedOutcome<T>()
+    let task = Task { @MainActor in
+      do { outcome.result = .success(try await call()) } catch { outcome.result = .failure(error) }
+    }
+    var sent: [(action: String, requestId: String, args: [String: Any])] = []
+    for _ in 0..<2_000 where outcome.result == nil {
+      await Task.yield()
+      for id in service.capturedOutboundRequestIdsForTesting(type: "command") where !sent.contains(where: { $0.requestId == id }) {
+        let action = service.capturedCommandForTesting(requestId: id)?.action ?? "?"
+        sent.append((action, id, service.capturedCommandArgsForTesting(requestId: id) ?? [:]))
+        if let answer = answers[action] {
+          service.completeCapturedRequestForTesting(requestId: id, result: answer)
+        } else {
+          XCTFail("\(action) has no scripted answer")
+          service.failCapturedRequestForTesting(requestId: id, error: NSError(domain: "ADETests.unanswered", code: 1))
+        }
+      }
+    }
+    guard let result = outcome.result else {
+      task.cancel()
+      XCTFail("the call never returned; sent \(sent.map(\.action))")
+      return (.failure(CancellationError()), sent)
+    }
+    return (result, sent)
+  }
+
+  private func phoneStartState(launchId: String, store: ChatLaunchStore) -> String {
+    if let handOver = WorkPhoneLaunches.shared.handOver(launchId: launchId) { return "completed \(handOver.sessionId)" }
+    guard let snapshot = store.snapshot(launchId: launchId) else { return "gone" }
+    guard snapshot.phase == .failed else { return "\(snapshot.phase)" }
+    return "failed " + workChatLaunchCardActions(snapshot).map { "\($0)" }.joined(separator: ",")
+  }
+
+  private func phoneLaneJSON(_ id: String) -> [String: Any] {
+    [
+      "id": id, "name": "fix-login-bug", "laneType": "worktree", "baseRef": "main", "branchRef": "ade/\(id)",
+      "worktreePath": "/repo/.ade/worktrees/\(id)", "isEditProtected": false, "tags": [String](), "createdAt": "2026-09-22T10:00:30.000Z",
+      "status": ["dirty": false, "ahead": 0, "behind": 0, "remoteBehind": 0, "rebaseInProgress": false],
+    ]
+  }
+
+  private func phoneChatJSON(_ id: String, laneId: String) -> [String: Any] {
+    [
+      "sessionId": id, "laneId": laneId, "provider": "claude", "model": "claude-sonnet-5", "status": "idle",
+      "startedAt": "2026-09-22T10:00:30.000Z", "lastActivityAt": "2026-09-22T10:00:30.000Z",
+    ]
+  }
+
+  private func phoneDecoded<T: Decodable>(_ json: [String: Any], as type: T.Type) throws -> T {
+    try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: json))
+  }
+
   // MARK: - Helpers
 
   private func decodeSnapshot(_ json: String) throws -> ChatLaunchSnapshot {
@@ -1148,6 +1374,74 @@ final class ChatLaunchTests: XCTestCase {
       startedAt: "2026-09-22T10:00:00.000Z",
       updatedAt: "2026-09-22T10:00:01.000Z",
       sequence: 1
+    )
+  }
+}
+
+@MainActor
+private final class ServedOutcome<T> {
+  var result: Result<T, Error>?
+}
+
+/// A machine whose answers a test scripts, one per call, in order; it
+/// records each call with the command id the run sent.
+@MainActor
+private final class ScriptedPhoneStartMachine {
+  var laneCreates: [Result<LaneSummary, Error>] = []
+  var chatCreates: [Result<AgentChatSessionSummary, Error>] = []
+  var laneDeletes: [Result<Bool, Error>] = []
+  private(set) var calls: [String] = []
+  private var idNames: [String: String] = [:]
+
+  /// `idN`: the Nth distinct command id seen.
+  private func named(_ commandId: String) -> String {
+    if let name = idNames[commandId] { return name }
+    let name = "id\(idNames.count + 1)"
+    idNames[commandId] = name
+    return name
+  }
+
+  private static func next<T>(_ queue: inout [Result<T, Error>], _ call: String) throws -> T {
+    guard !queue.isEmpty else {
+      throw NSError(domain: "ADETests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unscripted \(call)"])
+    }
+    return try queue.removeFirst().get()
+  }
+
+  var machine: WorkPhoneLaunchMachine {
+    WorkPhoneLaunchMachine(
+      wake: nil,
+      createLane: { run in
+        self.calls.append("lanes.create \(self.named(run.laneCommandId))")
+        return try Self.next(&self.laneCreates, "lanes.create")
+      },
+      deleteLane: { _, laneId in self.calls.append("lanes.delete \(laneId)") },
+      findLateLane: { run in
+        self.calls.append("lanes.create \(self.named(run.laneCommandId)) now")
+        return try Self.next(&self.laneCreates, "lanes.create")
+      },
+      deleteLaneIfUnused: { _, laneId in
+        self.calls.append("lanes.deleteIfUnused \(laneId)")
+        return try Self.next(&self.laneDeletes, "lanes.deleteIfUnused")
+      },
+      saveFiles: { _ in [] },
+      createChat: { run in
+        self.calls.append("chat.create \(self.named(run.agentCommandId)) \(try run.requireLaneId())")
+        return try Self.next(&self.chatCreates, "chat.create")
+      },
+      linkIssues: { _, _ in true },
+      send: { _, sessionId in
+        self.calls.append("send \(sessionId)")
+        return nil
+      },
+      openerCheck: { _, sessionId in
+        self.calls.append("opener.check \(sessionId)")
+        return .notDelivered
+      },
+      openerArrived: { _, _ in },
+      startCli: { _ in throw NSError(domain: "ADETests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unscripted CLI start"]) },
+      holdSession: { _ in nil },
+      afterStart: { _ in }
     )
   }
 }

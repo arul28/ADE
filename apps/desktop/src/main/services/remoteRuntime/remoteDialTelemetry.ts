@@ -1,6 +1,7 @@
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import type {
   RemoteRuntimeConnectionAttempt,
+  RemoteRuntimeConnectionAttemptFailure,
   RemoteRuntimeConnectionRoute,
 } from "../../../shared/types/remoteRuntime";
 import type { PairedRuntimeRouteDiagnostic } from "./pairedRuntimeErrors";
@@ -25,6 +26,12 @@ const REPEAT_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
 
 export type RemoteDialOutcome = "failed" | "recovered";
 
+/** Which machine an outcome is for, and a failure's dominant cause (`PairedRuntimeRouteDiagnostic.failure`). */
+export type RemoteDialOutcomeDetail = {
+  targetId: string;
+  failure: RemoteRuntimeConnectionAttemptFailure | null;
+};
+
 type RemoteDialTarget = {
   deviceRef: string | null;
   peerDeviceRef: string | null;
@@ -37,7 +44,7 @@ type Outage = { startedAt: number; failures: number; reportedAt: number | null }
 type RemoteDialTelemetryDeps = {
   describeTarget: (targetId: string) => RemoteDialTarget | null;
   logger?: Pick<Logger, "info">;
-  onOutcome?: (outcome: RemoteDialOutcome) => void;
+  onOutcome?: (outcome: RemoteDialOutcome, detail: RemoteDialOutcomeDetail) => void;
 };
 
 function summarizeRoutes(attempts: readonly RemoteRuntimeConnectionAttempt[] | undefined): string {
@@ -57,10 +64,10 @@ export class RemoteDialTelemetry {
     const outage: Outage = existing ?? { startedAt: now, failures: 0, reportedAt: null };
     outage.failures += 1;
     this.outagesByTargetId.set(targetId, outage);
-    if (!existing) this.deps.onOutcome?.("failed");
+    const diagnostic = (error as { diagnostic?: PairedRuntimeRouteDiagnostic } | null)?.diagnostic;
+    if (!existing) this.deps.onOutcome?.("failed", { targetId, failure: diagnostic?.failure ?? null });
     if (outage.reportedAt != null && now - outage.reportedAt < REPEAT_REPORT_INTERVAL_MS) return;
 
-    const diagnostic = (error as { diagnostic?: PairedRuntimeRouteDiagnostic } | null)?.diagnostic;
     const base = this.commonFields(targetId, outage, now);
     const fields = {
       ...base,
@@ -80,7 +87,7 @@ export class RemoteDialTelemetry {
     const outage = this.outagesByTargetId.get(targetId);
     if (!outage) return;
     this.outagesByTargetId.delete(targetId);
-    this.deps.onOutcome?.("recovered");
+    this.deps.onOutcome?.("recovered", { targetId, failure: null });
     const now = Date.now();
     const base = this.commonFields(targetId, outage, now);
     const fields = {

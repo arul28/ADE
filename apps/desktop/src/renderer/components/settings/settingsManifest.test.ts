@@ -62,6 +62,9 @@ describe("settings manifest", () => {
     "appearance.preview": "chat",
     "agents.dictation": "chat",
     "agents.scheduled-work": "notifications",
+    // The spend cap is the project's (it follows the account per repository);
+    // its id and anchor keep the old namespace for deeplinks.
+    "agents.budget": "project-agents",
     // The Activity settings now sit on Notifications, but their ids keep the
     // `activity.` namespace and their anchors are still what old deeplinks use.
     "activity.sounds": "notifications",

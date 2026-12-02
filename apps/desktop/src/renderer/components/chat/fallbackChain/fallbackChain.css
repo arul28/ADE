@@ -1,0 +1,378 @@
+/*
+ * The fallback chain editor: the chain drawn as a rail. One node per model,
+ * the chat's own model on top, the end of the chain as a terminal node.
+ * Each node carries its provider's accent in `--fc-accent`.
+ *
+ * Motion lives only inside the open dialog and means something: the segment
+ * leaving the model the chat runs on now flows, its node breathes, and a card
+ * settles where it was added or dropped. Reduced motion turns all of it off.
+ */
+
+.fc-chain {
+  --fc-rail-w: 34px;
+  --fc-dot: 26px;
+  --fc-gap: 10px;
+  --fc-line: color-mix(in srgb, var(--color-fg) 13%, transparent);
+  display: flex;
+  flex-direction: column;
+}
+
+.fc-lede {
+  margin: 0 0 14px;
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--kit-text-2);
+}
+
+.fc-rail {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fc-node {
+  --fc-accent: var(--color-accent);
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--fc-rail-w) minmax(0, 1fr);
+  column-gap: 8px;
+  padding-bottom: var(--fc-gap);
+}
+.fc-node:last-child {
+  padding-bottom: 0;
+}
+
+/* The rail column: the node's dot, and the line down to the next node. */
+.fc-node-rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding-top: 9px;
+}
+.fc-node:not(:last-child) > .fc-node-rail::after {
+  content: "";
+  position: absolute;
+  left: calc(50% - 1px);
+  top: calc(9px + var(--fc-dot));
+  bottom: calc(-1 * (var(--fc-gap) + 9px));
+  width: 2px;
+  border-radius: 2px;
+  background: var(--fc-line);
+}
+
+.fc-node-dot {
+  position: relative;
+  display: inline-flex;
+  width: var(--fc-dot);
+  height: var(--fc-dot);
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-card) 92%, var(--fc-accent) 8%);
+  border: 1.5px solid color-mix(in srgb, var(--fc-accent) 55%, transparent);
+  color: var(--fc-accent);
+  transition: border-color 220ms ease, background-color 220ms ease, opacity 220ms ease;
+}
+
+/* The card beside the node. */
+.fc-card {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-lg, 12px);
+  border: 1px solid var(--kit-panel-edge);
+  background:
+    radial-gradient(140% 120% at 0% 0%, color-mix(in srgb, var(--fc-accent) 9%, transparent), transparent 58%),
+    var(--kit-panel-bg);
+  padding: 9px 12px 10px;
+  transition: opacity 220ms ease, border-color 220ms ease, box-shadow 220ms ease, transform 220ms ease;
+}
+
+.fc-eyebrow {
+  display: flex;
+  min-height: 18px;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--kit-text-3);
+}
+.fc-title {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.fc-status {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: color-mix(in srgb, var(--fc-accent) 80%, var(--color-fg));
+}
+.fc-line {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--kit-text-3);
+}
+.fc-line[data-tone="warn"] {
+  color: var(--kit-warn);
+}
+
+/* ── States ─────────────────────────────────────────────────────────────── */
+
+/* The model the chat runs on now: lit. */
+.fc-node[data-state="current"] > .fc-node-rail > .fc-node-dot {
+  border-color: var(--fc-accent);
+  background: color-mix(in srgb, var(--color-card) 78%, var(--fc-accent) 22%);
+  /* A few breaths when the editor opens, then still (no idle animation). */
+  animation: fc-breathe 3.2s ease-in-out 3;
+}
+.fc-node[data-state="current"] > .fc-card {
+  border-color: color-mix(in srgb, var(--fc-accent) 42%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--fc-accent) 14%, transparent),
+    0 10px 28px -16px color-mix(in srgb, var(--fc-accent) 70%, transparent);
+}
+/* The segment it would fall along next: a slow flow down the rail. */
+.fc-node[data-state="current"]:not(:last-child) > .fc-node-rail::after {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fc-accent) 85%, transparent) 0%,
+    color-mix(in srgb, var(--fc-accent) 20%, transparent) 50%,
+    color-mix(in srgb, var(--fc-accent) 85%, transparent) 100%
+  );
+  background-size: 100% 200%;
+  animation: fc-flow 2.6s linear 3;
+}
+
+/* Left at a limit: spent. */
+.fc-node[data-state="spent"] > .fc-node-rail > .fc-node-dot {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--color-fg) 28%, transparent);
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+.fc-node[data-state="spent"] > .fc-card {
+  opacity: 0.62;
+  background: var(--kit-panel-bg);
+}
+.fc-node[data-state="spent"]:not(:last-child) > .fc-node-rail::after {
+  background: repeating-linear-gradient(
+    180deg,
+    var(--fc-line) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+/* Below the model it runs on: waiting its turn. */
+.fc-node[data-state="waiting"] > .fc-node-rail > .fc-node-dot {
+  opacity: 0.78;
+}
+.fc-node[data-state="waiting"] > .fc-card {
+  opacity: 0.9;
+}
+.fc-node[data-state="waiting"] > .fc-card:hover,
+.fc-node[data-state="waiting"] > .fc-card:focus-within {
+  opacity: 1;
+}
+
+/* The end of the chain. */
+.fc-node[data-kind="end"] > .fc-node-rail > .fc-node-dot {
+  --fc-accent: var(--color-fg);
+  border-radius: 8px;
+  color: color-mix(in srgb, var(--color-fg) 70%, transparent);
+  border-color: color-mix(in srgb, var(--color-fg) 22%, transparent);
+  background: color-mix(in srgb, var(--color-card) 94%, var(--color-fg) 6%);
+}
+.fc-node[data-kind="end"] > .fc-card {
+  background: var(--kit-panel-bg);
+}
+
+/* The ghost node that adds a backup. */
+.fc-node[data-kind="ghost"] > .fc-node-rail > .fc-node-dot {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--color-fg) 26%, transparent);
+  background: transparent;
+  color: var(--kit-text-3);
+}
+.fc-ghost {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  border-radius: var(--radius-lg, 12px);
+  border: 1px dashed color-mix(in srgb, var(--color-fg) 18%, transparent);
+  background: transparent;
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--kit-text-2);
+  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+}
+.fc-ghost:hover,
+.fc-ghost:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+  color: var(--color-fg);
+}
+.fc-ghost-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+.fc-ghost-line {
+  font-size: 10.5px;
+  color: var(--kit-text-3);
+}
+.fc-node[data-kind="ghost"][data-invite="true"] .fc-ghost {
+  min-height: 58px;
+}
+
+/* ── Drag ───────────────────────────────────────────────────────────────── */
+
+.fc-handle {
+  display: inline-flex;
+  width: 16px;
+  height: 20px;
+  margin-left: -6px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: color-mix(in srgb, var(--color-fg) 34%, transparent);
+  cursor: grab;
+}
+.fc-handle:hover {
+  color: color-mix(in srgb, var(--color-fg) 75%, transparent);
+}
+.fc-handle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+.fc-handle:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+/* Pressing the handle lifts the card before it leaves its place. */
+.fc-node:has(.fc-handle:active) > .fc-card {
+  transform: translateY(-2px) scale(1.01);
+  box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.55);
+}
+/* The card being carried: its place stays open as a dashed outline. */
+.fc-node[data-dragging="true"] > .fc-card {
+  opacity: 0.4;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--fc-accent) 60%, transparent);
+  box-shadow: none;
+  transform: scale(0.985);
+}
+.fc-node[data-dragging="true"] > .fc-node-rail > .fc-node-dot {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--fc-accent) 18%, transparent);
+}
+
+/* A card settles where it was added, dropped or moved. Two names so the same
+   card can settle twice in a row. */
+.fc-node[data-settle="a"] > .fc-card {
+  animation: fc-settle-a 420ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
+}
+.fc-node[data-settle="b"] > .fc-card {
+  animation: fc-settle-b 420ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
+}
+.fc-node[data-settle="a"] > .fc-node-rail > .fc-node-dot,
+.fc-node[data-settle="b"] > .fc-node-rail > .fc-node-dot {
+  animation: fc-dot-pop 420ms ease-out;
+}
+
+@keyframes fc-settle-a {
+  0% { transform: translateY(-6px) scale(1.015); opacity: 0.55; }
+  100% { transform: none; }
+}
+@keyframes fc-settle-b {
+  0% { transform: translateY(-6px) scale(1.015); opacity: 0.55; }
+  100% { transform: none; }
+}
+@keyframes fc-dot-pop {
+  0% { transform: scale(0.6); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+@keyframes fc-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--fc-accent) 34%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--fc-accent) 0%, transparent); }
+}
+@keyframes fc-flow {
+  from { background-position: 0 100%; }
+  to { background-position: 0 -100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-chain *,
+  .fc-chain *::before,
+  .fc-chain *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* The end node's choice. */
+.fc-seg {
+  display: inline-flex;
+  margin-top: 6px;
+  border-radius: 8px;
+  padding: 2px;
+  background: color-mix(in srgb, var(--color-fg) 5%, transparent);
+}
+.fc-seg > button {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--kit-text-3);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.fc-seg > button:hover {
+  color: var(--color-fg);
+}
+.fc-seg > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--color-fg) 11%, transparent);
+  color: var(--color-fg);
+}
+.fc-seg > button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+.fc-select {
+  height: 24px;
+  max-width: 220px;
+  border-radius: 6px;
+  border: 1px solid var(--kit-panel-edge);
+  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--color-fg);
+}
+.fc-select:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+/* A spent node speaks quietly, and comes up when touched. */
+.fc-node[data-state="spent"] .fc-status {
+  color: var(--kit-text-3);
+}
+.fc-node[data-state="spent"] > .fc-card:hover,
+.fc-node[data-state="spent"] > .fc-card:focus-within {
+  opacity: 0.92;
+}

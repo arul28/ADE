@@ -1,0 +1,71 @@
+---
+title: "GitHub Copilot"
+description: "Run GitHub Copilot's coding agent in DAEX as a chat (Copilot SDK) or as the Copilot CLI, with your GitHub Copilot plan."
+icon: "github"
+---
+
+GitHub Copilot's coding agent runs in DAEX on the official Copilot SDK and the Copilot runtime DAEX downloads for each machine. Chats and terminals run the same Copilot version and share `~/.copilot`, so a session one started can be continued in the other.
+
+<Frame caption="GitHub Copilot in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-copilot.jpg" alt="The GitHub Copilot page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+<Steps>
+  <Step title="Open Settings › Providers › GitHub Copilot">
+    Pick the machine at the top. Copilot reuses that machine's login in this order: `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, a saved `copilot login`, then `gh auth`.
+  </Step>
+  <Step title="Sign in">
+    Choose **Sign in**. DAEX runs `copilot login --device-code` and shows GitHub's code to approve.
+  </Step>
+</Steps>
+
+- **Tokens.** A classic `ghp_` token is rejected, and a token variable wins over `copilot login`. Settings names the variable it found.
+- **DAEX Cloud.** Save a fine-grained personal access token with the **Copilot Requests** permission for DAEX Cloud. Or allow DAEX to copy this computer's GitHub CLI login; that login also gives access to your GitHub repos, so it is copied only when you turn it on.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | The Copilot SDK in a worker, on DAEX's pinned Copilot runtime. | Typed events: turns, tool calls, subagents, approvals, plan usage (premium requests). Copilot's own slash commands work. |
+| **CLI** | The `copilot` program in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+| Chat mode | CLI mode | What it does |
+|---|---|---|
+| **Plan** | **Plan** | Read-only planning. Approving the plan moves the chat to Ask. |
+| **Ask** | **Ask** | Every request shows an approval card: allow once, allow for this session, or deny. |
+| **Assisted** | (none) | Copilot's safety model reviews each request; DAEX approves only what it approves and asks you for the rest. |
+| **Auto-edit** | **Accept edits** | Reads and writes inside the lane are approved; everything else asks. |
+| **Full-auto** | **Full access** | Everything is approved, except what your organization requires a person to approve. |
+
+The Copilot CLI has no **Auto** mode and no config passthrough. On Windows, even read-only commands ask in Ask mode. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker lists the models your Copilot plan allows. On a plan with only Auto, DAEX offers **Auto**, with an Auto profile (Standard or Intelligence) instead of reasoning effort. Models that support a long context tier show a toggle. Copilot can also run on another source through a [custom provider](/configuration/ai-providers#custom-providers).
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Copilot can't use a model on this account">
+    The model is not in your account's model list. Pick another model, or ask your organization to enable it.
+  </Accordion>
+  <Accordion title="Your organization requires a newer Copilot">
+    Your organization's Copilot policy needs a newer version than the one DAEX ships. Update DAEX.
+  </Accordion>
+  <Accordion title="Signed in, but DAEX uses the wrong account">
+    A token variable (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`) wins over `copilot login`. Remove or change it, then choose **Refresh**.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

@@ -29,6 +29,7 @@ import { isAccountAnsweredPin } from "../../../shared/adeCloud/binding";
 import { markExpected } from "../../../shared/expectedError";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
+import { captureWebPreConnectStep } from "../preConnectAnalytics";
 
 /**
  * `window.ade.cloud` for the web app: enough for Settings › ADE Cloud (the
@@ -435,7 +436,13 @@ export function createWebCloudNamespace(
         case "workState":
           return await life.workState(needInstance());
         case "deleteLane":
-          return await life.deleteLane({ instanceId: needInstance(), skipCheck: record.skipCheck === true, keepChats: record.keepChats === true, keepLane: record.keepLane === true });
+          return await life.deleteLane({
+            instanceId: needInstance(),
+            skipCheck: record.skipCheck === true,
+            keepChats: record.keepChats === true,
+            keepLane: record.keepLane === true,
+            ...(typeof record.onlyIfRestedAt === "number" && Number.isFinite(record.onlyIfRestedAt) ? { onlyIfRestedAt: record.onlyIfRestedAt } : {}),
+          });
         case "freeLane":
           return await life.freeLane({ instanceId: needInstance() });
         case "lanesWithoutComputer":
@@ -632,6 +639,14 @@ export function createWebCloudNamespace(
         return { counted: false };
       });
     },
+    sponsoredStarted: async (input) => {
+      const api = accountClient.cloudApi();
+      if (!api) return { counted: false };
+      return api.sponsoredStarted(input).catch((error: unknown) => {
+        forwardSignalToSentry("web.cloud_sponsored_started_failed", { message: error instanceof Error ? error.message : String(error) });
+        return { counted: false };
+      });
+    },
     sponsoredSeen: async (input) => {
       await accountClient.cloudApi()?.sponsoredSeen(input).catch(() => undefined);
     },
@@ -654,7 +669,7 @@ export function createWebCloudNamespace(
       return fetch(impUrl, { mode: "no-cors", credentials: "omit", keepalive: true }).then(() => true, () => false);
     },
     // ADE Free Models: account level, no pin, straight to the account server like the cards.
-    setFreeModelsConsent: async (consent) => (await accountClient.cloudApi()?.freeModelsConsent(consent)) ?? null,
+    setFreeModelsConsent: async (consent, termsVersion) => (await accountClient.cloudApi()?.freeModelsConsent(consent, termsVersion)) ?? null,
     freeModelsSeen: async (input) => {
       const api = accountClient.cloudApi();
       if (!api) return false;
@@ -672,7 +687,7 @@ export function createWebCloudNamespace(
  * so the tab may close. Account-level: no pin, and never the tab's machine.
  */
 export function createWebCloudLaunchesNamespace(
-  accountClient: Pick<BrowserAccountClient, "cloudApi">,
+  accountClient: Pick<BrowserAccountClient, "cloudApi"> & Partial<Pick<BrowserAccountClient, "getSnapshot">>,
 ): AccountCloudLaunchesBridge {
   const api = () => {
     const client = accountClient.cloudApi();
@@ -680,7 +695,12 @@ export function createWebCloudLaunchesNamespace(
     return client;
   };
   return {
-    start: (launch) => api().startLaunch(launch),
+    // The account server took the launch: a DAEX Cloud chat started with no computer of the person's own.
+    start: async (launch) => {
+      const started = await api().startLaunch(launch);
+      captureWebPreConnectStep("cloud_started", accountClient.getSnapshot?.().userId ?? null);
+      return started;
+    },
     uploadFile: (launchId, fileId, bytes, contentType) => api().uploadLaunchFile(launchId, fileId, bytes, contentType),
     status: (launchId) => api().launchStatus(launchId),
     active: () => api().activeLaunches(),

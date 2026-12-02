@@ -3,6 +3,9 @@
 You can use any device on any of the person's machines: an iPhone simulator,
 an Android emulator, a screen (Mac, Windows or Linux Desktop), an app under
 App Control. Ask the person before you use another machine; say which and why.
+Ask once (`daex chat ask`), and put any step that needs their hands there
+(see **Limits** below) in the same question. Asking is the next step, not the
+end: once they say yes, do the work there yourself.
 
 ## Find a device, pick it once
 
@@ -61,6 +64,47 @@ Turn it off with `daex apple stop` or `daex android stop` (add `--machine
 `daex shell clean --machine <name>` deletes your code there and everything it
 held: its simulator session, emulator, screen and app. It names each folder it
 deleted (in every checkout of the repository there), or says nothing was there.
+
+## Limits
+
+- **A system-wide shortcut on a Mac there needs a person.** `daex screen
+  press` sends keys to one app, and macOS does not match those against
+  global shortcuts; App Control's keys go into the app's page. Real input
+  needs `daex screen lease`, which is refused from another machine. So a
+  feature opened by a global hotkey needs the person at that Mac to press it,
+  or a way in the product to open it (a menu item, a command). Plan for that
+  before you start.
+- **An app App Control launches there opens on that machine's own display,**
+  in front of whoever is using it, not on the lane screen. `daex screen
+  windows` lists only the lane's windows and `claim` needs an id from it, so
+  you cannot move that window onto the lane screen. App Control does not need
+  it there: it drives and captures the app's own window. Say in your ask that
+  a window will open on their screen. For a step that needs the lane screen
+  (the menu bar, a real Open panel), start the app with `daex screen open`
+  instead.
+- **Your code there is inside the person's own checkout** (a git worktree in
+  `<project>/.ade/remote-work/<id>`, or `.daex/`), and it runs as the person there, with
+  their home folder and settings. An app you start from it reads and writes
+  their real data on that machine. Before you start one, check what it opens;
+  give it a throwaway data folder when it has a flag or variable for one, and
+  say what it will touch in your ask.
+- **"repository missing there: --clone" can be wrong after a rename.**
+  `daex devices` matches a checkout there by its exact git remote address, so
+  a checkout that still uses the repository's old address is listed as
+  missing. The `--machine` commands also follow renames the account knows,
+  and `--clone` uses a checkout they find; it clones only when none matches.
+- **An install there can block the next sync.** An install that rewrites a
+  tracked lockfile (`npm install`) is a change made there, and the next sync
+  refuses it ("not committed and pushed"). Install from the lockfile as it is
+  (`npm ci`), restore the lockfile, or pass `--code as-is`.
+- **From PowerShell, quotes inside the command after `--` are lost.** `daex`
+  on PowerShell's PATH is a `.cmd` shim, and PowerShell does not escape embedded
+  quotes for one, so `-- sh -c 'echo "a b"'` arrives split. Run it from Git
+  Bash, or put the steps in a script, `daex files push` it, and run that file.
+- **That machine's tools are its own.** Its Node, Python or SDK may not match
+  yours or the repository's pin (`.nvmrc`, `.tool-versions`), and an install
+  on the wrong one can fail partway. Check first: `daex shell start --machine
+  <name> --no-code --wait -- node -v`.
 
 ## Who sees what
 

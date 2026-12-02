@@ -1,0 +1,96 @@
+---
+title: "DAEX vs T3 Code: comparing coding agent apps"
+description: "DAEX vs T3 Code: both are free, open source apps for coding agents. Compare cloud computers, supported agents, platforms, licenses and when to pick each."
+canonical: "https://ade-app.dev/docs/guides/daex-vs-t3-code"
+icon: "scale-balanced"
+---
+
+DAEX and T3 Code are both free, open source apps that run the coding agents you already pay for (Claude Code, Codex, Cursor and others) behind one interface, on desktop, web and phone. The biggest difference is where the agents run. T3 Code runs them on machines you control. DAEX does that too, and also gives every account **DAEX Cloud**: each task gets its own cloud computer, the Small size has no time limit, and agents keep working with your laptop closed. T3 Code is lighter and MIT licensed, supports any ACP agent, and has an Android app. Below is a side-by-side, with when to pick each.
+
+<Note>
+T3 Code facts come from its public site ([t3.codes](https://t3.codes)) and README ([github.com/pingdotgg/t3code](https://github.com/pingdotgg/t3code)), as of December 2026. They may change; check those pages for the latest.
+</Note>
+
+## Side by side
+
+| | DAEX | T3 Code |
+|---|---|---|
+| Price | Free and open source. Optional DAEX Cloud plans: Free, Plus, Pro, Max | Free and open source; "does not resell tokens" |
+| License | AGPL-3.0 | MIT |
+| Hosted cloud computers | Yes: DAEX Cloud, one Linux computer per cloud lane. Small has no time limit; Free has up to 2 cloud computers | No hosted cloud computers published |
+| Runs agents on your own machines | Yes: this computer, other computers you sign in, Linux servers over SSH | Yes: "Run agents on any machine," over local network, Tailscale or T3 Connect |
+| Agents | 13 built in: Claude, Codex, Cursor, Droid, OpenCode, Pi, Muse, Qwen, Kimi, Grok, Copilot, Devin, Antigravity | Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any ACP agent |
+| How an agent runs | As a chat (DAEX drives it through its SDK or protocol) or as its own CLI in a DAEX terminal | Through the agent you install and sign in to |
+| Your model plans | Yes: your subscriptions or API keys | Yes: your subscriptions |
+| Desktop | macOS, Windows, Linux | macOS, Windows, Linux |
+| Web | [app.ade-app.dev](https://app.ade-app.dev), works with no computer of your own | Web app |
+| Phone | iPhone (TestFlight) | iOS and Android |
+| Parallel work | Lanes: each task gets its own git worktree, branch, chats and terminals (and its own computer on DAEX Cloud) | See T3 Code's docs |
+| Built-in tools | Pull requests, conflicts, history, a browser, terminals, automations, Linear, proof capture | See T3 Code's docs |
+
+DAEX Cloud pricing, as of December 2026: Small computers have no time limit and never use credits on a paid plan. On the Free plan, Small uses no credits while sponsored cards show in your DAEX Cloud chats (offered in the US, Canada, the UK and Australia); otherwise it uses 5 credits an hour. Paid plans add more cloud computers and credits for bigger sizes. See [Pricing](/cloud/pricing).
+
+## Where DAEX is different
+
+- **Work with no computer of your own.** Sign in on the web or the iPhone app, connect GitHub, and run agents on DAEX Cloud. See [DAEX Cloud](/cloud/overview).
+- **A computer per task.** Each cloud lane is its own Linux computer, so parallel agents never share a working tree or fight over ports. On your own machines, each lane is its own git worktree. See [Lanes](/lanes/overview).
+- **Agents keep going with the laptop closed.** A cloud computer stays awake while an agent works, saves the lane's work before it sleeps, and wakes when you send it something. See [Run coding agents with your laptop closed](/guides/run-coding-agents-with-laptop-closed).
+- **Review and ship inside the app.** Pull requests, checks, conflicts and history sit next to the chat that made the change.
+
+<Frame caption="Lanes side by side, each with its own branch, pull request, checks and the chat that made it.">
+  <img src="/media/current/lanes.jpg" alt="DAEX's Lanes tab with the checkout-fix lane selected, showing its PR, checks, chat and changed files" />
+</Frame>
+
+## When to pick T3 Code
+
+T3 Code is a good choice when:
+
+- **You only run agents on your own machines** and don't need hosted cloud computers.
+- **You want an MIT license**, for example to fork and ship it under your own name, which T3 Code invites ("Self-host it or distribute it as your own").
+- **You use an agent DAEX doesn't list,** such as Kiro, fx or another ACP agent.
+- **You're on Android,** or you want the phone app from the App Store rather than TestFlight.
+- **You want a lighter app** focused on threads and agents, without lanes, pull request tools and cloud plans.
+
+## When to pick DAEX
+
+DAEX is a good choice when:
+
+- **You want agents in the cloud for free,** without keeping a computer on at home.
+- **You run several tasks at once** and want each isolated in its own lane, worktree and (on DAEX Cloud) computer.
+- **You use agents DAEX builds in that T3 Code doesn't list by name,** such as Droid, Copilot or Devin.
+- **You want the whole loop in one app:** start the task, watch it, review the diff, open and merge the pull request, from desktop, web or iPhone.
+
+## Try DAEX
+
+<Steps>
+  <Step title="Sign in on the web">
+    Open [app.ade-app.dev](https://app.ade-app.dev). No install is needed.
+  </Step>
+  <Step title="Connect GitHub and an agent">
+    Open a repository and sign in to the agent you use. See [Connect a provider](/getting-started/connect-provider).
+  </Step>
+  <Step title="Run on DAEX Cloud">
+    Start a chat, pick **DAEX Cloud** under **Run on**, keep the size on **Small**, and send the task. Prefer your own computer? [Install the desktop app](/getting-started/install).
+  </Step>
+</Steps>
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="DAEX Cloud" icon="cloud" href="/cloud/overview">
+    Cloud lanes, sleep, sizes and credits.
+  </Card>
+  <Card title="Agents and models" icon="brain" href="/concepts/agents-and-models">
+    The 13 agents and how DAEX runs them.
+  </Card>
+  <Card title="Connect a provider" icon="key" href="/getting-started/connect-provider">
+    Use the plans you already pay for.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    From sign-in to your first pull request.
+  </Card>
+</CardGroup>
+
+<Card title="Sign in to DAEX" icon="arrow-right-to-bracket" href="https://app.ade-app.dev" horizontal>
+  Free and open source. Start a cloud lane from app.ade-app.dev in a minute.
+</Card>

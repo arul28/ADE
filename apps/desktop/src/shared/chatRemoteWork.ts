@@ -1,23 +1,9 @@
-import type { AgentChatRemoteWorkUse, AgentChatSessionSummary } from "./types/chat";
+import type { AgentChatRemoteWorkUse } from "./types/chat";
+import { liveSessionToolUse, type SessionToolUse, type SessionToolUseTurn } from "./sessionToolUse";
 
 /** One key per remote-work entry: a chat keeps one per machine AND project there. */
 export function remoteWorkUseKey(use: Pick<AgentChatRemoteWorkUse, "machineKey" | "projectId">): string {
   return `${use.machineKey}:${use.projectId ?? ""}`;
-}
-
-/**
- * The machines a chat is running commands on right now
- * (`ade shell start --machine`): those used since its current turn began.
- * Empty when the chat is not in a turn, so a mark shows only while the work
- * is happening there.
- */
-export function activeRemoteWork(
-  chat: Pick<AgentChatSessionSummary, "remoteWork" | "status" | "currentTurnStartedAt"> | null | undefined,
-): AgentChatRemoteWorkUse[] {
-  if (!chat?.remoteWork?.length || chat.status !== "active") return [];
-  const turnStart = Date.parse(chat.currentTurnStartedAt ?? "");
-  return chat.remoteWork.filter((use) =>
-    !Number.isFinite(turnStart) || Date.parse(use.lastStartedAt) >= turnStart);
 }
 
 /**
@@ -142,14 +128,74 @@ export function remoteAndroidEmulatorUses(
   return remoteWorkUsesOf(session, "usesAndroidEmulator");
 }
 
+type ToolUseSource = {
+  toolUse?: readonly SessionToolUse[] | null;
+  remoteWork?: AgentChatRemoteWorkUse[] | null;
+  /** Sent only by brains older than the tool-use record: the machines the row's turn uses. */
+  remoteWorkActiveMachineKeys?: string[] | null;
+};
+
+/**
+ * An older brain's remote-work entries as `machine` uses, for the same
+ * liveness rule: one per machine, as the record keeps them (an older brain
+ * sends one entry per project there), at the latest start among its entries.
+ */
+function legacyMachineUses(entries: readonly AgentChatRemoteWorkUse[]): SessionToolUse[] {
+  const byMachine = new Map<string, SessionToolUse>();
+  for (const entry of entries) {
+    const known = byMachine.get(entry.machineKey);
+    if (known && known.lastUsedAt >= entry.lastStartedAt) continue;
+    byMachine.set(entry.machineKey, {
+      tool: "machine",
+      machineKey: entry.machineKey,
+      machineName: entry.machineName,
+      machinePlatform: entry.machinePlatform,
+      since: entry.lastStartedAt,
+      lastUsedAt: entry.lastStartedAt,
+      held: false,
+    });
+  }
+  return [...byMachine.values()];
+}
+
+/**
+ * The tool uses to draw for a session. A brain older than the tool-use record
+ * sends no `toolUse`; its one mark (the other machines the turn uses) is read
+ * from what it does send, and the marks' liveness rule darkens it with the
+ * turn as before. Never a guess for a current brain:
+ * - a row: only an older brain sends `remoteWorkActiveMachineKeys`, and only
+ *   while those machines are in use;
+ * - a chat summary: a current brain always sends `toolUse` (empty when none),
+ *   so its absence means an older brain, whose `remoteWork` the turn filters.
+ */
+export function sessionToolUseOf(
+  source: ToolUseSource | null | undefined,
+  from: "row" | "chatSummary",
+): readonly SessionToolUse[] | undefined {
+  if (!source) return undefined;
+  if (source.toolUse != null) return source.toolUse;
+  const entries = source.remoteWork ?? [];
+  if (from === "row") {
+    const active = source.remoteWorkActiveMachineKeys;
+    if (!active?.length) return undefined;
+    const legacy = legacyMachineUses(entries.filter((entry) => active.includes(entry.machineKey)));
+    return legacy.length ? legacy : undefined;
+  }
+  return entries.length ? legacyMachineUses(entries) : undefined;
+}
+
 /**
  * Of a session row's remote work (`TerminalSessionSummary.remoteWork`), the
- * machines its current turn uses right now (`remoteWorkActiveMachineKeys`).
+ * machines it uses right now: those its live tool marks name
+ * (`sessionToolUseOf`), by the one rule every mark follows
+ * (`liveSessionToolUse`).
  */
 export function activeRemoteWorkOnRow(
-  row: { remoteWork?: AgentChatRemoteWorkUse[]; remoteWorkActiveMachineKeys?: string[] } | null | undefined,
+  row: (SessionToolUseTurn & ToolUseSource) | null | undefined,
 ): AgentChatRemoteWorkUse[] {
-  const active = row?.remoteWorkActiveMachineKeys;
-  if (!active?.length) return [];
-  return (row?.remoteWork ?? []).filter((use) => active.includes(use.machineKey));
+  if (!row?.remoteWork?.length) return [];
+  const machines = new Set<string>();
+  for (const use of liveSessionToolUse(sessionToolUseOf(row, "row"), row)) if (use.machineKey) machines.add(use.machineKey);
+  if (!machines.size) return [];
+  return row.remoteWork.filter((use) => machines.has(use.machineKey));
 }

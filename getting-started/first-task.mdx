@@ -1,84 +1,104 @@
 ---
 title: "Your first task"
-description: "Create a lane, start an agent, watch the tool calls, and review the diff."
-icon: "rocket"
+description: "Start a lane on a free DAEX Cloud computer, send a coding agent one task, follow it from the web or your phone, and review the diff. Then the same loop on your own computer."
+icon: "list-check"
 ---
 
-This is the shortest path from an open repository to a reviewed change. It assumes DAEX is installed and at least one provider is connected — see [Set up DAEX](/getting-started/install) and [Connect a provider](/getting-started/connect-provider).
+This page walks one task from start to pull request. It assumes you have signed in and connected GitHub (see the [Quickstart](/quickstart)). The main path runs on DAEX Cloud, so you need no computer of your own; [the same loop on your own computer](#on-your-own-computer) is further down.
 
-<Frame caption="The Work tab: lanes on the left, the active chat and composer on the right.">
-  <img src="/assets/readme/start.gif" alt="DAEX's Work tab with lanes and the composer" />
+<Frame caption="Starting a task: write the prompt, pick the agent and model, choose where it runs, send.">
+  <img src="/media/current/work-tab.jpg" alt="DAEX's Work tab with a new chat set to run on DAEX Cloud with Claude Opus 5.5" />
 </Frame>
 
-## 1. Create a lane
+## 1. Start a lane on DAEX Cloud
 
-A **lane** is DAEX's name for a git worktree: an isolated branch and working copy for one task. It keeps agent work out of your main checkout, so you can run several tasks in parallel without colliding.
-
-<Note>
-Your repo root is already the **main checkout** — it always exists and is edit-protected. You don't pick a "lane type"; you add a new worktree lane for the task, branched off your default branch.
-</Note>
+A **lane** is one task on its own branch, with its own chats and terminals. Lanes keep tasks apart, so several agents can work in parallel without colliding. On DAEX Cloud each lane also gets its own Linux computer.
 
 <Steps>
-  <Step title="Open Lanes">
-    Choose **Lanes** from the sidebar.
+  <Step title="Open the project">
+    On Home, open the repository you added. With no computer of your own online, it opens on DAEX Cloud.
   </Step>
-  <Step title="Click New lane">
-    Click the **+** above the lane list. Give it a short task name, like `add-health-endpoint` or `fix-login-copy`.
+  <Step title="Start a new chat">
+    In **Work**, start a new chat. Leave the lane on **Auto-create lane**: DAEX names the lane and its branch from your first message.
   </Step>
-  <Step title="Pick the base branch">
-    For your first lane, use your default branch — usually `main`.
+  <Step title="Pick DAEX Cloud and a size">
+    Under **Run on**, choose **DAEX Cloud**. Keep **Small** (2 CPUs, 4 GB) for a first task. It has no time limit: no credits on any paid plan, and none on Free while ads are on (otherwise 5 credits an hour). Pick a bigger size only for heavy builds, Docker or an Android emulator. See [Plans and pricing](/cloud/pricing).
   </Step>
-  <Step title="Create">
-    DAEX creates a Git worktree under `.ade/worktrees/` and checks out a branch for the lane.
+  <Step title="Pick the agent and model">
+    Choose any agent you connected, and a model. DAEX runs 13 coding agents; see [Agents and models](/concepts/agents-and-models).
   </Step>
 </Steps>
 
-### Or let DAEX create it
-
-Describe a task in chat and DAEX spins up a fresh worktree, auto-named from the task — no stashing, no context switch.
-
-<Frame caption="A lane with its branch, open PR, CI state, and the chat that produced it.">
-  <img src="/media/current/lanes.jpg" alt="A lane selected in the Lanes tab" />
+<Frame caption="A new chat on DAEX Cloud: Auto-create lane, size Small, and the agent and model next to the prompt.">
+  <img src="/media/current/composer-cloud.jpg" alt="The composer with a prompt, Claude Opus 5.5, Run on DAEX Cloud, Auto-create lane and size Small" />
 </Frame>
 
-### Good lane names
+<Frame caption="The model picker: one tab per agent and provider, with search.">
+  <img src="/media/current/model-picker.jpg" alt="The DAEX model picker open on Anthropic models, with provider tabs on the left" />
+</Frame>
 
-| Good | Avoid |
-|------|-------|
-| `add-health-endpoint` | `test` |
-| `fix-auth-redirect` | `agent-work` |
-| `linear-eng-142` | `new-branch` |
+## 2. Send one narrow task
 
-## 2. Start the chat
-
-<Steps>
-  <Step title="Open a new chat">
-    In **Work**, start a new chat in your lane. You can also let DAEX create the lane from the prompt.
-  </Step>
-  <Step title="Pick a provider and model">
-    Use the default, or choose any connected provider from the model selector. Thirteen runtimes are supported; see [Agents and models](/concepts/agents-and-models).
-  </Step>
-  <Step title="Send a narrow task">
-    Ask for one contained change. Skip broad prompts like "clean up the whole app" for your first run.
-  </Step>
-</Steps>
-
-## 3. Watch, review, and commit
-
-The transcript streams reads, edits, shell commands, and test output as the agent works. Every tool call is expandable, so you can inspect each edit before you trust it.
-
-When the agent finishes:
-
-- Open **Files** and read the diff.
-- Run the relevant checks from **Run** or the terminal.
-- Read the closeout summary.
-- Commit, or open a pull request if the change should be reviewed.
-
-## First prompt
+Ask for one contained change you can check quickly:
 
 ```text
 Add a GET /health endpoint that returns { "status": "ok" } and add one test for it.
 ```
+
+Skip broad prompts like "clean up the whole app" for your first run.
+
+When you send, a setup card shows each step:
+
+1. **Computer started.**
+2. **Cloned repo.** DAEX clones the lane's branch from GitHub, so push what the agent needs first.
+3. **Sign in to** the agent, only if DAEX Cloud has no sign-in for it yet. Sign in once and it follows your account.
+4. **Send your message.** The agent starts.
+
+Messages you send while the card is still working wait and go out in order.
+
+## 3. Close the laptop, follow along anywhere
+
+The agent works on the cloud computer, not in your browser. Close the tab or the laptop and it keeps going.
+
+- **On the web**, open [app.ade-app.dev](https://app.ade-app.dev) from any computer.
+- **On the iPhone**, the [DAEX app](/tools/ios-companion) shows the same chat; answer questions and approvals from there.
+- **On the desktop**, the lane shows in Work next to your local ones.
+
+The transcript streams reads, edits, shell commands and test output. Every tool call expands, so you can check each edit before you trust it. When the work stops, the computer goes to sleep after a few minutes, and the chat stays readable without waking it.
+
+<Frame caption="A finished turn: the agent's summary, the subagents it used, and the files it changed.">
+  <img src="/media/current/work-chat.jpg" alt="A finished DAEX chat with three subagents that reported back and a files-changed summary" />
+</Frame>
+
+## 4. Review and ship
+
+When the agent finishes:
+
+- Open **Files** or the lane's Git panel and read the diff.
+- Ask the agent to run the tests, or open a terminal in the lane.
+- Read the closeout summary and any [proof](/computer-use/proofs) it attached.
+- Open a pull request from the lane, and review and merge it in **PRs**.
+
+Sending a follow-up message wakes the computer and continues the same chat.
+
+<Frame caption="The PR's checks in DAEX. A failing check has a Fix in chat button.">
+  <img src="/media/current/pull-request-checks.jpg" alt="A pull request's Checks tab in DAEX with one failing check and its details" />
+</Frame>
+
+## On your own computer
+
+The loop is the same with DAEX installed on your Mac, PC or Linux box ([Install DAEX](/getting-started/install)):
+
+1. Open the repository with **Open Repository** (`Cmd+O`, or `Ctrl+O` on Windows and Linux).
+2. Start a new chat with **Auto-create lane**, and leave **Run on** on this computer.
+3. DAEX creates a Git worktree and branch for the lane, apart from your **main checkout** (your repository's own folder, which stays as it is).
+4. Review in **Files**, commit, and open a pull request.
+
+You can also make a lane first: in **Lanes**, click **+**, give it a short task name such as `add-health-endpoint`, and branch it from your default branch.
+
+<Frame caption="A lane with its branch, open PR, CI state, and the chat that produced it.">
+  <img src="/media/current/lanes.jpg" alt="A lane selected in the Lanes tab" />
+</Frame>
 
 ## If the agent gets stuck
 
@@ -86,8 +106,11 @@ Add a GET /health endpoint that returns { "status": "ok" } and add one test for 
   <Accordion title="Unstick a run" icon="triangle-exclamation">
     - Press **Stop** and ask for a shorter plan.
     - Paste the exact test or build error back into the chat.
-    - Switch to a stronger model for the session.
-    - Keep the task inside the lane — don't move it to your main checkout.
+    - Switch to a stronger model for the chat.
+    - Keep the task inside its lane; don't move it to your main checkout.
+  </Accordion>
+  <Accordion title="A DAEX Cloud lane won't start" icon="cloud">
+    The setup card says why. The usual reasons: all your plan's cloud computers are in use (free one up from another lane, or delete a lane), a bigger size with no credits left, a private repository with no GitHub sign-in, or a free plan waiting on a GitHub account at least 30 days old (or a card saved with no charge). `daex cloud status` shows whether a new lane can start.
   </Accordion>
 </AccordionGroup>
 
@@ -97,9 +120,9 @@ Your first successful session should be one lane, one agent, one narrow change, 
 
 <CardGroup cols={2}>
   <Card title="Agent chat" icon="comments" href="/chat/overview">
-    How chats, providers, and tool calls work.
+    How chats, agents and tool calls work.
   </Card>
   <Card title="Pull requests" icon="code-pull-request" href="/tools/pull-requests">
-    Open a PR once the lane is ready.
+    Open, review and merge a PR once the lane is ready.
   </Card>
 </CardGroup>

@@ -10,16 +10,22 @@
         "apps/desktop/src/main/services/account/**",
         "apps/ade-cli/src/services/account/**",
         "apps/desktop/src/main/services/updates/**",
-        "apps/desktop/src/main/services/adeCloud/**"
+        "apps/desktop/src/main/services/adeCloud/**",
+        "apps/account-directory/src/cloud/plans.ts"
       ],
       "pages": [
         "concepts/machines-and-clients",
         "getting-started/install",
-        "getting-started/ade-beta",
+        "getting-started/daex-beta",
         "getting-started/connect-machine",
         "getting-started/windows",
         "getting-started/linux",
-        "cloud/overview"
+        "cloud/overview",
+        "cloud/pricing",
+        "getting-started/web",
+        "guides/claude-code-in-the-cloud-free",
+        "guides/codespaces-alternative-for-coding-agents",
+        "guides/run-coding-agents-with-laptop-closed"
       ]
     },
     {
@@ -66,7 +72,17 @@
         "getting-started/connect-provider",
         "ai-tools/claude-code",
         "ai-tools/cursor",
-        "ai-tools/windsurf"
+        "ai-tools/codex",
+        "ai-tools/droid",
+        "ai-tools/opencode",
+        "ai-tools/pi",
+        "ai-tools/muse",
+        "ai-tools/qwen",
+        "ai-tools/kimi",
+        "ai-tools/grok",
+        "ai-tools/copilot",
+        "ai-tools/devin",
+        "ai-tools/antigravity"
       ]
     },
     {
@@ -261,6 +277,7 @@
     "architecture",
     "getting-started/first-task",
     "getting-started/open-project",
+    "guides/daex-vs-t3-code",
     "key-concepts",
     "quickstart",
     "reference/cli",

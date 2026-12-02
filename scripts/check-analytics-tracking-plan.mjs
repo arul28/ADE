@@ -33,6 +33,8 @@ const SOURCES = {
   server: [
     ["apps", "account-directory", "src", "signupAnalytics.ts"],
     ["apps", "account-directory", "src", "welcomeEmail.ts"],
+    ["apps", "account-directory", "src", "lifecycleEmail", "engine.ts"],
+    ["apps", "account-directory", "src", "cloud", "analytics.ts"],
   ],
   identify: [
     ["apps", "desktop", "src", "main", "services", "analytics", "productAnalyticsService.ts"],

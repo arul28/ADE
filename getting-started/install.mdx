@@ -1,10 +1,14 @@
 ---
 title: "Install DAEX"
-description: "Install DAEX with one command on macOS, Linux, or Windows, or download the desktop app. Add the iOS companion from TestFlight, then sign in on the machine or from your phone."
+description: "Install DAEX on macOS, Windows or Linux with one command or a download, add the iPhone app from TestFlight, and sign in. Or skip the install and use DAEX in the browser."
 icon: "download"
 ---
 
-DAEX is a native desktop app, a headless engine, and an iOS companion. The desktop app is available on macOS, Windows 10/11 x64, and Linux x64 and arm64. The brain can also run headless on a Linux server. The fastest path on every platform is one command.
+DAEX is free and open source. It comes as a desktop app for macOS, Windows 10/11 x64 and Linux (x64 and arm64), an engine that can run headless on a Linux server, a web app, and an iPhone app.
+
+<Tip>
+You don't have to install anything to start. Sign in at [app.ade-app.dev](https://app.ade-app.dev) and run your first task on a free [DAEX Cloud](/cloud/overview) computer. Install DAEX when you want your own computer in the mix; it then shows up next to DAEX Cloud everywhere.
+</Tip>
 
 ## Install from your terminal
 
@@ -18,9 +22,9 @@ irm https://ade-app.dev/install.ps1 | iex
 ```
 </CodeGroup>
 
-This installs the **brain** — DAEX's always-on engine. The script downloads a self-contained runtime binary, verifies it against the published `SHA256SUMS`, and stages it under `~/.ade`, rolling back if anything fails. There is no Node, npm, or other prerequisite.
+This installs the **brain**, DAEX's always-on engine that holds your projects, lanes and chats. The script downloads a self-contained runtime, checks it against the published `SHA256SUMS`, and installs it under `~/.ade`, rolling back if anything fails. There is no Node, npm or other prerequisite.
 
-It then registers the brain as a per-user background service, offers to sign you in with [`daex connect`](/getting-started/connect-machine), and — on macOS and Windows — offers to install the desktop app too. On Linux, [download the app](/getting-started/linux) if the machine has a screen.
+It then registers the brain as a per-user background service and runs setup: it offers to get your coding agents, sign you in, and (on macOS and Windows) install the desktop app. On Linux, [download the app](/getting-started/linux) if the machine has a screen.
 
 | Platform | Background service |
 | --- | --- |
@@ -30,23 +34,23 @@ It then registers the brain as a per-user background service, offers to sign you
 
 None of them need an administrator or elevated shell.
 
-<Warning>
-On macOS and Linux the installer does **not** edit your shell profile. It installs `daex` to `~/.ade/bin` and prints the line to add — put that directory on your `PATH` to run `daex` from a new shell. The Windows installer adds its directory to your user `PATH` for you (pass `-NoPath` to skip that).
-</Warning>
+<Note>
+**Your PATH.** The command is `daex`, installed in `~/.ade/bin`. On macOS and Linux the installer asks before it adds that folder to your shell profile (zsh or bash); with fish, or if you say no, it prints the line to add yourself. The Windows installer adds its folder to your user `PATH` (pass `-NoPath` to skip that). The old command `ade` works too.
+</Note>
 
 <Note>
-When no terminal is attached — CI, or a provisioning script — the installer skips its prompts and prints the follow-up commands instead. `ADE_INSTALL_NO_PROMPT=1` (or `-NoPrompt` for `install.ps1`) opts out explicitly. You can always run `daex connect` later.
+When no terminal is attached (CI, or a provisioning script), the installer skips its prompts and prints the follow-up commands instead. `ADE_INSTALL_NO_PROMPT=1` (or `-NoPrompt` for `install.ps1`) opts out explicitly. You can always run `daex connect` later.
 </Note>
 
 ## Or download the app
 
 <AccordionGroup>
-  <Accordion title="macOS — download" icon="apple">
-    Download for [**Apple Silicon**](https://ade-app.dev/download/mac-arm64) (M1 and later) or [**Intel**](https://ade-app.dev/download/mac-x64), then drag **ADE.app** into `/Applications` and launch it. If macOS asks for confirmation, choose **Open**.
+  <Accordion title="macOS: download" icon="apple">
+    Download for [**Apple Silicon**](https://ade-app.dev/download/mac-arm64) (M1 and later) or [**Intel**](https://ade-app.dev/download/mac-x64), open the disk image, drag the app into `/Applications`, and launch it. If macOS asks for confirmation, choose **Open**.
 
     The app is signed and notarized, and keeps itself current from then on.
   </Accordion>
-  <Accordion title="macOS — Homebrew" icon="terminal">
+  <Accordion title="macOS: Homebrew" icon="terminal">
     ```bash
     brew install --cask arul28/daex/daex
     ```
@@ -60,17 +64,17 @@ When no terminal is attached — CI, or a provisioning script — the installer 
   <Accordion title="Windows" icon="windows">
     Download the [**signed Windows installer**](https://ade-app.dev/download/windows) for Windows 10/11 x64.
 
-    It is a per-user NSIS installer: no administrator rights, and it installs the app, the `daex` CLI and the background DAEX brain into your user profile. Read [DAEX on Windows](/getting-started/windows) for the capabilities that differ from macOS.
+    It is a per-user installer: no administrator rights, and it installs the app, the `daex` CLI and the background brain into your user profile. Read [DAEX on Windows](/getting-started/windows) for what differs from macOS.
   </Accordion>
   <Accordion title="Linux" icon="linux">
     Download the **AppImage** ([x64](https://ade-app.dev/download/linux-x64-appimage), [arm64](https://ade-app.dev/download/linux-arm64-appimage)), which updates itself, or the **`.deb`** ([x64](https://ade-app.dev/download/linux-x64-deb), [arm64](https://ade-app.dev/download/linux-arm64-deb)) for Debian and Ubuntu. Read [DAEX on Linux](/getting-started/linux) for which one to pick.
 
-    On a server with no screen, install just the brain with the one-liner above and control it from another DAEX desktop, your phone, or the web. See [Connect a machine](/getting-started/connect-machine).
+    On a server with no screen, install just the brain with the one-liner above and drive it from another DAEX desktop, your phone or the web. See [Connect a machine](/getting-started/connect-machine).
   </Accordion>
-  <Accordion title="Install the iOS companion" icon="mobile-screen">
-    Open [TestFlight](https://testflight.apple.com/join/ZSdJGKPy) on your iPhone and install DAEX Mobile. Sign in with the same account to see your machines automatically, or pair directly from the desktop **Mobile** control.
+  <Accordion title="iPhone" icon="mobile-screen">
+    Open [TestFlight](https://testflight.apple.com/join/ZSdJGKPy) on your iPhone and install DAEX. Sign in with the same account and your machines and DAEX Cloud appear on their own. See [iPhone app](/tools/ios-companion).
 
-    Beta iPhone builds go to a separate app, **DAEX Beta**, with an orange icon. Join it from the [public TestFlight beta](https://testflight.apple.com/join/SsxDjqbF). It installs beside the normal app and keeps its own data and pairings, so a bad beta never replaces the app you rely on. Either app connects to machines on either track. See [DAEX Beta](/getting-started/ade-beta).
+    Beta iPhone builds go to a separate app, **DAEX Beta**, with an orange icon. Join it from the [public TestFlight beta](https://testflight.apple.com/join/SsxDjqbF). It installs beside the normal app and keeps its own data and pairings, so a bad beta never replaces the app you rely on. Either app connects to machines on either track. See [DAEX Beta](/getting-started/daex-beta).
   </Accordion>
 </AccordionGroup>
 
@@ -82,13 +86,13 @@ Want the brain binary directly, without piping a script? Download it for [`darwi
 
 <CardGroup cols={3}>
   <Card title="macOS 13+, Windows 10/11, or Linux" icon="desktop">
-    macOS on Apple Silicon or Intel, shipped as a signed, notarized app. Windows supports x64 only — see [DAEX on Windows](/getting-started/windows). Linux runs the desktop app or a headless brain on x64 and arm64 — see [DAEX on Linux](/getting-started/linux).
+    macOS on Apple Silicon or Intel. Windows x64 only; see [DAEX on Windows](/getting-started/windows). Linux x64 and arm64, desktop or headless; see [DAEX on Linux](/getting-started/linux).
   </Card>
   <Card title="Git" icon="git-alt">
-    Required — DAEX uses branches and worktrees to run lanes.
+    Required. DAEX uses branches and worktrees to run lanes.
   </Card>
-  <Card title="One AI provider" icon="key">
-    Needed to run agents. Connect it after launch — guest mode lets you explore first.
+  <Card title="One coding agent" icon="key">
+    A sign-in or API key for at least one agent. DAEX downloads the agent itself. See [Connect a provider](/getting-started/connect-provider).
   </Card>
 </CardGroup>
 
@@ -96,41 +100,44 @@ Want the brain binary directly, without piping a script? Download it for [`darwi
 Behind a company proxy, set `HTTPS_PROXY` (and `NO_PROXY` for hosts that skip it) before you start DAEX; the app and the brain both use it, and local addresses always go direct. DAEX also trusts the root certificates your operating system trusts, so a company CA or a TLS-inspecting proxy works without extra setup.
 </Note>
 
-## Launch and explore
+## Launch and sign in
 
-Open DAEX and you land on the welcome screen, then the sign-in card. DAEX needs a free account: it is what connects your machines, your phone, and the web client to each other.
+Open DAEX and you land on the welcome screen, then the sign-in card. DAEX needs a free account: it is what connects your machines, DAEX Cloud, your phone and the web to each other.
 
 - Select **Sign in or create account** to sign in in the browser of this machine.
 - Select **Sign in with your phone or another device** to get a QR code and a short code. Scan the QR code with your phone, or enter the code on a different computer. Your password is never typed on this machine, which is what you want on a VM or a shared computer.
 
-After you sign in, add a repository and look around. Without an AI provider DAEX starts in **guest mode**, so connect a provider when you are ready to run agents.
+After you sign in, a short setup shows which coding agents can run here (with sign-in for the ones that can't), then offers to bring in the Git projects your agents already worked in on this computer, with their recent chats if you want them.
 
 <Note>
-The Brain and the `daex` CLI work on the machine itself with no account. Run `daex connect --no-login` to install the background service only.
+The brain and the `daex` CLI work on the machine itself with no account. Run `daex connect --no-login` to install the background service only.
 </Note>
 
-<Note>
-DAEX keeps itself current with a built-in auto-updater: it downloads new releases in the background and applies them on relaunch. Installed via Homebrew? Run `brew upgrade --cask daex` instead.
+## Updates
 
-Want new builds every few hours? Switch this machine to the **Beta** track with **Update track** in **Settings › General**. Beta builds come from `main`, show an orange icon, and use the same install, data and `daex` CLI; stable releases promote a beta that has already run. See [DAEX Beta](/getting-started/ade-beta).
+DAEX keeps itself current: it downloads new releases in the background and applies them on relaunch. Installed with Homebrew? Run `brew upgrade --cask daex` instead.
 
-Each machine has its own track and is offered the newest build on that track. **Settings › General** lists an update row for every machine, and one restart dialog shows each machine with its current and target build and whether its chats continue. If an update leaves DAEX unable to start, an **DAEX could not start** window offers **Try again**, **Go back** to the previous version, the logs folder, and details to copy.
-</Note>
+Want new builds every few hours? Switch this machine to the **Beta** track with **Update track** in **Settings › General**. Beta builds come from `main`, show an orange icon, and use the same install, data and `daex` CLI; stable releases promote a beta that has already run. See [DAEX Beta](/getting-started/daex-beta).
+
+Each machine has its own track. **Settings › General** lists an update row for every machine, and one restart dialog shows each machine with its current and target build and whether its chats continue. If an update leaves DAEX unable to start, a **DAEX could not start** window offers **Try again**, **Go back** to the previous version, the logs folder, and details to copy.
 
 <Info>
-On Windows 10/11 x64 the app, brain, and CLI all run, but native OS computer use and the iOS Simulator drawer are macOS-only. [DAEX on Windows](/getting-started/windows) lists every difference. The iOS companion is available through TestFlight.
+On Windows and Linux the app, brain and CLI all run. The iOS Simulator needs a Mac, and computer use works differently on each platform. [DAEX on Windows](/getting-started/windows) and [DAEX on Linux](/getting-started/linux) list every difference.
 </Info>
 
 ## Next
 
 <CardGroup cols={2}>
-  <Card title="Connect a machine" icon="server" href="/getting-started/connect-machine">
-    Put this machine on your account — or run the brain on a Linux server.
-  </Card>
   <Card title="Connect a provider" icon="key" href="/getting-started/connect-provider">
-    Add Claude Code, Codex, Cursor, Factory Droid, or OpenCode.
+    Sign in to Claude, Codex, Cursor, Droid, OpenCode or any of the 13 agents.
   </Card>
   <Card title="Open a project" icon="folder-open" href="/getting-started/open-project">
-    Point DAEX at the Git repository you want it to manage.
+    Point DAEX at the Git repository you want it to work in.
+  </Card>
+  <Card title="Connect a machine" icon="server" href="/getting-started/connect-machine">
+    Put this machine on your account, or run the brain on a Linux server.
+  </Card>
+  <Card title="Use DAEX in the browser" icon="globe" href="/getting-started/web">
+    Reach this machine and DAEX Cloud from any browser.
   </Card>
 </CardGroup>

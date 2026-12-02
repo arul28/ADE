@@ -9,6 +9,9 @@
  */
 import { z } from "zod";
 import type { AgentChatSession, AgentChatSessionSummary, LaneSummary } from "../../../../shared/types";
+import { ctoSentByMetadata } from "../../../../shared/types/chat";
+import { spawnedChatAccess } from "../../../../shared/permissionLadder";
+import type { CtoRemoteChildNote } from "../../cto/ctoRemoteChildren";
 import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
@@ -119,6 +122,19 @@ export function spawnWarnings(args: {
   return warnings;
 }
 
+/**
+ * How a new chat's account was chosen: the one the CTO named, or the machine's
+ * own pick (smart balance or its default; the host does not say which). Null
+ * for a chat with no account (every provider but Claude and Codex).
+ */
+export function spawnedChatAccountChoice(
+  requestedInstanceId: string | null | undefined,
+  appliedInstanceId: string | null | undefined,
+): "requested" | "machine_pick" | null {
+  if (!appliedInstanceId?.trim()) return null;
+  return requestedInstanceId?.trim() ? "requested" : "machine_pick";
+}
+
 /** Spreads `{ warnings }` into a tool result only when there are some. */
 export function withSpawnWarnings(warnings: string[]): { warnings?: string[] } {
   return warnings.length ? { warnings } : {};
@@ -157,6 +173,8 @@ export type CtoCrossMachineToolDeps = {
       reason?: string;
     }) => Promise<unknown>;
   } | null;
+  /** Records a chat the CTO started on another machine (`ctoRemoteChildren.ts`), so `setNeed` can prove it. */
+  noteRemoteChild?: (child: CtoRemoteChildNote) => void;
   /** The CTO's destructive-action gate: an error result when the user declines, else null. */
   confirmDestructive: (args: {
     title: string;
@@ -226,7 +244,8 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         prompt: [
           `Scheduled check-in: the chat ${args.sessionId} you started on ${args.target.name} ("${args.title.slice(0, 80)}").`,
           `Call getChatStatus({ sessionId: "${args.sessionId}", machine: "${args.target.machineId}" }), and getChatTranscript with the same machine if you need detail.`,
-          "If it finished, tell the user the result. If it is still working, schedule another check with scheduleWork. If it is blocked on input, say what it needs.",
+          "Tell the user only when it finished and you have not told them yet (the result, in a line) or when they must act (what it needs from them).",
+          "Otherwise end with noReply: if it is still working, schedule another check with scheduleWork first; if it waits on a question the user already settled, answer it there yourself.",
         ].join(" "),
       });
       // `create` answers `{ item, timeZone }`; the id is the item's.
@@ -281,6 +300,14 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
     const created: Partial<AgentChatSession> = isRecord(createdRaw) ? createdRaw : {};
     const remoteSessionId = typeof created.id === "string" ? created.id : "";
     if (!remoteSessionId) throw new Error(`${target.name} did not return the new chat's id.`);
+    // Recorded as soon as the chat exists: the CTO started it, even if its
+    // first message fails below.
+    deps.noteRemoteChild?.({
+      childSessionId: remoteSessionId,
+      machineId: target.machineId,
+      machineName: target.name,
+      title: args.title?.trim() || null,
+    });
     const warnings: string[] = [];
     // A named lane can already hold a chat at work. Read before the first
     // message, so the new chat is not yet "working" itself; a failed read only
@@ -308,7 +335,8 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         await runRemote(target, {
           domain: "chat",
           action: "sendMessage",
-          args: { sessionId: remoteSessionId, text: initialPrompt },
+          // The chat there tells its agent the CTO sent it, not the person.
+          args: { sessionId: remoteSessionId, text: initialPrompt, metadata: ctoSentByMetadata(deps.currentSessionId) },
         });
       } catch (error) {
         // The chat exists; say so, so the CTO sends the prompt again instead
@@ -340,7 +368,9 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
       modelId: created.modelId ?? args.modelId ?? null,
       permissionMode: created.permissionMode ?? null,
       droidPermissionMode: created.droidPermissionMode ?? null,
+      access: spawnedChatAccess({ ...created, provider: created.provider ?? args.provider }),
       instanceId: created.instanceId ?? null,
+      accountChosenBy: spawnedChatAccountChoice(args.instanceId, created.instanceId),
       spawnKind: null,
       followUp,
       note: followUp.scheduled

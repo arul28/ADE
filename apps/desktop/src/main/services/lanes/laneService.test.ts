@@ -1774,7 +1774,7 @@ describe("laneService delete outside .daex/worktrees", () => {
 
       await service.deleteLeftoverWorktree("lane-external");
       expect(fs.existsSync(worktreePath)).toBe(false);
-      await expect(service.deleteLeftoverWorktree("lane-external")).rejects.toThrow(/no longer waiting/i);
+      await expect(service.deleteLeftoverWorktree("lane-external")).resolves.toEqual({ removed: false });
     } finally {
       db.close();
       fs.rmSync(worktreePath, { recursive: true, force: true });

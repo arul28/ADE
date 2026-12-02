@@ -41,6 +41,7 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/spawnMissionOwnership.ts`, `parentWakeBatcher.ts`, `childReportText.ts`, `childAncestry.ts`, `shared/sessionSpawnNesting.ts` | Spawns: who a child works for, parent wakes, child reports, orphaned children, Work filing. |
 | `main/services/chat/chatScheduledWorkScheduler.ts`, `claudeCliScheduledWork.ts`, `shared/chatScheduledWork.ts` | Durable scheduled work for chats and tracked Claude CLIs. |
 | `main/services/chat/chatAutoResumeCoordinator.ts`, `shared/chatAutoResume.ts` | Auto-resume after a usage limit. |
+| `main/services/chat/chatFallbackChainEngine.ts`, `shared/chatFallbackChain.ts`, `renderer/components/chat/fallbackChain/` | [Fallback chain per chat](#fallback-chain-per-chat): moves, returns, get/set; the chain's rules; the editor and the composer mark. |
 | `main/services/chat/chatWaitRegistry.ts`, `chatWebhookRegistry.ts` | Event-driven waits; chat webhooks. |
 | `main/services/chat/draftService.ts`, `draftDelivery.ts`, `draftScheduler.ts` | Drafts and scheduled sends ([doc](drafts-and-scheduled-send.md)). |
 | `main/services/chat/sessionNaming.ts`, `sessionMetadataService.ts`, `selfHostedModel.ts` | Titles, lane names, status lines; no automatic call on a self-hosted model. |
@@ -394,8 +395,9 @@ most every 5 s), never held.
 
 ## "An agent is using the browser"
 
-A pulsing globe (session card, header, Work tools tab, iOS Tools sheet) shows a
-chat driving the browser. Presence is derived from `built_in_browser.*` commands
+A pulsing globe (Work tools tab, iOS Tools sheet) shows a chat driving the
+browser; the session's row and header show a browser mark from the brain's
+record instead ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)). Presence is derived from `built_in_browser.*` commands
 that carry a chat, never announced (`builtInBrowserPresence.ts`): expires 20 s
 after the last command, held while recording or watched (10 min cap), cleared
 on tab close, capability revoke or login handoff. Desktop gets `agent-presence`
@@ -573,8 +575,9 @@ armed for restart.
 
 ### Auto-resume after a usage limit
 
-When a turn dies at a usage limit and the provider published a reset (only
-Claude's plan-quota snapshot and Codex's `account/rateLimits`),
+When a turn dies at a usage limit and the provider published a reset
+(Claude's plan-quota snapshot, Codex's `account/rateLimits`, and the reset
+Antigravity names in its turn outcome, `antigravityTurnOutcome.ts`),
 `chatAutoResumeCoordinator.ts` arms a one-shot at reset + 90 s
 (`source: "auto_resume_limit"`, id `auto-resume:<sessionId>`). Others show
 `no_reset`.
@@ -600,6 +603,165 @@ Claude's plan-quota snapshot and Codex's `account/rateLimits`),
 - User activity cancels only this row (sweep at both dispatch commit points),
   never a user's cron. After two arms against distinct resets: `Paused after 2
   tries`.
+
+### Fallback chain per chat
+
+A chat can carry `fallbackChain` (`shared/chatFallbackChain.ts`): an ordered
+list of backup models (at most 6) after the chat's own model. At a usage
+limit the same chat moves down to the next step that can run, keeping the
+conversation, and continues the interrupted task. It never asks and only goes
+down. A chat with no chain behaves exactly as before.
+
+**Triggers** (`fallbackChain.triggers`, `AgentChatFallbackTrigger`): which
+failures move it. `usage_limit` is always on; the person turns on
+`overloaded`, `model_unavailable`, `budget`, `access` (signed out, or the
+plan or account does not allow the model) and `cli_missing` per chain, in the
+editor's "Move on when…" section, `daex chat fallback set --on …`, or
+`chat.setFallbackChain`'s `triggers`. Absent means usage limits only, so a
+stored chain without the field behaves as before; a save without `triggers`
+keeps the chain's own (an older client can't turn them off). Unknown values
+are dropped. The view carries `supportedTriggers` (the host understands
+triggers) and `detectableTriggers` (what a provider in this chain can report).
+The CTO's old backup list migrates with every trigger on, since that is what
+it moved on.
+
+- **Failure hook:** the turn's error is read once, as every failed turn
+  already is (`turnFailureKind`: the runtime's category, then the error's
+  words), into `fallbackTriggerOfFailure` (`chatFallbackChainEngine.ts`;
+  Codex's typed `codexErrorInfo` first), the same classes the CTO's old
+  backup list moved on. The turn's `done` with `status: "failed"`
+  (`maybeMoveChainOnFailedTurn`) asks `onTurnFailed`, which queues the same
+  `kind: "chain"` move a limit does (same continue prompt, supersede, account
+  and permission guards) only when the chain has that trigger on and nothing
+  else owns the chat (a limit, an account move, a return, a cross-machine
+  move). A Stop is `interrupted`, a tool error does not fail the turn, and a
+  context overflow, a lost thread, a network blip or a busy thread is no
+  trigger. A non-limit failure has no reset: the model it left counts as
+  failed for 30 minutes (`limited[].failure`), so a step that fails the same
+  way is skipped and the chain cannot loop; a return is planned for then;
+  `end: "wait"` retries the chat's model in 30 minutes through the same
+  resume arm (`retryAtMs`); `end: "stop"` lets the chat go as a failed turn
+  does with no chain. Notice: `Codex GPT-6.2 failed (provider overloaded).
+  Continued on Claude Opus 5.`
+
+- **Hook:** `armUsageLimitAutoResume`, the one point every provider's
+  structured limit reaches. Rescue order: Smart balance's same-provider account
+  move first (keeps the model; a failed thread move falls to the chain instead
+  of a new chat), then the chain, then the chain's `end`. The move is a
+  `pendingUsageLimitMoves` entry of `kind: "chain"`: it waits for the limited
+  turn's `done` (2-minute guard), honours the cross-machine move lock, and runs
+  once per limit. A restart mid-wait keeps `fallbackChainState.pendingMove`
+  and runs it after hydration. A limit only the error's words name
+  (`turnUsageLimitByText`, no structured signal) moves every chat with a
+  chain too, whatever provider it is on.
+- **The move** (`chatFallbackChainEngine.ts`) goes through the service's one
+  session update (MCP refusal, transcript replay on a provider change, runtime
+  teardown) with the chain's policy, which keeps the chain, lands a
+  cross-provider step on the step's account, and refuses once a newer save or
+  a model change overtook the move. A same-provider step on another account
+  runs the switch's own checks, then moves the thread (`moveChatToAccount`),
+  then switches the model, moving the thread back if that is refused. A move
+  overtaken after the switch leaves the new chain's state alone and sends no
+  continue; a failure after the switch never arms a resume of the model it
+  left. The held queue goes to the new model, else a continue
+  prompt; a compaction-only turn sends `/compact` on the same provider and
+  nothing on a new one. Notice: `Claude ran out. Continued on Codex GPT-6.2.`
+  with the step number and skipped steps in `detail`.
+- **Skipped steps** (kept in `fallbackChainState.lastMove.skipped`): unknown
+  model; provider not signed in / not installed here (runtime health, CLI
+  detection, Claude/Codex account sign-in); the switch refused; the same
+  model on the account that just hit the limit; a model this chat left on an
+  account at a limit whose reset (or 30 minutes) has not passed
+  (`fallbackChainState.limited`, per model). Another model on the same account
+  may run (Claude limits per model); if it is limited at once, the chain moves
+  further down on that limit. Steps only go down, so it cannot loop.
+- **Saved on a paused chat:** a non-empty chain saved while a limit is live
+  (`armed`, `paused`, `no_reset`, `opted_out`; no turn or move running) moves
+  the chat now and cancels the armed resume; with no step that can run, the
+  pause stays exactly as it was.
+- **Editing keeps the place:** a chat on a step the edited chain still lists
+  keeps `origin` and `returnAt` (dropped when return is turned off) at the
+  step's new index; it resets only when that step is gone.
+- **End:** `wait` arms today's auto-resume; `stop` records the limit as
+  `opted_out` (nothing armed; the person turns auto-resume on or switches).
+- **Return:** with `returnWhenReset`, the next send after the left model's
+  reset (30 minutes when unknown) starts on it again, only between turns and
+  never while a limit holds the chat. A person's account switch drops the
+  planned return.
+- **A model change by a person or an agent removes the chain:**
+  `updateSession` returns `fallbackChainRemoved` (the old chain), emits one
+  quiet notice, and `daex chat update --model … --text` prints the same line.
+  Effort-only updates, account switches, and the chain's own moves keep it.
+- Not on subagents, side chats (`fallbackChainUnsupportedReason`, the one
+  rule the host, the chat view and the session menu use), or provider CLIs
+  in a terminal. Don't continue does not stop the chain (as with Smart
+  balance); a `wait` end then records the limit as `opted_out`, as the
+  ordinary arm does.
+- **The CTO** carries a chain like any chat (its settings' Fallback chain
+  opens the same editor; the CTO chat shows the same mark). Its steps must be
+  on `CTO_LIVE_REDIRECT_PROVIDERS` (`fallbackStepProviderRefusal`: refused on
+  save, skipped at run time, `allowedStepProviders` filters the editor's
+  picker). A main-model change in CTO settings is a model change and removes
+  the chain (the page asks first); a thinking-level change, or one made while
+  the chain has the CTO on a step, keeps it. Making the step it is on the
+  main model keeps the thread there, drops that step (same model and account)
+  from the chain and starts the chain from the top. See the CTO doc for the
+  migration of its old backup list.
+- **Other machines:** a cross-machine move that keeps the model carries the
+  chain in the capsule (`fallbackChain`). A named account travels by its email
+  (`accountLabel`) and maps to the account with that email on the destination;
+  with none it points at a missing account (`missingFallbackAccountId`), so
+  the step skips there. A chat on a backup also carries its place
+  (`fallbackPlace`: the step, the model it left with that account's email,
+  the planned return), so it keeps going down and still goes back; the limits
+  it saw stay behind.
+- Named-account steps carry `accountLabel` (`providerAccountDisplayName`,
+  never the raw id), filled by the host when the chain is saved or arrives,
+  so clients need no lookup and keep no cache of account names.
+- Actions: `chat.getFallbackChain`, `chat.setFallbackChain` (mesh scope: an
+  agent's own chat by default; actor-stamped, so an agent's chain may not
+  name a step the agent could not switch the chat to itself under its
+  permission ceiling). Preload `agentChat.getFallbackChain` /
+  `setFallbackChain` take the chat's `pin`. CLI: `daex chat fallback
+  show|set|clear`. DAEX MCP: through the command tool (`chat fallback show`,
+  and `chat fallback [session]` with no verb, are read-only; `set` / `clear`
+  need full access).
+
+| Provider | Can fall from | Can fall to | Account rule |
+|---|---|---|---|
+| Claude | yes (`rate_limit_event`, result errors) | yes | account or most room |
+| Codex | yes (usage-limit error, `account/rateLimits`) | yes | account or most room |
+| Cursor | yes (SDK rate-limit / out-of-usage) | yes | no |
+| OpenCode | yes (`openCodeUsageLimit`, 429) | yes | no |
+| Copilot | yes (SDK `rate_limit`) | yes | no |
+| Droid | yes (thrown 429 / rate-limit, no reset) | yes | no |
+| Antigravity | yes (ACP turn outcome) | yes | no |
+| Pi, Muse | no structured signal | yes | no |
+| Qwen, Kimi, Grok, Devin | no usage-limit signal | yes | no |
+
+Other triggers by provider. Every provider's failed turn reaches
+`commitChatEvent` as an error event, and one classifier reads it:
+the runtime's category (`classifyProviderHostError`, agentChatService.ts
+~8523; auth at ~8612), the CLI decoration (`agent_cli_missing` /
+`agent_cli_auth`, ~25173, from `classifyAgentCliError`,
+`ade-cli/src/services/agentRegistry.ts:324`), then the error's words
+(`TEXT_KINDS`, `agentTurnProductAnalytics.ts`: permission/plan 504–509,
+budget 518, model 521, overloaded 524; plan refusals in
+`shared/providerAccountRefusal.ts`). So the text-read triggers work for any
+provider whose error says so; "words" below means only that.
+
+| Provider | overloaded | model_unavailable | budget | access | cli_missing |
+|---|---|---|---|---|---|
+| Claude | words (API 529 "Overloaded", 5xx in the result error) | words | words | sign-in category + words | yes (Claude Code executable not found) |
+| Codex | typed `serverOverloaded` / `internalServerError` / `policyCapacityUnavailable` (~47765, `CODEX_ERROR_TRIGGERS`) | typed `modelNotFound` | typed API spend limits | typed `unauthorized` + words | yes (app-server spawn) |
+| Cursor | SDK `network` kind refined by words (`cursorSdkEventMapper.ts:762`) | words | words | SDK `auth` kind | no (runs in DAEX's SDK worker) |
+| OpenCode | words | words | words | auth category (~33962) | yes (its server binary) |
+| Copilot | 5xx as `network`, refined by words (`copilotSdkEventMapper.ts:80`) | words | typed `quota` → budget | typed `authentication` / `authorization`; `policy` → plan | yes |
+| Droid | words (`droidSdkEventMapper.ts:592`) | words | words | words | yes |
+| Pi | words (`piSdkEventMapper.ts:194`) | words | words | `agent_cli_auth` (piSdkEventMapper.ts:387) | no (SDK worker) |
+| Muse | words | words | words | words | yes |
+| Qwen, Grok, Devin | words (ACP error, `emitAcpTurnFailure` ~39994) | words | words (Grok's 402 "run out of credits") | ACP auth match + words | yes |
+| Kimi, Antigravity | words (ACP) | words | words | plan refusal (`PLAN_WIDE_REFUSAL_LABELS`) + auth | yes |
 
 ### Goals
 
@@ -1660,7 +1822,8 @@ everything else declined) with a notice; elsewhere the card waits 5 min
 
 When Claude Code retries a refused turn on its fallback model with session scope
 (`system/model_refusal_fallback`), DAEX writes the fallback model to the session
-(`followClaudeRefusalFallbackModel`) and emits `session_meta_updated`.
+(`followClaudeRefusalFallbackModel`); the save sends the model notice
+(`session_meta_updated`).
 `scope: "local"` changes nothing; presets and stored credentials keep their
 model.
 

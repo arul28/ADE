@@ -374,6 +374,12 @@ const EXPECTED_OUTCOME_CODES: ReadonlySet<string> = new Set([
   // A GitHub read with no GitHub sign-in on this machine (no `gh` login, no
   // PAT); the repository picker tells the user to sign in.
   "github_not_connected",
+  // A launch the disk-pressure gate refused (`diskPressure.ts`): the drive is
+  // full, and the person frees space.
+  "disk_full",
+  // Lane sharing asked of a machine with no brain, or a brain without sync;
+  // the Lanes screen shows the reason (`laneShareModel.ts`).
+  "lane_share_no_runtime",
 ]);
 
 /**

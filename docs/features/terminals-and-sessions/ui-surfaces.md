@@ -143,6 +143,96 @@ output → summary → goal) and quiet facts. Rows never fade by state. Only
 - A card with `disabledReason` (lane being deleted) blocks selection, drag and menu.
 - Activity groups agents by the board's columns through `activityBoardColumn` (`shared/attention/activityBoardColumn.ts`); see [Desktop Activity](../sync-and-multi-device/push-notifications.md#desktop-activity).
 
+### Tool-use marks
+
+A row, the chat header and the CLI header show which tools the session is
+using: the iOS Simulator, the Android emulator, the desktop screen, App
+Control, the browser, the DAEX Cloud iPhone, and other machines it ran work on.
+All three draw `SessionToolUseMarks` from one field, `toolUse`, on the
+session's summary.
+
+- **One record per brain.** `sessionToolUseRecord.ts` notes a use as the
+  brain dispatches a tool action stamped with the caller's chat
+  (`adeRpcServer.ts`), and as `machines.call` sends shell, device, desktop or
+  App Control work to another machine (`multiProjectRpcServer.ts`, through the
+  bridge's `onSend`; it never starts a project that is not running). Either
+  way the mark shows while the call runs, a call that fails (or a status read
+  there with no copy) takes it back, and a use counts for the turn its call
+  began in, never a later one. Each tool's entry keeps its running calls'
+  own starts apart from the calls that worked, so overlapping calls give the
+  same marks in whatever order they start and end. Holds come from the services that own them:
+  device leases, the screen's input lease, the cloud iPhone's holder (the chat
+  that started the phone until a call reaches it).
+- **Live with no timer.** A mark is live while the session holds the tool, or
+  while the turn that used it runs (`isSessionToolUseLive`: held, or running or
+  waiting on the person, and used since the turn began). A client applies the
+  same rule to the row it has, so a finished turn darkens its marks with no
+  push. A read never deletes a use; a session's uses go when it ends (its row
+  left `running` and its turn does not run) or is deleted, and the record
+  keeps at most 500 sessions. An archived session shows none but keeps them.
+- **Pushes.** A use that adds a mark, or a hold taken or let go, pushes the row
+  (`sessionService.notifyChanged`) and the chat header (`session_meta_updated`
+  with `toolUse`). The cloud iPhone is the machine's, so its calls tell every
+  open project (`noteCloudPhoneHolderMayHaveMoved`), as does a keep-awake read
+  that finds the phone ended. The sync roster carries
+  each booted chat's `toolUse` and `currentTurnStartedAt` (`rosterBuilder.ts`),
+  so a phone's rows follow the marks between Work refreshes.
+- **Other machines and sleep.** A foreign row carries `toolUse` from its own
+  brain. A sleeping DAEX Cloud lane's saved summary has none, so it shows no
+  marks and the read never wakes it. A brain restart loses uses; holds come
+  back only when their claim survives.
+- **Fold.** A row shows three marks and the header five; the rest fold into
+  "+N" (the header's opens a menu with each one's action). The cloud iPhone
+  never folds.
+- **Cloud iPhone.** Its mark opens the phone's status sheet with "In use by
+  <chat> (<machine>)". The sheet reads the phone as it opens (a mark can show
+  before this window knows the phone): "Reading the phone…", then the phone,
+  "The phone is off.", or the read's error. A phone that ended shows Off and
+  why, with no Keep on or Stop. Near the window's bottom it hangs above its
+  mark. The top bar shows the phone only when no mark on screen
+  claims it (`useCloudPhoneMarkShown`, counted with an IntersectionObserver).
+  `cloudPhoneLive` is an account-owned cache.
+- **A wrong mark is worse than none.** Kimi, Grok, Devin and Antigravity chats
+  share one agent process per lane and login (`acpSessionPool.ts`), and a tool
+  call from that process carries the chat id of whichever chat started it. So
+  while two or more such chats of one provider are open on one lane, none of
+  them records uses or shows marks, holds included (`toolCallerIsAmbiguous`,
+  the record's caller guard; a host whose chat service has none, the headless
+  one, installs no guard, and a guard that throws is logged once and hides
+  nothing). Not supported for that case; a lone chat of
+  those providers gets its marks. Qwen and Pi run one process per chat. A Pi
+  chat whose activity scope does not resolve gets no chat id, so no mark.
+- **Glyphs.** A brand tool shows the real mark the tools pane ships
+  (`workToolBrandMarks.tsx`): Apple for a Mac, Android, Windows, Tux. The iOS
+  Simulator is the device picker's iPhone outline carrying the Apple mark
+  (`IosSimulatorMark`), so it never reads as the Mac. The cloud iPhone is a
+  phone with a cloud badge (`CloudIphoneMark`), the same mark in the top bar
+  and the tools pane's machine lists. App Control and the browser use the
+  pane's duotone icons. Rows draw them at the line's 13 px icon size.
+  The tooltip names the tool and what it is on: "iOS Simulator · iPhone 17
+  Pro" (the leased device, `target`), "Browser · Studio Mac".
+- **Older brains.** A brain from before the record sends no `toolUse`. Rows
+  then read its `remoteWorkActiveMachineKeys` and the chat header its
+  `remoteWork`, both under the turn rule, so it shows its other-machine marks
+  and no device marks (`sessionToolUseOf`), one per machine. A current brain
+  keeps sending `remoteWorkActiveMachineKeys` (every machine its marks name,
+  devices there included) so an older app keeps its badge.
+- **iPhone.** The Work row draws the same marks on line 1 (a compact row on
+  its one line)
+  (`apps/ios/ADE/Views/Work/WorkSessionToolUseMarks.swift`, same order, fold and
+  liveness rule) and says them in its VoiceOver label. It uses the same marks:
+  `apple.logo` for a Mac, an `iphone` carrying `apple.logo` for the simulator,
+  an `iphone` with a `cloud.fill` badge for the cloud iPhone, and the
+  desktop's Android, Windows and Tux paths as the `AndroidLogo`, `WindowsLogo`
+  and `LinuxLogo` assets. The marks and turn start
+  have no database column, so `SyncService.sessionToolUseOverlay` keeps them
+  from the last Work list, as it keeps `parentIdentityKey`, and each roster
+  delta updates its chats' entries and reloads the Work list
+  (`applyRosterToolUse`, `workProjectionRevision`). A list the phone cannot
+  read clears that chat's marks, and a Work list asked for before a chat's
+  roster update never writes over it. The phone's price sheet
+  uses the same reason as desktop: "Full price until the next message or reply in its chat".
+
 ## Work view: `WorkViewArea.tsx`
 
 No session tabs: one `SessionSurface`, a grid (`WorkGridView`), or the draft.

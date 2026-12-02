@@ -17,6 +17,10 @@ import {
 import { ClaudeLoginPromptButton } from "../work/ClaudeLoginPromptButton";
 import { shouldShowClaudeCliLoginPrompt } from "../../lib/claudeAuthPrompt";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
+import type { WorkSidebarTab } from "../../state/appStore";
+import { THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
+import { SessionToolUseMarks } from "./SessionToolUseMarks";
+import { sessionToolUseOf } from "../../../shared/chatRemoteWork";
 
 type SessionMouseHandler = (
   session: TerminalSessionSummary,
@@ -195,6 +199,7 @@ export function CliSessionWorkSurfaceHeader({
   runtimePin = null,
   prBadgeOnly = false,
   leadingTrailingAction,
+  onOpenTool,
 }: {
   session: TerminalSessionSummary;
   lanes: LaneSummary[];
@@ -216,7 +221,10 @@ export function CliSessionWorkSurfaceHeader({
   prBadgeOnly?: boolean;
   /** Drawn first among the trailing actions (a running CLI's input-box toggle). */
   leadingTrailingAction?: ReactNode;
+  /** A tool mark's click: opens that tool in the tools pane. */
+  onOpenTool?: (tab: WorkSidebarTab) => void;
 }) {
+  const cliToolUse = sessionToolUseOf(session, "row");
   const navigate = useNavigate();
   const lane = lanes.find((entry) => entry.id === session.laneId) ?? null;
   const laneAccent = getLaneAccent(lane, 0);
@@ -268,6 +276,13 @@ export function CliSessionWorkSurfaceHeader({
       toolsPaneOpen={toolsPaneOpen}
       trailingActions={
         <>
+          {/* The tools this CLI session's agent uses now, from its own record. */}
+          <SessionToolUseMarks
+            session={cliToolUse?.length ? { ...session, toolUse: [...cliToolUse], title: primarySessionLabel(session) } : null}
+            variant="header"
+            machineName={runtimePin?.kind === "remote" ? runtimePin.runtimeName : THIS_MACHINE_NAME}
+            onOpenTool={onOpenTool}
+          />
           {leadingTrailingAction}
           <ClaudeLoginHeaderAction session={session} runtimePin={runtimePin} />
           <SessionCloudLaneButton session={session} runtimePin={runtimePin} />

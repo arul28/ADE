@@ -236,13 +236,22 @@ export class PinnedToolNotReadyError extends Error {
   readonly tool: string;
   readonly state: PinnedToolState;
   readonly errorKind: ToolErrorKind | null;
+  /** A failed download's HTTP status, when the server answered one. */
+  readonly httpStatus: number | null;
 
   constructor(tool: string, label: string, status: PinnedToolStatus) {
-    super(pinnedToolBlocker(label, status) ?? `${BRAND.NAME} could not start ${label} on this machine.`);
+    // The download's own error goes along as the cause, so a report shows
+    // what failed (an HTTP status, a DNS miss), not only "the download failed".
+    super(
+      pinnedToolBlocker(label, status) ?? `${BRAND.NAME} could not start ${label} on this machine.`,
+      status.state === "failed" && status.error ? { cause: new Error(status.error) } : undefined,
+    );
     this.name = "PinnedToolNotReadyError";
     this.tool = tool;
     this.state = status.state;
     this.errorKind = status.errorKind;
+    const httpStatus = /\bHTTP (\d{3})\b/.exec(status.error ?? "")?.[1];
+    this.httpStatus = httpStatus ? Number(httpStatus) : null;
     // Not downloaded yet, still downloading (here, or by another ADE holding
     // the install lock), or not built for this machine's platform: the
     // machine's state, which the message names. A failed
@@ -254,6 +263,11 @@ export class PinnedToolNotReadyError extends Error {
       || (status.state === "unavailable" && status.errorKind === "unsupported-target");
     if (machineState) {
       markExpected(this, "environment");
+    } else if (status.state === "failed" && status.errorKind === "network" && this.httpStatus === null) {
+      // No answer from the download server (offline, DNS, a cut or slow
+      // connection): this machine's network, a log and not an issue. A server
+      // that answered with a status (a missing file) stays an issue.
+      markExpected(this, "network");
     }
   }
 }

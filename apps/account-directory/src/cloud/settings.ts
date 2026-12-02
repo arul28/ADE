@@ -35,6 +35,18 @@ export const CLOUD_SETTINGS = {
    */
   gravity_inference: ["off", "testers", "all"],
   /**
+   * DAEX Free Models' paid fallback (`freeModelsFallback.ts`): at `on`, a call
+   * Gravity's capacity refused goes to a second upstream DAEX pays for; at
+   * `only`, every call the fallback serves goes there first and Gravity is
+   * asked only when it can't take one. Held under `FREE_MODELS_FALLBACK`, and
+   * off without `OPENROUTER_FREE_MODELS_KEY`.
+   */
+  free_models_fallback: ["off", "on", "only"],
+  /** The fallback's spend a UTC day for every account together, in dollars. The first value is the start (20). */
+  free_models_fallback_daily_usd: ["20", "5", "10", "40", "80"],
+  /** The fallback's spend a UTC day for one account, in dollars. The first value is the start (5). */
+  free_models_fallback_account_daily_usd: ["5", "1", "2", "10", "20"],
+  /**
    * Pricing v3 (`adPrice.ts`): the ad price, the credit scale of 10, the
    * iPhone at 5 credits a minute and ads on every plan. `testers` reaches the
    * accounts in `cloud_sponsored_testers`. Held under `PRICING_V3` (unset or

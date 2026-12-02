@@ -181,8 +181,11 @@ enum SessionReplay {
   }
 
   /// Shipped builds record; a developer run from Xcode or a simulator only
-  /// with `ADE_POSTHOG_REPLAY_DEV=1`, like Sentry's `ADE_SENTRY_DEV`.
+  /// with `ADE_POSTHOG_REPLAY_DEV=1`, like Sentry's `ADE_SENTRY_DEV`. Apple's
+  /// review farm (`ADEAnalyticsReviewContext`) is never recorded: its signed-out
+  /// sessions filled most recordings. Other signed-out sessions still record.
   private static func isAllowedForThisBuild() -> Bool {
+    guard ADEAnalyticsReviewContext.current == nil else { return false }
     #if DEBUG
     let isDevelopmentRun = true
     #elseif targetEnvironment(simulator)

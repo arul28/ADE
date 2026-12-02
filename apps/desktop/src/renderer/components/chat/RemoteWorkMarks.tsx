@@ -1,58 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Stop } from "@phosphor-icons/react";
-import type { AgentChatRemoteWorkUse, AgentChatSessionSummary } from "../../../shared/types/chat";
+import type { AgentChatRemoteWorkUse } from "../../../shared/types/chat";
 import type { ChatTerminalSession } from "../../../shared/types/sessions";
-import { activeRemoteWork, remoteWorkUseKey } from "../../../shared/chatRemoteWork";
 import { listRemoteWorkShells, useRemoteWorkPinResolver } from "../../lib/remoteWorkPins";
 import { showToast } from "../app/toast/toastStore";
-import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { cn } from "../ui/cn";
-import { MENU_ITEM_CLASS, MENU_LABEL_CLASS, MENU_MIN_WIDTH_CLASS, MENU_SCROLL_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
-import { WORK_HEADER_ICON_BUTTON_CLASS } from "../work/WorkHeaderPaneToggles";
+import { MENU_ITEM_CLASS, MENU_LABEL_CLASS } from "../ui/paneMenuTokens";
 import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
-/*
- * Where a chat's work on another machine shows (`ade shell start --machine`,
- * `ade apple … --machine`): the chat header's mark with its commands, and the
- * session card's mark.
- */
-
 /**
- * One mark in the chat header while the chat runs commands on another
- * machine: that machine's logo. A click lists those commands, each with Stop.
+ * One machine a chat runs commands on (`ade shell start --machine`), as the
+ * menu of its header mark lists it (`SessionToolUseMarks`): the machine, then
+ * each command there with Stop.
  */
-export function RemoteWorkHeaderButton({ session }: { session: AgentChatSessionSummary | null | undefined }) {
-  const uses = activeRemoteWork(session);
-  const anchorRef = useRef<HTMLButtonElement | null>(null);
-  const [open, setOpen] = useState(false);
-  if (!uses.length) return null;
-  const label = `Working on ${uses.map((use) => use.machineName).join(" and ")}`;
-  return (
-    <>
-      <button
-        ref={anchorRef}
-        type="button"
-        data-testid="remote-work-presence"
-        className={WORK_HEADER_ICON_BUTTON_CLASS}
-        title={label}
-        aria-label={label}
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <MachinePlatformLogo platform={uses[uses.length - 1]!.machinePlatform} size={16} weight="bold" fallback />
-      </button>
-      <AnchoredMenu open={open} anchorRef={anchorRef} onClose={() => setOpen(false)} placement="bottom-end" remeasureKey={uses.length}>
-        <div className={cn(MENU_SURFACE_CLASS, MENU_MIN_WIDTH_CLASS, MENU_SCROLL_CLASS, "max-w-[340px]")} role="menu">
-          {uses.map((use) => <RemoteWorkMachine key={remoteWorkUseKey(use)} use={use} active={open} />)}
-        </div>
-      </AnchoredMenu>
-    </>
-  );
-}
-
-function RemoteWorkMachine({ use, active }: { use: AgentChatRemoteWorkUse; active: boolean }) {
+export function RemoteWorkMachine({ use, active }: { use: AgentChatRemoteWorkUse; active: boolean }) {
   const resolvePin = useRemoteWorkPinResolver(active);
   const pin = useMemo(() => resolvePin(use), [resolvePin, use]);
   const pinKey = pin === "unreachable" ? null : pin.key;
@@ -112,16 +75,5 @@ function RemoteWorkMachine({ use, active }: { use: AgentChatRemoteWorkUse; activ
           </div>
         ))}
     </div>
-  );
-}
-
-/** The same mark on a session card: the machine logo, while the turn works there. */
-export function RemoteWorkBadge({ uses, size = 11 }: { uses: AgentChatRemoteWorkUse[] | null | undefined; size?: number }) {
-  if (!uses?.length) return null;
-  const label = `Working on ${uses.map((use) => use.machineName).join(" and ")}`;
-  return (
-    <span data-testid="remote-work-badge" role="img" title={label} aria-label={label} className="inline-flex shrink-0 items-center justify-center text-muted-fg/80">
-      <MachinePlatformLogo platform={uses[uses.length - 1]!.machinePlatform} size={size} weight="bold" fallback />
-    </span>
   );
 }

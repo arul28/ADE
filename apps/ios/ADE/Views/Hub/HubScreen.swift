@@ -88,6 +88,8 @@ struct HubScreen: View {
   /// Folders on reachable computers that are not account projects, one
   /// section per computer ("Only on <computer>").
   @State var localSections: [HubLocalSectionModel] = []
+  /// The search over the project list: names and `owner/name`, never paths.
+  @State var projectSearch = ""
   /// Card id -> the line under a local folder's name.
   @State var gitHubIdentityByCard: [String: String] = [:]
   /// Second folders of a project another card shows. Not listed; their
@@ -328,12 +330,18 @@ struct HubScreen: View {
 
   private func openCreated(_ created: HubCreatedChat) {
     dismissToast()
-    guard let project = syncService.projects.first(where: { $0.id == created.projectId }) else { return }
     let chat = RemoteRosterChat(
       id: created.sessionId, laneId: "", chatSessionId: nil, title: nil, provider: created.provider, model: nil,
       toolType: created.stubToolType,
       status: .running, awaitingInput: nil, pinned: nil, archived: nil, lastActivityAt: nil, preview: nil
     )
+    // A chat on another machine (a cloud lane's computer) opens through that machine.
+    if let machineKey = created.machineKey {
+      guard let project = machineFleet.machine(for: machineKey)?.projects.first(where: { $0.projectId == created.projectId }) else { return }
+      openChatTarget = HubChatTarget(project: project.asRemoteMachineProjectSummary, lane: nil, chat: chat, machineKey: machineKey)
+      return
+    }
+    guard let project = syncService.projects.first(where: { $0.id == created.projectId }) else { return }
     openChatTarget = HubChatTarget(project: project, lane: nil, chat: chat)
   }
 
@@ -645,6 +653,10 @@ struct HubScreen: View {
         onShowHidden: { hiddenList.show($0) }
       )
     }
+    if !selecting, !hubProjectPresentations.isEmpty || !localSections.isEmpty {
+      WorkInlineSearchField(text: $projectSearch, prompt: "Search projects")
+        .accessibilityIdentifier("hub-project-search")
+    }
     if hubProjectPresentations.isEmpty, hiddenEntries.contains(where: { $0.computerKey == nil }) {
       // Every project is hidden on this phone: say so, not "no projects".
       Text("Every project is hidden on this iPhone. Use \u{201C}hidden\u{201D} above to show them again.")
@@ -660,6 +672,15 @@ struct HubScreen: View {
         onConnectComputer: { syncService.presentSettings(.machines) },
         onAddProject: { addProjectSheetPresented = true }
       )
+    } else if filteredHubProjectPresentations.isEmpty, hubSearching {
+      if filteredLocalSections.isEmpty {
+        Text("Nothing matches \u{201C}\(projectSearch.trimmingCharacters(in: .whitespaces))\u{201D}. The search looks at project names and repositories.")
+          .font(.system(size: 13))
+          .foregroundStyle(ADEColor.textMuted)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 2)
+          .padding(.vertical, 8)
+      }
     } else if filteredHubProjectPresentations.isEmpty {
       HubRosterFilterEmptyState(filter: effectiveRosterFilter)
     } else {
@@ -672,6 +693,7 @@ struct HubScreen: View {
     ForEach(filteredLocalSections) { section in
       HubLocalFolderSection(
         computerName: section.computerName,
+        searching: hubSearching,
         presentations: section.presentations,
         gitHubIdentities: gitHubIdentityByCard,
         selectedIds: selecting ? selectedIds : nil,
@@ -1101,9 +1123,19 @@ struct HubScreen: View {
     return duplicatePresentations.filter { accountJoin.duplicateCardIds[$0.project.id].map(shown.contains) ?? false }
   }
 
+  /// A search is typed: the lists show only what matches it.
+  var hubSearching: Bool { !projectSearch.trimmingCharacters(in: .whitespaces).isEmpty }
+
+  /// A card matches the search by its name or its `owner/name`.
+  func hubCardMatchesSearch(_ project: MobileProjectSummary) -> Bool {
+    let accountId = accountJoin.accountIdByCardId[project.id] ?? accountOnlyProjects[project.id]?.id
+    return hubProjectMatchesSearch(projectSearch, name: project.displayName, address: hubTileSubtitle(project, accountId: accountId))
+  }
+
   var filteredHubProjectPresentations: [HubProjectPresentation] {
     let filter = effectiveRosterFilter
-    return hubProjectPresentations.compactMap { tile in
+    let searched = hubSearching ? hubProjectPresentations.filter { hubCardMatchesSearch($0.project) } : hubProjectPresentations
+    return searched.compactMap { tile in
       if let shown = hubProjectPresentation(tile, matching: filter) { return shown }
       // A second folder of the project, folded into this tile, matches: the
       // tile stays. Its chats open from the agent page, on their own folder.
@@ -1118,7 +1150,9 @@ struct HubScreen: View {
   /// matching folder is left out.
   var filteredLocalSections: [HubLocalSectionModel] {
     localSections.compactMap { section in
-      let shown = section.presentations.compactMap { hubProjectPresentation($0, matching: effectiveRosterFilter) }
+      let shown = section.presentations
+        .filter { !hubSearching || hubProjectMatchesSearch(projectSearch, name: $0.project.displayName, address: gitHubIdentityByCard[$0.project.id]) }
+        .compactMap { hubProjectPresentation($0, matching: effectiveRosterFilter) }
       guard !shown.isEmpty else { return nil }
       return HubLocalSectionModel(computerKey: section.computerKey, computerName: section.computerName, presentations: shown)
     }
@@ -1349,6 +1383,8 @@ struct HubScreen: View {
         hiddenMatched.append(HubHiddenEntry(key: hubHiddenAccountKey(project.id), name: project.name, computerKey: nil))
       }
       for presentation in pass.localPresentations {
+        // A throwaway folder in a temp location is no project anyone returns to.
+        if hubIsSystemTempPath(presentation.project.rootPath) { continue }
         let keys = folderHiddenKeys(presentation.project.id)
         if let key = keys.sorted().first {
           // Listed while any computer that holds it is reachable, as the

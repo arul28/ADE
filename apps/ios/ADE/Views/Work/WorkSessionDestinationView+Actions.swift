@@ -114,6 +114,17 @@ extension WorkSessionDestinationView {
     syncThreadOverlays()
     sending = true
 
+    // A model picked during a turn goes to the chat now, before the message
+    // that starts the next turn, as the desktop's Send does. While a turn runs
+    // by either signal (the live hint can be ahead of the row), the pick stays
+    // held: writing it restarts the chat's runtime and stops that turn.
+    if !useSteer, liveTurnActiveHint != true, !(await writeHeldModelPickBeforeSend()) {
+      sending = false
+      WorkPendingUploadPreviewStore.shared.release(pendingUploadRefs)
+      localEchoMessages.removeAll { $0.id == echoId }
+      return false
+    }
+
     let attachmentRefs: [AgentChatFileRef]
     // A chat on a sleeping ADE Cloud computer: its files go to the account
     // with the held message (the computer has no live link to upload to).
@@ -184,6 +195,7 @@ extension WorkSessionDestinationView {
         }
       } else {
         do {
+          let carriedPick = sendsThroughCloudAccount ? heldModelPick(for: sessionId) : nil
           delivery = try await syncService.sendChatMessage(
             sessionId: sessionId,
             text: text,
@@ -191,8 +203,11 @@ extension WorkSessionDestinationView {
             includeThreadComments: includeThreadComments,
             compactFirst: compactFirst,
             cloudFiles: cloudFiles,
+            cloudPicks: carriedPick.map { cloudPicksForSend($0) },
             clientSendId: echoId
           )
+          // The queue (or the woken computer) took the picks with the message.
+          if let carriedPick, heldModelPick == carriedPick { heldModelPick = nil }
         } catch is CloudChatFilesNeedLiveLink {
           // A sleeping ADE Cloud chat with files whose computer runs an older
           // ADE with no queue: it was just woken. Upload the files over its
@@ -866,10 +881,50 @@ extension WorkSessionDestinationView {
     }
   }
 
-  /// True when the chat now runs on the model.
+  /// True when the chat now runs on the model, or holds it for the next send.
   @MainActor
   @discardableResult
-  func selectModel(_ modelId: String) async -> Bool {
+  func selectModel(_ modelId: String, provider pickedProvider: String? = nil) async -> Bool {
+    // A chat that reports to its parent never runs an ADE Free Model (the
+    // brain refuses the switch too): say why instead of holding a dead pick.
+    if workIsAdeFreeModel(modelId),
+       let summary = composerChatSummary,
+       workChatReportsToParent(spawnKind: summary.spawnKind, parentSessionId: summary.orchestrationParentSessionId) {
+      ADEHaptics.error()
+      errorMessage = workAdeFreeModelsReportingChatMessage
+      return false
+    }
+    let pickedProvider = pickedProvider.flatMap { nonEmptyTrimmed($0) }
+    if holdsModelPicks {
+      let current = composerChatSummary.map { $0.modelId ?? $0.model }
+      if workModelIdsEquivalent(modelId, current) {
+        // Back to the model the chat runs on: no model waits any more. A
+        // resting cloud chat keeps a level or Fast picked on its own.
+        if picksRideCloudSend, var pick = heldModelPick(for: sessionId), pick.reasoningEffort != nil || pick.fastMode != nil {
+          pick.modelId = nil
+          pick.provider = nil
+          heldModelPick = pick
+        } else {
+          heldModelPick = nil
+        }
+      } else {
+        heldModelPick = WorkHeldModelPick(sessionId: sessionId, modelId: modelId, provider: pickedProvider)
+      }
+      errorMessage = nil
+      if let summary = chatSummary {
+        WorkComposerPreferences.save(
+          provider: pickedProvider ?? workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider),
+          modelId: modelId,
+          runtimeMode: workInitialRuntimeMode(summary),
+          reasoningEffort: summary.reasoningEffort ?? "",
+          codexFastMode: summary.effectiveFastMode
+        )
+      }
+      ADEHaptics.light()
+      return true
+    }
+    // A pick made while no turn runs replaces any held one.
+    heldModelPick = nil
     do {
       _ = try await syncService.updateChatSession(sessionId: sessionId, modelId: modelId)
       await refreshChatStateAfterAction(forceRemote: true)
@@ -881,7 +936,7 @@ extension WorkSessionDestinationView {
       // mismatched provider/model pair the New Chat init does not reconcile.
       // Keep the independent composer settings when the model changes provider.
       if let summary = chatSummary {
-        let resolvedProvider = workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider)
+        let resolvedProvider = pickedProvider ?? workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider)
         WorkComposerPreferences.save(
           provider: resolvedProvider,
           modelId: modelId,
@@ -948,6 +1003,10 @@ extension WorkSessionDestinationView {
   @MainActor
   func selectReasoningEffort(_ effort: String) async {
     let trimmed = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+    if holdPick({ $0.reasoningEffort = trimmed }) {
+      ADEHaptics.light()
+      return
+    }
     do {
       _ = try await syncService.updateChatSession(sessionId: sessionId, reasoningEffort: trimmed)
       await refreshChatStateAfterAction(forceRemote: true)
@@ -995,6 +1054,10 @@ extension WorkSessionDestinationView {
   }
 
   func selectCodexFastMode(_ enabled: Bool) async -> Bool {
+    if holdPick({ $0.fastMode = enabled }) {
+      ADEHaptics.light()
+      return true
+    }
     do {
       _ = try await syncService.updateChatSession(sessionId: sessionId, codexFastMode: enabled)
       await refreshChatStateAfterAction(forceRemote: true)
@@ -1034,6 +1097,7 @@ extension WorkSessionDestinationView {
       || wire.droidPermissionMode != nil
       || wire.musePermissionMode != nil
       || wire.copilotPermissionMode != nil
+      || wire.devinPermissionMode != nil
       || wire.copilotContextTier != nil
       || wire.copilotAutoTier != nil
       || wire.cursorModeId != nil
@@ -1054,6 +1118,7 @@ extension WorkSessionDestinationView {
         copilotPermissionMode: wire.copilotPermissionMode,
         copilotContextTier: wire.copilotContextTier,
         copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId
       )
       await refreshChatStateAfterAction(forceRemote: true)
@@ -2407,3 +2472,4 @@ extension WorkSessionDestinationView {
     }
   }
 }
+

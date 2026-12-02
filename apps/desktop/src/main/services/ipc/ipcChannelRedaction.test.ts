@@ -60,6 +60,19 @@ describe("ipc channel redaction", () => {
     }
   });
 
+  // A phone's or a computer's name is text the person typed, sent as a plain
+  // string the generic guard does not catch, so the map is the only gate.
+  it.each([
+    { channel: IPC.accountRenameMachine, id: "machineKey" },
+    { channel: IPC.attentionRenameDevice, id: "deviceId" },
+  ])("redacts the name and id a rename carries on $channel", ({ channel, id }) => {
+    const [redacted] = redactIpcArgsForChannel(channel, [
+      { accountOwnerId: "owner-1", [id]: "id-not-for-logs", customName: "Not for logs" },
+    ]) as Array<Record<string, unknown>>;
+    expect(JSON.stringify(redacted)).not.toMatch(/not-for-logs|Not for logs/);
+    expect(redacted.accountOwnerId).toBe("owner-1");
+  });
+
   // A saved secret's value, or a `.env` import's entries, travel inside
   // `passwords.call`'s `args` under ordinary words (`value`, `entries`) the
   // generic field-name guard would not catch, so the map is the only gate.

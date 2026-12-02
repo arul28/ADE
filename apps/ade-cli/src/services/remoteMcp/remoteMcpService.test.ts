@@ -5,10 +5,11 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAccountSettingsStore, type AccountSettingsRelay } from "../account/accountSettingsStore";
 import { createAccountVaultStore, type AccountVaultRelay } from "../account/accountVaultStore";
 import type { RemoteMcpHttpRequest } from "./remoteMcpHttp";
+import { createRunSlots } from "./remoteMcpRunSlots";
 import { createRemoteMcpService } from "./remoteMcpService";
 
 /**
@@ -460,5 +461,46 @@ describe("ADE MCP across the account's computers", () => {
     const catalog = await mcp(mini, token, { method: "resources/read", params: { uri: "ade://commands" } });
     expect(catalog.body?.error?.message).toContain("reaches only Test Mac");
     expect((await mcp(mini, token, { method: "prompts/list" })).body?.result.prompts).toEqual([]);
+  });
+});
+
+describe("ADE MCP run slots", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("makes a call over a cap wait its turn, keeps an app inside its own share, and lets go of a call that waited too long", async () => {
+    vi.useFakeTimers();
+    const slots = createRunSlots({ max: 2, perConnection: 1, waitMs: 1_000, maxWaiters: 2 });
+    const settled = (taking: Promise<unknown>) => {
+      let done = false;
+      void taking.then(() => { done = true; });
+      return () => done;
+    };
+
+    expect(await slots.take("app-a")).toBeNull();
+    const secondOfA = slots.take("app-a");
+    expect(await slots.take("app-b")).toBeNull();
+    const firstOfC = slots.take("app-c");
+    // The line is full: refused at once, with the cap that is full.
+    expect(await slots.take("app-d")).toBe("machine");
+
+    // One slot comes free. App A waits first but still runs its one call, so app C gets it.
+    slots.release("app-b");
+    expect(await firstOfC).toBeNull();
+    const secondOfADone = settled(secondOfA);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(secondOfADone()).toBe(false);
+
+    // Past the wait the call is refused, and it holds nothing: both slots free up for others.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await secondOfA).not.toBeNull();
+    slots.release("app-a");
+    slots.release("app-c");
+    expect(await slots.take("app-a")).toBeNull();
+    expect(await slots.take("app-d")).toBeNull();
+    const overTheCap = slots.take("app-e");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await overTheCap).toBe("machine");
   });
 });

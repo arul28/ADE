@@ -39,6 +39,13 @@ export function useCloudMachineWakeInFlight(machineKey: string | null | undefine
   return useSyncExternalStore(subscribe, () => (machineKey ? listWakes.get(machineKey)?.state === "waking" : false));
 }
 
+/** How many wakes from a list run now, read once (the stuck-sidebar diagnostic in `workSidebarClickDiagnostics.ts`). */
+export function cloudMachineWakesInFlightNow(): number {
+  let count = 0;
+  for (const wake of listWakes.values()) if (wake.state === "waking") count += 1;
+  return count;
+}
+
 /** Why the last wake from a list of this ADE Cloud computer failed, or null. */
 export function useCloudMachineWakeFailure(machineKey: string | null | undefined): string | null {
   return useSyncExternalStore(subscribe, () => {

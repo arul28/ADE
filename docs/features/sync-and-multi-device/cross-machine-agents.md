@@ -10,6 +10,11 @@ and hear back when a child they started finishes. The words agents see
 
 - `apps/ade-cli/src/cliMachineTargeting.ts`, `cliChatLocate.ts`,
   `cliRemoteWork.ts` — CLI targeting, chat location, work-copy sends.
+- `apps/ade-cli/src/cliFlagValueVerbs.ts` — a read-only command typed with a
+  value flag before its subcommand (`chat --session <id> status`) is read
+  subcommand-first; targeting hands on that order, so it reaches the same
+  machine as the usual spelling. A command that changes anything is never
+  reordered.
 - `apps/ade-cli/src/services/account/machineBridge.ts`,
   `agentMachineBridge.ts` — brain-to-brain pools and `machines.call`.
 - `apps/desktop/src/main/services/remoteWork/` — `remoteWorkCopyService.ts`
@@ -110,8 +115,9 @@ survive between runs. A new copy waits up to 20 s, else answers
   copy as its lane (`remoteWorkLaneIdFor`), preferring one of the user's own free
   simulators; a device DAEX made is held while the copy exists.
 - **Where it shows.** The chat's brain records each forwarded shell and
-  simulator call in memory (`noteRemoteWork`); the chat header shows that
-  machine's logo with the commands and Stop. Settings › Machines lists copies
+  simulator call in memory (`noteRemoteWork`); the chat's row and header show
+  that machine's mark ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)),
+  whose menu lists the commands and Stop. Settings › Machines lists copies
   (`remote_work.list`, `remote_work.delete`).
 
 ## Choosing a machine for new work

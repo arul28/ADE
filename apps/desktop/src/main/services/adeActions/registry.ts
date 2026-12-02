@@ -19,6 +19,7 @@ import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../sh
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import type { IntegrationConnectRequestResult } from "../../../shared/integrationConnect";
 import type { AdeCardPayload } from "../../../shared/adeCard";
+import type { AgentChatSetFallbackChainArgs } from "../../../shared/chatFallbackChain";
 import { readImageFileAsDataUrl } from "../chat/imageAttachmentConverter";
 import { createAttachmentPartStore, type AttachmentPartArgs, type AttachmentPartStore } from "../chat/chatAttachmentParts";
 import { createHash } from "node:crypto";
@@ -379,6 +380,7 @@ import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/pro
 import { machineSecretTempFiles } from "../secrets/secretTempFiles";
 import { isClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { BRAND } from "../../../shared/brand";
+import { resolveAdeLayout } from "../../../shared/adeLayout";
 
 export { ADE_ACTION_DOMAIN_NAMES } from "./domains";
 export type { AdeActionDomain } from "./domains";
@@ -1741,6 +1743,29 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       return agentChatService.switchAccount({
         sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
         instanceId: requireNonEmptyString(record.instanceId, "instanceId"),
+      });
+    };
+  }
+  if (typeof base.getFallbackChain === "function") {
+    service.getFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.getFallbackChain");
+      return agentChatService.getFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+      });
+    };
+  }
+  if (typeof base.setFallbackChain === "function") {
+    service.setFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.setFallbackChain");
+      if (!("chain" in record)) {
+        throw new Error("chat.setFallbackChain needs { sessionId, chain } (chain: null clears it).");
+      }
+      // The runtime stamps `runtimeActor` (an agent's chain is checked
+      // against its permission ceiling); a caller-sent one never reaches here.
+      return agentChatService.setFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+        chain: (record.chain ?? null) as AgentChatSetFallbackChainArgs["chain"],
+        ...(record.runtimeActor ? { runtimeActor: record.runtimeActor as AgentChatSetFallbackChainArgs["runtimeActor"] } : {}),
       });
     };
   }
@@ -3911,6 +3936,22 @@ function buildLinearIssueTrackerDomainService(runtime: AdeRuntime): OpaqueServic
     async getIssuePickerData() {
       return await tracker.getIssuePickerData();
     },
+    // The pictures go into this project's cache on this machine, never a
+    // folder the caller names.
+    async fetchIssueImages(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      if (!issueId) throw new Error("fetchIssueImages requires issueId.");
+      const scope = actionArgs.scope === "issue" || actionArgs.scope === "comments" ? actionArgs.scope : "all";
+      return await tracker.fetchIssueImages({ issueId, scope, cacheDir: resolveAdeLayout(runtime.projectRoot).cacheDir });
+    },
+    async markIssueDuplicate(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      const duplicateOfId = typeof actionArgs.duplicateOfId === "string" ? actionArgs.duplicateOfId.trim() : "";
+      if (!issueId || !duplicateOfId) throw new Error("markIssueDuplicate requires issueId and duplicateOfId.");
+      return await tracker.markIssueDuplicate({ issueId, duplicateOfId });
+    },
   };
 }
 
@@ -4678,12 +4719,54 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
 }
 
 /**
+ * The chat that holds this brain's live cloud iPhone, or null (no phone call
+ * made the service yet, no live run, or no known chat). Read by every
+ * project's tool-use record (`sessionToolUseRecord.ts`): the chat id names a
+ * session of one of them.
+ */
+export function cloudPhoneHolder(): { chatSessionId: string; phoneId: string; since: string } | null {
+  return cloudPhoneServiceSingleton?.holder() ?? null;
+}
+
+/**
+ * The tool-use records of every open project, told when the cloud iPhone's
+ * holder may have moved. The phone is the machine's, so a call from one
+ * project's chat can take it from, or stop it under, another project's chat.
+ */
+const cloudPhoneHolderWatchers = new Set<() => void>();
+
+/** Calls `onChange` each time the cloud iPhone's holder may have moved. Answers the unwatch. */
+export function watchCloudPhoneHolder(onChange: () => void): () => void {
+  cloudPhoneHolderWatchers.add(onChange);
+  return () => cloudPhoneHolderWatchers.delete(onChange);
+}
+
+/** A cloud iPhone call ran: every open project checks which rows the holder moved off or onto. */
+export function noteCloudPhoneHolderMayHaveMoved(): void {
+  for (const onChange of cloudPhoneHolderWatchers) {
+    try {
+      onChange();
+    } catch (error) {
+      captureError(error, { level: "warning", tags: { area: "session_tool_use", step: "cloud_phone_holder_moved" }, fingerprint: ["session_tool_use", "cloud_phone_holder_moved"] });
+    }
+  }
+}
+
+/**
  * Whether this brain's live cloud iPhone keeps its cloud computer awake
  * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
  * once a minute. False with no read at all until a phone call made the service.
  */
-export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
-  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
+export async function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  const service = cloudPhoneServiceSingleton;
+  if (!service) return false;
+  const holderBefore = service.holder()?.chatSessionId ?? null;
+  try {
+    return await service.keepsComputerAwake();
+  } finally {
+    // Its read can find the phone ended and drop the run: the holder's mark goes with it.
+    if ((service.holder()?.chatSessionId ?? null) !== holderBefore) noteCloudPhoneHolderMayHaveMoved();
+  }
 }
 
 /**
@@ -4696,6 +4779,9 @@ const CLOUD_PHONE_EXPECTED_CODES: ReadonlySet<string> = new Set([
   "phone_credits_out", "phone_not_on_account", "phone_paused",
   "phone_not_running", "phone_running", "no_account", "declined", "bad_request", "out_path_outside_root",
   "device_build", "build_not_found", CLOUD_ACCESS_REFUSED,
+  // The phone can't do what was asked (`cloudPhoneLacks`), or this DAEX is too
+  // old to drive it: an answer with its own sentence, not a defect.
+  "phone_lacks", "phone_needs_update",
 ]);
 /** Waiting on a provider (its phone limit, the account's one build at a time, a slow call): a warning, not an error. */
 const CLOUD_PHONE_WARNING_CODES: ReadonlySet<string> = new Set([

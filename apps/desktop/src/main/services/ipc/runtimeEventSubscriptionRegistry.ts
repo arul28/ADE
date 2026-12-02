@@ -131,11 +131,14 @@ export function createRuntimeEventSubscriptionRegistry() {
   }
 
   function watchRuntimeEventSender(sender: WebContents): void {
-    if (watchedSenders.has(sender.id)) return;
-    watchedSenders.add(sender.id);
+    // Read the id now: on "destroyed" the WebContents is gone, and reading
+    // `sender.id` there throws "Object has been destroyed" in the main process.
+    const senderId = sender.id;
+    if (watchedSenders.has(senderId)) return;
+    watchedSenders.add(senderId);
     sender.once("destroyed", () => {
-      watchedSenders.delete(sender.id);
-      cleanupRuntimeEventSubscriptions(sender.id);
+      watchedSenders.delete(senderId);
+      cleanupRuntimeEventSubscriptions(senderId);
     });
   }
 

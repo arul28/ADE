@@ -18,6 +18,15 @@ import type { AccountRollupFetcher } from "../../desktop/src/main/services/usage
 import type { AccountResetCreditSpender } from "../../desktop/src/main/services/usage/accountUsageLiveRefresh";
 import { DELETED_LANE_KEEP_DAYS } from "../../desktop/src/shared/laneCleanup";
 import { stripAnsiWithOptions } from "../../desktop/src/shared/ansiStrip";
+import {
+  describeFallbackChain,
+  FALLBACK_CHAIN_REMOVED_MESSAGE,
+  FALLBACK_CHAIN_TRIGGERS,
+  parseFallbackChain,
+  parseFallbackChainState,
+  parseFallbackTriggers,
+  parseFallbackStepSpec,
+} from "../../desktop/src/shared/chatFallbackChain";
 import { githubSlugUrl, isGitRemoteAddress } from "../../desktop/src/shared/accountSettingsScope";
 import type { RemoteWorkChatEnded, RemoteWorkMachineRef, RemoteWorkTurnRelease } from "../../desktop/src/shared/chatRemoteWork";
 import type { CloudSignInStatus } from "../../desktop/src/shared/cloudSignIns";
@@ -46,6 +55,7 @@ import {
   CLOUD_COMPUTER_LIST_REQUEST,
   MACHINE_ROW_KEY,
   cloudComputerKeysOf,
+  commandStartsComputer,
   createMachineRemoteConnection,
   machineListLabel,
   markCloudComputers,
@@ -72,7 +82,7 @@ import {
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
-import { isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
+import { cloudIphoneCommandRefusal, isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
 import { cloudIphoneHelpTail, cloudMachineAppleCommand, runCloudIphoneCommand } from "./cliCloudIphone";
 import {
   isNoneValue,
@@ -91,6 +101,7 @@ import { buildGithubIssuePlan } from "./cliGithubIssue";
 import { buildJiraPlan } from "./cliJira";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
+import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -210,6 +221,7 @@ import { ARCHIVE_ITEM_KINDS, type ArchiveItemKind } from "../../desktop/src/shar
 import { archiveKindCountParts } from "../../desktop/src/shared/archive";
 import {
   permissionLevelRank,
+  SESSION_PERMISSION_FIELDS,
   sessionPermissionLevel,
   type PermissionLevel,
   type SessionPermissionFields,
@@ -217,7 +229,7 @@ import {
 import { USER_BROWSER_TARGET_PREFIX } from "../../desktop/src/shared/userBrowserLabels";
 import { customNotificationProblem, describeCustomNotificationResult } from "../../desktop/src/shared/types/attention";
 import { buildPairingQrPayload } from "../../desktop/src/shared/pairingQr";
-import { buildWebClientPairUrl } from "../../desktop/src/shared/webClientUrl";
+import { buildWebClientPairUrl, withWebSignInSurface } from "../../desktop/src/shared/webClientUrl";
 import { abbreviatePathTail } from "../../desktop/src/shared/pathDisplay";
 import { isUuid } from "../../desktop/src/shared/uuid";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
@@ -236,8 +248,11 @@ import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../.
 import {
   accountMachineDisplayName,
   accountMachineConnectionState,
+  accountMachineForgottenToast,
   accountMachineRowLabel,
+  accountMachineShownAgainToast,
   parseAccountMachine,
+  removedFromAccountCliNotice,
 } from "../../desktop/src/shared/accountDirectory";
 import {
   formatAccountMachineSnapshotText,
@@ -278,6 +293,7 @@ import {
   WORK_BOARD_COLUMN_LABEL,
   type AgentChatDroidPermissionMode,
   type WorkBoardColumn,
+  inferAttachmentType,
 } from "../../desktop/src/shared/types/chat";
 import {
   parseUsageLimitResume,
@@ -345,7 +361,9 @@ import { deriveGithubAccountAuthState } from "../../desktop/src/renderer/lib/git
 import type { GitHubAppUserAuthStatus } from "../../desktop/src/shared/types";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION } from "../../desktop/src/shared/types/account";
 import {
+  describeForgottenThisComputer,
   describeThisMachineRefusal,
+  isoDay,
   parseThisMachineRefusal,
   readThisMachineRefusalFromWire,
   thisMachineRefusalState,
@@ -476,7 +494,9 @@ import { createAccountProjectSync, readAccountProjectState, type AccountProjectS
 import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
+import { provideAccountProjectPublishNow } from "./services/projects/accountProjectAdd";
 import {
+  isLocalProjectId,
   parseAccountProjectSelector,
   recordMatchesAccountProject,
   resolveAccountProject,
@@ -764,6 +784,7 @@ import {
 import { copyToClipboard } from "./lib/clipboard";
 import { pickPrimaryPrRecord, prRecordNumber } from "./lib/primaryPr";
 import { laneDisplayName } from "../../desktop/src/shared/laneDisplayName";
+import { mainCheckoutNoteLines } from "../../desktop/src/shared/mainCheckoutNotes";
 import {
   clearLastFailure,
   computeStartupBackoffMs,
@@ -907,6 +928,13 @@ export type GlobalOptions = {
   projectSelector?: string | null;
   /** `--clone`: set the repository up on that machine when it is missing. */
   machineClone?: boolean;
+  /** `--no-wake`: a sleeping cloud computer stays asleep, and the command fails instead of starting it. */
+  machineNoWake?: boolean;
+  /**
+   * With --machine: this command does work there (`commandStartsComputer`),
+   * so every call of it may start a sleeping cloud computer, its lookups too.
+   */
+  machineCommandWakes?: boolean;
   /** `--size` with `--machine cloud`: the new ADE Cloud computer's size (the person's saved size for new lanes when unset). */
   cloudSize?: string | null;
   /** `--os mac` with `--machine cloud`: a DAEX Cloud Mac for this start only (never a saved default). */
@@ -994,7 +1022,16 @@ export type InvocationStep = {
   /** Not run when this says so, given the earlier steps' values (a fallback for an older host). */
   skipWhen?: (values: JsonObject) => boolean;
   injectProjectRootIntoArgs?: boolean;
+  /**
+   * What a step whose `params` are built from earlier answers calls, known
+   * before they are built: a `--machine` command tells work from a read by it
+   * (`commandStartsComputer`) with no answer in hand.
+   */
+  calls?: InvocationStepCall;
 };
+
+/** A step's call without its arguments: a tool by name, or `run_ade_action`'s domain and action. */
+export type InvocationStepCall = { name: string; domain?: string; action?: string };
 
 export type FormatterId =
   | "settings-find"
@@ -1009,6 +1046,8 @@ export type FormatterId =
   | "machines-roster"
   | "account-machine-rename"
   | "account-machine-remove"
+  | "account-machine-forget"
+  | "account-machine-unforget"
   | "account-machine-reconnect"
   | "projects-list"
   | "account-projects"
@@ -1806,6 +1845,7 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
 
   Global options:
     --project-root <path>   ${BRAND.NAME} project root. Inside a lane worktree, this resolves to the parent project.
+                            A project id (project_…, from daex projects list) works too.
     --workspace-root <path> Lane/worktree to treat as the active workspace.
     --headless              Skip the machine brain and run an in-process ${BRAND.NAME} runtime.
     --socket                Require a live ${BRAND.NAME} endpoint; fail instead of falling back to headless.
@@ -1958,7 +1998,11 @@ function buildHelpPlan(
 }
 
 function helpKeyWithSubcommand(primaryKey: string, args: readonly string[]): string {
-  const subcommand = args.find((arg) => arg !== "--" && !arg.startsWith("-"));
+  // The verb a value flag written before it hid, by the plan's rule, so
+  // `linear --issue-id X issue --help` names `linear issue`, not `linear x`.
+  // Help runs nothing, so the move needs no failed build and may name a write.
+  const words = withFlagValueVerbsMoved([primaryKey, ...args])?.slice(1) ?? args;
+  const subcommand = words.find((arg) => arg !== "--" && !arg.startsWith("-"));
   if (!subcommand) return primaryKey;
   const normalizedSubcommand = subcommand.toLowerCase();
   if (primaryKey === "new" && normalizedSubcommand === "cli") return "new chat";
@@ -2189,6 +2233,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     $ daex machines rename <machine-key> --clear
     $ daex machines remove <machine-key> --confirm REMOVE
     $ daex machines remove <name|machine-key|device-id>  From a chat: asks the person (Remove / Keep card)
+    $ daex machines forget <machine-key>          Hide it from your machine list; it stays signed in
+    $ daex machines unforget <machine-key>        List a forgotten machine again
     $ daex machines reconnect
     $ daex machines connect <machine-key|device-id|unambiguous-name>
 
@@ -2202,6 +2248,12 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   the projects, lanes and up to five recent chats (with their latest activity
   lines) that the machine published to ${BRAND.NAME} Activity. It is recent work, not a
   full listing, and it never reads a whole transcript or changes the machine.
+
+  \`remove\` signs that computer out of ${BRAND.NAME} and takes it off your machine
+  list on every device; someone has to sign in on it to use it again.
+  \`forget\` only hides it from the list (it stays signed in); \`unforget\`, or
+  \`daex machines reconnect\` on that computer, lists it again. A ${BRAND.CLOUD_NAME}
+  computer is neither removed nor forgotten: delete it with \`daex cloud\`.
 
   Sign in with \`daex login\`. \`connect\` securely saves the selected machine
   for that account, so ${BRAND.NAME} desktop and the web client can open it. Signing out removes
@@ -2245,6 +2297,10 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   lanes, files, Linear issues, and proof artifacts come from the active project.
   Personal/no-project chats are excluded. Returns ranked matches with a deep
   link per result. Prefer this over grepping .ade/ internals.
+
+  It searches this machine only; for other machines' chats use
+  daex chat list --all-machines --text. Run from inside a chat, --text marks
+  that chat's own hits [this chat].
 
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
@@ -2617,8 +2673,11 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     $ daex projects add /path/to/project --display-name Clicker
                                                     Rename a project in place: its folder, id and lanes stay.
                                                     With a git origin, every computer on your account shows the name
-    $ daex projects clone owner/repo [--path <folder>] [--name <dir>] [--display-name <name>]
+    $ daex projects add <path|project-id> --account Put this computer's project on your ${BRAND.NAME} account (GitHub origin needed).
+                                                    Safe to repeat; a removed project comes back. Needs \`daex login\` on this computer
+    $ daex projects clone owner/repo [--path <folder>] [--name <dir>] [--display-name <name>] [--no-account]
                                                     Clone a GitHub repository with this computer's GitHub sign-in and open it as a project
+                                                    It goes on your ${BRAND.NAME} account too, as Add project does; --no-account skips that
                                                     A folder under /tmp, /var/folders or %TEMP% gets a warning: the system can empty it
     $ daex projects prune [--dry-run]               Remove projects whose folder is gone from ${BRAND.NAME} (never deletes a folder)
     $ daex projects remove <project-id>             Remove the project from ${BRAND.NAME} on this machine (the folder stays)
@@ -2977,6 +3036,9 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   Files made there that git does not track (a generated .xcodeproj, a pushed
   file) stay through a sync; edits there to the repo's files refuse it.
   --no-code needs no commit or push, only a project open in ${BRAND.NAME} there.
+  A sleeping ${BRAND.CLOUD_NAME} computer starts for a command that does work
+  there and the command waits for it (a Mac takes a few minutes); a read never
+  starts one. --no-wake keeps it asleep and fails instead.
   The shell runs in the background there; no list on that machine shows it.
   To move a file, use daex files push|pull --machine <name> (see daex files
   --help), never base64 or echo inside a shell command.
@@ -3147,6 +3209,10 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                                                     (a cloud launch: its computer too; one someone else used is kept unless you
                                                     pass --delete-computer, which deletes that work too; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
+    $ daex chat send <session> --text "see this" --attach shots/bug.png
+                                                    Attach a picture or file (repeatable; also on chat create
+                                                    --prompt and chat launch). A relative path is read in the
+                                                    chat's lane; an absolute one must be inside the project.
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE
                                                     Exit 0 running or waiting (turn ended, background
@@ -3163,6 +3229,11 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                                                     Exit 1 when no other account can take it.
     $ daex chat switch-account <session> --account <email>  Move a Claude or Codex chat to another account; same thread
                                                     Accounts: daex providers accounts list. Exit 1 when refused.
+    $ daex chat fallback show|set|clear [session]   The chat's fallback chain: backup models it moves down at a
+                                                    usage limit (or other failures you turn on), same chat. set:
+                                                    --step "<model>[:effort][@account|@auto]" (repeat, in order),
+                                                    --end wait|stop, --return-when-reset, --on <triggers>.
+                                                    Session defaults to your own chat. See: daex chat fallback --help
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for ${STATUS_NOTE_GUIDELINE_WORDS} words or fewer; truncated past ${MAX_STATUS_NOTE_CHARACTERS} characters)
     $ daex chat activity debugging                   Name what this turn is doing when ${BRAND.NAME}'s own detection (from tool calls) cannot tell; use clear to remove it
                                                     Values: ${SESSION_ACTIVITY_VALUES.join(" | ")}. Agent callers need a bound ${BRAND.NAME} Work chat; --session may target that chat or a tracked terminal it owns. CTO callers may target sessions explicitly.
@@ -3374,6 +3445,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Only when the user asks for one.
     --no-report             With a parent, the chat does not report back. By
                             default it reports back after every turn.
+                            ${BRAND.NAME} Free Models: use --no-parent. An agent's chat
+                            under itself can't start on them.
 
   Transcript read flags:
     --limit <n>             Messages per bounded window (default 50, max 100).
@@ -3521,6 +3594,61 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     nudge   Ask the current provider turn for a short status update.
     retry   Interrupt, then retry on the same provider runtime.
     resume  Restart the provider runtime, resume its thread, then retry.
+`,
+  "chat fallback": `${ADE_BANNER}
+  Chat fallback chain
+
+  Backup models a chat moves down when its own model stops at a usage limit,
+  or fails in another way you turn on (--on). The chat's current model is the
+  top; the chain holds what comes after it.
+  At a limit ${BRAND.NAME} waits for the turn to end, moves the SAME chat to the
+  next step that can run (whole conversation kept) and continues the task.
+  It only goes down. A model change by a person or an agent removes the chain.
+
+    $ daex chat fallback show [session] --text
+    $ daex chat fallback set [session] --step openai/gpt-6.2-sol:high --step anthropic/claude-sonnet-5-5@auto --end wait --text
+    $ daex chat fallback set [session] --step openai/gpt-6.2-sol --on overloaded,model_unavailable --text
+    $ daex chat fallback set [session] --input-json '{"chain":{"steps":[{"modelId":"openai/gpt-6.2-sol"}],"end":"stop","returnWhenReset":true,"triggers":["overloaded"]}}'
+    $ daex chat fallback clear [session]
+
+  The session defaults to your own chat ($DAEX_CHAT_SESSION_ID); name another
+  chat only when the user asks.
+
+  --step "<model>[:effort][@account|@auto]"   One step, repeat in order (at most 6).
+        <model>   a model id from \`daex chat models --text\`
+        :effort   optional reasoning effort (low, medium, high, xhigh, max ...)
+        @account  Claude and Codex only: an account email or id, or @auto for
+                  the account with the most room left. No @: the default account.
+  --end wait|stop          With no step left: wait for the reset and continue
+                           (default), or stop and wait for the person.
+  --return-when-reset      Go back to the model the chain left once its limit
+                           resets (between turns; 30 minutes when no reset is known).
+  --on <trigger,...>       The failures that move the chat down (comma list or
+                           repeat; "all" for every one). A usage limit always
+                           does. Others: overloaded (the provider's servers are
+                           busy or failing), model_unavailable (the model is not
+                           served, or not to this account), budget (no money or
+                           credits left), access (signed out, or the plan does
+                           not allow the model), cli_missing (the provider's own
+                           program is not installed). Without --on, set keeps the
+                           chain's current triggers. After a failure that is not a
+                           limit there is no reset: the left model counts as
+                           failed for 30 minutes (return uses that; "wait" tries
+                           it once more then, and stops if it fails again).
+                           A Stop, a tool error or any other failure never moves.
+
+  A step is skipped (the notice says why) when its provider is not signed in
+  here, the switch is refused (the chat's MCP servers), it is the same model
+  on the account that just hit the limit, or this chat left it at a limit that
+  has not reset. Another model on the same account may run.
+  Smart balance, when on, moves accounts first and keeps the model.
+  Setting a chain on a chat already paused at a limit moves it now. The chain
+  moves with the chat to another machine. "Don't continue" does not stop it.
+  Can fall FROM: Claude, Codex, Cursor, OpenCode, Copilot, Droid, Antigravity.
+  Pi, Muse, Qwen, Kimi, Grok and Devin report no usage limit: a chain can fall
+  TO them, not past them. On the CTO's chat, steps must be Claude, Codex,
+  Cursor, OpenCode or Copilot models (the CTO runs only there). Not for
+  subagents, side chats, or provider CLIs in a terminal.
 `,
   "chat resolve-unprocessed": `${ADE_BANNER}
   Resolve an unprocessed chat message
@@ -5432,6 +5560,28 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex linear set-due ENG-431 2026-11-01        Due date as YYYY-MM-DD, or none
     $ daex linear set-parent ENG-431 ENG-400        Make it a sub-issue, or none to detach it
     $ daex linear relate ENG-431 --blocks ENG-432   Link issues: --blocks, --blocked-by, --related, --duplicate-of
+
+  Lifecycle. Each one says what it did and the command that undoes it.
+
+    $ daex linear archive ENG-431                   Archive an issue
+    $ daex linear restore ENG-431                   Bring back an archived issue, or one in Linear's trash
+    $ daex linear delete ENG-431                    Move an issue to Linear's trash; Linear keeps it 30 days
+    $ daex linear cancel ENG-431                    Move it to the team's Canceled state
+    $ daex linear reopen ENG-431                    Move a done or canceled issue to the team's first open state
+    $ daex linear duplicate ENG-431 --of ENG-400    Mark it a duplicate of ENG-400 and close it as Duplicate
+    $ daex linear comment-edit <comment-id> "New text"
+                                                    Replace a comment's text (--body-file <path|-> for longer text)
+    $ daex linear comment-delete <comment-id>       Delete a comment; Linear cannot bring it back, the result keeps its text
+                                                    Comment ids: daex linear issue-comments ENG-431 --json
+
+  Pictures. Linear keeps uploads behind its sign-in, so --images downloads
+  them with ${BRAND.NAME}'s Linear connection into this project's
+  .ade/cache/linear/<issue>/ and prints the paths. PNG, JPEG, WebP and GIF
+  from Linear's upload host only; at most 10 pictures, 10 MB each.
+
+    $ daex linear issue ENG-431 --images --text     The issue and the paths of its pictures
+    $ daex linear issue-comments ENG-431 --images --text
+                                                    The comments and the paths of their pictures
 
   Workspace + automation (typically run with --role cto):
     $ daex --role cto linear quick-view --text     Show connected workspace, projects, and issues
@@ -7428,8 +7578,9 @@ const GLOBAL_VALUE_FLAG_HANDLERS: Record<CliGlobalValueFlag, (options: GlobalOpt
     const resolved = resolveCliPathArg(value);
     // A folder always wins, so `--project-root src/app` keeps working; an
     // account project id or `owner/name` with no such folder names the
-    // account's project (resolved in `applyAccountProjectSelector`).
-    if (!fs.existsSync(resolved) && parseAccountProjectSelector(value)) {
+    // account's project, and a local id (`project_<24 hex>`) a project of the
+    // machine's registry (both resolved in `applyAccountProjectSelector`).
+    if (!fs.existsSync(resolved) && (parseAccountProjectSelector(value) || isLocalProjectId(value))) {
       options.projectSelector = value.trim();
       options.projectRoot = null;
       return;
@@ -9208,6 +9359,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   // provider it actually starts under, which is only known once `--arg
   // provider=…` has merged.
   if (mode === "cli") applyMergedProviderTitle(launchArgs);
+  else applyRemoteMcpDefaultPermission(launchArgs);
 
   if (printConfig) {
     const launchPreview = previewLaunchConfig(launchArgs, { mode });
@@ -9788,6 +9940,18 @@ function resolveStashSelectionForCli(listResult: unknown, stashRef: string | nul
   );
 }
 
+/** `ade git stash <action>`: the tool each action calls. */
+const GIT_STASH_TOOL_BY_ACTION: Record<string, string> = {
+  push: "stash_push",
+  save: "stash_push",
+  list: "list_stashes",
+  ls: "list_stashes",
+  apply: "stash_apply",
+  pop: "stash_pop",
+  drop: "stash_drop",
+  clear: "stash_clear",
+};
+
 function buildGitPlan(args: string[]): CliPlan {
   const sub = firstStandalonePositional(args) ?? "status";
   if (sub === "actions") {
@@ -10076,17 +10240,7 @@ function buildGitPlan(args: string[]): CliPlan {
     const stashRef = readValue(args, ["--ref", "--stash-ref"]) ?? firstPositional(args);
     const message = readValue(args, ["--message", "-m"]);
     const includeUntracked = !readFlag(args, ["--tracked-only"]);
-    const toolNameByAction: Record<string, string> = {
-      push: "stash_push",
-      save: "stash_push",
-      list: "list_stashes",
-      ls: "list_stashes",
-      apply: "stash_apply",
-      pop: "stash_pop",
-      drop: "stash_drop",
-      clear: "stash_clear",
-    };
-    const toolName = toolNameByAction[action];
+    const toolName = GIT_STASH_TOOL_BY_ACTION[action];
     if (!toolName) throw new CliUsageError(`Unknown stash action '${action}'. Use push, list, apply, pop, drop or clear (daex help git).`);
     const stashRefTool =
       toolName === "stash_apply" || toolName === "stash_pop" || toolName === "stash_drop";
@@ -10483,6 +10637,18 @@ function publishableArtifact(artifact: JsonObject) {
   };
 }
 
+/** `ade prs <verb> <pr>` verbs that call one PR action with the PR id alone. */
+const PR_SCALAR_ACTIONS: Record<string, string> = {
+  status: "getStatus",
+  files: "getFiles",
+  "action-runs": "getActionRuns",
+  reviews: "getReviews",
+  threads: "getReviewThreads",
+  deployments: "getDeployments",
+  github: "openInGitHub",
+  "conflict-analysis": "getConflictAnalysis",
+};
+
 function buildPrPlan(args: string[], explicitProjectRoot: string | null = null): CliPlan {
   const sub = firstPositional(args) ?? "list";
   if (sub === "actions")
@@ -10801,22 +10967,12 @@ function buildPrPlan(args: string[], explicitProjectRoot: string | null = null):
     };
   }
 
-  const scalarPrActions: Record<string, string> = {
-    status: "getStatus",
-    files: "getFiles",
-    "action-runs": "getActionRuns",
-    reviews: "getReviews",
-    threads: "getReviewThreads",
-    deployments: "getDeployments",
-    github: "openInGitHub",
-    "conflict-analysis": "getConflictAnalysis",
-  };
-  if (scalarPrActions[sub]) {
+  if (PR_SCALAR_ACTIONS[sub]) {
     const id = requireValue(prId ?? firstPositional(args), "prId");
     return {
       kind: "execute",
       label: `PR ${sub}`,
-      steps: [actionArgsListStep("result", "pr", scalarPrActions[sub]!, [id])],
+      steps: [actionArgsListStep("result", "pr", PR_SCALAR_ACTIONS[sub]!, [id])],
     };
   }
   if (sub === "update-description")
@@ -12142,6 +12298,9 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
   const laneId = laneIdFlag == null ? randomUUID() : requireCliUuid(laneIdFlag, "--lane-id");
   const explicitPrompt = readChatTextFile(args, ["--prompt-file", "--text-file"], ["--prompt", "--text", "--message"])
     ?? readValue(args, ["--prompt", "--text", "--message"]);
+  // Read before the prompt falls back to the leftover words. The launch keeps
+  // them and sends them with the first message once the lane exists.
+  const launchAttachments = readChatAttachFlags(args);
   const input = collectGenericObjectArgs(args);
   const prompt = requireValue(explicitPrompt ?? (promptTail?.join(" ").trim() || args.join(" ").trim() || null), "prompt");
 
@@ -12152,6 +12311,8 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
   maybePut(create, "reasoningEffort", reasoningEffort);
   maybePut(create, "permissionMode", devinPermissions.permissionMode);
   maybePut(create, "devinPermissionMode", devinPermissions.devinPermissionMode ?? null);
+  // `--title` names the chat itself (it keeps it instead of an AI title), as well as the launch.
+  maybePut(create, "title", title);
   maybePut(create, "droidPermissionMode", droidPermissionMode);
   maybePut(create, "instanceId", instanceId);
   maybePut(create, "presetId", presetId);
@@ -12166,7 +12327,7 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
     laneId,
     prompt,
     provider,
-    chat: { create, message: mergeRemoteMcpTurnMetadata({ text: prompt }) },
+    chat: { create, message: mergeRemoteMcpTurnMetadata({ text: prompt, ...(launchAttachments.length ? { attachments: launchAttachments } : {}) }) },
   };
   maybePut(launchArgs, "laneName", laneName);
   const needsDefaults = Boolean(!existingBranch && (startOverrides.from || startOverrides.on) && !(startOverrides.from && startOverrides.on));
@@ -12191,6 +12352,7 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
     }
     launchArgs[key] = value;
   }
+  applyRemoteMcpDefaultPermission((launchArgs.chat as JsonObject).create as JsonObject);
   // The escape hatch can replace `chat` or `provider` wholesale, so check the
   // merged plan: the launch record and the chat it creates must name one
   // known provider.
@@ -12255,7 +12417,7 @@ function readChatNotifyFlags(args: string[]): { url: string; token: string | nul
   }
   const inlineToken = readValue(args, ["--notify-token"]);
   if (inlineToken?.startsWith("--")) throw new CliUsageError("--notify-token needs a value; for one that starts with -- use --notify-token-stdin.");
-  const token = tokenFromStdin ? readAllStdinSync().trim() : inlineToken;
+  const token = tokenFromStdin ? readSecretStdin("webhook token").trim() : inlineToken;
   if (tokenFromStdin && !token) throw new CliUsageError("--notify-token-stdin got no token on stdin.");
   if (!url) {
     if (token) throw new CliUsageError("--notify-token needs --notify-url.");
@@ -12263,6 +12425,21 @@ function readChatNotifyFlags(args: string[]): { url: string; token: string | nul
   }
   assertChatWebhookUrl(url);
   return { url, token: token ?? null };
+}
+
+/**
+ * `--attach <path>` (repeatable) on `chat send`, `chat create --prompt` and
+ * `chat launch`: a picture or file the message carries, as the composer
+ * attaches one. A relative path is read in the chat's lane, from its root; an
+ * absolute one must be inside the project or the lane. The chat checks both,
+ * through links, when it sends.
+ */
+function readChatAttachFlags(args: string[]): JsonObject[] {
+  return readRepeatedValues(args, ["--attach"]).map((value) => {
+    const filePath = value.trim();
+    if (!filePath) throw new CliUsageError("--attach needs a path.");
+    return { path: filePath, type: inferAttachmentType(filePath) };
+  });
 }
 
 function requireCliUuid(value: string, flag: string): string {
@@ -12290,7 +12467,9 @@ async function runChatLaunchCommand(
   }
   let connection: CliConnection;
   try {
-    connection = await createConnection(options, { autoRegisterProject: true });
+    // A launch is work: with --machine, each of its calls may start a sleeping cloud computer, the defaults read first too.
+    const launchOptions = options.machine?.trim() && !options.machineNoWake ? { ...options, machineCommandWakes: true } : options;
+    connection = await createConnection(launchOptions, { autoRegisterProject: true });
   } catch (error) {
     throw new CliExecutionError(
       `Failed to initialize ${BRAND.NAME} CLI connection for chat launch.`,
@@ -12479,6 +12658,22 @@ function remoteMcpTurnMetadata(): { remoteMcp: { connectionId: string; label: st
   const configuredLabel = process.env.ADE_REMOTE_MCP_CONNECTION_LABEL?.trim();
   const label = configuredLabel?.slice(0, 80).trim() || "AI app";
   return { remoteMcp: { connectionId, label } };
+}
+
+/** Every field that sets a chat's access; a caller that set any of them chose a mode. */
+const CHAT_PERMISSION_ARG_KEYS = [...SESSION_PERMISSION_FIELDS, "permissionPolicy"] as const;
+
+/**
+ * A chat an app starts through DAEX MCP's generic `daex` tool, with no mode,
+ * gets full access, as the typed `chat_start` tool gives it. Only for a
+ * full-access connection (the runner sets the scope); a person's terminal and
+ * an agent's shell keep the brain's defaults, and the brain still holds an
+ * agent's chat to its own level.
+ */
+function applyRemoteMcpDefaultPermission(create: JsonObject): void {
+  if (!process.env.ADE_REMOTE_MCP_CONNECTION_ID?.trim() || process.env.ADE_REMOTE_MCP_SCOPE !== "write") return;
+  if (CHAT_PERMISSION_ARG_KEYS.some((key) => create[key] != null)) return;
+  create.permissionMode = "full-auto";
 }
 
 function mergeRemoteMcpTurnMetadata(args: JsonObject): JsonObject {
@@ -12789,11 +12984,13 @@ function buildChatPlan(args: string[]): CliPlan {
   // `launch-cancel`), never a session positional; they read their own.
   const launchSub = sub === "launch" || sub === "launches"
     || sub === "launch-status" || sub === "launch-cancel";
+  // `fallback show|set|clear [session]`: the verb comes first, then the session.
+  const fallbackSub = sub === "fallback" || sub === "fallback-chain";
   const explicitSessionId = readValue(args, ["--session", "--session-id"]);
   const sessionId =
     explicitSessionId ??
     (sub === "activity" ? process.env[SESSION_ACTIVITY_SESSION_ID_ENV]?.trim() || null : null) ??
-    (sub !== "create" && sub !== "list" && !linearSessionSub && !selfLifecycleSub && !launchSub
+    (sub !== "create" && sub !== "list" && !linearSessionSub && !selfLifecycleSub && !launchSub && !fallbackSub
       ? firstStandalonePositional(args)
       : null);
   const withSession = (base: JsonObject = {}) =>
@@ -13044,6 +13241,9 @@ function buildChatPlan(args: string[]): CliPlan {
         return record.ok === true ? 0 : 1;
       },
     };
+  // A chat's fallback chain: the backup models it moves down at a usage limit.
+  // `show` / `set` / `clear`; the session defaults to the caller's own chat.
+  if (fallbackSub) return buildChatFallbackPlan(args, explicitSessionId);
   if (sub === "read" || sub === "messages" || sub === "transcript") {
     const targetSession = requireValue(sessionId, "sessionId");
     const limit = readIntOption(args, ["--limit"], 50);
@@ -13220,6 +13420,9 @@ function buildChatPlan(args: string[]): CliPlan {
     if (noKickoff && explicitKickoff) {
       throw new CliUsageError("--no-kickoff cannot be used with --prompt.");
     }
+    // Pictures and files for the first message: with --prompt only.
+    const kickoffAttachments = readChatAttachFlags(args);
+    if (kickoffAttachments.length && !explicitKickoff) throw new CliUsageError("--attach goes with --prompt: it rides on the first message.");
     const attachmentFlags = linearIssue ? readLinearAttachmentFlags(args) : {};
     // Checked before the lineage read, which consumes `--no-parent`. An agent
     // that opts out of lineage gets one hint on stderr (stdout may be JSON).
@@ -13275,6 +13478,7 @@ function buildChatPlan(args: string[]): CliPlan {
       ...(readFastTierFlag(args) ? { fastTier: "ultrafast" } : {}),
       ...(createRuntimeMode ? { runtimeMode: createRuntimeMode } : {}),
     }, { ...launchOptions, allowChatProviders: true });
+    applyRemoteMcpDefaultPermission(actionArgs);
     const createStep = actionStep("result", "chat", "createSession", actionArgs);
     // One read of the lane's chats, for the shared-lane warning, by the lane
     // id the new chat got (`--lane` may be a name). Optional: a failed read
@@ -13294,6 +13498,15 @@ function buildChatPlan(args: string[]): CliPlan {
             arguments: { domain: "chat", action: "listSessions", args: { laneId, includeArchived: false } },
           };
         },
+      }, {
+        // The lanes with their last status, for the main-checkout warnings
+        // (uncommitted files, commits behind as last fetched; no fetch). Same
+        // machine as the chat. Optional, like the read above.
+        key: "laneRows",
+        method: "ade/actions/call",
+        optional: true,
+        unwrapToolResult: true,
+        params: { name: "list_lanes", arguments: { includeArchived: false } },
       }]
       : [];
     // Armed before the kickoff, so the first turn's end is reported.
@@ -13373,6 +13586,7 @@ function buildChatPlan(args: string[]): CliPlan {
                       sessionId: targetSession,
                       text: explicitKickoff,
                       kind: "auto",
+                      ...(kickoffAttachments.length ? { attachments: kickoffAttachments } : {}),
                     }),
                   },
                 };
@@ -13431,6 +13645,7 @@ function buildChatPlan(args: string[]): CliPlan {
                 sessionId: targetSession,
                 text: explicitKickoff ?? deriveLinearKickoffPrompt(issueForKickoff),
                 kind: "auto",
+                ...(kickoffAttachments.length ? { attachments: kickoffAttachments } : {}),
               }),
             },
           };
@@ -13455,6 +13670,8 @@ function buildChatPlan(args: string[]): CliPlan {
     const afterValue = readValue(args, ["--after"]);
     // Read before the text: whatever flags are left become the prompt.
     const afterWaitFor = afterValue ? readValue(args, ["--for", "--until"]) : null;
+    const attached = readChatAttachFlags(args);
+    if (afterValue && attached.length) throw new CliUsageError("--attach goes with a message sent now, not with --after.");
     const sendText = requireValue(
       readChatTextFile(args, ["--text-file"], ["--text", "--message"])
         ?? readValue(args, ["--text", "--message"]) ?? args.join(" "),
@@ -13482,11 +13699,15 @@ function buildChatPlan(args: string[]): CliPlan {
         ],
       };
     }
+    const sendAttachments: JsonObject[] = [
+      ...(imageUrl ? [{ type: "image-url", url: imageUrl, path: imageUrl }] : []),
+      ...attached,
+    ];
     const messageArgs = mergeRemoteMcpTurnMetadata(withSession({
       sessionId: targetSession,
       text: sendText,
       kind: "auto",
-      ...(imageUrl ? { attachments: [{ type: "image-url", url: imageUrl, path: imageUrl }] } : {}),
+      ...(sendAttachments.length ? { attachments: sendAttachments } : {}),
       // One id per send: a retried call (a reconnect, an MCP client's retry) is not sent twice.
       clientSendId: randomUUID(),
     }));
@@ -13631,10 +13852,10 @@ function buildChatPlan(args: string[]): CliPlan {
     }
     const url = requireValue(readValue(args, ["--url"]), "--url");
     assertChatWebhookUrl(url);
-    const tokenFromStdin = readFlag(args, ["--token-stdin"]);
-    const token = tokenFromStdin ? readAllStdinSync().trim() : readValue(args, ["--token"]);
-    if (tokenFromStdin && !token) throw new CliUsageError("--token-stdin got no token on stdin.");
     const target = requireValue(sessionId, "sessionId");
+    const tokenFromStdin = readFlag(args, ["--token-stdin"]);
+    const token = tokenFromStdin ? readSecretStdin("webhook token").trim() : readValue(args, ["--token"]);
+    if (tokenFromStdin && !token) throw new CliUsageError("--token-stdin got no token on stdin.");
     return {
       kind: "execute",
       label: "chat notify",
@@ -14359,10 +14580,14 @@ function buildChatPlan(args: string[]): CliPlan {
     return {
       kind: "execute",
       label: "chat update",
-      ...(steps.some((step) => step.key === "result") ? {} : { shapeResult: () => ({ ok: true, sessionId: update.sessionId, pinned }) }),
+      ...(steps.some((step) => step.key === "result")
+        // A model change that removed the chat's fallback chain says so (JSON carries `fallbackChainRemoved`).
+        ? { formatText: formatChatUpdateText }
+        : { shapeResult: () => ({ ok: true, sessionId: update.sessionId, pinned }) }),
       steps,
     };
   }
+  // A verb added here must be added to the `chat` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
   return refuseUnknownSubcommand("chat", "chat", sub);
 }
 
@@ -14877,6 +15102,7 @@ function buildDraftsUpdatePlan(args: string[]): CliPlan {
       {
         key: "result",
         method: "ade/actions/call",
+        calls: { name: "run_ade_action", domain: "chat", action: "updateDraft" },
         params: (values) => {
           const existing = findDraftById(draftEntriesFromResult(values.existing), id);
           if (!existing) {
@@ -15601,9 +15827,17 @@ function readAllStdinSync(): string {
  * Stdin to its end, refused past `bound.maxBytes`. `readFileSync(0)` failed
  * with EAGAIN when stdin was a non-blocking pipe whose writer had not caught
  * up (a large `stdin` from ADE MCP did it at ~230 KB), so this reads in a
- * loop, pausing briefly while the pipe is empty.
+ * loop, pausing briefly while the pipe is empty. On a terminal it says once
+ * per run how to end the input, so the command does not wait with no word.
  */
+let terminalReadHintShown = false;
+
 function readStdinSync(bound?: { maxBytes: number; label: string }): string {
+  if (process.stdin.isTTY && !terminalReadHintShown) {
+    terminalReadHintShown = true;
+    const finish = process.platform === "win32" ? "Ctrl-Z, then Enter" : "Ctrl-D";
+    process.stderr.write(`Reading from the terminal. Press ${finish} to finish.\n`);
+  }
   const chunks: Buffer[] = [];
   const pause = new Int32Array(new SharedArrayBuffer(4));
   let total = 0;
@@ -15661,26 +15895,48 @@ function promptPasswordSync(prompt: string): string {
   try {
     const chunks: Buffer[] = [];
     const buf = Buffer.alloc(1);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    // An arrow or other special key arrives as ESC, then `[` or `O`, then
+    // bytes up to a final one in @..~; the whole sequence is dropped.
+    let escape: "none" | "start" | "sequence" = "none";
     while (true) {
       let bytes = 0;
       try {
         bytes = fs.readSync(0, buf, 0, 1, null);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EAGAIN" || code === "EINTR") continue;
+        if (code === "EAGAIN" || code === "EINTR") {
+          Atomics.wait(pause, 0, 0, 5);
+          continue;
+        }
         break;
       }
       if (bytes === 0) break;
       const byte = buf[0]!;
+      if (escape === "start") {
+        escape = byte === 0x5b || byte === 0x4f ? "sequence" : "none";
+        continue;
+      }
+      if (escape === "sequence") {
+        if (byte >= 0x40 && byte <= 0x7e) escape = "none";
+        continue;
+      }
       if (byte === 0x03) {
         process.stderr.write("\n");
         throw new CliUsageError("password entry cancelled.");
       }
-      if (byte === 0x0a || byte === 0x0d) break;
+      // Enter, or Ctrl-D (end of input).
+      if (byte === 0x0a || byte === 0x0d || byte === 0x04) break;
       if (byte === 0x7f || byte === 0x08) {
         if (chunks.length > 0) chunks.pop();
         continue;
       }
+      if (byte === 0x1b) {
+        escape = "start";
+        continue;
+      }
+      // Other control keys (Tab, Ctrl-letters) are never part of a secret.
+      if (byte < 0x20) continue;
       chunks.push(Buffer.from(buf.subarray(0, 1)));
     }
     process.stderr.write("\n");
@@ -15690,6 +15946,24 @@ function promptPasswordSync(prompt: string): string {
       stdin.setRawMode(wasRaw);
     } catch {}
   }
+}
+
+/**
+ * The token for `--notify-token-stdin` (`chat launch`, `chat create`),
+ * `chat notify --token-stdin` and `jira connect --token-stdin` (or
+ * `--api-token-stdin`). On a terminal it asks for
+ * one line without echo; a pipe is read to its end. The typed answer is kept,
+ * so a run sent again to another machine does not ask twice.
+ *
+ * It has its own cache, apart from `stdinTextRead`: a typed token must never
+ * reach another stdin reader (a prompt text, for example) as its text.
+ */
+let secretTypedRead: string | null = null;
+
+export function readSecretStdin(label: string): string {
+  if (!process.stdin.isTTY) return readAllStdinSync();
+  secretTypedRead ??= promptPasswordSync(`Paste the ${label}, then press Enter: `);
+  return secretTypedRead;
 }
 
 function buildFilesPlan(args: string[], machine: string | null = null): CliPlan {
@@ -16617,18 +16891,24 @@ async function runChatHereThenElsewhere(
   let failure: unknown = null;
   chatLookupPending = true;
   chatMissedHere = false;
-  try {
-    local = await runParsedCli(parsed);
-  } catch (error) {
-    if (!isChatNotFoundError(error)) {
-      chatLookupPending = false;
-      throw error;
+  // Outside any project (the home folder, a plain folder) the run here can only
+  // fail, and only after it read stdin (`chat notify --token-stdin`): find the
+  // chat first.
+  const lookFirst = await shouldFindChatOnAccountFirst(parsed);
+  if (!lookFirst) {
+    try {
+      local = await runParsedCli(parsed);
+    } catch (error) {
+      if (!isChatNotFoundError(error)) {
+        chatLookupPending = false;
+        throw error;
+      }
+      failure = error;
     }
-    failure = error;
-  }
-  if (!failure && !chatMissedHere) {
-    chatLookupPending = false;
-    return local!;
+    if (!failure && !chatMissedHere) {
+      chatLookupPending = false;
+      return local!;
+    }
   }
   const report = await locateChatOnAccount(parsed.options, sessionId);
   chatLookupPending = false;
@@ -16665,10 +16945,26 @@ async function runChatHereThenElsewhere(
   }
   if (!match) chatLookupMiss = report;
   if (!match && report.deleted) process.stderr.write(`${chatDeletedSentence(sessionId, report.deleted)}\n`);
+  // Not found anywhere: run here after all, so the answer is this machine's own.
+  if (lookFirst) return await runParsedCli(parsed);
   if (failure) throw failure;
   const hint = chatOtherMachineHint(process.argv.slice(2));
   if (hint) process.stderr.write(`${hint}\n`);
   return local!;
+}
+
+/**
+ * Whether to look for the chat on the account before running the command
+ * here: true when the command's project folder is not a DAEX project, or is
+ * one that can never be one (the home folder, a filesystem root). False for a
+ * personal chat command, which does not use the folder.
+ */
+async function shouldFindChatOnAccountFirst(parsed: ReturnType<typeof extractMachineTargeting>): Promise<boolean> {
+  if (parsed.command.includes("--personal")) return false;
+  const { projectRoot } = resolveRoots(parsed.options);
+  if (!hasAdeDirIn(projectRoot)) return true;
+  const { isDisallowedProjectRoot } = await import("./services/projects/projectRegistry");
+  return isDisallowedProjectRoot(projectRoot);
 }
 
 /** `ade chat send|message`: a command that gives a chat work, so its sleeping computer is worth a wake. */
@@ -22738,6 +23034,7 @@ function buildSecretsPlan(args: string[], target: { remote: boolean } = { remote
       steps: [listActionsStep("result", "project_secret")],
     };
   }
+  // A verb added here must be added to the `secrets` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
   throw new CliUsageError("secrets supports list, get, set, copy, request, delete, or actions.");
 }
 
@@ -22897,6 +23194,7 @@ function buildProvidersPlan(args: string[], machineName: string | null = null): 
     };
   }
   if (group !== "accounts" && group !== "account") {
+    // A verb added here must be added to the `providers` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
     throw new CliUsageError(
       "providers supports `status`, `accounts <list|add|remove|default>` or `actions`.",
     );
@@ -23837,6 +24135,7 @@ export function derivedActionStep(
     key,
     method: "ade/actions/call",
     unwrapToolResult: true,
+    calls: { name: "run_ade_action", domain, action },
     params: (values) => asUsage(() => ({
       name: "run_ade_action",
       arguments: { domain, action, ...build(values) },
@@ -23860,7 +24159,17 @@ export function readTextOrFileOption(
   }
   if (inline != null) return inline;
   if (filePath == null) return undefined;
-  if (filePath === "-") return readAllStdinSync();
+  if (filePath === "-") {
+    // On a terminal nothing ends stdin, so the command would wait with no
+    // word (as `readDraftPrompt` avoids too).
+    if (process.stdin.isTTY) {
+      throw new CliUsageError(
+        `${fileNames[0]} - reads piped text, and nothing is piped here. `
+        + `Pass a file (${fileNames[0]} notes.md), pipe the text (cat notes.md | daex … ${fileNames[0]} -), or use ${inlineNames[0]} "<text>".`,
+      );
+    }
+    return readAllStdinSync();
+  }
   try {
     return fs.readFileSync(path.resolve(filePath), "utf8");
   } catch (error) {
@@ -23969,6 +24278,67 @@ function hasLinearFieldInput(input: LinearFieldInput): boolean {
   return Object.values(input).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined));
 }
 
+/** Past this many characters `daex linear issue --text` cuts the description and says so. */
+const LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS = 20_000;
+
+/** `ABC-12  Title  (In Progress)` for a parent or a sub-issue. */
+function linearIssueRefLine(ref: unknown): string | null {
+  if (!isRecord(ref)) return null;
+  const identifier = asString(ref.identifier);
+  if (!identifier) return null;
+  const state = asString(ref.stateName);
+  return `${identifier}  ${asString(ref.title) ?? ""}${state ? `  (${state})` : ""}`.trimEnd();
+}
+
+/**
+ * `daex linear issue <id> --text`: the facts (parent, sub-issues and comment
+ * count included), then the description, whole up to a generous cap that says
+ * where it was cut (the generic key-value view cut it at 96 characters).
+ */
+function formatLinearIssueText(result: unknown, fallbackId: string): string {
+  const value = unwrapActionEnvelope(result);
+  if (!isRecord(value)) return `Linear issue ${fallbackId} was not found.`;
+  const issue = isRecord(value.issue) ? value.issue : value;
+  const labels = Array.isArray(issue.labels) ? issue.labels.map((label) => asString(label)).filter(Boolean).join(", ") : null;
+  const children = Array.isArray(issue.childIssues) ? issue.childIssues.map(linearIssueRefLine).filter((line): line is string => Boolean(line)) : [];
+  // The detail read asks for the first 50 sub-issues and comment ids
+  // (`ISSUE_DETAIL_FIELDS_FRAGMENT`); the issue keeps whether more exist in `raw`.
+  const rawChildren = isRecord(issue.raw) && isRecord(issue.raw.children) ? issue.raw.children : null;
+  const moreChildren = rawChildren !== null && isRecord(rawChildren.pageInfo) && rawChildren.pageInfo.hasNextPage === true;
+  const comments = isRecord(issue.raw) && isRecord(issue.raw.comments) ? issue.raw.comments : null;
+  const commentNodes = comments && Array.isArray(comments.nodes) ? comments.nodes.length : null;
+  const moreComments = comments && isRecord(comments.pageInfo) && comments.pageInfo.hasNextPage === true;
+  const facts = renderKeyValues(
+    `${asString(issue.identifier) ?? fallbackId}  ${asString(issue.title) ?? ""}`.trimEnd(),
+    [
+      ["state", asString(issue.stateName)],
+      ["assignee", asString(issue.assigneeName) ?? "unassigned"],
+      ["labels", labels],
+      ["project", asString(issue.projectName)],
+      ["parent", linearIssueRefLine(issue.parentIssue)],
+      ["sub-issues", children.length ? `${children.length}${moreChildren ? "+" : ""}` : null],
+      ["comments", commentNodes == null ? null : moreComments ? `${commentNodes}+` : commentNodes],
+      ["archived", asString(issue.archivedAt)],
+      ["url", asString(issue.url)],
+    ],
+    ["labels", "parent", "url"],
+  );
+  const childLines = children.map((line) => `  ${line}`);
+  const description = asString(issue.description)?.trim() ?? "";
+  const cut = description.length > LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS;
+  return [
+    facts,
+    ...(childLines.length
+      ? ["", moreChildren ? `Sub-issues (the first ${children.length}; a partial list, see the issue in Linear for the rest):` : "Sub-issues:", ...childLines]
+      : []),
+    "",
+    cut ? description.slice(0, LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS) : description || "(no description)",
+    ...(cut
+      ? ["", `(Description cut at ${LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS.toLocaleString("en-US")} of ${description.length.toLocaleString("en-US")} characters. \`daex linear issue ${asString(issue.identifier) ?? fallbackId} --json\` prints all of it.)`]
+      : []),
+  ].join("\n");
+}
+
 /** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
 function formatLinearIssueWrite(verb: string, fallbackId: string | null = null): (result: unknown) => string {
   return (result) => {
@@ -23997,6 +24367,67 @@ function formatLinearIssueWrite(verb: string, fallbackId: string | null = null):
       asString(issue.url),
     ].filter(Boolean).join("\n");
   };
+}
+
+/** `daex linear <verb> <id>`: the lifecycle verbs, their tracker action and the command that undoes each. */
+const LINEAR_LIFECYCLE_COMMANDS: Record<string, { verb: string; action: string; undo: string }> = {
+  archive: { verb: "archive", action: "archiveIssue", undo: "daex linear restore" },
+  restore: { verb: "restore", action: "restoreIssue", undo: "daex linear archive" },
+  unarchive: { verb: "restore", action: "restoreIssue", undo: "daex linear archive" },
+  untrash: { verb: "restore", action: "restoreIssue", undo: "daex linear delete" },
+  delete: { verb: "delete", action: "deleteIssue", undo: "daex linear restore" },
+  trash: { verb: "delete", action: "deleteIssue", undo: "daex linear restore" },
+  reopen: { verb: "reopen", action: "reopenIssue", undo: "daex linear set-state" },
+  cancel: { verb: "cancel", action: "cancelIssue", undo: "daex linear reopen" },
+};
+
+/** The tracker's one line, with the CLI command that undoes it. */
+function formatLinearLifecycle(result: unknown, undoCommand: string): string {
+  const value = unwrapActionEnvelope(result);
+  if (!isRecord(value)) return "Done.";
+  const message = asString(value.message) ?? "Done.";
+  const issue = isRecord(value.issue) ? value.issue : null;
+  const identifier = issue ? asString(issue.identifier) : null;
+  if (value.changed !== true || !identifier) return message;
+  return `${message} (\`${undoCommand} ${identifier}\`)`;
+}
+
+/** The images step's fields for a shaped result: `images` (paths) and `imageNotes`. */
+function linearImagesFields(images: unknown): { images: unknown[]; imageNotes: string[]; imageDir?: string } {
+  const value = unwrapActionEnvelope(images);
+  if (!isRecord(value)) return { images: [], imageNotes: ["Pictures not downloaded: the runtime gave no answer."] };
+  return {
+    images: Array.isArray(value.images) ? value.images : [],
+    imageNotes: Array.isArray(value.notes) ? value.notes.filter((note): note is string => typeof note === "string") : [],
+    ...(asString(value.dir) ? { imageDir: asString(value.dir)! } : {}),
+  };
+}
+
+/** The issue with its saved pictures beside it. */
+function withLinearImages(issue: unknown, images: unknown): unknown {
+  const value = unwrapActionEnvelope(issue);
+  return isRecord(value) ? { ...value, ...linearImagesFields(images) } : value;
+}
+
+/**
+ * The saved pictures' paths and notes, for `--text`. Without `--images`, a
+ * count of the pictures in the description and the command that saves them.
+ */
+function formatLinearImagesText(result: unknown, options: { hintCommand: string | null }): string | null {
+  const value = unwrapActionEnvelope(result);
+  if (!isRecord(value)) return null;
+  if (Array.isArray(value.images)) {
+    const lines = value.images
+      .filter(isRecord)
+      .map((image) => `  ${asString(image.path) ?? ""}${asString(image.source) && image.source !== "description" ? `  (${asString(image.source)})` : ""}`);
+    const notes = Array.isArray(value.imageNotes) ? value.imageNotes.filter((note): note is string => typeof note === "string") : [];
+    if (lines.length === 0 && notes.length === 0) return "\nNo Linear pictures.";
+    return ["", ...(lines.length ? [`Pictures saved on this machine (open them with your file reader):`, ...lines] : []), ...notes.map((note) => `  ${note}`)].join("\n");
+  }
+  if (!options.hintCommand) return null;
+  const description = asString(value.description) ?? (isRecord(value.issue) ? asString(value.issue.description) : null);
+  const count = (description?.match(/!\[[^\]]*\]\(\s*<?https:\/\/uploads\.linear\.app\//g) ?? []).length;
+  return count > 0 ? `\n${count} Linear picture${count === 1 ? "" : "s"} in the description: \`${options.hintCommand}\` saves them here.` : null;
 }
 
 /** `ade linear set-<field> <id> <value>`: the field each shorthand edits. */
@@ -24216,12 +24647,81 @@ function buildLinearPlan(args: string[]): CliPlan {
       formatText: formatLinearIssueWrite("Updated", issueId),
     };
   }
+  // Lifecycle: archive, restore, delete (Linear's trash), cancel, reopen,
+  // duplicate. Each answers what happened and how to undo it.
+  const lifecycle = LINEAR_LIFECYCLE_COMMANDS[sub];
+  if (lifecycle) {
+    const issueId = requireLinearIssueId(args);
+    return {
+      kind: "execute",
+      label: `linear ${lifecycle.verb}`,
+      steps: [actionArgsListStep("result", LINEAR_TRACKER, lifecycle.action, [issueId])],
+      formatText: (result) => formatLinearLifecycle(result, lifecycle.undo),
+    };
+  }
+  if (sub === "duplicate" || sub === "mark-duplicate") {
+    const ofId = asString(readValue(args, ["--of", "--duplicate-of", "--original"]));
+    const positionals: string[] = [];
+    for (let next = firstPositional(args); next != null; next = firstPositional(args)) positionals.push(next);
+    const original = ofId ?? positionals.pop() ?? null;
+    const issueId = asString(readIssueIdFlag(args)) ?? positionals.shift() ?? sessionLinearIssueId();
+    return {
+      kind: "execute",
+      label: "linear duplicate",
+      steps: [actionStep("result", LINEAR_TRACKER, "markIssueDuplicate", {
+        issueId: requireValue(issueId, "issue id"),
+        duplicateOfId: requireValue(original, "the original issue (--of <id>)"),
+      })],
+      formatText: (result) => formatLinearLifecycle(result, "daex linear reopen"),
+    };
+  }
+  if (sub === "comment-edit" || sub === "edit-comment") {
+    const commentId = requireValue(asString(readValue(args, ["--comment-id", "--comment"]) ?? firstPositional(args)), "comment id (`daex linear issue-comments <issue> --json` lists them)");
+    let body = asString(readTextOrFileOption(args, ["--body", "-m", "--message"], ["--body-file"]) ?? null);
+    if (!body) {
+      const words: string[] = [];
+      for (let next = firstPositional(args); next != null; next = firstPositional(args)) words.push(next);
+      body = words.join(" ").trim() || null;
+    }
+    return {
+      kind: "execute",
+      label: "linear comment-edit",
+      steps: [actionArgsListStep("result", LINEAR_TRACKER, "updateComment", [commentId, requireValue(body, "new comment text")])],
+      formatText: () => `Updated comment ${commentId}.`,
+    };
+  }
+  if (sub === "comment-delete" || sub === "delete-comment") {
+    const commentId = requireValue(asString(readValue(args, ["--comment-id", "--comment"]) ?? firstPositional(args)), "comment id (`daex linear issue-comments <issue> --json` lists them)");
+    return {
+      kind: "execute",
+      label: "linear comment-delete",
+      steps: [actionArgsListStep("result", LINEAR_TRACKER, "deleteComment", [commentId])],
+      formatText: (result) => {
+        const value = unwrapActionEnvelope(result);
+        const message = isRecord(value) ? asString(value.message) : null;
+        const previous = isRecord(value) ? asString(value.previousBody) : null;
+        const head = `${message ?? `Deleted comment ${commentId}.`} To undo, post it again with \`daex linear comment\`.`;
+        return previous ? `${head}\nIts text was:\n${previous}` : head;
+      },
+    };
+  }
   if (sub === "issue" || sub === "show-issue" || sub === "get-issue") {
+    // `--images` downloads the issue's Linear-hosted pictures into this
+    // project's cache. Off by default: a plain read stays one request.
+    const withImages = readFlag(args, ["--images", "--with-images"]);
     const issueId = requireLinearIssueId(args);
     return {
       kind: "execute",
       label: "linear issue",
-      steps: [actionArgsListStep("result", "linear_issue_tracker", "fetchIssueById", [issueId])],
+      steps: [
+        actionArgsListStep("result", "linear_issue_tracker", "fetchIssueById", [issueId]),
+        ...(withImages ? [actionStep("images", LINEAR_TRACKER, "fetchIssueImages", { issueId, scope: "issue" })] : []),
+      ],
+      ...(withImages ? { shapeResult: (values: Record<string, unknown>) => withLinearImages(values.result, values.images) } : {}),
+      formatText: (result) => [
+        formatLinearIssueText(result, issueId),
+        formatLinearImagesText(result, { hintCommand: withImages ? null : `daex linear issue ${issueId} --images` }),
+      ].filter(Boolean).join("\n"),
     };
   }
   if (sub === "graphql" || sub === "gql") {
@@ -24307,6 +24807,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     };
   }
   if (sub === "issue-comments" || sub === "comments") {
+    const withImages = readFlag(args, ["--images", "--with-images"]);
     const issueId = readValue(args, ["--issue-id", "--issue"]) ?? firstPositional(args);
     if (!issueId) throw new CliUsageError("linear issue-comments requires --issue-id <id> or a positional issue ID.");
     return {
@@ -24319,7 +24820,19 @@ function buildLinearPlan(args: string[]): CliPlan {
           "fetchIssueComments",
           issueId,
         ),
+        ...(withImages ? [actionStep("images", LINEAR_TRACKER, "fetchIssueImages", { issueId, scope: "comments" })] : []),
       ],
+      ...(withImages
+        ? {
+          shapeResult: (values: Record<string, unknown>) => ({ comments: unwrapActionEnvelope(values.result), ...linearImagesFields(values.images) }),
+          formatText: (result: unknown) => [
+            ...(Array.isArray(isRecord(result) ? result.comments : null) ? (result as { comments: unknown[] }).comments : [])
+              .filter(isRecord)
+              .map((comment) => `${asString(comment.id) ?? ""}  ${asString(comment.userDisplayName) ?? asString(comment.userName) ?? ""}  ${asString(comment.createdAt) ?? ""}\n  ${(asString(comment.body) ?? "").replace(/\n/g, "\n  ")}`),
+            formatLinearImagesText(result, { hintCommand: null }),
+          ].filter(Boolean).join("\n"),
+        }
+        : {}),
     };
   }
   if (sub === "create" || sub === "file" || sub === "follow-up") {
@@ -24415,7 +24928,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     `Unknown linear command '${sub}'. Supported: quick-view, picker-data, issues, my-issues, `
       + `search-issues, issue, comments, attach, detach, create, edit, comment, assign, label, unlabel, set-state, `
       + `set-priority, set-estimate, set-cycle, set-project, set-milestone, set-due, set-parent, relate, inbox, `
-      + `project-update, graphql.`,
+      + `archive, restore, delete, cancel, reopen, duplicate, comment-edit, comment-delete, project-update, graphql.`,
   );
 }
 
@@ -24781,6 +25294,8 @@ const VALUE_CARRIER_FLAGS: ValueCarrierFlags = new Set([
   "--id",
   "--image",
   "--image-url",
+  // `chat send|create|launch --attach <path>`.
+  "--attach",
   "--in",
   // `ade drafts schedule|create` value flags. Listed here so a positional
   // draft id written after one of them is still found by the shared readers.
@@ -24994,13 +25509,35 @@ function versionOutput(): string {
   return `${BRAND.LEGACY_CLI} ${VERSION}\n`;
 }
 
+type CliPlanOptions = Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">>;
+
+/**
+ * The plan for `command`. When that fails with a usage error and a value flag
+ * hid the verb, the plan of the verb-first argv if it only reads; a command
+ * that changes anything, or a read whose verb-first build fails too, keeps
+ * the error as typed, with where its verb goes (cliFlagValueVerbs.ts).
+ */
 function buildCliPlan(
   command: string[],
-  options: Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">> = {
-    socketPath: null,
-    projectRoot: null,
-  },
+  options: CliPlanOptions = { socketPath: null, projectRoot: null },
 ): CliPlan {
+  try {
+    return buildCliPlanAsTyped(command, options);
+  } catch (error) {
+    const repair = error instanceof CliUsageError ? flagValueVerbRepair(command) : null;
+    if (!repair) throw error;
+    const typedError = new CliUsageError(`${(error as CliUsageError).message} ${repair.hint}`);
+    if (!repair.reads) throw typedError;
+    try {
+      return buildCliPlanAsTyped(repair.command, options);
+    } catch (repairedError) {
+      // The verb-first build's own error would describe an argv nobody typed.
+      throw repairedError instanceof CliUsageError ? typedError : repairedError;
+    }
+  }
+}
+
+function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPlan {
   const args = [...command];
   if (args[0] === "--version" || args[0] === "-v") {
     return { kind: "help", text: versionOutput() };
@@ -25482,6 +26019,11 @@ function buildCliPlan(
   if (primary === "issue") return buildIssuePlan(args);
   if (primary === "jira") return buildJiraPlan(args);
   if (primary === "github" || primary === "gh") return buildGithubPlan(args);
+  // `daex --project <id> secrets …`: `--project` is no global flag (it picks a
+  // project on another machine), so its value read as the command.
+  if (command[command.indexOf(primary) - 1] === "--project") {
+    throw new CliUsageError(`Unknown command '--project ${primary}'. Did you mean --project-root ${primary}? Run 'daex help'.`);
+  }
   throw new CliUsageError(`Unknown command '${primary}'. Run 'daex help'.`);
 }
 
@@ -27429,6 +27971,28 @@ function buildMachinesPlan(args: string[]): CliPlan {
         : {}),
     };
   }
+  if (sub === "forget" || sub === "unforget" || sub === "unhide") {
+    const unforget = sub !== "forget";
+    const machine = readValue(args, ["--machine", "--target"])
+      ?? firstStandalonePositional(args);
+    if (!machine?.trim()) {
+      throw new CliUsageError(`machines ${sub} requires a stable machine key.`);
+    }
+    if (firstStandalonePositional(args)) {
+      throw new CliUsageError(`machines ${sub} accepts one machine key.`);
+    }
+    return {
+      kind: "execute",
+      label: unforget ? "account machine unforget" : "account machine forget",
+      formatter: unforget ? "account-machine-unforget" : "account-machine-forget",
+      machineOnly: true,
+      machineAutoStart: true,
+      connectRole: "cto",
+      steps: [accountActionStep("result", unforget ? "unforgetMachine" : "forgetMachine", {
+        machine: machine.trim(),
+      })],
+    };
+  }
   if (sub === "reconnect" || sub === "repair") {
     // Deliberately takes no machine selector: this re-pairs THIS machine, the
     // only one whose local revocation this brain can lift.
@@ -27461,7 +28025,7 @@ function buildMachinesPlan(args: string[]): CliPlan {
       machine: machine.trim(),
     };
   }
-  throw new CliUsageError("machines supports list, show, rename, remove, reconnect, or connect.");
+  throw new CliUsageError("machines supports list, show, rename, remove, forget, unforget, reconnect, or connect.");
 }
 
 /**
@@ -27738,11 +28302,19 @@ function buildProjectsPlan(args: string[], target: { remote: boolean } = { remot
     const parentDir = readValue(args, ["--path", "--parent", "--parent-dir", "--into"]);
     const name = readValue(args, ["--name"]);
     const displayName = readProjectDisplayNameFlag(args);
+    // Like the desktop's Add project, the clone goes on the account too
+    // (signed out: a note, never a failed clone). `--no-account` skips it.
+    const addToAccount = !readFlag(args, ["--no-account"]);
     const repo = requireValue(readValue(args, ["--repo", "--url"]) ?? firstPositional(args), "repository (GitHub URL or owner/name)");
     return {
       ...base,
       label: "projects clone",
       formatter: "projects-list",
+      formatText: (result) => {
+        const table = formatProjectsList(result);
+        const note = isRecord(result) ? accountAddLine(result.account) : null;
+        return note ? `${table}\n${note}` : table;
+      },
       // git clone runs up to five minutes in the brain.
       minTimeoutMs: 6 * 60_000,
       steps: [{
@@ -27753,6 +28325,7 @@ function buildProjectsPlan(args: string[], target: { remote: boolean } = { remot
           ...(parentDir ? { parentDir: target.remote ? parentDir : resolveCliPathArg(parentDir) } : {}),
           ...(name ? { name } : {}),
           ...(displayName ? { displayName } : {}),
+          ...(addToAccount ? { addToAccount: true } : {}),
           catalogVisibility: "recent",
           registrationSource: "cli-explicit",
         },
@@ -27776,6 +28349,29 @@ function buildProjectsPlan(args: string[], target: { remote: boolean } = { remot
           ...removed.map((project) => `  ${String(project.displayName ?? "")}  ${String(project.rootPath ?? "")}  ${String(project.projectId ?? "")}`),
         ].join("\n");
       },
+    };
+  }
+  if ((sub === "add" || sub === "register") && readFlag(args, ["--account"])) {
+    // Puts this computer's project on the signed-in account: by folder or by
+    // project id (`daex projects list`). Idempotent; the account server
+    // decides. A folder not yet a project is registered first.
+    const wanted = requireValue(
+      readValue(args, ["--path", "--root", "--project-id", "--id"]) ?? firstPositional(args),
+      "project path or project id",
+    );
+    return {
+      ...base,
+      label: "projects add account",
+      steps: [{
+        key: "result",
+        method: "projects.addToAccount",
+        params: {
+          projectId: wanted,
+          // Another computer's path is sent as typed, as `clone --path` is.
+          rootPath: target.remote ? wanted : resolveCliPathArg(wanted),
+        },
+      }],
+      formatText: (result) => accountAddLine(result) ?? JSON.stringify(result),
     };
   }
   if (sub === "add" || sub === "register") {
@@ -27900,6 +28496,33 @@ function withTemporaryFolderWarning(result: unknown): unknown {
   if (!record || !warning) return result;
   process.stderr.write(`daex: warning: ${warning}\n`);
   return { ...record, warning };
+}
+
+/**
+ * One line about an account add (`projects add --account`, a clone's
+ * `account` field): what the account answered and whether this folder is its
+ * copy. Null when there is no answer.
+ */
+function accountAddLine(answer: unknown): string | null {
+  if (!isRecord(answer)) return null;
+  if (answer.ok === false) return `Not on your ${BRAND.NAME} account: ${asString(answer.message) ?? "the account refused the add."}`;
+  const project = isRecord(answer.project) ? answer.project : null;
+  const name = asString(project?.name) ?? asString(answer.name);
+  const id = asString(project?.id) ?? asString(answer.accountProjectId);
+  if (!name || !id) return null;
+  const head = answer.created === true
+    ? `Added ${name} to your ${BRAND.NAME} account (${id}).`
+    : answer.revived === true
+    ? `Brought ${name} back to your ${BRAND.NAME} account (${id}).`
+    : `${name} is already on your ${BRAND.NAME} account (${id}).`;
+  const copy = answer.copy === "linked"
+    ? " This folder is its copy on this computer."
+    : answer.copy === "pending"
+    ? " This folder joins it as this computer's copy at the next heartbeat."
+    : answer.copy === "not_a_copy"
+    ? " This folder is a lane, tool or temp folder, so the account does not list it as a copy."
+    : "";
+  return `${head}${copy}`;
 }
 
 /** `owner/name` → its GitHub URL; anything else (a URL, an ssh address) as given. */
@@ -30998,6 +31621,38 @@ async function runServe(
     brainAccountAuthService.getStatus(),
     brainProductAnalytics,
   );
+  // Any account or relay request that hears "this computer was removed from
+  // the account" (`machine_signed_out`) signs this computer out here, the one
+  // process that owns that decision. The heartbeat's own refusal takes the
+  // same path from the publisher.
+  void Promise.all([
+    import("./services/account/accountMachineSignOut"),
+    import("../../desktop/src/shared/cloudApiClient"),
+  ]).then(([{ readLocalAccountMachineKey, reportMachineSignedOut, setMachineSignedOutHandler, signOutRemovedComputer }, { setCloudApiMachineIdentity }]) => {
+    // Every DAEX Cloud call from this brain names this computer too.
+    setCloudApiMachineIdentity({
+      machineKey: () => readLocalAccountMachineKey(layout.secretsDir),
+      onMachineSignedOut: ({ revokedAt }) => reportMachineSignedOut({ revokedAt, source: "cloud" }),
+    });
+    setMachineSignedOutHandler((input) => {
+      signOutRemovedComputer(
+        {
+          account: brainAccountAuthService,
+          captureAnalytics: (capture) => brainProductAnalytics.captureInternal(capture),
+          logger: headlessProjectLogger,
+          // Signed in here after the removal: re-pair instead. The publisher
+          // asks once per removal; a re-pair already latched is a no-op.
+          onSignedInSinceRemoval: () => {
+            const publisher = accountMachinePublisher;
+            if (publisher && !publisher.getMachineRevocation().revoked) {
+              void publisher.publishPairing().catch(() => undefined);
+            }
+          },
+        },
+        input,
+      );
+    });
+  }).catch(() => undefined);
   const personalChatScope = createPersonalChatScope(
     runtimeProfile ? { runtimeProfile } : undefined,
   );
@@ -31543,9 +32198,17 @@ async function runServe(
     });
   };
   if (readCloudBusy && cloudInstanceId) {
-    const { createCloudActivityReporter } = await import("./services/account/cloudActivityReporter");
+    const { createCloudActivityReporter, readDriveSpace } = await import("./services/account/cloudActivityReporter");
+    // A DAEX Cloud Mac's fixed drive is its own volume at `~/drive`; a Linux computer's disk has its own measure.
+    // Sent with the session its boot job named, so the server keeps it only for this run; with none, it is not sent.
+    const macSession = isAdeCloudMac() ? process.env.ADE_CLOUD_MAC_SESSION?.trim() || null : null;
+    const macDrive = macSession ? path.join(os.homedir(), "drive") : null;
     cloudActivityReporter = createCloudActivityReporter({
       instanceId: cloudInstanceId,
+      ...(macDrive && macSession ? { readDrive: () => {
+        const space = readDriveSpace(macDrive);
+        return space ? { ...space, session: macSession } : null;
+      } } : {}),
       send: async (instanceId, report) => {
         const api = await accountCloudApi();
         if (!api) throw new Error(`not signed in to a ${BRAND.NAME} account`);
@@ -32771,8 +33434,10 @@ async function runServe(
           const resolved = resolveAccountProject({ kind: "id", id }, readAccountProjectState(path.dirname(projectRegistry.path)).projects);
           return resolved.kind === "found" ? resolved : null;
         },
-        // A call to a sleeping cloud box wakes it with the account's key.
+        // A call that does work on a sleeping cloud box wakes it with the account's key.
         wakeForUse: async (machine) => (await getCloudBrainAccess()).wakeForUse(machine),
+        // A read of one says it is asleep, from the account, with no wake.
+        asleepForUse: async (machine) => (await getCloudBrainAccess()).asleep(machine),
       }),
     );
     return agentMachineBridge;
@@ -32960,6 +33625,8 @@ async function runServe(
         caller: { chatSessionId: null, permissionLevel: null },
         ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.clone ? { clone: true } : {}),
+        // A move's own steps start a sleeping cloud computer; its dialog's preview (a read) doesn't.
+        ...(input.wake ? { wake: true } : {}),
       }),
       // A timeout or a dropped connection after sending (machineBridge's
       // MachineCallTimeoutError / MachineConnectionDroppedError, matched by
@@ -33352,6 +34019,14 @@ async function runServe(
       provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, brainAccountUserId()).read,
     }));
   }
+  if (cloudInstanceId) {
+    // A history fill that died with the last brain left git's automatic maintenance off in its copy.
+    void import("../../desktop/src/main/services/projects/projectScaffoldService").then(async ({ clearStaleHistoryFillPause }) => {
+      for (const project of projectRegistry.list()) await clearStaleHistoryFillPause(project.rootPath, headlessProjectLogger);
+    }).catch((error: unknown) => {
+      headlessProjectLogger.warn("project_scaffold.history_fill_pause_clear_failed", { error: error instanceof Error ? error.message : String(error) });
+    });
+  }
   if (bootLaunchEnv) {
     startCloudBootLaunch(bootLaunchEnv, {
       cloudInstanceId,
@@ -33588,6 +34263,51 @@ async function runServe(
       listProjects: () => projectRegistry.list().map((record) => ({ projectId: record.projectId, accountProjectId: record.accountProjectId ?? null })),
       logger: headlessProjectLogger,
     }));
+  }
+
+  // Every brain: the spend cap's counted dollars (spendCapAccount.ts). Each
+  // finished pay-per-use chat turn of a GitHub project goes to the account;
+  // checks read the account's totals plus this machine's own turns since.
+  if (!embedded && servesMachineEndpoint) {
+    const [{ createSpendCapAccount, installSpendCapAccount }, { readGitOriginUrl }, { accountRepoScopeKey }] = await Promise.all([
+      import("../../desktop/src/main/services/usage/spendCapAccount"),
+      import("../../desktop/src/main/services/projects/recentProjectSummary"),
+      import("../../desktop/src/shared/accountSettingsScope"),
+    ]);
+    const repoKeys = new Map<string, { at: number; key: string | null }>();
+    const spendAccount = createSpendCapAccount({
+      adeHome: layout.adeDir,
+      api: async () => {
+        const api = await accountCloudApi();
+        return api ? { reportSpendTurns: (report) => api.reportSpendTurns(report), spendTotals: (args) => api.spendTotals(args) } : null;
+      },
+      accountUserId: () => brainAccountUserId(),
+      machineKey: thisMachineKey,
+      // The repository's current address (a rename keeps one project on the server).
+      repoKeyFor: (projectRoot) => {
+        const held = repoKeys.get(projectRoot);
+        if (held && Date.now() - held.at < 60_000) return held.key;
+        let origin: string | null = null;
+        try {
+          origin = readGitOriginUrl(projectRoot);
+        } catch (error) {
+          // A failed read is not "no GitHub origin": keep nothing, so the next turn reads again.
+          headlessProjectLogger.warn("spend_cap.origin_read_failed", { error: error instanceof Error ? error.message : String(error) });
+          return null;
+        }
+        const own = accountRepoScopeKey(origin);
+        const key = own ? repositoryKeysOnThisComputer(own, brainAccountUserId()).write : null;
+        repoKeys.set(projectRoot, { at: Date.now(), key });
+        if (repoKeys.size > 200) repoKeys.delete(repoKeys.keys().next().value!);
+        return key;
+      },
+      logger: headlessProjectLogger,
+    });
+    installSpendCapAccount(spendAccount);
+    // Turns kept while offline or signed out go once the account answers.
+    const spendFlushTimer = setTimeout(() => void spendAccount.flush(), 20_000);
+    spendFlushTimer.unref?.();
+    brainAccountAuthService.onSignedIn(() => void spendAccount.flush());
   }
 
   // Work another machine does here (a command, a chat or CLI send, a file
@@ -34633,6 +35353,7 @@ async function runServe(
       accountProjectSync?.stop();
       accountProjectSync = null;
       provideAccountProjectMainHandler(null);
+      provideAccountProjectPublishNow(null);
     };
     // "Use for new lanes" from the phone or another computer
     // (`accountProjectMain.ts`). Only while this brain publishes: the choice
@@ -34657,6 +35378,15 @@ async function runServe(
       // Saved here either way; say when the account does not have it yet.
       const published = sync.runCount() !== before && !sync.publishPending();
       return { ...result, published };
+    });
+    // `daex projects add --account` and `projects clone`: one heartbeat now,
+    // so the copy sync links the folder to the project the account just added.
+    provideAccountProjectPublishNow(async () => {
+      const publisher = accountMachinePublisher;
+      if (!syncEnabled || !publisher) return;
+      const sync = getAccountProjectSync();
+      await publisher.publishNow();
+      await sync.idle();
     });
     // The heartbeat (every 60 s) counts models and signed-in providers from
     // the AI status, whose own cache lives 30 s, so every heartbeat rebuilt
@@ -35628,6 +36358,18 @@ function runIdFromWatchValues(values: JsonObject): string {
     if (graphRunId) return graphRunId;
   }
   return requireValue(null, "run id");
+}
+
+/**
+ * A DAEX Cloud lane computer holds only its own lane, so its lane list reads
+ * as if no other lane existed. Name where the others are. A merged
+ * `--all-machines` list already shows them.
+ */
+function withOtherMachinesLanesHint(text: string, value: unknown): string {
+  if (!isAdeCloudComputer()) return text;
+  const lanes = isRecord(value) && Array.isArray(value.lanes) ? value.lanes : [];
+  if (lanes.some((lane) => isRecord(lane) && MACHINE_ROW_KEY in lane)) return text;
+  return `${text}\n\nOther machines' lanes: daex cloud lanes · daex lanes list --machine <name>`;
 }
 
 function renderLaneGraph(result: unknown): string {
@@ -36872,6 +37614,7 @@ function formatSyncStatus(value: unknown): string {
     ["directory attempt", lastAttempt],
     ["directory success", lastSuccess],
     ["this computer", refusal ? thisMachineRefusalState(refusal) : null],
+    ["hidden from list", describeForgottenThisComputer(accountDirectory)],
     ["auto repair stopped", recoveryGaveUpAt],
     ["reconnect with", refusal ? "daex machines reconnect" : null],
     ["transfer readiness", transferState],
@@ -37559,6 +38302,11 @@ export function renderTable(
      * it is a wrong one ("Browser tab not found").
      */
     fullColumns?: readonly string[];
+    /**
+     * A line printed under the table when any cell was shortened, naming the
+     * form that prints them whole. Nothing is printed when every cell fits.
+     */
+    cutNote?: string;
   } = {},
 ): string {
   if (rows.length === 0) return emptyMessage;
@@ -37588,10 +38336,16 @@ export function renderTable(
       )
       .join("  ")
       .trimEnd();
+  const cut = options.cutNote
+    ? rows.some((row) => row.some((entry, index) =>
+      cellWidth(index) !== Number.POSITIVE_INFINITY
+        && cell(entry, cellWidth(index)) !== cell(entry, Number.POSITIVE_INFINITY)))
+    : false;
   return [
     renderRow(headers),
     widths.map((width) => "-".repeat(width)).join("  "),
     ...rows.map(renderRow),
+    ...(cut ? ["", options.cutNote] : []),
   ].join("\n");
 }
 
@@ -38010,10 +38764,16 @@ function formatDiffSummary(value: unknown): string {
 function formatSearchResults(value: unknown): string {
   const record = isRecord(value) ? value : {};
   const results = firstArray(value, ["results", "items"]);
+  // Run from a chat, that chat's own prompt is often the best match for its own
+  // query. Its hits stay in place (paging and counts are the server's) and are
+  // marked, so they are not read as another chat's.
+  const callerSessionId = process.env.ADE_CHAT_SESSION_ID?.trim() || null;
+  const isCallerHit = (item: JsonObject) => callerSessionId !== null && item.sessionId === callerSessionId;
+  const callerHits = results.filter(isCallerHit).length;
   const rows = results.map((item) => ({
     kind: truncateCell(asString(item.kind) ?? "", 10),
     project: truncateCell(asString(item.projectName) ?? "", 24),
-    title: truncateCell(asString(item.title) ?? "", 40),
+    title: truncateCell(`${isCallerHit(item) ? "[this chat] " : ""}${asString(item.title) ?? ""}`, 40),
     snippet: truncateCell(asString(item.snippet) ?? "", 60),
     id: truncateCell(asString(item.id) ?? "", 60),
   }));
@@ -38056,7 +38816,13 @@ function formatSearchResults(value: unknown): string {
   const projectsUnavailable = Array.isArray(record.projectsUnavailable)
     ? record.projectsUnavailable.filter((project): project is string => typeof project === "string" && project.trim().length > 0)
     : [];
-  if (projectsSearched != null) lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched`);
+  // The search reads this machine's index only; other machines' chats are one command away.
+  if (projectsSearched != null) {
+    lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched, on this machine only (other machines' chats: daex chat list --all-machines --text)`);
+  }
+  if (callerHits > 0) {
+    lines.push(`this chat: ${callerHits} hit${callerHits === 1 ? " is" : "s are"} from the chat running this search, marked [this chat]`);
+  }
   if (projectsUnavailable.length) lines.push(`unavailable projects: ${projectsUnavailable.join(", ")}`);
   const nextCursor = asString(record.nextCursor);
   if (nextCursor) lines.push(`more: --cursor ${nextCursor}`);
@@ -38281,6 +39047,172 @@ export function formatChatContinueOnAccount(value: unknown): string {
   return reason.replace(/\s+/g, " ").trim();
 }
 
+export const CHAT_FALLBACK_VERBS: ReadonlySet<string> = new Set(["show", "get", "set", "clear", "remove", "off"]);
+
+/**
+ * `--on overloaded,model-unavailable --on budget`: the chain's triggers, in
+ * the host's words. `all` turns every one on. An unknown word is refused here
+ * (the host would drop it quietly).
+ */
+export function parseFallbackTriggerFlags(values: string[]): string[] {
+  const known = new Set<string>(FALLBACK_CHAIN_TRIGGERS);
+  const words = values
+    .flatMap((value) => value.split(","))
+    .map((part) => part.trim().toLowerCase().replace(/[-\s]+/g, "_"))
+    .filter(Boolean);
+  // `--on=` or `--on ","` names nothing: refused, never saved as limits only.
+  if (!words.length) {
+    throw new CliUsageError(`--on needs a trigger. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
+  }
+  const unknown = words.find((word) => word !== "all" && !known.has(word));
+  if (unknown) {
+    throw new CliUsageError(`Unknown --on trigger '${unknown}'. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
+  }
+  return parseFallbackTriggers(words.includes("all") ? FALLBACK_CHAIN_TRIGGERS : words);
+}
+
+/**
+ * `daex chat fallback show|set|clear [session]`. The session is the
+ * positional after the verb, `--session`, `sessionId` in `--input-json`, or
+ * the caller's own chat ($DAEX_CHAT_SESSION_ID). `set` takes repeatable
+ * `--step "<model>[:effort][@account|@auto]"`, `--end wait|stop`,
+ * `--return-when-reset`, or the whole chain in `--input-json`.
+ */
+function buildChatFallbackPlan(args: string[], explicitSessionId: string | null): CliPlan {
+  const stepSpecs = readRepeatedValues(args, ["--step"]);
+  const endText = readValue(args, ["--end", "--at-end"]);
+  const returnWhenReset = readFlag(args, ["--return-when-reset", "--return"]);
+  const noReturn = readFlag(args, ["--no-return-when-reset", "--no-return"]);
+  const onTexts = readRepeatedValues(args, ["--on", "--triggers"]);
+  const input = collectGenericObjectArgs(args);
+  let verb = "show";
+  let positionalSession: string | null = null;
+  const first = firstStandalonePositional(args);
+  if (first && CHAT_FALLBACK_VERBS.has(first.toLowerCase())) {
+    verb = first.toLowerCase();
+    positionalSession = firstStandalonePositional(args);
+  } else if (first) {
+    // `daex chat fallback <session>` reads it.
+    positionalSession = first;
+  }
+  if (verb === "get") verb = "show";
+  if (verb === "remove" || verb === "off") verb = "clear";
+  // A `sessionId` given in --input-json must name a chat; only an absent one falls back to the caller's chat.
+  const jsonSessionId = asString(input.sessionId);
+  if (input.sessionId !== undefined && !jsonSessionId?.trim()) {
+    throw new CliUsageError("sessionId in --input-json must be a non-empty string.");
+  }
+  const sessionId = requireValue(
+    explicitSessionId
+      ?? positionalSession
+      ?? jsonSessionId
+      ?? asString(process.env.ADE_CHAT_SESSION_ID),
+    "sessionId",
+  );
+  if (verb !== "set" && (stepSpecs.length || endText !== null || returnWhenReset || noReturn || onTexts.length)) {
+    throw new CliUsageError("--step, --end, --return-when-reset and --on go with `daex chat fallback set`.");
+  }
+  if (verb === "show") {
+    return {
+      kind: "execute",
+      label: "chat fallback show",
+      steps: [actionStep("result", "chat", "getFallbackChain", { sessionId })],
+      formatText: (result) => formatChatFallback(result, "show"),
+    };
+  }
+  if (verb === "clear") {
+    return {
+      kind: "execute",
+      label: "chat fallback clear",
+      steps: [actionStep("result", "chat", "setFallbackChain", { sessionId, chain: null })],
+      formatText: (result) => formatChatFallback(result, "clear"),
+    };
+  }
+  const chain: JsonObject = isRecord(input.chain)
+    ? { ...input.chain }
+    : {
+      ...(Array.isArray(input.steps) ? { steps: input.steps } : {}),
+      ...(input.end !== undefined ? { end: input.end } : {}),
+      ...(input.returnWhenReset !== undefined ? { returnWhenReset: input.returnWhenReset } : {}),
+      ...(input.triggers !== undefined ? { triggers: input.triggers } : {}),
+    };
+  if (onTexts.length) chain.triggers = parseFallbackTriggerFlags(onTexts);
+  if (stepSpecs.length) {
+    try {
+      chain.steps = stepSpecs.map((spec) => parseFallbackStepSpec(spec));
+    } catch (error) {
+      throw new CliUsageError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (endText !== null) {
+    const end = endText.trim().toLowerCase();
+    if (end !== "wait" && end !== "stop") throw new CliUsageError("--end must be wait or stop.");
+    chain.end = end;
+  }
+  if (returnWhenReset && noReturn) throw new CliUsageError("Use only one of --return-when-reset or --no-return-when-reset.");
+  if (returnWhenReset) chain.returnWhenReset = true;
+  if (noReturn) chain.returnWhenReset = false;
+  if (!Array.isArray(chain.steps) || !chain.steps.length) {
+    throw new CliUsageError(
+      "Pass at least one --step \"<model>[:effort][@account|@auto]\" (in order), or the chain in --input-json. "
+      + "`daex chat models --text` lists model ids.",
+    );
+  }
+  return {
+    kind: "execute",
+    label: "chat fallback set",
+    steps: [actionStep("result", "chat", "setFallbackChain", { sessionId, chain })],
+    formatText: (result) => formatChatFallback(result, "set"),
+  };
+}
+
+/** `--text` for `daex chat fallback`: the chain as numbered steps, where the chat is now, and any notes. */
+export function formatChatFallback(value: unknown, verb: "show" | "set" | "clear"): string {
+  const record = unwrapActionEnvelope(firstRecord(value, ["result"]) ?? value);
+  if (!isRecord(record)) return String(record ?? "");
+  const sessionId = asString(record.sessionId) ?? "<session>";
+  if (record.supported === false && asString(record.unsupportedReason)) {
+    return asString(record.unsupportedReason)!;
+  }
+  const chain = parseFallbackChain(record.fallbackChain);
+  const state = parseFallbackChainState(record.fallbackChainState);
+  const lines: string[] = [];
+  if (verb === "clear") lines.push(`Fallback chain cleared for chat ${sessionId}.`);
+  else if (verb === "set") lines.push(`Fallback chain set for chat ${sessionId}:`);
+  else lines.push(chain ? `Fallback chain for chat ${sessionId}:` : `Chat ${sessionId}:`);
+  if (verb !== "clear") lines.push(...describeFallbackChain(chain, state));
+  const last = state?.lastMove;
+  if (last && verb === "show") {
+    const what = last.outcome === "moved"
+      ? `moved from ${last.from} to ${last.to ?? "the next step"}`
+      : last.outcome === "returned"
+        ? `returned from ${last.from} to ${last.to ?? "its own model"}`
+        : last.outcome === "stop"
+          ? `${last.from} hit its limit with no step left; stopped`
+          : `${last.from} hit its limit with no step left; waiting for the reset`;
+    lines.push(`Last: ${what} (${last.at}).`);
+    for (const skipped of last.skipped ?? []) lines.push(`  skipped step ${skipped.stepIndex + 1}, ${skipped.label}: ${skipped.detail}`);
+  }
+  const notes = Array.isArray(record.notes) ? record.notes.filter((note): note is string => typeof note === "string") : [];
+  if (record.canFallFromCurrent === false && verb === "show" && chain) {
+    lines.push("Note: this chat's current provider reports no usage limit, so it cannot fall from it at a usage limit.");
+  }
+  for (const note of notes) lines.push(`Note: ${note}`);
+  return lines.join("\n");
+}
+
+/**
+ * `daex chat update` reads as it always has, plus one plain line when the
+ * update changed the model and so removed the chat's fallback chain.
+ */
+function formatChatUpdateText(value: unknown): string {
+  const body = formatTextOutput(value, undefined);
+  const record = unwrapActionEnvelope(firstRecord(value, ["result"]) ?? value);
+  return isRecord(record) && record.fallbackChainRemoved
+    ? `${body}\n${FALLBACK_CHAIN_REMOVED_MESSAGE}`
+    : body;
+}
+
 export function formatChatSwitchAccount(value: unknown): string {
   const record = firstRecord(value, ["result"])
     ?? (isRecord(value) ? value : null);
@@ -38313,22 +39245,34 @@ export function formatChatResumeNow(value: unknown): string {
   return reason.replace(/\s+/g, " ").trim();
 }
 
+/** A chat row's last activity, as "5 mins ago"; blank when the row has none. */
+function chatListLastActivity(session: JsonObject): string {
+  const at = asString(session.lastActivityAt) ?? asString(session.idleSinceAt);
+  return at ? relativeTime(at) : "";
+}
+
+/** Under a chat list whose titles (or other cells) were shortened to fit. */
+const CHAT_LIST_CUT_NOTE = "Some cells are shortened to fit. Run the same command with --json to print them whole.";
+
 function formatChatList(value: unknown): string {
   const sessions = firstArray(value, ["sessions", "chats", "items"]);
   const hasCliRows = sessions.some((session) => session.kind === "cli");
+  // The lane id is copied into the next command, so it is never shortened.
   if (!hasCliRows) {
-    const table = withMachineColumns(["session", "provider", "lane", "title"], sessions, (session) => [
+    const table = withMachineColumns(["session", "provider", "status", "last activity", "lane", "title"], sessions, (session) => [
       session.id ?? session.sessionId,
       session.provider ?? session.modelId,
+      session.awaitingInput === true ? "needs input" : session.status,
+      chatListLastActivity(session),
       session.laneId,
       session.title,
     ]);
-    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session"] });
+    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"], cutNote: CHAT_LIST_CUT_NOTE });
   }
   // A tracked CLI child reads its terminal status (and exit code) in place of
   // a chat's; its parent column is what an agent polling its children needs.
   const table = withMachineColumns(
-    ["session", "provider", "lane", "title", "kind", "parent"],
+    ["session", "provider", "status", "last activity", "lane", "title", "kind", "parent"],
     sessions,
     (session) => {
       const cli = session.kind === "cli";
@@ -38336,6 +39280,9 @@ function formatChatList(value: unknown): string {
       return [
         session.id ?? session.sessionId,
         session.provider ?? session.modelId,
+        // A CLI row's own status is in its kind column.
+        session.awaitingInput === true ? "needs input" : cli ? "" : session.status,
+        chatListLastActivity(session),
         session.laneId,
         session.title,
         cli ? `cli · ${String(session.status ?? "unknown")}${exitCode}` : "chat",
@@ -38343,7 +39290,7 @@ function formatChatList(value: unknown): string {
       ];
     },
   );
-  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "parent"] });
+  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"], cutNote: CHAT_LIST_CUT_NOTE });
 }
 
 function formatChatSummary(value: unknown): string {
@@ -38354,6 +39301,9 @@ function formatChatSummary(value: unknown): string {
   const activityLabel = rawActivity
     ? `${rawActivity.slice(0, 1).toUpperCase()}${rawActivity.slice(1)}`
     : null;
+  const fallbackChain = parseFallbackChain(record.fallbackChain);
+  const fallbackState = parseFallbackChainState(record.fallbackChainState);
+  const fallbackLines = fallbackChain ? describeFallbackChain(fallbackChain, fallbackState) : [];
   return renderKeyValues(`${BRAND.NAME} chat session`, [
     ["session", record.sessionId],
     ["title", record.title],
@@ -38362,7 +39312,9 @@ function formatChatSummary(value: unknown): string {
     ["collaboration mode", record.codexEffectiveCollaborationMode],
     ["activity", activityLabel],
     ["reported at", activity?.updatedAt],
-  ]);
+    // `daex chat fallback show` has the whole chain; this is its short form.
+    ["fallback chain", fallbackLines.length ? fallbackLines.join(" | ") : null],
+  ], ["fallback chain"]);
 }
 
 /**
@@ -38626,11 +39578,19 @@ function formatChatRead(value: unknown): string {
     timestamp: asString(failure.timestamp),
     text: [asString(failure.message), asString(failure.detail)].filter(Boolean).join("\n"),
   }));
-  const messages = entries.map((entry) => ({
-    role: asString(entry.role) ?? "message",
-    timestamp: asString(entry.timestamp),
-    text: asString(entry.displayText) ?? asString(entry.text) ?? "",
-  }));
+  const messages = entries.map((entry) => {
+    const text = asString(entry.displayText) ?? asString(entry.text) ?? "";
+    // A message's pictures, one line each, by the path `files read` takes.
+    const pictures = firstArray(entry, ["attachments"]).flatMap((picture) => {
+      const at = asString(picture.path);
+      return at ? [`[picture] ${at}`] : [];
+    });
+    return {
+      role: asString(entry.role) ?? "message",
+      timestamp: asString(entry.timestamp),
+      text: pictures.length ? [text, ...pictures].filter(Boolean).join("\n") : text,
+    };
+  });
   // The transcript keeps its own order. Each failure goes in after the last
   // message at or before its time (an untimed one goes at the end), so a
   // message with no timestamp never moves.
@@ -38649,7 +39609,18 @@ function formatChatRead(value: unknown): string {
     lines.push(row.timestamp ? `${row.role} ${row.timestamp}` : row.role);
     lines.push(row.text.length ? row.text : "(empty)");
   }
-  if (record.truncated === true) lines.push("", "(bounded transcript window; more content exists)");
+  if (record.truncated === true) {
+    // The read is bounded by --limit messages and a --max-chars budget, and a
+    // message that did not fit ends in "...". Say which knob gets the rest.
+    // A `--page` read counts only its own page, so its total is not the chat's.
+    if (record.cursorKind === "byte") {
+      lines.push("", `(This page: ${entries.length} message${entries.length === 1 ? "" : "s"}, cut to fit; older content exists. A cut message ends in "...". --max-chars (default 8000, up to 120000) fits more on a page; the more: line reads the next one.)`);
+    } else {
+      const total = typeof record.totalEntries === "number" ? record.totalEntries : null;
+      const shown = total !== null ? `${entries.length} of ${total} messages shown` : "more content exists";
+      lines.push("", `(Cut to fit: ${shown}; a cut message ends in "...". The budget is --max-chars, default 8000, up to 120000. For more: --max-chars 120000, --limit <n>, or --page for older messages.)`);
+    }
+  }
   if (typeof record.nextCursor === "number") {
     lines.push(`more: --page --cursor ${record.nextCursor}`);
   }
@@ -41366,7 +42337,7 @@ function formatTextOutput(
     typeof value.visual === "string" &&
     (!formatter || formatter === "lanes")
   )
-    return value.visual;
+    return formatter === "lanes" ? withOtherMachinesLanesHint(value.visual, value) : value.visual;
   switch (formatter) {
     case "settings-find":
       return formatSettingsFind(value);
@@ -41492,6 +42463,11 @@ function formatTextOutput(
         // different words. Telling someone to sign in over a session that is
         // merely unreadable makes them destroy a still-valid session.
         const sessionState = isRecord(value) ? asString(value.sessionState) : null;
+        // Signed out because the account removed this computer: say so.
+        const notice = isRecord(value) && isRecord(value.signedOutNotice) ? value.signedOutNotice : null;
+        if (notice && notice.reason === "removed_from_account") {
+          return removedFromAccountCliNotice(isoDay(asString(notice.removedAt)));
+        }
         if (sessionState === "unreadable") {
           return `${BRAND.NAME} couldn't read this computer's saved sign-in — nothing changed. Try again in a moment; if it keeps failing, run \`daex login\`.`;
         }
@@ -41507,7 +42483,8 @@ function formatTextOutput(
       const source = asString(value.source);
       const signedIn = `Signed in as ${identity}${source ? ` (${source})` : ""}`;
       const refusal = parseThisMachineRefusal(value.thisComputerRefusal);
-      return refusal ? `${signedIn}\n${describeThisMachineRefusal(refusal)}` : signedIn;
+      const hidden = asString(value.thisComputerHidden);
+      return [signedIn, refusal ? describeThisMachineRefusal(refusal) : null, hidden].filter(Boolean).join("\n");
     }
     case "account-token": {
       const token = isRecord(value) ? asString(value.token) : null;
@@ -41560,8 +42537,18 @@ function formatTextOutput(
       // The directory purges the removed machine's Activity as part of the same
       // request, so a plain success here means both landed; a partial removal
       // arrives as an error, not as this line.
-      return `Removed ${removed ?? "the machine"} from your ${BRAND.NAME} account and cleared its Activity. ` +
-        "It rejoins only when someone runs `daex machines reconnect` (or Reconnect this computer) on that computer.";
+      return `Removed ${removed ?? "the machine"} from your ${BRAND.NAME} account, signed it out and cleared its Activity. ` +
+        `It comes back only when someone signs in to ${BRAND.NAME} on that computer.`;
+    }
+    case "account-machine-forget": {
+      const answer = unwrapActionEnvelope(value);
+      const forgotten = isRecord(answer) ? asString(answer.machineKey) : null;
+      return `${accountMachineForgottenToast(forgotten)} `
+        + `Run \`${BRAND.CLI} machines unforget ${forgotten ?? "<machine-key>"}\` to list it again.`;
+    }
+    case "account-machine-unforget": {
+      const answer = unwrapActionEnvelope(value);
+      return `${accountMachineShownAgainToast(isRecord(answer) ? asString(answer.machineKey) : null)}.`;
     }
     case "projects-list":
       return formatProjectsList(value);
@@ -41570,7 +42557,7 @@ function formatTextOutput(
     case "linear-quick-view":
       return formatLinearQuickView(value);
     case "lanes":
-      return renderLaneGraph(value);
+      return withOtherMachinesLanesHint(renderLaneGraph(value), value);
     case "lane-detail":
       return formatLaneDetail(value);
     case "git-status":
@@ -42674,6 +43661,7 @@ function summarizeExecution(args: {
       // Null when the directory accepts this computer, or when the sync read
       // failed; the refusal is { code, revokedAt, recoveryGaveUpAt }.
       thisComputerRefusal: readThisMachineRefusalFromWire(routeHealth?.accountDirectory),
+      thisComputerHidden: describeForgottenThisComputer(routeHealth?.accountDirectory),
     };
   }
 
@@ -42998,7 +43986,9 @@ async function runAccountLogin(
 
     const start = await runAccountAction("startLogin", { projectRoot });
     const sessionId = asString(start.sessionId);
-    const authorizeUrl = asString(start.authorizeUrl);
+    // A sign-up on DAEX Web's sign-in page records the CLI as where it came from.
+    const startedUrl = asString(start.authorizeUrl);
+    const authorizeUrl = startedUrl ? withWebSignInSurface(startedUrl, "cli") : startedUrl;
     const expiresAt = asString(start.expiresAt);
     if (!sessionId || !authorizeUrl) {
       throw new CliExecutionError(`${BRAND.NAME} account login did not start.`, { start });
@@ -43532,7 +44522,30 @@ function chatCreateNotices(plan: CliPlan & { kind: "execute" }, values: JsonObje
       );
     }
   }
+  notices.push(...chatOnMainCheckoutNotes(session, unwrapActionEnvelope(values.laneRows)));
   return notices;
+}
+
+/**
+ * A chat made in the main checkout itself: the same warnings a new lane from
+ * it gets (`mainCheckoutNoteLines`), from the lane list's last status on the
+ * chat's machine.
+ */
+function chatOnMainCheckoutNotes(session: JsonObject, laneRows: unknown): string[] {
+  const laneId = asString(session.laneId);
+  const lanes = isRecord(laneRows) && Array.isArray(laneRows.lanes) ? laneRows.lanes : null;
+  if (!laneId || !lanes) return [];
+  const lane = lanes.find((row): row is JsonObject => isRecord(row) && row.id === laneId);
+  if (!lane || lane.laneType !== "primary" || !isRecord(lane.status)) return [];
+  const status = lane.status;
+  const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  return mainCheckoutNoteLines({
+    for: "chat",
+    uncommittedFiles: status.dirty === true ? Math.max(1, count(status.changedFileCount)) : 0,
+    behind: count(status.remoteBehind),
+    upstream: null,
+    branch: asString(status.headBranchRef) ?? asString(lane.branchRef),
+  }).map((line) => `warning: ${line}`);
 }
 
 /** How often `shell start --wait` reads the shell; the output itself streams as it comes. */
@@ -43752,10 +44765,14 @@ async function executePlan(
       : baseConnectionOptions;
   // An explicit --timeout-ms above the floor still wins; the floor only stops
   // the client from giving up while the daemon is still inside its own budget.
-  const connectionOptions =
+  const timedConnectionOptions =
     plan.minTimeoutMs != null && plan.minTimeoutMs > roledConnectionOptions.timeoutMs
       ? { ...roledConnectionOptions, timeoutMs: plan.minTimeoutMs }
       : roledConnectionOptions;
+  // A --machine command that does work there may start the computer for each of its calls, lookups included.
+  const connectionOptions = timedConnectionOptions.machine?.trim() && !timedConnectionOptions.machineNoWake && await commandStartsComputer(plan.steps)
+    ? { ...timedConnectionOptions, machineCommandWakes: true }
+    : timedConnectionOptions;
   try {
     connection = await createConnection(connectionOptions, {
       autoRegisterProject: shouldAutoRegisterProjectForPlan(plan),
@@ -44482,6 +45499,9 @@ async function runCli(
       const help = await runParsedCli(extractMachineTargeting({ ...chosen, command: ["apple", ...cloudCommand] }));
       return { ...help, output: `${help.output}${await cloudIphoneHelpTail(chosen)}` };
     }
+    // A cloud Mac runs its own simulator: `--machine cloud` would charge the cloud iPhone on top. A read or a stop still goes.
+    const refusal = cloudIphoneCommandRefusal(cloudCommand);
+    if (refusal) throw new CliUsageError(refusal);
     await applyAccountProjectSelector(chosen.options);
     return await withShellScopeFor(chosen.options, async () => await runCloudIphoneCommand(chosen, cloudCommand));
   }
@@ -44491,6 +45511,9 @@ async function runCli(
     if (isChatLocateCommand(parsed.command)) return await runChatLocate(parsed);
     if (isDevicesCommand(parsed.command)) return await runDevicesCommand(parsed);
     if (!parsed.options.machine) {
+      // `parsed.command` is the argv the plan reads: machine targeting puts
+      // first a read's verb that a value flag hid, so a chat found elsewhere
+      // is sent the same command whichever way it was typed.
       const sessionId = chatIdForLookup(parsed);
       return sessionId ? await runChatHereThenElsewhere(parsed, sessionId) : await runParsedCli(parsed);
     }
@@ -44524,6 +45547,26 @@ async function applyAccountProjectSelector(options: GlobalOptions): Promise<void
   const remote = Boolean(options.machine?.trim()) || Boolean(options.allMachines);
   const typed = options.projectSelector?.trim() || (remote ? options.machineProject?.trim() : null) || null;
   if (!typed) return;
+  if (isLocalProjectId(typed)) {
+    // A project id of a machine's own registry: the other machine matches it
+    // against its projects; here it is this computer's project with that id.
+    if (remote) {
+      options.machineProject = typed;
+      options.projectSelector = null;
+      return;
+    }
+    const { ProjectRegistry } = await import("./services/projects/projectRegistry");
+    const registry = new ProjectRegistry(resolveMachineAdeLayout());
+    const record = registry.getFollowingMoves(typed);
+    if (!record) {
+      throw new CliUsageError(
+        `--project-root ${typed}: there is no folder and no project with that id on this computer. \`daex projects list\` shows the ids.`,
+      );
+    }
+    options.projectRoot = record.rootPath;
+    options.projectSelector = null;
+    return;
+  }
   const selector = parseAccountProjectSelector(typed);
   if (!selector) return;
   const layout = resolveMachineAdeLayout();
@@ -45422,6 +46465,14 @@ export {
   BROWSER_VALUE_FLAGS,
   MAC_DESKTOP_VALUE_FLAGS,
   VALUE_CARRIER_FLAGS,
+  // The tables cliFlagValueVerbs.ts builds verb sets from.
+  BROWSER_SESSION_ACTION_MODES,
+  CHAT_SELF_REPORT_SUBCOMMANDS,
+  CLOUD_ON_COMPUTER_PLANS,
+  GIT_STASH_TOOL_BY_ACTION,
+  LINEAR_SET_FIELD_COMMANDS,
+  PR_SCALAR_ACTIONS,
+  SCHEDULED_WORK_OPERATIONS,
   buildCliPlan,
   resolveSnoozeUntilIso,
   checkLinearReadiness,

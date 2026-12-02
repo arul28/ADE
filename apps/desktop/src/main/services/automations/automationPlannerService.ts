@@ -704,6 +704,13 @@ function normalizeDraft(args: {
   const ambiguities: AutomationDraftAmbiguity[] = [];
   const resolutions: AutomationDraftResolution[] = [];
 
+  // A request with no draft (an agent's call missing it) is an answer in
+  // words, not a TypeError on its first field.
+  if (!args.draft || typeof args.draft !== "object") {
+    issues.push({ level: "error", path: "draft", message: "Draft is required." });
+    return { normalized: null, issues, ambiguities, resolutions };
+  }
+
   const name = safeTrim(args.draft.name) || "New automation";
   const enabled = Boolean(args.draft.enabled);
   const inputTriggers = Array.isArray(args.draft.triggers) && args.draft.triggers.length > 0
@@ -1473,14 +1480,14 @@ export function createAutomationPlannerService({
     validateDraft(req: AutomationValidateDraftRequest): AutomationValidateDraftResult {
       const suites = readSuites();
       const { normalized, issues } = normalizeDraft({
-        draft: req.draft,
+        draft: req?.draft,
         suites,
         projectRoot,
         laneService,
         adeActionStepProblem: automationService.adeActionStepProblem ?? null,
       });
       const required = normalized ? requiredConfirmationsForDraft(normalized) : [];
-      const missing = normalized ? missingConfirmations(required, req.confirmations) : [];
+      const missing = normalized ? missingConfirmations(required, req?.confirmations) : [];
 
       const mergedIssues = [...issues];
       if (missing.length > 0) {
@@ -1498,7 +1505,7 @@ export function createAutomationPlannerService({
     },
 
     saveDraft(req: AutomationSaveDraftRequest): AutomationSaveDraftResult {
-      const validation = this.validateDraft({ draft: req.draft, confirmations: req.confirmations });
+      const validation = this.validateDraft({ draft: req?.draft, confirmations: req?.confirmations });
       if (!validation.ok || !validation.normalized) {
         const first = validation.issues.find((i) => i.level === "error");
         // The draft and its confirmations are the caller's (a person's form or an
@@ -1596,7 +1603,7 @@ export function createAutomationPlannerService({
 
     simulate(req: AutomationSimulateRequest): AutomationSimulateResult {
       const suites = readSuites();
-      const { normalized, issues } = normalizeDraft({ draft: req.draft, suites, projectRoot, laneService });
+      const { normalized, issues } = normalizeDraft({ draft: req?.draft, suites, projectRoot, laneService });
       if (!normalized) {
         return { normalized: null, actions: [], notes: [], issues };
       }

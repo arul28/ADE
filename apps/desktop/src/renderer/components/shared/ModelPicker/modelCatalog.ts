@@ -2,6 +2,7 @@ import {
   adoptHostModelManifest,
   createDynamicDroidCliModelDescriptor,
   createDynamicOpenCodeModelDescriptor,
+  getModelById,
   LOCAL_PROVIDER_LABELS,
   MODEL_REGISTRY,
   getLocalModelIdTail,
@@ -171,6 +172,16 @@ export function resolveModelDescriptorWithRuntimeCatalog(
   const id = modelId?.trim();
   if (!id) return undefined;
   return getRuntimeCatalogModelDescriptor(id, scopeKey) ?? resolveModelDescriptor(id);
+}
+
+/** `resolveModelDescriptorWithRuntimeCatalog`, then the registry by exact id (a model the catalog and its aliases don't name). */
+export function resolveScopedModelDescriptor(
+  modelId: string | null | undefined,
+  scopeKey: string,
+): ModelDescriptor | undefined {
+  const id = modelId?.trim();
+  if (!id) return undefined;
+  return resolveModelDescriptorWithRuntimeCatalog(id, scopeKey) ?? getModelById(id);
 }
 
 export function createUnknownModelPlaceholder(modelId: string): ModelDescriptor {
