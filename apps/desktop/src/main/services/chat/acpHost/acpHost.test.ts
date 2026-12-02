@@ -2202,4 +2202,44 @@ describe("mid-turn messages", () => {
     held.release();
     await withDeadline("turn", turn);
   });
+
+  // agy 1.5.20 (live, 2026-12-02): the steer takes the turn over. The running
+  // prompt answers `end_turn` at once, with no usage; the work and the reply
+  // stream after that, and the steer's prompt answers when they end, carrying
+  // the whole turn's usage.
+  it("keeps the turn open until a steer that took it over answers", async () => {
+    const harness = midTurnHarness();
+    let steerArrived!: () => void;
+    const arrived = new Promise<void>((resolve) => { steerArrived = resolve; });
+    let finishSteer!: () => void;
+    const steerDone = new Promise<void>((resolve) => { finishSteer = resolve; });
+    let prompts = 0;
+    harness.agent.on(ACP_METHOD.sessionPrompt, async () => {
+      prompts += 1;
+      if (prompts === 1) {
+        await arrived;
+        return { result: { stopReason: "end_turn" } };
+      }
+      steerArrived();
+      await steerDone;
+      return { result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 7, totalTokens: 17 } } };
+    });
+    const session = await withDeadline("open", harness.open());
+    let settled = false;
+    const turn = session.prompt({ turnId: "t1", blocks: [textPromptBlock("go")] }).finally(() => { settled = true; });
+    await withDeadline("first prompt", harness.agent.waitForMethod(ACP_METHOD.sessionPrompt));
+    await expect(session.sendMidTurn(midTurnArgs())).resolves.toEqual({ delivered: true });
+    // The superseded prompt has answered; agy keeps working on the steer.
+    await withDeadline("steer", arrived);
+    harness.agent.emitUpdate("session-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ALPHA BETA" } });
+    await vi.waitFor(() => expect(harness.events.some((event) => event.type === "text")).toBe(true));
+    expect(settled).toBe(false);
+    expect(session.midTurnAvailable).toBe(true);
+    expect(harness.events.find((event) => event.type === "text")).toMatchObject({ turnId: "t1" });
+    finishSteer();
+    const outcome = await withDeadline("turn", turn);
+    expect(outcome).toMatchObject({ stopReason: "end_turn", interrupted: false });
+    expect(outcome.usage).toMatchObject({ outputTokens: 7 });
+    expect(session.midTurnAvailable).toBe(false);
+  });
 });

@@ -164,7 +164,7 @@ strings; not used).
 
 | Capability | `agy acp` | agy TUI / headless | Python SDK 0.1.24 | DAEX now |
 |---|---|---|---|---|
-| Mid-turn steer | A second `session/prompt` steers the running turn (1.5.0); refused while the turn waits on an answer | Typed prompts queue behind the turn | None: `send` waits out the turn; `automated_trigger` injects a system message | Concurrent prompt (`midTurnMessage`, `style: "prompt"`), unchecked live |
+| Mid-turn steer | A second `session/prompt` steers the running turn (1.5.0); refused while the turn waits on an answer | Typed prompts queue behind the turn | None: `send` waits out the turn; `automated_trigger` injects a system message | Concurrent prompt (`midTurnMessage`, `style: "prompt"`); the turn follows the steer to its end (live, 1.5.20) |
 | Native skills | Workspace folders (`additionalDirectories`) are scanned for `.agents/skills`; skills list in `/` | `--add-dir`, same scan | `skills_paths`, `inline_skills`, per-subagent skills | Shim folder on `session/new` and `--add-dir` in terminals |
 | Subagents | Only their tool calls that need approval; Cancel/close stops them all (1.5.10) | `/agents` list, `k` stop, `@<name> msg` | Steps carry `trajectory_id` / `parent_trajectory_id` (child transcript); no stop or message input | Cards from agy's logs (unchanged) |
 | Goals | `/goal <objective>` as a prompt; the reply ends with `<!-- GOAL_COMPLETE -->` or `<!-- GOAL_CANCELLED -->` | Same; a new `/goal` replaces the old | No goal API | Set, edit, clear (a stop request); markers settle it |
@@ -231,9 +231,16 @@ before each prompt and reads only the newest new step after it
   directories; this session's are not added to its configuration", so a chat
   that joins a lane process started without the folder may not get it.
 - **Steering.** A message sent during a turn goes as a second `session/prompt`
-  (`dialect.midTurnMessage`). agy refuses one while the turn waits on a
-  permission or question answer; DAEX then sends it after the turn and stops
-  trying for that chat.
+  (`dialect.midTurnMessage`). The steer takes the turn over: agy answers the
+  running prompt `end_turn` at once, with no usage, and the work and reply
+  that follow end with the steer's own answer, which carries the whole
+  turn's usage (1.5.20, checked live 2026-12-02). So the turn ends only when
+  every prompt sent into it has answered, and its usage is the last answer's
+  (`followSteers` in `acpSession.ts`). Ending at the first answer cut the
+  turn short and left the rest of it (text, tools, the finished state) outside
+  any turn. agy refuses a steer while the turn waits on a permission or
+  question answer; DAEX then sends it after the turn and stops trying for
+  that chat.
 - **Goals.** `/goal <objective>` sets or replaces the goal. Clear sends
   `ANTIGRAVITY_GOAL_STOP_MESSAGE` (agy's documented way to cancel). agy's goal
   prompt makes the model end with `<!-- GOAL_COMPLETE -->` or

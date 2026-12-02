@@ -385,8 +385,9 @@ export const antigravityDialect = defineAcpDialect({
   // answer; answer it or send session/cancel, then send this prompt
   // again"). It advertises nothing for it at `initialize`, so it is always
   // offered; a refusal stages the message for after the turn and stops the
-  // tries for the session (`AcpSession.sendMidTurn`). Not yet checked in a
-  // signed-in live turn.
+  // tries for the session (`AcpSession.sendMidTurn`). Checked live on
+  // 1.5.20: the steer takes the turn over, so the running prompt answers
+  // `end_turn` at once and the steer's answer ends the turn (`followSteers`).
   midTurnMessage: {
     style: "prompt",
     advertised: () => true,
