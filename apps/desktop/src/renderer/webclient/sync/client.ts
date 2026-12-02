@@ -574,6 +574,11 @@ export class AdeSyncClient {
       ? savedCandidate
       : null;
     const selectedEnvIdBeforePairing = this.selectedEnvId;
+    const sameTarget = Boolean(existing && this.selectedEnvId === existing.envId)
+      || (Boolean(expectedHostDeviceId) && this.hostIdentity?.deviceId === expectedHostDeviceId);
+    if (!sameTarget) {
+      this.setHostUpdating(null);
+    }
     const dpopKeys = existing?.dpopKeys ?? await generateDpopKeyPair();
     const dpopPublicKeyX963 = existing?.dpopPublicKeyX963
       ?? await exportPublicKeyX963Base64(dpopKeys.publicKey);
@@ -810,10 +815,14 @@ export class AdeSyncClient {
           ...authorizedEndpoints.filter((candidate) => candidate.url !== firstEndpoint),
         ]
       : authorizedEndpoints;
+    const previousEnvId = this.selectedEnvId;
     this.relayAccess = relayAccess;
     this.selectedEnvId = envId;
     this.activeProjectId = environment.activeProjectId ?? null;
     this.currentCatalog = null;
+    if (previousEnvId !== envId) {
+      this.setHostUpdating(null);
+    }
     this.invalidateGeneration(new AdeSyncError("Connection replaced.", "disconnected"), options);
     await this.envStore.setSelectedEnvId(envId);
     await this.connection.connect(
@@ -829,6 +838,7 @@ export class AdeSyncClient {
     this.relayAccess = SIGNED_OUT_RELAY_ACCESS;
     this.currentCatalog = null;
     this.latestHello = null;
+    this.hostUpdating = null;
     this.invalidateGeneration(new AdeSyncError(`Disconnected from ${BRAND.NAME} machine.`, "disconnected"));
     this.emitStatus();
   }
