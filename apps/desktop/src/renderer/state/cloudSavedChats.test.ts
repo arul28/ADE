@@ -4,7 +4,7 @@ import type { CloudSavedChatPage, CloudSavedChatRow } from "../../shared/cloudSa
 import type { AgentChatEventEnvelope, OpenProjectBinding } from "../../shared/types";
 import type { AgentChatApi } from "../components/chat/agentChatApi";
 import { prependOlderChatHistoryPage, readOlderHistoryBatch, resolveMergedSnapshotHistoryCursor, resolveSnapshotHistoryCursor } from "../components/chat/chatHistoryWindow";
-import { CLOUD_SEND_ANSWER_WAIT_MS, clearQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
+import { CLOUD_SEND_ANSWER_WAIT_MS, clearQueuedChatPicks, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
 
 const PIN = {
   kind: "remote",
@@ -275,5 +275,37 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
     await api.send(ARGS, PIN);
     expect(queueSend).toHaveBeenCalledTimes(1);
     expect(updateSession).not.toHaveBeenCalled();
+  });
+
+  // The queue took a send at a lowered level, but the computer hasn't saved it. A later send the queue can't
+  // take (`update_needed`, files) goes straight to the computer: it must carry that level too.
+  it.each([
+    { apply: "applies", sent: true },
+    { apply: "refuses", sent: false },
+  ] as const)("a direct send after a queued lowered level: the chat $apply it, message sent: $sent", async ({ apply, sent }) => {
+    replaceSavedChatLocations([{ pinKey: PIN.key, location: RESTING }]);
+    clearQueuedChatPicks("chat-1");
+    const lowered = { modelId: CLAUDE, claudePermissionMode: "default", permissionMode: "default" };
+    const updateSession = vi.fn(async () => {
+      if (apply === "refuses") throw new Error("no such mode");
+      return {};
+    });
+    const send = vi.fn(async () => undefined);
+    const api = withSavedChatReads(
+      { updateSession, send } as unknown as AgentChatApi,
+      {} as never,
+      () => false,
+      { pinFor: async () => null, reached: () => {}, queueSend: vi.fn(async () => "unsupported" as const) },
+    );
+    await api.updateSession({ sessionId: "chat-1", ...lowered }, PIN);
+    // The account's queue took the first send with these picks.
+    noteQueuedChatPicksSent("chat-1", peekQueuedChatPicks("chat-1"));
+    expect(peekQueuedChatPicks("chat-1")).toBeNull();
+
+    const outcome = api.send(ARGS, PIN);
+    if (sent) await expect(outcome).resolves.toBeUndefined();
+    else await expect(outcome).rejects.toThrow("no such mode");
+    expect(updateSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat-1", ...lowered }), PIN);
+    expect(send).toHaveBeenCalledTimes(sent ? 1 : 0);
   });
 });
