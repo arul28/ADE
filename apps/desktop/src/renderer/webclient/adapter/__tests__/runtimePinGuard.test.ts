@@ -11,6 +11,7 @@ import { createLanesNamespace } from "../lanes";
 import { createMacDesktopNamespace } from "../macDesktop";
 import { createSessionsPtyNamespaces } from "../sessionsPty";
 import { createComputerUseNamespace } from "../computerUse";
+import { createMachineStatsNamespace } from "../machineStats";
 
 const OWN_ENV = "env-1";
 const OWN_PROJECT = "project-1";
@@ -102,6 +103,25 @@ describe("assertWebRuntimePinRoutable", () => {
     const { infra } = scopeFixture();
     expect(() => assertWebRuntimePinRoutable("terminal.write", localPin(), infra))
       .toThrow("This chat runs on a machine DAEX Web can't reach directly.");
+  });
+});
+
+describe("machineStats namespace pin guard", () => {
+  it("forwards a pin naming this machine whatever its project, and sends nothing for a local or foreign pin", async () => {
+    const { infra, call } = scopeFixture(OWN_ENV, null);
+    const machineStats = createMachineStatsNamespace(infra);
+    await machineStats.getMemoryPressure(remotePin(OWN_ENV, "machine-only"));
+    await machineStats.stopProcessGroup({ groupKey: "user_app:chrome" }, remotePin(OWN_ENV, "project-other"));
+    expect(call.mock.calls.map((entry) => [entry[0], entry[1]])).toEqual([
+      ["machine_stats.getMemoryPressure", {}],
+      ["machine_stats.stopProcessGroup", { groupKey: "user_app:chrome" }],
+    ]);
+    call.mockClear();
+    await expect(machineStats.stopProcessGroup({ groupKey: "user_app:chrome" }, localPin()))
+      .rejects.toThrow();
+    await expect(machineStats.listMemoryHogs({ limit: 6 }, remotePin("env-2", "project-2")))
+      .rejects.toThrow(/machineStats\.listMemoryHogs.*remote:env-2:project-2/s);
+    expect(call).not.toHaveBeenCalled();
   });
 });
 

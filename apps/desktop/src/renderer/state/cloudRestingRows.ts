@@ -73,6 +73,25 @@ export function machineIsCloudResting(
 }
 
 /**
+ * The account says the machine's ADE Cloud computer is on, or turning on (a
+ * wake for a send): its lane index reads `running` or `starting`. Such a
+ * computer can still read as resting here (`machineIsCloudResting`: this
+ * window is not connected to it yet), so a turn its transcript shows may
+ * really run. Only the chat pane reads this, and only for a turn that
+ * follows its own send (see `chatSendStartPhase`); the lists keep the resting
+ * rule.
+ */
+export function machineCloudComputerAwake(
+  entry: Pick<CrossMachineMachineLanes, "machineId" | "computerGone" | "binding">,
+  cloudLaneComputers?: readonly AdeCloudLaneComputer[],
+): boolean {
+  if (entry.computerGone === true) return false;
+  const hostname = entry.binding?.kind === "remote" ? entry.binding.hostname ?? null : null;
+  const state = adeCloudLaneComputerForMachine({ hostname, targetId: entry.machineId }, cloudLaneComputers)?.state;
+  return state === "running" || state === "starting";
+}
+
+/**
  * A machine's lanes as the lane lists show them. An ADE Cloud lane computer
  * exists for its one lane, so its main checkout (only the clone the lane came
  * from) is left out: connected, asleep (`cloud-saved:` slice, or a

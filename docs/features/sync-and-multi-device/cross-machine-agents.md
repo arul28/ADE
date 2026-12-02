@@ -24,6 +24,9 @@ and hear back when a child they started finishes. The words agents see
   parent in another scope or on another machine.
 - `apps/desktop/src/main/services/machineStats/machineStatsService.ts` — load
   stats; `renderer/components/lanes/laneMachines.ts` (`autoLaneMachine`).
+  `memoryPressure.ts` and `memoryHogs.ts` beside it — memory stress and the
+  biggest memory users; `apps/ade-cli/src/services/sync/machineStatsRemoteCommands.ts`
+  serves `machine_stats.*` to paired phones and DAEX Web.
 - `apps/desktop/src/shared/rpcLiveness.ts` — dead-link detection.
 
 ## What an agent can do
@@ -129,6 +132,11 @@ Nothing moves by itself; "Least loaded" picks only when someone starts new work.
   macOS), disk, running builds, battery, keep-awake, and (every 3 minutes at
   most) signed-in CLIs, Xcode and work copies. Cached 5 s; nothing runs unless
   asked.
+- `machine_stats.getMemoryPressure` (cached 15 s) and `machine_stats.listMemoryHogs`
+  (on-demand) report early memory/commit/swap pressure and top memory-using app
+  groups for any online machine (Windows, macOS, Linux). `machine_stats.stopProcessGroup`
+  is person-only (refused for agents and automations) and enforces a server-side
+  denylist protecting OS, remote-access, WSL, Docker, and DAEX processes.
 - Each machine has a preference (Prefer, Normal, Less often, Manual only) in the
   account settings store (`machine.placement.<machineKey>`), with localStorage
   first for signed-out or SSH machines.

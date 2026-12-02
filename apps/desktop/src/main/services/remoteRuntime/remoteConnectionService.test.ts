@@ -102,6 +102,7 @@ function poolConnectStateStubs() {
     needsUserAction: () => false,
     isLastConnectFailure: () => false,
     clearConnectFailure: () => {},
+    clearRetryConnectFailure: () => {},
     assertConnectNotBackingOff: () => {},
   };
 }

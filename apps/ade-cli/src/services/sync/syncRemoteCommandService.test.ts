@@ -3147,6 +3147,42 @@ describe("mobile lifecycle command contract", () => {
   });
 });
 
+describe("machine_stats remote commands", () => {
+  // ADE Web and the phone read a machine's memory stress and close an app on
+  // it over sync. Reads are any paired device's; a Close is the person's own
+  // act, so only their phone or browser may send it, and it is never queued.
+  it("serves the reads to any paired device and a Close only to the person's phone or browser", async () => {
+    const { service } = createService();
+    const browser = { pairingRecord: { peerDeviceType: "browser" } as never };
+    const iphone = { pairingRecord: { peerPlatform: "iOS", peerDeviceType: "phone" } as never };
+    const desktop = { pairingRecord: { peerDeviceType: "desktop" } as never };
+    const gate = (action: string, peer: { pairingRecord: never }, hostProjectId: string | null) => evaluateRemoteCommandPolicy({
+      action,
+      descriptor: service.getDescriptor(action),
+      peer,
+      requestedProjectId: null,
+      hostProjectId,
+    });
+    for (const action of ["machine_stats.get", "machine_stats.getMemoryPressure", "machine_stats.listMemoryHogs"]) {
+      expect(service.getDescriptor(action)?.scope, action).toBe("runtime");
+      for (const peer of [browser, iphone, desktop]) expect(gate(action, peer, "project-1"), action).toBeNull();
+    }
+    expect(service.getDescriptor("machine_stats.stopProcessGroup")).toEqual({
+      action: "machine_stats.stopProcessGroup",
+      scope: "runtime",
+      policy: { viewerAllowed: false, controllerAllowed: true, queueable: false },
+    });
+    // Machine-level: no project needs to be named, whatever the host has open.
+    expect(gate("machine_stats.stopProcessGroup", browser, "project-1")).toBeNull();
+    expect(gate("machine_stats.stopProcessGroup", iphone, null)).toBeNull();
+    expect(gate("machine_stats.stopProcessGroup", desktop, "project-1")?.code).toBe("forbidden_command");
+    // The brain checks the arguments before it lists or signals anything.
+    await expect(service.execute(makePayload("machine_stats.stopProcessGroup", {}))).rejects.toThrow(/groupKey/);
+    await expect(service.execute(makePayload("machine_stats.stopProcessGroup", { groupKey: "user_app:chrome", force: "yes" })))
+      .rejects.toThrow(/force/);
+  });
+});
+
 describe("lane share guest command policy", () => {
   // Default refuse: a guest may run only the listed reads, whatever a
   // command's descriptor allows a paired device, and every listed read must

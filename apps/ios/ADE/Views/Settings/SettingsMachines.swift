@@ -990,7 +990,8 @@ struct SettingsMachinePage: View {
                 )
               }
               : nil
-          )
+          ),
+          memoryFleetKey: machine.isPrimary ? (syncService.focusedMachineKey ?? machine.machineKey) : machine.machineKey
         )
         .confirmationDialog("Unpair \(machine.name) from this phone?", isPresented: $confirmForget, titleVisibility: .visible) {
           Button("Unpair", role: .destructive) {
@@ -1076,6 +1077,8 @@ struct SettingsMachinePageContent: View {
   /// Where "Update & restart" asks from; nil leaves the ADE card off.
   var updateOrigin: String?
   var actions = SettingsMachinePageActions()
+  /// The fleet key the Memory section reads; nil leaves it off.
+  var memoryFleetKey: String?
   @State private var showsAllProjects = false
 
   /// Long project lists collapse to the first few and one "Show all" row.
@@ -1106,6 +1109,10 @@ struct SettingsMachinePageContent: View {
 
         if let updateOrigin, machine.isPaired {
           SettingsMachineUpdateSection(machine: machine, origin: updateOrigin)
+        }
+
+        if let memoryFleetKey, machine.isLive {
+          SettingsMachineMemorySection(fleetKey: memoryFleetKey, machineName: machine.title)
         }
 
         ADESettingsSection("Projects", hint: machine.projects.isEmpty ? nil : "\(machine.projects.count) open", symbol: "folder", tint: .blue) {

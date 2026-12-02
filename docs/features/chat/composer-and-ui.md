@@ -24,6 +24,7 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `ProviderSignInCard.tsx`, `ProviderSignInSlot.tsx`, `useProviderStatusRefresh.ts`, `renderer/lib/aiDiscoveryCache.ts` | Sign-in card and provider status for the chat's machine. |
 | `ComposerDrafts.tsx`, `DraftSchedulePopover.tsx` | Drafts and scheduled send ([drafts doc](drafts-and-scheduled-send.md)). |
 | `TurnFailureLine.tsx`, `UsageLimitChip.tsx`, `usageLimitResumePresentation.ts`, `chatTurnState.ts` | Failed turns, usage limits, turn state. |
+| `chatSendStarts.ts`, `useComposerSendStart.ts` | A send this window made that the transcript does not show started yet (a slow machine, a DAEX Cloud computer waking for it): the composer and transcript show it starting until its first turn mark, its own failure, a Stop or its time limit. |
 | `fallbackChain/` (`FallbackChainEditor.tsx`, `FallbackChainMark.tsx`, `fallbackChainPresentation.ts`) | A chat's fallback chain: the editor (session menu, usage-limit chip) and the composer mark ([chain doc](README.md#fallback-chain-per-chat)). |
 | `ChatCommandMenu.tsx`, `shared/composerTriggers.ts` | `/`, `@`, `#` menus and trigger detection (iOS mirrors). |
 | `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |

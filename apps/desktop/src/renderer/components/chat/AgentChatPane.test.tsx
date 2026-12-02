@@ -119,6 +119,7 @@ import {
   releaseAllRetainedChatSessions,
 } from "./chatSessionRetention";
 import { findUserMessageForTurn, parentUserMessageAt } from "./chatTurnState";
+import { clearAllChatSendStarts } from "./chatSendStarts";
 import { APP_WILL_QUIT_EVENT } from "../../../shared/appWillQuit";
 
 vi.mock("../terminals/TerminalView", () => {
@@ -939,6 +940,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   releaseAllRetainedChatSessions();
+  clearAllChatSendStarts();
   invalidateAgentChatSessionListCache();
   invalidateAgentChatSlashCommandsCache();
   invalidateAiDiscoveryCache();
@@ -8305,6 +8307,40 @@ describe("AgentChatPane per-chat runtime routing", () => {
       { forcePinned: true },
     );
     expect(isChatSessionRetained(session.sessionId)).toBe(true);
+  });
+
+  it("keeps the chat a locked pane switched away from warm: a switch is not a delete", async () => {
+    bindWindowToMachineA();
+    const first = buildSession("locked-switch-first", { laneId: "lane-a", title: "First" });
+    const second = buildSession("locked-switch-second", { laneId: "lane-a", title: "Second" });
+    installAdeMocks({ sessions: [first, second], eventHistory: (args) => emptyHistory(args.sessionId) });
+    const getEventHistory = window.ade.agentChat.getEventHistory as ReturnType<typeof vi.fn>;
+
+    const view = renderPane(first);
+    await waitFor(() => expect(getEventHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: first.sessionId }),
+      machineA,
+    ));
+
+    // The Work tab moves the same pane to another chat.
+    view.rerender(
+      <MemoryRouter>
+        <AgentChatPane
+          laneId={second.laneId}
+          lockSessionId={second.sessionId}
+          hideSessionTabs
+          initialSessionSummary={second}
+          onSessionCreated={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getEventHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: second.sessionId }),
+      machineA,
+    ));
+
+    // The chat it left keeps its stream, so the switch back reads a current view.
+    expect(isChatSessionRetained(first.sessionId)).toBe(true);
   });
 
   it("immediately adopts a cleanup handoff when routing changes while visible", async () => {

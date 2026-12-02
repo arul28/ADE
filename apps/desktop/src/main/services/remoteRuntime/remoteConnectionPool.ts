@@ -2211,6 +2211,17 @@ export class RemoteConnectionPool {
     this.connectFailureBackoffByTargetId.delete(targetId);
   }
 
+  /**
+   * The machine is known to be coming up (a cloud computer's wake): a timed
+   * backoff from dials while it slept ends now. A failure only the person can
+   * fix stays. The next failure starts the backoff over at its first step.
+   */
+  clearRetryConnectFailure(targetId: string): void {
+    if (this.connectFailureBackoffByTargetId.get(targetId)?.kind === "retry") {
+      this.connectFailureBackoffByTargetId.delete(targetId);
+    }
+  }
+
   /** Throws `RemoteConnectBackoffError` while a recent failure holds dials back. */
   assertConnectNotBackingOff(targetId: string): void {
     const backoff = this.connectFailureBackoffByTargetId.get(targetId);

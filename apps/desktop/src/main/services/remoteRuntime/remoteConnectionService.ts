@@ -1716,6 +1716,8 @@ export class RemoteConnectionService {
   noteCloudWakeRequested(targetId: string): void {
     if (!this.registry.get(targetId)) return;
     this.clearAutomaticReconnectState(targetId);
+    // A dial that failed while it slept must not hold the first dial after the wake back.
+    this.pool.clearRetryConnectFailure(targetId);
     this.options.logger?.info("remote.cloud_wake_requested", { targetId });
   }
 
@@ -2643,6 +2645,8 @@ export class RemoteConnectionService {
           continue;
         }
         this.asleepChecks.endRest(target.id);
+        // Awake again: a dial that failed while it slept must not hold this one back.
+        this.pool.clearRetryConnectFailure(target.id);
       }
       const status = this.statusById.get(target.id);
       if (status?.state === "connecting") continue;

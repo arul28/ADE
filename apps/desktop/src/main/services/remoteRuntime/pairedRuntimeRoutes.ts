@@ -22,6 +22,11 @@ export type PairedRuntimeEndpointCandidate = {
   /** Its failure streak is unanswered, so it is tried after every route that is not. */
   failing: boolean;
   lastDiscoveredAt?: number | null;
+  /**
+   * A local-network address of a machine that only the relay ever reached:
+   * tried after the relay, not before it (see {@link lanRouteGoesAfterRelay}).
+   */
+  afterRelay?: boolean;
 };
 
 export const MAX_ROUTE_ATTEMPTS = 8;
@@ -192,13 +197,39 @@ export function orderPairedCandidates(
 ): PairedRuntimeEndpointCandidate[] {
   return [
     ...candidates.filter(
-      (candidate) => !candidate.failing && candidate.kind !== "relay",
+      (candidate) => !candidate.failing && candidate.kind !== "relay" && !candidate.afterRelay,
     ),
     ...candidates.filter(
       (candidate) => !candidate.failing && candidate.kind === "relay",
     ),
+    ...candidates.filter((candidate) => !candidate.failing && candidate.afterRelay),
     ...candidates.filter((candidate) => candidate.failing),
   ];
+}
+
+/**
+ * A DAEX Cloud computer advertises its container's private address (a
+ * 10.x address and port 8787) that no other computer can reach, and the
+ * address changes when the computer wakes. Dialed first, each new one held
+ * the relay back by the local-network timeout at every reconnect.
+ *
+ * So a local-network address goes after the relay when the machine was never
+ * reached directly (none of its direct routes ever answered), the relay has
+ * answered and is not failing, and neither this address nor mDNS ever showed
+ * it on this network. Every machine that was ever reached on the local
+ * network or a tailnet, and every address seen by mDNS (which runs at launch
+ * and on wake), keeps its direct dial first. The address is still dialed
+ * when the relay fails.
+ */
+function lanRouteGoesAfterRelay(
+  candidate: Pick<PairedRuntimeEndpointCandidate, "kind" | "lastSucceededAt" | "lastDiscoveredAt">,
+  machine: { relayAnswered: boolean; directAnswered: boolean },
+): boolean {
+  return candidate.kind === "lan"
+    && machine.relayAnswered
+    && !machine.directAnswered
+    && candidate.lastSucceededAt == null
+    && candidate.lastDiscoveredAt == null;
 }
 
 type PairedEndpointFailureEvidence = {
@@ -338,11 +369,26 @@ export function buildPairedEndpointCandidates(args: {
     });
   }
 
+  const machine = {
+    relayAnswered: candidates.some(
+      (candidate) => candidate.kind === "relay" && candidate.lastSucceededAt != null && !candidate.failing,
+    ),
+    // Any saved direct route that ever answered, also one no longer in the list.
+    directAnswered: [...successByEndpoint.keys()].some(
+      (endpoint) => endpoint !== relayUrl && classifyPairedRuntimeEndpoint(endpoint, relayUrl) !== "relay",
+    ),
+  };
+  for (const candidate of candidates) {
+    if (lanRouteGoesAfterRelay(candidate, machine)) candidate.afterRelay = true;
+  }
+
   const rank: Record<PairedRuntimeEndpointCandidate["kind"], number> = {
     lan: 0,
     tailnet: 1,
     relay: 2,
   };
+  const routeRank = (candidate: PairedRuntimeEndpointCandidate): number =>
+    candidate.afterRelay ? rank.relay + 1 : rank[candidate.kind];
   return candidates
     .sort(
       (left, right) =>
@@ -353,7 +399,7 @@ export function buildPairedEndpointCandidates(args: {
         (left.failing
           ? (right.lastSucceededAt ?? 0) - (left.lastSucceededAt ?? 0)
           : 0) ||
-        rank[left.kind] - rank[right.kind] ||
+        routeRank(left) - routeRank(right) ||
         (right.lastDiscoveredAt ?? 0) - (left.lastDiscoveredAt ?? 0) ||
         (right.lastSucceededAt ?? 0) - (left.lastSucceededAt ?? 0) ||
         left.order - right.order,

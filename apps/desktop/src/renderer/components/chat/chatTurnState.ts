@@ -132,3 +132,103 @@ export function resolveTurnActive(
     && summary.awaitingInput !== true
     && !transcriptLatestTurnIsTerminal(events);
 }
+
+function turnMarkKey(envelope: AgentChatEventEnvelope): string | null {
+  const event = envelope.event;
+  if (event.type !== "status" && event.type !== "done" && event.type !== "error") return null;
+  const turnId = "turnId" in event && typeof event.turnId === "string" ? event.turnId : "";
+  const status = event.type === "status" ? event.turnStatus : event.type === "done" ? event.status : "";
+  return `${envelope.timestamp}|${event.type}|${turnId}|${status}`;
+}
+
+/** The newest turn mark (status, done or error) in a transcript, as a key `chatSendStartPhase` matches. */
+export function newestTurnMarkKey(events: readonly AgentChatEventEnvelope[]): string | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const key = turnMarkKey(events[index]!);
+    if (key) return key;
+  }
+  return null;
+}
+
+export type ChatSendStartPhase = "awaiting" | "starting" | "running" | "ended";
+
+/**
+ * Where an open send stands in the transcript. `awaiting`: the transcript
+ * does not have its user message yet (found by `clientSendId`); `starting`:
+ * it has, with no turn mark (status, done or error) after it; then `running`
+ * or `ended` by the newest mark after it. A host that writes no
+ * `clientSendId` is read from the newest mark after the one the transcript
+ * held when the send went. Walks back from the end and stops at the message
+ * (or that mark), so it reads only the tail.
+ */
+export function chatSendStartPhase(
+  events: readonly AgentChatEventEnvelope[] | undefined,
+  start: { attemptId: string; baselineMarkKey: string | null },
+): ChatSendStartPhase {
+  const list = events ?? [];
+  let newestMark: AgentChatEventEnvelope["event"] | null = null;
+  let messageFound = false;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const envelope = list[index]!;
+    const event = envelope.event;
+    if (event.type === "user_message" && event.clientSendId === start.attemptId) {
+      messageFound = true;
+      break;
+    }
+    const key = turnMarkKey(envelope);
+    if (!key) continue;
+    if (start.baselineMarkKey && key === start.baselineMarkKey) break;
+    newestMark ??= event;
+  }
+  if (newestMark) return newestMark.type === "status" && newestMark.turnStatus === "started" ? "running" : "ended";
+  return messageFound ? "starting" : "awaiting";
+}
+
+/**
+ * Whether an open send shows its chat as starting: its message is in the
+ * transcript with no turn mark yet, or it is still on its way to the chat's
+ * machine. A send the account's queue holds is on its way only while the
+ * queue still lists it (`queueHoldsIt`).
+ */
+export function chatSendStartShowsStarting(
+  start: { viaQueue?: true },
+  phase: ChatSendStartPhase | null,
+  queueHoldsIt: boolean,
+): boolean {
+  if (phase === "starting") return true;
+  if (phase !== "awaiting") return false;
+  return start.viaQueue ? queueHoldsIt : true;
+}
+
+/** A message the account's queue holds for a chat, as the send-start rules read it. */
+export type ChatSendQueuedMessage = { messageId: string; state: string };
+
+/**
+ * Whether the composer shows its chat's turn as starting while no turn runs:
+ * the account's queue holds messages for it while its computer wakes, the
+ * turn this window's send started is held back by the resting rule, or this
+ * window's open send is still on its way (`chatSendStartShowsStarting`). A
+ * queued message that waits for a sign-in needs the person, so it never
+ * reads as starting.
+ */
+export function composerSendStarting(args: {
+  turnActive: boolean;
+  hasSession: boolean;
+  computerGone: boolean;
+  queuedOpen: readonly ChatSendQueuedMessage[];
+  awakeSendTurnHeldAsResting: boolean;
+  start: { attemptId: string; viaQueue?: true } | null;
+  phase: ChatSendStartPhase | null;
+}): boolean {
+  if (args.turnActive || !args.hasSession || args.computerGone) return false;
+  const waitsForSignIn = (message: ChatSendQueuedMessage) => message.state === "waiting_for_sign_in";
+  if (args.queuedOpen.length > 0 && !args.queuedOpen.some(waitsForSignIn)) return true;
+  if (args.awakeSendTurnHeldAsResting) return true;
+  const start = args.start;
+  if (!start) return false;
+  return chatSendStartShowsStarting(
+    start,
+    args.phase,
+    args.queuedOpen.some((message) => message.messageId === start.attemptId && !waitsForSignIn(message)),
+  );
+}

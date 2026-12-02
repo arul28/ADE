@@ -757,6 +757,10 @@ export function buildAccountMachineRegistration(args: {
       // A loopback-only bind (ADE_SYNC_BIND_HOST=127.0.0.1) serves no LAN
       // peer; Bonjour withholds LAN for it too (publishLanDiscovery).
       && !SYNC_HOST_BIND_LOOPBACK_ONLY
+      // DAEX Cloud computers live behind their relay; their container-private
+      // RFC1918 addresses (e.g. 10.90.0.x) are never reachable from a user's
+      // LAN and only stall clients before relay fallback.
+      && !isAdeCloudComputer()
     ) {
       add({ kind: "lan", host, port: connectInfo.port });
       continue;
