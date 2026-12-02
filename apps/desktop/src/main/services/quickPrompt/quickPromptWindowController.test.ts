@@ -2,252 +2,226 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createQuickPromptWindowController,
   QUICK_PROMPT_IDLE_DESTROY_MS,
-  type QuickPromptBoxEvents,
-  type QuickPromptHideReason,
+  QUICK_PROMPT_READY_TIMEOUT_MS,
+  quickPromptPopupBounds,
+  type QuickPromptPopupEvents,
+  type QuickPromptTarget,
 } from "./quickPromptWindowController";
-import { createQuickPromptBoxWindow } from "./quickPromptWindow";
-import { shouldSendPtyDataToWebContents } from "../pty/ptyDataSubscriptions";
 
-const electron = vi.hoisted(() => {
-  let nextId = 1;
-  class FakeWebContents {
-    id = nextId++;
-    setWindowOpenHandler() {}
-    on() { return this; }
-    once() { return this; }
-    focus() {}
-    getOSProcessId() { return 4242; }
-  }
-  class FakeBrowserWindow {
-    static instances: FakeBrowserWindow[] = [];
-    constructor() { FakeBrowserWindow.instances.push(this); }
-    webContents = new FakeWebContents();
-    destroyed = false;
-    setAlwaysOnTop() {}
-    setVisibleOnAllWorkspaces() {}
-    on() { return this; }
-    once() { return this; }
-    loadURL() { return Promise.resolve(); }
-    isDestroyed() { return this.destroyed; }
-    destroy() { this.destroyed = true; }
-    static getFocusedWindow() { return null; }
-  }
-  return { FakeBrowserWindow };
-});
-
-vi.mock("electron", () => ({
-  app: { hide: () => {} },
-  BrowserWindow: electron.FakeBrowserWindow,
-}));
+type Target = QuickPromptTarget<string, string>;
 
 /** A stand-in for the Electron window: what was done to it, and its events. */
-function fakeBoxes() {
+function fakePopups() {
   let nextId = 100;
   const made: Array<{
     id: number;
-    events: QuickPromptBoxEvents;
+    events: QuickPromptPopupEvents;
     visible: boolean;
     destroyed: boolean;
-    hides: Array<{ returnFocus: boolean }>;
+    hides: Array<{ opening: boolean }>;
   }> = [];
   return {
     made,
-    create: (events: QuickPromptBoxEvents) => {
-      const box = { id: nextId++, events, visible: false, destroyed: false, hides: [] as Array<{ returnFocus: boolean }> };
-      made.push(box);
+    create: (_target: Target, events: QuickPromptPopupEvents) => {
+      const popup = { id: nextId++, events, visible: false, destroyed: false, hides: [] as Array<{ opening: boolean }> };
+      made.push(popup);
       return {
-        webContentsId: box.id,
-        isDestroyed: () => box.destroyed,
-        show: () => { box.visible = true; },
-        hide: (options: { returnFocus: boolean }) => { box.visible = false; box.hides.push(options); },
-        resize: () => {},
-        destroy: () => { box.destroyed = true; box.visible = false; },
+        webContentsId: popup.id,
+        isDestroyed: () => popup.destroyed,
+        send: () => {},
+        show: () => { popup.visible = true; },
+        hide: (options: { opening: boolean }) => { popup.visible = false; popup.hides.push(options); },
+        destroy: () => { popup.destroyed = true; popup.visible = false; },
       };
     },
   };
 }
 
-function harness(projectWindows = { count: 1 }) {
-  const boxes = fakeBoxes();
-  const shownTo: number[] = [];
-  const controller = createQuickPromptWindowController({
-    create: boxes.create,
-    placement: (height) => ({ x: 0, y: 0, width: 620, height }),
-    projectWindowCount: () => projectWindows.count,
-    notifyShown: (id) => shownTo.push(id),
+function harness(options: { windows?: number; target?: Target } = {}) {
+  const popups = fakePopups();
+  const state = { windows: options.windows ?? 1, target: options.target ?? { ownerWindowId: 1, key: "local:/a", project: "/a", binding: null } };
+  const shows: Array<{ id: number; seq: number; projectKey: string | null }> = [];
+  const binds: Array<string | null> = [];
+  const controller = createQuickPromptWindowController<string, string>({
+    create: popups.create,
+    bind: (_handle, target) => binds.push(target.key),
+    sendShow: (handle, show) => shows.push({ id: handle.webContentsId, ...show }),
+    sendHidden: () => {},
+    target: () => state.target,
+    placement: () => ({ x: 0, y: 0, width: 720, height: 740 }),
+    projectWindowCount: () => state.windows,
     setTimer: (callback, ms) => setTimeout(callback, ms),
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
     now: () => Date.now(),
   });
-  return { controller, boxes, shownTo, projectWindows };
+  return { controller, popups, shows, binds, state };
 }
 
-describe("quick prompt window controller", () => {
+describe("quick prompt pop-up controller", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("makes nothing before the first press, shows once the page is ready, and hides on a second press", () => {
-    const { controller, boxes, shownTo } = harness();
-    expect(boxes.made).toHaveLength(0);
+  // No empty window flashes: it shows only when its page says this show's box painted.
+  it("makes nothing before the first press, and shows only on the ready of the current show", () => {
+    const { controller, popups, shows } = harness();
+    expect(popups.made).toHaveLength(0);
 
     expect(controller.press()).toBe("opening");
-    expect(boxes.made).toHaveLength(1);
-    expect(boxes.made[0]!.visible).toBe(false);
+    expect(popups.made).toHaveLength(1);
+    expect(shows).toHaveLength(0);
+    popups.made[0]!.events.onLoaded();
+    expect(shows).toEqual([{ id: 100, seq: 1, projectKey: "local:/a" }]);
 
-    boxes.made[0]!.events.onReady();
-    expect(boxes.made[0]!.visible).toBe(true);
-    expect(shownTo).toEqual([100]);
-    expect(controller.ownsWebContents(100)).toBe(true);
-    expect(controller.ownsWebContents(7)).toBe(false);
+    controller.ready(100, 0, 1.1);
+    controller.ready(7, 1, 1.1);
+    expect(popups.made[0]!.visible).toBe(false);
+    controller.ready(100, 1, 1.1);
+    expect(popups.made[0]!.visible).toBe(true);
 
     expect(controller.press()).toBe("hidden");
-    expect(boxes.made[0]!.visible).toBe(false);
+    expect(popups.made[0]!.visible).toBe(false);
   });
 
-  it("reuses the hidden box while warm, and destroys it after ten minutes hidden", () => {
-    const { controller, boxes } = harness();
+  it("shows a page that never answers after the ready timeout, so the key never looks dead", () => {
+    const { controller, popups } = harness();
     controller.press();
-    boxes.made[0]!.events.onReady();
-    boxes.made[0]!.events.onBlur();
-    expect(boxes.made[0]!.visible).toBe(false);
+    popups.made[0]!.events.onLoaded();
+    vi.advanceTimersByTime(QUICK_PROMPT_READY_TIMEOUT_MS);
+    expect(popups.made[0]!.visible).toBe(true);
+  });
 
-    // Back within the idle window: the same window, shown, and its timer gone.
+  it("reuses the hidden pop-up while warm, and destroys it after ten idle minutes with no timer left", () => {
+    const { controller, popups, shows } = harness();
+    controller.press();
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
+    popups.made[0]!.events.onBlur();
+    expect(popups.made[0]!.visible).toBe(false);
+
     vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS - 1_000);
-    expect(controller.press()).toBe("shown");
-    expect(boxes.made).toHaveLength(1);
+    expect(controller.press()).toBe("opening");
+    expect(popups.made).toHaveLength(1);
+    expect(shows.at(-1)).toMatchObject({ id: 100, seq: 2 });
+    controller.ready(100, 2, 1.1);
     vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS * 2);
-    expect(boxes.made[0]!.destroyed).toBe(false);
+    expect(popups.made[0]!.destroyed).toBe(false);
 
-    // Hidden for the full window: the window and its renderer go, no timer stays.
     controller.hide("escape");
     vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS);
-    expect(boxes.made[0]!.destroyed).toBe(true);
+    expect(popups.made[0]!.destroyed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
 
-    // The next press starts cold.
     controller.press();
-    expect(boxes.made).toHaveLength(2);
+    expect(popups.made).toHaveLength(2);
   });
 
-  it("does not hide on the blur its own file dialog causes", () => {
-    const { controller, boxes } = harness();
+  // A chat still starting in a hidden pop-up must not die with its renderer.
+  it("keeps a hidden pop-up with a launch under way past the idle time", () => {
+    const { controller, popups } = harness();
     controller.press();
-    boxes.made[0]!.events.onReady();
-    controller.holdOpen(100, true);
-    boxes.made[0]!.events.onBlur();
-    expect(boxes.made[0]!.visible).toBe(true);
-    controller.holdOpen(100, false);
-    boxes.made[0]!.events.onBlur();
-    expect(boxes.made[0]!.visible).toBe(false);
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
+    controller.setBusy(100, true);
+    controller.hide("sent-timeout");
+    vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS * 3);
+    expect(popups.made[0]!.destroyed).toBe(false);
+    controller.setBusy(100, false);
+    vi.advanceTimersByTime(QUICK_PROMPT_IDLE_DESTROY_MS);
+    expect(popups.made[0]!.destroyed).toBe(true);
   });
 
-  // A box that went away with its file dialog up must not leave the next box
-  // unable to hide when the person clicks away.
-  it("hides the next box on a blur after a box died with its file dialog up", () => {
-    const { controller, boxes } = harness();
+  // The pop-up starts the chat in the project the person is in at the press.
+  it("binds the warm pop-up again when the press names another project", () => {
+    const { controller, popups, shows, binds, state } = harness();
     controller.press();
-    boxes.made[0]!.events.onReady();
-    controller.holdOpen(100, true);
-    boxes.made[0]!.events.onGone();
-
-    controller.press();
-    boxes.made[1]!.events.onReady();
-    boxes.made[1]!.events.onBlur();
-    expect(boxes.made[1]!.visible).toBe(false);
-    // The dead box's dialog closing later changes nothing for the new one.
-    controller.holdOpen(100, false);
-    expect(controller.ownsWebContents(101)).toBe(true);
-  });
-
-  // On a Mac, a hide may hand the keyboard back to the app in use by hiding
-  // DAEX (`app.hide()`). Only a hide the person asked for may: a click into a
-  // DAEX window or "Open in DAEX" would otherwise hide all of DAEX.
-  it.each<[QuickPromptHideReason, boolean]>([
-    ["escape", true],
-    ["toggle", true],
-    ["sent-timeout", true],
-    ["blur", false],
-    ["open", false],
-  ])("a %s hide may hand focus back: %s", (reason, returnFocus) => {
-    const { controller, boxes } = harness();
-    controller.press();
-    boxes.made[0]!.events.onReady();
-    if (reason === "toggle") controller.press();
-    else if (reason === "blur") boxes.made[0]!.events.onBlur();
-    else controller.hide(reason);
-    expect(boxes.made[0]!.hides).toEqual([{ returnFocus }]);
-  });
-
-  it("never hands focus back for a box that never showed (the key pressed again before it painted)", () => {
-    const { controller, boxes } = harness();
-    controller.press();
-    expect(controller.press()).toBe("hidden");
-    boxes.made[0]!.events.onReady();
-    expect(boxes.made[0]!.visible).toBe(false);
-    expect(boxes.made[0]!.hides).toEqual([]);
-  });
-
-  // Something else may show the box (a second launch focusing "a window"):
-  // the controller takes it as shown, so Escape and a click away still work.
-  it("takes a box shown behind its back as shown", () => {
-    const { controller, boxes, shownTo } = harness();
-    controller.press();
-    boxes.made[0]!.events.onReady();
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
     controller.hide("escape");
-    boxes.made[0]!.visible = true;
-    boxes.made[0]!.events.onShown();
-    expect(shownTo).toEqual([100, 100]);
-    boxes.made[0]!.events.onBlur();
-    expect(boxes.made[0]!.visible).toBe(false);
-    // The idle clock it was on is gone; the blur started a fresh one.
-    expect(vi.getTimerCount()).toBe(1);
+
+    controller.press();
+    controller.ready(100, 2, 1.1);
+    controller.hide("escape");
+    expect(binds).toEqual([]);
+
+    state.target = { ownerWindowId: 2, key: "remote:b", project: "/b", binding: "b" };
+    controller.press();
+    expect(binds).toEqual(["remote:b"]);
+    expect(shows.at(-1)).toMatchObject({ seq: 3, projectKey: "remote:b" });
   });
 
-  // The box is never a project window: with no project window left it goes
-  // too, so it can never be the window that keeps DAEX running (or the reason
-  // the last window's close does not quit).
-  it("makes no box without a project window, and goes away with the last one", () => {
-    const { controller, boxes, projectWindows } = harness({ count: 0 });
+  it.each<["blur" | "other-window"]>([["blur"], ["other-window"]])(
+    "does not hide on a %s its own file dialog causes, and does after",
+    (cause) => {
+      const { controller, popups } = harness();
+      controller.press();
+      popups.made[0]!.events.onLoaded();
+      controller.ready(100, 1, 1.1);
+      const away = () => (cause === "blur" ? popups.made[0]!.events.onBlur() : controller.otherWindowFocused());
+      controller.holdOpen(100, true);
+      away();
+      expect(popups.made[0]!.visible).toBe(true);
+      controller.holdOpen(100, false);
+      away();
+      expect(popups.made[0]!.visible).toBe(false);
+    },
+  );
+
+  // "Open" brings a project window forward; every other hide leaves the person in their app.
+  it.each<["escape" | "sent-timeout" | "open", boolean]>([
+    ["escape", false],
+    ["sent-timeout", false],
+    ["open", true],
+  ])("a %s hide opens a project window: %s", (reason, opening) => {
+    const { controller, popups } = harness();
+    controller.press();
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
+    controller.hide(reason);
+    expect(popups.made[0]!.hides).toEqual([{ opening }]);
+  });
+
+  // The pop-up is never a project window: it can never keep DAEX running.
+  it("makes no pop-up without a project window, and goes away with the last one", () => {
+    const { controller, popups, state } = harness({ windows: 0 });
     expect(controller.press()).toBe("no-window");
-    expect(boxes.made).toHaveLength(0);
+    expect(popups.made).toHaveLength(0);
 
-    projectWindows.count = 1;
+    state.windows = 1;
     controller.press();
-    boxes.made[0]!.events.onReady();
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
     controller.hide("escape");
 
-    projectWindows.count = 0;
+    state.windows = 0;
     controller.projectWindowsChanged();
-    expect(boxes.made[0]!.destroyed).toBe(true);
+    expect(popups.made[0]!.destroyed).toBe(true);
     expect(controller.ownsWebContents(100)).toBe(false);
-    // No timer is left behind to touch a destroyed window.
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // The box's page gets no terminal output however many terminals run.
-  it("sends the real box window no terminal output", () => {
-    createQuickPromptBoxWindow({
-      preloadPath: "quickPrompt.cjs",
-      url: "file:///renderer/index.html#/quick-prompt",
-      height: 160,
-      logger: { info: () => {}, warn: () => {} },
-      events: { onReady: () => {}, onBlur: () => {}, onShown: () => {}, onGone: () => {} },
-    });
-    const box = electron.FakeBrowserWindow.instances.at(-1)!;
-    expect(shouldSendPtyDataToWebContents(box.webContents as never, "pty-1")).toBe(false);
+  // Only the pop-up's current page may use its channels.
+  it("forgets a pop-up whose renderer died, and only the new page owns the channels", () => {
+    const { controller, popups } = harness();
+    controller.press();
+    popups.made[0]!.events.onLoaded();
+    controller.ready(100, 1, 1.1);
+    controller.holdOpen(100, true);
+    popups.made[0]!.events.onGone();
+    expect(controller.ownsWebContents(100)).toBe(false);
+
+    controller.press();
+    popups.made[1]!.events.onLoaded();
+    controller.ready(101, 2, 1.1);
+    expect(controller.ownsWebContents(101)).toBe(true);
+    // The dead page's hold does not stop the new one hiding on a click away.
+    popups.made[1]!.events.onBlur();
+    expect(popups.made[1]!.visible).toBe(false);
   });
 
-  // Only the box's current page may use the box's channels: a box that died
-  // and was made again answers to its new page only.
-  it("forgets a box whose renderer died, and a press makes a new one that only its own page owns", () => {
-    const { controller, boxes } = harness();
-    controller.press();
-    boxes.made[0]!.events.onReady();
-    boxes.made[0]!.events.onGone();
-    expect(controller.ownsWebContents(100)).toBe(false);
-    controller.press();
-    expect(boxes.made).toHaveLength(2);
-    expect(controller.ownsWebContents(100)).toBe(false);
-    expect(controller.ownsWebContents(101)).toBe(true);
+  it.each([
+    [1, { x: 340, y: 180, width: 720, height: 740 }],
+    [2, { x: 0, y: 0, width: 1400, height: 1080 }],
+  ])("places the pop-up on the work area at zoom %s, never larger than it", (factor, bounds) => {
+    expect(quickPromptPopupBounds({ x: 0, y: 0, width: 1400, height: 1080 }, { width: 720, height: 740 }, factor)).toEqual(bounds);
   });
 });

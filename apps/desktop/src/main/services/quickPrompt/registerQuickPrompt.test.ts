@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../../../shared/ipc";
-import type { QuickPromptResult, QuickPromptStatus } from "../../../shared/quickPrompt";
+import type { QuickPromptStatus } from "../../../shared/quickPrompt";
 
 /**
  * The quick prompt's main half through its real IPC handlers. Electron is
@@ -19,19 +19,23 @@ const electron = vi.hoisted(() => {
   class FakeContents {
     id = nextId++;
     sent: Array<[string, unknown]> = [];
+    events = new Map<string, () => void>();
     constructor() { contentsById.set(this.id, this); }
     send(channel: string, payload?: unknown) { this.sent.push([channel, payload]); }
     isDestroyed() { return false; }
     isLoading() { return false; }
-    on() { return this; }
-    once() { return this; }
+    on(event: string, cb: () => void) { this.events.set(event, cb); return this; }
+    once(event: string, cb: () => void) { this.events.set(event, cb); return this; }
     setWindowOpenHandler() {}
     focus() {}
     getOSProcessId() { return 1; }
   }
   class FakeBrowserWindow {
     static made: FakeBrowserWindow[] = [];
+    static nextWindowId = 1;
+    id = FakeBrowserWindow.nextWindowId++;
     webContents = new FakeContents();
+    visible = false;
     destroyed = false;
     events = new Map<string, () => void>();
     constructor() { FakeBrowserWindow.made.push(this); }
@@ -39,6 +43,14 @@ const electron = vi.hoisted(() => {
     once(event: string, cb: () => void) { this.events.set(event, cb); return this; }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
+    setMenuBarVisibility() {}
+    setBounds() {}
+    setIgnoreMouseEvents() {}
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    focus() {}
+    isVisible() { return this.visible; }
     loadURL() { return Promise.resolve(); }
     isDestroyed() { return this.destroyed; }
     destroy() {
@@ -52,7 +64,7 @@ const electron = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-  app: { on: () => {}, once: () => {}, removeListener: () => {}, hide: () => {}, isPackaged: false },
+  app: { on: () => {}, once: () => {}, removeListener: () => {}, isHidden: () => false, isPackaged: false },
   BrowserWindow: electron.FakeBrowserWindow,
   dialog: {},
   globalShortcut: {
@@ -98,16 +110,18 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
     logger,
     globalStatePath: statePath,
     savedSettings: saved,
-    rendererUrl: () => RENDERER_URL,
+    popupUrl: () => `${RENDERER_URL}#/quick-prompt`,
+    popupWebPreferences: () => ({}),
     projectWindows: () => [projectWindow as never],
-    lastFocusedProjectWindowId: () => null,
-    windowShowsProject: () => true,
+    target: () => ({ ownerWindowId: projectWindow.id, key: "local:/repo", project: null, binding: null }),
+    bindPopupSession: () => {},
+    releasePopupSession: () => {},
+    windowForOpen: () => projectWindow as never,
     bringForward: () => {},
   });
   const setSettings = (patch: unknown) =>
     electron.handlers.get(IPC.quickPromptSetSettings)!(settingsEvent, patch) as QuickPromptStatus;
-  const submitFrom = (senderId: number) => electron.handlers.get(IPC.quickPromptBoxSubmit)!({ sender: { id: senderId } }, {});
-  return { projectWindow, setSettings, submitFrom };
+  return { projectWindow, setSettings };
 }
 
 beforeEach(() => {
@@ -155,84 +169,30 @@ describe("registerQuickPrompt", () => {
     expect(savedQuickPrompt()).toEqual({ enabled: false, accelerator: null });
   });
 
-  // The box's channels answer its current page only: never a project window,
-  // never a page of a box that was closed and made again.
-  // What reaches a full-auto CTO: never the text without a file the person
-  // added, and never a "sent" the host did not fully report.
-  it("refuses a message that would lose a file, and settles a send only on a complete answer", async () => {
+  // The pop-up's channels answer its current page only: never a project
+  // window, never the page of a pop-up that was closed and made again. An
+  // open it asks for goes to the project window, pin and all.
+  it("takes opens from the pop-up's current page only, and hands them to the project window", async () => {
     const { projectWindow } = start({ enabled: true, accelerator: KEY });
-    electron.shortcuts.get(KEY)!();
-    const box = electron.FakeBrowserWindow.made.at(-1)!;
-    const submit = (input: unknown) => electron.handlers.get(IPC.quickPromptBoxSubmit)!({ sender: { id: box.webContents.id } }, input);
-    const results = () => box.webContents.sent
-      .filter(([channel]) => channel === IPC.quickPromptBoxResult)
-      .map(([, payload]) => (payload as { result: QuickPromptResult }).result);
-    const hostRequests = () => projectWindow.webContents.sent.filter(([channel]) => channel === IPC.quickPromptHostRequest);
-    const message = { target: { kind: "cto" }, text: "Why is CI red?", clientSendId: "send-1", projectKey: "/repo" };
+    const open = { kind: "chat", sessionId: "chat-1", laneId: "lane-1", pin: null, projectKey: "local:/repo" };
+    const openFrom = (senderId: number) =>
+      Promise.resolve().then(() => electron.handlers.get(IPC.quickPromptPopupOpenInMain)!({ sender: { id: senderId } }, open));
+    const opened = () => projectWindow.webContents.sent.filter(([channel]) => channel === IPC.quickPromptOpenInWindow);
 
-    submit({ ...message, files: [{ name: "shot.png" }] });
-    expect(results()).toMatchObject([{ ok: false, error: { kind: "attachment-failed" } }]);
-    expect(hostRequests()).toEqual([]);
-
-    submit({ ...message, files: [] });
-    const request = hostRequests()[0]![1] as { requestId: string };
-    const hostEvent = {
-      sender: { id: projectWindow.webContents.id, isDestroyed: () => false, getURL: () => RENDERER_URL },
-      senderFrame: { url: RENDERER_URL },
-    };
-    const answer = (payload: unknown) =>
-      electron.handlers.get(IPC.quickPromptHostAnswer)!(hostEvent, { requestId: request.requestId, answer: payload });
-    expect(answer({ kind: "submit", result: { ok: true } })).toEqual({ accepted: false });
-    expect(answer({ kind: "submit", result: { ok: false } })).toEqual({ accepted: false });
-    const sent = { target: { kind: "cto" }, sessionId: "cto-session", projectName: "ADE", machineName: null };
-    expect(answer({ kind: "submit", result: { ok: true, sent } })).toEqual({ accepted: true });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(results()).toEqual([expect.objectContaining({ ok: false }), { ok: true, sent }]);
-  });
-
-  // A "sent" settles only when it is a whole `QuickPromptSent`: the box clears
-  // the draft and names the project and chat from it.
-  const SENT = { target: { kind: "cto" }, sessionId: "cto-session", projectName: "ADE", machineName: null };
-  it.each<[string, unknown]>([
-    ["an empty session id", { ...SENT, sessionId: "" }],
-    ["a blank project name", { ...SENT, projectName: "   " }],
-    ["no target", { sessionId: SENT.sessionId, projectName: SENT.projectName, machineName: null }],
-    ["another target kind", { ...SENT, target: { kind: "chat" } }],
-    ["a machine name that is not a string or null", { ...SENT, machineName: 42 }],
-  ])("does not settle a send whose \"sent\" has %s", async (_name, sent) => {
-    const { projectWindow } = start({ enabled: true, accelerator: KEY });
-    electron.shortcuts.get(KEY)!();
-    const box = electron.FakeBrowserWindow.made.at(-1)!;
-    electron.handlers.get(IPC.quickPromptBoxSubmit)!(
-      { sender: { id: box.webContents.id } },
-      { target: { kind: "cto" }, text: "Why is CI red?", files: [], clientSendId: "send-1", projectKey: "/repo" },
-    );
-    const request = projectWindow.webContents.sent.find(([channel]) => channel === IPC.quickPromptHostRequest)![1] as { requestId: string };
-    const hostEvent = {
-      sender: { id: projectWindow.webContents.id, isDestroyed: () => false, getURL: () => RENDERER_URL },
-      senderFrame: { url: RENDERER_URL },
-    };
-    const answer = (payload: unknown) =>
-      electron.handlers.get(IPC.quickPromptHostAnswer)!(hostEvent, { requestId: request.requestId, answer: payload });
-    expect(answer({ kind: "submit", result: { ok: true, sent } })).toEqual({ accepted: false });
-    expect(answer({ kind: "submit", result: { ok: true, sent: SENT } })).toEqual({ accepted: true });
-  });
-
-  it("answers the box's channels from the box's current page only", async () => {
-    const { projectWindow, submitFrom } = start({ enabled: true, accelerator: KEY });
-    expect(() => submitFrom(projectWindow.webContents.id)).toThrow();
+    await expect(openFrom(projectWindow.webContents.id)).rejects.toThrow();
 
     electron.shortcuts.get(KEY)!();
-    const firstBox = electron.FakeBrowserWindow.made.at(-1)!;
-    expect(firstBox).not.toBe(projectWindow);
-    expect(submitFrom(firstBox.webContents.id)).toMatchObject({ requestId: expect.any(String) });
-    expect(() => submitFrom(projectWindow.webContents.id)).toThrow();
+    const firstPopup = electron.FakeBrowserWindow.made.at(-1)!;
+    expect(firstPopup).not.toBe(projectWindow);
+    await expect(openFrom(firstPopup.webContents.id)).resolves.toEqual({ ok: true });
+    expect(opened()).toEqual([[IPC.quickPromptOpenInWindow, open]]);
 
-    firstBox.destroy();
+    firstPopup.destroy();
     electron.shortcuts.get(KEY)!();
-    const secondBox = electron.FakeBrowserWindow.made.at(-1)!;
-    expect(secondBox).not.toBe(firstBox);
-    expect(() => submitFrom(firstBox.webContents.id)).toThrow();
-    expect(submitFrom(secondBox.webContents.id)).toMatchObject({ requestId: expect.any(String) });
+    const secondPopup = electron.FakeBrowserWindow.made.at(-1)!;
+    expect(secondPopup).not.toBe(firstPopup);
+    await expect(openFrom(firstPopup.webContents.id)).rejects.toThrow();
+    await expect(openFrom(secondPopup.webContents.id)).resolves.toEqual({ ok: true });
+    expect(opened()).toHaveLength(2);
   });
 });
