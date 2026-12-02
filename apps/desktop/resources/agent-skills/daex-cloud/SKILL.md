@@ -20,8 +20,11 @@ repository, its dependencies, build output, caches and DAEX's data all share
 the drive. Check it with `df -h ~/drive` (`du -hd1 ~/drive` shows what uses it)
 before a big install or build, and clean up before it fills: package download
 caches, Xcode's DerivedData and build output that git ignores are safe to
-delete. Never delete `.git`, `~/drive/.ade` or `~/drive/.daex`. When the drive
-is nearly full, DAEX pauses new agent work; a shell on the lane still works.
+delete. Never delete `.git`, `~/drive/.ade` or `~/drive/.daex`. When only 15%
+of the drive is free, DAEX removes package download caches, Xcode index data
+and Xcode build data unused for 3 days by itself (at most once an hour, never
+while the tool that uses them runs). When the drive is nearly full, DAEX
+pauses new agent work; a shell on the lane still works.
 
 What a plan includes (read the numbers from `plans` in the status, never from
 here or memory):

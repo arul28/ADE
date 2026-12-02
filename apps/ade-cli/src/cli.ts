@@ -31936,6 +31936,15 @@ async function runServe(
         logger: headlessProjectLogger,
       })
     : null;
+  // A DAEX Cloud Mac's fixed drive: its download caches go when it runs low (`cloudMacDriveCare.ts`), on the keep-awake's checks.
+  const cloudMacDriveCare = cloudKeepAwakeModule && isAdeCloudMac()
+    ? (await import("./services/power/cloudMacDriveCare")).createCloudMacDriveCare({
+        drive: path.join(os.homedir(), "drive"),
+        home: os.homedir(),
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+      })
+    : null;
   // The computer's own word on its work, for a lane's status menu
   // (`cloudActivityReporter.ts`): its agents from each busy read, its idle
   // clock from the keep-awake's checks; made once the account client exists below.
@@ -32289,6 +32298,7 @@ async function runServe(
         reportBooted: async () => await cloudComputerReports?.reportBooted() ?? { sleepWhenIdle: false },
         reportBusy: async () => { await cloudComputerReports?.reportBusy(); },
         sampleCpu: cloudCpuWatch ? (at, reasons) => cloudCpuWatch.sample(at, reasons) : undefined,
+        careForDrive: cloudMacDriveCare ? (reasons) => cloudMacDriveCare.check(reasons) : undefined,
         // The status menu's idle clock is the keep-awake's own.
         onIdleFacts: cloudActivityReporter ? (idle) => cloudActivityReporter?.noteIdle(idle) : undefined,
         sendTimedWake: async (wake) => {

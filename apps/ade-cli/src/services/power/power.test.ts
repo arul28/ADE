@@ -49,6 +49,7 @@ import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/
 import { cloudChatStoppedForRest } from "../cloudChats/cloudChatUploader";
 import { pushCloudComputerWork } from "./cloudPushWork";
 import { checkPushForSecrets } from "./cloudPushSecretCheck";
+import { createCloudMacDriveCare } from "./cloudMacDriveCare";
 
 // The brain's power surface as one contract: reading what the hardware says
 // (machinePowerReader), noticing a suspend nobody announced (suspendGapDetector),
@@ -2057,5 +2058,153 @@ describe("cloud push-work tally reasons", () => {
     const check = await checkPushForSecrets(work, [], what);
 
     expect(check.ok ? [] : "files" in check ? check.files : check.error).toEqual(files);
+  });
+});
+
+// A DAEX Cloud Mac's drive care removes download caches when the drive runs
+// low. What it must never remove is the contract: a repository, DAEX's data, a
+// cache that is a link into either, or a cache its tool uses right now.
+describe("cloud Mac drive care", () => {
+  const LOW = { type: 0, bsize: 4096, blocks: 5_000_000, bfree: 250_000, bavail: 250_000, files: 0, ffree: 0 };
+  const realStatfs = fs.statfsSync;
+  let root: string;
+  let drive: string;
+  let home: string;
+  let adeHome: string;
+  /** The process list each `ps` read returns, in order; the last one repeats. */
+  let psReads: string[];
+  const put = (file: string, body = "x") => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  };
+  const link = (target: string, at: string) => {
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.symlinkSync(target, at);
+  };
+  const plist = (workspace: string, lastUsed: Date) => `<?xml version="1.0"?><plist><dict><key>LastAccessedDate</key><date>${lastUsed.toISOString()}</date><key>WorkspacePath</key><string>${workspace}</string></dict></plist>`;
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ade-mac-drive-care-")));
+    drive = path.join(root, "drive");
+    home = path.join(root, "home");
+    adeHome = path.join(home, ".ade");
+    const dd = path.join(drive, ".cache", "DerivedData", "ROOT");
+    link(dd, path.join(home, "Library", "Developer", "Xcode", "DerivedData"));
+    // The lane's repository, with an Xcode project built today and one whose project is gone.
+    put(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"));
+    put(path.join(drive, "src", "app", ".git", "objects", "ab", "cdef"));
+    put(path.join(drive, "src", "app", "node_modules", "dep", "index.js"));
+    put(path.join(drive, "src", "app", ".cache", "local.bin"));
+    put(path.join(dd, "App-abc", "info.plist"), plist(path.join(drive, "src", "app", "App.xcodeproj"), new Date()));
+    put(path.join(dd, "App-abc", "Build", "Products", "App.app"));
+    put(path.join(dd, "App-abc", "Index.noindex", "DataStore", "v5"));
+    put(path.join(dd, "Gone-def", "info.plist"), plist(path.join(drive, "src", "gone", "Gone.xcodeproj"), new Date()));
+    put(path.join(drive, ".cache", "DerivedData", "EARLIER", "Old-123", "Build", "x"));
+    // DAEX's own data.
+    put(path.join(drive, ".ade", "ade.db"));
+    put(path.join(drive, ".daex", "home", ".claude", "settings.json"));
+    // Caches: real ones, a named one NoMac keeps, links into the repository and into DAEX's data, one off the drive.
+    put(path.join(drive, ".cache", "npm", "_cacache", "index-v5", "x"));
+    link(path.join(drive, ".cache", "npm"), path.join(home, ".npm"));
+    put(path.join(drive, ".cache", "CocoaPods", "Pods", "x"));
+    put(path.join(drive, ".cache", "ms-playwright", "chromium", "x"));
+    link(path.join(drive, "src", "app"), path.join(drive, ".cache", "Yarn"));
+    link(path.join(drive, ".ade"), path.join(drive, ".cache", "swiftpm"));
+    // A clone outside src (an agent made it), and a cache that links into its git folder.
+    put(path.join(drive, "elsewhere", ".git", "objects", "12", "3456"));
+    link(path.join(drive, "elsewhere", ".git", "objects"), path.join(home, ".cargo", "registry", "cache"));
+    put(path.join(home, "Library", "Caches", "Homebrew", "x"));
+    psReads = [""];
+    vi.spyOn(fs, "statfsSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => (
+      path.resolve(String(target)) === drive ? LOW : (realStatfs as (...args: unknown[]) => unknown)(target, ...rest)
+    )) as typeof fs.statfsSync);
+    execFileOverride.current = (file: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string) => void) => {
+      if (file === "ps") callback(null, psReads.length > 1 ? psReads.shift()! : psReads[0]!);
+      else callback(null, "");
+      return new EventEmitter();
+    };
+  });
+  afterEach(() => {
+    execFileOverride.current = null;
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const care = () => createCloudMacDriveCare({ drive, home, adeHome, env: { PATH: "" }, now: () => Date.now() });
+
+  it.each([
+    ["the repository's project", "drive/src/app/App.xcodeproj/project.pbxproj"],
+    ["the repository's git objects", "drive/src/app/.git/objects/ab/cdef"],
+    ["the lane's node_modules", "drive/src/app/node_modules/dep/index.js"],
+    ["a repository's own .cache", "drive/src/app/.cache/local.bin"],
+    ["the build of a project used today", "drive/.cache/DerivedData/ROOT/App-abc/Build/Products/App.app"],
+    ["DAEX's database", "drive/.ade/ade.db"],
+    ["DAEX's agent settings", "drive/.daex/home/.claude/settings.json"],
+    ["a cache NoMac keeps that is not on the list", "drive/.cache/ms-playwright/chromium/x"],
+    ["a cache off the drive", "home/Library/Caches/Homebrew/x"],
+  ])("a low drive's care keeps %s", async (_name, kept) => {
+    const before = fs.readFileSync(path.join(root, kept), "utf8");
+
+    const report = await care().check([]);
+
+    expect(report?.stage).toBe("A");
+    expect(fs.readFileSync(path.join(root, kept), "utf8")).toBe(before);
+  });
+
+  it("a low drive's care removes the download caches and old Xcode data, and keeps a cache that links into the repository or DAEX's data", async () => {
+    const report = await care().check([]);
+
+    const exists = (relative: string) => fs.existsSync(path.join(root, relative));
+    expect({
+      goneProject: exists("drive/.cache/DerivedData/ROOT/Gone-def"),
+      earlierSession: exists("drive/.cache/DerivedData/EARLIER"),
+      index: exists("drive/.cache/DerivedData/ROOT/App-abc/Index.noindex"),
+      npm: exists("drive/.cache/npm/_cacache"),
+      cocoapods: exists("drive/.cache/CocoaPods/Pods"),
+      cocoapodsFolder: exists("drive/.cache/CocoaPods"),
+      linkedIntoRepo: exists("drive/.cache/Yarn/node_modules/dep/index.js"),
+      linkedIntoAde: exists("drive/.cache/swiftpm/ade.db"),
+      linkedIntoGit: exists("drive/elsewhere/.git/objects/12/3456"),
+      trashLeft: fs.readdirSync(path.join(drive, ".daex-drive-care-trash")).length,
+    }).toEqual({
+      goneProject: false, earlierSession: false, index: false, npm: false, cocoapods: false, cocoapodsFolder: true,
+      linkedIntoRepo: true, linkedIntoAde: true, linkedIntoGit: true, trashLeft: 0,
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(adeHome, "cloud", "mac-drive-care.json"), "utf8")).stage).toBe(report?.stage);
+  });
+
+  // The list is read before each cache: a build that starts after the first cache keeps the caches it uses.
+  it.each<[string, string[], { index: boolean; npm: boolean }]>([
+    ["nothing runs", [""], { index: false, npm: false }],
+    ["xcodebuild runs", ["/usr/bin/xcodebuild -scheme App build"], { index: true, npm: false }],
+    ["npm starts after the Xcode caches went", ["", "", "node /usr/local/lib/node_modules/npm/bin/npm-cli.js ci"], { index: false, npm: true }],
+    // NoMac's job runner and agents carry tool names in their arguments: only what runs counts.
+    ["a node process only names xcodebuild and npm", ["/usr/local/nomac/node/bin/node /usr/local/nomac/job.js bash -lc 'xcodebuild build && npm ci'"], { index: false, npm: false }],
+  ])("a tool's caches wait while it runs: %s", async (_name, reads, kept) => {
+    psReads = [...reads];
+
+    const report = await care().check([]);
+
+    expect({
+      index: fs.existsSync(path.join(drive, ".cache", "DerivedData", "ROOT", "App-abc", "Index.noindex")),
+      npm: fs.existsSync(path.join(drive, ".cache", "npm", "_cacache")),
+    }).toEqual(kept);
+    expect(report?.items.filter((item) => "skipped" in item).map((item) => item.id)).toEqual([
+      ...(kept.index ? ["xcode_old_build_data", "xcode_index"] : []),
+      ...(kept.npm ? ["npm"] : []),
+    ]);
+  });
+
+  it.each<[string, string[], boolean]>([
+    ["a drive with room", [], false],
+    ["a setup in progress", ["setup"], false],
+    ["a low drive", ["chat"], true],
+  ])("a check starts a run only on a low drive with no setup: %s", async (name, reasons, runs) => {
+    if (name === "a drive with room") vi.mocked(fs.statfsSync).mockReturnValue({ ...LOW, bavail: 4_000_000, bfree: 4_000_000 } as never);
+
+    const started = care().check(reasons);
+
+    expect(started != null).toBe(runs);
+    await started;
   });
 });

@@ -1164,7 +1164,7 @@ enum CloudMacWords {
   }
 
   /// `CLOUD_MAC_DRIVE_FILLING_NEXT`: what happens as a running Mac's drive fills, shown from 80% used.
-  static let driveFillingNext = "The agent is told to keep this drive small. New agent work pauses when only 5% of it is free."
+  static let driveFillingNext = "When only 15% of it is free, DAEX removes download caches by itself. New agent work pauses when only 5% of it is free."
 
   /// "6 CPU · 8 GB · 20 GB drive".
   static func shapeText(_ offer: CloudMacOffer) -> String {
