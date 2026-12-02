@@ -188,6 +188,17 @@ describe("createAgentChatService", () => {
       vi.useFakeTimers();
       try {
         const events: AgentChatEventEnvelope[] = [];
+        // The app-server's own record of the turn: the same call the live
+        // stream showed. A stall probe reading it back is not progress.
+        let serverCallStatus = "inProgress";
+        mockState.codexResponseOverrides.set("thread/turns/list", () => ({
+          data: [{
+            id: "turn-1",
+            status: "inProgress",
+            items: [{ id: "collab-1", type: "collabAgentToolCall", tool: "spawn_agent", prompt: "Inspect one bounded area.", status: serverCallStatus }],
+          }],
+          nextCursor: null,
+        }));
         const { service } = createService({
           onEvent: (event: AgentChatEventEnvelope) => events.push(event),
         });
@@ -219,6 +230,7 @@ describe("createAgentChatService", () => {
 
         // Once the work ends (here the spawn fails, which ends the subagent),
         // a turn that stays silent is still caught.
+        serverCallStatus = "failed";
         mockState.emitCodexPayload({
           method: "item/completed",
           params: {

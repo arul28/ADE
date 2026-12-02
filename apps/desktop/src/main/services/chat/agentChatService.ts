@@ -36965,6 +36965,8 @@ export function createAgentChatService(args: {
     let claudeAuthStopRequested = false;
     /** What Claude said when it refused the sign-in, for the end of a Claude pass (claudePassEnd.ts). */
     let claudeAuthEndSignal: string | null = null;
+    /** Sign-in retries Claude announced this turn; the first is its own token refresh. */
+    let claudeAuthRetries = 0;
     let usage: { inputTokens?: number | null; outputTokens?: number | null; cacheReadTokens?: number | null; cacheCreationTokens?: number | null; thinkingTokens?: number | null; cacheWrite1hTokens?: number | null } | undefined;
     let costUsd: number | null = null;
     let resultServedModelCandidate: string | undefined;
@@ -37781,16 +37783,31 @@ export function createAgentChatService(args: {
           ) {
             continue;
           }
-          // A logged-out/auth retry will never recover on its own. Stop the retry
-          // storm on the first auth attempt instead of surfacing
-          // "retry 1/10 … 10/10" — rate-limit/overloaded retries still proceed.
-          // Do not treat every bare 403 as logout: Anthropic can use 403 for
-          // org/model access restrictions, which should not render a login card.
+          // Claude Code answers a 401 by refreshing its sign-in and sending the
+          // request again, and this retry announces that. An access token that
+          // ran out (a chat idle for hours) gives one, and the refresh fixes it,
+          // so the first one is not a sign-out: stopping here ended a working
+          // turn, marked Claude signed out on the machine, and ended a Claude
+          // pass. A second one in the same turn means the refresh did not help,
+          // so the turn stops there instead of surfacing "retry 1/10 … 10/10".
+          // A failed refresh also ends the turn with an auth error (handled
+          // below). Rate-limit/overloaded retries still proceed. Do not treat
+          // every bare 403 as logout: Anthropic can use 403 for org/model
+          // access restrictions, which should not render a login card.
           if (
             retryMsg.error_status === 401
             || error === "authentication_failed"
             || isClaudeRuntimeAuthError(error)
           ) {
+            claudeAuthRetries += 1;
+            if (claudeAuthRetries === 1) {
+              logger.info("agent_chat.claude_auth_retry_allowed", {
+                sessionId: managed.session.id,
+                turnId,
+                status: typeof retryMsg.error_status === "number" ? retryMsg.error_status : null,
+              });
+              continue;
+            }
             failClaudeTurnUnauthenticated(
               retryMsg.error_status === 401 ? "status_401" : error === "authentication_failed" ? "authentication_failed" : String(error ?? ""),
             );
@@ -48331,6 +48348,10 @@ export function createAgentChatService(args: {
       runtime.itemTurnIdByItemId.delete(itemId);
       return completedTurnId;
     })();
+    // A stall probe must not replay this item as if it were new progress.
+    if (turnId && item.id != null && isCodexReconciledItemUseful(item)) {
+      rememberLiveCodexItem(runtime, turnId, itemId, eventKind);
+    }
 
     if (itemType === "userMessage") {
       if (settleCodexQueuedSteerFromItem(managed, runtime, item, turnId)) return;
@@ -49201,14 +49222,39 @@ export function createAgentChatService(args: {
       runtime.reconciledItemSignaturesByTurn.set(turnId, signatures);
     }
     signatures.add(signature);
-    if (signatures.size > 512) {
-      signatures.clear();
-      signatures.add(signature);
+    // Drop the oldest, not the whole set: a long turn must not forget every
+    // item it already showed and replay them all on the next stall probe.
+    while (signatures.size > 2048) {
+      const [oldest] = signatures;
+      if (oldest === undefined) break;
+      signatures.delete(oldest);
     }
     if (runtime.reconciledItemSignaturesByTurn.size > 64) {
       const [firstTurnId] = runtime.reconciledItemSignaturesByTurn.keys();
       if (firstTurnId) runtime.reconciledItemSignaturesByTurn.delete(firstTurnId);
     }
+  }
+
+  /**
+   * Items the live stream already delivered, kept beside the reconciled
+   * signatures (a `live:` key never collides with a JSON signature). One key
+   * per item: its completion replaces its start.
+   */
+  function rememberLiveCodexItem(runtime: CodexRuntime, turnId: string, itemId: string, eventKind: "started" | "completed"): void {
+    if (eventKind === "completed") {
+      runtime.reconciledItemSignaturesByTurn.get(turnId)?.delete(`live:started:${itemId}`);
+    }
+    rememberReconciledItemSignature(runtime, turnId, `live:${eventKind}:${itemId}`);
+  }
+
+  /**
+   * A stall probe's item that the live stream already showed in the same
+   * state. Replaying it is not progress: it would hold the quiet card off for
+   * another full budget while the provider is still silent.
+   */
+  function wasCodexItemSeenLive(runtime: CodexRuntime, turnId: string, itemId: string, inProgress: boolean): boolean {
+    if (hasReconciledItemSignature(runtime, turnId, `live:completed:${itemId}`)) return true;
+    return inProgress && hasReconciledItemSignature(runtime, turnId, `live:started:${itemId}`);
   }
 
   function emitCodexReconciledItem(
@@ -49220,6 +49266,7 @@ export function createAgentChatService(args: {
   ): boolean {
     if (!isCodexReconciledItemUseful(item)) return false;
     const itemId = stringOrNull(item.id) ?? `reconciled:${turnId}:${itemIndex}`;
+    if (wasCodexItemSeenLive(runtime, turnId, itemId, isCodexReconciledItemInProgress(item.status))) return false;
     const signature = codexReconciledItemSignature(item, itemId);
     if (hasReconciledItemSignature(runtime, turnId, signature)) return false;
     const itemType = stringOrNull(item.type) ?? "";
