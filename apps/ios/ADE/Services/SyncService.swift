@@ -4509,6 +4509,13 @@ final class SyncService: ObservableObject {
   @Published private(set) var hostAppVersionByMachineKey: [String: String] = [:]
   /// What each machine's last hello said about its last update (`HostUpdateFacts`).
   @Published private(set) var hostUpdateFactsByMachineKey: [String: HostUpdateFacts] = [:]
+  /// The install each machine announced over the focused link (the hello's
+  /// `hostHealth.updating` or a live `host_health` frame), by machine key. Kept
+  /// after the link drops, so the restart reads "Updating…" before the next
+  /// directory read; read only through `resolveSyncMachineUpdatingState`.
+  /// Cleared by the next hello or health frame without it and by a manual
+  /// disconnect.
+  @Published private(set) var hostLiveUpdatingByMachineKey: [String: SyncHostLiveUpdating] = [:]
   /// The machine the project's CTO lives on (account setting
   /// `cto.homeMachine`), as a fleet key. Nil = the primary machine.
   @Published var ctoHomeMachineKey: String?
@@ -10422,7 +10429,10 @@ final class SyncService: ObservableObject {
     // A machine that is asleep or out of reach gets one confirm, not an error.
     // Dialling it is what wakes it, so "Wake & open" is a literal description
     // of the button rather than a promise the transport can't keep.
-    guard let need = syncMachineWakeNeed(
+    // A machine installing an update is neither asleep nor gone: there is
+    // nothing to wake, so it is dialled as it is.
+    guard machine.directoryUpdatingVerdict() == nil,
+          let need = syncMachineWakeNeed(
       online: machine.online,
       lastSeenAt: machineLastSeenDate(epochMilliseconds: machine.lastSeenAt),
       sleepState: machine.sleepState,
@@ -11570,6 +11580,9 @@ final class SyncService: ObservableObject {
     autoReconnectAwaitingLiveDiscovery = false
     if suspendAutoReconnect {
       setAutoReconnectPausedByUser(true)
+      // The person ended the link; whatever the machine does next is not an
+      // update this phone should be explaining.
+      if let machineKey = focusedMachineKey { setHostLiveUpdating(nil, machineKey: machineKey) }
     }
     allowAutoReconnect = false
     clearReconnectConnectInFlight()
@@ -24737,6 +24750,9 @@ final class SyncService: ObservableObject {
       if hostUpdateFactsByMachineKey[machineKey] != facts {
         hostUpdateFactsByMachineKey[machineKey] = facts
       }
+      // A brain that answers a hello is back: only an install it still
+      // reports keeps the announcement.
+      setHostLiveUpdating(parseSyncHostLiveUpdating(payload["hostHealth"]), machineKey: machineKey)
     }
     // A user-initiated transition records the machine it LEFT before
     // `saveProfile` retargets everything below, so prefer it. Without that
@@ -25684,9 +25700,25 @@ final class SyncService: ObservableObject {
         machineName: hostName ?? activeHostProfile?.hostName
       )
       if wait != hostStorageWaitNotice { hostStorageWaitNotice = wait }
+      // The machine announces an install in the last frame before its app
+      // stops; a frame without `updating` drops it.
+      if let machineKey = focusedMachineKey {
+        setHostLiveUpdating(parseSyncHostLiveUpdating(payload), machineKey: machineKey)
+      }
     default:
       break
     }
+  }
+
+  private func setHostLiveUpdating(_ updating: SyncHostLiveUpdating?, machineKey: String) {
+    guard hostLiveUpdatingByMachineKey[machineKey] != updating else { return }
+    hostLiveUpdatingByMachineKey[machineKey] = updating
+  }
+
+  /// This phone has no network path at all, so nothing it cannot reach is
+  /// "updating".
+  var networkPathUnavailable: Bool {
+    lastNetworkPathSnapshot?.isSatisfied == false
   }
 
   private func startRelayLoop() {

@@ -207,7 +207,7 @@ export async function runWindowsDesktopRescue(
     env: NodeJS.ProcessEnv;
     downloadFile: (url: string, outPath: string) => Promise<void>;
     /** Stops the background service with this release's code; ok false leaves it running. */
-    stopService: () => { ok: boolean; message: string };
+    stopService: () => { ok: boolean; message: string } | Promise<{ ok: boolean; message: string }>;
     onStep: (message: string) => Promise<void>;
   },
 ): Promise<{ ok: boolean; message: string }> {
@@ -228,7 +228,7 @@ export async function runWindowsDesktopRescue(
   // be surprised by a window, but someone who had it open expects it back.
   const reopen = isDesktopAppRunning(plan.appExe, args.env);
   await args.onStep(`Stopping the ${BRAND.NAME} background service to install ${plan.targetVersion}.`);
-  const stopped = args.stopService();
+  const stopped = await args.stopService();
   if (!stopped.ok) {
     return { ok: false, message: `The background service could not be stopped, so nothing was installed: ${stopped.message}` };
   }
@@ -346,7 +346,7 @@ export async function applyWindowsDesktopUpdate(args: {
   stagingDir: string;
   env: NodeJS.ProcessEnv;
   downloadFile: (url: string, outPath: string) => Promise<void>;
-  stopService: () => { ok: boolean; message: string };
+  stopService: () => { ok: boolean; message: string } | Promise<{ ok: boolean; message: string }>;
   writeStatus: (state: "applying" | "succeeded" | "failed", message: string, error?: string) => Promise<void>;
 }): Promise<
   | { finished: { ok: boolean; applied: boolean; message: string } }

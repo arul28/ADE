@@ -4,6 +4,7 @@ import { isAdeAvailable } from "./adeAvailability";
 
 import {
   decideProjectRecordName,
+  decodeProjectRecordIcon,
   PROJECT_RECORD_ICON_KEY,
   PROJECT_RECORD_NAME_KEY,
 } from "../../shared/projectRecord";
@@ -23,9 +24,24 @@ export type ProjectRecordNames = {
   byRoot: ReadonlyMap<string, string>;
   /** Repository scopes whose name someone cleared: final, so the folder's name shows, not this computer's. */
   cleared: ReadonlySet<string>;
+  /** The account's custom icon (a data URL) by repository scope; read only when icons are watched. */
+  iconsByScope: ReadonlyMap<string, string>;
+  /** Repository scopes whose shared icon someone removed: no icon, not a cached one. */
+  clearedIcons: ReadonlySet<string>;
 };
 
-const EMPTY: ProjectRecordNames = { byScope: new Map(), byRoot: new Map(), cleared: new Set() };
+const EMPTY: ProjectRecordNames = {
+  byScope: new Map(),
+  byRoot: new Map(),
+  cleared: new Set(),
+  iconsByScope: new Map(),
+  clearedIcons: new Set(),
+};
+
+function isEmpty(names: ProjectRecordNames): boolean {
+  return names.byScope.size === 0 && names.byRoot.size === 0 && names.cleared.size === 0
+    && names.iconsByScope.size === 0 && names.clearedIcons.size === 0;
+}
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return a.size === b.size && [...a].every((entry) => b.has(entry));
@@ -76,7 +92,7 @@ export function useProjectRecords(
     const readDisplayNames = isAdeAvailable(readNames) ? readNames : null;
     const canRead = Boolean(scopesKey && (readDisplayNames || api?.get)) || Boolean(rootsKey && readDisplayNames);
     if (!canRead) {
-      setNames((current) => (current.byScope.size === 0 && current.byRoot.size === 0 && current.cleared.size === 0 ? current : EMPTY));
+      setNames((current) => (isEmpty(current) ? current : EMPTY));
       return;
     }
     const list = scopesKey ? scopesKey.split("\n") : [];
@@ -102,8 +118,17 @@ export function useProjectRecords(
             : Promise.resolve<ProjectDisplayNames>({ byScope: {}, byRoot: {} }),
       ]);
       if (cancelled || run !== generation) return;
+      const iconsByScope = new Map<string, string>();
+      const clearedIcons = new Set<string>();
+      const unreadIconScopes: string[] = [];
       for (const { scope, icon } of icons) {
-        if (!icon.ok) continue;
+        if (!icon.ok) {
+          unreadIconScopes.push(scope);
+          continue;
+        }
+        const decoded = decodeProjectRecordIcon(icon.value);
+        if (decoded.state === "custom") iconsByScope.set(scope, decoded.dataUrl);
+        else if (decoded.state === "none") clearedIcons.add(scope);
         const seen = JSON.stringify(icon.value ?? null);
         const previous = lastIconRef.current.get(scope);
         lastIconRef.current.set(scope, seen);
@@ -118,8 +143,15 @@ export function useProjectRecords(
           if (shown !== undefined) byScope.set(scope, shown);
           if (current.cleared.has(scope)) cleared.add(scope);
         }
-        const next: ProjectRecordNames = { byScope, byRoot: new Map(Object.entries(read.byRoot)), cleared };
+        // A repository whose icon couldn't be read now keeps the icon it shows.
+        for (const scope of unreadIconScopes) {
+          const shown = current.iconsByScope.get(scope);
+          if (shown !== undefined) iconsByScope.set(scope, shown);
+          if (current.clearedIcons.has(scope)) clearedIcons.add(scope);
+        }
+        const next: ProjectRecordNames = { byScope, byRoot: new Map(Object.entries(read.byRoot)), cleared, iconsByScope, clearedIcons };
         return sameMap(current.byScope, next.byScope) && sameMap(current.byRoot, next.byRoot) && sameSet(current.cleared, next.cleared)
+          && sameMap(current.iconsByScope, next.iconsByScope) && sameSet(current.clearedIcons, next.clearedIcons)
           ? current
           : next;
       });

@@ -4608,6 +4608,63 @@ describe("machine.reportPowerTransition", () => {
   });
 });
 
+describe("machine.reportUpdateTransition", () => {
+  const call = async (
+    role: string,
+    params: Record<string, unknown>,
+    reportMachineUpdateTransition?: (input: unknown) => unknown,
+  ) => {
+    const previousDefaultRole = process.env.ADE_DEFAULT_ROLE;
+    process.env.ADE_DEFAULT_ROLE = "cto";
+    const handler = createMultiProjectRpcRequestHandler({
+      serverVersion: "test",
+      projectRegistry: createRegistry().registry,
+      ...(reportMachineUpdateTransition
+        ? { reportMachineUpdateTransition: reportMachineUpdateTransition as never }
+        : {}),
+    });
+    try {
+      await handler({ jsonrpc: "2.0", id: 1, method: "ade/initialize", params: { identity: { role } } });
+      return await handler({ jsonrpc: "2.0", id: 2, method: "machine.reportUpdateTransition", params });
+    } finally {
+      handler.dispose();
+      restoreEnvVar("ADE_DEFAULT_ROLE", previousDefaultRole);
+    }
+  };
+
+  it.each([
+    [
+      "an install, with its version and bounded budget",
+      { kind: "installing", targetVersion: " 2.0.0 ", budgetMs: 60_000 },
+      { kind: "installing", targetVersion: "2.0.0", budgetMs: 10_000 },
+    ],
+    [
+      "a called-off install, which carries no version",
+      { kind: "cleared", targetVersion: "2.0.0", budgetMs: 1_500 },
+      { kind: "cleared", targetVersion: null, budgetMs: 1_500 },
+    ],
+  ])("forwards %s", async (_label, params, expected) => {
+    const report = vi.fn(async () => ({ accepted: true }));
+    expect(await call("cto", params, report)).toEqual({ accepted: true });
+    expect(report).toHaveBeenCalledWith(expected);
+  });
+
+  it.each([
+    ["a caller below the cto role", "agent", { kind: "installing" }, /requires the cto role/],
+    ["a kind it does not understand", "cto", { kind: "downloading" }, /kind 'installing' or 'cleared'/],
+  ])("refuses %s", async (_label, role, params, message) => {
+    const report = vi.fn(async () => ({ accepted: true }));
+    await expect(call(role, params, report)).rejects.toThrow(message);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("answers at once when nothing can publish it", async () => {
+    expect(await call("cto", { kind: "installing" })).toEqual({ accepted: false, reason: "unsupported" });
+    expect(await call("cto", { kind: "installing" }, async () => ({ accepted: false })))
+      .toEqual({ accepted: false, reason: "unsupported" });
+  });
+});
+
 describe("providers.status cache TTL", () => {
   it("advertises the same TTL the probe module enforces", async () => {
     // The constant is imported from `providerStatusDetails`, a zero-import

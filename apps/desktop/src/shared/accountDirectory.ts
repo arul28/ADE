@@ -4,6 +4,7 @@ import type {
   AdeAccountMachineEndpoint,
   AdeAccountMachinesResult,
   AdeInstallChannel,
+  MachineUpdateAnnouncementState,
 } from "./types/account";
 import { MAX_ADE_HOME_DISPLAY_CHARS } from "./types/account";
 import type { SyncHelloOkPayload } from "./types/sync";
@@ -238,6 +239,34 @@ export function parseAccountMachine(value: unknown): AdeAccountMachine | null {
     ...parseMachineInstall(value),
     ...parseMachineInventory(value),
     ...parseMachinePower(value),
+    ...parseMachineUpdate(value),
+  };
+}
+
+const MAX_UPDATE_TARGET_VERSION_CHARS = 64;
+
+/**
+ * An update the machine is installing. Only `"installing"` counts (a download
+ * never stops a machine); any other value, from an older or newer directory,
+ * reads as none. Dropped, not nulled, when absent, like power.
+ */
+function parseMachineUpdate(value: Record<string, unknown>): {
+  updateState?: MachineUpdateAnnouncementState;
+  updateTargetVersion?: string;
+  updateStateAt?: number;
+} {
+  if (value.updateState !== "installing") return {};
+  const updateTargetVersion = boundedString(value.updateTargetVersion, MAX_UPDATE_TARGET_VERSION_CHARS);
+  const updateStateAt = typeof value.updateStateAt === "number"
+    && Number.isFinite(value.updateStateAt)
+    && value.updateStateAt > 0
+    && value.updateStateAt <= 8_640_000_000_000_000
+    ? value.updateStateAt
+    : null;
+  return {
+    updateState: "installing",
+    ...(updateTargetVersion ? { updateTargetVersion } : {}),
+    ...(updateStateAt === null ? {} : { updateStateAt }),
   };
 }
 

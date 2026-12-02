@@ -1981,11 +1981,26 @@ export type SyncHostStorageWait = {
   platform?: string;
 };
 
+/**
+ * The host is stopping to install an update and will come back on a new
+ * version (`shared/machineUpdating.ts`). Sent only once the install itself
+ * starts, never while downloading.
+ */
+export type SyncHostUpdating = {
+  targetVersion?: string | null;
+  /** How long ago the install started, by the host's clock. */
+  startedAgoMs: number;
+  /** The host's `process.platform`, which sets how long a restart may take. */
+  platform?: string | null;
+};
+
 export type SyncHostHealth = {
   /** The latest freeze of 5 s or more in the last 5 minutes. */
   lastStall?: SyncHostStall | null;
   /** A project folder that is not answering right now; null or absent when all answer. */
   storageWait?: SyncHostStorageWait | null;
+  /** An update install in progress; null or absent when none. */
+  updating?: SyncHostUpdating | null;
 };
 
 type SyncHelloErrorHost = {

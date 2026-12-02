@@ -1155,6 +1155,7 @@ private struct WorkMachineChipFactsSheet: View {
   let machine: AccountMachine
 
   private var status: String {
+    if let updating = machine.directoryUpdatingVerdict() { return updating.statusLine }
     let lastSeenAt = machineLastSeenDate(epochMilliseconds: machine.lastSeenAt)
     let presence = syncMachinePresence(
       connected: false,

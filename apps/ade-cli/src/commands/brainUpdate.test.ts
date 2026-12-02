@@ -478,6 +478,9 @@ describe("brain update command", () => {
     fs.writeFileSync(installedBinary, "old-binary");
     fs.writeFileSync(installedNativeMarker, "old-native");
     fs.mkdirSync(tmp, { recursive: true });
+    // Every device hears "updating" before the restart, and "not updating"
+    // once it failed: the old brain is still the one answering.
+    const events: string[] = [];
 
     const result = await runBrainUpdateCommand(
       ["update", "--version", "v1.2.13", "--foreground"],
@@ -486,6 +489,9 @@ describe("brain update command", () => {
         platform: "linux",
         arch: "x64",
         tmpDir: async () => tmp,
+        announceUpdateTransition: async (_socketPath, announcement) => {
+          events.push(`${announcement.kind}:${announcement.targetVersion ?? ""}`);
+        },
         downloadFile: async (url, outPath) => {
           if (url.endsWith("/SHA256SUMS")) {
             fs.writeFileSync(
@@ -507,10 +513,12 @@ describe("brain update command", () => {
             fs.writeFileSync(path.join(targetDir, "node_modules", ".keep"), "new-native");
             return { status: 0, stdout: "", stderr: "" };
           }
+          events.push("restart");
           return { status: 1, stdout: "", stderr: "restart failed" };
         },
       },
     );
+    expect(events).toEqual(["installing:1.2.13", "restart", "cleared:"]);
 
     expect(result).toMatchObject({
       ok: false,

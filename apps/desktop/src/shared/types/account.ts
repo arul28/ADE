@@ -115,6 +115,12 @@ export type AdeInstallChannel = AppPackageChannel;
 /** The longest ADE home a host sends and a row shows. The directory keeps the same cap. */
 export const MAX_ADE_HOME_DISPLAY_CHARS = 120;
 
+/**
+ * What a machine announced about an update it is installing. Only
+ * `"installing"`: a download never stops the machine, so it never counts.
+ */
+export type MachineUpdateAnnouncementState = "installing";
+
 /** One machine in the account directory (#814 Worker `GET /account/machines`). */
 export type AdeAccountMachine = {
   machineKey: string;
@@ -151,6 +157,16 @@ export type AdeAccountMachine = {
   sleepState?: MachineSleepState | null;
   /** Epoch ms at which `sleepState` last changed. */
   sleepStateAt?: number | null;
+  /**
+   * `"installing"` while the machine is stopped to install an update. The
+   * directory stamps it with its own clock, clears it on the next heartbeat,
+   * and drops it after the platform's limit, so it is never stale. Read it
+   * through `resolveMachineUpdatingState` (`shared/machineUpdating.ts`).
+   */
+  updateState?: MachineUpdateAnnouncementState | null;
+  updateTargetVersion?: string | null;
+  /** Epoch ms (the directory's clock) at which the install was announced. */
+  updateStateAt?: number | null;
   /** Provider/preset counts from the machine's most recent heartbeat. */
   inventory?: MachineInventorySummary | null;
 };

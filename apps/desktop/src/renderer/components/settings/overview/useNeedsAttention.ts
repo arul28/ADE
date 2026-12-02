@@ -23,6 +23,7 @@ import {
 import { cloudBoxForMachine } from "../../remoteTargets/cloudMachineModel";
 import { readSelfUpdatingCloudKeys, withoutSelfUpdatingCloud } from "../../remoteTargets/machineUpdates";
 import { watchedCloudMachines } from "../../remoteTargets/useCloudMachines";
+import { machineUpdatingVerdictNow } from "../../remoteTargets/useMachineUpdatingState";
 import { missingMcpSecrets } from "../mcp/useMcpRegistry";
 import { settingsRouteFor } from "../settingsManifest";
 import { isAdeAvailable } from "../../../lib/adeAvailability";
@@ -457,6 +458,8 @@ function machineItems(snapshot: ConnectionSnapshot | null, update: AutoUpdateSna
   if (!snapshot) return [];
   const items: AttentionItem[] = [];
   for (const connection of unreachableConnections(snapshot)) {
+    // Installing an update is not "Can't reach" (`resolveMachineUpdatingState`, fail-closed).
+    if (machineUpdatingVerdictNow(connection).updating) continue;
     items.push({
       id: machineItemId(connection.target.id),
       severity: "warning",
