@@ -22550,7 +22550,14 @@ export function AgentChatPane({
   // (`assertContinuityDispatchAllowed`), so Send is off and says where to go
   // instead of failing after the press. Read off the session summary.
   const continuityRecovery = composerSessionId ? renderedSession?.continuityRecovery ?? null : null;
-  const continuityRecoverySendBlockReason = continuityRecovery?.state === "required"
+  // A CTO an older build moved to a "(recovered)" chat is still the CTO, and
+  // its card has no action left: its next message gets a fresh provider
+  // thread in this chat (`prepareSendMessage`), so Send stays on. A CTO on
+  // Cursor Cloud keeps its cloud agent and gets no refresh.
+  const ctoRecoversOnSend = renderedSession?.identityKey === "cto"
+    && Boolean(continuityRecovery?.supersededBySessionId)
+    && !cursorSessionRunsInCloud(renderedSession);
+  const continuityRecoverySendBlockReason = continuityRecovery?.state === "required" && !ctoRecoversOnSend
     ? continuityRecovery.supersededBySessionId
       ? "This chat continues in a new chat. Send from there."
       : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
