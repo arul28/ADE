@@ -2064,8 +2064,8 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   before its first report shows the saved number. The lane menu (desktop, web,
   iPhone) and `daex cloud status` show "Drive 17 of 20 GB used"; from 80% used
   it is a warning with one line on what happens next (download caches go at
-  15% free; new agent work pauses at 5% free).
-- **A Mac's drive care, stage A** (`cloudMacDriveCare.ts`): on the
+  15% free, the Xcode build data at 10%; new agent work pauses at 5% free).
+- **A Mac's drive care** (`cloudMacDriveCare.ts`), stage A: on the
   keep-awake's minute check (no timer of its own), below 15% free and at most
   once an hour (also across restarts: the last report's time), the brain
   removes download caches in a fixed order (what is usually biggest and
@@ -2094,6 +2094,15 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   store at the drive's root for projects on it; the Yarn, pip and Homebrew
   caches and the simulators default to the system disk, which a stop erases
   and which is not the 20 GB, so they are skipped.
+  Stage B: when the drive still has under 10% free after all of stage A, the
+  same run removes every folder of this session's DerivedData (each project's
+  folder and the module caches beside them; the next build is a full one),
+  with the same checks (Xcode's programs not running, path rules). The
+  report's `stage` is then `B`, and each chat on the Mac used in the last 2
+  hours (at most 5 per project) gets a notice with the freed space and what
+  went (`cloudMacDriveCareNotice`) and a note its agent reads on its next
+  turn. A run that stays in stage A tells no chat. Agent CLI sessions in a
+  terminal get no notice.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).

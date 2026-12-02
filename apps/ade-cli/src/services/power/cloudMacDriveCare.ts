@@ -1,6 +1,7 @@
 /**
- * A DAEX Cloud Mac's drive care, stage A: the download caches go when the
- * drive runs low. A Mac keeps only `~/drive`, a fixed 20 GB of its own (its
+ * A DAEX Cloud Mac's drive care: the download caches go when the drive runs
+ * low (stage A), and the Xcode build data of the projects in use when it runs
+ * very low (stage B). A Mac keeps only `~/drive`, a fixed 20 GB of its own (its
  * own APFS container, so a statfs of it is the drive's, not the system
  * disk's), and it never grows. The repository, its dependencies, build output,
  * caches and DAEX's data all share it.
@@ -9,8 +10,12 @@
  * busy reasons (no timer of its own). Below {@link STAGE_A_START_FREE} free it
  * removes what a tool downloads or builds again by itself, in a fixed order
  * (what is usually biggest and quickest to remove first; nothing is measured
- * before), and stops once {@link STAGE_A_TARGET_FREE} is free. One run at a
- * time, at most one an hour, also across restarts (the last report's time).
+ * before), and stops once {@link STAGE_A_TARGET_FREE} is free. Below
+ * {@link STAGE_B_START_FREE} free, after all of stage A, the same run also
+ * removes the Xcode build data of the projects in use (the next build is a
+ * full one) and the chats hear what went ({@link cloudMacDriveCareNotice}).
+ * One run at a time, at most one an hour, also across restarts (the last
+ * report's time).
  *
  * Safety, in order:
  * - Only named caches, each found where its tool keeps it; nothing else in
@@ -29,9 +34,7 @@
  * - Git only compacts (`git maintenance` loose objects and incremental
  *   repack): no prune, no filter, no reflog expiry.
  *
- * Stage B (build output and DerivedData of active projects) and the chat
- * notice come later; this writes its last report to
- * `<adeHome>/cloud/mac-drive-care.json` for them.
+ * The last report stays in `<adeHome>/cloud/mac-drive-care.json`.
  */
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -43,6 +46,8 @@ import { parseDerivedDataInfoPlist } from "../../../../desktop/src/main/services
 export const STAGE_A_START_FREE = 0.15;
 /** And stops once this share is free again. */
 export const STAGE_A_TARGET_FREE = 0.2;
+/** Stage B: below this share free after stage A, the build data of the projects in use goes too. */
+export const STAGE_B_START_FREE = 0.1;
 /** At most one run an hour: rebuilt caches refill, and a run that freed little must not churn. */
 export const STAGE_A_EVERY_MS = 60 * 60_000;
 /** Xcode build data of a project unused this long goes in stage A. */
@@ -113,7 +118,8 @@ export type CloudMacDriveCareItem =
 
 export type CloudMacDriveCareReport = {
   v: 1;
-  stage: "A";
+  /** "B" once the run reached stage B (the drive still under {@link STAGE_B_START_FREE} free after stage A). */
+  stage: "A" | "B";
   at: number;
   totalBytes: number;
   freeBefore: number;
@@ -136,6 +142,8 @@ type Item = {
   id: string;
   label: string;
   family: Family;
+  /** Only below {@link STAGE_B_START_FREE} free, after every stage A item. */
+  stageB?: true;
 } & ({ targets: () => Target[] } | { command: () => Promise<void> });
 
 function readSpace(drive: string): Space | null {
@@ -368,6 +376,18 @@ export function createCloudMacDriveCare(options: {
         }
       },
     },
+    {
+      id: "xcode_build_data",
+      label: "Xcode build data of the projects in use",
+      family: "xcode",
+      stageB: true,
+      // All of this session's DerivedData: each project's folder and the module caches beside them.
+      // Xcode builds it again in full; the sources, packages and Simulator data stay.
+      targets: () => {
+        const { current } = derivedDataRoots();
+        return current ? childDirs(current).map((folder) => ({ path: folder, recreate: false })) : [];
+      },
+    },
   ];
 
   /**
@@ -430,7 +450,7 @@ export function createCloudMacDriveCare(options: {
     }
   };
 
-  const stageA = async (): Promise<CloudMacDriveCareReport | null> => {
+  const careRun = async (): Promise<CloudMacDriveCareReport | null> => {
     const before = readSpace(drive);
     if (!before || before.freeBytes / before.totalBytes >= STAGE_A_START_FREE) return null;
     const startedAt = now();
@@ -447,6 +467,11 @@ export function createCloudMacDriveCare(options: {
     for (const item of items) {
       const space = readSpace(drive);
       if (space && space.freeBytes / space.totalBytes >= STAGE_A_TARGET_FREE) break;
+      if (item.stageB) {
+        // Not knowing the space is not low enough: the build data of the projects in use stays.
+        if (!space || space.freeBytes / space.totalBytes >= STAGE_B_START_FREE) break;
+        report.stage = "B";
+      }
       const targets = "targets" in item
         ? [...new Map(item.targets().flatMap((target) => {
           const real = safeTarget(target.path);
@@ -509,7 +534,7 @@ export function createCloudMacDriveCare(options: {
   };
 
   const runOnce = (): Promise<CloudMacDriveCareReport | null> => {
-    running ??= stageA().catch((error: unknown) => {
+    running ??= careRun().catch((error: unknown) => {
       options.logger?.warn("cloud.mac_drive_care_failed", { error: error instanceof Error ? error.message : String(error) });
       return null;
     }).finally(() => {
@@ -534,4 +559,45 @@ export function createCloudMacDriveCare(options: {
       }
     },
   };
+}
+
+/** "1.2 GB", or "350 MB" under 1 GB (the drive's own units, 10^9). */
+function sizeText(bytes: number): string {
+  const gb = bytes / 1e9;
+  return gb >= 1 ? `${Math.round(gb * 10) / 10} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+}
+
+/**
+ * What a run that reached stage B tells the chats on the Mac: the person's
+ * notice (`message`, with the items in `detail`) and the agent's note for its
+ * next turn. Null for a run that stayed in stage A: download caches come back
+ * by themselves, so no one needs to hear of them.
+ */
+export function cloudMacDriveCareNotice(report: CloudMacDriveCareReport): { message: string; detail: string; agentNote: string } | null {
+  if (report.stage !== "B" || !(report.totalBytes > 0)) return null;
+  const share = (bytes: number) => `${Math.round((bytes / report.totalBytes) * 100)}%`;
+  const freed = report.items.flatMap((item) => ("freedBytes" in item ? [item] : []));
+  const total = freed.reduce((sum, item) => sum + item.freedBytes, 0);
+  const buildDataGone = freed.some((item) => item.id === "xcode_build_data");
+  const held = report.items.flatMap((item) => ("skipped" in item && item.skipped === "in_use" ? [`${item.label} (${item.by} was running)`] : []));
+  const stillLow = report.freeAfter / report.totalBytes < STAGE_B_START_FREE;
+  const before = `This Mac's drive had only ${sizeText(report.freeBefore)} free (${share(report.freeBefore)}).`;
+  const after = `It has ${sizeText(report.freeAfter)} free now (${share(report.freeAfter)}).`;
+  const message = [
+    before,
+    total > 0 ? `DAEX removed ${sizeText(total)} of caches and build data by itself.` : "DAEX found no caches or build data it could remove.",
+    after,
+    buildDataGone ? "The next Xcode build is a full build and takes longer." : null,
+    stillLow ? "That is still very little. Remove files the lane does not need, or new agent work pauses when only 5% is free." : null,
+  ].filter(Boolean).join(" ");
+  const detail = [
+    ...freed.map((item) => `Removed: ${item.label}, ${sizeText(item.freedBytes)}`),
+    ...held.map((line) => `Left: ${line}`),
+  ].join("\n");
+  const agentNote = [
+    `DAEX's drive care ran on this Mac: its drive (~/drive) had ${share(report.freeBefore)} free, and has ${share(report.freeAfter)} free now.`,
+    buildDataGone ? "It removed the Xcode build data (DerivedData) of the projects here, so the next xcodebuild is a full build. Do not treat that as a project problem." : null,
+    stillLow ? "The drive is still almost full: keep new files, clones and build output small, and remove what the task does not need. New agent work pauses at 5% free." : null,
+  ].filter(Boolean).join(" ");
+  return { message, detail, agentNote };
 }

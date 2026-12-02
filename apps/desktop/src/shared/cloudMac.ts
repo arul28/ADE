@@ -244,7 +244,7 @@ export function cloudMacDriveText(mac: Pick<CloudMacState, "drive"> | null | und
  * the storage guard stops new turns and CLI sessions at 5% free
  * (`diskPressureThresholdsForSize`, 1 GB of the 20 GB drive).
  */
-export const CLOUD_MAC_DRIVE_FILLING_NEXT = "When only 15% of it is free, DAEX removes download caches by itself. New agent work pauses when only 5% of it is free.";
+export const CLOUD_MAC_DRIVE_FILLING_NEXT = "When only 15% of it is free, DAEX removes download caches by itself, and at 10% also the Xcode build data. New agent work pauses when only 5% of it is free.";
 
 /**
  * A running Mac's drive as this run's brain reported it ("17 of 20 GB used"),
