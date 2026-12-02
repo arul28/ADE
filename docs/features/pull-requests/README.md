@@ -104,6 +104,7 @@ githubUrl, adeUrl }`; `pr_*` tools), `apps/ade-cli/src/prEventFanout.ts`.
 - **New `pull_requests` columns must be mirrored on iOS** (`apps/ios/ADE/Services/Database.swift`, nullable `ensureColumn`, no unique index), or the phone's changeset apply fails and its sync freezes.
 - **Post-merge cleanup is best-effort.** Never share a try-catch with the merge.
 - **Never delete a branch nobody asked about.** `deleteRemoteBranch` defaults to false on every transport.
+- **The origin URL can name a repo by an old name.** GitHub redirects a renamed or transferred repo, so the origin (`detectRepo`) can say `arul28/ADE` while every API answer says `arul28/DAEX`, and saved rows keep whichever name they were written with. Guards that refuse a wrong repo (create lane from a PR, branch cleanup) use `isSameRepoAfterRenames`, which asks GitHub for the current names when they differ. The auto-link and backfill (`rawPullHasSameRepoHead`) still compare names, so they skip such a clone instead of saving a second row for a PR under its other name; updating the origin URL turns them back on.
 - **A lane is never an authorization check.** Do not add a row requirement to a mutation; guard the real hazard.
 - **A synthetic `gh:` id is attacker-influenced.** Keep the `parseSyntheticGithubPrId` grammar strict ([below](#synthetic-pr-ids-are-an-authorization-input)).
 - **`mergeStateStatus` needs** `Accept: application/vnd.github.merge-info-preview+json`, else the REST heuristic is used.
