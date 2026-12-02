@@ -307,16 +307,28 @@ export function WebClientRoot({
   // announcements from this list too (a machine updated from the phone).
   // Loaded after the first screen: the module brings the account and machine
   // state with it, which would put the first load past its size budget
-  // (`scripts/check-webclient-entry.mjs`). Only the newest list is noted.
+  // (`scripts/check-webclient-entry.mjs`). The list goes with when this effect
+  // saw it, so a list another screen read meanwhile isn't replaced. A load that
+  // fails (a dropped connection) is tried again a few times.
   useEffect(() => {
+    const machines = account.machines;
+    const readAtMs = Date.now();
     let current = true;
-    void import("../../components/remoteTargets/useMachineUpdatingState")
-      .then(({ noteAccountMachinesForUpdating }) => {
-        if (current) noteAccountMachinesForUpdating(account.machines);
-      })
-      .catch((error: unknown) => console.warn("[ade-web] couldn't load the machine update status", error));
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const note = (attempt: number) => {
+      void import("../../components/remoteTargets/useMachineUpdatingState")
+        .then(({ noteAccountMachinesForUpdating }) => {
+          if (current) noteAccountMachinesForUpdating(machines, readAtMs);
+        })
+        .catch((error: unknown) => {
+          console.warn("[ade-web] couldn't load the machine update status", error);
+          if (current && attempt < 3) retry = setTimeout(() => note(attempt + 1), 5_000 * 4 ** attempt);
+        });
+    };
+    note(0);
     return () => {
       current = false;
+      if (retry) clearTimeout(retry);
     };
   }, [account.machines]);
 

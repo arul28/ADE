@@ -6,7 +6,7 @@ import {
   resolveMachineUpdatingState,
   type MachineUpdatingVerdict,
 } from "../../../shared/machineUpdating";
-import { cachedAccountMachinesNow, onAccountMachinesRead } from "../../lib/account";
+import { cachedAccountMachinesNow, cachedAccountMachinesReadAtMs, onAccountMachinesRead } from "../../lib/account";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { remoteConnectionSnapshotNow, subscribeRemoteConnectionSnapshot } from "../../state/projectMachines";
 import { accountMachineForTarget } from "./remoteMachineModel";
@@ -62,18 +62,28 @@ function publishDirectoryRows(next: readonly AdeAccountMachine[]): void {
   for (const listener of directoryRowListeners) listener();
 }
 
+/** When the rows shown were read: an older list never replaces them. */
+let directoryRowsReadAtMs = 0;
+
 /**
  * Remember the account directory rows this window has read, for updating
  * verdicts (both install announcements and fail-closed overrides like sleep
- * and platform limits). Called with every good machine list this window reads.
+ * and platform limits). Called with every good machine list this window reads,
+ * with when it was read: a list noted late (the web client loads this module
+ * after its first screen) never replaces one read after it.
  */
-export function noteAccountMachinesForUpdating(machines: readonly AdeAccountMachine[]): void {
+export function noteAccountMachinesForUpdating(machines: readonly AdeAccountMachine[], readAtMs: number = Date.now()): void {
+  if (readAtMs < directoryRowsReadAtMs) return;
+  directoryRowsReadAtMs = readAtMs;
   publishDirectoryRows(machines);
 }
 
-onAccountMachinesRead(noteAccountMachinesForUpdating);
-noteAccountMachinesForUpdating(cachedAccountMachinesNow() ?? []);
-registerAccountOwnedCache("machine updating: account directory rows", () => publishDirectoryRows([]));
+onAccountMachinesRead((machines) => noteAccountMachinesForUpdating(machines));
+noteAccountMachinesForUpdating(cachedAccountMachinesNow() ?? [], cachedAccountMachinesReadAtMs() ?? 0);
+registerAccountOwnedCache("machine updating: account directory rows", () => {
+  directoryRowsReadAtMs = 0;
+  publishDirectoryRows([]);
+});
 
 function subscribeDirectoryRows(listener: () => void): () => void {
   directoryRowListeners.add(listener);

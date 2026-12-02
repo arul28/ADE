@@ -306,6 +306,11 @@ export function cachedAccountMachinesNow(): readonly AdeAccountMachine[] | null 
   return cachedMachines?.value.machines ?? null;
 }
 
+/** When the held machine list was read (`cachedAccountMachinesNow`); null with none held. */
+export function cachedAccountMachinesReadAtMs(): number | null {
+  return cachedMachines?.fetchedAtMs ?? null;
+}
+
 function noteMachinesRead(result: AdeAccountMachinesResult): void {
   for (const listener of machinesListeners) {
     try {
