@@ -92,8 +92,10 @@ chat is handed to the pop-up with that pin (`QuickPromptDraftHost`): a local
 launch, a new lane, a DAEX Cloud lane, and Cursor or Devin Cloud. The pop-up
 shows **Started**, "In {lane}" (the lane's display name, so the primary lane
 is "Main checkout") and "on {machine}" for another machine, with **Open** and
-**New prompt**. It hides itself after 4 s (`sent-timeout`); the pointer over
-the card holds it. The pin is never guessed: a launch with no machine
+**New prompt**. It hides itself after 4 s (`sent-timeout`) unless something
+holds it: the pointer on the card, the person working it with the keyboard,
+or an **Open** on its way or refused (a refused Open keeps the card and its
+pin until the person acts). The pin is never guessed: a launch with no machine
 recorded shows "Started" without **Open**, and says the chat is in the Work
 tab.
 
@@ -112,7 +114,11 @@ failed, a hide keeps the card, and the next show opens on it. A launch that
 leaves the store (a runtime without brain-owned launches hands it to the
 box's own chain) brings the box back, where that chain's shelf shows it. A
 launch this window started that has not answered counts as busy, so the
-window is not destroyed for being idle.
+window is not destroyed for being idle. A launch whose result comes after the box moved to another
+project goes to a notice naming its project, never over that project's box;
+one still starting is followed there too (Starting, then Started, or It
+didn't start with **Retry**). Failed wins over an agent that started
+(`isChatLaunchSucceeded`), here and on every launch card.
 
 **Open** sends `{ kind: "chat", sessionId, laneId, pin, projectKey }` to main
 (`IPC.quickPromptPopupOpenInMain`); main refuses a chat open with no pin.
@@ -259,8 +265,11 @@ launch before any window could tell it.
   draft of its project, so text left in one shows in the other. Each box
   reads the draft again when another window saves it (`storage` event in
   `AgentChatPane`): a send in Work clears the pop-up's box, a send from the
-  pop-up clears Work's, and an edit in either shows in the other. The same
-  holds between two project windows.
+  pop-up clears Work's, and an edit in either shows in the other. Every saved
+  field counts (text, files, context, lane target, model and controls),
+  compared without the save time (`composerDraftContent`), and a read-back of
+  the same draft keeps what only that window holds (a new lane's recipe). The
+  same holds between two project windows.
 - **Production chunks.** The pop-up's page shares the startup modules
   (`app-boot`) with the app. `rendererBoot.tsx` must stay out of that group,
   or the pop-up would start a second app in its window ("DAEX needs to reload

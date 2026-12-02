@@ -16,8 +16,8 @@ import { isDraftLaunchJobTerminal } from "../lib/draftLaunchJobs";
 import { displayZoomToLevel, getStoredZoomLevel, zoomFactorForDisplay } from "../lib/zoom";
 import { COMPOSER_TEXT_SELECTOR } from "../components/chat/launch/chatLaunchDock";
 import { cancelChatLaunch, retryChatLaunch } from "../components/chat/launch/chatLaunchActions";
-import { showToast } from "../components/app/toast/toastStore";
-import { isChatLaunchPending } from "../../shared/chatLaunch";
+import { dismissToast, showToast, updateToast } from "../components/app/toast/toastStore";
+import { isChatLaunchPending, isChatLaunchSucceeded } from "../../shared/chatLaunch";
 import {
   chatLaunchStore,
   getChatLaunchEntry,
@@ -129,13 +129,14 @@ function focusComposer(): void {
  * window took it; a refused open leaves the pop-up, and what was on it (the
  * Started card with its pin), on screen to try again, and says so.
  */
-function openInMain(open: QuickPromptOpenInMain): void {
-  const refused = () => showToast({ tone: "error", title: QUICK_PROMPT_COPY.openFailed });
+function openInMain(open: QuickPromptOpenInMain): Promise<boolean> {
+  const refused = () => {
+    showToast({ tone: "error", title: QUICK_PROMPT_COPY.openFailed });
+    return false;
+  };
   const bridge = popupBridge();
-  if (!bridge) return;
-  void bridge.openInMain(open).then((result) => {
-    if (!result?.ok) refused();
-  }, refused);
+  if (!bridge) return Promise.resolve(false);
+  return bridge.openInMain(open).then((result) => (result?.ok ? true : refused()), refused);
 }
 
 /**
@@ -150,7 +151,7 @@ function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
     if (location.pathname === POPUP_PATH) return;
     const route = `${location.pathname}${location.search}`;
     navigate(POPUP_PATH, { replace: true });
-    openInMain({ kind: "route", route, projectKey });
+    void openInMain({ kind: "route", route, projectKey });
   }, [location.pathname, location.search, navigate, projectKey]);
   return null;
 }
@@ -364,11 +365,7 @@ function QuickPromptPopup() {
     onDraftLaunched: (launch) => {
       if (projectKeyRef.current !== projectKey) {
         const projectName = projectKey ? projectNamesRef.current.get(projectKey) ?? null : null;
-        showToast({
-          tone: "success",
-          title: QUICK_PROMPT_COPY.started,
-          message: QUICK_PROMPT_COPY.startedInProject(launch.laneName, projectName),
-        });
+        toastLaunchFromAnotherProject(launch, projectName);
         return;
       }
       // The lane as every screen names it (the primary lane is "Main checkout").
@@ -378,8 +375,8 @@ function QuickPromptPopup() {
     },
   }), [projectKey]);
 
-  const openStarted = useCallback((started: Started) => {
-    if (!started.pin) return;
+  const openStarted = useCallback((started: Started): Promise<boolean> => {
+    if (!started.pin) return Promise.resolve(false);
     const open: QuickPromptOpenInMain = {
       kind: "chat",
       sessionId: started.sessionId,
@@ -387,7 +384,7 @@ function QuickPromptPopup() {
       pin: started.pin,
       projectKey,
     };
-    openInMain(open);
+    return openInMain(open);
   }, [projectKey]);
 
   // Back to the box kept under the card, as it was: a restored prompt, or the
@@ -399,7 +396,7 @@ function QuickPromptPopup() {
     <div className="flex h-full w-full flex-col items-stretch">
       <RouteForwarder projectKey={projectKey} />
       {view.kind === "no-project" ? (
-        <NoProjectPlate onOpen={() => openInMain({ kind: "route", route: "/work", projectKey: null })} />
+        <NoProjectPlate onOpen={() => void openInMain({ kind: "route", route: "/work", projectKey: null })} />
       ) : null}
       {view.kind === "started" ? (
         <StartedCard
@@ -449,6 +446,76 @@ function QuickPromptPopup() {
   );
 }
 
+/**
+ * A launch from another project's box, said in a notice instead of over this
+ * project's box. One handed over before its result is followed to it there:
+ * Starting, then Started, or It didn't start with Retry; the notice goes with
+ * a launch that is cancelled or deleted.
+ */
+function toastLaunchFromAnotherProject(launch: QuickPromptDraftLaunch, projectName: string | null): void {
+  const where = QUICK_PROMPT_COPY.startedInProject(launch.laneName, projectName);
+  const launchId = launch.launchId;
+  if (!launchId) {
+    showToast({ tone: "success", title: QUICK_PROMPT_COPY.started, message: where });
+    return;
+  }
+  const id = `quick-prompt-launch:${launchId}`;
+  let seen = false;
+  let shown: "starting" | "started" | "failed" | null = null;
+  let unsubscribe: () => void = () => {};
+  const follow = () => {
+    const snapshot = getChatLaunchEntry(launchId)?.snapshot ?? null;
+    if (snapshot) seen = true;
+    if (!snapshot) {
+      // Not recorded yet (a DAEX Cloud start records it a moment later), or gone.
+      if (seen) {
+        unsubscribe();
+        dismissToast(id);
+      }
+      return;
+    }
+    if (snapshot.phase === "cancelled") {
+      unsubscribe();
+      dismissToast(id);
+      return;
+    }
+    if (isChatLaunchSucceeded(snapshot)) {
+      unsubscribe();
+      updateToast(id, { tone: "success", title: QUICK_PROMPT_COPY.started, message: where, actions: [], durationMs: 6_000 });
+      return;
+    }
+    if (snapshot.phase === "failed") {
+      if (shown === "failed") return;
+      shown = "failed";
+      updateToast(id, {
+        tone: "error",
+        title: QUICK_PROMPT_COPY.startFailed,
+        message: snapshot.error?.trim() ? `${where}. ${snapshot.error.trim()}` : where,
+        actions: [{
+          label: QUICK_PROMPT_COPY.retry,
+          keepOpen: true,
+          onClick: () => {
+            void retryChatLaunch(launchId).catch(() => {
+              showToast({ tone: "error", title: QUICK_PROMPT_COPY.actionFailed(QUICK_PROMPT_COPY.retry) });
+            });
+          },
+        }],
+      });
+      return;
+    }
+    if (shown === "failed") {
+      // Retried: starting again.
+      shown = "starting";
+      updateToast(id, { tone: "info", title: QUICK_PROMPT_COPY.startingIn, message: where, actions: [] });
+    }
+  };
+  shown = "starting";
+  // Kept until the launch settles; closing it stops the follow.
+  showToast({ id, tone: "info", title: QUICK_PROMPT_COPY.startingIn, message: where, durationMs: 0, onClose: () => unsubscribe() });
+  unsubscribe = chatLaunchStore.subscribe(follow);
+  follow();
+}
+
 /** A started chat reaches the pop-up through `popupHost`; nothing opens here. */
 function noteSessionCreated(): void {}
 
@@ -461,7 +528,8 @@ async function launchPtyRefused(): Promise<WorkPtyLaunchResult> {
 function launchAwaitsResult(started: Started): boolean {
   if (!started.launchId) return false;
   const entry = getChatLaunchEntry(started.launchId);
-  return !entry || isChatLaunchPending(entry.snapshot);
+  // A failed launch keeps its card even when its agent had started.
+  return !entry || isChatLaunchPending(entry.snapshot) || entry.snapshot.phase === "failed";
 }
 
 /**
@@ -476,8 +544,9 @@ function useStartedPhase(started: Started): { phase: StartedPhase | "gone"; erro
   if (!started.launchId) return { phase: "started", error: null };
   if (!snapshot) return { phase: seenRef.current ? "gone" : "starting", error: null };
   if (snapshot.phase === "cancelled") return { phase: "cancelled", error: null };
-  if (snapshot.agentStarted || snapshot.phase === "completed") return { phase: "started", error: null };
+  // Failed wins over an agent that started (`isChatLaunchSucceeded`, the rule every launch card uses).
   if (snapshot.phase === "failed") return { phase: "failed", error: snapshot.error?.trim() || null };
+  if (isChatLaunchSucceeded(snapshot)) return { phase: "started", error: null };
   return { phase: "starting", error: null };
 }
 
@@ -489,7 +558,8 @@ function StartedCard({
   onGone,
 }: {
   started: Started;
-  onOpen: () => void;
+  /** Resolves true once a window took the chat. */
+  onOpen: () => Promise<boolean>;
   onNewPrompt: () => void;
   onPutBack: () => void;
   onGone: () => void;
@@ -502,12 +572,19 @@ function StartedCard({
   }, [launchPhase, onGone]);
   const statusLine = useChatLaunchStatusLine(started.launchId);
   const timerRef = useRef<number | null>(null);
+  // One rule: the card never hides on its own while something holds it. The
+  // pointer on it; the person working it with the keyboard (the Open that
+  // takes the focus when the card appears is not them); an Open on its way,
+  // or one that failed (the card and its pin stay to try again).
+  const holdsRef = useRef(new Set<"pointer" | "keyboard" | "open">());
   // Only a chat that started hides on its own; a launch still starting or one
   // that failed stays until the person acts or presses Escape.
   const autoHides = phase === "started";
   const arm = useCallback(() => {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = autoHides ? window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS) : null;
+    timerRef.current = autoHides && holdsRef.current.size === 0
+      ? window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS)
+      : null;
   }, [autoHides]);
   const pause = useCallback(() => {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
@@ -517,6 +594,19 @@ function StartedCard({
     arm();
     return pause;
   }, [arm, pause]);
+  const hold = (reason: "pointer" | "keyboard" | "open", on: boolean) => {
+    if (on) holdsRef.current.add(reason);
+    else holdsRef.current.delete(reason);
+    if (holdsRef.current.size > 0) pause();
+    else arm();
+  };
+  const open = () => {
+    hold("open", true);
+    // A refused Open keeps its hold: the card stays until the person acts.
+    void onOpen().then((opened) => {
+      if (opened) hold("open", false);
+    });
+  };
   const [retrying, setRetrying] = useState(false);
   const retry = () => {
     if (!started.launchId || retrying) return;
@@ -548,8 +638,11 @@ function StartedCard({
     <div className="flex justify-center px-6 pt-6" data-quick-prompt-solid="" data-quick-prompt-started="">
       <div
         className="ade-liquid-glass ade-liquid-glass-menu flex w-full max-w-[560px] items-center gap-3 rounded-xl px-4 py-3"
-        onMouseEnter={pause}
-        onMouseLeave={arm}
+        onMouseEnter={() => hold("pointer", true)}
+        onMouseLeave={() => hold("pointer", false)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") hold("keyboard", true);
+        }}
         role={phase === "failed" ? "alert" : "status"}
       >
         <div className="min-w-0 flex-1">
@@ -575,7 +668,7 @@ function StartedCard({
               </button>
             ) : null}
             {started.pin && phase !== "cancelled" ? (
-              <button type="button" autoFocus className={mainButton} onClick={onOpen}>
+              <button type="button" autoFocus className={mainButton} onClick={open}>
                 {QUICK_PROMPT_COPY.startedOpen}
               </button>
             ) : null}

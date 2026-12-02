@@ -253,6 +253,7 @@ export const QUICK_PROMPT_COPY = {
     projectName ? `In ${laneName} in ${projectName}` : `In ${laneName} in the project it was sent from`,
   openFailed: `${BRAND.NAME} couldn't open it. Try again, or find it in the Work tab.`,
   starting: "Starting",
+  startingIn: "Starting…",
   startFailed: "It didn't start",
   startFailedHint: "Retry it, or put the prompt back in the box.",
   startCancelled: "Cancelled",
