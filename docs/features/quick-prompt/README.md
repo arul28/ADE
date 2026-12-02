@@ -97,12 +97,33 @@ the card holds it. The pin is never guessed: a launch with no machine
 recorded shows "Started" without **Open**, and says the chat is in the Work
 tab.
 
+A same-lane chat, Cursor and Devin Cloud reach the pop-up only once their
+launch answered. A new lane (here or on another machine) and a new DAEX Cloud
+lane are handed over at once, with their launch id
+(`QuickPromptDraftLaunch.launchId`), and the card follows that launch in
+`chatLaunchStore` (the pop-up mounts `useChatLaunchSync`, as AppShell does):
+**Starting** with the launch's status line and **Open**, no timeout; then
+**Started** (the agent started) with the 4 s hide; or **It didn't start**
+with the launch's error, **Retry** (`retryChatLaunch`) and **Put back**
+(`cancelChatLaunch` with `restorePrompt`: the lane goes, and the prompt goes
+back into the box, which stayed mounted under the card). A launch cancelled
+elsewhere shows **Cancelled**. While the launch is still starting or has
+failed, a hide keeps the card, and the next show opens on it. A launch that
+leaves the store (a runtime without brain-owned launches hands it to the
+box's own chain) brings the box back, where that chain's shelf shows it. A
+launch this window started that has not answered counts as busy, so the
+window is not destroyed for being idle.
+
 **Open** sends `{ kind: "chat", sessionId, laneId, pin, projectKey }` to main
 (`IPC.quickPromptPopupOpenInMain`); main refuses a chat open with no pin.
 Main hides the pop-up (`open`), picks the window showing that project (the
 owner window when its key matches, else any project window with that key,
 else the owner), brings it forward and sends it `IPC.quickPromptOpenInWindow`;
-that window runs `openChatInWork` with the pin.
+that window runs `openChatInWork` with the pin. Work mounts on its first
+visit, so a window that has not shown it yet (on Settings since it opened)
+has no listener for the select request: `focusWorkSession` keeps a request
+nobody marked heard for 30 s, and Work takes it when it mounts
+(`takePendingWorkSessionSelection`).
 
 A route the box asks for (the voice setup's "Settings → Chat" link sets the
 hash) is caught by the pop-up's `RouteForwarder`, which keeps the pop-up on
@@ -147,13 +168,15 @@ It shows only once its box has painted: main sends the show to the page, the
 page reads its window session, applies the main window's zoom
 (`ade:zoom-level`) and every saved preference, waits for the box to take
 typing plus two frames, then answers `ready` with the show's number and its
-zoom; main sizes and shows the window then (`popup_shown {cold, how, ms}`). A
-page that never answers is shown after 3 s anyway, so the key never looks
-dead. A show is sent only once the page says it listens
-(`IPC.quickPromptPopupListening`, sent by the preload when the page
-subscribes), not at the load event (a dev page imports its modules after
-it); a show the ready timeout put on screen before that is sent the moment
-the page listens.
+zoom; main sizes and shows the window then (`popup_shown {cold, ms}`), so a
+reply that comes late still places it at its own zoom. A window is never
+shown without its box: a page that has its show and does not answer within
+8 s is destroyed (`popup_ready_timeout`), so the next press starts fresh,
+unless a launch is under way in it (it is parked hidden instead). A show is
+sent only once the page says it listens (`IPC.quickPromptPopupListening`,
+sent by the preload when the page subscribes), not at the load event (a dev
+page imports its modules after it); a page still loading gets up to 60 s
+from the press.
 
 Life (`quickPromptWindowController.ts`): made on the first press (no
 prewarm). Hidden by the key again, Escape (when no menu, list or dialog is
@@ -233,7 +256,11 @@ launch before any window could tell it.
   empty part, a file dragged from Finder or Explorer and the native file
   dialog need a person at the keyboard.
 - **The draft is the Work tab's.** The pop-up's box uses the Work new-chat
-  draft of its project, so text left in one shows in the other.
+  draft of its project, so text left in one shows in the other. Each box
+  reads the draft again when another window saves it (`storage` event in
+  `AgentChatPane`): a send in Work clears the pop-up's box, a send from the
+  pop-up clears Work's, and an edit in either shows in the other. The same
+  holds between two project windows.
 - **Production chunks.** The pop-up's page shares the startup modules
   (`app-boot`) with the app. `rendererBoot.tsx` must stay out of that group,
   or the pop-up would start a second app in its window ("DAEX needs to reload
