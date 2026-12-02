@@ -11,6 +11,7 @@
 import { BRAND } from "./brand";
 import { acceleratorShapeRefusal } from "./globalAccelerator";
 import type { KeyboardPlatform } from "./keybindingEditor";
+import { sanitizeRendererProjectBinding } from "./projectBinding";
 import type { OpenProjectBinding } from "./types";
 
 /** The rollout switch: whether the quick prompt is on before the person chooses (off everywhere until the owner has used the real box). */
@@ -225,8 +226,14 @@ export function readQuickPromptOpenInMain(value: unknown): QuickPromptOpenInMain
     if (!sessionId || !laneId || sessionId.length > 200 || laneId.length > 200) return null;
     // A chat opens on its own machine or not at all: never on whichever
     // machine the window happens to show.
-    if (!record.pin || typeof record.pin !== "object" || typeof (record.pin as { key?: unknown }).key !== "string") return null;
-    return { kind: "chat", sessionId, laneId, pin: record.pin as OpenProjectBinding, projectKey };
+    // The whole local or remote shape, rebuilt field by field as main reads
+    // every binding a renderer sends, under the key the launch used.
+    const pin = sanitizeRendererProjectBinding(record.pin, () => null);
+    if (!pin) return null;
+    const rawKey = (record.pin as { key?: unknown }).key;
+    const key = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (!key) return null;
+    return { kind: "chat", sessionId, laneId, pin: { ...pin, key }, projectKey };
   }
   return null;
 }
@@ -242,6 +249,16 @@ export const QUICK_PROMPT_COPY = {
   startedOpen: "Open",
   startedMachineUnknown: `It's in the Work tab. ${BRAND.NAME} can't tell which machine it's on, so it can't open it from here.`,
   newPrompt: "New prompt",
+  startedInProject: (laneName: string, projectName: string | null) =>
+    projectName ? `In ${laneName} in ${projectName}` : `In ${laneName} in the project it was sent from`,
+  openFailed: `${BRAND.NAME} couldn't open it. Try again, or find it in the Work tab.`,
+  starting: "Starting",
+  startFailed: "It didn't start",
+  startFailedHint: "Retry it, or put the prompt back in the box.",
+  startCancelled: "Cancelled",
+  retry: "Retry",
+  putBack: "Put back",
+  actionFailed: (action: string) => `${action} didn't work.`,
   saveFailed: `${BRAND.NAME} couldn't save the key.`,
   recording: "Press the new keys. Esc cancels.",
   keyTakenHint: (label: string) => `Another app has ${label}. Pick another key.`,

@@ -1676,8 +1676,19 @@ export type AgentChatPaneComposerHandle = {
   addBuiltInBrowserContext: (item: unknown) => void;
 };
 
-/** A chat the quick prompt pop-up's draft started. `pin` is the machine it was sent to; null when the launch never recorded one. */
-export type QuickPromptDraftLaunch = { laneId: string; laneName: string; sessionId: string; pin: OpenProjectBinding | null };
+/**
+ * A chat the quick prompt pop-up's draft started. `pin` is the machine it was
+ * sent to; null when the launch never recorded one. `launchId`: the chat is
+ * a new lane's launch (`chatLaunchStore`) handed over before its result is
+ * known, so the host follows that launch to its start or its failure.
+ */
+export type QuickPromptDraftLaunch = {
+  laneId: string;
+  laneName: string;
+  sessionId: string;
+  pin: OpenProjectBinding | null;
+  launchId: string | null;
+};
 
 /**
  * The quick prompt pop-up as the host of a Work draft: the box and its launch
@@ -1685,6 +1696,11 @@ export type QuickPromptDraftLaunch = { laneId: string; laneName: string; session
  * chat it starts is handed to `onDraftLaunched` instead of opening.
  */
 export type QuickPromptDraftHost = { onDraftLaunched: (launch: QuickPromptDraftLaunch) => void };
+
+/** A launched chat's lane as every screen names it (the primary lane is "Main checkout"); its id when the lane isn't listed. */
+function launchLaneDisplayName(lane: { name: string; laneType?: string | null } | null | undefined, laneId: string): string {
+  return lane ? laneDisplayName(lane) : laneId;
+}
 
 export type AgentChatSessionCreatedOptions = {
   activate?: boolean;
@@ -13432,13 +13448,56 @@ export function AgentChatPane({
     sendsInDoubt.clear();
   }, [flushPendingComposerDraftWrite, putUnsentSendInSavedDraft]);
 
+  // Another window on this project (a second project window, or the quick
+  // prompt pop-up, which shows this same box) saved this draft: a send there
+  // cleared it, or an edit there changed it. Read it again, so this box never
+  // shows, and sends a second time, what that window already sent, and its
+  // next save never puts older words back over newer ones. A window's own
+  // saves fire no `storage` event in it, and an equal draft is skipped, so
+  // the read-back's own save settles at once.
+  const [composerDraftReloadNonce, setComposerDraftReloadNonce] = useState(0);
+  // A draft the other window removed (its send took the words) reads back as
+  // empty, not as the words this box kept in memory.
+  const composerDraftReloadDropsTextRef = useRef(false);
+  useEffect(() => {
+    if (!isWorkDraftComposer) return undefined;
+    const keys = new Set(composerDraftStorageKeyValues);
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || !keys.has(event.key)) return;
+      if (event.newValue == null) {
+        if (!draftStore.get().length && !attachmentsRef.current.length) return;
+        composerDraftReloadDropsTextRef.current = true;
+        setComposerDraftReloadNonce((nonce) => nonce + 1);
+        return;
+      }
+      let incoming: ComposerDraftStorageSnapshot | null = null;
+      try {
+        incoming = normalizeStoredComposerDraft(JSON.parse(event.newValue), initialNativeControls);
+      } catch {
+        return;
+      }
+      if (!incoming) return;
+      if (
+        incoming.text === draftStore.get()
+        && JSON.stringify(incoming.attachments) === JSON.stringify(attachmentsRef.current)
+      ) {
+        return;
+      }
+      setComposerDraftReloadNonce((nonce) => nonce + 1);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [composerDraftStorageKeyValues, draftStore, initialNativeControls, isWorkDraftComposer]);
+
   // Save/restore per-session (or per-lane draft) composer state when scope changes.
   const composerDraftTextRef = liveDraftRef;
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (prevDraftKeyRef.current !== undefined) {
-      draftsPerSessionRef.current.set(prevDraftKeyRef.current, composerDraftTextRef.current);
+      const dropsText = composerDraftReloadDropsTextRef.current && prevDraftKeyRef.current === companionStateKey;
+      draftsPerSessionRef.current.set(prevDraftKeyRef.current, dropsText ? "" : composerDraftTextRef.current);
     }
+    composerDraftReloadDropsTextRef.current = false;
     prevDraftKeyRef.current = companionStateKey;
     // Text typed under the 350 ms write debounce is saved before the read, so
     // a re-run for this same scope (the view's data arriving while the user
@@ -13523,6 +13582,7 @@ export function AgentChatPane({
     applyLaunchConfigToComposer,
     clearNewLaneConfig,
     companionStateKey,
+    composerDraftReloadNonce,
     composerDraftStorageKeyValue,
     composerDraftStorageKeyValues,
     draftLaunchConfigScopeKey,
@@ -14242,7 +14302,13 @@ export function AgentChatPane({
     }
     if (onDraftLaunched && launch.draftKind === "chat") {
       // The host shows the chat started and opens it elsewhere on request.
-      onDraftLaunched({ laneId: launch.laneId, laneName: launch.laneName, sessionId: launch.sessionId, pin: launch.pin ?? null });
+      onDraftLaunched({
+        laneId: launch.laneId,
+        laneName: launch.laneName,
+        sessionId: launch.sessionId,
+        pin: launch.pin ?? null,
+        launchId: launch.launchPending ? launch.sessionId : null,
+      });
       return;
     }
     if (launch.draftKind === "chat" && launch.firstMessage) {
@@ -15413,7 +15479,7 @@ export function AgentChatPane({
     // A chat opens its thread now, so the composer can clear with it.
     if (kind !== "cli") clearDraftLaunchComposer(snapshot);
     if (opensNow) {
-      openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat", pin: launchBinding });
+      openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat", pin: launchBinding, launchPending: true });
     }
     if (cloud) return true;
     // A runtime that predates brain-owned launches rejects the action; that one
@@ -16279,7 +16345,7 @@ export function AgentChatPane({
         // The quick prompt pop-up shows the chat started and opens it on request.
         openLaunchedDraftSession({
           laneId: openedSession.laneId,
-          laneName: laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes)?.name ?? openedSession.laneId,
+          laneName: launchLaneDisplayName(laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes), openedSession.laneId),
           sessionId: openedSession.id,
           draftKind: "chat",
           jobId,
@@ -16528,7 +16594,7 @@ export function AgentChatPane({
         // The quick prompt pop-up shows the chat started and opens it on request.
         openLaunchedDraftSession({
           laneId: openedSession.laneId,
-          laneName: laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes)?.name ?? openedSession.laneId,
+          laneName: launchLaneDisplayName(laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes), openedSession.laneId),
           sessionId: openedSession.id,
           draftKind: "chat",
           jobId,

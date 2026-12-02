@@ -15,6 +15,17 @@ import { rereadSavedInvitePill } from "../lib/invitePill";
 import { isDraftLaunchJobTerminal } from "../lib/draftLaunchJobs";
 import { displayZoomToLevel, getStoredZoomLevel, zoomFactorForDisplay } from "../lib/zoom";
 import { COMPOSER_TEXT_SELECTOR } from "../components/chat/launch/chatLaunchDock";
+import { cancelChatLaunch, retryChatLaunch } from "../components/chat/launch/chatLaunchActions";
+import { showToast } from "../components/app/toast/toastStore";
+import { isChatLaunchPending } from "../../shared/chatLaunch";
+import {
+  chatLaunchStore,
+  getChatLaunchEntry,
+  getChatLaunchOriginClientId,
+  useChatLaunchSnapshot,
+  useChatLaunchStatusLine,
+} from "../state/chatLaunchStore";
+import { useChatLaunchSync } from "../state/useChatLaunchSync";
 import type { QuickPromptDraftHost, QuickPromptDraftLaunch } from "../components/chat/AgentChatPane";
 import type { WorkPtyLaunchResult } from "../components/terminals/cliLaunch";
 
@@ -42,6 +53,8 @@ const SOLID_SELECTOR = [
 /** Something open over the box that Escape should close first. */
 const OPEN_LAYER_SELECTOR = "[role='menu'], [role='listbox'], [role='dialog'], [data-composer-overflow-menu]";
 type Started = QuickPromptDraftLaunch;
+/** Where a started chat's launch is: one handed over before its result is followed to it. */
+type StartedPhase = "starting" | "started" | "failed" | "cancelled";
 type View = { kind: "waiting" } | { kind: "no-project" } | { kind: "composer" } | { kind: "started"; started: Started };
 
 function popupBridge() {
@@ -100,9 +113,29 @@ async function composerPainted(isCurrent: () => boolean, limitMs: number): Promi
   await nextFrame();
 }
 
+/** A kept launch card takes the keyboard on its main button (Retry or Open), its last. */
+function focusStartedCard(): void {
+  const buttons = document.querySelectorAll<HTMLElement>("[data-quick-prompt-started] button");
+  buttons[buttons.length - 1]?.focus();
+}
+
 function focusComposer(): void {
   const editor = document.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR);
   editor?.focus();
+}
+
+/**
+ * Hands something to a project window. Main hides the pop-up only once a
+ * window took it; a refused open leaves the pop-up, and what was on it (the
+ * Started card with its pin), on screen to try again, and says so.
+ */
+function openInMain(open: QuickPromptOpenInMain): void {
+  const refused = () => showToast({ tone: "error", title: QUICK_PROMPT_COPY.openFailed });
+  const bridge = popupBridge();
+  if (!bridge) return;
+  void bridge.openInMain(open).then((result) => {
+    if (!result?.ok) refused();
+  }, refused);
 }
 
 /**
@@ -117,7 +150,7 @@ function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
     if (location.pathname === POPUP_PATH) return;
     const route = `${location.pathname}${location.search}`;
     navigate(POPUP_PATH, { replace: true });
-    void popupBridge()?.openInMain({ kind: "route", route, projectKey });
+    openInMain({ kind: "route", route, projectKey });
   }, [location.pathname, location.search, navigate, projectKey]);
   return null;
 }
@@ -136,6 +169,10 @@ function QuickPromptPopup() {
   // The press's project as main keys it (`QuickPromptShow`), handed back with
   // an open so main finds the window that shows that project.
   const [projectKey, setProjectKey] = useState<string | null>(null);
+  // The same, read by a launch that answers later; and each project's name,
+  // for a launch that answers once the box shows another project.
+  const projectKeyRef = useRef<string | null>(null);
+  const projectNamesRef = useRef(new Map<string, string>());
   const [draftMachineId, setDraftMachineId] = useState<string | null>(null);
   // On screen, what a DAEX window runs while in use runs here too, and it
   // stops while the pop-up is hidden: other machines' lanes for "Run on", and
@@ -144,6 +181,10 @@ function QuickPromptPopup() {
   const [visible, setVisible] = useState(false);
   useCrossMachineLaneSync(visible);
   useAccountSettingsSync(visible, POPUP_ACCOUNT_SYNC);
+  // The launches this box starts, followed as a project window follows them
+  // (events, no polling): "Started" waits for a new lane's launch to start,
+  // and one that fails says so here.
+  useChatLaunchSync();
 
   // ── Main's show: read the window session, draw the box, then say ready.
   useEffect(() => {
@@ -156,10 +197,15 @@ function QuickPromptPopup() {
       // what another window changed meanwhile, and the sync starts from them.
       reloadSavedUserPreferences();
       rereadSavedInvitePill();
+      const sameProject = projectKeyRef.current === show.projectKey;
+      projectKeyRef.current = show.projectKey;
       setProjectKey(show.projectKey);
       void (async () => {
         const zoomFactor = applyStoredZoom();
-        if (viewRef.current.kind === "started") setComposerKey((key) => key + 1);
+        // A launch card stays only over its own project's box; another
+        // project's press gets its own box, and the launch goes on in Work.
+        const keepsCard = sameProject && viewRef.current.kind === "started" && launchAwaitsResult(viewRef.current.started);
+        if (viewRef.current.kind === "started" && !keepsCard) setComposerKey((key) => key + 1);
         let session: { project: ProjectInfo | null; binding: OpenProjectBinding | null } | null = null;
         try {
           session = await window.ade.app.getWindowSession();
@@ -168,9 +214,11 @@ function QuickPromptPopup() {
         }
         if (!isCurrent()) return;
         const hasProject = applyWindowSession(session);
+        const projectName = session?.project?.displayName ?? session?.binding?.displayName ?? null;
+        if (show.projectKey && projectName) projectNamesRef.current.set(show.projectKey, projectName);
         // The syncs start on the press's project, never on the last one's.
         setVisible(true);
-        setView(hasProject ? { kind: "composer" } : { kind: "no-project" });
+        if (!keepsCard) setView(hasProject ? { kind: "composer" } : { kind: "no-project" });
         if (hasProject) {
           // The lane cache draws the box at once; the read brings it up to date.
           const store = useAppStore.getState();
@@ -184,13 +232,17 @@ function QuickPromptPopup() {
         }
         if (!isCurrent()) return;
         bridge.ready({ seq: show.seq, zoomFactor });
-        focusComposer();
+        if (keepsCard) focusStartedCard();
+        else focusComposer();
       })();
     });
     const offHidden = bridge.onHidden(() => {
       seqRef.current = null;
       setVisible(false);
-      if (viewRef.current.kind === "started") {
+      // A launch still starting, or one that failed, keeps its card: the next
+      // show says how it went. One that started gives way to a fresh box.
+      const current = viewRef.current;
+      if (current.kind === "started" && !launchAwaitsResult(current.started)) {
         setView({ kind: "composer" });
         setComposerKey((key) => key + 1);
       }
@@ -279,25 +331,52 @@ function QuickPromptPopup() {
     let busy = false;
     const check = () => {
       const scopes = rootAppStoreApi.getState().draftLaunchJobsByScope;
-      const next = Object.values(scopes).some((jobs) => jobs.some((job) => !isDraftLaunchJobTerminal(job.status)));
+      const jobRunning = Object.values(scopes).some((jobs) => jobs.some((job) => !isDraftLaunchJobTerminal(job.status)));
+      // A new lane's launch this window started, not yet answered.
+      const originClientId = getChatLaunchOriginClientId();
+      const launchRunning = Object.values(chatLaunchStore.getState().entries).some(({ snapshot }) => (
+        snapshot.originClientId === originClientId
+        && !snapshot.agentStarted
+        && (snapshot.phase === "running" || snapshot.phase === "awaiting-client")
+      ));
+      const next = jobRunning || launchRunning;
       if (next === busy) return;
       busy = next;
       bridge.setBusy(next);
     };
     check();
-    return rootAppStoreApi.subscribe(check);
+    const offJobs = rootAppStoreApi.subscribe(check);
+    const offLaunches = chatLaunchStore.subscribe(check);
+    return () => {
+      offJobs();
+      offLaunches();
+    };
   }, []);
 
-  // A chat the box started: "Started", with the machine its launch went to.
+  // A chat the box started: its card, with the machine its launch went to
+  // (a new lane's launch is followed there to its result, `StartedCard`).
   // Never a guess: with no machine recorded, Open is not offered.
+  // One host per project: a launch keeps the host of the project it was sent
+  // from, so one that answers after the box moved to another project (a
+  // Cursor Cloud start takes seconds) never replaces that project's box. It
+  // says where it started in a notice instead, naming its project.
   const popupHost = useMemo<QuickPromptDraftHost>(() => ({
     onDraftLaunched: (launch) => {
+      if (projectKeyRef.current !== projectKey) {
+        const projectName = projectKey ? projectNamesRef.current.get(projectKey) ?? null : null;
+        showToast({
+          tone: "success",
+          title: QUICK_PROMPT_COPY.started,
+          message: QUICK_PROMPT_COPY.startedInProject(launch.laneName, projectName),
+        });
+        return;
+      }
       // The lane as every screen names it (the primary lane is "Main checkout").
       const lane = useAppStore.getState().lanes.find((entry) => entry.id === launch.laneId);
       const laneName = lane ? laneDisplayName(lane) : launch.laneName;
       setView({ kind: "started", started: { ...launch, laneName } });
     },
-  }), []);
+  }), [projectKey]);
 
   const openStarted = useCallback((started: Started) => {
     if (!started.pin) return;
@@ -308,23 +387,39 @@ function QuickPromptPopup() {
       pin: started.pin,
       projectKey,
     };
-    void popupBridge()?.openInMain(open);
+    openInMain(open);
   }, [projectKey]);
+
+  // Back to the box kept under the card, as it was: a restored prompt, or the
+  // box's own launch shelf, shows there.
+  const showComposerAgain = useCallback(() => setView({ kind: "composer" }), []);
 
   const showsComposer = view.kind === "composer" || view.kind === "started";
   return (
     <div className="flex h-full w-full flex-col items-stretch">
       <RouteForwarder projectKey={projectKey} />
       {view.kind === "no-project" ? (
-        <NoProjectPlate onOpen={() => void popupBridge()?.openInMain({ kind: "route", route: "/work", projectKey: null })} />
+        <NoProjectPlate onOpen={() => openInMain({ kind: "route", route: "/work", projectKey: null })} />
       ) : null}
       {view.kind === "started" ? (
         <StartedCard
+          key={view.started.sessionId}
           started={view.started}
           onOpen={() => openStarted(view.started)}
           onNewPrompt={() => {
             setView({ kind: "composer" });
             setComposerKey((key) => key + 1);
+          }}
+          onGone={showComposerAgain}
+          onPutBack={() => {
+            const launchId = view.started.launchId;
+            if (!launchId) return;
+            // The prompt goes back into this box (`useChatLaunchDraftRestore`):
+            // no new key, or the restore is lost.
+            showComposerAgain();
+            void cancelChatLaunch(launchId, { restorePrompt: true }).catch(() => {
+              showToast({ tone: "error", title: QUICK_PROMPT_COPY.actionFailed(QUICK_PROMPT_COPY.putBack) });
+            });
           }}
         />
       ) : null}
@@ -362,13 +457,58 @@ async function launchPtyRefused(): Promise<WorkPtyLaunchResult> {
   throw new Error("The quick prompt starts chats only.");
 }
 
-function StartedCard({ started, onOpen, onNewPrompt }: { started: Started; onOpen: () => void; onNewPrompt: () => void }) {
+/** A launch handed over before its result that is still starting, or failed: its card stays. */
+function launchAwaitsResult(started: Started): boolean {
+  if (!started.launchId) return false;
+  const entry = getChatLaunchEntry(started.launchId);
+  return !entry || isChatLaunchPending(entry.snapshot);
+}
+
+/**
+ * Where the started chat's launch is now; a chat handed over with its result
+ * has started. `gone`: the launch left the store (a runtime without
+ * brain-owned launches hands it to the box's own chain, or it was deleted).
+ */
+function useStartedPhase(started: Started): { phase: StartedPhase | "gone"; error: string | null } {
+  const snapshot = useChatLaunchSnapshot(started.launchId);
+  const seenRef = useRef(false);
+  if (snapshot) seenRef.current = true;
+  if (!started.launchId) return { phase: "started", error: null };
+  if (!snapshot) return { phase: seenRef.current ? "gone" : "starting", error: null };
+  if (snapshot.phase === "cancelled") return { phase: "cancelled", error: null };
+  if (snapshot.agentStarted || snapshot.phase === "completed") return { phase: "started", error: null };
+  if (snapshot.phase === "failed") return { phase: "failed", error: snapshot.error?.trim() || null };
+  return { phase: "starting", error: null };
+}
+
+function StartedCard({
+  started,
+  onOpen,
+  onNewPrompt,
+  onPutBack,
+  onGone,
+}: {
+  started: Started;
+  onOpen: () => void;
+  onNewPrompt: () => void;
+  onPutBack: () => void;
+  onGone: () => void;
+}) {
   const machineName = started.pin?.kind === "remote" ? started.pin.runtimeName : null;
+  const { phase: launchPhase, error } = useStartedPhase(started);
+  const phase: StartedPhase = launchPhase === "gone" ? "starting" : launchPhase;
+  useEffect(() => {
+    if (launchPhase === "gone") onGone();
+  }, [launchPhase, onGone]);
+  const statusLine = useChatLaunchStatusLine(started.launchId);
   const timerRef = useRef<number | null>(null);
+  // Only a chat that started hides on its own; a launch still starting or one
+  // that failed stays until the person acts or presses Escape.
+  const autoHides = phase === "started";
   const arm = useCallback(() => {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS);
-  }, []);
+    timerRef.current = autoHides ? window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS) : null;
+  }, [autoHides]);
   const pause = useCallback(() => {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
@@ -377,37 +517,70 @@ function StartedCard({ started, onOpen, onNewPrompt }: { started: Started; onOpe
     arm();
     return pause;
   }, [arm, pause]);
+  const [retrying, setRetrying] = useState(false);
+  const retry = () => {
+    if (!started.launchId || retrying) return;
+    setRetrying(true);
+    void retryChatLaunch(started.launchId)
+      .catch(() => {
+        showToast({ tone: "error", title: QUICK_PROMPT_COPY.actionFailed(QUICK_PROMPT_COPY.retry) });
+      })
+      .finally(() => setRetrying(false));
+  };
+  const where = started.pin ? QUICK_PROMPT_COPY.startedWhere(started.laneName, machineName) : QUICK_PROMPT_COPY.startedMachineUnknown;
+  const title = phase === "starting"
+    ? QUICK_PROMPT_COPY.starting
+    : phase === "failed"
+      ? QUICK_PROMPT_COPY.startFailed
+      : phase === "cancelled"
+        ? QUICK_PROMPT_COPY.startCancelled
+        : QUICK_PROMPT_COPY.started;
+  const detail = phase === "starting"
+    ? statusLine ?? where
+    : phase === "failed"
+      ? error ?? QUICK_PROMPT_COPY.startFailedHint
+      : phase === "cancelled"
+        ? null
+        : where;
+  const quietButton = "rounded-md px-2.5 py-1 text-[12px] text-muted-fg transition-colors hover:bg-fg/10 hover:text-fg";
+  const mainButton = "rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50";
   return (
-    <div className="flex justify-center px-6 pt-6" data-quick-prompt-solid="">
+    <div className="flex justify-center px-6 pt-6" data-quick-prompt-solid="" data-quick-prompt-started="">
       <div
         className="ade-liquid-glass ade-liquid-glass-menu flex w-full max-w-[560px] items-center gap-3 rounded-xl px-4 py-3"
         onMouseEnter={pause}
         onMouseLeave={arm}
-        role="status"
+        role={phase === "failed" ? "alert" : "status"}
       >
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-fg">{QUICK_PROMPT_COPY.started}</div>
-          <div className="truncate text-[12px] text-muted-fg">
-            {started.pin ? QUICK_PROMPT_COPY.startedWhere(started.laneName, machineName) : QUICK_PROMPT_COPY.startedMachineUnknown}
-          </div>
+          <div className="text-[13px] font-medium text-fg">{title}</div>
+          {detail ? (
+            <div className={phase === "failed" ? "line-clamp-3 text-[12px] text-muted-fg" : "truncate text-[12px] text-muted-fg"}>{detail}</div>
+          ) : null}
         </div>
-        <button
-          type="button"
-          className="rounded-md px-2.5 py-1 text-[12px] text-muted-fg transition-colors hover:bg-fg/10 hover:text-fg"
-          onClick={onNewPrompt}
-        >
-          {QUICK_PROMPT_COPY.newPrompt}
-        </button>
-        {started.pin ? (
-          <button
-            type="button"
-            autoFocus
-            className="rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90"
-            onClick={onOpen}
-          >
-            {QUICK_PROMPT_COPY.startedOpen}
-          </button>
-        ) : null}
+        {phase === "failed" ? (
+          <>
+            <button type="button" className={quietButton} onClick={onPutBack}>
+              {QUICK_PROMPT_COPY.putBack}
+            </button>
+            <button type="button" autoFocus className={mainButton} disabled={retrying} onClick={retry}>
+              {QUICK_PROMPT_COPY.retry}
+            </button>
+          </>
+        ) : (
+          <>
+            {phase !== "starting" ? (
+              <button type="button" className={quietButton} onClick={onNewPrompt}>
+                {QUICK_PROMPT_COPY.newPrompt}
+              </button>
+            ) : null}
+            {started.pin && phase !== "cancelled" ? (
+              <button type="button" autoFocus className={mainButton} onClick={onOpen}>
+                {QUICK_PROMPT_COPY.startedOpen}
+              </button>
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   );

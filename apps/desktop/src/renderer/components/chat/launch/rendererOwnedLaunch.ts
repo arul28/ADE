@@ -185,6 +185,8 @@ export type OpenLaunchedDraftSessionInput = BackgroundLaunchNotice & {
   composerHandoff?: ComposerHandoff | null;
   /** The machine the launch was sent to (`DraftLaunchJob.pin`); absent when it was never recorded. */
   pin?: OpenProjectBinding | null;
+  /** A new lane's launch, handed over before its host answered: `sessionId` is its launch id. */
+  launchPending?: boolean;
 };
 
 export type RendererOwnedLaunchDeps = {
