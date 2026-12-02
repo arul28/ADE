@@ -4849,6 +4849,56 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
     }
   });
 
+  it("an agent's and a remote viewer's clicks over a cross-site frame of an unfocused tab go to that frame, at its own pixels", async () => {
+    const commands: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+    fakes.setSendCommand(async (method, params, sessionId) => {
+      commands.push({ method, params, sessionId });
+      // The top document's point lands on a card <iframe> drawn at (40, 80); inside it, a field.
+      if (method === "DOM.getNodeForLocation") return { backendNodeId: 9 };
+      if (method === "DOM.describeNode") {
+        return sessionId ? { node: { nodeName: "INPUT" } } : { node: { nodeName: "IFRAME", frameId: "CARD-FRAME" } };
+      }
+      if (method === "DOM.getBoxModel") return { model: { content: [40, 80, 440, 80, 440, 240, 40, 240], width: 400, height: 160 } };
+      if (method === "Target.attachToTarget") return { sessionId: "CARD-SESSION" };
+      return {};
+    });
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://checkout.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      const wc = fakes.webContentsInstances.at(-1)! as unknown as {
+        sendInputEvent: ReturnType<typeof vi.fn>;
+        executeJavaScript: (code: string) => Promise<unknown>;
+      };
+      wc.sendInputEvent = vi.fn();
+      wc.executeJavaScript = async () => [1000, 500];
+      const frameClicks = () => commands
+        .filter((command) => command.method === "Input.dispatchMouseEvent")
+        .map((command) => [command.sessionId, command.params?.type, command.params?.x, command.params?.y]);
+
+      await service.click({ tabId, x: 100, y: 120, observe: false });
+      expect(frameClicks()).toEqual([
+        ["CARD-SESSION", "mouseMoved", 60, 40],
+        ["CARD-SESSION", "mousePressed", 60, 40],
+        ["CARD-SESSION", "mouseReleased", 60, 40],
+      ]);
+
+      commands.length = 0;
+      // A tenth across and a quarter down a 1000x500 page: (100, 125).
+      await expect(service.sendTabInputForRuntime({ tabId, event: { type: "click", x: 0.1, y: 0.25 } })).resolves.toEqual({ ok: true });
+      expect(frameClicks()).toEqual([
+        ["CARD-SESSION", "mouseMoved", 60, 45],
+        ["CARD-SESSION", "mousePressed", 60, 45],
+        ["CARD-SESSION", "mouseReleased", 60, 45],
+      ]);
+      // Nothing reached the outer page.
+      expect(wc.sendInputEvent).not.toHaveBeenCalled();
+      expect(commands.filter((command) => command.method === "Target.detachFromTarget")).toHaveLength(1);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it("a remote viewer's fast typing into a cross-site frame lands in order, with the debugger attached throughout", async () => {
     let wc: { debugger: { isAttached: () => boolean } } | null = null;
     const steps: string[] = [];

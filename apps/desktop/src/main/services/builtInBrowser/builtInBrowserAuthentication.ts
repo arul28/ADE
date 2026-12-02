@@ -65,6 +65,8 @@ export type BuiltInBrowserHttpAuthController = {
 
 type ChallengeEntry = {
   challenge: BuiltInBrowserHttpAuthChallenge;
+  /** Unsanitized server realm used for grouping so distinct realms never share credentials. */
+  rawRealm: string;
   details: AuthenticationResponseDetails;
   identity: AgentIdentity | null;
   /** Chromium's answers for every request this challenge covers (same host, realm and scheme). */
@@ -265,6 +267,7 @@ export function configureBuiltInBrowserAuthentication(args: {
     event.preventDefault();
     const identity = args.getAgentIdentity();
     const origin = safeOrigin(details.url);
+    const rawRealm = authInfo.realm ?? "";
     const realm = sanitizeHttpAuthRealm(authInfo.realm);
     logger()?.info("built_in_browser.http_auth_requested", {
       origin,
@@ -273,12 +276,14 @@ export function configureBuiltInBrowserAuthentication(args: {
       realmPresent: Boolean(realm),
     });
     // Several requests for one protected area (a page and its images) take one answer.
+    // Match on the raw server realm (never the sanitized/truncated display copy) so
+    // two distinct realms that sanitize identically never share submitted credentials.
     const same = queue.find((entry) => (
       entry.challenge.isProxy === authInfo.isProxy
       && entry.challenge.host === authInfo.host
       && entry.challenge.port === authInfo.port
       && entry.challenge.scheme === authInfo.scheme
-      && entry.challenge.realm === realm
+      && entry.rawRealm === rawRealm
     ));
     if (same) {
       same.callbacks.push(callback);
@@ -296,6 +301,7 @@ export function configureBuiltInBrowserAuthentication(args: {
         isProxy: authInfo.isProxy,
         requestedAt: new Date().toISOString(),
       },
+      rawRealm,
       details,
       identity,
       callbacks: [callback],

@@ -214,6 +214,7 @@ import {
 import { evaluateInTab } from "./builtInBrowserCdp";
 import {
   createBrowserFocusedFrameInput,
+  createBrowserPointFrameInput,
   createBrowserFrameInspector,
   createBrowserHitTester,
   INSPECT_FRAME_BINDING_NAME,
@@ -6015,7 +6016,12 @@ function createBuiltInBrowserWindowService(args: {
     // page's viewport. Under a device preset or the recording viewport
     // Chromium draws the page smaller (the override's `scale`) and reads input
     // in drawn pixels, the same mapping `dispatchPageMouseEvent` makes.
-    const point = async (at: { x: number; y: number }): Promise<{ x: number; y: number } | null> => {
+    // `css` is the page's viewport point (what the hit test reads), `drawn`
+    // the same point as `sendInputEvent` takes it.
+    const locatePoint = async (at: { x: number; y: number }): Promise<{
+      css: { x: number; y: number };
+      drawn: { x: number; y: number };
+    } | null> => {
       const fx = Math.min(1, Math.max(0, Number(at.x) || 0));
       const fy = Math.min(1, Math.max(0, Number(at.y) || 0));
       // Under an emulation the drawn picture is the device's size. Not
@@ -6023,10 +6029,8 @@ function createBuiltInBrowserWindowService(args: {
       // pixels inside a 390-wide device, and a tap mapped by that misses.
       if (tab.emulation) {
         const scale = tabCapabilities.emulationInputScale(tab);
-        return {
-          x: Math.round(fx * tab.emulation.width * scale),
-          y: Math.round(fy * tab.emulation.height * scale),
-        };
+        const css = { x: fx * tab.emulation.width, y: fy * tab.emulation.height };
+        return { css, drawn: { x: Math.round(css.x * scale), y: Math.round(css.y * scale) } };
       }
       // Null when the page cannot say its size (mid-navigation, crashed): the
       // input is refused rather than landing in the top-left corner.
@@ -6035,15 +6039,23 @@ function createBuiltInBrowserWindowService(args: {
       if (!size || !(size[0] > 0) || !(size[1] > 0)) return null;
       const zoom = wc.getZoomFactor?.() ?? 1;
       const drawScale = recordingViewport.inputScale(tab);
-      return {
-        x: Math.round(fx * size[0] * zoom * drawScale),
-        y: Math.round(fy * size[1] * zoom * drawScale),
-      };
+      const css = { x: fx * size[0], y: fy * size[1] };
+      return { css, drawn: { x: Math.round(css.x * zoom * drawScale), y: Math.round(css.y * zoom * drawScale) } };
     };
+    const point = async (at: { x: number; y: number }): Promise<{ x: number; y: number } | null> =>
+      (await locatePoint(at))?.drawn ?? null;
     if (event.type === "click") {
-      const at = await point(event);
+      const at = await locatePoint(event);
       if (!at) return { ok: false };
-      const { x, y } = at;
+      // On a tab the desktop has not focused, a click over a cross-site
+      // iframe goes to that frame's session; scroll stays on the page.
+      const routed = await sendRemoteClickToCrossSiteFrame(tab, at.css);
+      if (routed === "failed") return { ok: false };
+      if (routed === "frame") {
+        keepTabForPerson(tab, "input");
+        return { ok: true };
+      }
+      const { x, y } = at.drawn;
       wc.sendInputEvent({ type: "mouseMove", x, y });
       wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
       wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
@@ -6102,6 +6114,29 @@ function createBuiltInBrowserWindowService(args: {
       }));
     } catch (error) {
       logger()?.warn("built_in_browser.remote_frame_input_failed", { err: errorMessage(error) });
+      return "failed";
+    }
+  }
+
+  /**
+   * A remote viewer's click on a tab the desktop has not focused, over a
+   * cross-site iframe: the tab's own input path lands it on the outer page,
+   * so it goes to that frame's session, as an agent's click does
+   * (`createBrowserPointFrameInput`). `tab`: send it the usual way. `failed`:
+   * the frame went away mid-click.
+   */
+  async function sendRemoteClickToCrossSiteFrame(
+    tab: BrowserTabState,
+    point: { x: number; y: number },
+  ): Promise<"frame" | "tab" | "failed"> {
+    const wc = tab.webContents;
+    if (typeof wc.isFocused === "function" && wc.isFocused()) return "tab";
+    try {
+      const routed = await withTemporaryDebugger(wc, () =>
+        clickInCrossSiteFrameAt(tab, point, { button: "left", clickCount: 1 }));
+      return routed ? "frame" : "tab";
+    } catch (error) {
+      logger()?.warn("built_in_browser.remote_frame_click_failed", { err: errorMessage(error) });
       return "failed";
     }
   }
@@ -7242,6 +7277,7 @@ function createBuiltInBrowserWindowService(args: {
       const button = normalizeMouseButton(input.button);
       const clickCount = normalizeClickCount(input.clickCount);
       await withTemporaryDebugger(wc, async () => {
+        if (await clickInCrossSiteFrameAt(tab, { x, y }, { button, clickCount })) return;
         await dispatchPageMouseEvent(tab, {
           type: "mousePressed",
           x,
@@ -7990,6 +8026,7 @@ function createBuiltInBrowserWindowService(args: {
   });
 
   const focusedFrameInput = createBrowserFocusedFrameInput({ sendDebuggerCommand, logger });
+  const pointFrameInput = createBrowserPointFrameInput({ sendDebuggerCommand, logger });
 
   const frameInspector = createBrowserFrameInspector({
     sendDebuggerCommand,
@@ -8310,6 +8347,8 @@ function createBuiltInBrowserWindowService(args: {
   const dispatchPageMouseEvent = async (
     tab: BrowserTabState,
     params: { type: string; x: number; y: number } & Record<string, unknown>,
+    /** A cross-site frame's session (`createBrowserPointFrameInput`); `x/y` are then that frame's. */
+    sessionId?: string,
   ): Promise<void> => {
     const scale = tab.emulation
       ? tabCapabilities.emulationInputScale(tab)
@@ -8318,8 +8357,29 @@ function createBuiltInBrowserWindowService(args: {
       tab.webContents,
       "Input.dispatchMouseEvent",
       scale === 1 ? params : { ...params, x: params.x * scale, y: params.y * scale },
+      sessionId,
     );
   };
+
+  /**
+   * A click at a viewport point (CSS pixels) on the cross-site frame under it,
+   * when the tab is unfocused and one is there (`createBrowserPointFrameInput`):
+   * a click on the tab's own session would land on the outer page. Hold the
+   * tab's debugger around this call. False: send it on the tab's own session.
+   */
+  const clickInCrossSiteFrameAt = async (
+    tab: BrowserTabState,
+    point: { x: number; y: number },
+    options: { button: string; clickCount: number },
+  ): Promise<boolean> =>
+    pointFrameInput.withPointSession(tab.webContents, point, async (target) => {
+      if (!target) return false;
+      const { x, y } = target.point;
+      await dispatchPageMouseEvent(tab, { type: "mouseMoved", x, y, button: "none" }, target.sessionId);
+      await dispatchPageMouseEvent(tab, { type: "mousePressed", x, y, ...options }, target.sessionId);
+      await dispatchPageMouseEvent(tab, { type: "mouseReleased", x, y, ...options }, target.sessionId);
+      return true;
+    });
 
   const resolveClickTarget = async (
     tab: BrowserTabState,
