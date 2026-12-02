@@ -10,7 +10,22 @@ const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 export type WorkFocusQueueItem = {
   session: TerminalSessionSummary;
   binding: OpenProjectBinding | null;
+  /** True for Needs you, missed wakes, stalled runs, and unacknowledged failures. */
+  urgent: boolean;
 };
+
+function pushQueueItems(
+  ids: readonly string[],
+  byId: ReadonlyMap<string, TerminalSessionSummary>,
+  binding: OpenProjectBinding | null,
+  urgent: boolean,
+  into: WorkFocusQueueItem[],
+): void {
+  for (const id of ids) {
+    const session = byId.get(id);
+    if (session) into.push({ session, binding, urgent });
+  }
+}
 
 /**
  * The sidebar's half of the Focus grid: every chat the grid shows, reported up
@@ -26,7 +41,6 @@ export type WorkFocusQueueItem = {
 export function useWorkFocusQueueReport({
   active,
   localSessions,
-  localIds,
   localBuckets,
   foreignRows,
   foldedForeignLaneIds,
@@ -38,10 +52,8 @@ export function useWorkFocusQueueReport({
 }: {
   active: boolean;
   localSessions: readonly TerminalSessionSummary[];
-  /** Flat local ids (legacy callers/tests); superseded by `localBuckets` when provided. */
-  localIds?: readonly string[];
   /** Local ids partitioned into urgent and done so cross-machine urgent items sort ahead of local done items. */
-  localBuckets?: WorkFocusQueueBuckets;
+  localBuckets: WorkFocusQueueBuckets;
   foreignRows: readonly {
     machineId: string;
     lane: { id: string };
@@ -74,21 +86,8 @@ export function useWorkFocusQueueReport({
     for (const [machineId, roster] of rosterByMachine) {
       busyParentsByMachine.set(machineId, parentsWithBusySubagents(roster, nowMs));
     }
-    if (localBuckets) {
-      for (const id of localBuckets.urgent) {
-        const session = localById.get(id);
-        if (session) urgent.push({ session, binding: null });
-      }
-      for (const id of localBuckets.done) {
-        const session = localById.get(id);
-        if (session) done.push({ session, binding: null });
-      }
-    } else if (localIds) {
-      for (const id of localIds) {
-        const session = localById.get(id);
-        if (session) urgent.push({ session, binding: null });
-      }
-    }
+    pushQueueItems(localBuckets.urgent, localById, null, true, urgent);
+    pushQueueItems(localBuckets.done, localById, null, false, done);
     for (const row of foreignRows) {
       const compositeLaneId = `${row.machineId}:${row.lane.id}`;
       if (foldedForeignLaneIds.has(compositeLaneId) || !row.binding) continue;
@@ -103,20 +102,14 @@ export function useWorkFocusQueueReport({
         nowMs,
       });
       const byId = new Map(row.sessions.map((session) => [session.id, session] as const));
-      for (const id of buckets.urgent) {
-        const session = byId.get(id);
-        if (session) urgent.push({ session, binding: row.binding });
-      }
-      for (const id of buckets.done) {
-        const session = byId.get(id);
-        if (session) done.push({ session, binding: row.binding });
-      }
+      pushQueueItems(buckets.urgent, byId, row.binding, true, urgent);
+      pushQueueItems(buckets.done, byId, row.binding, false, done);
     }
     return [...urgent, ...done];
-  }, [active, filingBucketsFor, foldedForeignLaneIds, foreignNesting, foreignRows, localBuckets, localIds, localSessions, nowMs, seenAtBySessionId]);
-  // Every field a tile's header reads, plus the machine it routes to.
+  }, [active, filingBucketsFor, foldedForeignLaneIds, foreignNesting, foreignRows, localBuckets, localSessions, nowMs, seenAtBySessionId]);
+  // Every field a tile's header reads, plus the machine it routes to and its urgency tier.
   const key = items
-    .map(({ session, binding }) => [
+    .map(({ session, binding, urgent }) => [
       session.id,
       session.status,
       session.runtimeState ?? "",
@@ -127,6 +120,7 @@ export function useWorkFocusQueueReport({
       session.laneId,
       session.pinned ? "1" : "",
       binding?.key ?? "",
+      urgent ? "1" : "",
     ].join("|"))
     .join("\n");
   const itemsRef = useRef(items);

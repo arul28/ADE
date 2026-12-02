@@ -8,7 +8,6 @@ import {
   stampWorkSeenAt,
   summarizeLaneFocus,
   WORK_SEEN_AT_LIMIT,
-  workFocusQueue,
   workFocusQueueBuckets,
 } from "./workLaneFocus";
 
@@ -269,7 +268,7 @@ describe("summarizeLaneFocus — scheduled wakes and busy subagents", () => {
       idleChat("snoozed-done"),
       idleChat("settled-done"),
     ];
-    const tiles = workFocusQueue({
+    const buckets = workFocusQueueBuckets({
       sessions,
       filingBuckets: new Map<string, SessionFilingBucket>([
         ["snoozed-done", "snoozed"],
@@ -282,12 +281,13 @@ describe("summarizeLaneFocus — scheduled wakes and busy subagents", () => {
       busySubagentParentIds: new Set(["busy-parent", "failed-parent"]),
       nowMs: NOW_MS,
     });
+    const tiles = [...buckets.urgent, ...buckets.done];
     expect(tiles).not.toContain("busy-parent");
     expect(tiles).not.toContain("busy-child");
     expect(tiles).not.toContain("snoozed-done");
     expect(tiles).not.toContain("settled-done");
     // Urgent rows (missed wake, unacknowledged failure) lead unsettled Done rows.
-    expect(tiles).toEqual(["missed-child", "failed-parent", "other-parent"]);
+    expect(buckets).toEqual({ urgent: ["missed-child", "failed-parent"], done: ["other-parent"] });
   });
 });
 
@@ -322,7 +322,7 @@ describe("launched helpers — the busy launcher owns their lane", () => {
       sessions: sessions.filter((entry) => entry.laneId === "lane-1"),
       nowMs: NOW_MS,
     });
-    const tiles = workFocusQueue({
+    const buckets = workFocusQueueBuckets({
       sessions,
       filingBuckets: NO_BUCKETS,
       foldedLaneIds: summary.folds ? new Set(["lane-1"]) : new Set(),
@@ -332,6 +332,7 @@ describe("launched helpers — the busy launcher owns their lane", () => {
       busySubagentParentIds: new Set(),
       nowMs: NOW_MS,
     });
+    const tiles = [...buckets.urgent, ...buckets.done];
     expect(summary.status).toBe(expected.status);
     expect(summary.folds).toBe(expected.folds);
     expect([...tiles].sort()).toEqual([...expected.tiles].sort());

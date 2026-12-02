@@ -21,10 +21,10 @@
  * A finished helper that an agent launched (its nesting parent, or the
  * `launchedBySessionId` of a `--no-parent` chat) is the launcher's business while
  * the launcher is busy in the same lane: it takes no part in the fold, just like a
- * finished nested row. A clean finish takes no part anywhere; the one finish that
- * still asks is a failure, and while the launcher works that failure is deferred
- * too. Once the launcher finishes, an unacknowledged failure holds the lane out
- * again until the user looks.
+ * finished nested row. A clean finish never blocks a busy lane from folding; the
+ * one finish that still holds a busy lane out is a failure, and while the launcher
+ * works that failure is deferred too. Once the launcher finishes, an unacknowledged
+ * failure holds the lane out again until the user looks.
  *
  * A finished chat with a scheduled wake still to come is Waiting, not Done: it
  * will start again on its own (a subagent polling CI, a /loop). A parent whose
@@ -152,13 +152,14 @@ function workRowFocus(args: {
       const wake = scheduledWakeState(args.session.nextWakeAt, args.nowMs);
       if (wake === "pending") return { status: "waiting", holdsOut: false };
       if (wake === "overdue") return { status: "done", holdsOut: true, missedWake: true };
-      // A clean finish is Done, not a request. It never holds its lane out and
-      // never claims a Focus tile: there is nothing here for a person to answer.
+      // A clean finish does not hold a busy lane out of the Working shelf.
+      // Once its lane is unfolded, it joins the Focus queue's `done` bucket.
       return { status: "done", holdsOut: false, resting: true };
     }
     case "failed":
-      // A failure is an error nobody has acknowledged yet. It keeps its lane
-      // open, and gets a tile, until the user has left it since it failed.
+      // An unacknowledged failure holds its lane out and ranks as urgent until
+      // the user has left it; once seen, it drops into `done` if its lane stays
+      // unfolded.
       return { status: "done", holdsOut: !args.seen, failed: true };
     case "stopped":
     case "ended":
@@ -516,11 +517,7 @@ export function workFocusQueueBuckets(args: WorkFocusQueueArgs): WorkFocusQueueB
     if (!lane || !isAgentSession(session)) continue;
     const row = lane.rowBySessionId.get(session.id);
     if (!row) continue;
-    if (row.status === "needs_you") {
-      urgent.push(session.id);
-      continue;
-    }
-    if (row.missedWake) {
+    if (row.status === "needs_you" || row.missedWake) {
       urgent.push(session.id);
       continue;
     }
@@ -536,13 +533,4 @@ export function workFocusQueueBuckets(args: WorkFocusQueueArgs): WorkFocusQueueB
     if (row.status === "done") done.push(session.id);
   }
   return { urgent, done };
-}
-
-/**
- * The chats the Focus grid shows: urgent rows first, then unsettled Done rows,
- * from every lane Focus left unfolded.
- */
-export function workFocusQueue(args: WorkFocusQueueArgs): string[] {
-  const { urgent, done } = workFocusQueueBuckets(args);
-  return [...urgent, ...done];
 }

@@ -1241,13 +1241,13 @@ export const SessionListPane = React.memo(function SessionListPane({
   /** By-lane only: fold lanes with nothing waiting on the user into a Working shelf. */
   workFoldBusyLanes?: boolean;
   setWorkFoldBusyLanes?: (enabled: boolean) => void;
-  /** Focus grid: the work area shows every chat that needs the user. */
+  /** Focus grid: the work area shows every unsettled, unsnoozed, non-working agent chat. */
   workFocusGrid?: boolean;
   setWorkFocusGrid?: (enabled: boolean) => void;
   /**
-   * The chats that need the user while Focus is on, in list order
-   * (`workFocusQueue`). Reported up so the Focus grid shows exactly what the
-   * sidebar refuses to fold away.
+   * Every unsettled, unsnoozed, non-working agent chat in lanes Focus left
+   * unfolded (`workFocusQueueBuckets`). Reported up so the Focus grid shows
+   * the same set as the Focus count and unfolded sidebar, with urgent rows first.
    */
   onFocusQueueChange?: (items: readonly WorkFocusQueueItem[]) => void;
   /** Focus grid with the sidebar open: each waiting chat's page mark. */
@@ -4383,7 +4383,7 @@ export const SessionListPane = React.memo(function SessionListPane({
               on={foldBusyLanesActive}
               grid={workFocusGrid}
               disabled={isBoard}
-              waitingCount={focusQueueCount}
+              focusCount={focusQueueCount}
               onToggle={() => setWorkFoldBusyLanes(!foldBusyLanesActive)}
               onToggleGrid={setWorkFocusGrid ? () => setWorkFocusGrid(!workFocusGrid) : undefined}
             />

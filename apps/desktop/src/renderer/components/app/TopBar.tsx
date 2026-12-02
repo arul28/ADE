@@ -2314,7 +2314,6 @@ export function TopBar({
     projectRootPath: project?.rootPath ?? null,
     hasOrigin,
     recentProjects,
-    activeTabBindingKey,
     handleClonedLocally,
   });
 

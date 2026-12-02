@@ -264,10 +264,10 @@ account server's queue, typed by `typeIntoAgentCliWhenFree` on wake; see
 ## Focus grid
 
 The Focus pill's grid half replaces the work area with every unsettled,
-unsnoozed, non-working agent chat in Focus (`workFocusQueue` /
-`workFocusQueueBuckets` from every unfolded lane, with `Needs you`, overdue
-wakes, stalled runs, and unacknowledged failures ranked ahead of `Done`). It is
-the normal Work grid with these differences:
+unsnoozed, non-working agent chat in Focus (`workFocusQueueBuckets` from every
+unfolded lane, with `Needs you`, overdue wakes, stalled runs, and
+unacknowledged failures ranked ahead of `Done`). It is the normal Work grid
+with these differences:
 
 - `SessionListPane` reports the members (`onFocusQueueChange`), so grid and list agree. Other machines' chats come with their row's binding, not the remembered pin.
 - No Tools pane; each header offers **Open in full view**.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FixedAnchor } from "../../hooks/useClampedFixedPosition";
 import type { RecentProjectSummary, RemoteRuntimeConnectionSnapshot } from "../../../shared/types";
 import { projectRecordScope } from "../../../shared/projectRecord";
@@ -90,8 +90,6 @@ export function useProjectCopiesMenu(args: {
   projectRootPath: string | null;
   hasOrigin: boolean | null | undefined;
   recentProjects: RecentProjectSummary[];
-  /** The binding key of the tab in front: the computers tag opens its copies. */
-  activeTabBindingKey: string | null;
   handleClonedLocally: (rootPath: string, remoteKey: string) => Promise<unknown> | unknown;
 }) {
   const {
@@ -103,11 +101,10 @@ export function useProjectCopiesMenu(args: {
     projectRootPath,
     hasOrigin,
     recentProjects,
-    activeTabBindingKey,
     handleClonedLocally,
   } = args;
-  // The copies menu of one project: under the computers tag or a Home row's
-  // chip, or where the tab's context menu was opened.
+  // The copies menu of one project: under a Home row's chip, or where the
+  // tab's context menu was opened.
   const [copiesMenu, setCopiesMenu] = useState<(FixedAnchor & { groupId: string }) | null>(null);
   const closeCopiesMenu = useCallback(() => setCopiesMenu(null), []);
   const openCopiesMenu = useCallback((anchor: FixedAnchor, groupId: string) => {
@@ -347,21 +344,13 @@ export function useProjectCopiesMenu(args: {
     [adeCloudTargetIds, copiesMenuCopies, copiesMenuView?.rows],
   );
 
-  // The computers tag on the project page opens the copies menu of the tab in
-  // front; a Home row's computers chip opens it for that account project,
-  // open in a tab or not. The listener stays; it reads the tab in front here.
-  const activeGroupIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    activeGroupIdRef.current = activeTabBindingKey
-      ? tabGroups.find((entry) => entry.machines.some((machine) => machine.bindingKey === activeTabBindingKey))?.id ?? null
-      : null;
-  }, [activeTabBindingKey, tabGroups]);
+  // A Home row's computers chip opens the copies menu for that account project,
+  // open in a tab or not.
   useEffect(() => {
     const onRequest = (event: Event) => {
       const request = (event as CustomEvent<CopiesMenuRequest>).detail;
-      if (!request) return;
-      const groupId = request.projectId || activeGroupIdRef.current;
-      if (!groupId) return;
+      if (!request?.projectId) return;
+      const groupId = request.projectId;
       setCopiesMenu((current) => (current?.groupId === groupId ? null : { x: request.x, y: request.y, groupId }));
     };
     window.addEventListener(REQUEST_COPIES_MENU_EVENT, onRequest);

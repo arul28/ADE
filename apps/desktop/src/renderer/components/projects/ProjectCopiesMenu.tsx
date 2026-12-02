@@ -15,7 +15,7 @@ import { ContextMenuSurface } from "../ui/ContextMenu";
 import { MENU_ITEM_CLASS, MenuSectionLabel, MenuSeparator } from "../ui/MenuSubmenu";
 import type { CopyComputers } from "../../../shared/repositoryTab";
 import type { RemoteOpenProjectBinding } from "../../../shared/types";
-import { splitUnconnectedMachines, unconnectedMachinesLabel, type CopyMachine } from "./projectCopies";
+import { isNotConnectedMachine, splitUnconnectedMachines, unconnectedMachinesLabel, type CopyMachine } from "./projectCopies";
 import { retryCopyJob, useCopyJobs, watchCopyJobs, type CopyJob } from "./projectCopyJobs";
 
 /** One machine in a project's "Computers with a copy" list. */
@@ -36,17 +36,6 @@ export type CopiesMenuRow = {
 };
 
 const ROW_CLASS = `${MENU_ITEM_CLASS} min-w-0`;
-
-/**
- * A machine that is genuinely "not connected" rather than offline: known only
- * from the account list (no saved connection), manually disconnected by the
- * person, or waiting for a web connection slot.
- */
-function isNotConnectedMachine(machine: CopyMachine): boolean {
-  return (machine.targetId == null && !machine.isLocal)
-    || Boolean(machine.userDisconnected)
-    || Boolean(machine.waitingForSlot);
-}
 
 /**
  * An offline own computer is hidden in this menu (matching every tab; it shows
@@ -104,7 +93,10 @@ export function ProjectCopiesMenu({
   const open = menu != null;
   const jobs = useCopyJobs(repoKey);
   const [unconnectedExpanded, setUnconnectedExpanded] = useState(false);
-  const { ref, position } = useClampedFixedPosition(menu, `${rows.length}:${jobs.length}:${unconnectedExpanded}`);
+  const jobByMachine = new Map(jobs.map((job) => [job.machine.machineId, job]));
+  const jobFor = (row: CopiesMenuRow) => (row.copy ? null : jobByMachine.get(row.machine.machineId) ?? null);
+  const displayRows = rows.filter((row) => !isHiddenOfflineRow(row, jobFor(row)));
+  const { ref, position } = useClampedFixedPosition(menu, `${displayRows.length}:${jobs.length}:${unconnectedExpanded}`);
   const focusedOnOpenRef = useRef(false);
 
   useEffect(() => (open && repoKey ? watchCopyJobs(repoKey) : undefined), [open, repoKey]);
@@ -145,10 +137,6 @@ export function ProjectCopiesMenu({
   }, [open, position, ref]);
 
   if (!menu) return null;
-  const jobByMachine = new Map(jobs.map((job) => [job.machine.machineId, job]));
-  const displayRows = rows.filter(
-    (row) => !isHiddenOfflineRow(row, row.copy ? null : jobByMachine.get(row.machine.machineId) ?? null),
-  );
   // A long list of machines not connected here collapses into one row. One
   // with a copy (or a clone job) stays in view: the person needs to see where
   // the copies are.
@@ -161,7 +149,7 @@ export function ProjectCopiesMenu({
     <CopyRow
       key={row.machine.machineId}
       row={row}
-      job={row.copy ? null : jobByMachine.get(row.machine.machineId) ?? null}
+      job={jobFor(row)}
       canAddCopies={canAddCopies && repoKey != null}
       onAddCopy={() => onAddCopy(row.machine)}
     />
@@ -311,20 +299,16 @@ function CopyRow({
     );
   }
   if (!machine.online) {
-    // An offline machine's copy shows where it is. A computer known only from
-    // the account list has no connection here, and one the person disconnected
-    // may well be on, as may one that waits for a free connection slot in
-    // ADE Web: they say "not connected", not "offline".
-    const state = isNotConnectedMachine(machine) ? "not connected" : "offline";
-    // An offline own computer is hidden, as in every tab; it shows again when it is on.
-    if (state === "offline") return null;
+    // Hidden offline machines are filtered out before reaching CopyRow, so any
+    // non-online row here is genuinely "not connected" (known only from the
+    // account list, manually disconnected, or waiting for a DAEX Web slot).
     return copy
       ? disabledRow(
         <CircleDashed size={12} aria-hidden className="shrink-0 opacity-60" />,
         path(copy.rootPath),
-        <span className="ml-auto shrink-0 text-[10px] text-muted-fg/70">{state}</span>,
+        <span className="ml-auto shrink-0 text-[10px] text-muted-fg/70">not connected</span>,
       )
-      : disabledRow(<CircleDashed size={12} aria-hidden className="shrink-0 opacity-60" />, quiet(state));
+      : disabledRow(<CircleDashed size={12} aria-hidden className="shrink-0 opacity-60" />, quiet("not connected"));
   }
   if (copy) {
     // Its work is already in the tab, next to every other computer's.
