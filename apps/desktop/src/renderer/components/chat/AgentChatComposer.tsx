@@ -2007,33 +2007,45 @@ function useComposerSplitMenu(menuSelector: string) {
   return { caretRef, menuOpen, setMenuOpen };
 }
 
-/** A composer menu whose top edge lands closer than this to the window's top opens below its anchor instead. */
+/** A composer menu whose top edge would land closer than this to the window's top opens below its anchor instead. */
 const COMPOSER_MENU_VIEWPORT_PAD = 8;
+/** `fixedMenuAboveAnchorStyle`'s gap between the anchor and the menu. */
+const COMPOSER_MENU_GAP = 8;
 
 /**
  * One of the composer's own menus (More controls, Send and Stop options,
  * scheduling), fixed to its trigger. It opens above, and below instead when
  * its top would be cut off by the window and there is more room below (the
- * quick prompt pop-up puts the box at the top of its window). Measured after
- * layout and before paint, as `PermissionModePicker` and `AnchoredMenu` do, so
- * a box low in a DAEX window keeps its menus above.
+ * quick prompt pop-up puts the box at the top of its window). The side is
+ * worked out again from the anchor and the menu's height at every placement
+ * (each render, and a window resize), after layout and before paint, as
+ * `PermissionModePicker` and `AnchoredMenu` do, so a box low in a DAEX window
+ * keeps its menus above and a menu flipped below goes back once there is room.
  */
 function ComposerFixedMenu({ anchor, style, children, ...rest }: React.HTMLAttributes<HTMLDivElement> & { anchor: HTMLElement }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [below, setBelow] = useState(false);
+  const [placement, setPlacement] = useState(0);
+  useEffect(() => {
+    const onResize = () => setPlacement((count) => count + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // At each placement (its content drawn again, a resize) the anchor and the
+  // menu's height are read where they are now.
   useLayoutEffect(() => {
-    if (below) return;
     const menu = menuRef.current;
     if (!menu) return;
     const rect = anchor.getBoundingClientRect();
-    if (menu.getBoundingClientRect().top < COMPOSER_MENU_VIEWPORT_PAD && window.innerHeight - rect.bottom > rect.top) setBelow(true);
-  }, [below, anchor]);
+    const topIfAbove = rect.top - COMPOSER_MENU_GAP - menu.getBoundingClientRect().height;
+    setBelow(topIfAbove < COMPOSER_MENU_VIEWPORT_PAD && window.innerHeight - rect.bottom > rect.top);
+  }, [anchor, children, placement]);
   return (
     <div
       ref={menuRef}
       {...rest}
       style={{
-        ...fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), { width: COMPOSER_COMPACT_MENU_WIDTH, align: "end", below }),
+        ...fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), { width: COMPOSER_COMPACT_MENU_WIDTH, align: "end", gap: COMPOSER_MENU_GAP, below }),
         ...style,
       }}
     >
