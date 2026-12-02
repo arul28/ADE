@@ -25,6 +25,7 @@
 		C1AE00000000000000B00004 /* CloudNoComputerPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00004 /* CloudNoComputerPreviews.swift */; };
 		C1AE00000000000000B00003 /* WorkCloudMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00003 /* WorkCloudMachine.swift */; };
 		CB3C00000000000000000008 /* CloudQueuedMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB3C00000000000000000007 /* CloudQueuedMessages.swift */; };
+		AB4E00000000000000000002 /* MachineMemoryStressViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB4E00000000000000000001 /* MachineMemoryStressViews.swift */; };
 		CB3C00000000000000000006 /* CloudLaneStatusSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB3C00000000000000000005 /* CloudLaneStatusSheet.swift */; };
 		CB3C00000000000000000004 /* CloudLaneStatusModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB3C00000000000000000003 /* CloudLaneStatusModel.swift */; };
 		CB3C00000000000000000002 /* CloudSignInSteps.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB3C00000000000000000001 /* CloudSignInSteps.swift */; };
@@ -231,6 +232,7 @@
 		A11700000000000000000002 /* MobileUsageQuotaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11700000000000000000001 /* MobileUsageQuotaStore.swift */; };
 		A11800000000000000000004 /* AppUpdateAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11800000000000000000003 /* AppUpdateAdvisor.swift */; };
 		A1D000000000000000000002 /* MachineUpdateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D000000000000000000001 /* MachineUpdateStore.swift */; };
+		AB4E00000000000000000004 /* MachineMemoryStress.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB4E00000000000000000003 /* MachineMemoryStress.swift */; };
 		A1E700000000000000000002 /* ClientUpdateGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E700000000000000000001 /* ClientUpdateGate.swift */; };
 		A1D000000000000000000004 /* SettingsMachineUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D000000000000000000003 /* SettingsMachineUpdates.swift */; };
 		4DC17C7C8E82D387043B01FD /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73B17472FAC08845853BC6B4 /* ContentView.swift */; };
@@ -674,6 +676,7 @@
 		C1AE00000000000000A00004 /* CloudNoComputerPreviews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudNoComputerPreviews.swift; path = ADE/Views/Cloud/CloudNoComputerPreviews.swift; sourceTree = "<group>"; };
 		C1AE00000000000000A00003 /* WorkCloudMachine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkCloudMachine.swift; path = ADE/Views/Work/WorkCloudMachine.swift; sourceTree = "<group>"; };
 		CB3C00000000000000000007 /* CloudQueuedMessages.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudQueuedMessages.swift; path = ADE/Views/Work/CloudQueuedMessages.swift; sourceTree = "<group>"; };
+		AB4E00000000000000000001 /* MachineMemoryStressViews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MachineMemoryStressViews.swift; path = ADE/Views/Work/MachineMemoryStressViews.swift; sourceTree = "<group>"; };
 		CB3C00000000000000000005 /* CloudLaneStatusSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudLaneStatusSheet.swift; path = ADE/Views/Work/CloudLaneStatusSheet.swift; sourceTree = "<group>"; };
 		CB3C00000000000000000003 /* CloudLaneStatusModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudLaneStatusModel.swift; path = ADE/Views/Work/CloudLaneStatusModel.swift; sourceTree = "<group>"; };
 		CB3C00000000000000000001 /* CloudSignInSteps.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudSignInSteps.swift; path = ADE/Views/Work/CloudSignInSteps.swift; sourceTree = "<group>"; };
@@ -1099,6 +1102,7 @@
 		A11700000000000000000001 /* MobileUsageQuotaStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MobileUsageQuotaStore.swift; path = ADE/Services/MobileUsageQuotaStore.swift; sourceTree = "<group>"; };
 		A11800000000000000000003 /* AppUpdateAdvisor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AppUpdateAdvisor.swift; path = ADE/Services/AppUpdateAdvisor.swift; sourceTree = "<group>"; };
 		A1D000000000000000000001 /* MachineUpdateStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MachineUpdateStore.swift; path = ADE/Services/MachineUpdateStore.swift; sourceTree = "<group>"; };
+		AB4E00000000000000000003 /* MachineMemoryStress.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MachineMemoryStress.swift; path = ADE/Services/MachineMemoryStress.swift; sourceTree = "<group>"; };
 		A1E700000000000000000001 /* ClientUpdateGate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientUpdateGate.swift; path = ADE/Services/ClientUpdateGate.swift; sourceTree = "<group>"; };
 		A1D000000000000000000003 /* SettingsMachineUpdates.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsMachineUpdates.swift; path = ADE/Views/Settings/SettingsMachineUpdates.swift; sourceTree = "<group>"; };
 		73B17472FAC08845853BC6B4 /* ContentView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ContentView.swift; path = ADE/App/ContentView.swift; sourceTree = "<group>"; };
@@ -1673,6 +1677,7 @@
 				C1AE00000000000000A00008 /* WorkCloudAtRest.swift */,
 				C1AE00000000000000A00003 /* WorkCloudMachine.swift */,
 				CB3C00000000000000000007 /* CloudQueuedMessages.swift */,
+				AB4E00000000000000000001 /* MachineMemoryStressViews.swift */,
 				CB3C00000000000000000005 /* CloudLaneStatusSheet.swift */,
 				CB3C00000000000000000003 /* CloudLaneStatusModel.swift */,
 				CB3C00000000000000000001 /* CloudSignInSteps.swift */,
@@ -1912,6 +1917,7 @@
 				A11700000000000000000001 /* MobileUsageQuotaStore.swift */,
 				A11800000000000000000003 /* AppUpdateAdvisor.swift */,
 				A1D000000000000000000001 /* MachineUpdateStore.swift */,
+				AB4E00000000000000000003 /* MachineMemoryStress.swift */,
 				A1E700000000000000000001 /* ClientUpdateGate.swift */,
 				AE00000000000000000000A2 /* PushNotificationService.swift */,
 				AE00000000000000000000A3 /* LiveActivityService.swift */,
@@ -2635,6 +2641,7 @@
 				A11700000000000000000002 /* MobileUsageQuotaStore.swift in Sources */,
 				A11800000000000000000004 /* AppUpdateAdvisor.swift in Sources */,
 				A1D000000000000000000002 /* MachineUpdateStore.swift in Sources */,
+				AB4E00000000000000000004 /* MachineMemoryStress.swift in Sources */,
 				A1E700000000000000000002 /* ClientUpdateGate.swift in Sources */,
 				A1D000000000000000000004 /* SettingsMachineUpdates.swift in Sources */,
 				6BDC22C6450AF0B3CBDB2650 /* FilesTabView.swift in Sources */,
@@ -2838,6 +2845,7 @@
 				C1AE00000000000000B00008 /* WorkCloudAtRest.swift in Sources */,
 				C1AE00000000000000B00003 /* WorkCloudMachine.swift in Sources */,
 				CB3C00000000000000000008 /* CloudQueuedMessages.swift in Sources */,
+				AB4E00000000000000000002 /* MachineMemoryStressViews.swift in Sources */,
 				CB3C00000000000000000006 /* CloudLaneStatusSheet.swift in Sources */,
 				CB3C00000000000000000004 /* CloudLaneStatusModel.swift in Sources */,
 				CB3C00000000000000000002 /* CloudSignInSteps.swift in Sources */,

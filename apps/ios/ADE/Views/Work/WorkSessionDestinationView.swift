@@ -997,6 +997,8 @@ struct WorkSessionDestinationView: View {
       // An ADE Cloud chat's computer: asleep, waking or awake. Shown before
       // the chat's row loads too (an asleep chat with nothing cached).
       CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, turnRunning: chatTurnRuns)
+      // The chat's machine is short of memory; hidden while it is healthy.
+      MachineMemoryStressHeaderButton(fleetKey: sessionCloudMachineKey, machineName: syncService.chatMachineName(sessionId: sessionId))
       if let session, isChatSession(session) {
         if currentSideChatSessionId != nil {
           WorkSideChatHeaderButton { openSideChatPanel() }
@@ -1010,6 +1012,7 @@ struct WorkSessionDestinationView: View {
   @ViewBuilder
   var sessionRailControls: some View {
     CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true, turnRunning: chatTurnRuns)
+    MachineMemoryStressHeaderButton(fleetKey: sessionCloudMachineKey, machineName: syncService.chatMachineName(sessionId: sessionId), inToolbar: true)
     if let session, isChatSession(session) {
       WorkChatRailButtons(
         model: headerMenuModel(session),
@@ -1950,6 +1953,9 @@ struct WorkSessionDestinationView: View {
       // Messages ADE Cloud holds for this chat until its computer is up:
       // the thread draws them (`cloudHeldThread`); this follows the queue.
       .followsCloudQueue(fleetKey: sessionCloudMachineKey, sessionId: sessionId)
+      // The chat's machine's memory, for the header's stress badge: read
+      // while this chat shows and its machine is connected (never a wake).
+      .watchesMachineMemory(fleetKey: sessionCloudMachineKey)
       // A deleted computer's chat continued on the computer that took its
       // lane: once that one joins, this screen moves to it in place (the
       // draft and the scroll place stay), never while a send is out.

@@ -108,6 +108,24 @@ export function assertWebRuntimePinRoutable(
 }
 
 /**
+ * The machine-only half of `assertWebRuntimePinRoutable`, for machine-scoped
+ * calls (`machine_stats.*`, `shared/machineScope.ts`) that need no project: a
+ * machine-only pin from Settings › Machines carries no matching project id, so
+ * only the machine has to match. A `local` pin, or another machine's, throws.
+ */
+export function assertWebMachinePinRoutable(operation: string, pin: RuntimePinArg, client: AdeSyncClient): void {
+  if (pin == null) return;
+  if (pin.kind === "local") {
+    throw new WebRuntimePinUnroutableError(`This machine can't be reached directly from ${BRAND.NAME} Web.`);
+  }
+  if (pinTargetsThisMachine(pin, client)) return;
+  throw new WebRuntimePinUnroutableError(
+    `${BRAND.NAME} Web sent ${operation} for ${pin.key || "an unknown binding"} to another machine's connection;`
+    + " it was not run.",
+  );
+}
+
+/**
  * Wrap the members of a namespace that take a trailing runtime pin, so each
  * one refuses a pin this adapter cannot serve (see
  * `assertWebRuntimePinRoutable`) before it runs. `pinArgIndex` maps a member

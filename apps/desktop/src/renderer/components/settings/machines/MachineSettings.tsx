@@ -34,7 +34,7 @@ import { osLabel, platformWord, type MachineFacts } from "./machineFacts";
 import { useSettingsMachines } from "./settingsMachinesContext";
 import type { useThisComputerFacts } from "./useThisComputerFacts";
 import { MachineCapabilitiesArea, MachinePreferenceRow } from "./machineSeams";
-import { MachineMemoryPanel } from "../../machineStress/MachineStressHeaderButton";
+import { MachineMemoryPanel } from "../../machineStress/MachineMemoryPanel";
 import { MachineWorkCopies } from "./MachineWorkCopies";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
@@ -71,6 +71,8 @@ export function MachineSettings({
   const machineReach = machineScope != null && scope.online;
   // The machine-route rows run on the routed scope, else on the page as it is.
   const machineRowScope = machineScope ?? scope;
+  // Its load, capabilities and memory: through the machine route, or this computer's own brain.
+  const canReach = machineReach || (reach && isThis);
   // Keep awake on This computer is plain IPC to this desktop's main process
   // (which asks this computer's brain); elsewhere it is the machine route's.
   const keepAwakeScope = useMemo(
@@ -182,14 +184,11 @@ export function MachineSettings({
 
       {/* How busy the machine is and what it can run, from its own brain,
           and the copies of other machines' work it holds. */}
-      <MachineCapabilitiesArea pin={machineRowScope.pin} reach={machineReach || (reach && isThis)} isThisMachine={isThis} />
-      {machineReach || (reach && isThis) ? (
-        <section id="memory" className="ade-mx-group">
-          <h2 className="kit-eyebrow ade-mx-group-title">Memory</h2>
-          <div className="ade-mx-group-rows p-3">
-            <MachineMemoryPanel pin={machineRowScope.pin} machineName={name} />
-          </div>
-        </section>
+      <MachineCapabilitiesArea pin={machineRowScope.pin} reach={canReach} isThisMachine={isThis} />
+      {canReach ? (
+        <MachineGroup id="memory" title="Memory" padded>
+          <MachineMemoryPanel pin={machineRowScope.pin} machineName={name} />
+        </MachineGroup>
       ) : null}
       <MachineWorkCopies pin={scope.pin} reach={reach} isThisMachine={isThis} />
     </div>
@@ -198,11 +197,23 @@ export function MachineSettings({
 
 // ── Layout ─────────────────────────────────────────────────────────────────
 
-function MachineGroup({ title, children }: { title: string; children: ReactNode }) {
+function MachineGroup({
+  id,
+  title,
+  padded = false,
+  children,
+}: {
+  /** The section's anchor (`#memory`). */
+  id?: string;
+  title: string;
+  /** Content that is a panel, not rows: padded inside the group's frame. */
+  padded?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <section className="ade-mx-group">
+    <section id={id} className="ade-mx-group">
       <h2 className="kit-eyebrow ade-mx-group-title">{title}</h2>
-      <div className="ade-mx-group-rows">{children}</div>
+      <div className={padded ? "ade-mx-group-rows p-3" : "ade-mx-group-rows"}>{children}</div>
     </section>
   );
 }

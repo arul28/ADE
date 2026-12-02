@@ -342,6 +342,10 @@ describe("MCP launch authorization headers", () => {
     ["sign-in required, signed in", "Docs", URL_NOW, tokenFor(URL_NOW), URL_NOW, {}, "Bearer launch-secret", []],
     ["sign-in required for an old URL", "Docs", URL_NOW, null, "https://mcp.example/old", {}, undefined, []],
     ["sign-in required, but a hand-set header is held", "Docs", URL_NOW, expiredToken, URL_NOW, { aUtHoRiZaTiOn: "Bearer key" }, "Bearer key", []],
+    ["sign-in required, but an API key header is held", "Docs", URL_NOW, null, URL_NOW, { "X-API-Key": "key" }, undefined, []],
+    // A header that is no credential signs no one in.
+    ["sign-in required, only a workspace header is held", "Docs", URL_NOW, null, URL_NOW, { "X-Workspace-Id": "ws-1" }, undefined, [{ server: "Docs", reason: "needs_sign_in" }]],
+    ["expired sign-in, only a workspace header is held", "Docs", URL_NOW, expiredToken, null, { "X-Workspace-Id": "ws-1" }, undefined, [{ server: "Docs", reason: "sign_in_expired" }]],
     ["stdio server", "Tool", undefined, tokenFor(URL_NOW), URL_NOW, {}, undefined, []],
   ] as const)("hands off the right credentials for %s", (_label, name, url, token, requiredFor, configuredHeaders, authorization, withheld) => {
     const server = serverConfig(name, url ?? "", {
@@ -352,7 +356,9 @@ describe("MCP launch authorization headers", () => {
     const result = mcpRegistryToCallerServers([server], { machine: [], project: [] }, (key) => {
       if (key === mcpOAuthVaultKey(name)) return token ? JSON.stringify(token) : null;
       if (key === mcpOAuthRequiredVaultKey(name)) return requiredFor;
-      if (key === mcpSecretVaultKey(name, "header", "aUtHoRiZaTiOn")) return (configuredHeaders as { aUtHoRiZaTiOn?: string }).aUtHoRiZaTiOn ?? null;
+      for (const [header, value] of Object.entries(configuredHeaders as Record<string, string>)) {
+        if (key === mcpSecretVaultKey(name, "header", header)) return value;
+      }
       return null;
     });
     const config = result.servers?.[name];

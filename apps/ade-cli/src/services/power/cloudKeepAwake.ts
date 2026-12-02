@@ -848,14 +848,20 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       const askAbort = new AbortController();
       const left = new Promise<"left">((resolve) => {
         asked.leaveAsk = () => {
-          askAbort.abort();
+          // "left" settles first, so the abort's rejection can never win the race.
           resolve("left");
+          askAbort.abort();
         };
       });
-      const outcome = await Promise.race([
-        options.requestIdleSleep(instanceId, { backupReportId, signal: askAbort.signal }).then(() => "answered" as const),
-        left,
-      ]);
+      // The abort makes the ask reject. That rejection means "left", never a
+      // failed ask, and it must not reject unhandled after the race is over.
+      const answered = options.requestIdleSleep(instanceId, { backupReportId, signal: askAbort.signal })
+        .then(() => "answered" as const)
+        .catch((error: unknown) => {
+          if (askAbort.signal.aborted) return "left" as const;
+          throw error;
+        });
+      const outcome = await Promise.race([answered, left]);
       if (outcome === "left") {
         options.logger?.info("cloud.idle_sleep_ask_left_open", { askedMsAgo: sleepAskedAt == null ? null : now() - sleepAskedAt });
         return;

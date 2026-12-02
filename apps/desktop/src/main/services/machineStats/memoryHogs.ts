@@ -7,8 +7,9 @@ import type {
   StopProcessGroupArgs,
   StopProcessGroupResult,
 } from "../../../shared/types/machineStats";
+import { memoryHogBytes } from "../../../shared/types/machineStats";
 import { BRAND } from "../../../shared/brand";
-import { windowsSystemTool } from "../home/homeMachine";
+import { resolveTrustedWindowsTool } from "../../../../../ade-cli/src/lib/trustedWindowsTools";
 import { windowsPowerShellCommand } from "../shared/processExecution";
 import { runHostTool } from "./hostMemorySignals";
 import { classifyProcessCommand } from "./processGroups";
@@ -40,7 +41,10 @@ export type ListedProcess = {
   uid: number | null;
   /** Windows session; null elsewhere. */
   sessionId: number | null;
-  /** The executable's path where known (macOS `comm`, Windows `ExecutablePath`), else its name. */
+  /**
+   * The executable's path where known (macOS `comm`, Windows `ExecutablePath`,
+   * Linux the command's first word when it names the same program), else its name.
+   */
   exePath: string;
   /** The whole command line ("" when unreadable). */
   command: string;
@@ -96,9 +100,44 @@ const SYSTEM_NAMES = new Set([
 ]);
 
 const REMOTE_ACCESS_NAMES = new Set([
-  "sshd", "ssh-agent", "tailscaled", "tailscale", "tailscale-ipn", "tailscale ipn", "anydesk", "teamviewer",
-  "teamviewer_service", "rustdesk", "parsec", "screensharingd", "remotedesktopagent", "rdpclip", "remoting_host",
-  "chrome remote desktop host", "zerotier-one", "cloudflared",
+  "sshd", "ssh-agent", "screensharingd", "remotedesktopagent", "rdpclip", "remoting_host", "cloudflared",
+  // NoMachine's daemon and AnyConnect's agent: too short to match by prefix.
+  "nxd", "vpnagentd", "krfb",
+]);
+
+/**
+ * Remote access and VPN families, by name prefix: each vendor ships several
+ * daemons, helpers and a tray app, and any of them can be the way back in.
+ */
+const REMOTE_ACCESS_PREFIXES = [
+  "tailscale", "anydesk", "teamviewer", "rustdesk", "parsec", "zerotier", "chrome remote desktop", "chrome-remote-desktop",
+  // VNC and RDP servers.
+  "vncserver", "vncagent", "realvnc", "x11vnc", "wayvnc", "xrdp", "gnome-remote-desktop", "vino-server",
+  // NoMachine, Jump Desktop, Splashtop, ScreenConnect / ConnectWise, LogMeIn, Sunshine.
+  "nxserver", "nxnode", "nomachine", "jumpdesktop", "jump desktop", "jumpconnect", "jump connect", "srstreamer",
+  "splashtop", "screenconnect", "connectwise", "logmein", "lmiguardian", "sunshine",
+  // VPNs and tunnels.
+  "wireguard", "openvpn", "vpnagent", "cisco anyconnect", "cisco secure client", "ngrok",
+];
+
+/**
+ * Linux desktop-session daemons a person never started and cannot do
+ * without (settings, keyring, portals, audio, the session bus), by name
+ * prefix. `ps` cuts names at 15 characters, so prefixes, not whole names.
+ */
+const LINUX_SESSION_PREFIXES = [
+  "gsd-", "gnome-keyring", "xdg-desktop-portal", "xdg-document-portal", "xdg-permission-store", "gvfsd", "gvfs-",
+  "at-spi", "ibus-", "evolution-", "tracker-miner-", "kded", "baloo_file", "pipewire", "wireplumber", "pulseaudio",
+  "dbus-daemon", "dbus-broker",
+];
+
+/**
+ * Firefox names its child processes on Linux (`comm`), so each kind would be
+ * a row of its own. Lowercase, as `ps` cuts them.
+ */
+const FIREFOX_CHILD_NAMES = new Set([
+  "isolated web co", "web content", "privileged cont", "webextensions", "rdd process", "socket process", "utility process",
+  "isolated servic", "file:// content", "gpu process", "forked child",
 ]);
 
 const SECURITY_PREFIXES = [
@@ -171,7 +210,7 @@ const DISPLAY_NAMES: Record<string, string> = {
 };
 
 const MAC_SYSTEM_PATH = /^\/(?:System\/Library|usr\/libexec|usr\/sbin|sbin|Library\/Apple)\//;
-const LINUX_SYSTEM_PATH = /^\/(?:usr\/lib\/systemd|lib\/systemd|usr\/sbin|sbin)\//;
+const LINUX_SYSTEM_PATH = /^\/(?:usr\/lib\/systemd|lib\/systemd|usr\/libexec|usr\/sbin|sbin)\//;
 
 function baseName(file: string): string {
   return path.posix.basename(file.replace(/\\/g, "/")).replace(/\.exe$/i, "");
@@ -185,6 +224,8 @@ export function appNameOf(proc: Pick<ListedProcess, "exePath" | "command">, plat
     if (bundle) return bundle[1]!;
   }
   let name = baseName(proc.exePath);
+  // Firefox's named children belong to Firefox, not a row each.
+  if (platform === "linux" && FIREFOX_CHILD_NAMES.has(name.toLowerCase()) && /firefox/i.test(proc.command)) return "firefox";
   if (platform === "linux" && name.length === 15) {
     // `comm` is cut at 15 characters; the command's own first word is whole.
     const first = baseName(proc.command.trim().split(/\s+/)[0] ?? "");
@@ -300,11 +341,17 @@ export function classifyHogProcess(
   } else if (context.selfUid !== null && proc.uid !== null && proc.uid !== context.selfUid) {
     return system(REASON.otherUser);
   }
-  if (names.some((name) => REMOTE_ACCESS_NAMES.has(name))) return system(REASON.remoteAccess);
+  if (names.some((name) => REMOTE_ACCESS_NAMES.has(name) || REMOTE_ACCESS_PREFIXES.some((prefix) => name.startsWith(prefix)))) {
+    return system(REASON.remoteAccess);
+  }
   if (names.some((name) => SECURITY_PREFIXES.some((prefix) => name.startsWith(prefix)))) return system(REASON.security);
   if (names.some((name) => SYSTEM_NAMES.has(name))) return system(REASON.system);
   if (context.platform === "darwin" && MAC_SYSTEM_PATH.test(proc.exePath)) return system(REASON.system);
-  if (context.platform === "linux" && LINUX_SYSTEM_PATH.test(proc.exePath)) return system(REASON.system);
+  if (context.platform === "linux") {
+    // The command's own first word too: a daemon that renamed itself still runs from its system path.
+    if (LINUX_SYSTEM_PATH.test(proc.exePath) || LINUX_SYSTEM_PATH.test(proc.command.trim())) return system(REASON.system);
+    if (names.some((name) => LINUX_SESSION_PREFIXES.some((prefix) => name.startsWith(prefix)))) return system(REASON.system);
+  }
   if (context.platform === "win32" && /^[a-z]:\\windows\\/i.test(proc.exePath)) return system(REASON.system);
   if (names.some((name) => WSL_NAMES.has(name))) {
     return { category: "dev_tool", appKey: "wsl", displayName: "WSL", cannotStopReason: REASON.wsl };
@@ -357,11 +404,30 @@ export function groupHogs(processes: readonly ListedProcess[], context: ProcessC
     group.pids.push(proc.pid);
     group.processes.push(proc);
   }
-  const weight = (group: ProcessHogGroup) => Math.max(group.memoryBytes, group.commitBytes ?? 0);
-  return [...groups.values()].sort((a, b) => weight(b) - weight(a) || a.groupKey.localeCompare(b.groupKey));
+  return [...groups.values()].sort((a, b) => memoryHogBytes(b) - memoryHogBytes(a) || a.groupKey.localeCompare(b.groupKey));
 }
 
 /* ---------- listing (the edge) ---------- */
+
+/**
+ * Linux `comm` is a bare name cut at 15 characters, so a system path test
+ * never sees a path. The command's leading words name the executable when
+ * they spell the same program: whole words are joined until the base name
+ * matches `comm`, so a path with spaces in it still resolves. A process that
+ * renamed itself (Firefox's children, `postgres: writer`) keeps its name.
+ */
+function executablePathOf(comm: string, command: string): string {
+  if (comm.startsWith("/") || !command.startsWith("/")) return comm;
+  const want = comm.toLowerCase();
+  const words = command.split(" ");
+  let candidate = "";
+  for (let index = 0; index < Math.min(words.length, 8); index += 1) {
+    candidate = index === 0 ? words[0]! : `${candidate} ${words[index]}`;
+    const base = path.posix.basename(candidate).toLowerCase();
+    if (base === want || (want.length === 15 && base.startsWith(want))) return candidate;
+  }
+  return comm;
+}
 
 /** `ps -axo pid=,ppid=,uid=,rss=,comm=` joined with `ps -axww -o pid=,args=` by pid. Pure. */
 export function parsePosixProcessListing(statText: string, argsText: string): ListedProcess[] {
@@ -375,13 +441,14 @@ export function parsePosixProcessListing(statText: string, argsText: string): Li
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/u.exec(line);
     if (!match) continue;
     const pid = Number(match[1]);
+    const command = args.get(pid) ?? "";
     rows.push({
       pid,
       ppid: Number(match[2]),
       uid: Number(match[3]),
       sessionId: null,
-      exePath: match[5]!,
-      command: args.get(pid) ?? "",
+      exePath: executablePathOf(match[5]!, command),
+      command,
       memoryBytes: Number(match[4]) * 1024,
       commitBytes: null,
     });
@@ -521,11 +588,25 @@ export async function stopProcessGroup(rawArgs: unknown, deps: StopProcessGroupD
   const context = contextOf(deps);
   const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals | 0) => { process.kill(pid, signal); });
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
-  const readPressure = deps.readPressure;
+  const readPressure = async (options: { fresh?: boolean }): Promise<MachineMemoryPressure | null> => {
+    if (!deps.readPressure) return null;
+    try {
+      return await deps.readPressure(options);
+    } catch (error) {
+      // The reading only; never the app's name (this line can reach Sentry).
+      deps.logger?.warn?.("machine_stats.memory_pressure_read_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  };
+  // Read before the listing, so the listing and its checks come right before
+  // the signals: Windows reuses PIDs quickly, and a slow read in between
+  // would leave room for one of the group's PIDs to name another process.
+  const memoryBefore = await readPressure({});
   const processes = await listMachineProcesses(deps);
   if (!processes) throw new Error("Couldn't list this machine's processes.");
   const group = groupHogs(processes, context).find((entry) => entry.groupKey === groupKey);
-  const memoryBefore = readPressure ? await readPressure({}).catch(() => null) : null;
   if (!group) {
     return {
       groupKey, displayName: "", force, notFound: true, stoppedCount: 0, remainingCount: 0, stillRunning: false,
@@ -539,11 +620,18 @@ export async function stopProcessGroup(rawArgs: unknown, deps: StopProcessGroupD
   const targetPids = new Set(targets.map((proc) => proc.pid));
 
   if (context.platform === "win32") {
+    // By its System32 path, so a poisoned PATH cannot stand in for it (windows-quirks §3).
+    let taskkill: string;
+    try {
+      taskkill = resolveTrustedWindowsTool("taskkill");
+    } catch {
+      throw new Error("Couldn't find Windows' own taskkill, so nothing was closed.");
+    }
     const pids = [...targetPids];
     for (let index = 0; index < pids.length; index += TASKKILL_BATCH) {
       const batch = pids.slice(index, index + TASKKILL_BATCH).flatMap((pid) => ["/PID", String(pid)]);
       // A process with no window refuses a close without /F; what is left is counted below.
-      await context.run(windowsSystemTool("taskkill.exe"), force ? ["/F", ...batch] : batch, 10_000).catch(() => null);
+      await context.run(taskkill, force ? ["/F", ...batch] : batch, 10_000).catch(() => null);
     }
   } else {
     // Graceful: the group's top processes (a browser's main process takes its helpers with it).
@@ -568,8 +656,8 @@ export async function stopProcessGroup(rawArgs: unknown, deps: StopProcessGroupD
   const aliveSet = new Set(alive.map((proc) => proc.pid));
   const freedBytesEstimate = targets
     .filter((proc) => !aliveSet.has(proc.pid))
-    .reduce((sum, proc) => sum + Math.max(proc.memoryBytes, proc.commitBytes ?? 0), 0);
-  const memoryAfter = readPressure ? await readPressure({ fresh: true }).catch(() => null) : null;
+    .reduce((sum, proc) => sum + memoryHogBytes(proc), 0);
+  const memoryAfter = await readPressure({ fresh: true });
   // Counts and the category only: never the app's name (this line can reach Sentry).
   deps.logger?.info?.("machine_stats.process_group_stopped", {
     category: group.category,

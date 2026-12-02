@@ -342,25 +342,55 @@ export function mcpRegistryState(
 export type McpRegistryWithheldReason = "needs_sign_in" | "sign_in_expired";
 export type McpRegistryWithheld = { server: string; reason: McpRegistryWithheldReason };
 
+const MCP_AUTH_HEADER_NAMES = new Set(["authorization", "proxy-authorization", "cookie"]);
+const MCP_AUTH_HEADER_NAME_PARTS = ["token", "key", "secret", "auth", "credential", "bearer"] as const;
+
+/**
+ * Whether a header's name says it carries a credential (`Authorization`,
+ * `Cookie`, `X-API-Key`, `X-Auth-Token`), so a value set for it is the user's
+ * own way in. A header like `X-Workspace-Id` is not.
+ */
+export function isMcpAuthHeaderName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return MCP_AUTH_HEADER_NAMES.has(lower) || MCP_AUTH_HEADER_NAME_PARTS.some((part) => lower.includes(part));
+}
+
+type McpRegistrySignInServer = Pick<McpRegistryServer, "name" | "transport" | "url" | "headerNames">;
+
+function mcpRegistrySignIn(
+  server: McpRegistrySignInServer,
+  secret: (vaultKey: string) => string | null,
+  now: number,
+): { gap: McpRegistryWithheldReason | null; validToken: McpOAuthToken | null } {
+  if (server.transport === "stdio" || !server.url) return { gap: null, validToken: null };
+  const token = parseMcpOAuthToken(secret(mcpOAuthVaultKey(server.name)));
+  const state = mcpOAuthTokenState(token, server, now);
+  if (state === "valid") return { gap: null, validToken: token };
+  const authHeaderHeld = server.headerNames.some((name) =>
+    isMcpAuthHeaderName(name) && secret(mcpSecretVaultKey(server.name, "header", name)) != null
+  );
+  if (authHeaderHeld) return { gap: null, validToken: null };
+  if (state === "expired") return { gap: "sign_in_expired", validToken: null };
+  return {
+    gap: sameMcpServerUrl(secret(mcpOAuthRequiredVaultKey(server.name)), server.url) ? "needs_sign_in" : null,
+    validToken: null,
+  };
+}
+
 /**
  * Why an HTTP or SSE server must not be handed to an agent here, or null when
  * it may be. A server is held back when it is known to want a browser sign-in
  * (a stored sign-in for its URL, or the account's sign-in-required mark) and
- * has no sign-in still in date. `headersHeld` says whether this machine holds
- * any header value the user set for it: a hand-set header (an API key, a
- * Bearer token) is the user's own way in and always wins.
+ * has no sign-in still in date. A credential header (an API key, a Bearer
+ * token) whose value this machine holds is the user's own way in and always
+ * wins; any other header (`X-Workspace-Id`) does not sign anyone in.
  */
 export function mcpRegistrySignInGap(
-  server: Pick<McpRegistryServer, "name" | "transport" | "url">,
+  server: McpRegistrySignInServer,
   secret: (vaultKey: string) => string | null,
-  headersHeld: boolean,
   now: number = Date.now(),
 ): McpRegistryWithheldReason | null {
-  if (server.transport === "stdio" || !server.url || headersHeld) return null;
-  const state = mcpOAuthTokenState(parseMcpOAuthToken(secret(mcpOAuthVaultKey(server.name))), server, now);
-  if (state === "valid") return null;
-  if (state === "expired") return "sign_in_expired";
-  return sameMcpServerUrl(secret(mcpOAuthRequiredVaultKey(server.name)), server.url) ? "needs_sign_in" : null;
+  return mcpRegistrySignIn(server, secret, now).gap;
 }
 
 /**
@@ -410,18 +440,16 @@ export function mcpRegistryToCallerServers(
       if (value == null) missingHere.push(`${server.name}: ${name}`);
       else headers[name] = value;
     }
-    const gap = mcpRegistrySignInGap(server, secret, Object.keys(headers).length > 0, now);
-    if (gap) {
-      withheld.push({ server: server.name, reason: gap });
+    const signIn = mcpRegistrySignIn(server, secret, now);
+    if (signIn.gap) {
+      withheld.push({ server: server.name, reason: signIn.gap });
       continue;
     }
     missing.push(...missingHere);
     // ADE's own browser sign-in, as the header every provider understands. A
     // header the user set by hand wins: it is the more deliberate choice.
-    const signIn = parseMcpOAuthToken(secret(mcpOAuthVaultKey(server.name)));
-    if (signIn && mcpOAuthTokenState(signIn, server, now) === "valid"
-      && !Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) {
-      headers.Authorization = `Bearer ${signIn.accessToken}`;
+    if (signIn.validToken && !Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) {
+      headers.Authorization = `Bearer ${signIn.validToken.accessToken}`;
     }
     out[server.name] = {
       type: server.transport,

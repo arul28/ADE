@@ -177,9 +177,11 @@ export function createBrainRoutedCommandHandler<P extends BrainRoutedCommandPeer
         const action = descriptor.action;
         if (seen.has(action)) return false;
         seen.add(action);
-        // `machine.*` is the ingress's own (`machineUpdateRemoteCommands`).
+        // `machine.*` (`machineUpdateRemoteCommands`) and `machine_stats.*`
+        // (`machineStatsRemoteCommands`) are owned directly by the ingress.
         return !action.startsWith("personalChats.")
           && !action.startsWith("machine.")
+          && !action.startsWith("machine_stats.")
           && !action.startsWith("lanes.presence.")
           && !UNROUTABLE_PROJECT_COMMAND_PREFIXES.some((prefix) => action.startsWith(prefix))
           && !descriptor.policy.localOnly

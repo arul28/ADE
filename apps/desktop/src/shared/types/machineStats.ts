@@ -133,6 +133,11 @@ export type MemoryHogGroup = {
   cannotStopReason: string | null;
 };
 
+/** The bytes a group weighs: the larger of resident memory and (Windows) private commit. */
+export function memoryHogBytes(group: Pick<MemoryHogGroup, "memoryBytes" | "commitBytes">): number {
+  return Math.max(group.memoryBytes, group.commitBytes ?? 0);
+}
+
 export type MachineMemoryHogs = {
   at: number;
   platform: NodeJS.Platform;

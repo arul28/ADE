@@ -7,6 +7,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { MachineMemoryPressure, MemoryHogGroup } from "../../../shared/types/machineStats";
 import { DialogHost } from "../ui/dialog";
 import { __resetDialogRequestsForTests } from "../ui/dialog/confirm";
+import { useAppStore } from "../../state/appStore";
 import { MEMORY_STRESS_QUIET_MS, noteMemoryPressure } from "../../state/machineStats";
 import { MachineStressHeaderButton } from "./MachineStressHeaderButton";
 
@@ -56,11 +57,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ projectBinding: null });
   __resetDialogRequestsForTests();
   vi.restoreAllMocks();
 });
 
-function renderButton(pin: OpenProjectBinding) {
+function renderButton(pin: OpenProjectBinding | null) {
   return render(
     <MemoryRouter>
       <MachineStressHeaderButton pin={pin} machineName="Windows PC" />
@@ -91,7 +93,7 @@ describe("MachineStressHeaderButton", () => {
     expect(within(sheet).getByText("Protected")).toBeTruthy();
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
-    const confirm = await screen.findByText("Close Chrome?");
+    const confirm = await screen.findByText("Close this app?");
     expect(api.stopProcessGroup).not.toHaveBeenCalled();
     const dialog = confirm.closest("[role='dialog'],[role='alertdialog']") as HTMLElement;
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -105,10 +107,27 @@ describe("MachineStressHeaderButton", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Memory pressure on Windows PC" }));
     const sheet = await screen.findByRole("dialog", { name: "Memory pressure on Windows PC" });
     fireEvent.click(await within(sheet).findByRole("button", { name: "Close" }));
-    const dialog = (await screen.findByText("Close Chrome?")).closest("[role='dialog'],[role='alertdialog']") as HTMLElement;
+    const dialog = (await screen.findByText("Close this app?")).closest("[role='dialog'],[role='alertdialog']") as HTMLElement;
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByText("Close Chrome?")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Close this app?")).toBeNull());
     expect(api.stopProcessGroup).not.toHaveBeenCalled();
+  });
+
+  it("closes on the machine the list was read from, even when the tab is rebound while the confirm is open", async () => {
+    const first = nextPin();
+    const second = nextPin();
+    useAppStore.setState({ projectBinding: first });
+    renderButton(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Memory pressure on Windows PC" }));
+    const sheet = await screen.findByRole("dialog", { name: "Memory pressure on Windows PC" });
+    await waitFor(() => expect(api.listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, first));
+    fireEvent.click(await within(sheet).findByRole("button", { name: "Close" }));
+    const dialog = (await screen.findByText("Close this app?")).closest("[role='dialog'],[role='alertdialog']") as HTMLElement;
+
+    act(() => useAppStore.setState({ projectBinding: second }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(api.stopProcessGroup).toHaveBeenCalledTimes(1));
+    expect(api.stopProcessGroup).toHaveBeenCalledWith({ groupKey: "user_app:chrome" }, first);
   });
 
   it("says it couldn't load the list, never an empty one, and Retry reads again", async () => {
@@ -116,7 +135,7 @@ describe("MachineStressHeaderButton", () => {
     renderButton(nextPin());
     fireEvent.click(await screen.findByRole("button", { name: "Memory pressure on Windows PC" }));
     const sheet = await screen.findByRole("dialog", { name: "Memory pressure on Windows PC" });
-    expect(await within(sheet).findByText("Couldn't load process details.")).toBeTruthy();
+    expect(await within(sheet).findByText("Couldn't load process details")).toBeTruthy();
     fireEvent.click(within(sheet).getByRole("button", { name: "Retry" }));
     expect(await within(sheet).findByText("Chrome")).toBeTruthy();
     expect(api.listMemoryHogs).toHaveBeenCalledTimes(2);

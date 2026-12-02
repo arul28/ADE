@@ -4,6 +4,11 @@ import { fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "
 import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { awaitCliProviderLogin } from "../../../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { readGithubContributionCalendar } from "../../../../desktop/src/main/services/usage/githubActivityStats";
+import {
+  isMachineStatsRemoteCommandAction,
+  machineStatsRemoteCommandDescriptors,
+  runMachineStatsRemoteCommand,
+} from "./machineStatsRemoteCommands";
 import { buildProviderLoginsDomainService } from "../../../../desktop/src/main/services/providerLogins/providerLoginActions";
 import { PROVIDER_LOGIN_ACCOUNT_WRITES } from "../../../../desktop/src/shared/types/providerLogins";
 import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../../desktop/src/shared/laneGitHubIssue";
@@ -6183,6 +6188,24 @@ function registerPersonalChatRemoteCommands({ args, register }: RemoteCommandReg
 }
 
 /**
+ * This machine's load and memory stress, for Settings › Machines and the
+ * memory warning in DAEX Web and on the phone: the same readers, with the same
+ * caches, the `machine_stats` action domain uses (`adeActions/registry.ts`).
+ * Machine-level, so they answer the same from any project scope.
+ */
+function registerMachineStatsRemoteCommands({ args, register }: RemoteCommandRegistrationDeps): void {
+  for (const { action, policy, scope } of machineStatsRemoteCommandDescriptors()) {
+    if (!isMachineStatsRemoteCommandAction(action)) continue;
+    register(
+      action,
+      policy,
+      async (payload) => await runMachineStatsRemoteCommand(action, payload, args.logger),
+      scope,
+    );
+  }
+}
+
+/**
  * "Update & restart" for this machine, from a phone or browser on the project
  * host's socket. Registered only on a brain that can update itself.
  */
@@ -9318,6 +9341,7 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
   registerChatRemoteCommands({ args, register });
   registerPersonalChatRemoteCommands({ args, register });
   registerMachineUpdateRemoteCommands({ args, register });
+  registerMachineStatsRemoteCommands({ args, register });
   registerModelPickerRemoteCommands({ args, register });
   registerWorkToolsRemoteCommands({ args, register });
   registerComputerUseRemoteCommands({ args, register });

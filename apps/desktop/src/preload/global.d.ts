@@ -4520,11 +4520,11 @@ declare global {
       machineStats?: {
         get: (pin?: OpenProjectBinding | null) => Promise<MachineStats | null>;
         /** How short of memory the machine is; null without a runtime. */
-        getMemoryPressure?: (pin?: OpenProjectBinding | null) => Promise<MachineMemoryPressure | null>;
+        getMemoryPressure: (pin?: OpenProjectBinding | null) => Promise<MachineMemoryPressure | null>;
         /** The biggest memory users by app. Process names stay between the machine and its owner. */
-        listMemoryHogs?: (args?: { limit?: number }, pin?: OpenProjectBinding | null) => Promise<MachineMemoryHogs>;
+        listMemoryHogs: (args?: { limit?: number }, pin?: OpenProjectBinding | null) => Promise<MachineMemoryHogs>;
         /** Closes one app (person-only; confirm first). The brain re-checks the group. */
-        stopProcessGroup?: (args: StopProcessGroupArgs, pin?: OpenProjectBinding | null) => Promise<StopProcessGroupResult>;
+        stopProcessGroup: (args: StopProcessGroupArgs, pin?: OpenProjectBinding | null) => Promise<StopProcessGroupResult>;
       };
       terminal: {
         list: (

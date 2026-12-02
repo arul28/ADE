@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChatEvent, AgentChatEventEnvelope } from "../../../shared/types";
+import { chatSendStartPhase, chatSendStartShowsStarting, composerSendStarting } from "./chatTurnState";
 import {
   CHAT_SEND_START_ACCEPTED_MS,
   CHAT_SEND_START_MAX_MS,
   CHAT_SEND_START_MESSAGE_MS,
-  chatSendStartPhase,
-  chatSendStartShowsStarting,
   clearAllChatSendStarts,
   clearChatSendStart,
   noteChatSendAccepted,
@@ -13,7 +12,7 @@ import {
   noteChatSendStarting,
   peekChatSendStart,
   subscribeChatSendStarts,
-} from "./chatTurnState";
+} from "./chatSendStarts";
 
 let clock = 0;
 function envelope(event: AgentChatEvent): AgentChatEventEnvelope {
@@ -73,6 +72,26 @@ describe("chatSendStartShowsStarting", () => {
     [{ viaQueue: true as const }, "starting", false, true],
   ] as const)("%o in %s (queue holds it: %s) shows starting: %s", (start, phase, queueHoldsIt, shows) => {
     expect(chatSendStartShowsStarting(start, phase, queueHoldsIt)).toBe(shows);
+  });
+});
+
+describe("composerSendStarting", () => {
+  const queuedSend = { attemptId: "send-q", viaQueue: true as const };
+  it.each([
+    ["a queued send the queue still holds", false, [{ messageId: "send-q", state: "queued" }], true],
+    // A sign-in wait needs the person: no "Thinking".
+    ["a queued send that waits for a sign-in", false, [{ messageId: "send-q", state: "waiting_for_sign_in" }], false],
+    ["a queued send while a turn runs", true, [{ messageId: "send-q", state: "queued" }], false],
+  ] as const)("%s shows starting: %s", (_name, turnActive, queuedOpen, shows) => {
+    expect(composerSendStarting({
+      turnActive,
+      hasSession: true,
+      computerGone: false,
+      queuedOpen,
+      awakeSendTurnHeldAsResting: false,
+      start: queuedSend,
+      phase: "awaiting",
+    })).toBe(shows);
   });
 });
 

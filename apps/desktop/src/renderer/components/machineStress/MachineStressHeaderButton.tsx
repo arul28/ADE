@@ -1,37 +1,30 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Lock, Memory } from "@phosphor-icons/react";
+import { Memory } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../shared/types";
-import type { MachineMemoryPressure, MemoryHogGroup } from "../../../shared/types/machineStats";
-import { THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
-import { formatBytes } from "../../lib/format";
+import type { MachineMemoryPressure } from "../../../shared/types/machineStats";
+import { navigateToAppTarget } from "../../lib/openExternal";
+import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
 } from "../../lib/workSidebarBrowserResize";
 import { useAppStore } from "../../state/appStore";
-import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
-import {
-  noteMemoryPressure,
-  readMemoryHogs,
-  stopMachineProcessGroup,
-  useMachineMemoryPressure,
-} from "../../state/machineStats";
+import { machineEntryForBinding, useMachineEntryForBinding } from "../../state/crossMachineLanes";
+import { useMachineMemoryPressure } from "../../state/machineStats";
 import { HeaderSheet } from "../app/HeaderSheet";
-import { showToast } from "../app/toast/toastStore";
-import { settingsRouteFor } from "../settings/settingsManifest";
+import { settingsRouteFor, type SettingsTabId } from "../settings/settingsManifest";
 import { Button } from "../ui/Button";
-import { confirmDialog } from "../ui/dialog";
+import { machineLabelOf, MemoryHogList, memoryPressureSummary, MemoryStressSummary } from "./MachineMemoryPanel";
 
 /*
  * The early memory-stress warning for one machine, in a chat or terminal
- * header beside its other status icons, and the panel Settings › Service
- * status shows for any machine. Hidden while the machine is healthy.
+ * header beside its other status icons. Hidden while the machine is healthy.
  *
- * The badge opens a sheet: how full memory is, the apps using the most, and
- * Close on the ones a person may close, behind a confirm (graceful first,
- * Force close only after a second confirm). DAEX never closes anything on
- * its own; the brain re-checks every Close (`machineStats/memoryHogs.ts`).
+ * The badge opens a sheet beside it: how full memory is, the apps using the
+ * most, and Close on the ones a person may close, behind a confirm (graceful
+ * first, Force close only after a second confirm). The list and Close live in
+ * `MachineMemoryPanel`, which Settings shows too.
  *
  * One read per machine, shared by every header that shows it
  * (`useMachineMemoryPressure`); nothing is read while the machine is offline,
@@ -49,22 +42,11 @@ export type MachineStressHeaderButtonProps = {
   onOpenServiceStatus?: () => void;
 };
 
-/** "89% of commit used · 4.2 GB of 64 GB free". Pure. */
-export function memoryPressureSummary(pressure: MachineMemoryPressure): string {
-  const parts: string[] = [];
-  if (pressure.commitUsedBytes !== null && pressure.commitLimitBytes) {
-    parts.push(`${Math.round((pressure.commitUsedBytes / pressure.commitLimitBytes) * 100)}% of commit used`);
-  }
-  if (pressure.availableBytes !== null) {
-    parts.push(`${formatBytes(pressure.availableBytes)} of ${formatBytes(pressure.totalBytes)} free`);
-  }
-  if (pressure.reasons.includes("swap") && pressure.swapUsedBytes) parts.push(`${formatBytes(pressure.swapUsedBytes)} swapped`);
-  return parts.join(" · ");
-}
-
-function machineLabelOf(name: string | null | undefined): string {
-  return name?.trim() || THIS_MACHINE_NAME;
-}
+const SHEET_WIDTH_PX = 380;
+/** Matches the width class's 24px: 12px each side. */
+const SHEET_EDGE_PX = 12;
+const SHEET_GAP_PX = 6;
+const SHEET_MIN_HEIGHT_PX = 160;
 
 /** Whether a pinned machine is known to be offline. The tab's own machine is the window's concern. */
 function usePinOnline(pin: OpenProjectBinding | null): boolean {
@@ -107,6 +89,7 @@ function StressControl({
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState({ top: 0, left: 0, maxHeight: SHEET_MIN_HEIGHT_PX });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -121,11 +104,41 @@ function StressControl({
     };
   }, [open]);
 
+  // The sheet is placed from the badge's rectangle once; a resize would strand it.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    window.addEventListener("resize", close);
+    return () => window.removeEventListener("resize", close);
+  }, [open]);
+
+  const toggle = (trigger: HTMLElement) => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    // Screen rect and window, converted into the viewport frame the sheet is written in.
+    const frame = fixedFrameOf(null);
+    const rect = fixedRect(frame, trigger.getBoundingClientRect());
+    const viewport = fixedViewport(frame);
+    const width = Math.min(SHEET_WIDTH_PX, viewport.width - 2 * SHEET_EDGE_PX);
+    const top = rect.bottom + SHEET_GAP_PX;
+    // Under the badge, right-aligned to it, kept inside the window.
+    setPosition({
+      top,
+      left: Math.max(SHEET_EDGE_PX, Math.min(rect.right - width, viewport.width - width - SHEET_EDGE_PX)),
+      maxHeight: Math.max(SHEET_MIN_HEIGHT_PX, viewport.height - top - SHEET_EDGE_PX),
+    });
+    setOpen(true);
+  };
+
   const openServiceStatus = () => {
     setOpen(false);
     if (onOpenServiceStatus) onOpenServiceStatus();
     else if (pin?.kind === "remote") {
-      navigate(`/settings?tab=machines&machine=${encodeURIComponent(pin.targetId)}#memory`);
+      // The machine's own page, by its machine id (a pin's target id can differ).
+      const machineId = machineEntryForBinding(useAppStore.getState(), pin)?.machineId ?? pin.targetId;
+      navigateToAppTarget({ kind: "settings", tab: "machines" satisfies SettingsTabId, anchor: "memory", machineId });
     } else {
       navigate(settingsRouteFor("storage.diagnostics"));
     }
@@ -143,7 +156,7 @@ function StressControl({
         aria-expanded={open}
         title={`${title}: ${memoryPressureSummary(pressure)}`}
         data-memory-stress={pressure.level}
-        onClick={() => setOpen(!open)}
+        onClick={(event) => toggle(event.currentTarget)}
       >
         <Memory
           size={15}
@@ -156,7 +169,8 @@ function StressControl({
         panelRef={panelRef}
         title={title}
         ariaLabelledBy={titleId}
-        width="w-[min(380px,calc(100vw_-_24px))]"
+        width="w-[min(380px,calc(100vw_/_var(--ade-web-zoom-factor,1)_-_24px))]"
+        panelStyle={{ right: "auto", ...position }}
         onClose={() => {
           setOpen(false);
           triggerRef.current?.focus();
@@ -187,217 +201,5 @@ function StressControl({
         </div>
       </HeaderSheet>
     </>
-  );
-}
-
-function MemoryStressSummary({ pressure, machineLabel }: { pressure: MachineMemoryPressure; machineLabel: string }) {
-  const summary = memoryPressureSummary(pressure);
-  return (
-    <div className="space-y-1">
-      {summary ? <p className="kit-num text-xs text-fg/85">{summary}</p> : null}
-      <p className="text-xs leading-relaxed text-fg/70">
-        {pressure.level === "critical"
-          ? `${machineLabel} is almost out of memory and may stop responding, with its chats. Close something you don't need.`
-          : `If memory fills up, ${machineLabel} can stop responding, with its chats. Closing an app you don't need frees it.`}
-      </p>
-    </div>
-  );
-}
-
-type HogState =
-  | { status: "loading" }
-  | { status: "failed" }
-  | { status: "ready"; groups: MemoryHogGroup[] };
-
-/**
- * The biggest memory users on one machine, read when the list mounts and on
- * Retry; Close on the ones a person may close.
- */
-export function MemoryHogList({
-  pin,
-  pressureKey,
-  machineLabel,
-}: {
-  pin: OpenProjectBinding | null;
-  pressureKey: string;
-  machineLabel: string;
-}) {
-  const [state, setState] = useState<HogState>({ status: "loading" });
-  const [closing, setClosing] = useState<string | null>(null);
-  const requestRef = useRef(0);
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
-  const pinKey = pin?.key ?? null;
-
-  const load = useCallback(() => {
-    const request = ++requestRef.current;
-    setState({ status: "loading" });
-    readMemoryHogs(pinRef.current).then(
-      (hogs) => {
-        if (request === requestRef.current) setState({ status: "ready", groups: hogs.groups });
-      },
-      () => {
-        if (request === requestRef.current) setState({ status: "failed" });
-      },
-    );
-  }, []);
-
-  useEffect(() => {
-    load();
-    return () => {
-      requestRef.current += 1;
-    };
-  }, [load, pinKey]);
-
-  const close = async (group: MemoryHogGroup) => {
-    setClosing(group.groupKey);
-    try {
-      const done = await closeMemoryHog(pinRef.current, group, machineLabel);
-      if (done) {
-        noteMemoryPressure(pressureKey, done);
-        load();
-      }
-    } finally {
-      setClosing(null);
-    }
-  };
-
-  if (state.status === "loading") {
-    return <p className="text-xs text-fg/60">Reading what uses memory…</p>;
-  }
-  if (state.status === "failed") {
-    // Never an empty list for a read that failed.
-    return (
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-fg/70">Couldn't load process details.</p>
-        <Button type="button" variant="ghost" size="sm" casing="sentence" onClick={load}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  if (state.groups.length === 0) return <p className="text-xs text-fg/60">No processes reported.</p>;
-  return (
-    <ul className="divide-y divide-fg/[0.06] rounded-md border border-fg/[0.08]" aria-label={`What uses memory on ${machineLabel}`}>
-      {state.groups.map((group) => (
-        <li key={group.groupKey} className="flex items-center gap-2 px-2.5 py-1.5">
-          <div className="min-w-0 flex-1" title={group.cannotStopReason ?? undefined}>
-            <div className="truncate text-xs text-fg/90">{group.displayName}</div>
-            <div className="kit-num text-[11px] text-fg/55">
-              {group.processCount === 1 ? "1 process" : `${group.processCount} processes`} · {formatBytes(hogBytes(group))}
-            </div>
-          </div>
-          {group.canStop ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              casing="sentence"
-              disabled={closing !== null}
-              onClick={() => void close(group)}
-            >
-              {closing === group.groupKey ? "Closing…" : "Close"}
-            </Button>
-          ) : (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-fg/45" title={group.cannotStopReason ?? undefined}>
-              <Lock size={11} />
-              Protected
-            </span>
-          )}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function hogBytes(group: MemoryHogGroup): number {
-  return Math.max(group.memoryBytes, group.commitBytes ?? 0);
-}
-
-/**
- * Close one app after the person confirms: graceful first, then, when some
- * of it is still running, Force close behind a second confirm. Answers the
- * machine's memory afterwards, or null when nothing ran (cancelled, failed).
- *
- * Toast titles name no app: an error toast is a Sentry log, and process names
- * never leave the person's machines.
- */
-export async function closeMemoryHog(
-  pin: OpenProjectBinding | null,
-  group: MemoryHogGroup,
-  machineLabel: string,
-): Promise<MachineMemoryPressure | null> {
-  const name = group.displayName;
-  const count = group.processCount === 1 ? "1 process" : `${group.processCount} processes`;
-  const confirmed = await confirmDialog({
-    title: `Close ${name}?`,
-    message: `${name} on ${machineLabel} (${count}, about ${formatBytes(hogBytes(group))}) is asked to quit. Unsaved work in ${name} may be lost.`,
-    confirmLabel: "Close",
-    destructive: true,
-  });
-  if (!confirmed) return null;
-  try {
-    let result = await stopMachineProcessGroup(pin, { groupKey: group.groupKey });
-    if (result.stillRunning) {
-      const force = await confirmDialog({
-        title: `${name} is still running`,
-        message: `${result.remainingCount === 1 ? "1 process" : `${result.remainingCount} processes`} didn't quit. Force close ends them now, and anything unsaved in them is lost.`,
-        confirmLabel: "Force close",
-        destructive: true,
-      });
-      if (force) result = await stopMachineProcessGroup(pin, { groupKey: group.groupKey, force: true });
-    }
-    const freed = result.freedBytesEstimate > 0 ? `Freed about ${formatBytes(result.freedBytesEstimate)}.` : "";
-    const after = result.memoryAfter?.availableBytes != null ? ` ${formatBytes(result.memoryAfter.availableBytes)} free now.` : "";
-    showToast({
-      tone: result.stillRunning ? "warning" : "success",
-      title: result.notFound ? `${name} had already quit` : result.stillRunning ? `${name} is still running` : `Closed ${name}`,
-      message: `${freed}${after}`.trim() || undefined,
-    });
-    return result.memoryAfter;
-  } catch (error) {
-    showToast({
-      tone: "error",
-      title: "Couldn't close the app",
-      message: error instanceof Error ? error.message : String(error),
-      report: { surface: "machine_stress", code: "stop_process_group_failed" },
-    });
-    return null;
-  }
-}
-
-/**
- * Settings › Service status: one machine's memory stress, the biggest users
- * and Close, and the header badge brought back after Hide. Shown for any
- * machine; reads through `pin`.
- */
-export function MachineMemoryPanel({ pin, machineName }: { pin: OpenProjectBinding | null; machineName?: string | null }) {
-  const memory = useMachineMemoryPressure(pin);
-  const machineLabel = machineLabelOf(machineName);
-  const pressure = memory.pressure;
-  if (pressure === undefined) {
-    return <span className="ade-modern-muted">{memory.failed ? "Couldn't read memory." : "Reading…"}</span>;
-  }
-  if (pressure === null) return <span className="ade-modern-muted">Not available</span>;
-  const tone = pressure.level === "critical" ? "crit" : pressure.level === "warn" ? "warn" : undefined;
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="kit-tag" data-tone={tone}>
-          {pressure.level === "critical" ? "Almost full" : pressure.level === "warn" ? "Running low" : "Healthy"}
-        </span>
-        <span className="kit-num ade-modern-muted">{memoryPressureSummary(pressure)}</span>
-        {memory.failed ? <span className="ade-modern-muted">Couldn't refresh.</span> : null}
-      </div>
-      {memory.hidden ? (
-        <p className="ade-modern-note">
-          The header badge is hidden until memory recovers.{" "}
-          <button type="button" className="ade-modern-btn" data-variant="ghost" onClick={memory.showAgain}>
-            Show again
-          </button>
-        </p>
-      ) : null}
-      <MemoryHogList pin={pin} pressureKey={memory.key} machineLabel={machineLabel} />
-    </div>
   );
 }

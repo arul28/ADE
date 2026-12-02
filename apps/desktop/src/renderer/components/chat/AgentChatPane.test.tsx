@@ -118,7 +118,8 @@ import {
   isChatSessionRetained,
   releaseAllRetainedChatSessions,
 } from "./chatSessionRetention";
-import { clearAllChatSendStarts, findUserMessageForTurn, isParentUserMessage, parentUserMessageAt } from "./chatTurnState";
+import { findUserMessageForTurn, parentUserMessageAt } from "./chatTurnState";
+import { clearAllChatSendStarts } from "./chatSendStarts";
 import { APP_WILL_QUIT_EVENT } from "../../../shared/appWillQuit";
 
 vi.mock("../terminals/TerminalView", () => {

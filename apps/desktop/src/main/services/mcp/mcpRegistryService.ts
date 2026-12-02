@@ -340,7 +340,9 @@ export function createMcpRegistryService(options: McpRegistryServiceOptions) {
       const saved = await vault.set(ACCOUNT_SCOPE_ALL, MCP_SECRET_VAULT_KIND, key, server.url);
       if (!saved.ok) options.logger?.warn("mcp_registry.oauth_required_not_saved", { server: server.name });
     } else if (answer === false && stored.value != null) {
-      await vault.remove(ACCOUNT_SCOPE_ALL, MCP_SECRET_VAULT_KIND, key);
+      const removed = await vault.remove(ACCOUNT_SCOPE_ALL, MCP_SECRET_VAULT_KIND, key);
+      // The stale mark keeps holding the server back on every machine until a clear works.
+      if (!removed.ok) options.logger?.warn("mcp_registry.oauth_required_clear_failed", { server: server.name });
     }
     return answer ?? marked;
   };

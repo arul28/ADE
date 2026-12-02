@@ -15,7 +15,7 @@ import {
 } from "../storage/storageView";
 import { CompareBars, MemoryBar } from "./healthCharts";
 import { useHealthData, type HealthData } from "./useHealthData";
-import { MachineMemoryPanel } from "../../machineStress/MachineStressHeaderButton";
+import { MachineMemoryPanel } from "../../machineStress/MachineMemoryPanel";
 import "./health.css";
 import { BRAND } from "../../../../shared/brand";
 

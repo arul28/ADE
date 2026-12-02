@@ -306,7 +306,7 @@ import { ThreadEntityProvider } from "./threadEntities";
 import { useSessionLifecyclePillVisible } from "../work/useSessionLifecycleSnapshot";
 import { listedProjectLanesNow, useForeignSessionLaneId, useLanesForPin, useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { remoteConnectionMarkNow, useReadRetryOnReconnect, useRemoteConnectionMark, useRemoteTargetReconnecting } from "../../state/projectMachines";
-import { machineCloudComputerAwake, machineIsCloudResting } from "../../state/cloudRestingRows";
+import { machineIsCloudResting } from "../../state/cloudRestingRows";
 import { useCloudModelCatalog } from "../../state/cloudModelCatalog";
 import { isWebRuntimePinUnroutableError } from "../../webclient/adapter/runtimePinGuard";
 import {
@@ -415,21 +415,13 @@ import { deriveRuntimeState, userMessageVisibleText, type PendingSteerEntry } fr
 export { deriveRuntimeState, type PendingSteerEntry } from "./chatRuntimeState";
 import { AskQuestionComposer } from "./AskQuestionComposer";
 import {
-  chatSendStartPhase,
-  chatSendStartShowsStarting,
-  clearAllChatSendStarts,
-  clearChatSendStart,
   findUserMessageForTurn,
-  isParentUserMessage,
-  noteChatSendAccepted,
-  noteChatSendMessageShown,
-  noteChatSendStarting,
   parentUserMessageAt,
-  peekChatSendStart,
   resolveTurnActive,
   rowSaysTurnEnded,
-  subscribeChatSendStarts,
 } from "./chatTurnState";
+import { clearChatSendStart, noteChatSendAccepted, noteChatSendStarting } from "./chatSendStarts";
+import { useComposerSendStart } from "./useComposerSendStart";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { useFreeModelsDraft } from "./useFreeModelsDraft";
@@ -2319,16 +2311,16 @@ export function clearAgentChatSessionViewCacheForSessions(
 }
 
 // The view cache holds transcripts read through other machines' copies, and
-// the retention subscriptions keep filling it from them; the open sends name
-// chats there too. A sign-out or a change of account drops all three. The
-// entries carry no copy key, so this computer's own chats go too: they are
-// read again on their next open, which a rare account change can afford.
+// the retention subscriptions keep filling it from them. A sign-out or a
+// change of account drops both (the open sends drop themselves, in
+// `chatSendStarts.ts`). The entries carry no copy key, so this computer's own
+// chats go too: they are read again on their next open, which a rare account
+// change can afford.
 registerAccountOwnedCache("agentChatSessionViews", () => {
   // Release first: a release flushes buffered events into the cache.
   releaseAllRetainedChatSessions();
   agentChatSessionViewCacheBySessionId.clear();
   lastLockedSessionSummaryById.clear();
-  clearAllChatSendStarts();
 });
 
 /**
@@ -4384,6 +4376,11 @@ function errorMessage(error: unknown): string {
 
 function isTurnAlreadyActiveError(error: unknown): boolean {
   return /turn is already active|already active/i.test(errorMessage(error));
+}
+
+/** A Stop that found no turn to stop: with a send still starting, that is not a failure. */
+function isNothingToStopError(error: unknown): boolean {
+  return /no active turn|nothing to (?:stop|interrupt)|not running/i.test(errorMessage(error));
 }
 
 function isNoActiveTurnToSteerError(error: unknown): boolean {
@@ -7633,58 +7630,20 @@ export function AgentChatPane({
     Boolean(pendingInput)
     || (Boolean(composerSessionId) && selectedSession?.awaitingInput === true);
   const turnActive = composerSessionId ? (turnActiveBySession[composerSessionId] ?? false) : false;
-  // A send this window made whose turn the transcript does not show yet (a
-  // slow remote machine, an ADE Cloud computer waking for it): the composer
-  // and the transcript show the turn as starting, not idle. Real turn state
-  // takes over at the send's first turn mark (`chatSendStartPhase`); its
-  // failure, a Stop or its time limit drops it. Only the composer and the
-  // transcript read it: everything else (sponsored cards among them) keeps
-  // the real `turnActive`.
-  const composerSendStart = useSyncExternalStore(
-    subscribeChatSendStarts,
-    () => peekChatSendStart(composerSessionId),
-    () => null,
-  );
-  const composerSendStartPhase = useMemo(
-    () => (composerSendStart && composerSessionId === renderedSessionId
-      ? chatSendStartPhase(selectedEvents, composerSendStart)
-      : null),
-    [composerSendStart, composerSessionId, renderedSessionId, selectedEvents],
-  );
-  useEffect(() => {
-    if (!composerSendStart) return;
-    if (composerSendStartPhase === "ended") clearChatSendStart(composerSendStart.sessionId, composerSendStart.attemptId);
-    else if (composerSendStartPhase === "starting") noteChatSendMessageShown(composerSendStart.sessionId, composerSendStart.attemptId);
-  }, [composerSendStart, composerSendStartPhase]);
-  // Messages the account's queue holds for this chat while its computer wakes
-  // (a sign-in one waits on needs the person, so it is not "starting").
-  const cloudQueueStarting = cloudQueuedBubbles.open.length > 0
-    && !cloudQueuedBubbles.open.some((message) => message.state === "waiting_for_sign_in");
-  // The account says the resting computer is on or waking, and the turn the
-  // transcript shows is the one this window's send started: the resting rule
-  // above must not hide it while this window is not connected yet.
-  const awakeSendTurnHeldAsResting = Boolean(
-    composerSessionId
-    && chatComputerResting
-    && !chatComputerGone
-    && composerSendStartPhase === "running"
-    && turnActiveBySessionState[composerSessionId]
-    && chatMachineEntry
-    && machineCloudComputerAwake(chatMachineEntry, chatCloudLaneComputers),
-  );
-  const sendStarting = !turnActive
-    && Boolean(composerSessionId)
-    && !chatComputerGone
-    && (
-      cloudQueueStarting
-      || awakeSendTurnHeldAsResting
-      || (composerSendStart != null && chatSendStartShowsStarting(
-        composerSendStart,
-        composerSendStartPhase,
-        cloudQueuedBubbles.open.some((message) => message.messageId === composerSendStart.attemptId),
-      ))
-    );
-  const composerTurnActive = turnActive || sendStarting;
+  // A send this window made whose turn the transcript does not show yet shows
+  // the turn as starting (`useComposerSendStart`).
+  const { sendStarting, composerTurnActive } = useComposerSendStart({
+    composerSessionId,
+    renderedSessionId,
+    events: selectedEvents,
+    turnActive,
+    turnActiveHeld: composerSessionId ? turnActiveBySessionState[composerSessionId] === true : false,
+    computerResting: chatComputerResting,
+    computerGone: chatComputerGone,
+    machineEntry: chatMachineEntry,
+    cloudLaneComputers: chatCloudLaneComputers,
+    queuedOpen: cloudQueuedBubbles.open,
+  });
   const composerTurnStateRef = useRef({ real: turnActive, starting: sendStarting });
   composerTurnStateRef.current = { real: turnActive, starting: sendStarting };
   const cloudQueueRef = useRef(cloudQueue);
@@ -18494,6 +18453,7 @@ export function AgentChatPane({
       };
 
       const sendMessageOrSteerIfBusy = async (retryOnStaleSteer = true) => {
+        const sendAttemptId = sendIdentity?.record.clientSendId ?? "";
         try {
           // Compact first queues the message behind the compaction; the brain's
           // queued row shows it, not a bubble that reads as already sent.
@@ -18514,9 +18474,8 @@ export function AgentChatPane({
           sendTiming.attach(sessionId);
           sendTiming.mark("sendCalled");
           // Shows the turn as starting until its first event arrives (see
-          // `composerSendStart`); this send's own failure drops it below.
+          // `useComposerSendStart`); this send's own failure drops it below.
           // Codex's /goal can answer with no turn, so it is left out.
-          const sendAttemptId = sendIdentity?.record.clientSendId ?? "";
           if (!isCodexGoalSlashCommand) {
             noteChatSendStarting(
               sessionId,
@@ -18548,14 +18507,14 @@ export function AgentChatPane({
           if (queuedByAccount) setOptimisticOutgoingMessageSynced(null);
           noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
           // The answer confirms it: this message is not waiting to be retried.
-          forgetUnconfirmedSend(identityKey, sendIdentity?.record.clientSendId ?? "");
+          forgetUnconfirmedSend(identityKey, sendAttemptId);
         } catch (sendError) {
           // Race condition: the turn may have started between our state check
           // and the backend call. If so, automatically fall back to steer
           // instead of surfacing a confusing error to the user.
           if (!isCodexGoalSlashCommand && isTurnAlreadyActiveError(sendError)) {
             // A turn already runs: the message joins it, and real state shows it.
-            clearChatSendStart(sessionId, sendIdentity?.record.clientSendId);
+            clearChatSendStart(sessionId, sendAttemptId);
             try {
               // Capture the result so a stale-turn-active race still flows
               // through the queue_full restore path and the inline send-now
@@ -19226,8 +19185,11 @@ export function AgentChatPane({
           { sessionId: selectedSessionId, mode },
           chatPin,
         ));
-      } catch {
+      } catch (interruptError) {
         // Nothing ran yet; a turn that starts after this shows, with its own Stop.
+        if (!isNothingToStopError(interruptError)) {
+          console.warn("[AgentChatPane] interrupt during send start failed", interruptError);
+        }
       }
       return;
     }

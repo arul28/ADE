@@ -199,7 +199,9 @@ function withIncident(entry: PressureEntry, pressure: MachineMemoryPressure | nu
 
 function readPressure(key: string, entry: PressureEntry): void {
   const api = typeof window === "undefined" ? undefined : window.ade?.machineStats;
-  if (typeof api?.getMemoryPressure !== "function") {
+  // A window whose bridge has no memory reads (an older preload) shows "Not available".
+  const getMemoryPressure = api?.getMemoryPressure;
+  if (typeof getMemoryPressure !== "function") {
     entry.at = Date.now();
     setView(entry, { ...entry.view, pressure: null, failed: false });
     return;
@@ -207,8 +209,9 @@ function readPressure(key: string, entry: PressureEntry): void {
   const request = ++entry.request;
   const stamp = accountReadStamp();
   entry.at = Date.now();
+  const pin = entry.pin;
   void Promise.resolve()
-    .then(() => api.getMemoryPressure!(entry.pin))
+    .then(() => getMemoryPressure(pin))
     .then(
       (pressure) => {
         if (request !== entry.request || !isReadStillOwned(pressureCopyKey(key), stamp)) return;
