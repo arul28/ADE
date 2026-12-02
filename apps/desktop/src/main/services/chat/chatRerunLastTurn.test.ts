@@ -69,6 +69,13 @@ describe("chat rerun history", () => {
     ]);
     expect(midTurnShell?.event.text).toBe("first");
     expect(midTurnShell?.envelope.sequence).toBe(1);
+
+    // A CTO chat gives that shell row a messageId; it still rode in turn-a.
+    const ctoShell = findLastTurnUserMessage([
+      ...queuedThenDelivered.slice(0, 2),
+      envelope(3, { type: "user_message", text: "!ls", steerId: "s1", turnId: "turn-a", deliveryState: "delivered", messageId: "cto-msg" }),
+    ]);
+    expect(ctoShell?.event.text).toBe("first");
   });
 
   it("cuts a transcript line spanning the reverse-read chunk boundary", () => {

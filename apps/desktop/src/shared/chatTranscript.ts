@@ -194,11 +194,12 @@ export function userMessageStartsTurn(
 /**
  * Whether the user message at `index` opened a turn of its own. A plain send
  * does. A steer does only when it was queued and then delivered as its own
- * turn: a `delivered` row with no turn id (Codex writes the person's message
- * before its turn has one) or one that is the first row of its turn. A
- * `delivered` row inside a turn opened earlier is a mid-turn command (Codex's
- * `!` shell). A steer the live turn took in, or one still queued, never does.
- * A durable `messageId` (Claude's and Copilot's delivered turns) also counts.
+ * turn (`delivered`, or a durable `messageId` as Claude's and Copilot's
+ * delivered turns carry) and is the first row of its turn, or has no turn id
+ * (Codex writes the person's message before its turn has one). A steer row
+ * inside a turn opened earlier rode in that turn: a mid-turn command (Codex's
+ * `!` shell, which a CTO chat also gives a `messageId`) or one the live turn
+ * took in. One still queued never does.
  */
 export function userMessageOpensOwnTurn(
   envelopes: readonly AgentChatEventEnvelope[],
@@ -206,8 +207,8 @@ export function userMessageOpensOwnTurn(
 ): boolean {
   const event = envelopes[index]?.event;
   if (event?.type !== "user_message") return false;
-  if (!event.steerId || event.messageId?.trim()) return true;
-  if (event.deliveryState !== "delivered") return false;
+  if (!event.steerId) return true;
+  if (event.deliveryState !== "delivered" && !event.messageId?.trim()) return false;
   const turnId = event.turnId?.trim();
   if (!turnId) return true;
   for (let earlier = 0; earlier < index; earlier += 1) {

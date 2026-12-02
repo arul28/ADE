@@ -797,9 +797,9 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       {prBadge ? (
         <div className="flex items-center gap-1.5">
           {prBadge}
-          {/* The watch lives on the chat's machine; a PR shown from the saved
-              rows means that machine did not answer, so neither would the watch. */}
-          {sessionId && liveLinkedPr && !liveLinkedPr.unmapped ? (
+          {/* The watch lives on the chat's machine: a PR shown from the saved
+              rows, or a machine now offline (asleep), would not answer it. */}
+          {sessionId && liveLinkedPr && !liveLinkedPr.unmapped && pinMachineOnline !== false ? (
             <PrWatchPill sessionId={sessionId} pr={liveLinkedPr} runtimePin={runtimePin} />
           ) : null}
           <AnimatePresence initial={false}>
