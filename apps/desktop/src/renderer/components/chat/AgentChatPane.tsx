@@ -4132,6 +4132,28 @@ function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftS
   }
 }
 
+/**
+ * A draft as what it holds: every field it is saved with but the time of the
+ * save, read back the way a load reads it (`normalizeStoredComposerDraft`) and
+ * written with sorted keys. Two windows' drafts with the same content compare
+ * equal; a field added to the saved draft is compared without listing it here.
+ */
+function composerDraftContent(snapshot: ComposerDraftStorageSnapshot, defaults: NativeControlState): string | null {
+  let normalized: ComposerDraftStorageSnapshot | null = null;
+  try {
+    normalized = normalizeStoredComposerDraft(JSON.parse(JSON.stringify(stripComposerDraftScreenshots(snapshot))), defaults);
+  } catch {
+    return null;
+  }
+  if (!normalized) return null;
+  const { updatedAt: _updatedAt, ...content } = normalized;
+  return JSON.stringify(content, (_key, value: unknown) => (
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value
+  ));
+}
+
 /** Whether the saved draft at `storageKey` was edited after `snapshot`. */
 function storedComposerDraftIsNewer(storageKey: string, snapshot: ComposerDraftStorageSnapshot): boolean {
   const pendingAt = Date.parse(snapshot.updatedAt);
@@ -13456,9 +13478,11 @@ export function AgentChatPane({
   // saves fire no `storage` event in it, and an equal draft is skipped, so
   // the read-back's own save settles at once.
   const [composerDraftReloadNonce, setComposerDraftReloadNonce] = useState(0);
-  // A draft the other window removed (its send took the words) reads back as
+  // The read-back is of the same draft, not a move to another one: what only
+  // this window holds (a new lane's recipe) stays. `dropsText`: the other
+  // window removed the draft (its send took the words), so it reads back as
   // empty, not as the words this box kept in memory.
-  const composerDraftReloadDropsTextRef = useRef(false);
+  const composerDraftExternalReloadRef = useRef<{ dropsText: boolean } | null>(null);
   useEffect(() => {
     if (!isWorkDraftComposer) return undefined;
     const keys = new Set(composerDraftStorageKeyValues);
@@ -13466,7 +13490,7 @@ export function AgentChatPane({
       if (!event.key || !keys.has(event.key)) return;
       if (event.newValue == null) {
         if (!draftStore.get().length && !attachmentsRef.current.length) return;
-        composerDraftReloadDropsTextRef.current = true;
+        composerDraftExternalReloadRef.current = { dropsText: true };
         setComposerDraftReloadNonce((nonce) => nonce + 1);
         return;
       }
@@ -13477,12 +13501,12 @@ export function AgentChatPane({
         return;
       }
       if (!incoming) return;
-      if (
-        incoming.text === draftStore.get()
-        && JSON.stringify(incoming.attachments) === JSON.stringify(attachmentsRef.current)
-      ) {
-        return;
-      }
+      // Every saved field counts (context, target, model, controls), so a
+      // change there is read too and never written back over by this box.
+      const current = latestComposerDraftSnapshotRef.current?.snapshot ?? null;
+      const incomingContent = composerDraftContent(incoming, initialNativeControls);
+      if (current && incomingContent != null && incomingContent === composerDraftContent(current, initialNativeControls)) return;
+      composerDraftExternalReloadRef.current = { dropsText: false };
       setComposerDraftReloadNonce((nonce) => nonce + 1);
     };
     window.addEventListener("storage", onStorage);
@@ -13492,12 +13516,18 @@ export function AgentChatPane({
   // Save/restore per-session (or per-lane draft) composer state when scope changes.
   const composerDraftTextRef = liveDraftRef;
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
+  const hydratedDraftScopeRef = useRef<string | null>(null);
   useEffect(() => {
+    const draftScope = `${companionStateKey}\u0000${composerDraftStorageKeyValue}`;
+    const externalReload = composerDraftExternalReloadRef.current;
+    composerDraftExternalReloadRef.current = null;
+    // Another window saved this same draft: not a change of scope.
+    const sameDraftReload = externalReload != null && hydratedDraftScopeRef.current === draftScope;
+    hydratedDraftScopeRef.current = draftScope;
     if (prevDraftKeyRef.current !== undefined) {
-      const dropsText = composerDraftReloadDropsTextRef.current && prevDraftKeyRef.current === companionStateKey;
+      const dropsText = sameDraftReload && externalReload.dropsText;
       draftsPerSessionRef.current.set(prevDraftKeyRef.current, dropsText ? "" : composerDraftTextRef.current);
     }
-    composerDraftReloadDropsTextRef.current = false;
     prevDraftKeyRef.current = companionStateKey;
     // Text typed under the 350 ms write debounce is saved before the read, so
     // a re-run for this same scope (the view's data arriving while the user
@@ -13531,8 +13561,9 @@ export function AgentChatPane({
       setAppControlContextItems(orKeepEmptyArray(saved.appControlContextItems));
       setBuiltInBrowserContextItems(orKeepEmptyArray(saved.builtInBrowserContextItems));
       setDraftLaunchTargetId(saved.draftLaunchTargetId);
-      // The recipe is not persisted; a restored draft starts as plain auto-create.
-      clearNewLaneConfig();
+      // The recipe is not persisted; a restored draft starts as plain
+      // auto-create. Another window's save of this same draft keeps it.
+      if (!sameDraftReload) clearNewLaneConfig();
       if (!selectedSessionId && saved.modelId) {
         // A saved draft's model was chosen before (by a person, or by ADE):
         // ADE's free default leaves it.
@@ -13576,7 +13607,7 @@ export function AgentChatPane({
     setAppControlContextItems(keepEmptyArray);
     setBuiltInBrowserContextItems(keepEmptyArray);
     setDraftLaunchTargetId(null);
-    clearNewLaneConfig();
+    if (!sameDraftReload) clearNewLaneConfig();
     setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
   }, [
     applyLaunchConfigToComposer,
