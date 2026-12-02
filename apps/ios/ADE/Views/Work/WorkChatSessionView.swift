@@ -4316,6 +4316,9 @@ private struct WorkChatComposerDraftInput: View {
   /// Refs restored from the persisted draft are adopted once, not on every
   /// re-render of the same key.
   @State private var restoredDraftKey = ""
+  /// The key whose saved attachments are being brought back right now. The
+  /// tray is not that draft's yet, so nothing may be persisted over it.
+  @State private var restoringDraftKey: String?
   @State private var stopMode: AgentChatStopMode = .stopAndClear
   @State private var stopHapticToken = 0
   @State private var activeSendMode: WorkActiveSendMode = .inline
@@ -4578,7 +4581,14 @@ private struct WorkChatComposerDraftInput: View {
     let outgoingAttachments = workChatInputReadyAttachments(inputAttachments)
     let text = workChatOutgoingText(originalText, attachmentCount: outgoingAttachments.count)
     let restoredAttachments = inputAttachments
-    workChatPersistComposerAttachments(outgoingAttachments, for: key)
+    // The text was numbered against the whole tray; text and numbering go in
+    // one write so a restore after a failed send renumbers correctly.
+    workChatPersistComposerAttachments(
+      outgoingAttachments,
+      numberedAs: restoredAttachments,
+      text: originalText,
+      for: key
+    )
     inputAttachments.removeAll()
     sendFailureNotice = nil
     lastSendMode = mode
@@ -4598,6 +4608,7 @@ private struct WorkChatComposerDraftInput: View {
         // The refs were consumed by the send; drop the upload tracking so a
         // later attachment can never reuse a sent message's ref.
         WorkComposerAttachmentUploads.shared.release(restoredAttachments.map(\.id))
+        WorkImageAnnotationOriginals.shared.forget(restoredAttachments.map(\.id))
         onSent()
       } else {
         inputAttachments = restoredAttachments
@@ -4831,6 +4842,10 @@ private struct WorkChatComposerDraftInput: View {
     // moving.
     .task(id: attachmentSignature) {
       beginAttachmentUploads()
+      // Persist now, before any upload lands: a new tile keeps its place and
+      // id on disk (as cached bytes) even if the app dies mid-upload. The
+      // write below swaps in the host ref under the same id.
+      persistDraftAttachments(for: draftPersistenceKey)
       for attachment in inputAttachments where attachment.isReady && attachment.hostRef == nil {
         _ = await WorkComposerAttachmentUploads.shared.resolve(attachment.id)
       }
@@ -4878,25 +4893,41 @@ private struct WorkChatComposerDraftInput: View {
   /// wrote the outgoing set and then emptied the tray, so running this again
   /// would persist that emptiness over the very payload the user must get back
   /// if the send never confirms.
+  ///
+  /// Also skipped while the tray does not hold `key`'s draft yet (before its
+  /// restore ran, or while it is still running): persisting the empty tray of
+  /// a freshly mounted composer would wipe the very draft about to come back.
+  /// The text goes in the same write when this composer's text is `key`'s.
   @MainActor
   private func persistDraftAttachments(for key: String) {
-    guard !draftState.isSendInFlight(for: key) else { return }
-    workChatPersistComposerAttachments(inputAttachments, for: key)
+    guard !draftState.isSendInFlight(for: key),
+          restoredDraftKey == key,
+          restoringDraftKey != key else { return }
+    workChatPersistComposerAttachments(
+      inputAttachments,
+      text: draftState.boundPersistenceKey == key ? draftState.text : nil,
+      for: key
+    )
   }
 
-  /// Restores the staged attachments for this chat. Refs first (the host still
-  /// holds those bytes); the cache only when no ref resolves, which is the
-  /// offline case.
+  /// Restores the staged attachments for this chat one slot at a time, in the
+  /// order they were staged and under the ids they had: each slot from its
+  /// host ref, or from its own cached bytes when that one ref is gone, or not
+  /// at all. Tokens in the text follow (`[Image #k]` is renumbered around a
+  /// slot that did not come back), and the result is written back at once so
+  /// the stored text and numbering agree again.
   @MainActor
   private func restoreDraftAttachments() async {
     let key = draftPersistenceKey
     guard restoredDraftKey != key else { return }
     let previousKey = restoredDraftKey
-    restoredDraftKey = key
     if !previousKey.isEmpty, previousKey != key {
       // The visible attachments belong to the chat we just left. Flush them
-      // under that key and clear, exactly as `bind` does for the text.
-      persistDraftAttachments(for: previousKey)
+      // under that key and clear, exactly as `bind` does for the text. Not the
+      // text: the field may already show the new chat's.
+      if !draftState.isSendInFlight(for: previousKey), restoringDraftKey != previousKey {
+        workChatPersistComposerAttachments(inputAttachments, for: previousKey)
+      }
       // Keep upload entries alive across navigation. Cancelling this local
       // Task does not abort the host's chunked command, so releasing here
       // would let the restored draft start a duplicate upload under the same
@@ -4904,35 +4935,46 @@ private struct WorkChatComposerDraftInput: View {
       // bounded tracker drops old entries when it reaches its cap.
       inputAttachments = []
     }
+    restoredDraftKey = key
     guard !key.isEmpty, inputAttachments.isEmpty,
-          let entry = WorkComposerDraftStore.loadEntry(key) else { return }
-    var restored: [WorkChatInputAttachment] = []
-    if !entry.attachments.isEmpty {
-      restored = (try? await workChatInputAttachments(
-        from: entry.attachments,
-        syncService: syncService,
-        chatSessionId: composerChatSessionId,
-        projectId: entry.attachmentOwner?.projectId,
-        projectRootPath: entry.attachmentOwner?.rootPath
-      )) ?? []
+          let entry = WorkComposerDraftStore.loadEntry(key),
+          !entry.attachments.isEmpty || !entry.localFiles.isEmpty || !entry.attachmentOrder.isEmpty
+    else { return }
+    restoringDraftKey = key
+    let service = syncService
+    let chatSessionId = composerChatSessionId
+    let owner = entry.attachmentOwner
+    let restore = await workChatRestoreDraftAttachments(entry, for: key) { ref, id in
+      try await workChatInputAttachment(
+        fromRef: ref,
+        id: id,
+        syncService: service,
+        chatSessionId: chatSessionId,
+        projectId: owner?.projectId,
+        projectRootPath: owner?.rootPath
+      )
     }
-    if restored.isEmpty {
-      restored = WorkComposerDraftAttachmentCache.read(entry.localFiles, for: key)
-    } else {
-      // Refs resolved, but a tile with no ref yet lives only in the cache: one
-      // whose upload had failed (back with its retry) or was still running when
-      // the person left (back ready, reusing that upload by its id).
-      let restoredIds = Set(restored.map(\.id))
-      let cachedOnly = entry.localFiles.filter { file in
-        guard let id = file.id else { return true }
-        return !restoredIds.contains(id)
-      }
-      if !cachedOnly.isEmpty {
-        restored += WorkComposerDraftAttachmentCache.read(cachedOnly, for: key)
-      }
+    if restoringDraftKey == key { restoringDraftKey = nil }
+    guard draftPersistenceKey == key, restoredDraftKey == key else { return }
+    // Anything staged while the restore ran stays, after the restored tiles.
+    let current = inputAttachments
+    let currentIds = Set(current.map(\.id))
+    let merged = Array(
+      (restore.attachments.filter { !currentIds.contains($0.id) } + current)
+        .prefix(workChatInputAttachmentLimit)
+    )
+    // The saved text was numbered against the saved slots. If the field does
+    // not hold it yet, the store's copy is renumbered and `bind` picks it up.
+    let textIsBound = draftState.boundPersistenceKey == key
+    let renumbered = restore.renumberedText(textIsBound ? draftState.text : entry.text, against: merged)
+    if textIsBound, renumbered != draftState.text {
+      draftState.text = renumbered
     }
-    guard !restored.isEmpty, inputAttachments.isEmpty, draftPersistenceKey == key else { return }
-    inputAttachments = Array(restored.prefix(workChatInputAttachmentLimit))
+    if merged.map(\.id) != current.map(\.id) {
+      inputAttachments = merged
+    }
+    guard !draftState.isSendInFlight(for: key) else { return }
+    workChatPersistComposerAttachments(merged, text: renumbered, for: key)
   }
 
   private func composerOverflowMenu() -> some View {
@@ -5413,6 +5455,10 @@ final class WorkChatComposerDraftState: ObservableObject {
   /// Surface this composer's draft is persisted under. Empty means "don't
   /// persist" (the key is unresolved), which is the safe default.
   private var persistenceKey = ""
+  /// The draft key the visible text belongs to. An attachment write that also
+  /// carries the text checks this first, so it never stores one chat's text
+  /// under another chat's key.
+  var boundPersistenceKey: String { persistenceKey }
   private var autosaveTask: Task<Void, Never>?
   /// Sends that have left the composer but have not been confirmed by the host
   /// yet, oldest first. While a key appears here the stored draft belongs to a

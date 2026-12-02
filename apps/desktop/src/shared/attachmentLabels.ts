@@ -204,6 +204,131 @@ export function renumberAttachmentTokens(
 }
 
 /**
+ * Which stable draft id each `[Image #k]` / `[File #k: …]` ordinal named when
+ * a draft was saved. Stored beside a saved draft, so a restore that prunes or
+ * reorders the list (a stale entry dropped, a machine switch that left one
+ * behind) can point each token back at its own attachment instead of at
+ * whatever now holds that number.
+ */
+export type AttachmentOrdinalIds = {
+  image: Record<number, string>;
+  file: Record<number, string>;
+};
+
+/**
+ * The ordinal → id map for a list and its parallel ids. An attachment with
+ * no id (the two lists out of step) has no entry.
+ */
+export function buildAttachmentOrdinalIds(
+  attachments: readonly LabelableAttachment[],
+  ids: readonly (string | null | undefined)[],
+): AttachmentOrdinalIds {
+  const out: AttachmentOrdinalIds = { image: {}, file: {} };
+  labelAttachments(attachments).forEach((label, index) => {
+    const id = ids[index];
+    if (typeof id === "string" && id.length) out[label.kind][label.ordinal] = id;
+  });
+  return out;
+}
+
+/** Reads a stored ordinal map back; anything malformed is dropped. */
+export function normalizeAttachmentOrdinalIds(value: unknown): AttachmentOrdinalIds | null {
+  if (!value || typeof value !== "object") return null;
+  const read = (raw: unknown): Record<number, string> => {
+    const out: Record<number, string> = {};
+    if (!raw || typeof raw !== "object") return out;
+    for (const [key, id] of Object.entries(raw as Record<string, unknown>)) {
+      const ordinal = Number(key);
+      if (!Number.isInteger(ordinal) || ordinal < 1 || typeof id !== "string" || !id.length) continue;
+      out[ordinal] = id;
+    }
+    return out;
+  };
+  const record = value as { image?: unknown; file?: unknown };
+  return { image: read(record.image), file: read(record.file) };
+}
+
+function rewriteAttachmentTokens(
+  text: string,
+  next: readonly LabelableAttachment[],
+  nextIndexOf: (token: AttachmentTokenMatch) => number | null | undefined,
+): string {
+  const tokens = parseAttachmentTokens(text);
+  if (!tokens.length) return text;
+  const nextLabels = labelAttachments(next);
+  let out = "";
+  let cursor = 0;
+  for (const token of tokens) {
+    const nextIndex = nextIndexOf(token);
+    // `undefined`: the token named nothing before; it stays as typed.
+    if (nextIndex === undefined) continue;
+    out += text.slice(cursor, token.start);
+    if (nextIndex !== null) out += nextLabels[nextIndex]!.token;
+    cursor = token.end;
+  }
+  return out + text.slice(cursor);
+}
+
+/**
+ * `renumberAttachmentTokens`, matching attachments by their stable draft id
+ * instead of their path, so a token follows its attachment through a path
+ * change (a machine switch, an annotation saved as a new file). Where an id
+ * is missing on either side the path decides, as before.
+ */
+export function renumberAttachmentTokensByIds(
+  text: string,
+  previous: readonly LabelableAttachment[],
+  previousIds: readonly (string | null | undefined)[],
+  next: readonly LabelableAttachment[],
+  nextIds: readonly (string | null | undefined)[],
+): string {
+  if (!parseAttachmentTokens(text).length) return text;
+  const nextIndexById = new Map<string, number>();
+  nextIds.forEach((id, index) => {
+    if (typeof id === "string" && id.length && index < next.length && !nextIndexById.has(id)) nextIndexById.set(id, index);
+  });
+  const nextIndexByPath = new Map<string, number>();
+  next.forEach((attachment, index) => {
+    if (!nextIndexByPath.has(attachment.path)) nextIndexByPath.set(attachment.path, index);
+  });
+  return rewriteAttachmentTokens(text, next, (token) => {
+    const previousIndex = attachmentIndexForOrdinal(previous, token.kind, token.ordinal);
+    if (previousIndex < 0) return undefined;
+    const id = previousIds[previousIndex];
+    if (typeof id === "string" && id.length && nextIndexById.size) {
+      const byId = nextIndexById.get(id);
+      if (byId != null) return byId;
+      // An id the next list does not hold left with its attachment.
+      if (nextIds.length === next.length) return null;
+    }
+    return nextIndexByPath.get(previous[previousIndex]!.path) ?? null;
+  });
+}
+
+/**
+ * Point a saved draft's tokens at the restored list, through the ordinal → id
+ * map saved with it. A token whose id is no longer in the list is dropped; a
+ * token the map never named stays as it was.
+ */
+export function remapAttachmentTokensByOrdinalMap(
+  text: string,
+  ordinalIds: AttachmentOrdinalIds,
+  next: readonly LabelableAttachment[],
+  nextIds: readonly (string | null | undefined)[],
+): string {
+  if (!parseAttachmentTokens(text).length) return text;
+  const nextIndexById = new Map<string, number>();
+  nextIds.forEach((id, index) => {
+    if (typeof id === "string" && id.length && index < next.length && !nextIndexById.has(id)) nextIndexById.set(id, index);
+  });
+  return rewriteAttachmentTokens(text, next, (token) => {
+    const id = ordinalIds[token.kind][token.ordinal];
+    if (!id) return undefined;
+    return nextIndexById.get(id) ?? null;
+  });
+}
+
+/**
  * One line naming images that travel outside the prompt text, for runtimes
  * that cannot interleave a label with each image block:
  * `Attached images, in order: [Image #1] a.png, [Image #2] b.png`.

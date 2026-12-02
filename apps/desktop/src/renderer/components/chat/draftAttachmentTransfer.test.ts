@@ -197,6 +197,44 @@ describe("draft attachment transfer", () => {
     expect(setAttachments).not.toHaveBeenCalledWith([]);
   });
 
+  it("moves a draft's attachments in their own order and puts each copy in place by its old path", async () => {
+    // `[Image #k]` tokens are positional: a reordered list would point them at other pictures.
+    const first: AgentChatFileRef = { path: `${localBinding.rootPath}/.ade/attachments/order-first.png`, type: "image" };
+    const leftBehind: AgentChatFileRef = { path: `${localBinding.rootPath}/notes-no-source.txt`, type: "file" };
+    const url: AgentChatFileRef = { path: "https://example.com/u.png", type: "image-url", url: "https://example.com/u.png" };
+    const second: AgentChatFileRef = { path: `${localBinding.rootPath}/.ade/attachments/order-second.png`, type: "image" };
+    vi.mocked(window.ade.agentChat.saveTempAttachment)
+      .mockResolvedValueOnce({ path: `${remoteBinding.rootPath}/.ade/attachments/order-first.png` })
+      .mockResolvedValueOnce({ path: `${remoteBinding.rootPath}/.ade/attachments/order-second.png` });
+    const setAttachments = vi.fn();
+    const replaceAttachmentPaths = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ machine }) => useDraftAttachmentTransfer({
+        enabled: true,
+        machine,
+        scopeKey: "project-a:order",
+        scopeReady: true,
+        attachments: [first, leftBehind, url, second],
+        setAttachments,
+        replaceAttachmentPaths,
+        attachmentOwnerBindingRef: { current: localBinding },
+        getLinkedVisualAttachmentPaths: () => new Set(),
+        visualContextCount: 0,
+        clearVisualContext: vi.fn(),
+        setError: vi.fn(),
+      }),
+      { initialProps: { machine: { id: "this-mac", name: "This Mac", binding: localBinding as OpenProjectBinding } } },
+    );
+    rerender({ machine: { id: remoteBinding.targetId, name: remoteBinding.runtimeName, binding: remoteBinding } });
+
+    expect(setAttachments).toHaveBeenCalledWith([first, url, second]);
+    await waitFor(() => expect(replaceAttachmentPaths).toHaveBeenCalledTimes(1));
+    const moved = replaceAttachmentPaths.mock.calls[0]![0] as ReadonlyMap<string, AgentChatFileRef>;
+    expect(moved.get(first.path)?.path).toBe(`${remoteBinding.rootPath}/.ade/attachments/order-first.png`);
+    expect(moved.get(second.path)?.path).toBe(`${remoteBinding.rootPath}/.ade/attachments/order-second.png`);
+  });
+
   it("blocks restored source images when their source machine is disconnected", async () => {
     const imageAttachment: AgentChatFileRef = {
       path: `${remoteBinding.rootPath}/.ade/attachments/clipboard.png`,

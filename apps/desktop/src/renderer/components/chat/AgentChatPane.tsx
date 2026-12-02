@@ -560,7 +560,36 @@ import {
 } from "./draftAttachmentTransfer";
 import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } from "./chatNotice";
 import { chatQueueMachineKey, isCloudPin, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
-import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
+import { hydrateHeldAttachment, isHeldAttachmentPath, releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
+import {
+  buildAttachmentOrdinalIds,
+  normalizeAttachmentOrdinalIds,
+  remapAttachmentTokensByOrdinalMap,
+  renumberAttachmentTokens,
+  renumberAttachmentTokensByIds,
+  type AttachmentOrdinalIds,
+} from "../../../shared/attachmentLabels";
+import { stripPendingAttachmentTokens } from "./composerPendingAttachmentChip";
+import {
+  attachmentMachine,
+  clearDraftAttachmentOriginal,
+  draftAttachmentImageMimeType,
+  draftAttachmentOriginal,
+  draftAttachmentSource,
+  rememberAttachmentMachine,
+  rememberDraftAttachmentOriginal,
+  rememberDraftAttachmentSource,
+} from "./draftAttachmentSources";
+import {
+  attachmentPlanRejection,
+  CONSERVATIVE_ATTACHMENT_STAGING_MODE,
+  planAttachmentStaging,
+  readAttachmentStagingMode,
+  stageAttachmentBytesFromFile,
+} from "./chatAttachmentStaging";
+import { readAttachmentImageDataUrl } from "../../lib/attachmentImage";
+import { base64ToBytes } from "../../lib/base64";
+import type { ChatAttachmentAnnotateResult, ChatAttachmentAnnotateTarget } from "./chatAttachmentAnnotationTypes";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
@@ -1507,7 +1536,7 @@ function ComposerDraftPresencePublisher({
   sessionId: string | null;
   hasContentBesidesText: boolean;
 }) {
-  const draftHasText = useSyncExternalStore(draftStore.subscribe, () => draftStore.get().trim().length > 0);
+  const draftHasText = useSyncExternalStore(draftStore.subscribe, () => stripPendingAttachmentTokens(draftStore.get()).trim().length > 0);
   const present = draftHasText || hasContentBesidesText;
   useEffect(() => {
     setComposerDraftPresence(sessionId, present);
@@ -2380,6 +2409,12 @@ type ComposerDraftStorageSnapshot = {
   controls: NativeControlState;
   attachments: AgentChatFileRef[];
   attachmentDraftIds: string[];
+  /**
+   * Which draft id each `[Image #k]` / `[File #k: …]` named when the draft was
+   * saved (`writeComposerDraftSnapshot` fills it). A restore that drops or
+   * moves an attachment points each token back at its own attachment.
+   */
+  attachmentOrdinalIds?: AttachmentOrdinalIds;
   submittedDraftTextEdit: SubmittedDraftTextEdit | null;
   attachmentOwnerBinding: OpenProjectBinding | null;
   contextAttachments: AgentChatContextAttachment[];
@@ -2400,6 +2435,45 @@ type ComposerDraftStorageSnapshot = {
   keepsMachineDefaults?: true;
   updatedAt: string;
 };
+
+/**
+ * A draft kept in this pane's memory, by draft key: the fallback when its
+ * saved draft cannot be read (storage full, or a write that lost to a newer
+ * one). Everything the composer held, not just the words, so the fallback
+ * never brings the words back without the pictures their tokens name.
+ */
+type ComposerDraftMemory = { text: string } & Partial<Pick<
+  ComposerDraftStorageSnapshot,
+  | "attachments"
+  | "attachmentDraftIds"
+  | "contextAttachments"
+  | "iosContextItems"
+  | "appControlContextItems"
+  | "builtInBrowserContextItems"
+  | "mentionLabels"
+  | "attachmentOwnerBinding"
+>>;
+
+/** The words of a draft in memory; what else it holds stays until the draft is left again. */
+function rememberDraftText(memory: Map<string, ComposerDraftMemory>, key: string, text: string): void {
+  const previous = memory.get(key);
+  memory.set(key, previous ? { ...previous, text } : { text });
+}
+
+/** All of a draft, from the snapshot the composer would save. */
+function composerDraftMemoryFromSnapshot(snapshot: ComposerDraftStorageSnapshot): ComposerDraftMemory {
+  return {
+    text: snapshot.text,
+    attachments: snapshot.attachments,
+    attachmentDraftIds: snapshot.attachmentDraftIds,
+    contextAttachments: snapshot.contextAttachments,
+    iosContextItems: snapshot.iosContextItems,
+    appControlContextItems: snapshot.appControlContextItems,
+    builtInBrowserContextItems: snapshot.builtInBrowserContextItems,
+    mentionLabels: snapshot.mentionLabels,
+    attachmentOwnerBinding: snapshot.attachmentOwnerBinding,
+  };
+}
 
 let draftAttachmentIdSequence = 0;
 
@@ -2433,15 +2507,50 @@ function reconcileDraftAttachmentIds(
   });
 }
 
-function normalizeStoredDraftAttachmentIds(
-  value: unknown,
-  attachments: readonly AgentChatFileRef[],
-  updatedAt: string,
-): string[] {
-  const stored = Array.isArray(value) ? value : [];
-  return attachments.map((attachment, index) => (
-    nonEmptyString(stored[index]) ?? `legacy:${updatedAt}:${index}:${attachment.path}`
+/**
+ * A saved draft's attachments, their draft ids and its text, read back in
+ * step. An entry that does not read back (malformed, a duplicate path) is
+ * dropped with its own id, so the ids after it stay on their attachments; the
+ * text's tokens are pointed at the list that came back through the ordinal map
+ * saved with the draft (or, for a draft saved before there was one, the map
+ * its stored list implies), so a dropped or moved attachment never turns
+ * another one's chip into the wrong picture.
+ */
+function normalizeStoredDraftAttachmentList(args: {
+  rawAttachments: unknown;
+  rawIds: unknown;
+  rawOrdinalIds: unknown;
+  text: string;
+  updatedAt: string;
+}): { attachments: AgentChatFileRef[]; attachmentDraftIds: string[]; text: string } {
+  const raw = Array.isArray(args.rawAttachments) ? args.rawAttachments : [];
+  const storedIds = Array.isArray(args.rawIds) ? args.rawIds : [];
+  const entries = normalizeComposerFileAttachmentEntries(raw);
+  const attachments = entries.map((entry) => entry.attachment);
+  const attachmentDraftIds = entries.map((entry, index) => (
+    nonEmptyString(storedIds[entry.rawIndex]) ?? `legacy:${args.updatedAt}:${index}:${entry.attachment.path}`
   ));
+  const keptRawIndexes = new Set(entries.map((entry) => entry.rawIndex));
+  const unchanged = raw.length === entries.length && entries.every((entry, index) => entry.rawIndex === index);
+  const ordinalIds = normalizeAttachmentOrdinalIds(args.rawOrdinalIds)
+    ?? (unchanged
+      ? null
+      // The list as it was saved: a dropped entry still counted where it stood.
+      : buildAttachmentOrdinalIds(
+        raw.map((entry) => ({
+          type: isRecord(entry) && typeof entry.type === "string" ? entry.type : "file",
+          path: isRecord(entry) && typeof entry.path === "string" ? entry.path : "",
+        })),
+        raw.map((_, rawIndex) => {
+          if (!keptRawIndexes.has(rawIndex)) return `dropped:${rawIndex}`;
+          const index = entries.findIndex((entry) => entry.rawIndex === rawIndex);
+          return attachmentDraftIds[index] ?? null;
+        }),
+      ));
+  const text = ordinalIds
+    ? remapAttachmentTokensByOrdinalMap(args.text, ordinalIds, attachments, attachmentDraftIds)
+    : args.text;
+  return { attachments, attachmentDraftIds, text };
 }
 
 function normalizeSubmittedDraftTextEdit(value: unknown): SubmittedDraftTextEdit | null {
@@ -3939,29 +4048,34 @@ function normalizeComposerFrame(value: unknown): { x: number; y: number; width: 
     : { x, y, width, height };
 }
 
-function normalizeComposerFileAttachments(value: unknown): AgentChatFileRef[] {
+/** Each stored attachment that reads back, with its index in the stored list. A repeated path keeps its first place. */
+function normalizeComposerFileAttachmentEntries(value: unknown): Array<{ attachment: AgentChatFileRef; rawIndex: number }> {
   if (!Array.isArray(value)) return [];
-  const out = new Map<string, AgentChatFileRef>();
-  for (const entry of value) {
-    if (!isRecord(entry)) continue;
+  const out = new Map<string, { attachment: AgentChatFileRef; rawIndex: number }>();
+  const put = (key: string, attachment: AgentChatFileRef, rawIndex: number) => {
+    const existing = out.get(key);
+    out.set(key, { attachment, rawIndex: existing?.rawIndex ?? rawIndex });
+  };
+  value.forEach((entry, rawIndex) => {
+    if (!isRecord(entry)) return;
     const rawType = entry.type;
     const path = nonEmptyString(entry.path);
     if (rawType === "image-url") {
       const url = nonEmptyString(entry.url);
-      if (!url) continue;
-      out.set(path ?? url, { path: path ?? url, type: "image-url", url });
-      continue;
+      if (!url) return;
+      put(path ?? url, { path: path ?? url, type: "image-url", url }, rawIndex);
+      return;
     }
-    if (!path) continue;
+    if (!path) return;
     const type = rawType === "image" || rawType === "file"
       ? rawType
       : inferAttachmentType(path);
-    out.set(path, {
+    put(path, {
       path,
       type,
       ...(entry.intent === "user_prompt" ? { intent: "user_prompt" as const } : {}),
-    });
-  }
+    }, rawIndex);
+  });
   return [...out.values()];
 }
 
@@ -4054,9 +4168,15 @@ function normalizeStoredComposerDraft(
 ): ComposerDraftStorageSnapshot | null {
   if (!isRecord(value)) return null;
   const modelId = typeof value.modelId === "string" ? value.modelId.trim() : "";
-  const attachments = normalizeComposerFileAttachments(value.attachments);
   const restoredFor = nonEmptyString(value.restoredFor);
   const updatedAt = nonEmptyString(value.updatedAt) ?? new Date(0).toISOString();
+  const { attachments, attachmentDraftIds, text } = normalizeStoredDraftAttachmentList({
+    rawAttachments: value.attachments,
+    rawIds: value.attachmentDraftIds,
+    rawOrdinalIds: value.attachmentOrdinalIds,
+    text: typeof value.text === "string" ? value.text : "",
+    updatedAt,
+  });
   const { fastMode, controls } = launchFastModeAndControls(
     readStoredFastMode(value),
     isRecord(value.controls) ? value.controls : {},
@@ -4064,7 +4184,7 @@ function normalizeStoredComposerDraft(
   );
   return {
     version: 1,
-    text: typeof value.text === "string" ? value.text : "",
+    text,
     mentionLabels: normalizeComposerMentionLabels(value.mentionLabels),
     modelId,
     reasoningEffort: nonEmptyString(value.reasoningEffort),
@@ -4076,7 +4196,7 @@ function normalizeStoredComposerDraft(
     executionMode: pickStringEnum(value.executionMode, EXECUTION_MODES, "focused"),
     controls,
     attachments,
-    attachmentDraftIds: normalizeStoredDraftAttachmentIds(value.attachmentDraftIds, attachments, updatedAt),
+    attachmentDraftIds,
     submittedDraftTextEdit: normalizeSubmittedDraftTextEdit(value.submittedDraftTextEdit),
     attachmentOwnerBinding: normalizeComposerAttachmentOwnerBinding(
       value.attachmentOwnerBinding,
@@ -4128,10 +4248,13 @@ function readLatestComposerDraftSnapshot(
 const UNSENT_TEXT_RESTORED_EVENT = "ade:chat-unsent-text-restored";
 type UnsentTextRestoredDetail = {
   storageKey: string;
+  /** The words put back; their `[Image #k]` tokens number `attachments`. */
   text: string;
   /** Merged into a composer open on that draft, so its next save keeps them. */
-  attachments?: AgentChatFileRef[];
-  contextAttachments?: AgentChatContextAttachment[];
+  attachments: AgentChatFileRef[];
+  /** Parallel to `attachments`; empty when the put-back had none. */
+  attachmentDraftIds: string[];
+  contextAttachments: AgentChatContextAttachment[];
 };
 /**
  * What a send put back in its chat's saved draft when the pane closed before
@@ -4149,7 +4272,10 @@ type UnsentSendRestore = {
 
 function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): void {
   try {
-    window.localStorage.setItem(storageKey, JSON.stringify(stripComposerDraftScreenshots(snapshot)));
+    // Saved with the very list it numbers, so a restore can point every token
+    // back at its own attachment (`normalizeStoredDraftAttachmentList`).
+    const attachmentOrdinalIds = buildAttachmentOrdinalIds(snapshot.attachments, snapshot.attachmentDraftIds);
+    window.localStorage.setItem(storageKey, JSON.stringify(stripComposerDraftScreenshots({ ...snapshot, attachmentOrdinalIds })));
   } catch {
     // ignore
   }
@@ -5253,6 +5379,13 @@ export function AgentChatPane({
   // while a send awaited, so they must never be two different empty lists.
   const attachmentsRef = useRef<AgentChatFileRef[]>(attachments);
   const attachmentDraftIdsRef = useRef<string[]>([]);
+  // The same ids, rendered: the composer keys its inline chips by them.
+  const [attachmentDraftIds, setAttachmentDraftIdsState] = useState<string[]>([]);
+  const publishAttachmentDraftIds = useCallback((ids: string[]) => {
+    setAttachmentDraftIdsState((current) => (
+      current.length === ids.length && current.every((id, index) => id === ids[index]) ? current : ids
+    ));
+  }, []);
   const setAttachments = useCallback((
     update: AgentChatFileRef[] | ((current: AgentChatFileRef[]) => AgentChatFileRef[]),
   ) => {
@@ -5266,17 +5399,27 @@ export function AgentChatPane({
     );
     attachmentsRef.current = next;
     setAttachmentsState(next);
-  }, []);
+    publishAttachmentDraftIds(attachmentDraftIdsRef.current);
+  }, [publishAttachmentDraftIds]);
   const setAttachmentsWithIds = useCallback((next: AgentChatFileRef[], ids: readonly string[]) => {
     // Clearing what is already clear keeps the state (and the pane) as it is.
     if (next.length === 0 && attachmentsRef.current.length === 0) {
       attachmentDraftIdsRef.current = [];
+      publishAttachmentDraftIds([]);
       return;
     }
     attachmentsRef.current = next;
-    attachmentDraftIdsRef.current = next.map((_, index) => ids[index] ?? createDraftAttachmentId());
+    const used = new Set<string>();
+    attachmentDraftIdsRef.current = next.map((_, index) => {
+      // An id names one attachment: a repeated one (a merge gone wrong) gets a new one.
+      const id = ids[index];
+      const unique = id && !used.has(id) ? id : createDraftAttachmentId();
+      used.add(unique);
+      return unique;
+    });
     setAttachmentsState(next);
-  }, []);
+    publishAttachmentDraftIds(attachmentDraftIdsRef.current);
+  }, [publishAttachmentDraftIds]);
   const chatPaneDropTargetRef = useRef<AgentChatAttachmentDropTarget | null>(null);
   const [chatPaneDropActive, setChatPaneDropActive] = useState(false);
   const clearChatPaneDropActive = useCallback(() => setChatPaneDropActive(false), []);
@@ -5350,7 +5493,74 @@ export function AgentChatPane({
   const [submittedDraftTextEdit, setSubmittedDraftTextEdit] = useState<SubmittedDraftTextEdit | null>(null);
   const submittedDraftTextEditRef = useRef<SubmittedDraftTextEdit | null>(null);
   const [mentionLabels, setMentionLabels] = useState<Record<string, string>>({});
-  const draftsPerSessionRef = useRef<Map<string, string>>(new Map());
+  const draftsPerSessionRef = useRef<Map<string, ComposerDraftMemory>>(new Map());
+  /**
+   * Sets the attachment list and renumbers the draft's `[Image #k]` /
+   * `[File #k: …]` tokens with it in the same step, matching attachments by
+   * their draft id: a removed attachment takes its token along, and every
+   * other token keeps pointing at its own attachment. For changes to the
+   * list the words did not make (a removal from the tray, a selection taken
+   * back, a machine switch that left a file behind).
+   */
+  const setAttachmentsRenumbered = useCallback((
+    update: AgentChatFileRef[] | ((current: AgentChatFileRef[]) => AgentChatFileRef[]),
+  ) => {
+    const previous = attachmentsRef.current;
+    const previousIds = attachmentDraftIdsRef.current;
+    setAttachments(update);
+    const next = attachmentsRef.current;
+    if (next === previous) return;
+    const text = draftStore.get();
+    const renumbered = renumberAttachmentTokensByIds(text, previous, previousIds, next, attachmentDraftIdsRef.current);
+    if (renumbered !== text) draftStore.set(renumbered);
+  }, [draftStore, setAttachments]);
+  /**
+   * Puts attachments at new paths in place (by old path), each keeping its
+   * draft id and its spot, so its chip and its token stay on it: a machine
+   * switch copied it, or an annotation was saved over it.
+   */
+  const replaceAttachmentPaths = useCallback((moved: ReadonlyMap<string, AgentChatFileRef>) => {
+    const current = attachmentsRef.current;
+    if (!current.some((attachment) => moved.has(attachment.path))) return;
+    setAttachmentsWithIds(
+      current.map((attachment) => moved.get(attachment.path) ?? attachment),
+      attachmentDraftIdsRef.current,
+    );
+  }, [setAttachmentsWithIds]);
+  /**
+   * Merges put-back words and their attachments into the composer in one
+   * step. The words' tokens number `restored.attachments`; they are
+   * renumbered for the merged list, so `[Image #1]` of a put-back next to a
+   * picture already in the box becomes `[Image #2]` and still names its own.
+   * `combine` decides how the words join what is typed.
+   */
+  const mergeRestoredIntoComposer = useCallback((restored: {
+    text: string;
+    attachments: readonly AgentChatFileRef[];
+    attachmentDraftIds?: readonly string[];
+    combine: (current: string, restoredText: string) => string;
+  }) => {
+    const current = attachmentsRef.current;
+    const currentIds = attachmentDraftIdsRef.current;
+    const merged = restored.attachments.length
+      ? mergeAttachments(current, [...restored.attachments])
+      : current;
+    const incomingIdByPath = new Map<string, string>();
+    restored.attachments.forEach((attachment, index) => {
+      const id = restored.attachmentDraftIds?.[index];
+      if (id) incomingIdByPath.set(attachment.path, id);
+    });
+    const currentIdByPath = new Map(current.map((attachment, index) => [attachment.path, currentIds[index]]));
+    const restoredText = restored.text
+      ? renumberAttachmentTokens(restored.text, restored.attachments, merged)
+      : restored.text;
+    draftStore.set((text) => restored.combine(text, restoredText));
+    if (merged !== current) {
+      setAttachmentsWithIds(merged, merged.map((attachment) => (
+        currentIdByPath.get(attachment.path) ?? incomingIdByPath.get(attachment.path) ?? createDraftAttachmentId()
+      )));
+    }
+  }, [draftStore, setAttachmentsWithIds]);
   /**
    * Opens the provider sign-in card for a typed `/login` while the chat needs
    * one, and says whether it did. Set where that need is known (further down).
@@ -6633,9 +6843,9 @@ export function AgentChatPane({
     });
     if (linkedAttachmentPath) {
       linkedIosAttachmentPathsRef.current.delete(linkedAttachmentPath);
-      setAttachments((current) => current.filter((entry) => entry.path !== linkedAttachmentPath));
+      setAttachmentsRenumbered((current) => current.filter((entry) => entry.path !== linkedAttachmentPath));
     }
-  }, [setAttachments]);
+  }, [setAttachmentsRenumbered]);
   const removeAppControlContext = useCallback((id: string) => {
     let linkedAttachmentPath: string | null = null;
     setAppControlContextItems((current) => {
@@ -6645,9 +6855,9 @@ export function AgentChatPane({
     });
     if (linkedAttachmentPath) {
       linkedAppControlAttachmentPathsRef.current.delete(linkedAttachmentPath);
-      setAttachments((current) => current.filter((entry) => entry.path !== linkedAttachmentPath));
+      setAttachmentsRenumbered((current) => current.filter((entry) => entry.path !== linkedAttachmentPath));
     }
-  }, [setAttachments]);
+  }, [setAttachmentsRenumbered]);
   const removeBuiltInBrowserContext = useCallback((id: string) => {
     let linkedAttachmentPath: string | null = null;
     setBuiltInBrowserContextItems((current) => {
@@ -6657,9 +6867,9 @@ export function AgentChatPane({
     });
     if (linkedAttachmentPath) {
       linkedBuiltInBrowserAttachmentPathsRef.current.delete(linkedAttachmentPath);
-      setAttachments((current) => current.filter((entry) => entry.path !== linkedAttachmentPath));
+      setAttachmentsRenumbered((current) => current.filter((entry) => entry.path !== linkedAttachmentPath));
     }
-  }, [setAttachments]);
+  }, [setAttachmentsRenumbered]);
   const updateSubmittedDraftTextEdit = useCallback((value: SubmittedDraftTextEdit | null) => {
     // Every keystroke calls this, nearly always with null again. React cannot
     // drop a same-value write while the pane has other updates queued (a
@@ -6699,7 +6909,7 @@ export function AgentChatPane({
     }
     lastUserDraftTextRef.current = value;
     setDraft(value);
-    draftsPerSessionRef.current.set(companionStateKey, value);
+    rememberDraftText(draftsPerSessionRef.current, companionStateKey, value);
     // Typing only hides the suggestion (the composer offers it on an empty
     // draft), so backspacing to empty brings it back.
   }, [companionStateKey, draftLaunchJobsScopeKey, selectedSessionId, updateSubmittedDraftTextEdit]);
@@ -13181,7 +13391,7 @@ export function AgentChatPane({
     }
     if (replacedAttachmentPaths.length) {
       const replaced = new Set(replacedAttachmentPaths);
-      setAttachments((current) => current.filter((entry) => !replaced.has(entry.path)));
+      setAttachmentsRenumbered((current) => current.filter((entry) => !replaced.has(entry.path)));
     }
     setIosElementContextItems((current) => [
       {
@@ -13196,7 +13406,7 @@ export function AgentChatPane({
       },
       ...current.filter((entry) => iosContextSurface(entry) === nextSurface),
     ]);
-  }, [claimDraftAttachmentOwner, iosElementContextItems, saveContextScreenshot, setAttachments]);
+  }, [claimDraftAttachmentOwner, iosElementContextItems, saveContextScreenshot, setAttachmentsRenumbered]);
 
   const addAppControlContext = useCallback(async (item: AppControlContextItem) => {
     claimDraftAttachmentOwner();
@@ -13590,11 +13800,15 @@ export function AgentChatPane({
     linkedIosAttachmentPathsRef.current.delete(attachmentPath);
     linkedAppControlAttachmentPathsRef.current.delete(attachmentPath);
     linkedBuiltInBrowserAttachmentPathsRef.current.delete(attachmentPath);
-    setAttachments((prev) => prev.filter((entry) => entry.path !== attachmentPath));
+    const removedIndex = attachmentsRef.current.findIndex((entry) => entry.path === attachmentPath);
+    const removedId = removedIndex >= 0 ? attachmentDraftIdsRef.current[removedIndex] : undefined;
+    setAttachmentsRenumbered((prev) => prev.filter((entry) => entry.path !== attachmentPath));
+    // Its pre-annotation picture goes with it.
+    if (removedId) clearDraftAttachmentOriginal(removedId);
     setIosElementContextItems((prev) => prev.filter((entry) => getIosContextAttachmentPath(entry) !== attachmentPath));
     setAppControlContextItems((prev) => prev.filter((entry) => getAppControlContextAttachmentPath(entry) !== attachmentPath));
     setBuiltInBrowserContextItems((prev) => prev.filter((entry) => getBuiltInBrowserContextAttachmentPath(entry) !== attachmentPath));
-  }, [setAttachments]);
+  }, [setAttachmentsRenumbered]);
 
   const addContextAttachment = useCallback((attachment: AgentChatContextAttachment) => {
     setContextAttachments((prev) => mergeChatContextAttachments(prev, [attachment]));
@@ -13849,21 +14063,35 @@ export function AgentChatPane({
       ...(clientSendId ? { restoredFor: clientSendId } : {}),
       updatedAt: new Date().toISOString(),
     });
-    window.dispatchEvent(new CustomEvent<UnsentTextRestoredDetail>(UNSENT_TEXT_RESTORED_EVENT, { detail: { storageKey, text: restore.text } }));
+    window.dispatchEvent(new CustomEvent<UnsentTextRestoredDetail>(UNSENT_TEXT_RESTORED_EVENT, {
+      detail: {
+        storageKey,
+        text: restore.text,
+        attachments: restore.attachments,
+        attachmentDraftIds: restore.attachmentDraftIds,
+        contextAttachments: restore.contextAttachments,
+      },
+    }));
   }, [initialNativeControls]);
   useEffect(() => {
     const onRestored = (event: Event) => {
       const detail = (event as CustomEvent<UnsentTextRestoredDetail>).detail;
       if (!paneMountedRef.current || detail?.storageKey !== composerDraftStorageKeyValue) return;
-      if (detail.text) setDraft((current) => (current.trim().length ? current : detail.text));
-      if (detail.attachments?.length) setAttachments((current) => mergeAttachments(current, detail.attachments!));
+      // Words, files and their ids in one step: the words land only in an
+      // empty box, their tokens renumbered for the merged list.
+      mergeRestoredIntoComposer({
+        text: detail.text ?? "",
+        attachments: detail.attachments ?? [],
+        attachmentDraftIds: detail.attachmentDraftIds ?? [],
+        combine: (current, restoredText) => (current.trim().length || !restoredText ? current : restoredText),
+      });
       if (detail.contextAttachments?.length) {
         setContextAttachments((current) => mergeChatContextAttachments(current, detail.contextAttachments!));
       }
     };
     window.addEventListener(UNSENT_TEXT_RESTORED_EVENT, onRestored);
     return () => window.removeEventListener(UNSENT_TEXT_RESTORED_EVENT, onRestored);
-  }, [composerDraftStorageKeyValue, setAttachments, setContextAttachments, setDraft]);
+  }, [composerDraftStorageKeyValue, mergeRestoredIntoComposer, setContextAttachments]);
   useEffect(() => () => {
     const sendsInDoubt = sendsInDoubtRef.current;
     if (!sendsInDoubt.size) return;
@@ -13879,7 +14107,13 @@ export function AgentChatPane({
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (prevDraftKeyRef.current !== undefined) {
-      draftsPerSessionRef.current.set(prevDraftKeyRef.current, composerDraftTextRef.current);
+      // All of the draft being left, not only its words: the composer still
+      // holds it (the render that changed the key changed nothing else yet).
+      const leaving = latestComposerDraftSnapshotRef.current?.snapshot;
+      draftsPerSessionRef.current.set(
+        prevDraftKeyRef.current,
+        leaving ? { ...composerDraftMemoryFromSnapshot(leaving), text: composerDraftTextRef.current } : { text: composerDraftTextRef.current },
+      );
     }
     prevDraftKeyRef.current = companionStateKey;
     // Text typed under the 350 ms write debounce is saved before the read, so
@@ -13893,7 +14127,7 @@ export function AgentChatPane({
       for (const storageKey of composerDraftStorageKeyValues) {
         writeComposerDraftSnapshot(storageKey, saved);
       }
-      draftsPerSessionRef.current.set(companionStateKey, saved.text);
+      draftsPerSessionRef.current.set(companionStateKey, composerDraftMemoryFromSnapshot(saved));
       setMentionLabels(orKeepEmptyRecord(saved.mentionLabels));
       setDraft(saved.text);
       updateSubmittedDraftTextEdit(saved.submittedDraftTextEdit);
@@ -13947,17 +14181,20 @@ export function AgentChatPane({
       setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
       return;
     }
-    const savedText = draftsPerSessionRef.current.get(companionStateKey) ?? "";
-    setMentionLabels(keepEmptyRecord);
-    setDraft(savedText);
+    // No saved draft to read (storage full, or none yet): what this pane last
+    // held for the key, all of it, so the words never come back without the
+    // pictures their tokens name.
+    const remembered = draftsPerSessionRef.current.get(companionStateKey);
+    setMentionLabels(remembered?.mentionLabels ? orKeepEmptyRecord(remembered.mentionLabels) : keepEmptyRecord);
+    setDraft(remembered?.text ?? "");
     updateSubmittedDraftTextEdit(null);
-    draftAttachmentOwnerBindingRef.current = null;
+    draftAttachmentOwnerBindingRef.current = remembered?.attachmentOwnerBinding ?? null;
     restoredComposerRef.current = null;
-    setAttachmentsWithIds([], []);
-    setContextAttachments(keepEmptyArray);
-    setIosElementContextItems(keepEmptyArray);
-    setAppControlContextItems(keepEmptyArray);
-    setBuiltInBrowserContextItems(keepEmptyArray);
+    setAttachmentsWithIds(remembered?.attachments ?? [], remembered?.attachmentDraftIds ?? []);
+    setContextAttachments(remembered?.contextAttachments?.length ? remembered.contextAttachments : keepEmptyArray);
+    setIosElementContextItems(remembered?.iosContextItems?.length ? remembered.iosContextItems : keepEmptyArray);
+    setAppControlContextItems(remembered?.appControlContextItems?.length ? remembered.appControlContextItems : keepEmptyArray);
+    setBuiltInBrowserContextItems(remembered?.builtInBrowserContextItems?.length ? remembered.builtInBrowserContextItems : keepEmptyArray);
     setDraftLaunchTargetId(null);
     clearNewLaneConfig();
     setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
@@ -14176,7 +14413,7 @@ export function AgentChatPane({
       composerDraftHydratingTextRef.current = null;
       if (draft === hydratedText) return;
     }
-    draftsPerSessionRef.current.set(companionStateKey, draft);
+    rememberDraftText(draftsPerSessionRef.current, companionStateKey, draft);
     pendingComposerDraftWriteRef.current = {
       storageKey: composerDraftStorageKeyValue,
       snapshot: snapshotWithDraftText(),
@@ -14528,7 +14765,8 @@ export function AgentChatPane({
   }, [isBoundScopePane, constrainedModelSelectionError, createSessionForLane, laneId]);
 
   const buildDraftLaunchSnapshotForCurrentState = useCallback((): DraftLaunchSnapshot | null => {
-    const draft = draftStore.get();
+    // An upload's placeholder is never words: it never reaches an agent.
+    const draft = stripPendingAttachmentTokens(draftStore.get());
     const text = draft.trim();
     const iosContextSnapshot = [...iosElementContextItems];
     const appControlContextSnapshot = [...appControlContextItems];
@@ -14594,21 +14832,24 @@ export function AgentChatPane({
   ]);
 
   const restoreDraftLaunchSnapshot = useCallback((snapshot: DraftLaunchSnapshot) => {
-    setDraft((current) => {
-      const snapshotDraft = snapshot.draft.trim();
-      const hasCurrentDraft = current.trim().length > 0;
-      let next: string;
-      if (hasCurrentDraft && snapshotDraft && !current.includes(snapshot.draft)) {
-        next = `${current.trimEnd()}\n\n${snapshot.draft}`;
-      } else if (hasCurrentDraft) {
-        next = current;
-      } else {
-        next = snapshot.draft;
-      }
-      draftsPerSessionRef.current.set(companionStateKey, next);
-      return next;
+    mergeRestoredIntoComposer({
+      text: snapshot.draft,
+      attachments: snapshot.attachments,
+      attachmentDraftIds: snapshot.attachmentDraftIds,
+      combine: (current, restoredText) => {
+        const hasCurrentDraft = current.trim().length > 0;
+        let next: string;
+        if (hasCurrentDraft && restoredText.trim() && !current.includes(restoredText)) {
+          next = `${current.trimEnd()}\n\n${restoredText}`;
+        } else if (hasCurrentDraft) {
+          next = current;
+        } else {
+          next = restoredText;
+        }
+        rememberDraftText(draftsPerSessionRef.current, companionStateKey, next);
+        return next;
+      },
     });
-    setAttachments((current) => mergeAttachments(current, snapshot.attachments));
     setContextAttachments((current) => mergeChatContextAttachments(current, snapshot.contextAttachments));
     setIosElementContextItems((current) => mergeComposerItemsById(current, snapshot.iosContextItems));
     setAppControlContextItems((current) => mergeComposerItemsById(current, snapshot.appControlContextItems));
@@ -14628,7 +14869,7 @@ export function AgentChatPane({
         updatedAt: new Date().toISOString(),
       }, { preserveFast: true });
     }
-  }, [applyLaunchConfigToComposer, companionStateKey, draftLaunchConfigScopeKey, setAttachments]);
+  }, [applyLaunchConfigToComposer, companionStateKey, draftLaunchConfigScopeKey, mergeRestoredIntoComposer]);
 
   // A cancelled or deleted new-lane launch hands its prompt back here, merged
   // into whatever is already typed (see `chatLaunchDraftRestore`).
@@ -14640,20 +14881,19 @@ export function AgentChatPane({
       restoreDraftLaunchSnapshot(chatLaunchDraftRestore.draftSnapshot);
       return;
     }
-    const restoredText = chatLaunchDraftRestore.prompt.text;
-    if (restoredText.trim()) {
-      setDraft((current) => {
+    mergeRestoredIntoComposer({
+      text: chatLaunchDraftRestore.prompt.text,
+      attachments: chatLaunchDraftRestore.prompt.attachments,
+      combine: (current, restoredText) => {
+        if (!restoredText.trim()) return current;
         const next = current.trim().length && !current.includes(restoredText)
           ? `${current.trimEnd()}\n\n${restoredText}`
           : current.trim().length ? current : restoredText;
-        draftsPerSessionRef.current.set(companionStateKey, next);
+        rememberDraftText(draftsPerSessionRef.current, companionStateKey, next);
         return next;
-      });
-    }
-    if (chatLaunchDraftRestore.prompt.attachments.length) {
-      setAttachments((current) => mergeAttachments(current, chatLaunchDraftRestore.prompt.attachments));
-    }
-  }, [chatLaunchDraftRestore, companionStateKey, restoreDraftLaunchSnapshot, setAttachments]);
+      },
+    });
+  }, [chatLaunchDraftRestore, companionStateKey, mergeRestoredIntoComposer, restoreDraftLaunchSnapshot]);
 
   const patchDraftLaunchJob = useCallback((jobId: string, patch: Partial<DraftLaunchJob>) => {
     setDraftLaunchJobs((current) => pruneDraftLaunchJobs(current.map((job) => (
@@ -14763,8 +15003,6 @@ export function AgentChatPane({
   // instance is mounted.
   const clearDraftLaunchComposer = useCallback((snapshot: DraftLaunchSnapshot) => {
     const clearSubmittedContent = (saved: ComposerDraftStorageSnapshot): ComposerDraftStorageSnapshot => {
-      const text = clearSubmittedDraftText(saved.text, snapshot.draft, saved.submittedDraftTextEdit);
-      const clearText = text !== saved.text;
       const attachmentResult = removeSubmittedDraftItemsById(
         saved.attachments,
         saved.attachmentDraftIds,
@@ -14772,6 +15010,15 @@ export function AgentChatPane({
         snapshot.attachmentDraftIds ?? [],
         sameStoredDraftItem,
       );
+      // The words left keep pointing at their own files once the sent ones go.
+      const text = renumberAttachmentTokensByIds(
+        clearSubmittedDraftText(saved.text, snapshot.draft, saved.submittedDraftTextEdit),
+        saved.attachments,
+        saved.attachmentDraftIds,
+        attachmentResult.items,
+        attachmentResult.ids,
+      );
+      const clearText = text !== saved.text;
       const consumesSubmittedTextEdit = saved.submittedDraftTextEdit?.submittedText === snapshot.draft;
       const attachments = attachmentResult.items;
       const contextAttachments = removeSubmittedDraftItems(
@@ -14849,7 +15096,7 @@ export function AgentChatPane({
     setDraft((current) => {
       const next = clearSubmittedDraftText(current, snapshot.draft, submittedTextEdit);
       if (next === current) return current;
-      draftsPerSessionRef.current.set(companionStateKey, next);
+      rememberDraftText(draftsPerSessionRef.current, companionStateKey, next);
       return next;
     });
     updateSubmittedDraftTextEdit(null);
@@ -14860,12 +15107,12 @@ export function AgentChatPane({
       snapshot.attachmentDraftIds ?? [],
       sameStoredDraftItem,
     );
-    setAttachments(liveAttachmentResult.items);
+    setAttachmentsRenumbered(liveAttachmentResult.items);
     setContextAttachments((current) => removeSubmittedDraftItems(current, snapshot.contextAttachments, sameStoredDraftItem));
     setIosElementContextItems((current) => removeSubmittedDraftItems(current, snapshot.iosContextItems, sameStoredDraftItem));
     setAppControlContextItems((current) => removeSubmittedDraftItems(current, snapshot.appControlContextItems, sameStoredDraftItem));
     setBuiltInBrowserContextItems((current) => removeSubmittedDraftItems(current, snapshot.builtInBrowserContextItems, sameStoredDraftItem));
-  }, [companionStateKey, composerDraftStorageKeyValues, initialNativeControls, setAttachments, updateSubmittedDraftTextEdit]);
+  }, [companionStateKey, composerDraftStorageKeyValues, initialNativeControls, setAttachmentsRenumbered, updateSubmittedDraftTextEdit]);
 
   // A CLI launch has no thread until the session exists. The prompt stays in
   // the composer through fetch and checkout, and leaves once the session is
@@ -17401,7 +17648,7 @@ export function AgentChatPane({
   const crossMachineRouteInFlightRef = useRef(false);
   const draftValueRef = liveDraftRef;
   const sendToContinuedChat = useCallback(async (): Promise<boolean> => {
-    const draft = draftStore.get();
+    const draft = stripPendingAttachmentTokens(draftStore.get());
     const continuation = crossMachineSendsElsewhere(selectedSession?.crossMachineHandoff);
     const text = draft.trim();
     const contextCount = contextAttachments.length
@@ -17701,7 +17948,7 @@ export function AgentChatPane({
   const sendThroughCloudQueue = useCallback(async (chat: { machineKey: string; chatId: string }): Promise<"sent" | "refused" | "unsupported"> => {
     const send = window.ade?.cloud?.sendChatMessage;
     if (!send) return "unsupported";
-    const sentDraft = draftStore.get();
+    const sentDraft = stripPendingAttachmentTokens(draftStore.get());
     const text = sentDraft.trim();
     if (attachments.length > 0 || contextAttachments.length > 0) {
       setError({ message: `Files can't go with this message while the chat moves to a new ${BRAND.CLOUD_NAME} computer. Send the text first, then the files once it is up.`, kind: "hint" });
@@ -17824,7 +18071,8 @@ export function AgentChatPane({
     // Logged only for a plain send to a chat (`chatSendTiming.ts`); other branches drop it.
     const sendTiming = beginChatSendTiming();
     if (queueSendUntilProjectOpens(activeTurnDispatchMode)) return;
-    const draft = draftStore.get();
+    // An upload's placeholder is never words: it never reaches an agent.
+    const draft = stripPendingAttachmentTokens(draftStore.get());
     // A turn is about to run against this worktree — surface the branch-drift
     // strip if HEAD has wandered off the lane's branch. No-op when it hasn't.
     // The lane is the composer's effective launch target, not the pane's: a
@@ -17960,8 +18208,11 @@ export function AgentChatPane({
       const draftStorageKeyAtQueue = composerDraftStorageKeyRef.current;
       const putBackQueued = (putBack: { text?: string; attachments?: AgentChatFileRef[]; contextAttachments: AgentChatContextAttachment[] }) => {
         if (paneMountedRef.current && composerDraftStorageKeyRef.current === draftStorageKeyAtQueue) {
-          if (putBack.text) setDraft((current) => (current.trim().length ? current : putBack.text!));
-          if (putBack.attachments?.length) setAttachments((current) => mergeAttachments(current, putBack.attachments!));
+          mergeRestoredIntoComposer({
+            text: putBack.text ?? "",
+            attachments: putBack.attachments ?? [],
+            combine: (current, restoredText) => (current.trim().length || !restoredText ? current : restoredText),
+          });
           setContextAttachments((current) => mergeChatContextAttachments(current, putBack.contextAttachments));
           return;
         }
@@ -17978,7 +18229,13 @@ export function AgentChatPane({
         // A pane opened on that chat since then already read its draft: it
         // merges these in, so its next save does not write them away.
         window.dispatchEvent(new CustomEvent<UnsentTextRestoredDetail>(UNSENT_TEXT_RESTORED_EVENT, {
-          detail: { storageKey: draftStorageKeyAtQueue, ...putBack, text: putBack.text ?? "" },
+          detail: {
+            storageKey: draftStorageKeyAtQueue,
+            text: putBack.text ?? "",
+            attachments: putBack.attachments ?? [],
+            attachmentDraftIds: [],
+            contextAttachments: putBack.contextAttachments,
+          },
         }));
       };
       setError(null);
@@ -18748,6 +19005,7 @@ export function AgentChatPane({
           })) {
             try { window.localStorage.removeItem(key); } catch { /* storage unavailable */ }
           }
+          draftsPerSessionRef.current.delete(personalDraftKey);
         }
         setOptimisticIfAllowed(sessionId);
       }
@@ -18974,7 +19232,7 @@ export function AgentChatPane({
         // send succeeded, and surface a brief inline notice. Returning null keeps
         // the caller from dispatching a message that was never accepted.
         setDraft((current) => (current.trim().length ? current : draftSnapshot));
-        setAttachments((current) => (current.length ? current : attachmentsSnapshot));
+        if (!attachmentsRef.current.length) setAttachmentsWithIds(attachmentsSnapshot, attachmentDraftIdsAtSend);
         setContextAttachments((current) => (current.length ? current : contextAttachmentsSnapshot));
         setIosElementContextItems((current) => (current.length ? current : iosContextSnapshot));
         setAppControlContextItems((current) => (current.length ? current : appControlContextSnapshot));
@@ -19114,7 +19372,7 @@ export function AgentChatPane({
               return;
             }
             setDraft(draftSnapshot);
-            setAttachments((current) => (current.length ? current : attachmentsSnapshot));
+            if (!attachmentsRef.current.length) setAttachmentsWithIds(attachmentsSnapshot, attachmentDraftIdsAtSend);
             setContextAttachments((current) => (current.length ? current : contextAttachmentsSnapshot));
             setError({
               message: "Message not sent. It is back in the composer.",
@@ -19143,7 +19401,7 @@ export function AgentChatPane({
       if (!submittingChatOpen && !arrivedAnyway) putUnsentSendInSavedDraft(draftStorageKeyAtSend, unsentRestoreAtSend, handedOff?.clientSendId);
       if (submittingChatOpen && !arrivedAnyway) {
         setDraft((current) => (current.trim().length ? current : draftSnapshot));
-        setAttachments((current) => (current.length ? current : attachmentsSnapshot));
+        if (!attachmentsRef.current.length) setAttachmentsWithIds(attachmentsSnapshot, attachmentDraftIdsAtSend);
         setContextAttachments((current) => (current.length ? current : contextAttachmentsSnapshot));
         setIosElementContextItems((current) => (current.length ? current : iosContextSnapshot));
         setAppControlContextItems((current) => (current.length ? current : appControlContextSnapshot));
@@ -19242,6 +19500,8 @@ export function AgentChatPane({
     selectedSessionModelId,
     setOptimisticOutgoingMessageSynced,
     setAttachments,
+    setAttachmentsWithIds,
+    mergeRestoredIntoComposer,
     sessionProvider,
     cursorRuntime,
     touchSession,
@@ -21613,7 +21873,8 @@ export function AgentChatPane({
     scopeKey: composerDraftStorageKeyValue,
     scopeReady: draftMachineSelectionReconciled,
     attachments,
-    setAttachments,
+    setAttachments: setAttachmentsRenumbered,
+    replaceAttachmentPaths,
     attachmentOwnerBindingRef: draftAttachmentOwnerBindingRef,
     getLinkedVisualAttachmentPaths: getLinkedDraftVisualAttachmentPaths,
     visualContextCount:
@@ -21751,6 +22012,132 @@ export function AgentChatPane({
   const listRetryProviderFailure = useLatestCallback(handleListRetryProviderFailure);
   const listCancelQueuedMessage = useLatestCallback(cancelQueuedMessageFromReceipt);
   const listRestoreCancelledQueue = useLatestCallback(restoreCancelledQueue);
+
+  // ── Annotating an attached image ──
+  //
+  // Saving an annotation stages the flattened picture on the chat's machine
+  // (by its pin, held on this device while a DAEX Cloud computer rests, the
+  // same way a paste is) and puts it over the same attachment: same draft id,
+  // same spot in the list, so its chip and its `[Image #k]` token stay where
+  // they are. The picture from before the first annotation is kept by the
+  // draft id (`draftAttachmentOriginal`), so "Revert to original" works after
+  // any number of annotations and after a machine switch.
+  const findAnnotationTarget = (target: ChatAttachmentAnnotateTarget) => {
+    const list = attachmentsRef.current;
+    const ids = attachmentDraftIdsRef.current;
+    let index = target.id ? ids.indexOf(target.id) : -1;
+    if (index < 0) index = list.findIndex((attachment) => attachment.path === target.path);
+    const attachment = index >= 0 ? list[index] : undefined;
+    const id = index >= 0 ? ids[index] : undefined;
+    // An attached image file; a linked picture (`image-url`) is not a file to draw on.
+    return attachment?.type === "image" && id ? { attachment, id } : null;
+  };
+  const readAnnotationOriginal = async (attachment: AgentChatFileRef): Promise<{ kind: "bytes"; data: string; filename: string }> => {
+    const filename = attachment.path.split(/[\/]/).pop() || "image.png";
+    const source = draftAttachmentSource(attachment.path);
+    if (source?.kind === "bytes") return { kind: "bytes", data: source.data, filename: source.filename };
+    if (isHeldAttachmentPath(attachment.path)) {
+      const held = await hydrateHeldAttachment(attachment.path);
+      if (held) return { kind: "bytes", data: held.data, filename: held.filename };
+    }
+    // Read back from the machine the file is on.
+    const { dataUrl } = await readAttachmentImageDataUrl(
+      attachment.path,
+      attachmentMachine(attachment.path) ?? activeComposerRuntimeBinding,
+    );
+    return { kind: "bytes", data: stripDataUrlPrefix(dataUrl), filename };
+  };
+  const stageAnnotationBytes = async (result: { data: string; filename: string; mimeType: string }): Promise<string> => {
+    const binding = activeComposerRuntimeBinding;
+    const pin = chatApiPin(binding, isBoundScopePaneRef.current);
+    const holdOnDevice = chatComputerRestingRef.current && Boolean(selectedSessionIdRef.current);
+    const bytes = base64ToBytes(result.data);
+    // The probe is a read of the chat's machine: a resting computer is not asked.
+    const mode = holdOnDevice
+      ? CONSERVATIVE_ATTACHMENT_STAGING_MODE
+      : await readAttachmentStagingMode(pin, agentChatApiRef.current);
+    const plan = planAttachmentStaging({ mode, sourcePath: null, requiresByteConversion: false });
+    const rejection = attachmentPlanRejection(plan, result.filename, bytes.byteLength);
+    if (rejection) throw new Error(rejection);
+    const staged = await stageAttachmentBytesFromFile({
+      file: new File([bytes], result.filename, { type: result.mimeType || "image/png" }),
+      filename: result.filename,
+      requiresHeicConversion: false,
+      pin,
+      api: agentChatApiRef.current,
+      holdOnDevice,
+    });
+    // The bytes go with the draft on a machine switch, and draw its preview.
+    rememberDraftAttachmentSource(staged.path, { kind: "bytes", data: result.data, filename: result.filename });
+    rememberAttachmentMachine(staged.path, binding);
+    return staged.path;
+  };
+  /** Puts the staged picture over the attachment `id`, wherever it is now. */
+  const putAnnotatedPath = (id: string, newPath: string) => {
+    const list = attachmentsRef.current;
+    const ids = attachmentDraftIdsRef.current;
+    const index = ids.indexOf(id);
+    const current = index >= 0 ? list[index] : undefined;
+    if (!current) {
+      // Taken out of the box while the picture saved: nothing to put it on.
+      if (isHeldAttachmentPath(newPath)) releaseHeldAttachments([newPath]);
+      return;
+    }
+    const oldPath = current.path;
+    if (oldPath === newPath) return;
+    setAttachmentsWithIds(list.map((attachment, at) => (at === index ? { ...attachment, path: newPath } : attachment)), ids);
+    // A selected element's picture is this attachment: the selection follows it.
+    const retarget = <T extends { metadata?: Record<string, unknown> | null }>(items: T[]): T[] => {
+      let changed = false;
+      const next = items.map((item) => {
+        if (item.metadata?.attachmentPath !== oldPath) return item;
+        changed = true;
+        return { ...item, metadata: { ...item.metadata, attachmentPath: newPath } };
+      });
+      return changed ? next : items;
+    };
+    setIosElementContextItems(retarget);
+    setAppControlContextItems(retarget);
+    setBuiltInBrowserContextItems(retarget);
+    for (const linked of [linkedIosAttachmentPathsRef.current, linkedAppControlAttachmentPathsRef.current, linkedBuiltInBrowserAttachmentPathsRef.current]) {
+      if (!linked.delete(oldPath)) continue;
+      linked.add(newPath);
+    }
+    if (isHeldAttachmentPath(oldPath)) releaseHeldAttachments([oldPath]);
+  };
+  const handleAnnotateAttachment = useLatestCallback(async (target: ChatAttachmentAnnotateTarget, result: ChatAttachmentAnnotateResult) => {
+    const found = findAnnotationTarget(target);
+    if (!found) throw new Error("That image isn't attached anymore.");
+    if (result.reverted) {
+      const newPath = await stageAnnotationBytes(result);
+      putAnnotatedPath(found.id, newPath);
+      return;
+    }
+    // The picture before the first annotation, read once and kept by id.
+    if (!draftAttachmentOriginal(found.id)) {
+      rememberDraftAttachmentOriginal(found.id, await readAnnotationOriginal(found.attachment));
+    }
+    const newPath = await stageAnnotationBytes(result);
+    putAnnotatedPath(found.id, newPath);
+  });
+  const handleRevertAttachmentAnnotation = useLatestCallback(async (target: ChatAttachmentAnnotateTarget) => {
+    const found = findAnnotationTarget(target);
+    if (!found) throw new Error("That image isn't attached anymore.");
+    const original = draftAttachmentOriginal(found.id);
+    if (!original) throw new Error("The original picture isn't kept anymore. Remove the image and attach it again.");
+    const newPath = await stageAnnotationBytes({
+      data: original.data,
+      filename: original.filename,
+      mimeType: draftAttachmentImageMimeType(original.filename),
+    });
+    putAnnotatedPath(found.id, newPath);
+    // Back to where it started: the next annotation reads this picture again.
+    clearDraftAttachmentOriginal(found.id);
+  });
+  const canRevertAttachmentAnnotation = useLatestCallback((target: ChatAttachmentAnnotateTarget): boolean => {
+    const found = findAnnotationTarget(target);
+    return Boolean(found && draftAttachmentOriginal(found.id));
+  });
 
   /**
    * The shells attached to this chat, for the actions pane's Shells section.
@@ -23560,6 +23947,10 @@ export function AgentChatPane({
             promptHistory={promptHistory}
             onPromptHistoryNavigate={handlePromptHistoryNavigate}
             attachments={attachments}
+            attachmentDraftIds={attachmentDraftIds}
+            onAnnotateAttachment={handleAnnotateAttachment}
+            onRevertAttachmentAnnotation={handleRevertAttachmentAnnotation}
+            canRevertAttachmentAnnotation={canRevertAttachmentAnnotation}
             composerMachineBinding={composerMachineBinding}
             composerMachineLabel={launchRunsOnAdeCloud ? ADE_CLOUD_NAME : null}
             machineChipAction={machineChipAction}
@@ -23772,30 +24163,38 @@ export function AgentChatPane({
                   ...current,
                   [sessionId]: (current[sessionId] ?? []).filter((entry) => entry.steerId !== steerId),
                 }));
-                const restoredText = draftSnapshot.text.trim().length
-                  ? `${draftSnapshot.text.trimEnd()}\n\n${text}`
-                  : text;
                 const restoredAttachments = mergeAttachments(draftSnapshot.attachments, queuedAttachments);
+                // The queued words number the queued files; in the draft they
+                // follow the files already there.
+                const queuedText = renumberAttachmentTokens(text, queuedAttachments, restoredAttachments);
+                const restoredText = draftSnapshot.text.trim().length
+                  ? `${draftSnapshot.text.trimEnd()}\n\n${queuedText}`
+                  : queuedText;
+                const draftIdByPath = new Map(draftSnapshot.attachments.map((attachment, index) => [attachment.path, draftSnapshot.attachmentDraftIds[index]]));
                 const restoredContextAttachments = mergeChatContextAttachments(
                   draftSnapshot.contextAttachments,
                   queuedContextAttachments,
                 );
-                draftsPerSessionRef.current.set(draftKey, restoredText);
+                rememberDraftText(draftsPerSessionRef.current, draftKey, restoredText);
                 writeComposerDraftSnapshot(draftStorageKey, {
                   ...draftSnapshot,
                   text: restoredText,
                   attachments: restoredAttachments,
+                  attachmentDraftIds: restoredAttachments.map((attachment) => draftIdByPath.get(attachment.path) ?? createDraftAttachmentId()),
                   contextAttachments: restoredContextAttachments,
                   updatedAt: new Date().toISOString(),
                 });
                 clearPromptSuggestionForSession(sessionId);
                 if (selectedSessionIdRef.current !== sessionId) return;
-                setDraft((current) => {
-                  const next = current.trim().length ? `${current.trimEnd()}\n\n${text}` : text;
-                  draftsPerSessionRef.current.set(draftKey, next);
-                  return next;
+                mergeRestoredIntoComposer({
+                  text,
+                  attachments: queuedAttachments,
+                  combine: (current, restored) => {
+                    const next = current.trim().length ? `${current.trimEnd()}\n\n${restored}` : restored;
+                    rememberDraftText(draftsPerSessionRef.current, draftKey, next);
+                    return next;
+                  },
                 });
-                setAttachments((current) => mergeAttachments(current, queuedAttachments));
                 setContextAttachments((current) => mergeChatContextAttachments(current, queuedContextAttachments));
               }).catch((error: unknown) => {
                 if (isSteerNoLongerQueuedError(error)) {
@@ -23889,7 +24288,7 @@ export function AgentChatPane({
             onParallelChatModeChange={(enabled) => {
               if (enabled && attachments.length > PARALLEL_CHAT_MAX_ATTACHMENTS) {
                 setError({ message: `Parallel mode supports up to ${PARALLEL_CHAT_MAX_ATTACHMENTS} attachments. ${attachments.length - PARALLEL_CHAT_MAX_ATTACHMENTS} attachment(s) were removed.`, kind: "hint" });
-                setAttachments((prev) => prev.slice(0, PARALLEL_CHAT_MAX_ATTACHMENTS));
+                setAttachmentsRenumbered((prev) => prev.slice(0, PARALLEL_CHAT_MAX_ATTACHMENTS));
               }
               setParallelChatMode(enabled);
               if (enabled) {

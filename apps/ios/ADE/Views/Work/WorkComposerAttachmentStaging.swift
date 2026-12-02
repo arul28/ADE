@@ -129,9 +129,66 @@ func workStableFileToken(_ key: String) -> String {
 }
 
 /// The one signature that says "these attachments changed in a way worth
-/// persisting": identity plus readiness, nothing about bytes.
+/// persisting": identity, readiness and the bytes' revision (an annotation
+/// replaces the bytes under the same id), never the bytes themselves.
 func workChatAttachmentSignature(_ attachments: [WorkChatInputAttachment]) -> String {
-  attachments.map { "\($0.id.uuidString):\($0.isReady ? 1 : 0)" }.joined(separator: ",")
+  attachments.map { "\($0.id.uuidString):\($0.isReady ? 1 : 0):\($0.revision)" }.joined(separator: ",")
+}
+
+/// A stable token for a byte payload, so the draft cache can name a file by
+/// its content and skip rewriting bytes it already holds.
+func workStableDataToken(_ data: Data) -> String {
+  SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
+}
+
+extension WorkComposerDraftStore.AttachmentOrdinals {
+  /// The numbering `list` gives its tokens: the composer's rule (images count
+  /// among images, everything else among files, the limit notice not at all).
+  init(numbering list: [WorkChatInputAttachment]) {
+    var image: [String] = []
+    var file: [String] = []
+    for attachment in list where !workChatInputAttachmentIsLimitNotice(attachment) {
+      if attachment.kind == .image {
+        image.append(attachment.id.uuidString)
+      } else {
+        file.append(attachment.id.uuidString)
+      }
+    }
+    self.init(image: image, file: file)
+  }
+}
+
+extension WorkAttachmentTokenGrammar {
+  /// Moves every `[Image #k]` / `[File #k: name]` in `text` from the numbering
+  /// it was written against (`previous`) to the one `next` gives — the Swift
+  /// twin of desktop's `renumberAttachmentTokens`, matched by stable id rather
+  /// than path. A token follows its attachment to its new number; a token
+  /// whose attachment is gone is dropped; a token that named nothing before
+  /// is left as it was.
+  @MainActor
+  static func renumbered(
+    _ text: String,
+    from previous: WorkComposerDraftStore.AttachmentOrdinals,
+    to next: [WorkChatInputAttachment]
+  ) -> String {
+    let ns = text as NSString
+    let found = Self.tokens(in: ns)
+    guard !found.isEmpty else { return text }
+    let numbers = WorkComposerPillEngine.attachmentNumbers(
+      next.filter { !workChatInputAttachmentIsLimitNotice($0) }
+    )
+    var out = ""
+    var cursor = 0
+    for token in found {
+      guard let id = previous.id(for: token) else { continue }
+      out += ns.substring(with: NSRange(location: cursor, length: token.range.location - cursor))
+      if let uuid = UUID(uuidString: id), let number = numbers[uuid] {
+        out += number.token
+      }
+      cursor = NSMaxRange(token.range)
+    }
+    return out + ns.substring(from: cursor)
+  }
 }
 
 // MARK: - Upload on attach
@@ -228,11 +285,18 @@ private final class WorkDeadlineBox<T> {
   }
 }
 
-/// Writes one composer's staged attachments under a draft key: host refs for
-/// everything already uploaded, purgeable cached bytes for everything else.
-/// A tile whose background upload failed keeps its bytes too, so leaving the
-/// chat does not lose it; it comes back failed, with its retry, and still
-/// rides no send until that retry lands.
+/// Writes one composer's staged attachments under a draft key, in tray order
+/// and by stable id: host refs for everything already uploaded, purgeable
+/// cached bytes for everything else. A tile whose background upload failed
+/// keeps its bytes too, so leaving the chat does not lose it; it comes back
+/// failed, with its retry, and still rides no send until that retry lands.
+/// An uploaded tile that still has its bytes keeps a cached copy as well
+/// (after the un-uploaded ones, within the cache's caps), so a ref the host
+/// has since lost comes back from this phone under the same id.
+///
+/// `numbering` is the list the text's tokens were numbered against (the whole
+/// tray); it defaults to `attachments`. `text`, when given, is written in the
+/// same store write, so text and numbering are one snapshot.
 ///
 /// Shared by the in-chat composer's autosave and by its send path, which has to
 /// write the outgoing set BEFORE it clears the tray — a send that never
@@ -240,21 +304,148 @@ private final class WorkDeadlineBox<T> {
 @MainActor
 func workChatPersistComposerAttachments(
   _ attachments: [WorkChatInputAttachment],
+  numberedAs numbering: [WorkChatInputAttachment]? = nil,
+  text: String? = nil,
   for key: String
 ) {
   guard !key.isEmpty else { return }
   let uploads = WorkComposerAttachmentUploads.shared
   var refs: [AgentChatFileRef] = []
+  var refIds: [String] = []
+  var order: [String] = []
   var unsaved: [WorkChatInputAttachment] = []
+  var backups: [WorkChatInputAttachment] = []
   for attachment in attachments where attachment.isReady || attachment.isUploadFailed {
+    guard order.count < workChatInputAttachmentLimit else { break }
+    order.append(attachment.id.uuidString)
     if let ref = attachment.hostRef ?? uploads.ref(for: attachment.id) {
       refs.append(ref)
+      refIds.append(attachment.id.uuidString)
+      if attachment.uploadData != nil { backups.append(attachment) }
     } else {
       unsaved.append(attachment)
     }
   }
-  let localFiles = WorkComposerDraftAttachmentCache.write(unsaved, for: key)
-  WorkComposerDraftStore.saveAttachments(refs, owner: nil, localFiles: localFiles, for: key)
+  let localFiles = WorkComposerDraftAttachmentCache.write(unsaved + backups, for: key)
+  WorkComposerDraftStore.saveDraft(
+    text: text,
+    attachments: refs,
+    attachmentIds: refIds,
+    owner: nil,
+    localFiles: localFiles,
+    orderedIds: order,
+    ordinals: WorkComposerDraftStore.AttachmentOrdinals(numbering: numbering ?? attachments),
+    for: key
+  )
+}
+
+/// What a per-slot draft restore produced.
+struct WorkChatDraftAttachmentRestore {
+  /// Restored tiles, in the saved order, each under its saved id.
+  var attachments: [WorkChatInputAttachment]
+  /// The numbering the saved text was written against. Nil for an entry
+  /// written before numbering was saved; its text is then left as it was.
+  var savedOrdinals: WorkComposerDraftStore.AttachmentOrdinals?
+  /// Slots whose host ref failed and whose cached copy came back instead.
+  var fellBackIds: [UUID] = []
+  /// Slots neither the host nor the cache could bring back.
+  var droppedIds: [UUID] = []
+
+  /// `text` with its tokens moved to the numbering `list` gives (the restored
+  /// tiles, plus anything the composer gained meanwhile after them).
+  @MainActor
+  func renumberedText(_ text: String, against list: [WorkChatInputAttachment]? = nil) -> String {
+    guard let savedOrdinals else { return text }
+    return WorkAttachmentTokenGrammar.renumbered(text, from: savedOrdinals, to: list ?? attachments)
+  }
+}
+
+/// One saved attachment slot: its stable id and every copy of it the entry
+/// holds.
+struct WorkChatDraftAttachmentSlot: Equatable {
+  let id: UUID
+  var ref: AgentChatFileRef?
+  var localFile: WorkComposerDraftAttachmentCache.StoredFile?
+}
+
+extension WorkComposerDraftStore.Entry {
+  /// Every saved slot, in tray order. An entry written before slot order
+  /// existed keeps the order restore always used: refs, then cache-only files.
+  var orderedAttachmentSlots: [WorkChatDraftAttachmentSlot] {
+    var refsById: [UUID: AgentChatFileRef] = [:]
+    var refSlots: [WorkChatDraftAttachmentSlot] = []
+    for (index, ref) in attachments.enumerated() {
+      let saved = index < attachmentIds.count ? UUID(uuidString: attachmentIds[index]) : nil
+      let id = saved ?? UUID()
+      refsById[id] = ref
+      refSlots.append(WorkChatDraftAttachmentSlot(id: id, ref: ref))
+    }
+    var localById: [UUID: WorkComposerDraftAttachmentCache.StoredFile] = [:]
+    var localSlots: [WorkChatDraftAttachmentSlot] = []
+    for file in localFiles {
+      let id = file.id ?? UUID()
+      guard localById[id] == nil else { continue }
+      localById[id] = file
+      localSlots.append(WorkChatDraftAttachmentSlot(id: id, localFile: file))
+    }
+
+    var slots: [WorkChatDraftAttachmentSlot] = []
+    var placed = Set<UUID>()
+    for raw in attachmentOrder {
+      guard let id = UUID(uuidString: raw), !placed.contains(id) else { continue }
+      guard refsById[id] != nil || localById[id] != nil else {
+        // Named in the order but saved nowhere (the cache dropped it over its
+        // caps): still a slot, so restore drops it and renumbers around it.
+        placed.insert(id)
+        slots.append(WorkChatDraftAttachmentSlot(id: id))
+        continue
+      }
+      placed.insert(id)
+      slots.append(WorkChatDraftAttachmentSlot(id: id, ref: refsById[id], localFile: localById[id]))
+    }
+    // Legacy entries (no order), plus anything the order somehow missed.
+    for slot in refSlots where !placed.contains(slot.id) {
+      placed.insert(slot.id)
+      slots.append(WorkChatDraftAttachmentSlot(id: slot.id, ref: slot.ref, localFile: localById[slot.id]))
+    }
+    for slot in localSlots where !placed.contains(slot.id) {
+      placed.insert(slot.id)
+      slots.append(slot)
+    }
+    return slots
+  }
+}
+
+/// Restores a saved draft's attachments one slot at a time, in saved order.
+///
+/// Each slot tries its host ref first. One ref failing (offline, a host that
+/// cleaned its temp folder, a different computer) costs only that slot: it
+/// comes back from its own cached copy by id, or is dropped. A restore used to
+/// treat the refs as all-or-nothing, so one lost ref threw every ref away and
+/// the cache came back unordered — shifting every `[Image #k]` in the text.
+///
+/// `resolveRef` must return the attachment under the id it is given.
+@MainActor
+func workChatRestoreDraftAttachments(
+  _ entry: WorkComposerDraftStore.Entry,
+  for key: String,
+  resolveRef: (AgentChatFileRef, UUID) async throws -> WorkChatInputAttachment
+) async -> WorkChatDraftAttachmentRestore {
+  var result = WorkChatDraftAttachmentRestore(attachments: [], savedOrdinals: entry.attachmentOrdinals)
+  for slot in entry.orderedAttachmentSlots {
+    if let ref = slot.ref, let resolved = try? await resolveRef(ref, slot.id), resolved.id == slot.id {
+      result.attachments.append(resolved)
+      continue
+    }
+    if let file = slot.localFile,
+       let cached = WorkComposerDraftAttachmentCache.read([file], for: key).first {
+      result.attachments.append(cached)
+      if slot.ref != nil { result.fellBackIds.append(slot.id) }
+      continue
+    }
+    result.droppedIds.append(slot.id)
+  }
+  return result
 }
 
 /// Tracks the host upload that starts the moment an attachment becomes `.ready`,
@@ -287,6 +478,10 @@ final class WorkComposerAttachmentUploads {
     var abandoned: Bool
     var settled: Bool
     var startedAt: Date
+    /// Which upload this entry tracks. An annotation releases an id and starts
+    /// a new upload under the SAME id; the released upload's completion must
+    /// not write its stale ref (or its cancellation) over the new entry.
+    var generation = UUID()
   }
 
   private static let maxEntries = 40
@@ -357,20 +552,32 @@ final class WorkComposerAttachmentUploads {
     let task = Task { @MainActor () throws -> AgentChatFileRef in
       try await upload()
     }
+    let generation = UUID()
     insert(
       id,
-      Entry(task: task, ref: nil, failure: nil, abandoned: false, settled: false, startedAt: Date())
+      Entry(
+        task: task,
+        ref: nil,
+        failure: nil,
+        abandoned: false,
+        settled: false,
+        startedAt: Date(),
+        generation: generation
+      )
     )
     Task { @MainActor in
       do {
         let ref = try await task.value
+        guard entries[id]?.generation == generation else { return }
         entries[id]?.abandoned = false
         entries[id]?.settled = true
         entries[id]?.ref = ref
       } catch is CancellationError {
+        guard entries[id]?.generation == generation else { return }
         entries[id] = nil
         order.removeAll { $0 == id }
       } catch {
+        guard entries[id]?.generation == generation else { return }
         // A failed upload is not fatal: the send path retries inline, and the
         // draft falls back to the on-disk byte cache.
         entries[id]?.abandoned = false
@@ -564,30 +771,42 @@ enum WorkComposerDraftAttachmentCache {
     }
   }
 
+  /// Writes the set and drops every other file under the key. A file is named
+  /// by its attachment id and a digest of its bytes, so a re-persist of bytes
+  /// already on disk (an upload landing, a tray change elsewhere) rewrites
+  /// nothing, and an annotation under the same id gets a new file.
   @discardableResult
   static func write(_ attachments: [WorkChatInputAttachment], for draftKey: String) -> [StoredFile] {
     guard let directory = directory(for: draftKey) else { return [] }
-    purge(draftKey)
+    guard !attachments.isEmpty else {
+      purge(draftKey)
+      return []
+    }
     var stored: [StoredFile] = []
+    var kept = Set<String>()
     var totalBytes = 0
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     } catch {
       return []
     }
-    for attachment in attachments.prefix(maxFilesPerKey) {
+    for attachment in attachments where stored.count < maxFilesPerKey {
       guard let data = attachment.uploadData else { continue }
       // `continue`, not `break`: one oversized attachment must not also strand
       // every smaller one behind it. The bytes that do not fit are still lost
       // on leave — this tier is a best-effort cache the OS may reclaim — but
       // the ones that fit are kept.
       guard totalBytes + data.count <= maxBytesPerKey else { continue }
-      let name = UUID().uuidString
-      do {
-        try data.write(to: directory.appendingPathComponent(name), options: .atomic)
-      } catch {
-        continue
+      let name = "\(attachment.id.uuidString)-\(workStableDataToken(data))"
+      let url = directory.appendingPathComponent(name)
+      if !FileManager.default.fileExists(atPath: url.path) {
+        do {
+          try data.write(to: url, options: .atomic)
+        } catch {
+          continue
+        }
       }
+      kept.insert(name)
       totalBytes += data.count
       stored.append(StoredFile(
         id: attachment.id,
@@ -597,6 +816,11 @@ enum WorkComposerDraftAttachmentCache {
         kind: attachment.kind.rawValue,
         uploadFailed: attachment.isUploadFailed ? true : nil
       ))
+    }
+    if let existing = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
+      for name in existing where !kept.contains(name) {
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+      }
     }
     return stored
   }

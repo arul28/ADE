@@ -3295,7 +3295,9 @@ final class WorkComposerPillEngine {
   private var lastAttachmentSignature = ""
   private var knownAttachmentPillIds: Set<UUID> = []
   private var chipifyAfterPaste = false
-  private var thumbnails: [UUID: UIImage] = [:]
+  /// Keyed by id, tagged with the revision it was drawn from: an annotation
+  /// replaces the bytes under the same id, and its pill must show the new ones.
+  private var thumbnails: [UUID: (revision: Int, image: UIImage)] = [:]
   private var pastedLineCounts: [UUID: Int] = [:]
 
   var font: UIFont { workComposerBodyFont() }
@@ -3353,7 +3355,7 @@ final class WorkComposerPillEngine {
       case .failed: state = "f"
       case .uploadFailed: state = "u"
       }
-      return "\(attachment.id.uuidString):\(state):\(attachment.image == nil ? 0 : 1):\(attachment.filename)"
+      return "\(attachment.id.uuidString):\(state):\(attachment.image == nil ? 0 : 1):\(attachment.revision):\(attachment.filename)"
     }.joined(separator: ",")
   }
 
@@ -3529,10 +3531,10 @@ final class WorkComposerPillEngine {
   }
 
   private func thumbnail(for attachment: WorkChatInputAttachment) -> UIImage? {
-    if let cached = thumbnails[attachment.id] { return cached }
+    if let cached = thumbnails[attachment.id], cached.revision == attachment.revision { return cached.image }
     guard let image = attachment.image else { return nil }
     let thumbnail = WorkComposerPillRenderer.thumbnail(image)
-    thumbnails[attachment.id] = thumbnail
+    thumbnails[attachment.id] = (attachment.revision, thumbnail)
     return thumbnail
   }
 

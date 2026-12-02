@@ -19,6 +19,7 @@
  */
 
 import type { OpenProjectBinding } from "../../../shared/types";
+import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
 export type DraftAttachmentSource =
   | { kind: "bytes"; data: string; filename: string; pastedLines?: number }
@@ -83,3 +84,76 @@ export function rememberAttachmentMachine(path: string, machine: OpenProjectBind
 export function attachmentMachine(path: string): OpenProjectBinding | null {
   return savedOn.get(path) ?? null;
 }
+
+/** An image's MIME type from its file name; PNG when the name says nothing. */
+export function draftAttachmentImageMimeType(filename: string): string {
+  const extension = filename.split(".").pop()?.toLowerCase() ?? "";
+  switch (extension) {
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    case "bmp":
+      return "image/bmp";
+    case "svg":
+      return "image/svg+xml";
+    default:
+      return "image/png";
+  }
+}
+
+/**
+ * The picture an attachment had before its first annotation, by the
+ * attachment's stable draft id (its path changes with every saved annotation
+ * and every machine switch; the id does not). "Revert to original" stages
+ * these bytes again, after any number of annotations or a move. Always bytes:
+ * the original is read once, when the first annotation is saved, so it
+ * survives the file it came from.
+ *
+ * Bounded by the same budget as the sources. Dropped on a sign-out or a change
+ * of account (`registerAccountOwnedCache`), with the attachment's removal, and
+ * when its draft is sent.
+ */
+const originals = new Map<string, Extract<DraftAttachmentSource, { kind: "bytes" }>>();
+let originalChars = 0;
+
+export function rememberDraftAttachmentOriginal(
+  draftId: string,
+  source: Extract<DraftAttachmentSource, { kind: "bytes" }>,
+): void {
+  // The first original wins: a later annotation never replaces the picture it started from.
+  if (originals.has(draftId)) return;
+  originals.set(draftId, source);
+  originalChars += source.data.length;
+  for (const [key, entry] of originals) {
+    if ((originalChars <= MAX_BYTES_CHARS && originals.size <= MAX_ENTRIES) || originals.size <= 1) break;
+    originals.delete(key);
+    originalChars -= entry.data.length;
+  }
+}
+
+export function draftAttachmentOriginal(draftId: string): Extract<DraftAttachmentSource, { kind: "bytes" }> | null {
+  return originals.get(draftId) ?? null;
+}
+
+export function clearDraftAttachmentOriginal(draftId: string): void {
+  const entry = originals.get(draftId);
+  if (!entry) return;
+  originals.delete(draftId);
+  originalChars -= entry.data.length;
+}
+
+/** Drops the originals of every draft id not in `keep` (attachments removed or sent). */
+export function pruneDraftAttachmentOriginals(keep: ReadonlySet<string>): void {
+  for (const draftId of [...originals.keys()]) {
+    if (!keep.has(draftId)) clearDraftAttachmentOriginal(draftId);
+  }
+}
+
+registerAccountOwnedCache("draftAttachmentOriginals", () => {
+  originals.clear();
+  originalChars = 0;
+});

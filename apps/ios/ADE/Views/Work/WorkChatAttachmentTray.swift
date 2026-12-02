@@ -292,6 +292,11 @@ struct WorkChatInputAttachment: Identifiable {
   /// lets a ref-restored attachment be sendable with no local bytes at all.
   var hostRef: AgentChatFileRef?
   var state: WorkChatInputAttachmentState
+  /// Bumped whenever the bytes are replaced under the same id (an annotation,
+  /// or reverting one). Part of the persistence signature, so the composer
+  /// re-uploads and re-persists; the id — and with it the tile's place and
+  /// its `[Image #k]` — never changes.
+  var revision: Int
 
   init(
     id: UUID = UUID(),
@@ -301,7 +306,8 @@ struct WorkChatInputAttachment: Identifiable {
     mimeType: String = "image/jpeg",
     kind: WorkChatInputAttachmentKind = .image,
     hostRef: AgentChatFileRef? = nil,
-    state: WorkChatInputAttachmentState
+    state: WorkChatInputAttachmentState,
+    revision: Int = 0
   ) {
     self.id = id
     self.image = image
@@ -311,6 +317,7 @@ struct WorkChatInputAttachment: Identifiable {
     self.kind = kind
     self.hostRef = hostRef
     self.state = state
+    self.revision = revision
   }
 
   var isReady: Bool {
@@ -573,6 +580,9 @@ func workChatSaveInputAttachments(
   return refs
 }
 
+/// All-or-nothing restore of a ref list (a claimed shared draft wants exactly
+/// that). The composer's own draft restores slot by slot instead
+/// (`workChatRestoreDraftAttachments`), so one lost ref costs one tile.
 @MainActor
 func workChatInputAttachments(
   from refs: [AgentChatFileRef],
@@ -583,65 +593,87 @@ func workChatInputAttachments(
 ) async throws -> [WorkChatInputAttachment] {
   var restored: [WorkChatInputAttachment] = []
   for ref in refs {
-    if ref.type == "image-url", let urlString = ref.url ?? Optional(ref.path),
-       let url = URL(string: urlString),
-       let scheme = url.scheme?.lowercased(),
-       scheme == "http" || scheme == "https" {
-      let data = try await workChatRemoteImageData(from: url)
-      guard let image = WorkChatAttachmentImagePreview.downsampledImage(
-              data: data,
-              maxPixelSize: 2400
-            ),
-            let attachment = workChatInputAttachment(
-              from: image,
-              filename: workChatAttachmentDisplayName(ref)
-            ) else {
-        throw workChatDraftImageRestoreError
-      }
-      restored.append(attachment)
-      continue
-    }
-    guard ref.type == "image" else {
-      // A document or a video: the host already holds it, so the composer only
-      // needs a chip. Preview pulls the bytes on demand
-      // (`WorkChatAttachmentPreviewSheet`) rather than eagerly downloading a
-      // 40 MB video into a draft restore.
-      restored.append(WorkChatInputAttachment(
-        filename: workChatAttachmentDisplayName(ref),
-        mimeType: "application/octet-stream",
-        kind: workChatAttachmentRefKind(ref),
-        hostRef: ref,
-        state: .ready
-      ))
-      continue
-    }
-    let dataUrl: String
-    if let chatSessionId, !chatSessionId.isEmpty {
-      dataUrl = try await syncService.chatImageDataUrlForChat(sessionId: chatSessionId, path: ref.path)
-    } else if syncService.canInvokeRemoteAction("chat.getImageDataUrl") {
-      dataUrl = try await syncService.chatImageDataUrl(
-        path: ref.path,
-        targetProjectId: projectId,
-        targetProjectRootPath: projectRootPath
-      )
-    } else {
-      throw workChatDraftImageRestoreError
-    }
-    guard let image = WorkChatAttachmentImagePreview.image(
-            fromDataUrl: dataUrl,
-            maxPixelSize: 2400,
-            maxBytes: workChatInputAttachmentMaxBytes
+    restored.append(try await workChatInputAttachment(
+      fromRef: ref,
+      id: UUID(),
+      syncService: syncService,
+      chatSessionId: chatSessionId,
+      projectId: projectId,
+      projectRootPath: projectRootPath
+    ))
+  }
+  return restored
+}
+
+/// One host ref back as a composer tile, under the id it is given, so a
+/// restored slot keeps its place, its `[Image #k]` and its upload identity.
+@MainActor
+func workChatInputAttachment(
+  fromRef ref: AgentChatFileRef,
+  id: UUID,
+  syncService: SyncService,
+  chatSessionId: String?,
+  projectId: String?,
+  projectRootPath: String?
+) async throws -> WorkChatInputAttachment {
+  if ref.type == "image-url", let urlString = ref.url ?? Optional(ref.path),
+     let url = URL(string: urlString),
+     let scheme = url.scheme?.lowercased(),
+     scheme == "http" || scheme == "https" {
+    let data = try await workChatRemoteImageData(from: url)
+    guard let image = WorkChatAttachmentImagePreview.downsampledImage(
+            data: data,
+            maxPixelSize: 2400
           ),
-          var attachment = workChatInputAttachment(
+          let attachment = workChatInputAttachment(
             from: image,
-            filename: workChatAttachmentDisplayName(ref)
+            filename: workChatAttachmentDisplayName(ref),
+            id: id
           ) else {
       throw workChatDraftImageRestoreError
     }
-    attachment.hostRef = ref
-    restored.append(attachment)
+    return attachment
   }
-  return restored
+  guard ref.type == "image" else {
+    // A document or a video: the host already holds it, so the composer only
+    // needs a chip. Preview pulls the bytes on demand
+    // (`WorkChatAttachmentPreviewSheet`) rather than eagerly downloading a
+    // 40 MB video into a draft restore.
+    return WorkChatInputAttachment(
+      id: id,
+      filename: workChatAttachmentDisplayName(ref),
+      mimeType: "application/octet-stream",
+      kind: workChatAttachmentRefKind(ref),
+      hostRef: ref,
+      state: .ready
+    )
+  }
+  let dataUrl: String
+  if let chatSessionId, !chatSessionId.isEmpty {
+    dataUrl = try await syncService.chatImageDataUrlForChat(sessionId: chatSessionId, path: ref.path)
+  } else if syncService.canInvokeRemoteAction("chat.getImageDataUrl") {
+    dataUrl = try await syncService.chatImageDataUrl(
+      path: ref.path,
+      targetProjectId: projectId,
+      targetProjectRootPath: projectRootPath
+    )
+  } else {
+    throw workChatDraftImageRestoreError
+  }
+  guard let image = WorkChatAttachmentImagePreview.image(
+          fromDataUrl: dataUrl,
+          maxPixelSize: 2400,
+          maxBytes: workChatInputAttachmentMaxBytes
+        ),
+        var attachment = workChatInputAttachment(
+          from: image,
+          filename: workChatAttachmentDisplayName(ref),
+          id: id
+        ) else {
+    throw workChatDraftImageRestoreError
+  }
+  attachment.hostRef = ref
+  return attachment
 }
 
 private let workChatDraftImageRestoreError = NSError(
@@ -889,11 +921,23 @@ struct WorkChatInputAttachmentTray: View {
       .sheet(item: $preview) { item in
         switch item {
         case let .image(attachment):
+          // The live tile, so a saved annotation shows here at once.
           WorkChatInputAttachmentPreview(
-            attachment: attachment,
+            attachment: attachments.first(where: { $0.id == attachment.id }) ?? attachment,
+            canRevertAnnotation: WorkImageAnnotationOriginals.shared.hasOriginal(for: attachment.id),
             onRemove: {
               attachments.removeAll { $0.id == attachment.id }
+              WorkImageAnnotationOriginals.shared.forget([attachment.id])
               preview = nil
+            },
+            onAnnotate: { annotated in
+              guard let updated = WorkImageAnnotationEdit.applying(annotated, to: attachment.id, in: attachments)
+              else { return }
+              attachments = updated
+            },
+            onRevertAnnotation: {
+              guard let updated = WorkImageAnnotationEdit.reverting(attachment.id, in: attachments) else { return }
+              attachments = updated
             }
           )
         case let .file(request):
@@ -950,6 +994,7 @@ struct WorkChatInputAttachmentTray: View {
               }
             } onRemove: {
               attachments.removeAll { $0.id == attachment.id }
+              WorkImageAnnotationOriginals.shared.forget([attachment.id])
             }
           }
         }
@@ -1162,11 +1207,23 @@ private struct WorkChatInputAttachmentThumb: View {
   }
 }
 
+/// A STAGED image's preview: the one place a picture can still be marked up.
+/// Sent pictures open in the transcript's read-only viewer instead.
 private struct WorkChatInputAttachmentPreview: View {
   let attachment: WorkChatInputAttachment
+  /// An earlier annotation's original is kept for this attachment.
+  let canRevertAnnotation: Bool
   let onRemove: () -> Void
+  /// The flattened picture, to replace this attachment's bytes in place.
+  let onAnnotate: (UIImage) -> Void
+  let onRevertAnnotation: () -> Void
 
   @Environment(\.dismiss) private var dismiss
+  @State private var annotating = false
+
+  private var canAnnotate: Bool {
+    attachment.kind == .image && attachment.image != nil && !attachment.isLoading
+  }
 
   var body: some View {
     NavigationStack {
@@ -1204,6 +1261,13 @@ private struct WorkChatInputAttachmentPreview: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           Button {
+            annotating = true
+          } label: {
+            Label("Annotate", systemImage: "pencil.tip.crop.circle")
+          }
+          .disabled(!canAnnotate)
+
+          Button {
             if let image = attachment.image {
               UIPasteboard.general.image = image
               ADEHaptics.success()
@@ -1219,6 +1283,16 @@ private struct WorkChatInputAttachmentPreview: View {
             Label("Remove", systemImage: "trash")
           }
         }
+      }
+    }
+    .fullScreenCover(isPresented: $annotating) {
+      if let image = attachment.image {
+        WorkImageAnnotatorSheet(
+          image: image,
+          canRevert: canRevertAnnotation,
+          onDone: onAnnotate,
+          onRevert: onRevertAnnotation
+        )
       }
     }
   }
