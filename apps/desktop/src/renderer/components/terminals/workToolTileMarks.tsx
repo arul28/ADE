@@ -1,4 +1,6 @@
-import { AppWindow, ChatsCircle, CloudArrowUp, FolderOpen, Globe, Monitor, TerminalWindow } from "@phosphor-icons/react";
+import type { CSSProperties } from "react";
+import { AppWindow, ChatsCircle, Cloud, DeviceMobile, FolderOpen, Globe, Monitor, TerminalWindow } from "@phosphor-icons/react";
+import { AppleDeviceIPhoneGlyph } from "../ui/appleIcons";
 import { BrandMark, osBrandForPlatform } from "./workToolBrandMarks";
 import type { CatalogCardId } from "./workToolCatalog";
 import type { ToolMachine } from "./useToolMachines";
@@ -49,7 +51,55 @@ export function WorkToolTileMark({
 
 /** A machine's OS mark at label size, in the text's colour. */
 export function MachineOsMark({ machine, size = 11 }: { machine: Pick<ToolMachine, "platform" | "isCloudIphone">; size?: number }) {
-  if (machine.isCloudIphone) return <CloudArrowUp size={size} weight="bold" />;
+  if (machine.isCloudIphone) return <CloudIphoneMark size={size} />;
   const os = osBrandForPlatform(machine.platform);
   return os ? <BrandMark brand={os} size={size} color="currentColor" /> : <Monitor size={size} weight="fill" />;
+}
+
+/**
+ * The DAEX Cloud iPhone: the phone its sheet's title shows (`DeviceMobile`)
+ * with the cloud as a badge on its corner, so it reads "a phone in the cloud",
+ * not "upload". The phone is cut away around the badge (a mask, so it works on
+ * any background). The phone takes the text colour; `badgeClassName` colours
+ * the cloud.
+ */
+export function CloudIphoneMark({ size, badgeClassName }: { size: number; badgeClassName?: string }) {
+  const badge = Math.round(size * 0.56);
+  // The badge sits on the phone's lower-right corner, a little past its edge.
+  const centre = size * 0.82;
+  const cut = badge / 2 + Math.max(0.75, size / 16);
+  const mask = `radial-gradient(circle at ${centre}px ${centre}px, transparent ${cut}px, #000 ${cut + 0.5}px)`;
+  return (
+    <span aria-hidden className="relative inline-block shrink-0" style={{ width: size, height: size }}>
+      <span className="absolute inset-0" style={{ maskImage: mask, WebkitMaskImage: mask }}>
+        <DeviceMobile size={size} weight="bold" style={{ display: "block" }} />
+      </span>
+      <Cloud
+        size={badge}
+        weight="fill"
+        className={badgeClassName}
+        style={{ position: "absolute", left: centre - badge / 2, top: centre - badge / 2, display: "block" }}
+      />
+    </span>
+  );
+}
+
+const IPHONE_OUTLINE_STYLE: CSSProperties = { position: "absolute", inset: 0, display: "block" };
+
+/**
+ * The iOS Simulator: the device picker's iPhone outline
+ * (`AppleDeviceIPhoneGlyph`) carrying the Apple mark, so it never reads as the
+ * Mac desktop's plain Apple. The outline is drawn a little heavier at mark
+ * size so it holds up at 13 px.
+ */
+export function IosSimulatorMark({ size }: { size: number }) {
+  const apple = Math.max(4, Math.round(size * 0.4));
+  return (
+    <span aria-hidden className="relative inline-flex shrink-0 items-center justify-center [&>svg:first-child_rect:first-child]:[stroke-width:2]" style={{ width: size, height: size }}>
+      <AppleDeviceIPhoneGlyph size={size} style={IPHONE_OUTLINE_STYLE} />
+      <span style={{ marginTop: size * 0.12 }}>
+        <BrandMark brand="apple" size={apple} />
+      </span>
+    </span>
+  );
 }

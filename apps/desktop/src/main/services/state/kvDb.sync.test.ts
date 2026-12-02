@@ -115,11 +115,14 @@ describe.skipIf(!isCrsqliteAvailable())("kvDb sync foundation", () => {
        values (?, ?, ?, ?, ?, ?)`,
       ["project-1", "/repo/a", "Repo A", "main", "2026-03-15T00:00:00.000Z", "2026-03-15T00:00:00.000Z"]
     );
+    // `created_by_json` (who made the lane) is a column the lanes CRR gained
+    // after it shipped: it must exist on both peers and travel with the row.
+    const createdBy = JSON.stringify({ kind: "agent", label: "Fix sync", chatSessionId: "chat-1", provider: "codex" });
     db1.run(
       `insert into lanes(
         id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path, attached_root_path,
-        is_edit_protected, parent_lane_id, color, icon, tags_json, folder, status, created_at, archived_at
-      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        is_edit_protected, parent_lane_id, color, icon, tags_json, folder, status, created_at, archived_at, created_by_json
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         "lane-1",
         "project-1",
@@ -139,6 +142,7 @@ describe.skipIf(!isCrsqliteAvailable())("kvDb sync foundation", () => {
         "active",
         "2026-03-15T00:00:00.000Z",
         null,
+        createdBy,
       ]
     );
 
@@ -149,7 +153,8 @@ describe.skipIf(!isCrsqliteAvailable())("kvDb sync foundation", () => {
     expect(result.appliedCount).toBe(changes.length);
     expect(result.touchedTables).toEqual(expect.arrayContaining(["projects", "lanes"]));
     expect(db2.sync.getDbVersion()).toBeGreaterThan(0);
-    expect(db2.get<{ name: string }>("select name from lanes where id = ?", ["lane-1"])?.name).toBe("Lane 1");
+    expect(db2.get<{ name: string; created_by_json: string | null }>("select name, created_by_json from lanes where id = ?", ["lane-1"]))
+      .toEqual({ name: "Lane 1", created_by_json: createdBy });
 
     db1.close();
     db2.close();

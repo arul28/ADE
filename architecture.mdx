@@ -6,7 +6,7 @@ icon: "diagram-project"
 
 DAEX has three parts: **machines** that run the work, the **DAEX account** that holds what you read with no machine awake, and **clients** that show both. You don't need a machine of your own: every account has **DAEX Cloud**.
 
-On each machine, the center is the **brain** — the always-on, machine-owned DAEX process for a channel. The brain owns the project catalog, the durable project state, the sync websocket, and the authority to run agents. Everything you see is a **client** of that brain: the desktop app, the web client, the `daex` CLI, the iOS app, and any SSH-attached desktop window.
+On each machine, the center is the **brain**: the always-on, machine-owned DAEX process for a channel. The brain owns the project catalog, the durable project state, the sync websocket, and the authority to run agents. Everything you see is a **client** of that brain: the desktop app, the web client, the `daex` CLI, the iOS app, and any SSH-attached desktop window.
 
 ```mermaid
 flowchart TB
@@ -21,7 +21,7 @@ flowchart TB
   CLI --> Brain
   IOS <-->|"paired sync + commands"| Brain
   Brain --> Project
-  Desktop <-->|"SSH · ade rpc --stdio"| Remote
+  Desktop <-->|"SSH · daex rpc --stdio"| Remote
 ```
 
 ## DAEX Cloud and the account
@@ -39,7 +39,7 @@ See [DAEX Cloud](/cloud/overview).
 
 The brain is the source of truth on a machine. It owns lanes, agent chats, terminals, Git operations, PR actions, provider sessions, proof artifacts, the project catalog, and the sync service. It runs every supported provider runtime against the same projects. Because desktop and CLI clients call the same brain, a chat you start in the app and one you start with the `daex` CLI operate on the same project state.
 
-The brain installs as a per-user login service — launchd on macOS, a systemd user service on Linux, a per-user startup entry on Windows — so it stays running even when no window is open. None of them need administrator rights. The [one-command install](/getting-started/install) sets this up, and [`daex connect`](/getting-started/connect-machine) publishes the machine to your account so every client can find it.
+The brain installs as a per-user login service (launchd on macOS, a systemd user service on Linux, a per-user startup entry on Windows) so it stays running even when no window is open. None of them need administrator rights. The [one-command install](/getting-started/install) sets this up, and [`daex connect`](/getting-started/connect-machine) publishes the machine to your account so every client can find it.
 
 Because the brain is the whole engine, a machine does not need a desktop app to be useful. On Linux you can use the desktop app or install the brain on a server and drive it from a client elsewhere.
 
@@ -47,19 +47,19 @@ Because the brain is the whole engine, a machine does not need a desktop app to 
 
 <CardGroup cols={2}>
   <Card title="Desktop app" icon="display">
-    The Electron control plane — windows, navigation, the renderer UI, and platform integrations. Each window attaches to a local brain, or binds to a remote one over SSH. macOS-only integrations such as the iOS Simulator drawer are hidden on [Windows](/getting-started/windows).
+    The Electron control plane: windows, navigation, the renderer UI, and platform integrations. Each window attaches to a local brain, or binds to a remote one over SSH. macOS-only integrations such as the iOS Simulator drawer are hidden on [Windows](/getting-started/windows).
   </Card>
   <Card title="iOS app" icon="mobile-screen">
     A SwiftUI controller. It reads your account and DAEX Cloud, and pairs with your own machines over WebSocket. It never runs agents itself.
   </Card>
   <Card title="daex CLI" icon="terminal" href="/reference/cli">
-    The typed control plane for any shell — used by humans and by the agents running inside DAEX.
+    The typed control plane for any shell: used by humans and by the agents running inside DAEX.
   </Card>
   <Card title="Web client" icon="globe" href="https://app.ade-app.dev">
     The same workspace in a browser, for DAEX Cloud and any machine you have connected to your account.
   </Card>
   <Card title="DAEX SDK" icon="cube" href="/sdk/overview">
-    Third-party apps spawn an embedded runtime as a guest sidecar (`@ade-dev/sdk`, `@ade-dev/chat-ui`). Not a client of the machine brain — an isolated child process.
+    Third-party apps spawn an embedded runtime as a guest sidecar (`@daex-dev/sdk`, `@daex-dev/chat-ui`). Not a client of the machine brain: an isolated child process.
   </Card>
 </CardGroup>
 
@@ -79,17 +79,17 @@ A **lane** is a git worktree under `worktrees/`. DAEX uses real Git branches, wo
 
 ## Remote runtimes over SSH
 
-A desktop window can bind to a brain on **another machine** over SSH. DAEX runs `ade rpc --stdio` on the remote and tunnels the same JSON-RPC back, so lanes, chats, diffs, and PRs behave exactly as they do locally — but the agents, builds, and tests run on the remote, against its filesystem and its own GitHub, Linear, and provider credentials. The desktop stays local and stays the control plane.
+A desktop window can bind to a brain on **another machine** over SSH. DAEX runs `daex rpc --stdio` on the remote and tunnels the same JSON-RPC back, so lanes, chats, diffs, and PRs behave exactly as they do locally, but the agents, builds, and tests run on the remote, against its filesystem and its own GitHub, Linear, and provider credentials. The desktop stays local and stays the control plane.
 
 This is the no-account path: the desktop bootstraps the runtime on the far side itself. The alternative is to install the brain on that machine and run [`daex connect`](/getting-started/connect-machine), which publishes it to your account directory so desktop, web, and iOS can all reach it without SSH.
 
 <Note>
-iOS does not SSH into machines. The phone pairs with a brain and connects to its sync websocket over the LAN or a Tailscale tailnet — install Tailscale on both when they aren't on the same network.
+iOS does not SSH into machines. The phone pairs with a brain and connects to its sync websocket over the LAN or a Tailscale tailnet: install Tailscale on both when they aren't on the same network.
 </Note>
 
 <CardGroup cols={2}>
   <Card title="Key concepts" icon="lightbulb" href="/key-concepts">
-    The product vocabulary — brain, lane, stack, CTO — in two minutes.
+    The product vocabulary (brain, lane, stack, CTO) in two minutes.
   </Card>
   <Card title="daex CLI" icon="terminal" href="/reference/cli">
     The typed control plane behind everything DAEX does.

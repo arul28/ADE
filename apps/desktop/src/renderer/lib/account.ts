@@ -289,9 +289,43 @@ let machinesInFlight: Promise<AdeAccountMachinesResult> | null = null;
 /** Moves when the signed-in account changes; a read from an older one keeps nothing. */
 let machinesAccountGeneration = 0;
 
+const machinesListeners = new Set<(machines: readonly AdeAccountMachine[]) => void>();
+
+/**
+ * Runs with every good account machine list this window reads or is handed,
+ * so a store that follows one field of it (a machine updating) needs no read
+ * of its own. Answers the unsubscribe.
+ */
+export function onAccountMachinesRead(listener: (machines: readonly AdeAccountMachine[]) => void): () => void {
+  machinesListeners.add(listener);
+  return () => machinesListeners.delete(listener);
+}
+
+/** The last good machine list, when one is held; for a store that starts after it was read. */
+export function cachedAccountMachinesNow(): readonly AdeAccountMachine[] | null {
+  return cachedMachines?.value.machines ?? null;
+}
+
+/** When the held machine list was read (`cachedAccountMachinesNow`); null with none held. */
+export function cachedAccountMachinesReadAtMs(): number | null {
+  return cachedMachines?.fetchedAtMs ?? null;
+}
+
+function noteMachinesRead(result: AdeAccountMachinesResult): void {
+  for (const listener of machinesListeners) {
+    try {
+      listener(result.machines);
+    } catch {
+      // A broken subscriber must not stop the rest.
+    }
+  }
+}
+
 /** Remember a list fetched elsewhere (the Account page) so the panel opens warm. */
 export function publishAccountMachines(result: AdeAccountMachinesResult): void {
-  if (result.state === "ok") cachedMachines = { value: result, fetchedAtMs: Date.now() };
+  if (result.state !== "ok") return;
+  cachedMachines = { value: result, fetchedAtMs: Date.now() };
+  noteMachinesRead(result);
 }
 
 /** Drop the cache after a mutation (remove/rename) so the next read is authoritative. */
@@ -320,6 +354,7 @@ export async function fetchAccountMachines(
     if (generation !== machinesAccountGeneration) return result;
     if (result.state === "ok") {
       cachedMachines = { value: result, fetchedAtMs: Date.now() };
+      noteMachinesRead(result);
       return result;
     }
     if (result.state === "signed_out") {

@@ -1,4 +1,5 @@
-import { AppleLogo, CaretDown, Check, Info, LinuxLogo, SlidersHorizontal, Warning } from "@phosphor-icons/react";
+import { AppleLogo, CaretDown, Check, Info, SlidersHorizontal, Warning } from "@phosphor-icons/react";
+import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { useSponsoredCardOnScreen } from "./sponsored/sponsoredOnScreen";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -154,7 +155,7 @@ export function CloudSizeButton({
                     os === choice ? "bg-card text-fg/90 shadow-sm" : "text-muted-fg/70 hover:text-fg/85 data-[highlighted]:text-fg/85",
                   )}
                 >
-                  {choice === "mac" ? <AppleLogo size={11} weight="fill" aria-hidden /> : <LinuxLogo size={11} weight="fill" aria-hidden />}
+                  <MachinePlatformLogo platform={choice} size={11} />
                   {choice === "mac" ? "Mac" : "Linux"}
                 </DropdownMenu.Item>
               ))}
@@ -494,6 +495,8 @@ export function AdeCloudMachineChip({
   const chipBody = (
     <>
       <CloudMark size={11} brand />
+      {/* What the chat runs on, as the new-chat pane shows it: an Apple mark for a Mac, the Linux mark for Linux. */}
+      {lane.noComputer ? null : <MachinePlatformLogo platform={lane.mac ? "mac" : "linux"} size={10} title={lane.mac ? "macOS" : "Linux"} />}
       {lane.noComputer ? (
         <span className="min-w-0 max-w-40 truncate">{ADE_CLOUD_NAME}</span>
       ) : (

@@ -7,19 +7,25 @@ import { getErrorMessage } from "../shared/utils";
  * The CTO's stall judge: it notices a chat the CTO started that has stopped
  * moving, and wakes the CTO once about it.
  *
- * The CTO wakes on its own for a person's message, a child's finished turn and
- * a schedule. A child that sits on a permission prompt, an unanswered
- * question, a red PR, or just idle after its turn reaches nobody: its finished
- * turn woke the CTO once, and the CTO may have stayed quiet then. The judge
+ * The CTO wakes on its own for a person's message, a subagent's finished turn
+ * and a schedule. A child that sits on a permission prompt, an unanswered
+ * question, a red PR, or idle after a turn whose report never woke the CTO
+ * (a peer, failed, stopped, still waiting) reaches nobody. A subagent idle
+ * after a completed turn whose report did wake the CTO is not nudged: that
+ * report was the news, and the CTO already chose what to do with it. The judge
  * reads each child's state when it changes (chat events) and on a slow timer,
  * and when one has been stuck for a few minutes it sends the CTO a
  * "Stall nudge:" message naming what is stuck and the child's last words.
  *
  * Each stall is told once: its key is the child, what it waits on and when it
  * last moved, so the same stall is never told twice, and a child that moves
- * and stalls again is a new stall. Keys survive a restart. Nudges to one CTO
- * are at least `NUDGE_GAP_MS` apart; stalls due inside the gap ride the next
- * nudge together.
+ * and stalls again is a new stall. A PR stall is keyed on the PR instead: its
+ * number, the state that is the stall (conflicts, failing checks, a review
+ * asking for changes, behind its base, ready) and its head commit. A child
+ * whose PR stays red, or stays ready, through more turns is still the same
+ * stall; a new push or a new state is a new one. Keys survive a restart.
+ * Nudges to one CTO are at least `NUDGE_GAP_MS` apart; stalls due inside the
+ * gap ride the next nudge together.
  */
 
 /** A child blocked on a card (question or permission) this long is stuck. */
@@ -96,6 +102,12 @@ export type CtoChildFacts = {
    * schedule or a PR watch.
    */
   quietOnPurpose: boolean;
+  /**
+   * The child's last turn finished cleanly and its report for that turn
+   * already reached the CTO, after the child's last move. False when that
+   * cannot be shown here (a restart, a report still waiting).
+   */
+  lastTurnReported: boolean;
   /** The open PR the child works on, when there is one. */
   pr: {
     number: number;
@@ -104,6 +116,8 @@ export type CtoChildFacts = {
     checks: PrChecksStatus;
     behindBaseBy: number | null;
     review: PrReviewStatus;
+    /** The PR's head commit at its last sync; a new push is a new PR state. Null when unknown. */
+    headSha?: string | null;
   } | null;
   /** The child's last reply, when the judge needs it for the nudge. */
   lastWords: string | null;
@@ -122,15 +136,26 @@ export type CtoChildStall = {
   lastWords: string | null;
 };
 
+type PrProblem = { state: "conflicts" | "checks_failing" | "changes_requested" | "behind"; text: string };
+
+function prProblem(pr: NonNullable<CtoChildFacts["pr"]>): PrProblem | null {
+  if (pr.state !== "open" && pr.state !== "draft") return null;
+  if (pr.mergeConflicts) return { state: "conflicts", text: `PR #${pr.number} has merge conflicts` };
+  // A draft's red checks are stale by design: it waits on a look, not a fix.
+  if (pr.checks === "failing" && pr.state === "open") return { state: "checks_failing", text: `PR #${pr.number} has failing checks` };
+  if (pr.review === "changes_requested") return { state: "changes_requested", text: `a review on PR #${pr.number} asked for changes` };
+  if ((pr.behindBaseBy ?? 0) > 0) return { state: "behind", text: `PR #${pr.number} is behind its base branch` };
+  return null;
+}
+
 /** What a child could mend itself on its PR, or null when it has nothing to mend. */
 export function fixablePrProblem(pr: NonNullable<CtoChildFacts["pr"]>): string | null {
-  if (pr.state !== "open" && pr.state !== "draft") return null;
-  if (pr.mergeConflicts) return `PR #${pr.number} has merge conflicts`;
-  // A draft's red checks are stale by design: it waits on a look, not a fix.
-  if (pr.checks === "failing" && pr.state === "open") return `PR #${pr.number} has failing checks`;
-  if (pr.review === "changes_requested") return `a review on PR #${pr.number} asked for changes`;
-  if ((pr.behindBaseBy ?? 0) > 0) return `PR #${pr.number} is behind its base branch`;
-  return null;
+  return prProblem(pr)?.text ?? null;
+}
+
+/** A PR stall's key part: the PR, the state that is the stall, and its head commit. */
+function prStallKeyPart(pr: NonNullable<CtoChildFacts["pr"]>, state: PrProblem["state"] | "ready"): string {
+  return `pr:${pr.number}:${state}:${pr.headSha?.trim() ?? ""}`;
 }
 
 /** An open PR with nothing left for the child: green or no checks, no conflict, nothing requested. */
@@ -209,14 +234,16 @@ export function judgeCtoChildStall(
   if (nowMs - movedMs > CTO_STALL_MAX_AGE_MS) return null;
   if (need && ctoNeedIsLive(need, { movedAt, pendingKey: facts.pendingKey })) return null;
   if (nowMs < dueMs) return null;
-  const stall = (kind: CtoStallKind, what: string, keyPart: string): CtoChildStall => ({
+  const stall = (kind: CtoStallKind, what: string, keyPart: string, keyedOnMove = true): CtoChildStall => ({
     childSessionId: facts.sessionId,
     title: facts.title,
     kind,
     what,
     sinceMs,
-    // Built from persisted values only, so a restart reads the same key.
-    stateKey: `${facts.sessionId}:${keyPart}:${movedAt}`,
+    // Built from persisted values only, so a restart reads the same key. A
+    // PR stall leaves out the last move: each turn of the child moves it, and
+    // the same PR state must not be told again after every turn.
+    stateKey: keyedOnMove ? `${facts.sessionId}:${keyPart}:${movedAt}` : `${facts.sessionId}:${keyPart}`,
     lastWords: facts.lastWords,
   });
 
@@ -233,10 +260,12 @@ export function judgeCtoChildStall(
   if (facts.turnActive) {
     return stall("hung", `mid-turn with no output for ${Math.floor((nowMs - movedMs) / 60_000)} min`, "hung");
   }
-  const problem = facts.pr ? fixablePrProblem(facts.pr) : null;
-  if (problem && facts.pr) return stall("pr_fixable", `idle while ${problem}`, `pr_fixable:${problem}`);
+  const problem = facts.pr ? prProblem(facts.pr) : null;
+  if (problem && facts.pr) {
+    return stall("pr_fixable", `idle while ${problem.text}`, prStallKeyPart(facts.pr, problem.state), false);
+  }
   if (facts.pr && prReady(facts.pr)) {
-    return stall("pr_ready", `idle with PR #${facts.pr.number} ready to merge or test`, `pr_ready:${facts.pr.number}`);
+    return stall("pr_ready", `idle with PR #${facts.pr.number} ready to merge or test`, prStallKeyPart(facts.pr, "ready"), false);
   }
   return stall("idle", "idle since its last turn", "idle");
 }
@@ -291,6 +320,10 @@ type StoredNeed = {
   /** The child's title and lane when the need was set: shown while its chat cannot be read. */
   childTitle?: string;
   laneId?: string | null;
+  /** The machine the child runs on, when it is not the CTO's. Its chat is read there, never here. */
+  machineId?: string;
+  /** That machine's name when the need was set, for the row. */
+  machineName?: string;
 };
 
 export type CtoStallJudgeDeps = {
@@ -308,6 +341,12 @@ export type CtoStallJudgeDeps = {
    * a read that fails throws, and the need is kept until a read succeeds.
    */
   readNeedChild: (childSessionId: string) => Promise<CtoNeedChild | null>;
+  /**
+   * What a need row reads about a child on another machine, from what this
+   * machine last saw there. Reads no network and wakes no machine. Undefined
+   * when nothing is known: the need is kept, and nothing is logged.
+   */
+  readRemoteNeedChild?: (machineId: string, childSessionId: string) => CtoNeedChild | undefined;
   /** The CTO is busy (mid-turn, or blocked on the person): a nudge waits. */
   ctoBusy: (ctoSessionId: string) => boolean;
   /** Wake the CTO with the nudge text. */
@@ -349,6 +388,9 @@ export type CtoStallJudge = {
     /** Shown while the child's chat cannot be read. */
     childTitle?: string;
     laneId?: string | null;
+    /** The machine the child runs on, when it is not this one. */
+    machineId?: string | null;
+    machineName?: string | null;
   }) => { set: boolean; line: string | null };
   /** The live needs of one CTO, oldest first. Reads only the children that have one. */
   listNeeds: (ctoSessionId: string) => Promise<CtoNeed[]>;
@@ -410,6 +452,17 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
   const needFor = (childSessionId: string): StoredNeed | undefined =>
     needs.find((need) => need.childSessionId === childSessionId);
 
+  /**
+   * What a need reads about its child. A child on another machine is read from
+   * what this machine last saw there: `undefined` when nothing is known, and
+   * the need is kept. A local child is read here: null when it is gone, and a
+   * failed read throws.
+   */
+  const readNeed = async (need: StoredNeed): Promise<CtoNeedChild | null | undefined> =>
+    need.machineId
+      ? deps.readRemoteNeedChild?.(need.machineId, need.childSessionId)
+      : await deps.readNeedChild(need.childSessionId);
+
   const lastNudgeAt = new Map<string, number>();
   const storedLastNudge = deps.db?.getJson(LAST_NUDGE_STATE_KEY);
   if (storedLastNudge && typeof storedLastNudge === "object" && !Array.isArray(storedLastNudge)) {
@@ -452,17 +505,19 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
     // A need for a child that moved, ended or is gone is dropped here, so the
     // card and the store agree without a client having to be open. Each need
     // reads its own child: `readChildren` leaves out a child it could not read
-    // or that has been quiet for a day, and neither ends the need.
+    // or that has been quiet for a day, and neither ends the need. A child on
+    // another machine that this machine knows nothing about keeps its need.
     const dropped = new Set<StoredNeed>();
     for (const need of needs) {
       if (need.ctoSessionId !== ctoSessionId) continue;
-      let child: CtoNeedChild | null;
+      let child: CtoNeedChild | null | undefined;
       try {
-        child = await deps.readNeedChild(need.childSessionId);
+        child = await readNeed(need);
       } catch (error) {
         deps.logger?.warn("cto.stall_judge.need_read_failed", { childSessionId: need.childSessionId, error: getErrorMessage(error) });
         continue;
       }
+      if (child === undefined) continue;
       if (!child || child.ended || !ctoNeedIsLive(need, child)) dropped.add(need);
     }
     if (dropped.size) {
@@ -471,6 +526,7 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
     }
 
     const due: CtoChildStall[] = [];
+    let reportedTold = false;
     let nextCheckMs: number | null = null;
     const noteNext = (ms: number) => {
       if (ms > nowMs && (nextCheckMs === null || ms < nextCheckMs)) nextCheckMs = ms;
@@ -491,8 +547,18 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
         nudged.add(stall.stateKey);
         continue;
       }
+      if (stall.kind === "idle" && child.lastTurnReported) {
+        // The child's report for its clean last turn already woke the CTO:
+        // that was the news. Kept like a sent nudge, so the same idle stall is
+        // not sent once its report can no longer be read here (the CTO's
+        // recent events released, a restart).
+        nudged.add(stall.stateKey);
+        reportedTold = true;
+        continue;
+      }
       due.push(stall);
     }
+    if (reportedTold) saveNudged();
     // The reads above can take a while: a brain shutting down stops here, and
     // the gap is measured from the send, not from the start of the pass.
     if (disposed || !due.length) return nextCheckMs;
@@ -597,7 +663,7 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
       schedule(OBSERVE_DEBOUNCE_MS);
     },
     checkNow,
-    setNeed: ({ ctoSessionId, childSessionId, line, pendingKey, childTitle, laneId }) => {
+    setNeed: ({ ctoSessionId, childSessionId, line, pendingKey, childTitle, laneId, machineId, machineName }) => {
       const text = line == null ? "" : normalizeCtoNeedLine(line);
       const had = needs.some((need) => need.childSessionId === childSessionId);
       needs = needs.filter((need) => need.childSessionId !== childSessionId);
@@ -610,6 +676,8 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
           ...(pendingKey ? { pendingKey } : {}),
           ...(childTitle ? { childTitle } : {}),
           ...(laneId ? { laneId } : {}),
+          ...(machineId ? { machineId } : {}),
+          ...(machineId && machineName?.trim() ? { machineName: machineName.trim() } : {}),
         });
       }
       if (text || had) saveNeeds();
@@ -619,28 +687,40 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
       const out: CtoNeed[] = [];
       for (const need of needs) {
         if (need.ctoSessionId !== ctoSessionId) continue;
-        let child: CtoNeedChild | null;
+        // A chat on another machine opens there, never on the CTO's machine.
+        const machine = typeof need.machineId === "string" && need.machineId
+          ? { machine: { id: need.machineId, name: typeof need.machineName === "string" ? need.machineName : null } }
+          : {};
+        const unread = (): CtoNeed => ({
+          childSessionId: need.childSessionId,
+          childTitle: need.childTitle ?? "",
+          laneId: need.laneId ?? null,
+          line: need.line,
+          setAt: need.setAt,
+          ...machine,
+        });
+        let child: CtoNeedChild | null | undefined;
         try {
-          child = await deps.readNeedChild(need.childSessionId);
+          child = await readNeed(need);
         } catch (error) {
           // Not gone, just unread: the line stays, as the judge keeps it.
           deps.logger?.warn("cto.stall_judge.need_read_failed", { childSessionId: need.childSessionId, error: getErrorMessage(error) });
-          out.push({
-            childSessionId: need.childSessionId,
-            childTitle: need.childTitle ?? "",
-            laneId: need.laneId ?? null,
-            line: need.line,
-            setAt: need.setAt,
-          });
+          out.push(unread());
+          continue;
+        }
+        // A child on another machine this machine knows nothing about yet.
+        if (child === undefined) {
+          out.push(unread());
           continue;
         }
         if (!child || child.ended || !ctoNeedIsLive(need, child)) continue;
         out.push({
           childSessionId: need.childSessionId,
-          childTitle: child.title,
-          laneId: child.laneId,
+          childTitle: child.title || need.childTitle || "",
+          laneId: need.machineId ? (need.laneId ?? null) : child.laneId,
           line: need.line,
           setAt: need.setAt,
+          ...machine,
         });
       }
       return out;

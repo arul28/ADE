@@ -2,7 +2,7 @@
  * Dialect claims vs captured initialize responses from real binaries.
  *
  * These fixtures were recorded on 2026-10-05 against the latest CLI releases:
- * Grok 1.0.46, Qwen Code 0.28.7 and Kimi Code 2.8.1 (both re-captured 2026-11-28), and Devin
+ * Grok 1.0.46, Qwen Code 0.29.1 (re-captured 2026-11-29), Kimi Code 2.8.1 (re-captured 2026-11-28), and Devin
  * 3000.11.3. Each one was diffed against the older build installed on the
  * capture machine; the handshakes differ only in the version string.
  */
@@ -86,10 +86,10 @@ describe("captured initialize fixtures", () => {
   });
 
 
-  it("qwen 0.28.7 advertises resume and image/audio, not close", () => {
+  it("qwen 0.29.1 advertises resume and image/audio, not close", () => {
     const init = loadFixture<AcpInitializeResponse>("qwen.initialize.json");
     expect(init.protocolVersion).toBe(1);
-    expect(init.agentInfo?.version).toBe("0.28.7");
+    expect(init.agentInfo?.version).toBe("0.29.1");
     expect(init.agentCapabilities?.loadSession).toBe(true);
     expect(init.agentCapabilities?.promptCapabilities).toEqual({
       image: true,

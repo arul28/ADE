@@ -30,7 +30,7 @@ export { discoverExternalSessionRecord } from "./records";
 export { decodeEventsCursor, encodeEventsCursor } from "./paging";
 
 /**
- * Why the events are loaded. A preview omits the "Session imported from"
+ * Why the events are loaded. A preview omits the "Imported from"
  * notice an import writes at the top of the chat.
  */
 export type ExternalSessionEventsPurpose = "preview" | "import";

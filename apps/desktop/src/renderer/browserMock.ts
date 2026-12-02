@@ -5,6 +5,12 @@ import { browserMockProviderContextInventory } from "./browserMockProviderContex
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
 import type { TerminalShellSettings } from "../shared/types/terminalShells";
 import type { ProjectHealthIssue } from "../shared/types/projectHealth";
+import {
+  ATTENTION_DEVICE_CUSTOM_NAME_MAX,
+  cleanAttentionDeviceCustomName,
+  type AttentionScopePatch,
+} from "../shared/types/attention";
+import { applyAttentionScopePatchLocally } from "../shared/attention/attentionScope";
 import { playDemoReply, startManualDemoClock, type DemoChildChat } from "./browserMockDemoReplies";
 import { getAppearanceState } from "./state/appearanceStore";
 import { ADE_NAVIGATE_TARGET_EVENT } from "./lib/openExternal";
@@ -70,7 +76,8 @@ import type {
   AppControlRecordingStatus,
   AppControlSession,
 } from "../shared/types/appControl";
-import { getDefaultModelDescriptor } from "../shared/modelRegistry";
+import { getDefaultModelDescriptor, getModelById, resolveProviderGroupForModel } from "../shared/modelRegistry";
+import { fallbackModelLabel, providerReportsUsageLimit } from "../shared/chatFallbackChain";
 import { LEGACY_MAX_CHAT_ATTACHMENT_BYTES } from "../shared/chatAttachmentLimits";
 import { DEFAULT_ADE_TUNNEL_RELAY_URL } from "../shared/accountDirectory";
 import { renderLaneBranchPrefix } from "../shared/laneBranchName";
@@ -176,6 +183,7 @@ import {
 } from "../shared/types/keepAwake";
 import { createMockExternalSessionsApi } from "./browserMockExternalSessions";
 import { applyBrowserMockToolsPane } from "./browserMockToolsPane";
+import { applyBrowserMockToolUse } from "./browserMockToolUse";
 import { attachBrowserRuntimeBridge } from "./browserRuntimeBridge";
 import { rendererPlatformAttribute } from "./lib/platform";
 import { applyHostedWebZoom } from "./lib/webZoom";
@@ -2221,6 +2229,61 @@ function browserMockActivityItems(): any[] {
 const BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID = "mock-deleted-cloud-pricing";
 
 /**
+ * `?mockPhones`: an account service that answers, with an iPhone and an iPad
+ * registered, so Settings › Notifications shows its phone rows and their
+ * rename. It lists `device-names` the way the relay does and keeps every
+ * change in memory for the page's life. `&mockPhoneRenameFails` makes each
+ * rename fail, to show the error.
+ */
+function browserMockPhoneAttention(): Record<string, unknown> {
+  const now = Date.now();
+  const devices = [
+    { deviceId: "mock-iphone", reportedName: "iPhone", customName: null as string | null, kind: "phone", lastSeenAt: new Date(now - 300_000).toISOString() },
+    { deviceId: "mock-ipad", reportedName: "iPad", customName: "Studio iPad" as string | null, kind: "tablet", lastSeenAt: new Date(now - 86_400_000).toISOString() },
+  ];
+  const preferences: Record<string, any> = {
+    account: {},
+    devices: { "mock-ipad": { customName: "Studio iPad" } },
+    machines: {},
+    projects: {},
+    mutedSessionIds: [],
+    relayFeatures: ["scope-event-policies", "device-names"],
+  };
+  // A phone's `customName` rides the same patch; the helper treats every
+  // field but `eventPolicies` alike (`null` removes it).
+  const patchScope = (collection: "devices" | "machines" | "projects", id: string, patch: Record<string, unknown>) => {
+    const next = applyAttentionScopePatchLocally(preferences[collection][id], patch as AttentionScopePatch);
+    preferences[collection] = { ...preferences[collection], [id]: next };
+  };
+  return {
+    getPreferences: async () => structuredClone(preferences),
+    putPreferences: async (_owner: string, next: Record<string, unknown>) => {
+      preferences.account = structuredClone(next.account ?? {});
+      return structuredClone(preferences);
+    },
+    listDevices: async () => devices.map((device) => ({ ...device, name: device.customName ?? device.reportedName })),
+    putDevicePreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("devices", id, patch),
+    putMachinePreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("machines", id, patch),
+    putProjectPreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("projects", id, patch),
+    renameDevice: async (_owner: string, deviceId: string, customName: string | null) => {
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+      if (browserMockFlag("mockPhoneRenameFails")) throw new Error("push relay renameAttentionDevice failed: device not found");
+      const device = devices.find((entry) => entry.deviceId === deviceId);
+      if (!device) throw new Error("push relay renameAttentionDevice failed: device not found");
+      // The relay's rule: over the limit is refused, the rest cleaned, and
+      // nothing left clears.
+      if (customName !== null && customName.trim().length > ATTENTION_DEVICE_CUSTOM_NAME_MAX) {
+        throw new Error("push relay renameAttentionDevice failed: custom name too long");
+      }
+      const cleaned = customName === null ? null : cleanAttentionDeviceCustomName(customName);
+      device.customName = cleaned;
+      patchScope("devices", deviceId, { customName: cleaned });
+      return { customName: cleaned };
+    },
+  };
+}
+
+/**
  * The mock's `attention.openItem`. A deleted cloud computer's row gets what
  * main sends for it: a Work target that opens the chat from its saved copy.
  */
@@ -3803,6 +3866,7 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...base,
     ...browserMockQuestionEvents(sessionId),
     ...browserMockCodexStallEvents(sessionId),
+    ...browserMockResetNoticeEvents(sessionId),
     ...browserMockSponsoredTurnEvents(sessionId),
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
     ...(browserMockSentEvents.get(sessionId) ?? []),
@@ -3856,6 +3920,30 @@ function browserMockSponsoredTurnEvents(sessionId: string): any[] {
  * answered, so the preview shows the restart card and the ADE rows (a message
  * ADE wrote, never the user's bubble) without a slow Codex.
  */
+/**
+ * `?mockLimitResets`: the Codex chat ends on the "a reset is banked" notice,
+ * so its "Use reset" button and the confirm that follows can be seen.
+ */
+const BROWSER_MOCK_RESET_NOTICE = browserMockFlag("mockLimitResets");
+// Fixed once: a new time on each transcript read would make a new notice row.
+const BROWSER_MOCK_RESET_NOTICE_AT = new Date(Date.now() - 30_000).toISOString();
+function browserMockResetNoticeEvents(sessionId: string): any[] {
+  // The built-in Codex chat, or the Codex chat of the demo snapshot.
+  if (!BROWSER_MOCK_RESET_NOTICE || !/^(mock-session-codex-1|demo-chat-receipt)$/.test(sessionId)) return [];
+  return [{
+    sessionId,
+    timestamp: BROWSER_MOCK_RESET_NOTICE_AT,
+    sequence: 992_000,
+    event: {
+      type: "system_notice",
+      noticeKind: "rate_limit",
+      status: "reset_credit_available",
+      message: "You hit your Codex limit. You have 1 full reset banked.",
+      detail: { accountId: "codex:default" },
+    },
+  }];
+}
+
 function browserMockCodexStallEvents(sessionId: string): any[] {
   const href = typeof window === "undefined" ? "" : window.location.href;
   const match = /[?&]mockCodexStall=([a-z]+|1)\b/.exec(href);
@@ -3972,7 +4060,7 @@ function setBrowserMockDemoChatRunning(sessionId: string, running: boolean): voi
   row.endedAt = null;
   row.currentTurnStartedAt = turnStart;
   row.remoteWork = [];
-  row.remoteWorkActiveMachineKeys = [];
+  row.toolUse = [];
   window.setTimeout(() => {
     row.remoteWork = [{
       machineKey: "mk_studio_mac",
@@ -3986,7 +4074,16 @@ function setBrowserMockDemoChatRunning(sessionId: string, running: boolean): voi
       usesAndroidEmulator: kind === "android",
       lastStartedAt: new Date().toISOString(),
     }];
-    row.remoteWorkActiveMachineKeys = ["mk_studio_mac"];
+    const at = new Date().toISOString();
+    row.toolUse = [{
+      tool: kind === "ios" ? "ios-simulator" : "android-emulator",
+      machineKey: "mk_studio_mac",
+      machineName: "Studio Mac",
+      machinePlatform: "darwin",
+      since: at,
+      lastUsedAt: at,
+      held: false,
+    }];
     notifyBrowserMockSessionsChanged(row.id);
   }, 3_000);
 })();
@@ -4170,6 +4267,140 @@ function fallbackMockModelIdForProvider(
   return "opencode/mock";
 }
 
+/**
+ * Fallback chains for the preview (`shared/chatFallbackChain.ts`). The Claude
+ * chat moved down to step 2 of 3 and goes back at its reset; the Codex chat
+ * has a chain it has not used. `?mockUsageLimit` instead leaves the Claude
+ * chat paused at a usage limit with no chain, for the pause chip's offer.
+ */
+const MOCK_FALLBACK_CHAINS = new Map<string, { chain: any; state: any }>();
+function seedMockFallbackChains(): void {
+  const updatedAt = new Date().toISOString();
+  if (!browserMockFlag("mockUsageLimit")) {
+    MOCK_FALLBACK_CHAINS.set("mock-session-claude-1", {
+      chain: {
+        steps: [
+          { modelId: DEFAULT_BROWSER_MOCK_CODEX_MODEL, provider: "codex", reasoningEffort: "high" },
+          { modelId: DEFAULT_BROWSER_MOCK_CLAUDE_MODEL, provider: "claude", account: { kind: "most_room" } },
+          { modelId: "cursor/auto", provider: "cursor" },
+        ],
+        end: "wait",
+        returnWhenReset: true,
+        updatedAt,
+      },
+      state: {
+        stepIndex: 1,
+        origin: {
+          provider: "claude",
+          modelId: "anthropic/claude-opus-5",
+          model: "claude-opus-5",
+          reasoningEffort: null,
+          instanceId: "claude",
+          label: fallbackModelLabel("claude", "anthropic/claude-opus-5"),
+        },
+        returnAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString(),
+        limited: [
+          { provider: "claude", instanceId: "claude", until: new Date(Date.now() + 2 * 60 * 60_000).toISOString(), resetKnown: true },
+          { provider: "codex", instanceId: "codex", until: new Date(Date.now() + 40 * 60_000).toISOString(), resetKnown: true },
+        ],
+        lastMove: null,
+        pendingMove: null,
+      },
+    });
+  }
+  MOCK_FALLBACK_CHAINS.set("mock-session-codex-1", {
+    chain: {
+      steps: [
+        { modelId: DEFAULT_BROWSER_MOCK_CLAUDE_MODEL, provider: "claude", account: { kind: "account", instanceId: "claude-work" }, accountLabel: "jo.martin@example.com" },
+        { modelId: "cursor/auto", provider: "cursor" },
+        // A step brought from another machine whose account is not on this one.
+        { modelId: "anthropic/claude-haiku-5-5", provider: "claude", account: { kind: "account", instanceId: "missing:sam@old-laptop.dev" }, accountLabel: "sam@old-laptop.dev" },
+      ],
+      end: "stop",
+      returnWhenReset: false,
+      updatedAt,
+    },
+    state: null,
+  });
+}
+seedMockFallbackChains();
+
+function mockFallbackChainView(sessionId: string, notes: string[] = []): any {
+  const session = MOCK_SESSIONS.find((row) => row.id === sessionId);
+  const summary = mockAgentChatSummaryFromSession(session);
+  const stored = MOCK_FALLBACK_CHAINS.get(sessionId);
+  return {
+    sessionId,
+    provider: summary?.provider ?? "claude",
+    modelId: summary?.modelId ?? null,
+    fallbackChain: stored?.chain ?? null,
+    fallbackChainState: stored?.state ?? null,
+    supported: true,
+    canFallFromCurrent: providerReportsUsageLimit(summary?.provider),
+    limitedNow: (() => {
+      const limit = mockUsageLimitResume(sessionId);
+      return limit ? { resetAt: limit.resetAt } : null;
+    })(),
+    notes,
+  };
+}
+
+function setMockFallbackChain(args: any = {}): any {
+  const sessionId = String(args?.sessionId ?? "");
+  if (!args?.chain) {
+    MOCK_FALLBACK_CHAINS.delete(sessionId);
+    return mockFallbackChainView(sessionId);
+  }
+  const notes: string[] = [];
+  const rawSteps: any[] = Array.isArray(args.chain.steps) ? args.chain.steps : [];
+  const steps = rawSteps.map((step, index) => {
+    const descriptor = getModelById(String(step?.modelId ?? ""));
+    if (!descriptor) throw new Error(`Step ${index + 1}: unknown model '${String(step?.modelId ?? "")}'.`);
+    const provider = resolveProviderGroupForModel(descriptor);
+    if (typeof step?.account?.instanceId === "string" && step.account.instanceId.startsWith("missing:")) {
+      throw new Error(`Step ${index + 1}: that account is not signed in on this computer. Pick another account.`);
+    }
+    if (!providerReportsUsageLimit(provider) && index < rawSteps.length - 1) {
+      notes.push(`${fallbackModelLabel(provider, descriptor.id)} reports no usage limit to ${BRAND.NAME}, so the chain cannot fall past step ${index + 1} at a usage limit.`);
+    }
+    return {
+      modelId: descriptor.id,
+      provider,
+      ...(step?.reasoningEffort ? { reasoningEffort: step.reasoningEffort } : {}),
+      ...(step?.account && typeof step.account === "object" ? { account: step.account } : {}),
+    };
+  });
+  MOCK_FALLBACK_CHAINS.set(sessionId, {
+    chain: {
+      steps,
+      end: args.chain.end === "stop" ? "stop" : "wait",
+      returnWhenReset: args.chain.returnWhenReset === true,
+      updatedAt: new Date().toISOString(),
+    },
+    state: null,
+  });
+  return mockFallbackChainView(sessionId, notes);
+}
+
+/** Fixed on the first read, so the pause chip counts down to one reset. */
+let mockUsageLimitResetAt: string | null = null;
+
+function mockUsageLimitResume(sessionId: string): any | null {
+  if (!browserMockFlag("mockUsageLimit") || sessionId !== "mock-session-claude-1") return null;
+  const resetAt = (mockUsageLimitResetAt ??= new Date(Date.now() + 2 * 60 * 60_000).toISOString());
+  return {
+    state: "armed",
+    provider: "claude",
+    fireAt: resetAt,
+    resetAt,
+    scheduleId: `auto-resume:${sessionId}`,
+    attempts: 1,
+    providerDetail: null,
+    turnId: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 function mockAgentChatSummaryFromSession(session: any): any | null {
   if (!session || !isMockChatToolType(session.toolType)) return null;
   const provider = inferMockChatProvider(session);
@@ -4241,6 +4472,9 @@ function mockAgentChatSummaryFromSession(session: any): any | null {
     requestedCwd: session.resumeMetadata?.requestedCwd ?? null,
     orchestrationParentSessionId: session.orchestrationParentSessionId ?? undefined,
     spawnKind: session.spawnKind ?? undefined,
+    fallbackChain: MOCK_FALLBACK_CHAINS.get(String(session.id))?.chain ?? null,
+    fallbackChainState: MOCK_FALLBACK_CHAINS.get(String(session.id))?.state ?? null,
+    usageLimitResume: mockUsageLimitResume(String(session.id)),
   };
 }
 
@@ -6033,6 +6267,9 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     { rootPath: "/Users/ada/Projects/notes-api", displayName: "notes-api", lastOpenedAt: browserMockAgo(14 * 86_400_000), exists: true, kind: "local", gitOriginUrl: null },
   ];
   if (browserMockFreshComputer()) BROWSER_MOCK_RECENT_PROJECTS.length = 0;
+  // `?mockLimitResets`: Ada is out for the week with three Fable resets
+  // banked, and Jo holds a weekly reset that waits for a limit.
+  const BROWSER_MOCK_LIMIT_RESETS = browserMockFlag("mockLimitResets");
   const BROWSER_MOCK_USAGE_SNAPSHOT: any = {
     accounts: [
       {
@@ -6042,6 +6279,15 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         provider: "claude",
         email: "ada.lovelace@example.com",
         plan: "Claude Max 20x",
+        ...(BROWSER_MOCK_LIMIT_RESETS
+          ? {
+            resetCredits: {
+              availableCount: 3,
+              nextExpiresAt: "2027-03-09T07:59:00.000Z",
+              groups: [{ kind: "fable", count: 3, expiresAt: "2027-03-09T07:59:00.000Z", givesBackPercent: 31, next: true }],
+            },
+          }
+          : {}),
         machines: [
           { machineKey: "studio", label: "studio-mbp", checkedAt: now },
           { machineKey: "nucbox", label: "nucbox-1", checkedAt: now },
@@ -6055,6 +6301,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         provider: "claude",
         email: "jo.martin@example.com",
         plan: "Claude Pro",
+        ...(BROWSER_MOCK_LIMIT_RESETS
+          ? {
+            resetCredits: {
+              availableCount: 0,
+              groups: [{ kind: "weekly", count: 1, expiresAt: "2026-12-16T04:59:00.000Z", givesBackPercent: 22, blocked: "needs_limit" }],
+            },
+          }
+          : {}),
         machines: [{ machineKey: "nucbox", label: "nucbox-1", checkedAt: now }],
         url: usageProviderAccountUrl("claude"),
       },
@@ -6077,10 +6331,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         label: "Default",
         provider: "codex",
         // One spendable reset credit: the preview needs the state that makes
-        // the "Use reset" button appear at all.
+        // the "Use one" button appear at all.
         resetCredits: {
           availableCount: 1,
           nextExpiresAt: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(),
+          groups: [{ kind: "full", count: 1, expiresAt: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(), next: true }],
         },
         email: "dev@example.com",
         plan: "ChatGPT Pro 20x Subscription",
@@ -6121,11 +6376,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         provider: "claude",
         windowType: "weekly",
         accountId: "claude:ada.lovelace@example.com",
-        percentUsed: 55,
+        percentUsed: BROWSER_MOCK_LIMIT_RESETS ? 100 : 55,
         resetsAt: browserMockResetAt(2 * 86_400_000 + 11 * 3_600_000),
         resetsInMs: 2 * 86_400_000 + 11 * 3_600_000,
         modelBreakdown: { Opus: 62, Sonnet: 31, Haiku: 7 },
-        pacing: browserMockPacing(55, 64, 59),
+        pacing: browserMockPacing(BROWSER_MOCK_LIMIT_RESETS ? 100 : 55, 64, 59),
       },
       {
         provider: "claude",
@@ -6648,7 +6903,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   const mockActivityItems = browserMockActivityItems();
 
   (window as any).ade = {
-    ...(mockActivityItems.length
+    ...(mockActivityItems.length || browserMockFlag("mockPhones")
       ? {
           attention: {
             getSnapshot: async () => ({
@@ -6664,6 +6919,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             getPreferences: async () => null,
             putPreferences: async () => null,
             openItem: async (item: Parameters<typeof browserMockOpenActivityItem>[0]) => browserMockOpenActivityItem(item),
+            ...(browserMockFlag("mockPhones") ? browserMockPhoneAttention() : {}),
           },
         }
       : {}),
@@ -6917,6 +7173,21 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           changedAt: at,
           writerDeviceId: "browser-mock",
         });
+      }
+      // `?mockFound=1`: features already found on two machines (ADE Tips checks, the dial, the help menu count).
+      if (new URLSearchParams(window.location.search).get("mockFound")) {
+        const at = new Date().toISOString();
+        const day = 86_400_000;
+        const now = Date.now();
+        const seed = (key: string, found: Record<string, number>) => rows.set(rowKey("all", key), {
+          scope: "all", key, value: { v: 1, found }, updatedAt: at, changedAt: at, writerDeviceId: "browser-mock",
+        });
+        seed("features.found.m-mockstudio", {
+          lanes: now - 9 * day, prs: now - 8 * day, "stacked-prs": now - 2 * day, handoff: now - 6 * day,
+          "at-menu": now - 5 * day, "scheduled-sends": now - 3 * day, proof: now - 4 * day, "ios-simulator": now - day,
+        });
+        seed("features.found.m-mockcloud", { "ade-cloud": now - 7 * day, phone: now - 4 * day, lanes: now - 12 * day });
+        seed("features.found.w-mockwindow", { "home-widgets": now - 10 * day, "grid-view": now - 2 * day });
       }
       return {
         list: async (args?: { scope?: string | null }) => ({
@@ -8109,7 +8380,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         totalCostUsd: 0,
         weekKey: "2026-W01",
       }),
-      consumeResetCredit: async () => ({ ok: true as const, remaining: 0 }),
+      consumeResetCredit: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return { ok: true as const, status: "reset" as const };
+      },
       getBudgetConfig: resolved(BROWSER_MOCK_BUDGET_CONFIG),
       saveBudgetConfig: resolvedArg(BROWSER_MOCK_BUDGET_CONFIG),
       onUpdate: (cb: (snapshot: any) => void) => {
@@ -9242,6 +9516,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         const session = MOCK_SESSIONS.find((row) => row.id === sessionId);
         return mockAgentChatSummaryFromSession(session) ?? null;
       },
+      getFallbackChain: async (args: any = {}) => mockFallbackChainView(String(args?.sessionId ?? "")),
+      setFallbackChain: async (args: any = {}) => setMockFallbackChain(args),
       create: async (args: any = {}) => (BROWSER_MOCK_DEMO ? createBrowserMockDemoChat(args) : { id: "mock" }),
       launchCli: resolvedArg({ sessionId: "mock-cli", ptyId: "mock-pty", pid: null, attachedLinearIssueIds: [] } as any),
       suggestLaneName: resolvedArg("browser-mock-chat"),
@@ -9720,6 +9996,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       slashCommands: resolvedArg([]),
       listClaudePlugins: resolvedArg([]),
       listCodexPlugins: resolvedArg([]),
+      listCodexHooks: resolvedArg([]),
       reloadClaudePlugins: resolvedArg({
         plugins: [],
         commands: [],
@@ -10473,7 +10750,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         model: "sonnet",
         identityKey: "cto",
         capabilityMode: "full_tooling",
-        status: "idle",
+        // `?mockCtoSpawns=working` leaves the CTO's own turn running.
+        status: BROWSER_MOCK_CTO_SPAWNS === "working" ? "active" : "idle",
         createdAt: now,
         lastActivityAt: now,
       }),
@@ -10939,6 +11217,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         MOCK_TERMINAL_SHELL_SETTINGS.defaultShellId = args?.shellId ?? null;
         return { ...MOCK_TERMINAL_SHELL_SETTINGS };
       },
+      releaseSignInHold: resolvedArg({ released: false }),
       setDataSubscriptions: resolvedArg(undefined),
       onData: noop,
       onExit: noop,
@@ -11931,6 +12210,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   applyBrowserMockProjectMove((window as any).ade); // `?mockProjectMove=`: Rename folder… and Move project…
   // `?mockToolsPane=`: the Work tools catalogue across machines.
   applyBrowserMockToolsPane((window as any).ade, { sessions: MOCK_SESSIONS, emitChatEvent: emitBrowserMockChatEvent });
+  // `?mockToolUse=`: the tools each session uses now (row, chat and CLI header marks).
+  applyBrowserMockToolUse((window as any).ade, { sessions: MOCK_SESSIONS });
   void attachBrowserRuntimeBridge();
   if (browserMockBrainDownScenario() === "updating") {
     // After the mock project has opened; that open clears transition errors.

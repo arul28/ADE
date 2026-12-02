@@ -202,6 +202,9 @@ the change.
   with pure-SQL CRR emulation.
 - `Services/KeychainService.swift`, `SyncMachineWake.swift` — secrets and
   presence (must match `machinePresence.ts`).
+- `Services/AccountDirectory.swift`, `AccountService.swift`,
+  `Views/Settings/SettingsMachines.swift` — the account machine list, Remove
+  from account, Forget and Forgotten computers.
 
 ## Gotchas
 
@@ -584,6 +587,80 @@ the file makes a second row.
   of the OS machine id salted with the account id and the DAEX home, so it
   survives a wiped `~/.ade` but never merges accounts or Stable with Alpha.
 
+### Remove from account and Forget
+
+Every machine list (desktop Settings › Account and Machines, the hosted web
+client, iOS Settings › Machines) offers two actions on an account machine.
+Copy lives in `shared/accountDirectory.ts` (`ACCOUNT_MACHINE_MENU_LABELS` and
+the confirm and toast helpers); iOS mirrors it in `AccountMachineActionCopy`
+(`Services/AccountDirectory.swift`).
+
+- **Remove from account…** signs that computer out of DAEX.
+  `DELETE /account/machines/:key` records a revocation (`revoked_machines`,
+  `reason = 'removed'`, `sign_out = 1`) before deleting the row, drops its
+  project copies and lane index, clears any forget marker, purges its Activity
+  at the push relay (`?signOut=1`, which also blocks it there), and ends that
+  key's sign-in at Clerk: the server keeps what it needs to end a removed
+  computer's sign-in (`machine_grants`, sealed with `MACHINE_GRANT_SEAL_KEY`,
+  `src/machineGrants.ts`), and a Clerk call that fails is retried by the
+  minute cron. It answers `{ ok, machineKey, grantsRevoked, grantsUnknown }`.
+  On the desktop, **Sign out and remove…** on this computer removes its own
+  row the same way, then signs out locally.
+- **Forget…** only hides it. `POST /account/machines/:key/forget` writes a
+  per-account marker (`forgotten_machines`), deletes the row (custom name
+  too), drops project copies and the lane index, and purges Activity with
+  `?revoke=0` (no block). No revocation and no Clerk call: the computer stays
+  signed in and its local pairings keep working. Idempotent.
+- **Forgotten computers (n)** lists the list answer's `forgotten` (newest
+  first, up to 100), each with **Show again**
+  (`DELETE /account/machines/:key/forget`, idempotent). The machine is listed
+  again from its next heartbeat.
+- A live DAEX Cloud computer gets neither: both answer `409 cloud_computer`,
+  and its menu keeps **Delete computer…**, which signs it out the same way
+  (see the DAEX Cloud README). A row whose computer is already deleted can
+  be removed or forgotten as cleanup.
+- iOS keeps **Unpair from this phone…** only for a pairing with no account
+  row (the phone's own list is its only list). It drops the pairing and hides
+  it with `HiddenMachineStore`; nothing changes on the account.
+
+The forgotten state. A heartbeat from a forgotten key answers `200` with the
+echoed record plus `forgotten: true, forgottenAt` and writes nothing; a
+current brain shows "hidden from your machine list" on its This computer card,
+slows to one beat every 10 minutes and never sends `pairing: true` on a
+timer. A register with `pairing: true` from that key (**Show in my machines**
+on that computer, or a new sign-in there) clears the marker without fresh
+sign-in proof, because Forget hides and does not sign anything out. Remove
+also clears it. A reinstall with a new key is simply a new machine.
+
+The removed computer. Its next register gets `403 machine_revoked` with
+`signOut: true`; any other account call that names it gets
+`403 machine_signed_out`. Every brain, desktop and CLI request to the account
+server and the push relay carries `X-ADE-Machine-Key`
+(`ACCOUNT_MACHINE_KEY_HEADER`), and `refuseSignedOutMachine` checks it with one
+primary-key read, only when the header is present (directory
+`/account/machines*` except register, `/cloud/*`, account projects and lanes,
+GitHub App bearer routes, the model registry and model favorites; relay vault,
+settings and passwords). On either answer, or a definitive `invalid_grant`
+from Clerk, the computer signs itself out (`reason: "removed_from_account"`)
+and says why: "DAEX signed this computer out because it was removed from your
+account on {date}. Sign in to use it again." It never signs out on a
+`machine_revoked` without `signOut`, a 401, a 5xx or no reply. A new sign-in
+runs the repair register first, which clears the revocation.
+
+A computer signed in before this shipped uploads its current grant once
+(`PUT /account/machines/:key/grant`); device-flow sign-ins need no upload (the
+server keeps the grant at `/device/token`). The computer's own plain sign-out
+calls `POST /account/machines/:key/sign-out` (header must name the same key),
+which ends its kept grants and leaves the row to show offline.
+
+Deploy needs the account directory migration `0088_machine_signout_forget.sql`,
+the push relay migration `0015_machine_sign_out.sql` (relay first), and the
+account directory Worker secrets `MACHINE_GRANT_SEAL_KEY` (32 random bytes,
+base64) and `CLERK_OAUTH_APPLICATION_ID` (the `oa_…` id of the OAuth app whose
+client id is `CLERK_OAUTH_CLIENT_ID`; revoking also needs `CLERK_SECRET_KEY`).
+Revocations written before 0088 stay `sign_out = 0`, so the deploy signs
+nobody out after the fact.
+
 ### Getting back on after a refusal
 
 Removal records a revocation before deleting the row, so a removed machine
@@ -592,10 +669,11 @@ interactive sign-in is under ten minutes old, or a single-use pairing grant from
 a device-flow sign-in. `machinePairingAutoRecovery.ts` runs the same action as
 **Reconnect this computer** after 1 min, 5 min, then hourly (three repairs per
 six hours), and leaves a revocation younger than ten minutes alone so a
-deliberate removal stands.
+deliberate removal stands. It never runs for a refusal with `signOut: true`:
+that computer is signed out, and its next sign-in runs the repair.
 
-A refusal is a `403` with `machine_revoked` or
-`pairing_authentication_required`, decoded only by `readAccountRefusalCode`.
+A refusal is a `403` with `machine_revoked`, `pairing_authentication_required`
+or `machine_signed_out`, decoded only by `readAccountRefusalCode`.
 The This computer card, banner and `daex setup` share
 `describeUnpublishedAccountDirectory`. A `5xx` reads as an account service
 problem; no reply at all reads as "no internet connection".

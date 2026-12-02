@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { AgentChatSessionSummary } from "../../../shared/types";
 import type { ModelDescriptor } from "../../../shared/modelRegistry";
 import { useAppStore } from "../../state/appStore";
+import { clearAllChatSendStarts } from "../chat/chatSendStarts";
 import { resetModelPickerRuntimeCatalogForTests } from "../shared/ModelPicker/runtimeCatalogCache";
 
 // The Browser top tab over `window.ade` (the IPC boundary these tests fake):
@@ -149,6 +150,7 @@ describe("BrowserPage dock", () => {
   beforeEach(() => {
     TAB.url = "https://flights.example.test/";
     cleanup();
+    clearAllChatSendStarts();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     resetModelPickerRuntimeCatalogForTests();
     useAppStore.setState({
@@ -161,6 +163,7 @@ describe("BrowserPage dock", () => {
 
   afterEach(() => {
     cleanup();
+    clearAllChatSendStarts();
     vi.restoreAllMocks();
   });
 

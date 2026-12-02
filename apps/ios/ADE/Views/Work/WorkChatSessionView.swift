@@ -512,6 +512,8 @@ struct WorkChatSummaryRenderContext: Equatable {
   let contextWindowFallback: Int?
   let claudeGoal: AgentChatClaudeGoal?
   let codexGoal: AgentChatCodexGoal?
+  /// The shared goal record (`ChatGoal`) of every other provider with goals.
+  var chatGoal: ChatGoal? = nil
   /// Copilot's context tier, Auto profile, and whether a profile change is still pending.
   let copilotContextTier: String
   let copilotAutoTier: String?
@@ -620,6 +622,7 @@ struct WorkChatSummaryRenderContext: Equatable {
     self.contextWindowFallback = workContextWindowFallback(modelId: summary.modelId, model: summary.model)
     self.claudeGoal = summary.claudeGoal
     self.codexGoal = summary.codexGoal
+    self.chatGoal = summary.chatGoal
     self.copilotContextTier = workCopilotContextTier(summary.copilotContextTier)
     self.copilotAutoTier = summary.copilotAutoTier
     self.copilotAutoTierPending = summary.copilotAutoTierPending == true
@@ -869,6 +872,12 @@ struct WorkChatSessionView: View {
   @State var isNearBottom = true
   @State var unreadBelowCount = 0
   @State var lastTimelineTailId: String?
+  /// The CTO thread's drawn row ids at the last timeline change: its "new
+  /// messages below" counts only rows it newly draws, not the hidden work
+  /// (and not a page shift that drops an old row as a new one arrives).
+  @State var lastCtoDrawnRowIds: Set<String> = []
+  /// The digest line's height, grown with Dynamic Type like its caption.
+  @ScaledMetric(relativeTo: .caption) var ctoDigestHeight: CGFloat = ctoDigestLineHeight
   @State var scrollViewportHeight: CGFloat = 0
   @State var scrollViewportWidth: CGFloat = 0
   /// The transcript's frame in the chat column's space. It extends under the
@@ -996,7 +1005,8 @@ struct WorkChatSessionView: View {
   /// its own queue or the host predates `chat.moveSteer`.
   let onMoveSteer: (@MainActor (String, Int) async -> Void)?
   /// True when the chat now runs on the model.
-  let onSelectModel: @MainActor (String) async -> Bool
+  /// The model id, and its provider when the picker named it.
+  let onSelectModel: @MainActor (String, String?) async -> Bool
   let onSelectRuntimeMode: @MainActor (String) async -> Bool
   let onSelectEffort: @MainActor (String) async -> Void
   let onSelectCodexFastMode: @MainActor (Bool) async -> Bool
@@ -1038,7 +1048,15 @@ struct WorkChatSessionView: View {
   /// through `/goal` as a message and need none of these.
   var onSetCodexGoal: ((String) -> Void)? = nil
   var onSetCodexGoalPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkCodexGoalOutcome: ((String) -> Void)? = nil
   var onClearCodexGoal: (() -> Void)? = nil
+  /// Goal controls for every other provider with goals (`chat.editGoal`,
+  /// `pauseGoal` / `resumeGoal`, `clearGoal`), sent to the chat's machine. Nil
+  /// when that brain lacks the command.
+  var onEditChatGoal: ((String) -> Void)? = nil
+  var onSetChatGoalPaused: ((Bool) -> Void)? = nil
+  var onClearChatGoal: (() -> Void)? = nil
   var compactComposer = false
   /// The CTO identity session, which may never queue: the host rewrites a
   /// queued delivery on that session into the provider's first live-redirect
@@ -1046,6 +1064,9 @@ struct WorkChatSessionView: View {
   /// wait the brain never honors. Deliberately its own flag rather than a
   /// second meaning for `showsLaneActions`, which only governs lane/PR chrome.
   var liveRedirectOnlySends = false
+  /// The chat's brain takes every steer mode its provider profile lists
+  /// (`WorkActiveSendCapability.forProfileHost`).
+  var hostHasProviderProfiles = false
   var isPersonalChat: Bool = false
   var attachmentsAvailable: Bool = true
   var personalModelCatalogAvailable: Bool = true
@@ -1145,6 +1166,11 @@ struct WorkChatSessionView: View {
   /// The CTO thread's "Waiting on you" card shows (it stands above the pill
   /// row, so the jump-to-latest button keeps a row of its own).
   @State var ctoNeedsShown = false
+  /// The "Waiting on you" card is open (the digest line at the top opens it).
+  @State var ctoNeedsOpen = false
+  /// The digest line ("1 needs you · 2 working") shows at the top.
+  @State var ctoDigestShown = false
+  @State var ctoVisibleEntriesCache = CtoVisibleEntriesCache()
   /// Messages ADE Cloud holds for this chat while its computer is asleep:
   /// drawn after the transcript as the person's own messages, with the
   /// working line while the server moves them. Nil for any other chat.
@@ -1430,7 +1456,7 @@ struct WorkChatSessionView: View {
       defer { signInFreeModelSwitching = false }
       // A switch that failed shows its error and keeps the card: a resend
       // would run on the signed-out model again.
-      guard await onSelectModel(modelId) else { return }
+      guard await onSelectModel(modelId, nil) else { return }
       dismissedSignInFailureId = signIn.key
       providerSignedOutBeforeSendKey = nil
       if signIn.reason == .failedTurn { resendAfterSignIn() }
@@ -1517,7 +1543,8 @@ struct WorkChatSessionView: View {
         cursorRuntime: chatSummaryContext.cursorRuntime,
         cursorCloudAgentId: chatSummaryContext.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false
+      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 
@@ -1680,15 +1707,14 @@ struct WorkChatSessionView: View {
   var visibleTimelineRenderEntries: [WorkTimelineRenderEntry] {
     let entries = timelinePresentation.renderEntries
     guard ctoLive != nil else { return entries }
-    // The CTO thread hides its plumbing cards: drop them here, not in the row
-    // view, so they leave no empty row (and its spacing) behind.
-    return entries.filter { entry in
-      if case .entry(let timelineEntry) = entry.payload,
-         case .eventCard(let card) = timelineEntry.payload,
-         ctoThreadHidesCard(card) {
-        return false
+    // The CTO thread shows its replies, not its work: drop the rows here, not
+    // in the row view, so they leave no empty row (and its spacing) behind.
+    let activity = turnToolActivity
+    return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
+      entries.filter { entry in
+        guard case .entry(let timelineEntry) = entry.payload else { return true }
+        return !ctoThreadHidesEntry(timelineEntry, activity: activity)
       }
-      return true
     }
   }
 
@@ -1782,9 +1808,10 @@ struct WorkChatSessionView: View {
 
   /// The Chat info pill: shown only while something is going on (a subagent
   /// or background work running, or proof filed), not for every chat that
-  /// ever had a subagent.
+  /// ever had a subagent. Never on the CTO thread: its spawn rows and digest
+  /// line say what runs, and its proof stays in Chat Info (header button).
   var showsComposerChatInfoBadge: Bool {
-    inputLockMessage == nil && chatInfoPill != nil && onOpenChatInfo != nil
+    ctoLive == nil && inputLockMessage == nil && chatInfoPill != nil && onOpenChatInfo != nil
   }
 
   var showsComposerPrBadge: Bool {
@@ -2296,11 +2323,17 @@ struct WorkChatSessionView: View {
     return sponsoredInstanceId
   }
 
-  /// The ADE Free Models state of a chat that shows their cards: never a
-  /// subagent's view. Personal chats count: they are on any machine too.
+  /// The ADE Free Models state of a chat that shows their cards: a chat of
+  /// its own, also one under a parent it does not report to (the desktop's
+  /// rule, `chatReportsToParent`). Never a chat that reports to its parent:
+  /// the brain refuses its turns, so it sends no "seen" report and shows no
+  /// card. Personal chats count: they are on any machine too.
   var sponsoredChatFreeModels: CloudFreeModelsState? {
     guard let sponsoredFreeModels, chatSummaryContext.isAvailable,
-          chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
+          !workChatReportsToParent(
+            spawnKind: chatSummaryContext.spawnKind,
+            parentSessionId: chatSummaryContext.orchestrationParentSessionId
+          ) else { return nil }
     return sponsoredFreeModels
   }
 
@@ -2428,6 +2461,36 @@ struct WorkChatSessionView: View {
     isStreamingTurn || cloudHeld?.isWorking == true
   }
 
+  /// No turn runs yet, but a message DAEX Cloud holds is on its way (the
+  /// computer wakes for it): the composer offers Stop, as the desktop's
+  /// starting state does.
+  var cloudHeldStartingOnly: Bool {
+    !isStreamingTurn && cloudHeld?.isWorking == true
+  }
+
+  /// Stop. While only held messages are on their way, it takes back the ones
+  /// still queued; when one already reached the computer, it also stops the
+  /// turn that message starts (none started yet is not an error).
+  @MainActor
+  func interruptOrTakeBackCloudHeld(_ mode: AgentChatStopMode) async {
+    guard cloudHeldStartingOnly, let held = cloudHeld else {
+      await onInterrupt(mode)
+      return
+    }
+    let priorError = errorMessage
+    let takeBack = await held.takeBackQueued()
+    if !takeBack.nothingReachedComputer {
+      await onInterrupt(mode)
+      if let nextError = errorMessage, nextError != priorError,
+         nextError.range(of: #"no active turn|nothing to (stop|interrupt)|not running"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        $errorMessage.wrappedValue = priorError
+      }
+    }
+    if let failure = takeBack.failure, errorMessage == priorError {
+      $errorMessage.wrappedValue = "\(Brand.name) couldn't take the message back. \(failure)"
+    }
+  }
+
   /// One stand-in user message at the held send's time, so the working
   /// line's clock starts at the send, not at the transcript's last row.
   var cloudHeldWorkingAnchor: [WorkChatEnvelope] {
@@ -2532,11 +2595,45 @@ struct WorkChatSessionView: View {
   /// wins over the summary's, and a Codex chat reads its `thread/goal`.
   var composerGoal: WorkChatGoalModel? {
     let claude: AgentChatClaudeGoal? = frame.map(\.claudeGoal) ?? chatSummaryContext.claudeGoal
+    let shared: ChatGoal? = frame.map(\.chatGoal) ?? chatSummaryContext.chatGoal
     return workChatGoalModel(
       provider: chatSummaryContext.provider,
       claudeGoal: claude,
-      codexGoal: chatSummaryContext.codexGoal
+      codexGoal: chatSummaryContext.codexGoal,
+      chatGoal: shared
     )
+  }
+
+  /// The goal chip's controls per engine: Claude's `/goal` message, Codex's
+  /// `thread/goal` actions, or the shared `chat.*Goal` actions gated by the
+  /// provider's goal row.
+  func goalEditAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    switch goal.provider {
+    case .claude: return { condition in sendClaudeGoalCommand(condition) }
+    case .codex: return onSetCodexGoal
+    case .chat: return goal.controls?.edit == true ? onEditChatGoal : nil
+    }
+  }
+
+  func goalClearAction(_ goal: WorkChatGoalModel) -> (() -> Void)? {
+    switch goal.provider {
+    case .claude: return { sendClaudeGoalCommand("clear") }
+    case .codex: return onClearCodexGoal
+    case .chat: return goal.controls?.clear == true ? onClearChatGoal : nil
+    }
+  }
+
+  func goalPauseAction(_ goal: WorkChatGoalModel) -> ((Bool) -> Void)? {
+    switch goal.provider {
+    case .claude: return nil
+    case .codex: return onSetCodexGoalPaused
+    case .chat: return goal.controls?.pauseResume == true ? onSetChatGoalPaused : nil
+    }
+  }
+
+  /// Marking the goal reached or blocked by hand: Codex's `markOutcome` only.
+  func goalOutcomeAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    goal.provider == .codex ? onMarkCodexGoalOutcome : nil
   }
 
   /// Claude's goal lives in its own `/goal` command, sent like a typed one
@@ -2596,13 +2693,10 @@ struct WorkChatSessionView: View {
         WorkChatGoalChip(
           goal: goal,
           turnActive: sessionStatus == "active" || isStreamingTurn,
-          onEdit: goal.provider == .claude
-            ? { condition in sendClaudeGoalCommand(condition) }
-            : onSetCodexGoal,
-          onClear: goal.provider == .claude
-            ? { sendClaudeGoalCommand("clear") }
-            : onClearCodexGoal,
-          onSetPaused: goal.provider == .codex ? onSetCodexGoalPaused : nil
+          onEdit: goalEditAction(goal),
+          onClear: goalClearAction(goal),
+          onSetPaused: goalPauseAction(goal),
+          onMarkOutcome: goalOutcomeAction(goal)
         )
         .workChatGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2743,7 +2837,7 @@ struct WorkChatSessionView: View {
 
       if ctoLive != nil {
         // The CTO's children that need the person ("Waiting on you").
-        CtoWaitingOnYouSlot()
+        CtoWaitingOnYouSlot(open: ctoNeedsOpen)
       }
 
       if pillRow.shown {
@@ -2864,13 +2958,13 @@ struct WorkChatSessionView: View {
             // Show Stop while a live turn has current transcript activity. The
             // broader live hint can lag after `done`; this stricter gate keeps the
             // composer from showing Stop after the completed-turn separator appears.
-            showInterrupt: shouldShowInterruptControl,
+            showInterrupt: shouldShowInterruptControl || cloudHeldStartingOnly,
             activeSendModesAvailable: activeSendModesAvailable,
             queueAwareStopAvailable: queueAwareStopAvailable,
             interruptInFlight: actionInFlight,
             onInterrupt: { mode in
               await runSessionAction {
-                await onInterrupt(mode)
+                await interruptOrTakeBackCloudHeld(mode)
               }
             },
             onOpenModelPicker: !chatSummaryContext.isAvailable
@@ -2895,7 +2989,8 @@ struct WorkChatSessionView: View {
               transcriptScroller.scrollToLatest(animated: true, reason: "composer-sent")
             },
             hasSendableThreadComments: hasSendableThreadComments,
-            sendGate: crossMachineSendGate
+            sendGate: crossMachineSendGate,
+            hostHasProviderProfiles: hostHasProviderProfiles
           )
         }
         .overlay(alignment: .topTrailing) {
@@ -2917,6 +3012,7 @@ struct WorkChatSessionView: View {
       sessionId: session.id,
       turnActive: isStreamingTurn,
       eventToken: transcript.count,
+      open: ctoNeedsOpen,
       shown: $ctoNeedsShown
     )
     // Whether the sign-in card stands in for the composer before a send.
@@ -2979,6 +3075,10 @@ struct WorkChatSessionView: View {
         await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
+        // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).
+        if let service = syncServiceReference.service {
+          await cloudNotePersonStart(fleetKey: service.chatThreadKey(for: sessionId)?.machineKey, sync: service)
+        }
         await syncServiceReference.service?.wakeSavedCloudChatComputer(sessionId: sessionId)
       },
       // Live and reachable: a link that drops turns this false, and the citations ask the account again.
@@ -3128,7 +3228,7 @@ struct WorkChatSessionView: View {
             LinearGradient(
               stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.45),
+                .init(color: .clear, location: transcriptTopMaskClearEnd),
                 .init(color: .black, location: 1),
               ],
               startPoint: .top,
@@ -3173,6 +3273,22 @@ struct WorkChatSessionView: View {
         }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .overlay(alignment: .top) {
+      if let ctoLive {
+        // The CTO thread's digest ("1 needs you · 2 working"), right under the
+        // header; the thread's top inset makes room for it.
+        CtoDigestSlot(
+          live: ctoLive,
+          open: ctoNeedsOpen,
+          onToggle: { withAnimation(.snappy(duration: 0.2)) { ctoNeedsOpen.toggle() } },
+          shown: $ctoDigestShown
+        )
+        // The thread's own leading edge.
+        .padding(.horizontal, 16)
+        .frame(maxWidth: workChatReadableWidth, alignment: .leading)
+        .padding(.top, max(0, transcriptHeaderInset - transcriptSafeInsets.top - 2))
+      }
+    }
     .coordinateSpace(.named(workChatColumnCoordinateSpace))
     .background(workChatCanvasBackground.ignoresSafeArea())
     .adeNavigationGlass()
@@ -3323,6 +3439,8 @@ struct WorkChatSessionView: View {
     Text(text)
       .font(.caption2)
       .lineLimit(inline ? 1 : nil)
+      // Stops with the prompt box under it, not at twice its size.
+      .dynamicTypeSize(...workComposerMaxDynamicType)
       .foregroundStyle(sessionStatus == "awaiting-input" ? ADEColor.warning : ADEColor.textMuted)
       .multilineTextAlignment(.leading)
       .padding(.horizontal, 10)
@@ -3345,6 +3463,19 @@ struct WorkChatSessionView: View {
   /// Band the header covers at the top of the transcript: the status bar and
   /// header the transcript grew under.
   var transcriptTopInset: CGFloat {
+    transcriptHeaderInset + (ctoLive != nil && ctoDigestShown ? ctoDigestHeight : 0)
+  }
+
+  /// Where the top fade turns from clear: under the CTO digest line the
+  /// thread stays clear, so the line never sits over a message.
+  var transcriptTopMaskClearEnd: CGFloat {
+    guard ctoLive != nil, ctoDigestShown, transcriptTopInset > 0 else { return 0.45 }
+    return max(0.45, (transcriptTopInset - 4) / transcriptTopInset)
+  }
+
+  /// The header's part of `transcriptTopInset`; the CTO digest line sits
+  /// right under it.
+  var transcriptHeaderInset: CGFloat {
     // The Duo column's thread starts under a native bar, whose scroll-edge
     // effect softens the first few points; the first message starts clear of it.
     // A phone held landscape reports no top band, yet the header's capsules
@@ -3440,7 +3571,12 @@ struct WorkChatSessionView: View {
           let previousTailId = lastTimelineTailId
           let nextTailId = timelinePresentation.timelineLastId
           lastTimelineTailId = nextTailId
-          let delta = newCount - oldCount
+          var delta = newCount - oldCount
+          if ctoLive != nil {
+            let drawn = Set(visibleTimelineRenderEntries.map(\.id))
+            delta = min(delta, drawn.subtracting(lastCtoDrawnRowIds).count)
+            lastCtoDrawnRowIds = drawn
+          }
           guard delta > 0 else { return }
           // Older-page prepends grow the timeline above the viewport — the
           // newest entry stays put. Don't autoscroll to the bottom or flag
@@ -3675,7 +3811,11 @@ struct WorkChatSessionView: View {
             cloudCatalog: modelPickerCloudCatalog,
             // The chat's own machine: a chat elsewhere never downloads here.
             freeModelsMachine: isPersonalChat ? .automatic : (providerSignInHost.map { WorkFreeModelsMachine.host($0) } ?? .unreachable),
-            onSelect: { option, pickedReasoning, _, pickedFastMode in
+            adeFreeModelsBlockedInChat: workChatReportsToParent(
+              spawnKind: chatSummaryContext.spawnKind,
+              parentSessionId: chatSummaryContext.orchestrationParentSessionId
+            ),
+            onSelect: { option, pickedReasoning, pickedProvider, pickedFastMode in
               Task { @MainActor in
                 modelUpdateInFlight = true
                 defer { modelUpdateInFlight = false }
@@ -3684,7 +3824,7 @@ struct WorkChatSessionView: View {
                   // An older version picked by hand turns its newer-version pair down.
                   noteModelHandPicked(option.id)
                   // A change the machine refused is no answer.
-                  if await !onSelectModel(option.id) { modelUpgradeHandPicked = nil }
+                  if await !onSelectModel(option.id, pickedProvider) { modelUpgradeHandPicked = nil }
                 } else if (pickedReasoning ?? "") == chatSummaryContext.reasoningEffort,
                           pickedFastMode == chatSummaryContext.effectiveFastMode {
                   // The current older version picked again, no setting changed:
@@ -3987,12 +4127,14 @@ func workChatActiveSendCapability(
   provider: String,
   liveRedirectOnly: Bool,
   runsInCloud: Bool = false,
-  hostSupportsOpenCodeSteer: Bool
+  hostSupportsOpenCodeSteer: Bool,
+  hostHasProviderProfiles: Bool = false
 ) -> WorkActiveSendCapability {
   let capability = WorkActiveSendCapability.forSession(
     provider: provider,
     runsInCloud: runsInCloud,
-    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer
+    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer,
+    hostHasProviderProfiles: hostHasProviderProfiles
   )
   guard liveRedirectOnly else { return capability }
   let liveRedirectModes = capability.modes.filter { $0 != .queue }
@@ -4053,6 +4195,8 @@ private struct WorkChatComposerCard: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   var body: some View {
     WorkChatComposerDraftInput(
@@ -4090,7 +4234,8 @@ private struct WorkChatComposerCard: View {
       onSendWithCompaction: onSendWithCompaction,
       onSent: onSent,
       hasSendableThreadComments: hasSendableThreadComments,
-      sendGate: sendGate
+      sendGate: sendGate,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 }
@@ -4147,6 +4292,8 @@ private struct WorkChatComposerDraftInput: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
@@ -4269,7 +4416,8 @@ private struct WorkChatComposerDraftInput: View {
         cursorRuntime: chatSummary.cursorRuntime,
         cursorCloudAgentId: chatSummary.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer
+      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
     // A draft the live turn cannot carry (Cursor with attachments) is not
     // offered "Send during turn"; the default falls to "Send after turn".
@@ -5468,7 +5616,7 @@ private struct WorkChatComposerTextField: View {
   /// the next line across the bottom of the folded card.
   private var foldedHeight: CGFloat {
     workComposerFoldedFieldHeight(
-      lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight
+      lineHeight: workComposerBodyFont().lineHeight
     )
   }
 

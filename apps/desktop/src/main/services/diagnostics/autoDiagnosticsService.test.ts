@@ -109,13 +109,26 @@ describe("createAutoDiagnosticsService", () => {
   });
 
   it("treats a rate-limited server as a silent skip, with no toast and no retry", async () => {
-    const upload = vi.fn(async () => ({ ok: false as const, reason: "rate_limited" as const }));
+    const upload = vi.fn(async () => ({
+      ok: false as const,
+      reason: "rate_limited" as const,
+      httpStatus: 429,
+      errorDetail: "rate limited",
+    }));
+    const logger = { warn: vi.fn() };
     const { service, onSent, capture } = harness({
       upload,
+      logger: logger as never,
     });
 
     await expect(service.report({ failureCode: "disk_full", surface: "project_recovery" }))
       .resolves.toBe("failed");
+    // The log names the HTTP status and the server's short reason.
+    expect(logger.warn).toHaveBeenCalledWith("diagnostics.auto_send_failed", expect.objectContaining({
+      reason: "rate_limited",
+      httpStatus: 429,
+      errorDetail: "rate limited",
+    }));
 
     expect(onSent).not.toHaveBeenCalled();
     expect(capture.mock.calls.at(-1)?.[0]).toMatchObject({

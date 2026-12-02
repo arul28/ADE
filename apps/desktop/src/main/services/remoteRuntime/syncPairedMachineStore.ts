@@ -628,8 +628,11 @@ function uniqueEndpoints(...values: Array<string | null | undefined>): string[] 
 
 export class DesktopPairedMachineStore {
   readonly path: string;
+  /** True when no `filePath` was passed, so the path is the live machine home. */
+  private readonly usesDefaultMachineHome: boolean;
 
   constructor(options: { filePath?: string } = {}) {
+    this.usesDefaultMachineHome = !options.filePath;
     this.path = options.filePath
       ?? path.join(resolveMachineAdeLayout().secretsDir, STORE_FILE_NAME);
   }
@@ -1499,6 +1502,19 @@ export class DesktopPairedMachineStore {
   }
 
   private write(file: DesktopPairedMachinesFile): void {
+    // A unit test run outside the package setup (no ADE_HOME) that forgets to
+    // pass its own store would otherwise rewrite the developer's real pairings.
+    if (
+      this.usesDefaultMachineHome
+      && process.env.VITEST
+      && !process.env.ADE_HOME?.trim()
+      && !process.env.DAEX_HOME?.trim()
+    ) {
+      throw new Error(
+        "Refusing to write the live ~/.ade/secrets/desktop-paired-machines.json under Vitest: "
+          + "set ADE_HOME (run from apps/desktop so src/test/setup.ts applies) or pass an explicit pairedStore/filePath.",
+      );
+    }
     const dir = path.dirname(this.path);
     // The file holds machine tokens and mode 0600 means nothing on Windows: the
     // folder gets an owner-only ACL (once per process), so the writer's temp

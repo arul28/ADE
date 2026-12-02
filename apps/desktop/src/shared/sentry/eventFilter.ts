@@ -44,6 +44,8 @@ export type SentryMirrorEvent = {
   fingerprint?: string[];
   message?: string;
   tags?: Record<string, unknown>;
+  /** A log line's attributes (`forwardLogToSentry`), already scrubbed. The mirror keeps only a few closed values. */
+  extra?: Record<string, unknown>;
   exception?: {
     values?: Array<{
       type?: string;

@@ -1,9 +1,28 @@
-import type { TerminalResumeLaunchConfig } from "../../../shared/types";
+import {
+  AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS,
+  AGENT_CHAT_DROID_PERMISSION_MODE_DETAILS,
+  AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS,
+  type TerminalResumeLaunchConfig,
+} from "../../../shared/types";
 import { ModelRowLogo } from "../shared/ProviderLogos";
 import { resolveModelDescriptorWithRuntimeCatalog, createUnknownModelPlaceholder } from "../shared/ModelPicker/modelCatalog";
 import { reasoningEffortLabel } from "../shared/ModelPicker/modelFacts";
 
+const CLAUDE_PERMISSION_LABELS: Record<string, string> = {
+  default: "Default",
+  auto: "Auto",
+  plan: "Plan",
+  acceptEdits: "Accept edits",
+  bypassPermissions: "Full access",
+};
+
 export function cliPermissionLabel(launch: TerminalResumeLaunchConfig | null): string | null {
+  // A provider's own mode names what the CLI was launched with more exactly
+  // than ADE's generic word (Devin's Plan rides `/plan`, not a flag).
+  if (launch?.devinPermissionMode) return AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS[launch.devinPermissionMode]?.cliLabel ?? null;
+  if (launch?.musePermissionMode) return AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS[launch.musePermissionMode]?.label ?? null;
+  if (launch?.droidPermissionMode) return AGENT_CHAT_DROID_PERMISSION_MODE_DETAILS[launch.droidPermissionMode]?.label ?? null;
+  if (launch?.claudePermissionMode) return CLAUDE_PERMISSION_LABELS[launch.claudePermissionMode] ?? null;
   if (launch?.codexApprovalPolicy === "on-request") return "Ask first";
   if (launch?.codexApprovalPolicy === "on-failure") return "On failure";
   if (launch?.codexApprovalPolicy === "untrusted") return "Restricted";

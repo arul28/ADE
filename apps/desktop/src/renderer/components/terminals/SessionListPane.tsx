@@ -26,7 +26,9 @@ import { isSavedTerminalSession } from "../../state/cloudSavedTerminals";
 import { foreignLaneKey, machineBlockedReason } from "../../state/laneMachineRouting";
 import { firstRowPerMachine, reconnectingRowNote, sliceUpdatedAtMs, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
 import { machineIdForBinding, machineIdOfSlot } from "../../../shared/machineIdentity";
-import { useAdeCloudLaneComputers, useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
+import { describeMachineUpdatingShort } from "../../../shared/machineUpdating";
+import { useMachinesUpdating, useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
+import { machineLabelForBinding, useAdeCloudLaneComputers, useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { workFilterMachineId } from "../../state/workFilterMachine";
 import { ADE_CLOUD_MACHINE_ID, ADE_CLOUD_NAME } from "../../../shared/adeCloud/binding";
 import { useLaneNamePending } from "../../state/sessionMetadataGeneratingStore";
@@ -46,15 +48,6 @@ import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import { LaneCloudMarker } from "./LaneMachineMarker";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { laneCloudProvider } from "../../../shared/cloudLanes";
-import { LaneAppleDeviceMarker } from "../apple/LaneAppleDeviceMarker";
-import { useLaneAppleDevices, type LaneAppleDevice } from "../apple/useLaneAppleDevices";
-import { LaneAndroidDeviceMarker } from "../android/LaneAndroidDeviceMarker";
-import { useLaneAndroidDevices, type LaneAndroidDevice } from "../android/useLaneAndroidDevices";
-import { LaneMacDesktopMarker } from "./LaneMacDesktopMarker";
-import { laneDesktopSeat, useLaneDesktopSeats } from "./useLaneMacDesktops";
-import type { DesktopSeatKind } from "../../../shared/types/macDesktop";
-import { LaneWorkToolMarker } from "./LaneWorkToolMarker";
-import { LANE_APP_CONTROL_LABEL, laneBrowserLabel, useLaneWorkToolUse } from "./useLaneWorkToolUse";
 import { SessionCard } from "./SessionCard";
 import type { PressUndo } from "../../lib/pressActivation";
 import { ToolLogo } from "./ToolLogos";
@@ -121,6 +114,7 @@ import { useRemoteTargetPersonFixFailure, useRemoteTargetPhase, useSlowLinkActiv
 import { REMOTE_PENDING_SILENCE_CHECK_MS } from "../../../shared/remoteConnectionPhase";
 import { findGridSetForSession } from "../../lib/workGrid";
 import { LaneEmojiGlyph } from "../lanes/LaneEmojiGlyph";
+import { useShowHeldPage } from "../app/projectSidebar/ProjectSidebarSlot";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
 import { LaneShareGuestShelfRows, useLaneShareGuestShelfShares } from "../laneShare/guest/LaneShareGuestShelf";
@@ -596,7 +590,6 @@ function StickyGroupHeader({
   subLabel,
   prBadge = null,
   machineMarker = null,
-  appleDevice = null,
   headerAction = null,
   variant = "default",
   tone = "default",
@@ -640,8 +633,6 @@ function StickyGroupHeader({
    * on this machine, so local-only setups never render one.
    */
   machineMarker?: React.ReactNode;
-  /** Apple mark for `variant="lane"`, set when the lane holds a simulator. */
-  appleDevice?: React.ReactNode;
   /** Dims the whole group — used for lanes on a machine that has gone offline. */
   dimmed?: boolean;
   /** Compact action shown next to the count for non-lane headers. */
@@ -866,7 +857,6 @@ function StickyGroupHeader({
                 <LaneNamingLabel laneName={label} naming={namingLane} />
                 {showInlineCount ? ` (${count})` : null}
               </span>
-              {isLane ? appleDevice : null}
               {/* Branch sits immediately right of the label and expands to fill
                   whatever space is free, truncating only when it runs out. */}
               {showBranchCluster ? (
@@ -1041,7 +1031,8 @@ type SettleMachineGroup = {
 
 /** The machine a settle toast names: this computer, or the other one by name. */
 function settleMachineName(pin: OpenProjectBinding): string {
-  return pin.kind === "remote" ? pin.runtimeName || "another computer" : "this computer";
+  // A DAEX Cloud computer reads "DAEX Cloud", never the name it was made with.
+  return pin.kind === "remote" ? machineLabelForBinding(pin) || pin.runtimeName || "another computer" : "this computer";
 }
 
 /** One error toast naming every machine a bulk settle (or its undo) did not reach. */
@@ -1062,7 +1053,8 @@ function reportSettleFailures(
     error: firstError,
   });
   showToast({
-    title: `${action} failed on ${failed.map((group) => group.machineName).join(", ")}`,
+    // Several DAEX Cloud computers are one "DAEX Cloud": each name once.
+    title: `${action} failed on ${[...new Set(failed.map((group) => group.machineName))].join(", ")}`,
     message: plainErrorText(firstError, `${BRAND.NAME} couldn't finish that.`),
     tone: "error",
   });
@@ -1288,6 +1280,8 @@ export const SessionListPane = React.memo(function SessionListPane({
    * this list, and a primary lane created before the colour was reserved still
    * stores null.
    */
+  // Held under CTO or History: the page this list belongs to.
+  const showHeldPage = useShowHeldPage();
   const lanes = useMemo(
     () => (lanesProp.some((lane) => lane.laneType === "primary")
       ? lanesProp.map((lane) => (
@@ -1300,17 +1294,6 @@ export const SessionListPane = React.memo(function SessionListPane({
   );
   const projectBinding = useAppStore((state) => state.projectBinding);
   const prsByLaneId = useLanePrsByLaneId();
-  // Keyed to the lane list, so claims refresh when the lanes do.
-  const laneAppleDevices = useLaneAppleDevices({ refreshKey: lanesProp });
-  // The Android twin reads again only when the set of lanes changes, or on an Android event.
-  const laneIdList = useMemo(() => lanesProp.map((lane) => lane.id), [lanesProp]);
-  const laneAndroidDevices = useLaneAndroidDevices({ laneIds: laneIdList });
-  // Which lanes hold a screen, and which kind (Mac, private or shared
-  // Windows): one status read plus display events for the whole list, not per row.
-  const laneDesktopSeats = useLaneDesktopSeats();
-  // The same for App Control apps and agent-owned browser tabs: one read and
-  // one subscription each for the whole list.
-  const laneToolUse = useLaneWorkToolUse();
   const deleteProgressByLaneId = useAppStore((state) => state.laneDeleteProgressByLaneId);
   const keybindings = useAppStore((state) => state.keybindings);
   const commandPaletteBinding = useMemo(
@@ -1355,9 +1338,19 @@ export const SessionListPane = React.memo(function SessionListPane({
   // `applyReachability`) is not offline: its rows stay, dimmed and inert, as
   // on Lanes.
   const { reconnectingMachineIds } = useCrossMachineFreshness();
+  // A machine installing an update is not offline either: its rows stay, as
+  // for a redial, and its actions say "Updating <machine>…".
+  const foreignTargetIds = useMemo(
+    () => unionForeignRows.flatMap((row) => (rowShowsConnected(row) ? [] : [machineIdOfSlot(row.machineId)])),
+    [unionForeignRows],
+  );
+  const updatingMachines = useMachinesUpdating(foreignTargetIds);
   const foreignRows = useMemo(
-    () => unionForeignRows.filter((row) => rowShowsConnected(row) || reconnectingMachineIds.includes(row.machineId)),
-    [reconnectingMachineIds, unionForeignRows],
+    () => unionForeignRows.filter((row) =>
+      rowShowsConnected(row)
+      || reconnectingMachineIds.includes(row.machineId)
+      || updatingMachines.has(machineIdOfSlot(row.machineId))),
+    [reconnectingMachineIds, unionForeignRows, updatingMachines],
   );
   // The one visible line of a machine being redialled, on its first lane:
   // when its list was last read, worked out now (nothing ticks; the next
@@ -1365,16 +1358,26 @@ export const SessionListPane = React.memo(function SessionListPane({
   const reconnectSlices = useRootAppStore((state) => state.crossMachineLanesByMachineId);
   const reconnectNoteByLaneKey = useMemo(() => {
     const notes = new Map<string, CloudLaneRowNote>();
-    if (reconnectingMachineIds.length === 0) return notes;
-    const firstRows = firstRowPerMachine(foreignRows, (row) => row.machineId, (machineId) => reconnectingMachineIds.includes(machineId));
+    if (reconnectingMachineIds.length === 0 && updatingMachines.size === 0) return notes;
+    const firstRows = firstRowPerMachine(
+      foreignRows,
+      (row) => row.machineId,
+      (machineId) => reconnectingMachineIds.includes(machineId) || updatingMachines.has(machineIdOfSlot(machineId)),
+    );
     for (const [machineId, row] of firstRows) {
+      const updating = updatingMachines.get(machineIdOfSlot(machineId)) ?? null;
       notes.set(
         foreignLaneKey(machineId, row.lane.id),
-        reconnectingRowNote(row.machineName, sliceUpdatedAtMs(reconnectSlices?.[machineId]), "chats"),
+        updating
+          ? {
+              label: "Updating",
+              title: `${describeMachineUpdatingShort(row.machineName, updating)} Actions work again when the update finishes.`,
+            }
+          : reconnectingRowNote(row.machineName, sliceUpdatedAtMs(reconnectSlices?.[machineId]), "chats"),
       );
     }
     return notes;
-  }, [foreignRows, reconnectSlices, reconnectingMachineIds]);
+  }, [foreignRows, reconnectSlices, reconnectingMachineIds, updatingMachines]);
   // A listed ADE Cloud computer is watched for its sleep and its wake. A
   // deleted one has neither.
   useCloudViewOnScreen(foreignRows.some((row) => !row.computerGone && (isCloudConnectionTarget(row.machineId) || isSavedChatsMachineId(row.machineId))));
@@ -1420,6 +1423,13 @@ export const SessionListPane = React.memo(function SessionListPane({
   const reconnectingBannerName = reconnectingMachineName != null || tabPhase === "held" || tabPhase === "redialing" || tabOpenWaitingLong
     ? tabMachineName
     : null;
+  // The tab's machine is installing an update: the same calm line says
+  // "Updating <machine>…" instead (`resolveMachineUpdatingState`, fail-closed).
+  const tabUpdatingVerdict = useMachineUpdatingVerdict(tabBinding?.kind === "remote" ? { targetId: tabBinding.targetId } : null);
+  const tabUpdatingTitle = tabMachineName && tabUpdatingVerdict.updating && (reconnectingBannerName != null || !tabCopyPin)
+    ? describeMachineUpdatingShort(tabMachineName, tabUpdatingVerdict)
+    : null;
+  const machineWaitTitle = tabUpdatingTitle ?? (reconnectingBannerName ? `Reconnecting to ${reconnectingBannerName}…` : null);
   // The tab's machine turned this device away (its pairing is out of date, or
   // the account would not vouch for it): no redial fixes that, so the list
   // says what happened and offers the step that does.
@@ -2131,7 +2141,7 @@ export const SessionListPane = React.memo(function SessionListPane({
       rows.push(sessions === row.sessions && lane === row.lane ? row : { ...row, lane, sessions });
     }
     return rows.length > 0 ? rows : EMPTY_FOREIGN_ROWS;
-  }, [chipFiltersActive, filingBucketsForForeignSessions, foreignFilingNowMs, foreignRows, laneFilterActive, normalizedFilterLaneId, q, workSessionFilters]);
+  }, [chipFiltersActive, filingBucketsForForeignSessions, filterMachineIdOf, foreignFilingNowMs, foreignRows, laneFilterActive, normalizedFilterLaneId, q, workSessionFilters]);
 
   // Flat organizations use the same loaded roster as the lane view. Keep
   // each foreign row's owner so selection and actions remain machine-scoped.
@@ -2862,18 +2872,8 @@ export const SessionListPane = React.memo(function SessionListPane({
      * Handed down so every card in a lane resolves the machine the same way.
      */
     machineMarker?: CrossMachineLaneMarker | null;
-    /** The Apple device a headerless lane holds; its card shows the mark. */
-    laneAppleDevice?: LaneAppleDevice | null;
-    /** The Android emulator a headerless lane holds; its card shows the mark. */
-    laneAndroidDevice?: LaneAndroidDevice | null;
-    /** The screen the headerless lane holds, or null; its card shows the mark. */
-    laneDesktop?: DesktopSeatKind | null;
     /** The headerless lane lives on a cloud; its card shows the mark. */
     laneCloud?: "devin" | "cursor" | null;
-    /** The headerless lane has a live App Control app; its card shows the mark. */
-    laneAppControl?: boolean;
-    /** Browser tabs an agent of the headerless lane owns; its card shows the mark. */
-    laneBrowserTabs?: number;
     /** Board cards only: the column states the status, so the card must not. */
     suppressStatusLabel?: boolean;
     /** A board card: shift-ranges walk the board's columns, not the sidebar. */
@@ -2937,6 +2937,7 @@ export const SessionListPane = React.memo(function SessionListPane({
         online: foreignRow.online,
         routable: foreignRow.binding != null,
         reconnecting: reconnectingMachineIds.includes(foreignRow.machineId),
+        updating: updatingMachines.get(machineIdOfSlot(foreignRow.machineId)) ?? null,
       })
       : null;
     const disabledReason = machineBlocked
@@ -3018,13 +3019,8 @@ export const SessionListPane = React.memo(function SessionListPane({
         // and dev-server stop go there. Null only when the machine is unknown.
         runtimePin={foreignRow?.binding ?? resolveSessionRuntimePin(session)}
         machineMarker={options?.machineMarker ?? (showLaneIdentity ? markersByLaneId.get(foreignRow ? foreignLaneKey(foreignRow.machineId, session.laneId) : session.laneId) : null) ?? null}
-        laneAppleDevice={options?.laneAppleDevice ?? (showLaneIdentity && !foreignRow ? laneAppleDevices.get(session.laneId) : null) ?? null}
-        laneAndroidDevice={options?.laneAndroidDevice ?? (showLaneIdentity && !foreignRow ? laneAndroidDevices.get(session.laneId) : null) ?? null}
-        laneDesktop={options?.laneDesktop ?? (showLaneIdentity && !foreignRow ? laneDesktopSeat(laneDesktopSeats, session.laneId) : null) ?? null}
         // A card that names its lane also says the lane lives on a cloud.
         laneCloud={options?.laneCloud ?? (showLaneIdentity ? laneCloudProvider(sessionLane) : null)}
-        laneAppControl={options?.laneAppControl ?? (showLaneIdentity && !foreignRow && laneToolUse.appControl.has(session.laneId))}
-        laneBrowserTabs={options?.laneBrowserTabs ?? (showLaneIdentity && !foreignRow ? laneToolUse.browserTabs.get(session.laneId) : 0) ?? 0}
         // A card that names its lane carries the lane's quiet mark too.
         laneNote={showLaneIdentity ? laneNote?.label ?? null : null}
         laneNoteTitle={showLaneIdentity ? laneNote?.title ?? null : null}
@@ -3183,11 +3179,6 @@ export const SessionListPane = React.memo(function SessionListPane({
             })}`)
           : undefined,
       machineMarker: markersByLaneId.get(markerKey) ?? null,
-      laneAppleDevice: !foreignRow && lane ? laneAppleDevices.get(lane.id) ?? null : null,
-      laneAndroidDevice: !foreignRow && lane ? laneAndroidDevices.get(lane.id) ?? null : null,
-      laneDesktop: !foreignRow && lane ? laneDesktopSeat(laneDesktopSeats, lane.id) : null,
-      laneAppControl: !foreignRow && lane ? laneToolUse.appControl.has(lane.id) : false,
-      laneBrowserTabs: !foreignRow && lane ? laneToolUse.browserTabs.get(lane.id) ?? 0 : 0,
       laneActions,
     });
   };
@@ -3643,11 +3634,6 @@ export const SessionListPane = React.memo(function SessionListPane({
     // states the tier once, for everything under it.
     // The Working shelf is not quiet: its lanes keep their live cards and tails.
     const inQuietShelf = isQuietLaneShelf(laneShelfFor(lane.id)) && !sharedBranchInboxKeepIds.has(lane.id);
-    const laneAppleDevice = laneAppleDevices.get(lane.id) ?? null;
-    const laneAndroidDevice = laneAndroidDevices.get(lane.id) ?? null;
-    const laneDesktop = laneDesktopSeat(laneDesktopSeats, lane.id);
-    const laneAppControl = laneToolUse.appControl.has(lane.id);
-    const laneBrowserTabs = laneToolUse.browserTabs.get(lane.id) ?? 0;
     return (
       <StickyGroupHeader
         key={lane.id}
@@ -3665,19 +3651,6 @@ export const SessionListPane = React.memo(function SessionListPane({
         machineMarker={laneCloudProvider(lane)
           ? <LaneCloudMarker provider={laneCloudProvider(lane)!} />
           : null}
-        appleDevice={laneAppleDevice || laneAndroidDevice || laneDesktop || laneAppControl || laneBrowserTabs > 0 ? (
-          <>
-            {laneAppleDevice ? <LaneAppleDeviceMarker device={laneAppleDevice} /> : null}
-            {laneAndroidDevice ? <LaneAndroidDeviceMarker device={laneAndroidDevice} /> : null}
-            {laneDesktop ? <LaneMacDesktopMarker laneId={lane.id} kind={laneDesktop} /> : null}
-            {laneAppControl ? (
-              <LaneWorkToolMarker tool="app-control" laneId={lane.id} label={LANE_APP_CONTROL_LABEL} />
-            ) : null}
-            {laneBrowserTabs > 0 ? (
-              <LaneWorkToolMarker tool="browser" laneId={lane.id} label={laneBrowserLabel(laneBrowserTabs)} />
-            ) : null}
-          </>
-        ) : null}
         busyLabel={deleteProgress ? getLaneDeleteStatusLabel(deleteProgress) : null}
         // A lane of the tab's copy: the stop goes to that copy.
         onStopBusy={deleteProgress?.cancellable ? () => stopLaneDelete(lane.id, lane.name, tabCopyPin) : null}
@@ -3729,12 +3702,7 @@ export const SessionListPane = React.memo(function SessionListPane({
                 selectedLaneId: lane.id,
               })}`),
               machineMarker,
-              laneAppleDevice,
-              laneAndroidDevice,
-              laneDesktop,
               laneCloud: laneCloudProvider(lane),
-              laneAppControl,
-              laneBrowserTabs,
               laneActions: {
                 laneId: lane.id,
                 laneName: lane.name,
@@ -3786,7 +3754,8 @@ export const SessionListPane = React.memo(function SessionListPane({
     // inspectable, not presented as live work. Note this is NOT the shelving
     // test (see `foreignLaneShelving`) — an offline machine's last-reported
     // running row collapses the group but keeps the lane in the inbox.
-    const laneQuiet = !foreignRowHasLiveWork(row, fullQuiet.active, reconnectingMachineIds.includes(row.machineId));
+    const rowUpdating = updatingMachines.has(machineIdOfSlot(row.machineId));
+    const laneQuiet = !foreignRowHasLiveWork(row, fullQuiet.active, reconnectingMachineIds.includes(row.machineId) || rowUpdating);
     const laneOpenMarker = `lane-open:${compositeLaneId}`;
     const collapsed = laneQuiet
       ? !workCollapsedSectionIds.includes(laneOpenMarker)
@@ -3858,7 +3827,7 @@ export const SessionListPane = React.memo(function SessionListPane({
           : null}
         // A sleeping cloud computer's lane looks like any other: a send wakes it.
         // A deleted one's too, with its one quiet mark.
-        dimmed={!rowShowsConnected(row) || reconnectingMachineIds.includes(row.machineId)}
+        dimmed={!rowShowsConnected(row) || reconnectingMachineIds.includes(row.machineId) || rowUpdating}
         laneNote={laneNoteOf(row, row.lane.id)}
         onToggleCollapsed={() => {
           if (laneQuiet) toggleWorkSectionCollapsed(laneOpenMarker);
@@ -4490,6 +4459,9 @@ export const SessionListPane = React.memo(function SessionListPane({
                 "ade-session-list-toolbar-new-chat h-6 w-6 shrink-0 justify-center",
               )}
               onClick={() => {
+                // Held under CTO or History, the draft draws on the Work page,
+                // so Work comes back first.
+                showHeldPage?.();
                 // The board and the Focus grid own the main area, so a draft
                 // opened in place has nowhere to draw. Leave them first.
                 // As ⌘⇧N does: the new prompt box takes the keyboard as soon as
@@ -4613,15 +4585,18 @@ export const SessionListPane = React.memo(function SessionListPane({
 
       {/* The tab's machine dropped: its rows are what it last sent. Said once
           above the list, not on every row. */}
-      {reconnectingBannerName && hasAnySessions ? (
+      {machineWaitTitle && hasAnySessions ? (
         <Banner
           layout="inline"
           style={{ margin: "6px 8px 0" }}
           model={{
             id: "work-machine-reconnecting",
             tone: "info",
-            title: `Reconnecting to ${reconnectingBannerName}…`,
-            detail: "These are the chats it last sent.",
+            ...(tabUpdatingTitle ? { busy: true } : {}),
+            title: machineWaitTitle,
+            detail: tabUpdatingTitle
+              ? "These are the chats it last sent. They update again as soon as the update finishes."
+              : "These are the chats it last sent.",
             dismiss: false,
           }}
         />
@@ -4682,8 +4657,8 @@ export const SessionListPane = React.memo(function SessionListPane({
           <div className="flex flex-col items-center justify-center h-full px-3 py-10 text-center">
             <Terminal size={16} weight="regular" className="text-muted-fg/45 mb-2" />
             <div className="text-[12px] font-medium text-fg/70">
-              {reconnectingBannerName
-                ? `Reconnecting to ${reconnectingBannerName}…`
+              {machineWaitTitle
+                ? machineWaitTitle
                 : tabFix
                 ? tabFix.title
                 : !tabCopyPin
@@ -4694,7 +4669,9 @@ export const SessionListPane = React.memo(function SessionListPane({
                 : loading ? "Loading chats…" : "No chats yet"}
             </div>
             <div className="mt-1 text-[11px] text-muted-fg/60">
-              {reconnectingBannerName
+              {tabUpdatingTitle
+                ? "Your chats show again as soon as the update finishes."
+                : reconnectingBannerName
                 ? "Your chats show again as soon as it answers"
                 : tabFix
                 ? tabFix.detail

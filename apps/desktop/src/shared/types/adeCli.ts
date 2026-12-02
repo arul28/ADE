@@ -5,6 +5,8 @@ export type AdeCliStatus = {
   aliasCommand?: string | null;
   /** Where `aliasCommand` resolves on the user's PATH, or null when it does not. */
   terminalAliasCommandPath?: string | null;
+  /** Where the installer puts `aliasCommand`, beside `installTargetPath`; null when there is no `daex` name. */
+  aliasInstallTargetPath?: string | null;
   platform: NodeJS.Platform;
   isPackaged: boolean;
   bundledAvailable: boolean;

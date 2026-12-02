@@ -26,7 +26,9 @@ renderer or iOS.
 | `apps/desktop/src/main/services/chat/copilotSdkPermissions.ts` | "Allow for this session" rules (`copilotSessionApproval`, `copilotSessionApprovalLabel`). |
 | `apps/desktop/src/main/services/chat/copilotSlashCommands.ts` | Copilot's slash commands: menu rows, DAEX-owned commands, command answers. |
 | `apps/desktop/src/main/services/chat/copilotSentry.ts` | Which failures become Sentry issues vs Logs. |
-| `apps/desktop/src/main/services/chat/copilotModelsDiscovery.ts` | Model rows, Auto-only fallback, saved catalog. |
+| `apps/desktop/src/main/services/chat/copilotModelsDiscovery.ts` | Model rows, Auto-only fallback, saved catalog, the account's Auto tiers on the Auto row. |
+| `apps/desktop/src/shared/copilotAutoTier.ts` | Fusion tiers and Intelligence: normalizing old values, the account's options, plan refusals. |
+| `apps/desktop/src/shared/copilotShellAuth.ts`, `renderer/components/chat/CopilotShellAuthCard.tsx` | Shell password prompts: types, action names, the person-only card. |
 | `apps/desktop/src/main/services/chat/sdkWorkerProcess.ts` | Hidden worker commands for the SEA runtime (`__ade-copilot-sdk-worker`, also Cursor, Droid, Pi). |
 | `apps/desktop/src/main/services/ai/acpExecutables.ts` | `resolveCopilotSdkRuntime` (chat runtime) and `resolveCopilotExecutable` (terminal `copilot-cli`). |
 | `apps/desktop/src/main/services/ai/copilotSdkLoader.ts` | Loads the SDK inside the worker only. |
@@ -140,18 +142,41 @@ renderer or iOS.
   switch reason from `session.model_change.cause`. Never for Auto.
 - **Context tier** (`copilotContextTier`: `default` | `long_context`) is kept
   only on rows listing `long_context`. The chip toggles it.
-- **Auto profile** (`copilotAutoTier`: Standard, which is `balance`, and
-  Intelligence) replaces the effort picker on Auto. Copilot retired Efficiency:
-  runtime 1.0.112 answers a saved one with "The Auto preference "Efficiency" is
-  no longer available, so Auto now uses its default preference, "Standard"",
-  and refuses it live; 1.0.117 accepts it at open and moves the session back
-  to its default at once. DAEX moves a saved `efficiency` to `balance`
-  (`normalizeCopilotAutoTier`). Fusion High and Max (`hydrafusion`,
-  `hydrafusion-max`, or SDK 2's `fusionTier`) are plan-gated and not offered.
-  Sent as `github.capi.autoTier` on
-  create/resume; live via `session.setAutoTier`. A `pending` answer shows
-  "Applies from the next message"; `session.auto_tier_switch_failed` restores
-  the last confirmed profile.
+- **Auto profile: Copilot Fusion** (`copilotAutoTier`: `standard`, `high`,
+  `max` or `intelligence`; `shared/copilotAutoTier.ts`) replaces the effort
+  picker on Auto. Fusion is Copilot's Auto with quality tiers; Intelligence is
+  an Auto preference that is not a Fusion tier.
+  - **Sent as** `model: "fusion"` plus `github.capi.fusionTier` on
+    create/resume for a Fusion tier, `model: "auto"` plus `github.capi.autoTier:
+    "intelligence"` for Intelligence (the two options cannot be combined); the
+    stored model id stays `auto`. Live: `session.setFusionTier(tier)` (or
+    `setAutoTier("intelligence")`), and `setModel("fusion", { fusionTier })`
+    when the chat moves back to Auto.
+  - **Old values keep working.** A saved `balance` (and the retired
+    `efficiency`) is Standard; the runtime's `hydrafusion` and
+    `hydrafusion-max` (in `session.model_change`) are High and Max
+    (`normalizeCopilotAutoTier`). The CLI, the phone and older clients may still
+    send `balance`.
+  - **Only the account's tiers.** The worker's `models` read is the whole
+    `models.list` answer, and its `auto.tiers[]` rides on the Auto row of the
+    model catalog (`copilotAutoTiers`, cache version 3), per machine. A tier
+    Copilot hides from pickers is left out; one it lists but refuses (`status.enabled:
+    false`, e.g. "This tier is not available for the user's Copilot plan") is
+    shown disabled with that reason. With no metadata yet the picker offers
+    Standard and Intelligence only; High and Max are never offered blind. A
+    live switch the plan refuses posts "Copilot Fusion High isn't available on
+    this Copilot plan (…)" and keeps the last profile (`copilotAutoTierRefusalMessage`).
+    A live probe on an individual plan (runtime 1.0.112) accepted Standard and
+    Intelligence and refused High and Max this way.
+  - **Cost.** High and Max run several passes per message (a first answer, then
+    review and repair), and each pass is a billed model request. The picker
+    says so under each, picking one posts a notice, and when a Fusion turn ran
+    more than one pass (`session.fusion_completed` `phaseCount`) the chat says
+    how many, with the models from each pass's `assistant.usage` `fusion`
+    attribution.
+  - A `pending` answer shows "Applies from the next message";
+    `session.auto_tier_switch_failed` restores the last confirmed profile.
+  - The phone offers Standard and Intelligence only.
 
 ## Permission levels
 
@@ -203,9 +228,42 @@ card in live checks on runtimes 1.0.112 and 1.0.117; Copilot marked each one
 - Questions → `onUserInputRequest` → question card. MCP elicitation →
   `onElicitationRequest` → question card (form fields, or URL with
   Accept/Decline).
-- **Rate limits.** `onAutoModeSwitchRequest` asks "Switch to Auto", "Always
-  switch to Auto" or "Wait for the limit"; the error (and usage-limit resume)
-  shows only if the user waits.
+- **Rate limits.** `onAutoModeSwitchRequest` asks "Switch to Auto" (or, with
+  Auto-mode recovery, "Continue on Auto") or "Wait for the limit"; the error
+  (and usage-limit resume) shows only if the user waits. DAEX never offers
+  "Always": `yes_always` writes Copilot's own `continueOnAutoMode` setting,
+  which would then apply outside DAEX too.
+  - **Auto-mode recovery.** Sessions open with `interaction.autoModeRecovery:
+    true`, kept only when the runtime acknowledges
+    `session.capabilities.ui.autoModeRecovery`. An open the runtime refuses
+    ("does not support autoModeRecovery"; the SDK detaches the session) is
+    reopened without it, and that worker's later sessions skip it. With it,
+    Copilot keeps the rate-limited request and, on "Continue on Auto", the
+    same turn goes on on Auto; nothing is resent. When it happens the chat
+    shows "Copilot switched to <model> (Auto) after <picked> hit a rate limit;
+    this turn continues there." (`session.model_change` cause
+    `auto_mode_recovery`, the model from the next `session.auto_mode_resolved`).
+  - **Auto-resume.** The prompt's `retryAfterSeconds` is the reset time
+    (`usageLimitResetAtMs`), so "Wait for the limit" arms the usage-limit
+    auto-resume like Claude's and Codex's.
+- **Shell password prompts.** A command the agent runs (`sudo -A`, `ssh`, git
+  over HTTPS) that asks for a password, passphrase, user name or yes/no
+  reaches `interaction.onShellAuthenticationRequest`. The worker posts only
+  what asked (program, prompt, input kind, command, folder); the chat's
+  machine holds it in memory and pushes it as live state (`session_meta_updated`
+  `copilotShellAuth`, never written to the transcript or the chat's state,
+  never sent to sync clients or the phone). The chat's window reads it with
+  `chat.getCopilotShellAuthPrompts` by the chat's pin and shows a masked card
+  above the prompt box; the person's answer goes once through
+  `chat.answerCopilotShellAuthPrompt` (pin, user clients only; IPC traces
+  redact `value`) straight to the worker's handler. Copilot gives it only to
+  the program that asked. The card closes when Copilot's abort signal fires
+  (the command ended or timed out). DAEX cancels a prompt in an automation
+  run, during a goal (Autopilot), and when no window reads it within 30
+  seconds (nobody is at the chat); the chat says which program asked and why
+  it was cancelled. On Windows only git and ssh ask; Copilot never asks for
+  sandboxed commands. Not on the phone. `shared/copilotShellAuth.ts`,
+  `CopilotShellAuthCard.tsx`.
 - **"Copilot can't use <model> on this account."** The chat's model is not in
   the account's model list. Runtime 1.0.117 opens the session and fails the
   first send with `Execution failed: Model "…" is not available.`, with or
@@ -232,9 +290,32 @@ commands."
 ## Turns and events
 
 - Send `session.send`; steer `mode: "immediate"`; queue `mode: "enqueue"`;
-  interrupt `session.abort()` (message not resent); turn end `session.idle`;
-  close `session.disconnect()` (data kept; DAEX never deletes a chat's SDK
-  session).
+  interrupt `session.abort()`; turn end `session.idle`; close
+  `session.disconnect()` (data kept; DAEX never deletes a chat's SDK session).
+- A queued message waits on Copilot's own queue, not DAEX's. `send` returns its
+  message id (`queuedMessageIdBySteerId`), which finds it in
+  `session.rpc.queue.pendingItems()` to move (`moveItem`), edit (`updateText`)
+  or cancel (`removeAt`) it.
+- "Interrupt & continue" aborts the turn, waits for it to settle, then sends the
+  message as the next turn on the same session (`interruptAndContinueTurn`).
+- Stop's background modes also call `session.rpc.cancelAllBackgroundAgents()`
+  (subagents, sidekicks and the shells they attached). A Stop that keeps the
+  queue calls `interruptMainTurn({ flushQueued: true })` (a refusal falls back
+  to the abort); Copilot then runs its queue as the next turn.
+- A turn Copilot starts on its own (that kept queue, a `/after` or `/every`
+  run it still owns) is followed: its root `user.message` opens a DAEX turn
+  (`followCopilotOwnTurn`) and `session.idle` closes it. A queued row reads
+  delivered when a `user.message` carries its message id.
+- "Send now" on a queued row is `queue.sendNow` (into the live turn's steering
+  lane); "interrupt" takes it off the queue and runs the redirect.
+- `/after` and `/every` run as Copilot's own commands. Copilot's
+  `session.schedule_created` moves the schedule to DAEX's scheduler
+  (`mirrorCopilotScheduleEvent`: a one-shot as a wakeup, a cron or a
+  whole-minute interval as a cron) and stops Copilot's copy
+  (`schedule.stop`), so it fires once, durably. A self-paced schedule stays
+  Copilot's.
+- `/usage` adds Copilot's predicted AI-credit limit for the session
+  (`limitPrediction.predict`).
 - Mapping lives in `copilotSdkEventMapper.ts`. Notable rules:
   - A full `assistant.message` is skipped when its deltas streamed.
   - `tool.execution_complete` `fileEdits` → file-change rows with diffs from
@@ -252,7 +333,17 @@ commands."
   - `session.mcp_server_status_changed` failure → one notice per server per
     chat. `model.call_failure` is not shown (per-attempt retries).
   - Subagent events carry an envelope `agentId`; only their start/result cards
-    and tool calls reach the transcript, but their tokens count.
+    and tool calls reach the transcript, but their tokens count. The subagent
+    panel's full transcript is the open session's `getEvents()` filtered by
+    that id (worker `subagent_events`), mapped as a turn of its own
+    (`mapCopilotSubagentEventsToTranscript`). A closed chat shows none: opening
+    the session to read it would resume it.
+  - Interactive chats turn on Copilot's image generation
+    (`tools.imageGeneration`, on by default in Copilot's CLI; not on a custom
+    route). Its `image_generation` result names the file in a `saved_to:` line,
+    which the media card reads. Settings › Providers › Copilot ("Let Copilot
+    make images", `copilotImageGeneration` in the machine's provider settings,
+    default on) turns it off on that machine.
 
 ## Attachments
 
@@ -267,7 +358,11 @@ prompt.
   `registryMcpSupport` has a Copilot row), with `Authorization` headers for
   signed-in registry servers.
 - Interactive chats keep Copilot's own discovery (workspace `.mcp.json`,
-  `COPILOT_HOME/mcp-config.json`).
+  `COPILOT_HOME/mcp-config.json`). A chat created with `strictMcpConfig`
+  (`strictMcp` in the open payload) turns off every server
+  `mcp.config.list()` and `mcp.discover()` find (user, workspace, plugin) that
+  the caller did not supply, as `mcp.disabledServers`; Copilot's built-in
+  servers stay, and a failed listing fails the open.
 - `onMcpAuthRequest`: if DAEX already sends a header for that URL, cancel
   quietly; if the registry holds a sign-in for that URL (`sameMcpServerUrl`),
   return that token; otherwise cancel and post one notice per chat and server
@@ -331,8 +426,8 @@ server in the user's Copilot config (fail closed if unlistable),
 `daex chat create` / `daex new chat`: `--copilot-permission-mode`
 (`plan|ask|assisted|auto-edit|full-auto`), `--copilot-context-tier`
 (`default|long_context`), `--copilot-auto-tier`
-(`balance|intelligence`; a retired `efficiency` is still accepted and moved to
-`balance`). Errors with another provider.
+(`standard|high|max|intelligence`; `balance` and the retired `efficiency` are
+still accepted and mean `standard`). Errors with another provider.
 
 ## Session import
 
@@ -348,7 +443,8 @@ permission mode. See
 
 Per-chat credit budget (`sessionLimits`), citations/canvases/workflows, a custom
 agent as main agent, remote/cloud sessions, BYOK through Copilot, session-fetched
-org managed settings.
+org managed settings, "fill from Passwords" on a shell password card, hiding the
+context meter on Fusion High/Max (the CLI hides it there as inaccurate).
 
 ## Sentry
 

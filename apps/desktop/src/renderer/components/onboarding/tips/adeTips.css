@@ -116,6 +116,86 @@
 .ade-tips-cards-switch-btn:focus-visible { outline: 1px solid var(--tips-ink); outline-offset: 2px; border-radius: 3px; }
 .ade-tips-close { flex: none; margin: -6px -8px 0 0; background: transparent; }
 
+/* Found features: a dial of every feature DAEX can tell you used, one
+   segment each in its group's hue, lit once found. Static paint; a lit
+   segment fades in, nothing loops. */
+.ade-tips-dial {
+  position: relative;
+  flex: none;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin: -4px 4px 0 auto;
+  animation: ade-tips-rise 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: 60ms;
+}
+.ade-tips-dial svg { display: block; overflow: visible; }
+.ade-tips-dial-seg {
+  stroke: color-mix(in srgb, var(--color-fg) 10%, transparent);
+  transition: stroke 320ms ease;
+}
+.ade-tips-dial-seg[data-lit] {
+  stroke: color-mix(in srgb, var(--tips-hue) 86%, #ffffff);
+}
+[data-theme="light"] .ade-tips-dial-seg[data-lit] { stroke: var(--tips-hue); }
+.ade-tips-dial-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  line-height: 1;
+}
+.ade-tips-dial-count {
+  font-family: ui-serif, "New York", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  font-size: 26px;
+  font-style: italic;
+  letter-spacing: -0.02em;
+  color: var(--color-fg);
+}
+.ade-tips-dial-total {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--kit-text-3);
+}
+.ade-tips-dial-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--kit-text-3);
+}
+.ade-tips-dial[data-complete] .ade-tips-dial-label { color: color-mix(in srgb, var(--color-accent) 72%, var(--color-fg)); }
+
+/* A chip's share of found features. */
+.ade-tips-chip-ring { flex: none; margin-left: 1px; }
+.ade-tips-chip-ring-track { stroke: color-mix(in srgb, var(--color-fg) 14%, transparent); }
+.ade-tips-chip-ring-fill { stroke: var(--tips-ink); }
+
+/* "Found Nov 30" on a used feature's tile: quiet, in the group's ink. */
+.ade-tips-found {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tips-hue) 14%, transparent);
+  color: var(--tips-ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ade-tips-found + .ade-tips-try { margin-left: 0; }
+.ade-tips-tile[data-found] { border-color: color-mix(in srgb, var(--tips-hue) 22%, var(--tile-edge)); }
+
+
 /* Groups: a row of chips, each in its group's hue once picked. */
 .ade-tips-groups {
   display: flex;
@@ -244,6 +324,7 @@
   .ade-tips-tile[data-size="screen"] { min-height: 300px; }
   .ade-tips-head, .ade-tips-groups, .ade-tips-body { padding-left: 18px; padding-right: 18px; }
   .ade-tips-headline { font-size: 27px; }
+  .ade-tips-dial { display: none; }
 }
 
 /* A tile: a plane a step off the dialog, a hairline, a lit top edge and its
@@ -407,6 +488,7 @@
 .ade-tips-tile[data-shot="side"] .ade-tips-tile-text { position: relative; z-index: 1; max-width: 54%; }
 .ade-tips-tile[data-shot="side"] .ade-tips-tile-top { max-width: none; }
 .ade-tips-tile[data-shot="side"] .ade-tips-try { margin-right: calc(42% + 4px); }
+.ade-tips-tile[data-shot="side"] .ade-tips-found:last-child { margin-right: calc(42% + 4px); }
 .ade-tips-side-shot {
   position: absolute;
   top: 22px;
@@ -592,6 +674,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ade-tips-dial,
   .ade-tips-head-text,
   .ade-tips-group-head,
   .ade-tips-tile,
@@ -599,6 +682,7 @@
   .ade-tips-tile[data-can-try]:hover,
   .ade-tips-tile[data-can-try]:hover .ade-tips-shot img { transform: none; }
 }
+html[data-motion="reduced"] .ade-tips-dial,
 html[data-motion="reduced"] .ade-tips-head-text,
 html[data-motion="reduced"] .ade-tips-group-head,
 html[data-motion="reduced"] .ade-tips-tile,

@@ -404,6 +404,25 @@ export type DroidSdkRunResult = {
   error?: unknown;
   /** See `DroidSdkReady.statedReasoningEffort`. */
   statedReasoningEffort?: DroidSdkReasoningEffort | null;
+  /** Droid's id for this turn's prompt (the stream's first `user` message), the rewind point. */
+  promptMessageId?: string | null;
+};
+
+/** What a compaction or a rewind left the worker on: Droid's new session. */
+export type DroidSdkSessionReplaced = {
+  /** The session the worker runs from now on. The old id is retired. */
+  newSessionId: string;
+  removedCount?: number;
+  restoredFiles?: string[];
+  deletedFiles?: string[];
+  failedCount?: number;
+};
+
+/** A rewind's preview: what restoring to before a message would change. */
+export type DroidSdkRewindPreview = {
+  restoreFiles: string[];
+  deleteFiles: string[];
+  evictedFiles: Array<{ path: string; reason: string }>;
 };
 
 export type DroidSdkWorkerRequest =
@@ -414,6 +433,17 @@ export type DroidSdkWorkerRequest =
   | { type: "dispose"; requestId: string }
   | { type: "kill_worker"; requestId: string; payload: { workerSessionId: string } }
   | { type: "fork_session"; requestId: string }
+  /** Kill every background process the session reports (`background_processes_changed`). */
+  | { type: "kill_background"; requestId: string }
+  /**
+   * A message into the running loop at its next model turn
+   * (`addUserMessage({ queuePlacement: "end_of_turn" })`).
+   */
+  | { type: "steer"; requestId: string; payload: { text: string } }
+  /** Compact the session; the worker moves to the new session it returns. */
+  | { type: "compact"; requestId: string; payload: { customInstructions?: string } }
+  /** Restore files to before a Droid message and move to the forked session. */
+  | { type: "rewind"; requestId: string; payload: { messageId: string; dryRun: boolean } }
   | { type: "permission_response"; requestId: string; payload: DroidSdkPermissionDecision }
   | { type: "ask_user_response"; requestId: string; payload: DroidSdkAskUserResponse };
 

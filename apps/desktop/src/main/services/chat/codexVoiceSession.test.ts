@@ -174,7 +174,9 @@ function hostedVoiceHarness(options: { chatIsRunning?: boolean } = {}) {
   const hostProcess = createVoiceHostProcess();
   voiceHostSpawn.mockReturnValue(hostProcess.process as unknown as ChildProcessWithoutNullStreams);
   const chat: CodexVoiceChat = {
-    session: { id: "chat-host", provider: "qwen", model: "qwen-3" },
+    // A hosted (non-Codex) chat with no inline steer (Kimi: queue or
+    // interrupt), so a request during a running turn queues behind it.
+    session: { id: "chat-host", provider: "kimi", model: "kimi-k2" },
     runtime: null,
     laneWorktreePath: "/workspace",
     recentConversationEntries: [],

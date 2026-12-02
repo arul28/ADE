@@ -132,13 +132,6 @@ export function useAnyAgentBrowserPresence(): boolean {
   );
 }
 
-/** Tests only: publish a presence set without an Electron main behind it. */
-export function setAgentBrowserPresenceForTest(
-  presence: readonly BuiltInBrowserAgentPresence[],
-): void {
-  replace(presence);
-}
-
 /** Tests only: drop everything so suites cannot leak into each other. */
 export function resetAgentBrowserPresenceForTest(): void {
   if (sinceByChatSession.size === 0) return;

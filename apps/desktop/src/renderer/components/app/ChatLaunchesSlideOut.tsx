@@ -10,6 +10,7 @@ import {
   dismissChatLaunches,
   getChatLaunchOriginClientId,
   useChatLaunchSelector,
+  type ChatLaunchDismissal,
   type ChatLaunchEntry,
 } from "../../state/chatLaunchStore";
 import { STANDARD_EASE } from "../../lib/motion";
@@ -33,9 +34,13 @@ function launchTone(failed: boolean, succeeded: boolean): NoticeTone {
 }
 
 /**
- * The Launches slide-out: this window's new-lane launches that are NOT showing
- * in a thread — background chats and CLI launches (either mode). A foreground
- * chat is left out because its own thread carries the setup card.
+ * The Launches slide-out: this window's new-lane launches whose setup the
+ * person is not looking at. A chat pane on screen that shows a launch's setup
+ * marks it watched (`watchChatLaunch`); every other launch of this window is
+ * listed, local, paired-machine and DAEX Cloud alike, from its first step to
+ * its last, whatever its mode (a cloud computer starts every launch in the
+ * background). So a foreground chat shows here while another chat or tab is
+ * in front, and leaves when its own chat is.
  *
  * Calm by default: one line per launch with a segmented stage rail, expanding
  * to the stage list and its actions on click. It leaves on its own a few
@@ -45,24 +50,25 @@ function launchTone(failed: boolean, succeeded: boolean): NoticeTone {
 
 export const CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS = 3_000;
 
-/** The launches the slide-out shows, oldest first. Pure for tests. */
+/** The launches the slide-out shows, oldest first: this window's, not cancelled, dismissed or watched. */
 export function selectSlideOutLaunches(
   entries: Record<string, ChatLaunchEntry>,
-  dismissed: Record<string, true>,
+  dismissed: Record<string, ChatLaunchDismissal>,
+  watched: Record<string, number>,
   originClientId: string,
 ): ChatLaunchSnapshot[] {
   return Object.values(entries)
     .map((entry) => entry.snapshot)
     .filter((launch) => launch.originClientId === originClientId
-      && (launch.kind === "cli" || launch.mode === "background")
       && launch.phase !== "cancelled"
-      && !dismissed[launch.launchId])
+      && !dismissed[launch.launchId]
+      && !watched[launch.launchId])
     .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
 }
 
 function useSlideOutLaunches(): ChatLaunchSnapshot[] {
   return useChatLaunchSelector(
-    (state) => selectSlideOutLaunches(state.entries, state.dismissed, getChatLaunchOriginClientId()),
+    (state) => selectSlideOutLaunches(state.entries, state.dismissed, state.watched, getChatLaunchOriginClientId()),
     (a, b) => a.length === b.length && a.every((launch, index) => launch === b[index]),
   );
 }
@@ -70,7 +76,7 @@ function useSlideOutLaunches(): ChatLaunchSnapshot[] {
 /** Cheap boolean for the app shell: is there anything for the slide-out to show? */
 export function useChatLaunchSlideOutVisible(): boolean {
   return useChatLaunchSelector(
-    (state) => selectSlideOutLaunches(state.entries, state.dismissed, getChatLaunchOriginClientId()).length > 0,
+    (state) => selectSlideOutLaunches(state.entries, state.dismissed, state.watched, getChatLaunchOriginClientId()).length > 0,
     (a, b) => a === b,
   );
 }
@@ -237,7 +243,7 @@ export function ChatLaunchesSlideOut() {
   useEffect(() => {
     if (cornerHeld || anyRunning || succeededIds.length === 0) return undefined;
     const ids = [...succeededIds];
-    const timer = window.setTimeout(() => dismissChatLaunches(ids), CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS);
+    const timer = window.setTimeout(() => dismissChatLaunches(ids, "automatic"), CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS);
     return () => window.clearTimeout(timer);
     // `succeededKey` stands in for the id list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -277,5 +283,5 @@ export function ChatLaunchesSlideOut() {
 /** Test seam: what the slide-out would show right now. */
 export function currentSlideOutLaunchesForTests(): ChatLaunchSnapshot[] {
   const state = chatLaunchStore.getState();
-  return selectSlideOutLaunches(state.entries, state.dismissed, getChatLaunchOriginClientId());
+  return selectSlideOutLaunches(state.entries, state.dismissed, state.watched, getChatLaunchOriginClientId());
 }

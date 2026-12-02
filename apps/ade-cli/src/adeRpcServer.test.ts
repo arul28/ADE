@@ -2322,6 +2322,36 @@ describe("adeRpcServer", () => {
     expect(updateSession.mock.calls[1]![0]).not.toHaveProperty("runtimeActor");
   });
 
+  // A tracked CLI lets the provider's own mode win over the word, so an
+  // agent's `chat.launchCli` caps both at its own level (here: ask).
+  it.each([
+    { name: "Droid AGI starts at auto-low", args: { provider: "droid", model: "droid/claude-opus-4-5", droidPermissionMode: "agi" }, starts: /autonomyLevel\W+low/, never: /interactionMode\W+agi/ },
+    { name: "Muse allow-all starts asking", args: { provider: "muse", model: "muse/muse-spark-1.3", musePermissionMode: "allowAll" }, starts: /--approval-mode untrusted/, never: /--approval-mode never/ },
+    { name: "Devin bypass starts Normal", args: { provider: "devin", model: "devin/swe", devinPermissionMode: "bypass" }, starts: /--permission-mode normal -- go/, never: /bypass|dangerous/ },
+    { name: "Devin Plan, under the ceiling, stays Plan", args: { provider: "devin", model: "devin/swe", devinPermissionMode: "plan" }, starts: /--permission-mode normal -- \S*\/plan/, never: /bypass|dangerous/ },
+    { name: "an invalid Devin mode is dropped", args: { provider: "devin", model: "devin/swe", devinPermissionMode: "everything" }, starts: /--permission-mode normal -- go/, never: /everything/ },
+  ])("caps an agent's chat.launchCli native mode at its ceiling: $name", async ({ args, starts, never }) => {
+    const { runtime } = createRuntime();
+    const getPermissionCeiling = vi.fn(() => "ask");
+    (runtime.agentChatService as any).getPermissionCeiling = getPermissionCeiling;
+    const handler = createAdeRpcRequestHandler({ runtime, serverVersion: "test" });
+    await initialize(handler, { role: "agent", chatSessionId: "session-1" });
+
+    const response = await callTool(handler, "run_ade_action", {
+      domain: "chat",
+      action: "launchCli",
+      args: { laneId: "lane-1", kickoffPrompt: "go", permissionMode: "full-auto", ...args },
+    });
+
+    expect(response?.isError).toBeUndefined();
+    expect(getPermissionCeiling).toHaveBeenCalledWith(expect.objectContaining({
+      actor: { kind: "agent", chatSessionId: "session-1" },
+    }));
+    const startupCommand = String((runtime.ptyService.create.mock.calls.at(-1)?.[0] as { startupCommand?: string })?.startupCommand);
+    expect(startupCommand).toMatch(starts);
+    expect(startupCommand).not.toMatch(never);
+  });
+
   it("creates a work chat for cto callers and returns a work navigation suggestion", async () => {
     const { runtime } = createRuntime();
     const handler = createAdeRpcRequestHandler({ runtime, serverVersion: "test" });
@@ -4295,6 +4325,8 @@ describe("adeRpcServer", () => {
       branchRef: "feature/untracked",
       name: "Imported lane",
       baseBranch: "main",
+      // A client bound to no chat, run or step: the person's (`callerLaneCreator`).
+      createdBy: { kind: "person" },
     });
     expect(importResponse.structuredContent.lane.id).toBe("lane-imported");
   });

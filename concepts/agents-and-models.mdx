@@ -1,74 +1,109 @@
 ---
 title: "Agents and models"
-description: "A provider is the agent runtime. A model is what that runtime thinks with. DAEX keeps the two choices separate."
+description: "DAEX runs 13 coding agents, each as a chat or as its own CLI. The agent decides how work happens; the model decides how well it reasons. DAEX keeps the two choices separate."
 icon: "robot"
 ---
 
-DAEX does not ship its own coding agent. It runs **provider** runtimes — the same CLIs and SDKs you already use — and gives them a shared workspace.
+DAEX does not ship its own coding agent. It runs the **agents** you already know (the same CLIs and SDKs) and gives them a shared workspace: lanes, Work sessions, approvals, history and tools.
 
-## Providers
+## The 13 agents
 
-A provider is an agent runtime with its own tool loop, prompt, and authentication. DAEX drives thirteen:
+An agent (also called a provider or harness) is a runtime with its own tool loop, prompt and sign-in. DAEX runs thirteen:
 
-| Provider | Runtime | Credential |
+| Agent | Chat runs on | Connect with |
 |---|---|---|
-| **Claude Code** | Anthropic's Claude Agent SDK | Claude subscription or Anthropic API key |
-| **Codex** | OpenAI's `codex` app-server | ChatGPT plan or OpenAI API key |
-| **Muse Code** | Meta's Muse runtime | Muse account |
-| **Cursor** | Cursor's official SDK | Cursor account |
-| **Factory Droid** | Factory's `droid` CLI | Factory account |
-| **OpenCode** | The OpenCode server | OpenCode plan, provider keys, or local models |
-| **Pi** | DAEX's pinned Pi runtime | Any provider Pi can sign in to |
-| **GitHub Copilot** | Copilot runtime | GitHub Copilot |
-| **Qwen** | Agent Client Protocol | Qwen account |
-| **Kimi** | Agent Client Protocol | Moonshot account |
-| **Grok** | Agent Client Protocol | xAI account |
-| **Devin** | Agent Client Protocol | Devin account |
-| **Antigravity** | Agent Client Protocol | Antigravity account |
+| [Claude Code](/ai-tools/claude-code) | Claude Agent SDK | Claude plan or Anthropic API key |
+| [Codex](/ai-tools/codex) | `codex app-server` | ChatGPT plan or OpenAI API key |
+| [Cursor](/ai-tools/cursor) | Cursor SDK | Cursor sign-in or API key |
+| [Factory Droid](/ai-tools/droid) | Droid SDK | Factory login or API key |
+| [OpenCode](/ai-tools/opencode) | OpenCode server | Free models, opencode.ai, subscriptions, API keys, local models |
+| [Pi](/ai-tools/pi) | Pi package, in a worker | Any provider Pi signs in to |
+| [Muse Code](/ai-tools/muse) | `muse serve` (Muse Session Protocol) | Meta sign-in or API key |
+| [Qwen Code](/ai-tools/qwen) | Agent Client Protocol | DashScope or any OpenAI-compatible key, or a Qwen account |
+| [Kimi Code](/ai-tools/kimi) | Agent Client Protocol | Kimi Code plan or Moonshot API key |
+| [Grok](/ai-tools/grok) | Agent Client Protocol | Grok login or xAI API key |
+| [GitHub Copilot](/ai-tools/copilot) | Copilot SDK | GitHub Copilot plan |
+| [Devin](/ai-tools/devin) (preview) | Agent Client Protocol | Devin login or Windsurf API key |
+| [Antigravity](/ai-tools/antigravity) | Agent Client Protocol | Google account, Gemini Enterprise, Gemini key or Agent Platform |
 
-The five ACP providers share one host and one session-config shape. The rest each have their own adapter.
+The five ACP agents share one host in DAEX; the rest each have their own adapter.
+
+<Frame caption="All 13 agents in Settings › Providers, with what is signed in on this machine.">
+  <img src="/media/current/settings-providers.jpg" alt="Settings › Providers with 13 coding agents, five ready and eight not set up" />
+</Frame>
 
 <Note>
-DAEX downloads its own pinned copy of each runtime for the machine that runs the chat, the first time it is needed. It never runs an agent CLI from your `PATH`. Model calls go from your machine to the provider, not through DAEX.
+DAEX downloads its own pinned copy of each agent for the machine that runs it, the first time it is needed. It never runs an agent CLI from your `PATH`. Model calls go from that machine to the provider, not through DAEX (DAEX Free Models are the one exception).
 </Note>
 
-## Models
+## Chats and CLI sessions
 
-A model is selected per session, not per project. You can switch models inside the same provider mid-session, and start a different session on a different model in the same lane.
+Every agent reaches DAEX in two ways, and they behave differently:
 
-That is the point of separating the two: the agent runtime decides *how* work happens, the model decides *how well* it reasons, and neither choice locks the other.
+| | **Chat** | **CLI session** |
+|---|---|---|
+| What runs | DAEX drives the agent through its SDK or protocol. | The agent's own program runs in a DAEX terminal. |
+| What DAEX sees | Typed events: turns, tool calls, subagents, approvals, usage. | The screen, plus whatever signal the CLI gives. |
+| Turn status | Exact, from the events. | Exact for Claude Code (hooks) and Codex (its state signal). Other CLIs: read from output and quiet time. |
+| Approvals | DAEX approval cards, on desktop, web and phone. | The CLI's own prompts, in the terminal. |
+| Use it for | Most work. | When you want the agent's native interface. |
 
-<Frame caption="The composer carries the session's model, permission mode, and reasoning effort.">
-  <img src="/assets/readme/compose.gif" alt="Choosing a model and permission mode in the DAEX composer" />
+Both run in the lane's worktree on the lane's machine, show up as rows in **Work**, and use the same permission modes, though a few modes exist on only one surface (each agent's page lists them). See [Work sessions](/concepts/work-sessions).
+
+## Models and the model picker
+
+A model is chosen per chat, not per project. You can start different chats on different models in the same lane.
+
+<Frame caption="The model picker: provider tabs on the rail, search, and per-model Fast chips.">
+  <img src="/media/current/model-picker.jpg" alt="The DAEX model picker open on Anthropic models, with Free, Custom, Favorites, Recents and provider tabs on the rail" />
+</Frame>
+
+- **Tabs.** Custom providers come first, then one tab per agent in a fixed order (the same on desktop, web and iPhone), plus a **Free** page and your recents. Search works across all of them.
+- **What you can use.** Each row shows whether that agent is signed in on the chat's machine; a row that needs a sign-in offers one. Turn on "Only models I can use" to hide the rest.
+- **Per machine.** The list comes from the machine the chat runs on, so a model signed in only on your laptop does not show as ready for a DAEX Cloud chat.
+- **Effort and Fast.** Pick a reasoning effort per model. Models with a faster service tier show a Fast chip (Codex can also offer Ultrafast) once Fast mode is allowed in **Settings › Chat**.
+- **Favorites** are saved to your DAEX account, so they follow you to every device.
+- **Switching mid-chat.** You can change models within the same agent and keep the chat (Codex and GitHub Copilot switch live; others restart the session behind the scenes). Moving a chat to a different agent is a handoff: the new agent starts from a brief of the recent conversation.
+- **Model chips.** Type `@` and pick a model to drop a model chip into a message; an agent can use it to start a new chat on exactly that model.
+
+## Subagents
+
+A subagent is an agent another agent started. There are two kinds:
+
+- **Provider-native.** The agent's own subagent tool (Claude's Task, Codex's collaboration, Cursor's task, Droid's mission workers, OpenCode's background tasks, Grok and Antigravity subagents). DAEX shows them nested in the parent's transcript.
+- **DAEX child chats.** A full chat on any of the 13 agents and any model, started by the parent with `daex new chat --parent <session>`. It gets its own Work row and can report back to the parent. Pi has no subagent tool of its own, so it always delegates this way.
+
+A child never gets more freedom than its parent: its permission mode is capped at the parent's. See [Subagents](/concepts/subagents).
+
+<Frame caption="One chat asks GPT-6 Luna, Claude Haiku 5.5 and DeepSeek V4.1 Flash for three parts of a task; each reports back.">
+  <img src="/media/current/work-chat.jpg" alt="A DAEX chat whose prompt mentions three models, with three subagent cards that reported back" />
 </Frame>
 
 ## Credentials and cost
 
-Every turn is priced against what actually paid for it: a subscription plan, an API key, or a local model at zero cost. DAEX's usage surfaces report by account, so a mixed setup stays legible.
+Every turn is priced against what actually paid for it: a subscription plan, an API key, or a local model at zero cost. DAEX's usage surfaces report by account, so a mixed setup stays legible. Mix freely: a Claude plan for chat, an API key for a cheaper model on a side task, a local model through Ollama for offline work.
 
-You can mix credentials freely — a Claude subscription for chat, an API key for a cheaper model on a side task, a local model through Ollama for offline work.
-
-## Harnesses and routes
+## Harnesses and custom providers
 
 A **harness** is the agent program DAEX runs, such as Claude Code, Codex, Droid or Pi. Usually a harness runs on its own provider's models. A **custom provider** pairs a harness with a model from somewhere else (another provider's sign-in, a provider connected inside OpenCode, or a stored API key) and saves it with a name and logo. Claude Code can run on your ChatGPT plan, or Codex on your Claude plan, using the sign-ins you already have.
 
-Custom providers are saved to your DAEX account and appear as the first tab of every model picker. Agents and scripts list the choices with `daex harness routes`, then launch on a saved custom provider with `--custom-provider "<name>" --model <its model>` or on any route with `--via`. Every launch names its model; DAEX never picks one for an agent. See [custom providers](/configuration/ai-providers#custom-providers-any-harness-on-a-plan-you-have).
+Agents and scripts list the choices with `daex harness routes`, then launch on a saved custom provider with `--custom-provider "<name>" --model <its model>` or on any route with `--via`. Every launch names its model; DAEX never picks one for an agent. See [custom providers](/configuration/ai-providers#custom-providers).
 
 ## Skills
 
-Agents can load **Agent Skills** — packaged instructions for a task. DAEX injects the skill roots and the guidance to read them on demand, so a session can follow a project's own procedures without you pasting them into the prompt.
+Agents can load **Agent Skills**: packaged instructions for a task. DAEX injects the skill roots and the guidance to read them on demand, so a session can follow a project's own procedures without you pasting them into the prompt.
 
 <CardGroup cols={2}>
   <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
-    Connect subscriptions, keys, and local models.
+    Sign-ins, API keys, DAEX Cloud, custom providers and free models.
   </Card>
-  <Card title="Provider setup" icon="plug" href="/getting-started/connect-provider">
-    The first-run path for one working provider.
+  <Card title="Connect a provider" icon="plug" href="/getting-started/connect-provider">
+    The first-run path to one working agent.
   </Card>
   <Card title="Chat capabilities" icon="toolbox" href="/chat/capabilities">
     What an agent can do inside a lane.
   </Card>
   <Card title="Subagents" icon="users" href="/concepts/subagents">
-    Delegating work to the same provider or a different one.
+    Delegating to the same agent or a different one.
   </Card>
 </CardGroup>

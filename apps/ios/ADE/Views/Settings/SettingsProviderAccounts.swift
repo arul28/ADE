@@ -105,7 +105,10 @@ struct SettingsProviderAccountsPage: View {
       ProviderAccountsMachineOption(id: primaryId, name: syncService.hostName ?? "Connected computer"),
       syncService
     )]
-    for machine in fleet.machines where machine.state == .live && machine.machineKey != primaryId {
+    // DAEX Cloud's sign-ins are the account's (the DAEX Cloud sign-ins card),
+    // never one cloud computer's: its computers are not choices here.
+    for machine in fleet.machines where machine.state == .live && machine.machineKey != primaryId
+      && !syncService.isCloudFleetKey(machine.machineKey) {
       guard let connection = fleet.connection(for: machine.machineKey), connection.supportsProviderAccounts else { continue }
       result.append((ProviderAccountsMachineOption(id: machine.machineKey, name: machine.name), connection))
     }

@@ -30,8 +30,15 @@ func workUsageResetOutcome(accountId: String, outcomes: [String: String]) -> Str
 /// The host names the outcome; the phone only phrases it. An unrecognized
 /// status falls through to the host's own sentence and then to a plain failure:
 /// a reset that did not happen is never reported as one.
-func workResetCreditOutcomeText(_ result: UsageConsumeResetCreditResponse) -> String {
-  let resetApplied = "Reset applied. Your windows have cleared."
+///
+/// `kind` is the kind of reset the person spent, when the surface knows it: a
+/// Fable reset gives back only Fable's share, and "your windows have cleared"
+/// would be false for it.
+func workResetCreditOutcomeText(
+  _ result: UsageConsumeResetCreditResponse,
+  kind: MobileUsageResetCreditGroup.Kind? = nil
+) -> String {
+  let resetApplied = kind.map(ResetCreditKindText.done) ?? "Reset applied. Your windows have cleared."
   let genericFailure = "Could not use the reset credit."
   // `failure` is the host's catch-all bucket, so it is deliberately absent from
   // this switch: the four real outcomes always phrase themselves, while a
@@ -61,6 +68,7 @@ func workResetCreditOutcomeText(_ result: UsageConsumeResetCreditResponse) -> St
 ///
 /// Tapping a meter opens the same detail sheet the Settings page opens.
 struct WorkUsageQuotaCompact: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   let snapshot: MobileUsageQuotaSnapshot?
 
   var body: some View {
@@ -80,7 +88,7 @@ struct WorkUsageQuotaCompact: View {
         }
       } else {
         Text("Connect to a machine to load live limits.")
-          .font(ADEUsageType.detailFont())
+          .font(ADEUsageType.detailFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
           .frame(maxWidth: .infinity, minHeight: 60)
       }
@@ -172,8 +180,10 @@ struct ADEUsagePaceTone: Equatable {
   }
 
   static func tightest(_ segments: [ADEUsageLimitSegment], now: Date = Date()) -> ADEUsagePaceTone? {
-    guard let tightest = segments.min(by: { $0.percentLeft < $1.percentLeft }),
-          let pace = adeUsageWindowPace(tightest.window, now: now),
+    guard let tightest = segments.min(by: { $0.percentLeft < $1.percentLeft }) else { return nil }
+    // A spent limit is not "ahead" of anything: it stops the account now.
+    if tightest.percentLeft <= 0 { return ADEUsagePaceTone(label: "Limit hit", tone: .hot) }
+    guard let pace = adeUsageWindowPace(tightest.window, now: now),
           pace.elapsedFraction > 0 else { return nil }
     let delta = pace.paceDelta
     let magnitude = Int(abs(delta).rounded())
@@ -191,6 +201,7 @@ struct ADEUsagePaceTone: Equatable {
 /// Usage page: logo + name + source + link, a hairline, then each account's
 /// email with its windows stacked as headroom meters.
 struct ADEUsageLimitsProviderSection: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   enum Density { case compact, regular }
 
   let provider: String
@@ -229,34 +240,47 @@ struct ADEUsageLimitsProviderSection: View {
 
       if rows.isEmpty && accountsWithoutWindows.isEmpty {
         Text(status?.state == "ok" ? "Waiting for the next reading." : "No limits reported yet.")
-          .font(ADEUsageType.detailFont())
+          .font(ADEUsageType.detailFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
       } else {
         VStack(alignment: .leading, spacing: density == .compact ? 12 : 14) {
           ForEach(rows) { row in
-            ADEUsageAccountLimitRowView(
-              provider: provider,
-              row: row,
-              fallbackEmail: rows.count == 1 ? status?.accountEmail : nil,
-              density: density,
-              onSelect: { detail = $0 }
-            )
+            VStack(alignment: .leading, spacing: 2) {
+              ADEUsageAccountLimitRowView(
+                provider: provider,
+                row: row,
+                fallbackEmail: rows.count == 1 ? status?.accountEmail : nil,
+                density: density,
+                onSelect: { detail = $0 }
+              )
+              // The account's last row: its banked resets, closed until tapped.
+              // Always present, so a spend's answer outlives the last reset.
+              ADEResetCreditRows(
+                accounts: resetCredits.filter { $0.id == row.account?.id },
+                windows: windows,
+                collapsible: true
+              )
+            }
           }
           ForEach(accountsWithoutWindows) { account in
             VStack(alignment: .leading, spacing: 3) {
               Text(adeUsageAccountTitle(account))
-                .font(ADEUsageType.detailFont(.medium))
+                .font(ADEUsageType.detailFont(.medium, scale: usageScale))
                 .foregroundStyle(account.notSignedInHere ? ADEColor.textSecondary : ADEColor.textPrimary)
               ADEUsageAccountCues(account: account)
               Text("No usage yet")
-                .font(ADEUsageType.microFont())
+                .font(ADEUsageType.microFont(scale: usageScale))
                 .foregroundStyle(ADEColor.textMuted)
             }
           }
         }
       }
 
-      ADEResetCreditRows(accounts: resetCredits)
+      // Resets of an account that has no row above (no windows yet).
+      ADEResetCreditRows(
+        accounts: resetCredits.filter { reset in !rows.contains { $0.account?.id == reset.id } },
+        windows: windows
+      )
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
@@ -279,11 +303,11 @@ struct ADEUsageLimitsProviderSection: View {
           .accessibilityHidden(true)
       }
       Text(providerLabel(provider))
-        .font(ADEUsageType.bodyFont(.semibold))
+        .font(ADEUsageType.bodyFont(.semibold, scale: usageScale))
         .foregroundStyle(ADEColor.textPrimary)
       Spacer(minLength: 6)
       Text(sourceLine)
-        .font(ADEUsageType.microFont())
+        .font(ADEUsageType.microFont(scale: usageScale))
         .foregroundStyle(ADEColor.textMuted)
         .lineLimit(1)
       if let url = adeUsageLimitsURL(status?.accountUrl) {
@@ -307,7 +331,7 @@ struct ADEUsageLimitsProviderSection: View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Circle().fill(color).frame(width: 5, height: 5)
       Text(message)
-        .font(ADEUsageType.microFont())
+        .font(ADEUsageType.microFont(scale: usageScale))
         .foregroundStyle(ADEColor.textSecondary)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -337,6 +361,7 @@ struct ADEUsageLimitsProviderSection: View {
 
 /// One account: its email, then its windows as stacked full-width meters.
 private struct ADEUsageAccountLimitRowView: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   let provider: String
   let row: ADEUsageAccountLimitRow
   let fallbackEmail: String?
@@ -362,20 +387,20 @@ private struct ADEUsageAccountLimitRowView: View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
         Text(identity)
-          .font(ADEUsageType.detailFont(.medium))
+          .font(ADEUsageType.detailFont(.medium, scale: usageScale))
           .foregroundStyle(row.account?.notSignedInHere == true ? ADEColor.textSecondary : ADEColor.textPrimary)
           .lineLimit(1)
           .truncationMode(.middle)
         if let plan = row.account?.plan, !plan.isEmpty {
           Text(plan)
-            .font(ADEUsageType.microFont())
+            .font(ADEUsageType.microFont(scale: usageScale))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
         }
         Spacer(minLength: 4)
         if let pace = ADEUsagePaceTone.tightest(row.segments) {
           Text(pace.label)
-            .font(ADEUsageType.microFont(.medium))
+            .font(ADEUsageType.microFont(.medium, scale: usageScale))
             .foregroundStyle(pace.color)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -425,6 +450,7 @@ func adeUsageAccountCuesSpoken(_ account: ADEUsageAccountView) -> String? {
 /// reading "85% left" is 85% full (desktop `WindowMeter`). The fill takes the
 /// provider's brand colour and goes warm/hot as the window runs dry.
 private struct ADEUsageWindowMeter: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   let provider: String
   let segment: ADEUsageLimitSegment
   let identity: String
@@ -448,13 +474,13 @@ private struct ADEUsageWindowMeter: View {
     } label: {
       HStack(spacing: 5) {
         Text(adeUsageShortWindowLabel(segment.window))
-          .font(ADEUsageType.microFont(.medium))
+          .font(ADEUsageType.microFont(.medium, scale: usageScale))
           .foregroundStyle(ADEColor.textPrimary.opacity(0.78))
         Text("\(Int(left.rounded()))%")
-          .font(ADEUsageType.microFont(.semibold).monospacedDigit())
+          .font(ADEUsageType.microFont(.semibold, scale: usageScale).monospacedDigit())
           .foregroundStyle(tone)
         Text("left")
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
         Spacer(minLength: 4)
         if hasReset {
@@ -462,7 +488,7 @@ private struct ADEUsageWindowMeter: View {
             Image(systemName: "arrow.clockwise")
               .font(.system(size: 9, weight: .semibold))
             Text(adeUsageCountdown(milliseconds: segment.resetsInMs))
-              .font(ADEUsageType.microFont().monospacedDigit())
+              .font(ADEUsageType.microFont(scale: usageScale).monospacedDigit())
           }
           .foregroundStyle(ADEColor.textMuted)
         }

@@ -47,13 +47,16 @@ import type {
   UsageWindow,
 } from "../../../shared/types";
 import { poolLiveQuota } from "../../../shared/usageLiveQuota";
-import { localDayKey, localDayOrdinal } from "./localDay";
+import { calculateStreaks, localDayKey, localDayOrdinal } from "./localDay";
 import { isSameTranscriptSource } from "./accountUsageSource";
 import { addCostSplit, emptyCostSplit, finalizeCostSplit, parseCostSplit } from "../../../shared/usageCostSplit";
 import { BRAND } from "../../../shared/brand";
 import {
+  decodeOpenCodeRegistryId,
   getModelById,
+  parseLocalProviderFromModelId,
   resolveModelAlias,
+  resolveProviderGroupForModel,
   shorthandModelNameRefusal,
   type ProviderFamily,
 } from "../../../shared/modelRegistry";
@@ -63,19 +66,22 @@ import {
 export { poolLiveQuota };
 
 /**
- * The model makers whose models each usage provider's ledger reports. Copilot
- * serves several makers' models under their own ids. A provider not listed
- * here never has a peer's row renamed.
+ * Families that are one harness's own line of models (Cursor's Composer,
+ * Droid's, Devin's, Muse's, Antigravity's, Copilot's own, OpenCode's free
+ * models): only that harness runs them. Every other family is a model maker
+ * (Anthropic, OpenAI, Google, xAI, Moonshot, Qwen, a local server) whose
+ * models any harness that routes them may log under their own ids.
  */
-const USAGE_PROVIDER_MODEL_FAMILIES: Readonly<Record<string, readonly ProviderFamily[]>> = {
-  claude: ["anthropic"],
-  codex: ["openai"],
-  copilot: ["github-copilot", "anthropic", "openai", "google", "xai"],
-  gemini: ["google"],
-  grok: ["xai"],
-  qwen: ["qwen"],
-  devin: ["devin"],
-};
+const HARNESS_OWN_MODEL_FAMILIES: ReadonlySet<ProviderFamily> = new Set<ProviderFamily>([
+  "cursor",
+  "factory",
+  "pi",
+  "github-copilot",
+  "devin",
+  "antigravity",
+  "muse",
+  "opencode",
+]);
 
 /**
  * The name a peer machine's rollup row merges under. This machine names its
@@ -88,19 +94,30 @@ const USAGE_PROVIDER_MODEL_FAMILIES: Readonly<Record<string, readonly ProviderFa
  *   its id, its provider model id or one of its own aliases;
  * - the string is not a short name that moves or can mean several models
  *   (`opus`, `sonnet`: {@link shorthandModelNameRefusal});
- * - that entry is a model of the row's own provider (`gpt` is Devin's model,
- *   so a Codex or Copilot row named `gpt` stays `gpt`).
+ * - the row's provider can run that entry: it is the provider's own model, or
+ *   a model maker's that any harness may route (`gpt` is Devin's own model, so
+ *   a Codex or Copilot row named `gpt` stays `gpt`).
  *
- * It then takes the display name this machine gives that entry. Anything else
- * keeps its raw id and its own row.
+ * It then takes the display name this machine gives that entry. An id the
+ * registry does not hold gets the same tidy-up this machine's own rows get
+ * (an OpenCode registry id or a local model's `<server>/` prefix comes off),
+ * so every provider dedupes the same way. Anything else keeps its raw id.
  */
 function peerRowModelName(provider: string, model: string): string {
   const raw = model.trim();
-  const families = USAGE_PROVIDER_MODEL_FAMILIES[provider];
-  if (!raw || !families || shorthandModelNameRefusal(raw) !== null) return model;
+  if (!raw || shorthandModelNameRefusal(raw) !== null) return model;
   // The same lookup this machine's own rows are named by (`displayModelName`).
   const descriptor = getModelById(raw) ?? resolveModelAlias(raw);
-  if (!descriptor || !families.includes(descriptor.family)) return model;
+  if (!descriptor) {
+    const openCode = decodeOpenCodeRegistryId(raw);
+    if (openCode) return openCode.openCodeModelId;
+    const localServer = parseLocalProviderFromModelId(raw);
+    if (localServer) return raw.slice(localServer.length + 1) || model;
+    return model;
+  }
+  const providerRunsIt = resolveProviderGroupForModel(descriptor) === provider
+    || !HARNESS_OWN_MODEL_FAMILIES.has(descriptor.family);
+  if (!providerRunsIt) return model;
   const lower = raw.toLowerCase();
   const exact = descriptor.id.toLowerCase() === lower
     || descriptor.providerModelId.toLowerCase() === lower
@@ -886,6 +903,27 @@ export function mergeAccountUsageStats({
   }
   for (const day of activity.activeDates) activeDates.add(day);
   stats.summary.activeDays = Math.max(stats.summary.activeDays ?? 0, activeDates.size);
+  // Streaks too: a day on any machine keeps the run going, whatever range is
+  // on show, so other machines' days before the range count as well. The
+  // local streak reads every day this database ever saw; the larger wins.
+  const toUntil: RangeBounds = { since: null, until: bounds.until };
+  const streakDates = new Set(activeDates);
+  for (const entry of accepted) {
+    if (entry.isLocal || !entry.rollup) continue;
+    for (const row of entry.rollup.rows) {
+      if (row.totalTokens > 0 && dateInBounds(row.date, toUntil)) streakDates.add(row.date);
+    }
+  }
+  for (const entry of contributions) {
+    for (const database of entry.rollup?.activity?.dbs ?? []) {
+      for (const [day, counts] of Object.entries(database.days)) {
+        if (counts.some((count) => count > 0) && dateInBounds(day, toUntil)) streakDates.add(day);
+      }
+    }
+  }
+  const streaks = calculateStreaks(streakDates, localStats.range.until);
+  stats.summary.currentStreakDays = Math.max(stats.summary.currentStreakDays ?? 0, streaks.current);
+  stats.summary.longestStreakDays = Math.max(stats.summary.longestStreakDays ?? 0, streaks.longest);
 
   // Live quota pools across every machine that reported it, local first. Live
   // readings do not depend on the historical rollup being ready, so this reads

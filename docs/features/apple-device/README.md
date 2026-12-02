@@ -38,7 +38,7 @@ simulator: [ade-cloud-iphone.md](./ade-cloud-iphone.md).
 | `apps/desktop/src/main/services/chat/laneAppleDeviceDirective.ts` | Turn-time hint that the lane has a device. |
 | `apps/desktop/src/shared/types/iosSimulator.ts` | Cross-process types, `APPLE_AGENT_ACTIONS`, `APPLE_USER_ONLY_ACTIONS`, limits. |
 | `apps/desktop/src/shared/runtimeClientNames.ts` | `isDesktopClientName`, the gate for user-only verbs. |
-| `apps/desktop/src/renderer/components/apple/` | Pane (`AppleDevicePane.tsx`), picker (`AppleDevicePicker.tsx`, `applePickerInventory.ts`), tools card (`AppleToolCardMenu.tsx`), lane marker, mini player, inspect, 3D view, Duo dock and body, render host (`AppleRenderHost*.tsx`). |
+| `apps/desktop/src/renderer/components/apple/` | Pane (`AppleDevicePane.tsx`), picker (`AppleDevicePicker.tsx`, `applePickerInventory.ts`), tools card (`AppleToolCardMenu.tsx`), mini player, inspect, 3D view, Duo dock and body, render host (`AppleRenderHost*.tsx`). |
 | `apps/desktop/src/renderer/components/device/` | Pieces shared with Android: 3D scene and orbit, procedural fold body, hinge slider, render sheet, tools drawer, inspect state. |
 | `apps/ade-cli/src/cli.ts`, `help/appleHelp.ts`, `cliAppleFormat.ts` | `daex apple` commands, help, `--text` output. |
 | `apps/ade-cli/src/services/sync/appleRemoteCommands.ts` | `apple.*` remote commands for phone and web, including `apple.invoke`. |
@@ -84,10 +84,23 @@ macOS-only error. `status` is the capability gate and reports `tools.helper`
 A remote Mac runtime supports everything; a Windows desktop bound to it watches
 and drives over the helper's H.264 stream.
 
-**DAEX Cloud** computers are Linux and run no simulator. The Apple tool still
-shows for a cloud chat, says "Apple simulators stream here from a Mac", and
-offers the person's Macs in its **Runs on** row (`useToolMachines`,
-`workToolStartState.tsx`). The chat's cloud computer shows as "DAEX Cloud".
+A **DAEX Cloud** Linux computer runs no simulator. The Apple tool still shows
+for its chat, says "Apple simulators stream here from a Mac", and offers the
+person's Macs in its **Runs on** row (`useToolMachines`,
+`workToolStartState.tsx`). That chat's computer shows as "DAEX Cloud". The
+account's cloud iPhone shows as "DAEX Cloud iPhone", with its price from the
+account (`useCloudIphonePrice` in `WorkToolPanelBar.tsx`).
+
+A **DAEX Cloud Mac** is a Mac with Xcode, and its runtime ships
+`ade-sim-helper`. Its chat's simulators run on it, as the agent's `daex apple`
+does there (`describeAdeCloudComputer`). `useToolMachines` takes its platform
+from the host's own answer, the account's machine list, then the lane's
+record, so the row shows it first, with the Apple mark, as "DAEX Cloud Mac".
+Opening the tool wakes a stopped cloud Mac (`cloudToolGate.tsx`); a tool that
+can't run on a stopped Linux one never wakes it. For a cloud Mac chat the
+**Runs on** row shows that Mac as its one choice ("This chat's Mac runs the
+simulator. No extra cost."), lists no cloud iPhone, and keeps the person's own
+Macs in a small **Other** menu.
 
 Requests started on a loaded project keep that project's runtime until they
 finish, and live-view cleanup keeps the runtime it acquired the stream on, so a
@@ -368,8 +381,9 @@ identity). Rules (`guardAgentDeviceActions`):
 - Until the device list answers once, the pane shows "Loading simulators…" or
   an error with Retry, never the "No Apple simulators" card.
 - The tools card shows `{name} · Running | Starting | Shut down` and a menu to
-  boot, open, release or (DAEX device only) delete. The lane marker in the Work
-  list is green while booted, muted while claimed but off.
+  boot, open, release or (DAEX device only) delete. A chat or CLI that holds
+  the device's lease, or used it this turn, shows a simulator mark on its Work
+  row and header ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)).
 
 ### Foldable (Duo) mode
 

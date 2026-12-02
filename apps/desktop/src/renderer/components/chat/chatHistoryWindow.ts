@@ -15,6 +15,8 @@ import {
 } from "../../../shared/chatHistoryMerge";
 import { retainUnresolvedApprovalRequests } from "../../../shared/chatPendingInputRetention";
 import { steerNoticeResolvesSteer } from "../../../shared/steerOrder";
+import { isSteerDeliveringNotice } from "../../../shared/chatTranscript";
+import { isQueuedSteer } from "../../../shared/chatUserMessageStatus";
 
 const chatEventResidentSizeCache = new WeakMap<AgentChatEventEnvelope, number>();
 
@@ -917,9 +919,40 @@ function isSubagentTwin(envelope: AgentChatEventEnvelope): boolean {
   return envelope.event.type.startsWith("subagent.");
 }
 
+/**
+ * An event that can settle or hide a steer notice. Any user message counts: a
+ * host older than the steer-stamped delivery writes the delivered message with
+ * no steer id, and that row is what settles its "Delivering…" notice.
+ */
 function touchesSteerState(envelope: AgentChatEventEnvelope): boolean {
   const event = envelope.event;
-  return (event.type === "user_message" || event.type === "system_notice") && Boolean(event.steerId);
+  return event.type === "user_message" || (event.type === "system_notice" && Boolean(event.steerId));
+}
+
+/**
+ * Steer ids whose "Delivering your queued message…" notice an older host's
+ * delivery answered. A current host writes the delivered message on the
+ * steer's id, and the rows drop that notice (`dropDeliveredSteerNotices`). An
+ * older one wrote it with no steer id, as the next user message after the
+ * notice that opened its own turn (no steer id, or Muse's turn id); a turn
+ * end or another message first means that delivery failed, and the notice
+ * stays. iOS does both in `workDeliveredQueueNoticeIds`.
+ */
+function idlessDeliveredNoticeSteerIds(events: readonly AgentChatEventEnvelope[]): Set<string> {
+  const delivered = new Set<string>();
+  let echoFor: string | null = null;
+  for (const { event } of events) {
+    if (isSteerDeliveringNotice(event)) {
+      echoFor = event.steerId.trim();
+    } else if (event.type === "user_message") {
+      if (event.steerId && event.deliveryState === "queued") continue;
+      if (echoFor && !isQueuedSteer(event)) delivered.add(echoFor);
+      echoFor = null;
+    } else if (event.type === "done" || event.type === "error") {
+      echoFor = null;
+    }
+  }
+  return delivered;
 }
 
 function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayFilter {
@@ -935,18 +968,21 @@ function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayF
       settledSteerIds.add(event.steerId);
     }
   }
+  const deliveredSteerIds = idlessDeliveredNoticeSteerIds(events);
   const droppedIndexes: number[] = [];
   const display = events.filter((envelope, index) => {
     const event = envelope.event;
     const hidden = isSubagentTwin(envelope)
-      // Historical immediate sends were first persisted as queued and then
-      // resolved under the same steer id. Once resolved, hide the obsolete
-      // queue notice so the transcript cannot contradict the delivered bubble.
       || (
         event.type === "system_notice"
         && Boolean(event.steerId)
-        && settledSteerIds.has(event.steerId!)
-        && /^Message queued\b/i.test(event.message)
+        && (
+          // Historical immediate sends were first persisted as queued and then
+          // resolved under the same steer id. Once resolved, hide the obsolete
+          // queue notice so the transcript cannot contradict the delivered bubble.
+          (settledSteerIds.has(event.steerId!) && /^Message queued\b/i.test(event.message))
+          || (deliveredSteerIds.has(event.steerId!) && isSteerDeliveringNotice(event))
+        )
       );
     if (hidden) droppedIndexes.push(index);
     return !hidden;
@@ -962,8 +998,9 @@ function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayF
  * filtering the whole transcript again, and the view keeps that relation, so
  * what is folded from it carries forward as well. When nothing new is shown
  * (a batch of `subagent.*` twins) the previous list itself comes back and the
- * transcript does not render. A steer event can hide an older notice, so it
- * takes the full filter.
+ * transcript does not render. A steer event or any user message (an older
+ * host writes a delivered message with no steer id) can hide an older notice,
+ * so it takes the full filter.
  */
 export function chatDisplayEvents(events: AgentChatEventEnvelope[]): AgentChatEventEnvelope[] {
   return foldedOverAppends(

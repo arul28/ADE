@@ -1,11 +1,16 @@
 /**
- * The one closed list of providers ADE ships.
+ * The providers with a machine status probe, binary and auth resolvers, a
+ * remediation row and SDK host-config rows (`providerStatusProbe.ts`,
+ * `providerRemediation.ts`, `hostSessionConfig.ts`): 7 of the 13.
  *
  * `AgentChatProvider` widens to `string` for forward compatibility, which would
  * let a new provider be added with no row in any per-provider table. This narrow
- * union makes such an omission a compile error instead: every per-provider table
- * is declared `as const satisfies Record<ShippedProvider, …>`, so a member added
- * here without a row is caught where the row is missing.
+ * union makes such an omission a compile error for the tables above: each is
+ * declared `as const satisfies Record<ShippedProvider, …>`.
+ *
+ * Capability tables (steer, stop, goals, subagents, compaction, rewind, caller
+ * MCP) are keyed on all 13 instead: `ProviderId` and the provider profiles in
+ * `shared/providerCapabilities.ts`.
  */
 export type ShippedProvider = "claude" | "codex" | "cursor" | "droid" | "opencode" | "pi" | "muse";
 

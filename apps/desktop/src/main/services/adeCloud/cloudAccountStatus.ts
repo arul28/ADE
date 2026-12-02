@@ -38,9 +38,11 @@ import {
   type CloudAdsView,
 } from "../../../shared/cloudAdPriceWords";
 import {
+  CLOUD_MAC_DRIVE_FILLING_NEXT,
   CLOUD_MAC_PHASE_LABEL,
   CLOUD_MAC_START_WORDS,
   cloudMacDriveText,
+  cloudMacLiveDriveText,
   cloudMacOfferOf,
   cloudMacPhaseOf,
   cloudMacPricePerMinute,
@@ -122,7 +124,15 @@ export type CloudStatusComputer = {
    * A DAEX Cloud Mac's own state (absent on Linux): its phase and word, the
    * server's sentence, its drive as the last stop saved it, and what it refuses.
    */
-  mac?: { phase: CloudMacPhase; label: string; sentence: string | null; drive: string | null; unsupported: CloudComputerAction[] };
+  mac?: {
+    phase: CloudMacPhase;
+    label: string;
+    sentence: string | null;
+    drive: string | null;
+    /** While it runs: the drive as this run's brain reported it, and what happens next once it is filling (80% used). */
+    driveNow?: { text: string; filling: boolean; next: string | null } | null;
+    unsupported: CloudComputerAction[];
+  };
   /** Credits a minute while a Mac runs (absent on Linux: `hoursRate` is per hour). */
   ratePerMinute?: number;
   /** The server can't wake it or send to it now (`computer_unavailable`): its sentence. */
@@ -367,6 +377,7 @@ export function buildCloudAccountStatus(input: {
   const lanes: CloudStatusComputer[] = (result.machines as CloudLaneMachine[]).map((box) => {
     if (box.os === "mac") {
       const phase = cloudMacPhaseOf(box.mac, box.status);
+      const driveNow = phase === "running" ? cloudMacLiveDriveText(box.mac) : null;
       return {
         instanceId: box.instanceId,
         name: box.name,
@@ -381,7 +392,14 @@ export function buildCloudAccountStatus(input: {
         deletesAt: deletesAt.get(box.instanceId) ?? null,
         disk: { sizeGb: box.mac?.drive?.sizeGb ?? null, full: box.diskFull, usage: box.diskUsage ?? null },
         update: null,
-        mac: { phase, label: CLOUD_MAC_PHASE_LABEL[phase], sentence: cloudMacSentence(box.mac), drive: cloudMacDriveText(box.mac), unsupported: [...(box.unsupported ?? [])] },
+        mac: {
+          phase,
+          label: CLOUD_MAC_PHASE_LABEL[phase],
+          sentence: cloudMacSentence(box.mac),
+          drive: cloudMacDriveText(box.mac),
+          driveNow: driveNow ? { ...driveNow, next: driveNow.filling ? CLOUD_MAC_DRIVE_FILLING_NEXT : null } : null,
+          unsupported: [...(box.unsupported ?? [])],
+        },
         ...(box.unavailable ? { unavailable: box.unavailable } : {}),
       };
     }

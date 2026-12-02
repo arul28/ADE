@@ -34,7 +34,7 @@ function status(overrides: Partial<AdeCliStatus> = {}): AdeCliStatus {
 function harness(args: {
   state?: GlobalState;
   getStatus?: () => Promise<AdeCliStatus>;
-  installForUser?: () => Promise<AdeCliInstallResult>;
+  installForUser?: (options?: { keepPath?: boolean }) => Promise<AdeCliInstallResult>;
   env?: NodeJS.ProcessEnv;
   repairRequestPath?: string;
 }) {
@@ -54,6 +54,7 @@ function harness(args: {
       runAdeCliAutoInstall({
         adeCli: { getStatus, installForUser },
         logger: log,
+        appVersion: "1.0.0",
         readState: () => state,
         writeState: (next) => {
           state = next;
@@ -91,7 +92,7 @@ describe("runAdeCliAutoInstall", () => {
           completedAt: "2026-08-01T00:00:00.000Z",
           outcome: "installed",
           command: "ade",
-          daexAliasCheckedAt: "2026-08-01T00:00:00.000Z",
+          daexAliasCheckedV2At: "2026-08-01T00:00:00.000Z",
         },
       },
     });
@@ -201,12 +202,60 @@ describe("runAdeCliAutoInstall", () => {
       completedAt: "2026-08-19T00:00:00.000Z",
       outcome: "installed",
       command: "ade",
-      daexAliasCheckedAt: "2026-08-19T00:00:00.000Z",
+      daexAliasAttemptVersion: "1.0.0",
     });
 
-    // Second launch: the marker alone stops it.
+    // Second launch: the marker stops it.
     await expect(h.run()).resolves.toBe("already-settled");
     expect(h.installForUser).toHaveBeenCalledTimes(1);
+  });
+
+  describe("adding daex beside an ade from before daex existed", () => {
+    const ours = "#!/bin/sh\nexec '/Applications/ADE.app/Contents/Resources/ade-cli/bin/ade' \"$@\"\n";
+    const theirs = "#!/bin/sh\nexec /opt/homebrew/Cellar/ade/1.0/bin/ade \"$@\"\n";
+
+    it.each([
+      { name: "our ade, no daex", ade: ours, daex: null, attempted: null, installs: 1 },
+      { name: "our ade, a daex another install owns", ade: ours, daex: theirs, attempted: null, installs: 0 },
+      { name: "an ade another install owns, no daex", ade: theirs, daex: null, attempted: null, installs: 0 },
+      { name: "our ade, no daex, this version's installer already ran", ade: ours, daex: null, attempted: "1.0.0", installs: 0 },
+    ])("$name: $installs install(s)", async ({ ade, daex, attempted, installs }) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-daex-alias-"));
+      try {
+        const adePath = path.join(root, "ade");
+        const daexPath = path.join(root, "daex");
+        fs.writeFileSync(adePath, ade);
+        if (daex) fs.writeFileSync(daexPath, daex);
+        const h = harness({
+          state: {
+            adeCliAutoInstall: {
+              completedAt: "2026-08-01T00:00:00.000Z",
+              outcome: "installed",
+              command: "ade",
+              ...(attempted ? { daexAliasAttemptVersion: attempted } : {}),
+            },
+          },
+          getStatus: async () =>
+            status({ terminalInstalled: true, installTargetPath: adePath, aliasCommand: "daex", aliasInstallTargetPath: daexPath }),
+          installForUser: async () => {
+            fs.writeFileSync(daexPath, ours);
+            return { ok: true, message: "Installed.", status: status({ terminalInstalled: true }) };
+          },
+        });
+
+        await expect(h.run()).resolves.toBe("already-settled");
+
+        expect(h.installForUser).toHaveBeenCalledTimes(installs);
+        // Files only: the installer never edits PATH from this step.
+        if (installs) expect(h.installForUser).toHaveBeenCalledWith({ keepPath: true });
+        expect(fs.readFileSync(adePath, "utf8")).toBe(ade);
+        expect(fs.existsSync(daexPath) ? fs.readFileSync(daexPath, "utf8") : null).toBe(installs ? ours : daex);
+        // Done once a daex is there or the ade is not ours; a spent attempt waits for an update.
+        expect(Boolean(h.readState().adeCliAutoInstall?.daexAliasCheckedV2At)).toBe(attempted == null);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   it("preserves unrelated global state when it records the marker", async () => {

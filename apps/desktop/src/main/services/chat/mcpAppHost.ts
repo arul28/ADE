@@ -15,6 +15,7 @@ import {
   sanitizeMcpAppCsp,
   toMcpAppToolResult,
   type McpAppDocument,
+  type McpAppProvider,
   type McpAppGetArgs,
   type McpAppGetResult,
   type McpAppGrantsArgs,
@@ -59,7 +60,7 @@ import { BRAND } from "../../../shared/brand";
 
 /** A chat's live provider session, as far as MCP Apps need it. */
 export type McpAppProviderLink = {
-  provider: "claude" | "codex";
+  provider: McpAppProvider;
   /** Every tool of every connected MCP server of this session. */
   listTools(): Promise<McpAppToolDescriptor[]>;
   /** `resources/read` on one server. Resolves the raw result (`{ contents }`). */
@@ -81,8 +82,8 @@ export type McpAppHostDeps = {
 };
 
 type OpenCall = {
-  provider: "claude" | "codex";
-  /** Codex names the server, the tool and the page on the call itself. */
+  provider: McpAppProvider;
+  /** Codex and Copilot name the server, the tool and the page on the call itself. */
   server?: string;
   tool?: string;
   resourceUri?: string;
@@ -335,7 +336,7 @@ export function createMcpAppHost(deps: McpAppHostDeps) {
       title,
       subtitle: server,
       // What a surface that cannot run an app shows instead.
-      fallbackText: `${server} showed an app for ${title}. Apps from MCP servers run in the ${BRAND.NAME} desktop app and the iPhone app, in Claude and Codex chats. They do not run in the web client.`,
+      fallbackText: `${server} showed an app for ${title}. Apps from MCP servers run in the ${BRAND.NAME} desktop app and the iPhone app, in Claude, Codex and Copilot chats. They do not run in the web client.`,
       ...(call.turnId ? { turnId: call.turnId } : {}),
     });
   };
@@ -348,23 +349,23 @@ export function createMcpAppHost(deps: McpAppHostDeps) {
    */
   const observe = (sessionId: string, provider: string | null | undefined, event: AgentChatEvent): void => {
     if (event.type !== "tool_call" && event.type !== "tool_result") return;
-    if (provider !== "claude" && provider !== "codex") return;
+    if (provider !== "claude" && provider !== "codex" && provider !== "copilot") return;
     // A subagent's own tool calls draw in its transcript, not this one.
     if (event.parentItemId || !event.itemId) return;
-    // A Codex call that names its page, with the page's URI narrowed to a string.
+    // A Codex or Copilot call that names its page, with the page's URI narrowed to a string.
     const mcp = event.mcp;
-    const codexMcp = provider === "codex" && mcp && isMcpAppResourceUri(mcp.resourceUri)
+    const namedMcp = provider !== "claude" && mcp && isMcpAppResourceUri(mcp.resourceUri)
       ? { server: mcp.server, tool: mcp.tool, resourceUri: mcp.resourceUri }
       : null;
     const isClaudeMcp = provider === "claude" && event.tool.startsWith("mcp__");
-    if (!codexMcp && !isClaudeMcp) return;
+    if (!namedMcp && !isClaudeMcp) return;
     const state = stateFor(sessionId);
 
     if (event.type === "tool_call") {
       const args = asRecord(event.args) ?? {};
       state.openCalls.delete(event.itemId);
-      state.openCalls.set(event.itemId, codexMcp
-        ? { provider: "codex", ...codexMcp, args, turnId: event.turnId ?? null }
+      state.openCalls.set(event.itemId, namedMcp && provider !== "claude"
+        ? { provider, ...namedMcp, args, turnId: event.turnId ?? null }
         : { provider: "claude", claudeToolName: event.tool, args, turnId: event.turnId ?? null });
       while (state.openCalls.size > MAX_OPEN_CALLS) {
         const oldest = state.openCalls.keys().next();

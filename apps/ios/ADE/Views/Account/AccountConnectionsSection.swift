@@ -284,8 +284,15 @@ struct AccountMachineRow: View {
     ) == .asleep
   }
 
+  /// A machine installing an update reads "Updating…", not "Asleep" or
+  /// "Offline" (fails closed; see `resolveSyncMachineUpdatingState`).
+  private var updating: SyncMachineUpdatingVerdict? {
+    machine.directoryUpdatingVerdict()
+  }
+
   private var reachabilityText: String {
-    accountMachineDetailLine(
+    if let updating { return updating.statusLine }
+    return accountMachineDetailLine(
       isConnected: false,
       isAsleep: isAsleep,
       directoryOnline: machine.online,
@@ -306,11 +313,11 @@ struct AccountMachineRow: View {
         routeHint: reachabilityText,
         online: machine.online,
         statusPill: nil,
-        affordance: isAsleep ? .wake : .connect
+        affordance: isAsleep && updating == nil ? .wake : .connect
       )
     }
     .buttonStyle(ADEScaleButtonStyle())
     .accessibilityLabel("\(machine.rowLabel), \(reachabilityText)")
-    .accessibilityHint(isAsleep ? "Wake and connect." : "Connect.")
+    .accessibilityHint(isAsleep && updating == nil ? "Wake and connect." : "Connect.")
   }
 }

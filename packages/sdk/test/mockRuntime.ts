@@ -593,7 +593,11 @@ const PROVIDER_MCP_VERDICTS: Record<
   { level: string; strictMechanism: string; residual: string | null }
 > = {
   claude: { level: "enforced", strictMechanism: "strictMcpConfig", residual: null },
-  pi: { level: "unsupported", strictMechanism: "none", residual: null },
+  pi: {
+    level: "best-effort",
+    strictMechanism: "Pi's MCP config loader replaced with an empty one",
+    residual: "a server registered by the person's own Pi extension still loads",
+  },
 };
 
 const DEFAULT_MCP_VERDICT = {
@@ -611,9 +615,14 @@ function capabilityFor(args: Record<string, unknown>): Record<string, unknown> |
   const asked = Boolean(args.mcpServers) || strictRequested;
   if (!asked) return null;
   const provider = String(args.provider ?? "");
-  if (provider === "pi" && args.mcpServers) {
+  // The runtime refuses a server the provider has no transport for (Pi has
+  // no SSE client) before a session row is written, never drops it.
+  const sseServers = Object.entries((args.mcpServers ?? {}) as Record<string, { type?: unknown }>)
+    .filter(([, server]) => server?.type === "sse")
+    .map(([name]) => `'${name}'`);
+  if (provider === "pi" && sseServers.length) {
     throw new Error(
-      "Provider 'pi' cannot accept injected MCP servers: none — the Pi SDK exposes no MCP configuration.",
+      `Provider 'pi' has no 'sse' MCP transport, so ${sseServers.join(", ")} cannot be delivered.`,
     );
   }
   // `hasOwnProperty`, not a bare index: a provider named "constructor" or
@@ -629,7 +638,7 @@ function capabilityFor(args: Record<string, unknown>): Record<string, unknown> |
     // A residual names what strict mode could not exclude. Nothing was asked to
     // be excluded on a delivery-only thread, so there is nothing to name.
     residual: strictRequested ? verdict.residual : null,
-    delivered: provider !== "pi",
+    delivered: true,
     strictRequested,
   };
 }

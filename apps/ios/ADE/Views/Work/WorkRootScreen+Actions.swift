@@ -145,7 +145,10 @@ extension WorkRootListScreen {
     )
     let selectedStatusSnapshot = selectedStatus
     let selectedLaneIdSnapshot = selectedLaneId
-    let machineFilterSnapshot = workParseMachineFilter(machineFilterStorage)
+    let machineFilterSnapshot = workExpandMachineFilter(
+      workParseMachineFilter(machineFilterStorage),
+      options: inputs.machineFilterOptions
+    )
     let searchTextSnapshot = searchText
     let outputSearchBySessionId = workSessionOutputSearchIndexBySessionId(
       buffers: searchTextSnapshot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [:] : syncService.terminalBuffers
@@ -1170,6 +1173,7 @@ extension WorkRootListScreen {
     }
     // A chat whose lane is still being set up: deleting it deletes the launch,
     // which removes the lane (branch + worktree) and the chat on the host.
+    if discardPhoneRunLaunch(session) { return }
     if let launch = syncService.chatLaunchEntry(sessionId: session.id), isChatLaunchPending(launch.snapshot) {
       Task {
         do {
@@ -1195,11 +1199,25 @@ extension WorkRootListScreen {
     }
   }
 
+  /// A start this phone runs is listed under its launch id, which no machine
+  /// knows: Delete ends it as its card's Discard does (deleting nothing on
+  /// the machine), and refuses while it runs, since its calls can't be
+  /// taken back mid-way. False for any other row.
+  private func discardPhoneRunLaunch(_ session: TerminalSessionSummary) -> Bool {
+    guard let launch = syncService.chatLaunchEntry(sessionId: session.id), launch.snapshot.runByPhone else { return false }
+    if !WorkPhoneLaunches.shared.discard(launchId: launch.launchId, store: syncService.chatLaunchStore) {
+      ADEHaptics.error()
+      actionErrorMessage = "It’s still starting."
+    }
+    return true
+  }
+
   /// Delete a CLI or shell session. The host command already stops a live
   /// runtime first (`deleteTerminalSessionWithRuntimeCleanup`), so the same call
   /// serves both "Stop & delete" and "Delete session" — the label differs
   /// because the consequence does, not the transport.
   func deleteWorkSession(_ session: TerminalSessionSummary) {
+    if discardPhoneRunLaunch(session) { return }
     Task {
       do {
         try await syncService.deleteWorkSession(sessionId: session.id)

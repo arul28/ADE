@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { writeFileAtomic } from "../state/durableFile";
 import { parseMessageAuthor } from "../../../shared/messageAuthor";
 import type { AdeMessageAuthor } from "../../../shared/types/chat";
@@ -314,6 +315,7 @@ export function createThreadCommentService({
       ...(clientId && !current.some((entry) => entry.clientId === clientId) ? { clientId } : {}),
     };
     write(args.sessionId, [...current, comment]);
+    markFeatureFound("comments");
     return comment;
   };
 

@@ -1,23 +1,23 @@
 ---
 title: "Create and manage lanes"
-description: "Every way to start a lane — a new branch or an existing branch — plus rename, archive, and delete."
+description: "Every way to start a lane (a new branch or an existing branch), plus rename, archive, and delete."
 icon: "plus"
 ---
 
-Your repo root is always the **main checkout** — it exists from the moment you open the project, and it can't be deleted. Every *other* lane is a git worktree you create for a single task, isolated under `.ade/worktrees/`. You never pick a "lane type"; what varies is **how** you bring the new lane into being.
+Your repo root is always the **main checkout**: it exists from the moment you open the project, and it can't be deleted. Every *other* lane is a git worktree you create for a single task, isolated under `.ade/worktrees/`. You never pick a "lane type"; what varies is **how** you bring the new lane into being.
 
-<Frame caption="Start a new lane from the Lanes view.">
-  <img src="/media/current/lanes.jpg" alt="The New lane button in the Lanes view" />
+<Frame caption="The New lane dialog from the Lanes view, here set to start on its own DAEX Cloud computer.">
+  <img src="/media/current/new-lane-cloud.jpg" alt="The New lane dialog with a lane name, Create new branch, Start from the default branch, Machine set to DAEX Cloud and Size Small" />
 </Frame>
 
 ## Ways to create a lane
 
 <CardGroup cols={2}>
   <Card title="New worktree off a branch" icon="code-branch">
-    Branch a fresh worktree from your default branch — or any other branch. The default, and the safest place for agent work.
+    Branch a fresh worktree from your default branch, or any other branch. The default, and the safest place for agent work.
   </Card>
   <Card title="Import an existing branch" icon="download">
-    Pull a branch you already have — local or remote — into a worktree DAEX manages.
+    Pull a branch you already have, local or remote, into a worktree DAEX manages.
   </Card>
   <Card title="Attach an external worktree" icon="link">
     Already made a `git worktree` outside DAEX? Attach its path and DAEX tracks it without ever moving or cleaning it.
@@ -60,7 +60,7 @@ The two modes sit under the name field, and each has a tooltip that explains it.
 
 ### Auto-create from a task or Linear issue
 
-You don't have to fill in the dialog by hand. Hand DAEX a task — or attach a Linear issue — and it derives the branch name, names the lane, and attaches the issue as context so the agent starts with the right spec.
+You don't have to fill in the dialog by hand. Hand DAEX a task, or attach a Linear issue, and it derives the branch name, names the lane, and attaches the issue as context so the agent starts with the right spec.
 
 <Tip>
 Attaching a Linear issue derives the branch name from the issue identifier and title (`IDENT-title-slug`), or uses Linear's own branch name when it provides one. If that branch already exists locally or on the remote, the issue card warns and **Create lane** stays disabled until you detach the issue, so you don't accidentally collide with existing work.
@@ -71,7 +71,7 @@ Attaching a Linear issue derives the branch name from the issue identifier and t
 Have a branch already, local or remote, that you want DAEX to manage as a worktree? Choose **As existing branch** in the New lane dialog, pick the branch, and click **Import branch**. DAEX creates a managed worktree checked out to that branch, and the lane works on it directly; no new branch is made. The checked-out branch is listed first, then the rest by most recent commit. Picking a branch fills in the lane name if the name is empty or still auto-filled.
 
 <Note>
-The same popover search that backs new worktrees powers import — search by name, filter to your own branches (`mine` or `author:me`), or jump straight to a PR number (`#NNN`). The PR pills come from GitHub and are fail-soft: if the PR lookup errors, the list still works, just without pills.
+The same popover search that backs new worktrees powers import: search by name, filter to your own branches (`mine` or `author:me`), or jump straight to a PR number (`#NNN`). The PR pills come from GitHub and are fail-soft: if the PR lookup errors, the list still works, just without pills.
 </Note>
 
 ## Copy uncommitted work
@@ -91,20 +91,20 @@ Open a lane's manage dialog to change it once work is underway or done.
 | **Rename** | The task name is unclear. This updates DAEX's lane metadata. |
 | **Recolor** | You want a different accent dot. Colors already used by other active lanes are disabled. |
 | **Archive** | The work may matter later but should leave the active list. The worktree stays on disk and **unarchive** brings it back. |
-| **Delete** | The lane is done. This tears the lane down — see below. |
+| **Delete** | The lane is done. This tears the lane down: see below. |
 
 ### What delete tears down
 
-Delete isn't just `rm -rf`. DAEX runs an ordered teardown and shows live progress for each step: it stops the lane's processes, terminals, and file watchers, cleans up lane environment resources, releases the lane's leased port range, removes the git worktree, and only then clears DAEX's rows. You can optionally also delete the local branch (and the remote branch). Before you confirm, DAEX surfaces a preflight check — dirty files, unpushed commits, running processes, and whether a remote branch exists.
+Delete isn't just `rm -rf`. DAEX runs an ordered teardown and shows live progress for each step: it stops the lane's processes, terminals, and file watchers, cleans up lane environment resources, releases the lane's leased port range, removes the git worktree, and only then clears DAEX's rows. You can optionally also delete the local branch (and the remote branch). Before you confirm, DAEX surfaces a preflight check: dirty files, unpushed commits, running processes, and whether a remote branch exists.
 
 <Warning>
-Deleting a managed worktree removes its working directory, including uncommitted changes. DAEX warns you about dirty state and unpushed commits first, but commit or push anything you want to keep before you confirm. Once a delete starts it runs to completion — it can't be cancelled.
+Deleting a managed worktree removes its working directory, including uncommitted changes. DAEX warns you about dirty state and unpushed commits first, but commit or push anything you want to keep before you confirm. Once a delete starts it runs to completion: it can't be cancelled.
 </Warning>
 
 ## Good cleanup habits
 
 - Archive stalled experiments instead of leaving every lane active.
-- Delete lanes once their PRs merge and follow-up work is done — this returns the port range to the pool.
+- Delete lanes once their PRs merge and follow-up work is done: this returns the port range to the pool.
 - Keep lane names tied to outcomes, not model names.
 - Use the History tab to find what happened in a deleted or archived lane.
 

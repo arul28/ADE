@@ -15,6 +15,8 @@ extension WorkChatSessionView {
     isNearBottom = true
     unreadBelowCount = 0
     lastTimelineTailId = nil
+    // The rows on screen now are not new: only rows drawn after this count.
+    lastCtoDrawnRowIds = ctoLive != nil ? Set(visibleTimelineRenderEntries.map(\.id)) : []
     olderHistoryLoadTask?.cancel()
     olderHistoryLoadTask = nil
     olderHistoryLoadInFlight = false

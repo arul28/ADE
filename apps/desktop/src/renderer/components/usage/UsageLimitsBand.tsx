@@ -23,7 +23,8 @@ import type {
   UsageSnapshot,
   UsageWindow,
 } from "../../../shared/types";
-import { usageProviderAccountUrl } from "../../../shared/types";
+import { USAGE_READ_ELSEWHERE, usageProviderAccountUrl } from "../../../shared/types";
+import { BRAND } from "../../../shared/brand";
 import { formatCost } from "../../lib/format";
 import { openExternalUrl } from "../../lib/openExternal";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
@@ -336,6 +337,15 @@ export function UsageLimitsBand({
     windows: snapshot?.windows,
     statuses: snapshot?.providerStatus,
   }), [providerConnections, snapshot?.windows, snapshot?.providerStatus]);
+  // Signed-in providers with no reading that DAEX reads only some of the time
+  // (Antigravity: agy failed, is not downloaded, or has no account quota): a
+  // line and a link to where the provider shows them, never an error.
+  const elsewhereProviders = useMemo(
+    () => (Object.keys(USAGE_READ_ELSEWHERE) as UsageProvider[])
+      .filter((provider) => !visibleProviders.includes(provider)
+        && providerConnection(providerConnections, provider)?.authAvailable === true),
+    [providerConnections, visibleProviders],
+  );
 
   const windowsByProvider = useMemo(() => {
     const grouped: Partial<Record<UsageProvider, UsageWindow[]>> = {};
@@ -380,7 +390,7 @@ export function UsageLimitsBand({
 
   return (
     <section className="flex flex-col gap-3" data-usage-detail-host>
-      {visibleProviders.length === 0 ? (
+      {visibleProviders.length === 0 && elsewhereProviders.length === 0 ? (
         <div className={cn(USAGE_CARD_CLASS, "flex flex-col items-center justify-center py-9 text-center")}>
           <Gauge size={30} weight="regular" className="mb-3 text-muted-fg" />
           <div className={cn(USAGE_TEXT.body, "font-semibold text-fg")}>No provider CLIs detected</div>
@@ -407,6 +417,9 @@ export function UsageLimitsBand({
               refreshing={refreshing}
               onRefresh={refreshNow}
             />
+          ))}
+          {elsewhereProviders.map((provider) => (
+            <ReadElsewhereRow key={provider} provider={provider} />
           ))}
         </div>
       )}
@@ -498,6 +511,7 @@ function ProviderLimitsRow({
     : null;
 
   const usageUrl = status?.accountUrl ?? usageProviderAccountUrl(provider);
+  const moreLink = USAGE_READ_ELSEWHERE[provider]?.more ?? null;
   const sourceLine = providerSourceLine(status, nowMs);
   const freshness = providerFreshness(status, accounts, provider, nowMs);
   // One row per account, each with that account's own windows stacked.
@@ -599,6 +613,61 @@ function ProviderLimitsRow({
         // looked identical to one that never would.
         <div className="usage-footnote px-1.5">Waiting for the first reading</div>
       )}
+      {moreLink && rows.length > 0 ? (
+        <div className="usage-footnote px-1.5">
+          <button
+            type="button"
+            onClick={() => openExternalUrl(moreLink.url)}
+            className="underline underline-offset-2 hover:text-fg"
+          >
+            {moreLink.label}
+          </button>
+        </div>
+      ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** A provider with no reading here (`USAGE_READ_ELSEWHERE`): its logo, one line, and the provider's page. */
+function ReadElsewhereRow({ provider }: { provider: UsageProvider }) {
+  const providerLabel = humanizeProvider(provider);
+  const url = usageProviderAccountUrl(provider);
+  const elsewhere = USAGE_READ_ELSEWHERE[provider];
+  return (
+    <section data-provider-limits={provider} className="kit-panel usage-provider">
+      <div className="usage-provider-head">
+        <ProviderMark provider={provider} size={16} />
+        <span className="usage-provider-name">{providerLabel}</span>
+        {url ? (
+          <span className="usage-provider-actions">
+            <button
+              type="button"
+              onClick={() => openExternalUrl(url)}
+              aria-label={`Open ${providerLabel} limits in browser`}
+              title={`Open ${providerLabel} limits in browser`}
+            >
+              <ArrowSquareOut size={12} weight="regular" />
+            </button>
+          </span>
+        ) : null}
+      </div>
+      <div className="usage-provider-body">
+        <div className="usage-footnote px-1.5">
+          {`${BRAND.NAME} has no ${providerLabel} reading on this machine. ${elsewhere?.where ?? ""}`}
+          {(elsewhere?.links ?? []).map((link) => (
+            <span key={link.url}>
+              {" "}
+              <button
+                type="button"
+                onClick={() => openExternalUrl(link.url)}
+                className="underline underline-offset-2 hover:text-fg"
+              >
+                {link.label}
+              </button>
+            </span>
+          ))}
+        </div>
       </div>
     </section>
   );

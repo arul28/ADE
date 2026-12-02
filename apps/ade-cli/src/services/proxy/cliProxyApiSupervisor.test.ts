@@ -24,6 +24,25 @@ import { defaultExtractArchive, verifySha256 } from "./cliProxyApiInstall";
 import { CLI_PROXY_API_RELEASE } from "./cliProxyApiRelease";
 import { applyWindowsOwnerOnlyAcl } from "../../lib/trustedWindowsTools";
 
+/**
+ * The fake proxy children carry this process's pid. On Windows a stop sends
+ * `taskkill /PID <pid> /T /F` to the tree, which would end the test runner
+ * itself (and every test after it). The process boundary refuses that one
+ * call; every other child process runs for real.
+ */
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFile = ((file: string, args: readonly string[] | undefined, ...rest: unknown[]) => {
+    if (/taskkill/i.test(String(file)) && args?.includes(String(process.pid))) {
+      const callback = rest.find((entry): entry is (error: Error | null, stdout: string, stderr: string) => void => typeof entry === "function");
+      queueMicrotask(() => callback?.(Object.assign(new Error("taskkill of the test runner refused"), { code: 128 }), "", ""));
+      return new EventEmitter();
+    }
+    return (actual.execFile as (...callArgs: unknown[]) => unknown)(file, args, ...rest);
+  }) as unknown as typeof actual.execFile;
+  return { ...actual, execFile };
+});
+
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {

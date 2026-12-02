@@ -78,6 +78,13 @@ export type CodexAppServerHost = {
    * until its last chat detaches, which stops it as usual.
    */
   poison(): void;
+  /**
+   * Unloads `threadId` here when a chat that left still has it loaded, so its
+   * writer lock is free for that chat's own process. Never touches a thread a
+   * chat on this process still owns. `not_here`: this process does not hold it
+   * for a departed chat; `timeout`: it did not unload in time.
+   */
+  unloadReleasedThread(threadId: string, timeoutMs: number): Promise<"unloaded" | "not_here" | "owned" | "timeout">;
   /** True once the process has exited or failed to start. */
   isGone(): boolean;
   /**
@@ -100,6 +107,14 @@ export type CodexAppServerPool = {
   acquire(args: { key: string | null; spawn: () => ChildProcessWithoutNullStreams }): CodexAppServerHost;
   /** Live shared processes, for logs. */
   size(): number;
+  /**
+   * Unloads `threadId` from every live process (shared, private or retired)
+   * that holds it for a chat that left, except `except`. Codex refuses a
+   * thread/resume on any other process while one has the thread loaded
+   * ("already has an active writer"). `found`: how many held it;
+   * `unloaded`: all of them let it go.
+   */
+  unloadReleasedThread(args: { threadId: string; except?: CodexAppServerHost | null; timeoutMs: number }): Promise<{ found: number; unloaded: boolean }>;
 };
 
 /** Process-wide notifications a later chat would have seen at its own process's startup. */
@@ -121,6 +136,8 @@ export function createCodexAppServerPool(args: {
   logger?: { debug?: (event: string, data: Record<string, unknown>) => void; warn: (event: string, data: Record<string, unknown>) => void };
 }): CodexAppServerPool {
   const shared = new Map<string, CodexAppServerHost>();
+  /** Every process still running, shared or not, retired or not. */
+  const live = new Set<CodexAppServerHost>();
 
   const createHost = (key: string | null, proc: ChildProcessWithoutNullStreams): CodexAppServerHost => {
     const reader = readline.createInterface({ input: proc.stdout });
@@ -290,6 +307,7 @@ export function createCodexAppServerPool(args: {
     proc.on("error", (error) => {
       gone = true;
       forgetShared();
+      live.delete(host);
       settleHostRequests(`Codex app-server failed to start: ${error.message}`);
       for (const client of [...clients]) client.onProcessError(error);
     });
@@ -297,6 +315,7 @@ export function createCodexAppServerPool(args: {
     proc.on("exit", (code, signal) => {
       gone = true;
       forgetShared();
+      live.delete(host);
       if (killTimer) {
         clearTimeout(killTimer);
         killTimer = null;
@@ -423,6 +442,21 @@ export function createCodexAppServerPool(args: {
         // `detach` stops it once its last client leaves.
         forgetShared();
       },
+      unloadReleasedThread: async (threadId, timeoutMs) => {
+        if (gone) return "not_here";
+        if (ownerOf(threadId)) return "owned";
+        if (!releasedThreadIds.has(threadId)) return "not_here";
+        const closed = host.waitForThreadClosed(threadId, timeoutMs);
+        const result = await request<{ status?: unknown }>("thread/unsubscribe", { threadId }, timeoutMs).catch(() => null);
+        if (result?.status === "notLoaded") {
+          releasedThreadIds.delete(threadId);
+          return "unloaded";
+        }
+        // "unsubscribed" unloads it now; "notSubscribed" means an earlier
+        // unsubscribe is still unloading it. Either way Codex says
+        // `thread/closed` once the writer lock is free.
+        return (await closed) ? "unloaded" : "timeout";
+      },
       isGone: () => gone,
       stderrTail: () => stderrTail,
       kill: () => {
@@ -443,9 +477,17 @@ export function createCodexAppServerPool(args: {
         if (existing) shared.delete(key);
       }
       const host = createHost(key, spawn());
+      if (!host.isGone()) live.add(host);
       if (key != null) shared.set(key, host);
       return host;
     },
     size: () => shared.size,
+    unloadReleasedThread: async ({ threadId, except, timeoutMs }) => {
+      const outcomes = await Promise.all([...live]
+        .filter((host) => host !== except)
+        .map((host) => host.unloadReleasedThread(threadId, timeoutMs)));
+      const held = outcomes.filter((outcome) => outcome === "unloaded" || outcome === "timeout");
+      return { found: held.length, unloaded: held.length > 0 && held.every((outcome) => outcome === "unloaded") };
+    },
   };
 }

@@ -21,6 +21,7 @@ import {
   Hash,
   Lightning,
   Link,
+  LinkSimple,
   PencilSimple,
   Prohibit,
   PushPin,
@@ -55,6 +56,11 @@ import { useSessionMetadataGenerating } from "../../state/sessionMetadataGenerat
 import { useChatLaunchRowState } from "../../state/chatLaunchStore";
 import { cancelChatLaunch, retryChatLaunch } from "../chat/launch/chatLaunchActions";
 import { showToast } from "../app/toast/toastStore";
+import {
+  ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE,
+  ADE_FREE_MODELS_REPORTING_CHANGE_SHORT,
+  isAdeFreeModelId,
+} from "../../../shared/adeFreeModels";
 import { extractError } from "../../lib/format";
 import {
   isSessionSnoozed,
@@ -95,6 +101,8 @@ import {
 } from "./AutoHandoffModal";
 import type { ChatHandoffIntent } from "../../lib/chatHandoffIntent";
 import { CrossMachineMoveSubmenu } from "./CrossMachineMoveSubmenu";
+import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
+import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChain";
 import { isImeComposing } from "../../lib/imeComposition";
 
 const SESSION_METADATA_GENERATION_ACTIONS: ReadonlyArray<{
@@ -271,6 +279,11 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
     binding?: OpenProjectBinding | null;
     existingRules: AutomationRuleSummary[];
   } | null>(null);
+  // Same reason again: "Fallback chain…" closes the menu as it opens the editor.
+  const [fallbackChain, setFallbackChain] = useState<{
+    session: TerminalSessionSummary;
+    binding: OpenProjectBinding;
+  } | null>(null);
 
   return (
     <>
@@ -280,6 +293,17 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
           menu={props.menu}
           onManageLane={(laneId, extras) => setManagedLane({ laneId, ...extras })}
           onOpenAutoHandoff={(args) => setAutoHandoff(args)}
+          onOpenFallbackChain={(args) => setFallbackChain(args)}
+        />
+      ) : null}
+      {fallbackChain && window.ade?.agentChat ? (
+        <FallbackChainEditor
+          key={`${fallbackChain.binding.key}:${fallbackChain.session.id}`}
+          sessionId={fallbackChain.session.id}
+          pin={fallbackChain.binding}
+          api={window.ade.agentChat}
+          chatTitle={fallbackChain.session.title}
+          onClose={() => setFallbackChain(null)}
         />
       ) : null}
       {autoHandoff ? (
@@ -326,6 +350,7 @@ function SessionContextMenuPanel({
   onRemoveFromGrid,
   onManageLane,
   onOpenAutoHandoff,
+  onOpenFallbackChain,
   parentSessionTitle = null,
 }: Omit<SessionContextMenuProps, "menu"> & {
   menu: NonNullable<SessionContextMenuState>;
@@ -338,6 +363,7 @@ function SessionContextMenuPanel({
     binding?: OpenProjectBinding | null;
     existingRules: AutomationRuleSummary[];
   }) => void;
+  onOpenFallbackChain: (args: { session: TerminalSessionSummary; binding: OpenProjectBinding }) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [tagging, setTagging] = useState(false);
@@ -502,6 +528,7 @@ function SessionContextMenuPanel({
    */
   const statusDisabledItemClass =
     "flex w-full cursor-not-allowed items-center gap-2 rounded px-3 py-1.5 text-left text-xs text-muted-fg/45";
+  const reportBackBlocked = isAdeFreeModelId(session.modelId) || isAdeFreeModelId(session.model);
   const statusMenuContent = (
     <>
       {statusModel.options
@@ -957,6 +984,23 @@ function SessionContextMenuPanel({
             ) : null}
           </MenuSubmenu>
         ) : null}
+        {/* Chats only: a provider CLI or a shell has no chain, nor does a
+            chat the host's rule refuses (the CTO, a subagent, a side chat).
+            The editor reads and writes on the row's own machine (`binding`). */}
+        {isChat && !launchPending && !fallbackChainUnsupportedReason(session) && binding ? (
+          <button
+            type="button"
+            data-testid="session-menu-fallback-chain"
+            className={MENU_ITEM_CLASS}
+            onClick={() => {
+              onOpenFallbackChain({ session, binding });
+              onClose();
+            }}
+          >
+            <MenuRowIcon icon={LinkSimple} />
+            Fallback chain…
+          </button>
+        ) : null}
 
         {/* An agent CLI hands off into a new chat on its own model, or moves
             to another machine as a CLI (its conversation file travels for
@@ -1013,15 +1057,26 @@ function SessionContextMenuPanel({
             <span className="min-w-0 truncate">Stop reports to {parentName}</span>
           </button>
         ) : null}
+        {/* A free model runs only in a chat of its own, so that chat cannot
+            report back: the item stays, dimmed, with the reason. */}
         {isChat && session.orchestrationParentSessionId && session.spawnKind === "peer" ? (
           <button
             type="button"
-            className={MENU_ITEM_CLASS}
+            className={reportBackBlocked ? statusDisabledItemClass : MENU_ITEM_CLASS}
             data-testid="session-menu-report-back"
-            onClick={() => { void setChatSpawnKind(session, "subagent", binding, parentName); onClose(); }}
+            disabled={reportBackBlocked}
+            title={reportBackBlocked ? ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE : undefined}
+            onClick={() => {
+              if (reportBackBlocked) return;
+              void setChatSpawnKind(session, "subagent", binding, parentName);
+              onClose();
+            }}
           >
             <MenuRowIcon icon={ArrowUp} />
             <span className="min-w-0 truncate">Report back to {parentName}</span>
+            {reportBackBlocked ? (
+              <span className="ml-auto shrink-0 pl-4 text-[10px] text-muted-fg/50">{ADE_FREE_MODELS_REPORTING_CHANGE_SHORT}</span>
+            ) : null}
           </button>
         ) : null}
 

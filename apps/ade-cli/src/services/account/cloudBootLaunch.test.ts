@@ -160,6 +160,74 @@ describe("runCloudBootLaunch: a machine launch", () => {
 });
 
 /**
+ * The phone's start of a chat on a new computer: the server keeps the phone's
+ * own launch args (`launch.chat.create`, here as the iPhone app sends them) and
+ * the word (`chat.permissions`); the computer builds the chat's create from
+ * them. Each provider's own pick must reach the chat it starts.
+ */
+describe("runCloudBootLaunch: a chat started from the phone", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-boot-chat-"));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it.each([
+    { name: "Claude full access", provider: "claude", modelId: "anthropic/claude-sonnet-5", permissions: "full-auto", create: { interactionMode: "default", claudePermissionMode: "bypassPermissions" } },
+    { name: "Codex full access", provider: "codex", modelId: "openai/gpt-5.5", permissions: "full-auto", create: { codexConfigSource: "flags", codexSandbox: "danger-full-access", codexApprovalPolicy: "never" } },
+    { name: "Droid AGI", provider: "droid", modelId: "droid/claude-fable-5-1", permissions: "full-auto", create: { droidPermissionMode: "agi" } },
+    { name: "Muse read-only", provider: "muse", modelId: "muse/muse-1", permissions: "plan", create: { interactionMode: "default", musePermissionMode: "denyUnmatched" } },
+    { name: "Copilot Assisted with its tiers", provider: "copilot", modelId: "github-copilot/auto", permissions: "default", create: { copilotPermissionMode: "assisted", copilotContextTier: "long_context", copilotAutoTier: "high" } },
+    { name: "Qwen edit", provider: "qwen", modelId: "qwen/qwen3-coder", permissions: "edit", create: { opencodePermissionMode: "edit" } },
+    { name: "Devin Ask", provider: "devin", modelId: "devin/devin", permissions: "plan", create: { devinPermissionMode: "ask", opencodePermissionMode: "plan" } },
+  ])("$name reaches the chat's create", async ({ provider, modelId, permissions, create }) => {
+    const request = {
+      launchId: LAUNCH,
+      kind: "chat",
+      sizeId: "small",
+      project: { origin: "github.com/acme/app" },
+      lane: { id: "lane-cloud-1", name: "Fix it", autoName: true },
+      chat: { provider, modelId, permissions, prompt: "Fix it", messageId: "msg_0123456789abcdef01234567" },
+      launch: { kind: "chat", chat: { create: { ...create }, message: { text: "" } } },
+    };
+    const started: Array<Record<string, any>> = [];
+    const api = {
+      launchStatus: async () => ({ launchId: LAUNCH, kind: "chat", state: "joined", request, stages: [] }),
+      reportLaunchStages: async () => ({}),
+    } as unknown as CloudApiClient;
+
+    await runCloudBootLaunch({
+      launchId: LAUNCH,
+      joinCode: null,
+      instanceId: "chatnew12345",
+      stateFile: path.join(dir, "cloud-launch.json"),
+      logger,
+      api: () => api,
+      account: {
+        isSignedIn: () => true,
+        startDeviceLogin: async () => { throw new Error("already signed in"); },
+        pollDeviceLogin: async () => { throw new Error("already signed in"); },
+      },
+      approveHeadless: null,
+      setUpProject: async () => ({ projectId: "project-1", rootPath: dir }),
+      // This brain's launch pipeline, which hands `chat.create` to the chat service.
+      launches: async () => ({
+        start: async (args) => {
+          started.push(args as Record<string, any>);
+          return {} as never;
+        },
+        get: async () => null,
+        subscribe: () => () => {},
+      }),
+      sleep: async () => {},
+    } satisfies CloudBootLaunchDeps);
+
+    expect(started).toHaveLength(1);
+    expect(started[0]!.chat.create).toEqual({ provider, model: modelId, modelId, permissionMode: permissions, ...create });
+  });
+});
+
+/**
  * A join whose own sign-in link the computer couldn't finish (the headless
  * approval closed): the join claimed that link's code, and an approval page
  * refuses a claimed code, so the code a person is asked to approve must be a

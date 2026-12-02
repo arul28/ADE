@@ -32,19 +32,24 @@
 }
 html[data-motion="reduced"] .adecl-power > i[data-power] { animation: none; }
 
-.adecl-status-menu { width: 356px; max-width: calc(100vw - 24px); }
-.adecl-status-head { display: grid; gap: 4px; padding: 8px 9px 9px; }
-.adecl-status-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.adecl-status-title b {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--color-fg);
+.adecl-status-menu { width: 340px; max-width: calc(100vw - 24px); }
+.adecl-status-head { display: grid; gap: 8px; padding: 10px 10px 9px; }
+/* What it is: the OS mark, the size, the lane's name under it, and its state on the right. */
+.adecl-status-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.adecl-os {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid;
+  border-radius: 7px;
 }
+.adecl-status-who { flex: 1 1 auto; display: grid; min-width: 0; line-height: 1.25; }
+.adecl-status-who b,
+.adecl-status-who small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adecl-status-who b { font-size: 12.5px; font-weight: 600; color: var(--color-fg); }
+.adecl-status-who small { font-size: 11px; color: var(--kit-text-3); }
 .adecl-status-state { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--kit-text-2); }
 .adecl-status-state i { width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; }
 .adecl-status-state[data-power="awake"] i { background: var(--adec-lamp); }
@@ -77,3 +82,43 @@ html[data-motion="reduced"] .adecl-power > i[data-power] { animation: none; }
 .adecl-status-retry:focus-visible { outline: 2px solid var(--adec-400); outline-offset: 1px; }
 .adecl-status-actions { display: flex; flex-wrap: wrap; gap: 2px; }
 .adecl-status-actions > .ade-cx-menu-item { width: auto; flex: 1 1 auto; justify-content: center; gap: 7px; padding: 0 8px; white-space: nowrap; }
+
+/* The price now: the one larger line. A price with ads reads in the cloud's lamp color; the full price stays plain. */
+.adecl-price { display: grid; gap: 3px; padding: 8px 9px; border-radius: 7px; background: color-mix(in srgb, var(--color-fg) 4%, transparent); }
+.adecl-price-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.adecl-price-now > span { font-size: 14px; font-weight: 600; color: var(--color-fg); }
+.adecl-price[data-reduced="true"] .adecl-price-now > span { color: var(--adec-lamp-text); }
+.adecl-price-now > small { font-size: 11px; color: var(--kit-text-3); }
+.adecl-price p { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--kit-text-2); }
+/* This run, credits left, when work stops: a label column and its value. */
+.adecl-facts { display: grid; gap: 4px; margin: 0; }
+.adecl-facts > div { display: grid; grid-template-columns: 104px 1fr; gap: 8px; font-size: 11.5px; line-height: 1.4; }
+.adecl-facts dt { color: var(--kit-text-3); }
+.adecl-facts dd { margin: 0; color: var(--kit-text-2); }
+.adecl-facts > div[data-tone="warn"] dd { color: var(--kit-warn); }
+.adecl-facts > div[data-tone="crit"] dd { color: var(--kit-crit); }
+/* Stopped or asleep: a few short lines, the first one plain and the rest quieter. */
+.adecl-resting { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; font-size: 11.5px; line-height: 1.4; color: var(--kit-text-2); }
+.adecl-resting li:first-child { color: var(--color-fg); font-weight: 500; }
+.adecl-resting li[data-tone="warn"] { color: var(--kit-warn); }
+.adecl-resting small { display: block; font-size: 11px; color: var(--kit-text-3); }
+/* "Details": a quiet disclosure for the rest (disk, work on GitHub, credits while it rests). */
+.adecl-details-toggle {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 3px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--kit-text-3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.adecl-details-toggle:hover { color: var(--color-fg); }
+.adecl-details-toggle:focus-visible { outline: 2px solid var(--adec-400); outline-offset: 1px; }
+.adecl-details-toggle svg { transition: transform 120ms ease; }
+.adecl-details-toggle svg[data-open] { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .adecl-details-toggle svg { transition: none; } }

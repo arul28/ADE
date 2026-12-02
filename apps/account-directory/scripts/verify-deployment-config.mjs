@@ -89,6 +89,14 @@ export const OPTIONAL_SECRETS = [
     effect: "connecting the ADE GitHub App to an ADE account answers 503 (/github/app/*)",
   },
   {
+    name: "MACHINE_GRANT_SEAL_KEY",
+    effect: "Remove from account still refuses the computer, but its sign-in is not ended at Clerk (no grant is kept; PUT /account/machines/<key>/grant answers 503)",
+  },
+  {
+    name: "CLERK_OAUTH_APPLICATION_ID",
+    effect: "kept sign-in grants of removed computers wait in the queue instead of being ended at Clerk",
+  },
+  {
     name: "CLOUD_LAUNCH_JOIN_KEY",
     effect: "starting an ADE Cloud lane from the web, the phone or an automation (POST /cloud/launches) answers 503",
   },

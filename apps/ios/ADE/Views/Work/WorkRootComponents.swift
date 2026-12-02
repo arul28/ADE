@@ -25,7 +25,9 @@ struct WorkFiltersSection: View {
   let lanes: [LaneSummary]
   let onClear: () -> Void
 
-  private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter.wrappedValue) }
+  private var selectedMachines: Set<String> {
+    workNormalizeMachineFilter(workParseMachineFilter(machineFilter.wrappedValue), options: machineOptions)
+  }
 
   /// The choices plus any filtered machine that has since left, so a saved
   /// filter never hides rows without a chip to turn it off.
@@ -73,7 +75,7 @@ struct WorkFiltersSection: View {
       VStack(alignment: .leading, spacing: 8) {
         sectionLabel("View")
         filterRow("Group by") {
-          menuButton(organization.title, active: false) {
+          menuButton("Group by", value: organization.title, active: false) {
             Picker("Group by", selection: $organization.animation(.snappy(duration: 0.18))) {
               ForEach(WorkSessionOrganization.allCases) { option in
                 Text(option.title).tag(option)
@@ -105,7 +107,7 @@ struct WorkFiltersSection: View {
           }
         }
         filterRow("Status") {
-          menuButton(selectedStatus == .all ? "Any" : selectedStatus.title, active: selectedStatus != .all) {
+          menuButton("Status filter", value: selectedStatus == .all ? "Any" : selectedStatus.title, active: selectedStatus != .all) {
             Picker("Status", selection: $selectedStatus.animation(.snappy(duration: 0.18))) {
               ForEach(WorkSessionStatusFilter.allCases) { status in
                 Text(status == .all ? "Any" : status.title).tag(status)
@@ -115,7 +117,7 @@ struct WorkFiltersSection: View {
         }
         if visibleMachineOptions.count > 1 {
           filterRow("Machine") {
-            menuButton(machineSummary, active: !selectedMachines.isEmpty) {
+            menuButton("Machine filter", value: machineSummary, active: !selectedMachines.isEmpty) {
               ForEach(visibleMachineOptions) { machine in
                 Button {
                   withAnimation(.snappy(duration: 0.18)) { toggleMachine(machine.id) }
@@ -137,7 +139,7 @@ struct WorkFiltersSection: View {
           }
         }
         filterRow("Lane") {
-          menuButton(selectedLaneName, active: selectedLaneId != "all") {
+          menuButton("Lane filter", value: selectedLaneName, active: selectedLaneId != "all") {
             Picker("Lane", selection: $selectedLaneId) {
               Text("All lanes").tag("all")
               ForEach(lanes) { lane in
@@ -145,7 +147,6 @@ struct WorkFiltersSection: View {
               }
             }
           }
-          .accessibilityLabel("Lane filter, \(selectedLaneName)")
         }
       }
     }
@@ -174,8 +175,11 @@ struct WorkFiltersSection: View {
 
   /// One control shape for every setting: the value, then an up-down caret.
   /// An active filter's button wears a faint accent edge, like desktop.
+  /// VoiceOver and `daex apple` read it as "<name>, <value>" (the row's own
+  /// label is a separate element, and two rows can both read "Any").
   private func menuButton<Content: View>(
-    _ value: String,
+    _ name: String,
+    value: String,
     active: Bool,
     @ViewBuilder content: () -> Content
   ) -> some View {
@@ -201,6 +205,7 @@ struct WorkFiltersSection: View {
         edge: active ? ADEColor.accent.opacity(0.4) : ADEKit.edge
       )
     }
+    .accessibilityLabel("\(name), \(value)")
   }
 
   /// A yes/no setting as a small checkbox row.
@@ -956,6 +961,13 @@ struct WorkSessionListRow: View {
     )
   }
 
+  /// A DAEX Free Model runs only in a chat of its own, so the computer refuses
+  /// "Report back" for a chat on one. The item stays in the menu, grey, with
+  /// the reason (desktop: `reportBackBlocked` in `SessionContextMenu.tsx`).
+  fileprivate var reportBackBlockedByFreeModel: Bool {
+    workIsAdeFreeModel(chatSummary?.modelId) || workIsAdeFreeModel(chatSummary?.model)
+  }
+
   fileprivate var snoozeOptions: [WorkSnoozeOption] {
     workSnoozeOptions()
   }
@@ -1319,11 +1331,14 @@ struct WorkSessionListRow: View {
           Button {
             onPromoteToSubagent(session)
           } label: {
-            Label(
-              workReportingMenuLabel(.reportBack, parentTitle: parentChatTitle),
-              systemImage: "arrow.up.backward.and.arrow.down.forward"
-            )
+            // A menu item's second Text is its subtitle: the reason.
+            Text(workReportingMenuLabel(.reportBack, parentTitle: parentChatTitle))
+            if reportBackBlockedByFreeModel {
+              Text(workAdeFreeModelsReportBackBlockedLine)
+            }
+            Image(systemName: "arrow.up.backward.and.arrow.down.forward")
           }
+          .disabled(reportBackBlockedByFreeModel)
         }
         if canDemoteToPeer {
           Button {
@@ -1669,11 +1684,9 @@ struct WorkProviderLogo: View {
 
   var body: some View {
     if let assetName = providerAssetName(provider) {
-      let padded = size * 0.54
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: padded, height: padded)
+      // `ADEProviderMark` draws a one-colour mark in the text colour, so it
+      // shows on the light theme too.
+      ADEProviderMark(assetName: assetName, size: size * 0.54)
         .frame(width: size, height: size)
         .background(
           containerTint.opacity(0.16),
@@ -1816,10 +1829,7 @@ struct WorkProviderBareLogo: View {
 
   var body: some View {
     if let assetName = providerAssetName(provider) {
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: size, height: size)
+      ADEProviderMark(assetName: assetName, size: size)
     } else {
       // A provider with no bundled mark draws a symbol in its accent. Pi's
       // accent is near-black, which drew an invisible glyph on the dark page,
@@ -2291,7 +2301,9 @@ struct WorkFilterMenu: View {
   let activeFilterCount: Int
   let onClear: () -> Void
 
-  private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter) }
+  private var selectedMachines: Set<String> {
+    workNormalizeMachineFilter(workParseMachineFilter(machineFilter), options: machineOptions)
+  }
 
   var body: some View {
     ADEMenu {

@@ -124,6 +124,10 @@ lists months, not versions, so also add the release to `changelog/<YYYY-MM>.mdx`
 for the release month (create that page if this is the month's first release).
 Update the "Latest release" card in `changelog/index.mdx`, and add the `## [<V>]`
 section plus compare links to `CHANGELOG.md`.
+Copy the shape, not the name: pages from before 2026-11-28 say "ADE". New
+notes say "DAEX" (description `"Release notes for DAEX v<V>, <Month D, YYYY>"`,
+first line `DAEX <V> ...`, feature names like "DAEX Cloud"), link
+`github.com/arul28/DAEX`, and use no em or en dashes.
 
 Then check the product docs, not just the changelog:
 
@@ -222,6 +226,12 @@ Undraft also starts `cloud-template.yml`, which builds the DAEX Cloud computer t
 must succeed. npm can take ~10 minutes to show new versions after a successful
 publish; the run log's `+ @daex-dev/runtime@<V>` lines are the proof. Done when
 `npm view @daex-dev/runtime@<V> version` answers `<V>`.
+
+DAEX Cloud Macs update themselves at each start from their channel's feed (stable
+for a stable release, the Beta feed for a beta). Rebuilding the channel's Mac
+template is optional; it lets a new lane skip that first update and get the
+release's drive scripts: `daex secrets exec --env nomac_key -- sh -c 'NOMAC_API_KEY="$nomac_key" node infra/ade-cloud-mac/build-template.mjs --drive adem:template:<channel> --version <V>'`,
+then `daex secrets exec --env CLOUD_OWNER_TOKEN -- node scripts/cloud-owner.mjs mac-template <channel> --drive adem:template:<channel> --min-version <V>` (owner's call: it changes a server setting).
 
 ### 5. Cloudflare
 

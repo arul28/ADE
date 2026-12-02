@@ -46,6 +46,7 @@ import {
 import type { ProviderInstance } from "../../../../desktop/src/shared/types/providerInstances";
 import type { ProviderInstanceStore } from "../providerInstances/providerInstanceStore";
 import {
+  ACCOUNT_MACHINE_KEY_HEADER,
   createAccountDirectoryCorrelationId,
   readAccountDirectoryHttpReason,
   resolveTrustedAccountDirectoryBaseUrl,
@@ -69,12 +70,17 @@ import {
 } from "../sync/machineIdentitySigningStore";
 import { trackBrainLoopWatchdogCommand } from "../runtime/brainLoopWatchdog";
 import { createEpisodeAnalytics } from "./episodeAnalytics";
+import { setLocalMachineForgottenAt, signOutRemovedComputer } from "./accountMachineSignOut";
+import { resendAccountLanes } from "./accountLaneIndexPublisher";
 import { readAccountHardwareId } from "./hardwareAnchor";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
+import { readHostUpdatingState } from "../runtime/hostUpdatingState";
 
 export const ACCOUNT_MACHINE_HEARTBEAT_MS = 60_000;
+/** How long an update install waits for the directory to hear "installing". */
+export const UPDATE_TRANSITION_PUBLISH_BUDGET_MS = 2_000;
 /**
  * How often the publisher looks for a relay publish state change that came
  * with no event. Relay route changes push a republish at once
@@ -166,6 +172,14 @@ export type AccountMachineRegistration = {
   sleepState?: MachineSleepState;
   /** Epoch ms at which `sleepState` last changed. */
   sleepStateAt?: number;
+  /**
+   * Sent only while this brain is stopping to install an update
+   * (`hostUpdatingState.ts`). A register without it clears the directory's
+   * flag, so the new brain's first heartbeat ends the "Updating" state.
+   */
+  updateState?: "installing";
+  /** The version being installed, beside `updateState`. */
+  updateTargetVersion?: string | null;
   /**
    * Asks a compatible directory to retain its stored Relay endpoint when this
    * heartbeat catches the independently asynchronous Relay components between
@@ -324,7 +338,8 @@ export const PAIRING_REAUTHENTICATION_REQUIRED_MESSAGE =
  */
 export type AccountMachinePairingRefusalCode =
   | "machine_revoked"
-  | "pairing_authentication_required";
+  | "pairing_authentication_required"
+  | "machine_signed_out";
 
 /**
  * The one refusal a caller can act on: the machine is revoked and the re-pair
@@ -424,6 +439,7 @@ async function boundedBodyRead<T>(
 async function readMachineRevokedBounded(response: Response): Promise<{
   code: AccountMachinePairingRefusalCode;
   revokedAt: string | null;
+  signOut: boolean;
 } | null> {
   if (response.status !== 403) return null;
   return boundedBodyRead(response, async (bounded) => {
@@ -433,9 +449,38 @@ async function readMachineRevokedBounded(response: Response): Promise<{
     if (
       record.code !== "machine_revoked"
       && record.code !== "pairing_authentication_required"
+      && record.code !== "machine_signed_out"
     ) return null;
-    return { code: record.code, revokedAt: readRevokedAt(record.revokedAt) };
+    return {
+      code: record.code,
+      revokedAt: readRevokedAt(record.revokedAt),
+      signOut: isDefinitiveSignOutRefusal(record),
+    };
   });
+}
+
+/**
+ * Whether a refusal removed this computer from the account AND signed it out:
+ * `machine_signed_out`, or a refusal that says `signOut: true`. A plain
+ * `machine_revoked` (a legacy row, a key move)
+ * never is, nor is anything that is not a 403 with one of these bodies.
+ */
+export function isDefinitiveSignOutRefusal(record: Record<string, unknown>): boolean {
+  return record.code === "machine_signed_out"
+    || (
+      (record.code === "machine_revoked" || record.code === "pairing_authentication_required")
+      && record.signOut === true
+    );
+}
+
+/** One beat every 10 minutes while the account answers that this computer is forgotten. */
+export const ACCOUNT_MACHINE_FORGOTTEN_HEARTBEAT_MS = 10 * 60_000;
+
+/** The heartbeat answer's `forgotten: true` marker, as epoch ms, or null. */
+function forgottenAtOf(answer: Record<string, unknown> | null, fallbackMs: number): number | null {
+  if (!answer || answer.forgotten !== true) return null;
+  const at = answer.forgottenAt;
+  return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : fallbackMs;
 }
 
 function readHttpReasonBounded(response: Response): Promise<string | null> {
@@ -712,6 +757,10 @@ export function buildAccountMachineRegistration(args: {
       // A loopback-only bind (ADE_SYNC_BIND_HOST=127.0.0.1) serves no LAN
       // peer; Bonjour withholds LAN for it too (publishLanDiscovery).
       && !SYNC_HOST_BIND_LOOPBACK_ONLY
+      // DAEX Cloud computers live behind their relay; their container-private
+      // RFC1918 addresses (e.g. 10.90.0.x) are never reachable from a user's
+      // LAN and only stall clients before relay fallback.
+      && !isAdeCloudComputer()
     ) {
       add({ kind: "lan", host, port: connectInfo.port });
       continue;
@@ -874,6 +923,12 @@ export function createAccountMachinePublisherService(options: {
   /** Best-effort provider/preset counts for the 60-second directory beat. */
   getInventorySummary?: () => Promise<MachineInventorySummary | null>;
   /**
+   * The update this brain is stopping to install, or null. Read on every
+   * publish: null (or absent) sends no `updateState`, which clears the
+   * directory's flag.
+   */
+  readUpdateAnnouncement?: () => { targetVersion: string | null } | null;
+  /**
    * The ADE process that holds the machine-wide sync host lease when it is NOT
    * this one, or null when this brain holds it (or no conflict is readable).
    *
@@ -905,6 +960,15 @@ export function createAccountMachinePublisherService(options: {
    * that decides "long enough" lives here rather than in a listener.
    */
   onSustainedFailure?: (input: { code: SyncAccountDirectoryHealth["state"] }) => void;
+  /**
+   * The account removed this computer and signed it out: a refusal that said
+   * `signOut: true`, or `machine_signed_out`. Called once per removal (a new
+   * removal after a re-pair calls it again). The brain signs out here. Never
+   * called for a plain `machine_revoked`, a 401, a 5xx or a timeout.
+   */
+  onRemovedFromAccount?: (input: { revokedAt: string | null }) => void;
+  /** The heartbeat's forgotten state changed (epoch ms, or null once listed again). */
+  onForgottenChanged?: (forgottenAt: number | null) => void;
 }) {
   const heartbeatMs = Math.max(1_000, Math.floor(options.heartbeatMs ?? ACCOUNT_MACHINE_HEARTBEAT_MS));
   const relayStatePollMs = Math.max(
@@ -946,6 +1010,16 @@ export function createAccountMachinePublisherService(options: {
       return null;
     }
   };
+  /** The register fields for an update install, or none. Never throws. */
+  const readUpdateAnnouncementFields = (): Pick<AccountMachineRegistration, "updateState" | "updateTargetVersion"> => {
+    try {
+      const announcement = options.readUpdateAnnouncement?.() ?? null;
+      if (!announcement) return {};
+      return { updateState: "installing", updateTargetVersion: announcement.targetVersion ?? null };
+    } catch {
+      return {};
+    }
+  };
   /**
    * Consumed by the next publish attempt, which sends `pairing: true` exactly
    * once. Held as a one-shot rather than a mode so a deliberate link can never
@@ -960,6 +1034,18 @@ export function createAccountMachinePublisherService(options: {
    */
   let machineRevoked = false;
   let machineRevokedAt: string | null = null;
+  /**
+   * The latched removal also signed this computer out (`signOut: true` or
+   * `machine_signed_out`). Auto-recovery never runs on it; the next sign-in
+   * runs the deliberate re-pair instead.
+   */
+  let machineSignedOut = false;
+  /**
+   * Epoch ms at which the person hid this computer from the account's list
+   * ("Forget"), while the heartbeat answers `forgotten: true`. Still signed
+   * in; beats every 10 minutes; a deliberate re-pair lists it again.
+   */
+  let machineForgottenAt: number | null = null;
   /**
    * When the automatic repair stopped trying for the current refusal. The
    * desktop reads it to say "ADE stopped trying" instead of implying a repair
@@ -1053,12 +1139,25 @@ export function createAccountMachinePublisherService(options: {
    * `dispose()`: the service stays readable so callers can report the removal,
    * and `publishPairing()` can bring it back after the user re-pairs.
    */
-  const enterMachineRevoked = (revokedAt: string | null): void => {
+  const enterMachineRevoked = (revokedAt: string | null, signOut = false): void => {
+    const firstSignOut = signOut && !machineSignedOut;
     machineRevoked = true;
     machineRevokedAt = revokedAt;
+    machineSignedOut = signOut;
+    if (machineForgottenAt != null) {
+      machineForgottenAt = null;
+      options.onForgottenChanged?.(null);
+    }
     pendingPairingPublish = false;
     clearHeartbeatTimer();
-    options.logger?.warn("account.machine_revoked", { revokedAt });
+    options.logger?.warn("account.machine_revoked", { revokedAt, ...(signOut ? { signOut } : {}) });
+    if (firstSignOut) {
+      try {
+        options.onRemovedFromAccount?.({ revokedAt });
+      } catch {
+        // The latch above is what matters; the sign-out is the listener's job.
+      }
+    }
   };
 
   const reconcileRetainedRelayOwner = (
@@ -1302,6 +1401,7 @@ export function createAccountMachinePublisherService(options: {
               authorization: `Bearer ${token}`,
               "content-type": "application/json",
               "x-ade-correlation-id": correlationId,
+              [ACCOUNT_MACHINE_KEY_HEADER]: registration.machineKey,
             },
             body: JSON.stringify(registration),
             credentials: "omit",
@@ -1571,6 +1671,7 @@ export function createAccountMachinePublisherService(options: {
         : registrationWithRelayHint),
       ...(hardwareId ? { hardwareId } : {}),
       ...(inventory ? { inventory } : {}),
+      ...readUpdateAnnouncementFields(),
     };
     const reachableEndpointCount = registration.reachableEndpoints.length;
 
@@ -1693,20 +1794,24 @@ export function createAccountMachinePublisherService(options: {
           // Both codes are terminal for the heartbeat: the account still does
           // not include this machine, and retrying on a timer is what made a
           // removal non-durable. Only the sentence differs.
-          enterMachineRevoked(revocation.revokedAt);
-          clearRetainedRelayState();
-          resetPublishCadence();
+          // Recorded before the latch so a listener that reads the health
+          // during the sign-out sees this refusal, not the previous attempt.
           lastPairingRefusalCode = revocation.code;
           outcome("http_error", {
             attemptAt,
-            skipReason: revocation.code === "pairing_authentication_required"
-              ? PAIRING_REAUTHENTICATION_REQUIRED_MESSAGE
-              : `This machine was removed from your ${BRAND.NAME} account. Pair it again to reconnect.`,
+            skipReason: revocation.signOut
+              ? `This computer was removed from your ${BRAND.NAME} account and signed out. Sign in to use it again.`
+              : revocation.code === "pairing_authentication_required"
+                ? PAIRING_REAUTHENTICATION_REQUIRED_MESSAGE
+                : `This machine was removed from your ${BRAND.NAME} account. Pair it again to reconnect.`,
             directoryOrigin,
             lastHttpStatus: response.status,
             lastHttpReason: revocation.code,
             reachableEndpointCount,
           });
+          enterMachineRevoked(revocation.revokedAt, revocation.signOut);
+          clearRetainedRelayState();
+          resetPublishCadence();
           return;
         }
         // Always drain the final response, even when the first 401 already
@@ -1735,9 +1840,16 @@ export function createAccountMachinePublisherService(options: {
         return;
       }
       // Read before draining, once for every reader below.
-      const answer = options.confirmSupersededMachineKeys || options.onPublished
-        ? await readRegisterAnswerBounded(response)
-        : null;
+      const answer = await readRegisterAnswerBounded(response);
+      // A forgotten computer's heartbeat is answered without a write: it stays
+      // signed in but off the account's list. Beat slowly, and never put it
+      // back on a timer; only a deliberate re-pair (`pairing: true`) does.
+      const forgottenAt = forgottenAtOf(answer, attemptAt);
+      if (forgottenAt !== machineForgottenAt) {
+        options.logger?.info?.("account.machine_forgotten_state", { forgotten: forgottenAt != null });
+        options.onForgottenChanged?.(forgottenAt);
+      }
+      machineForgottenAt = forgottenAt;
       // A directory that reports retired keys is telling this machine its
       // rotation landed cleanly; nothing has to act on it, but an unexplained
       // rotation is exactly what nobody could explain last time.
@@ -1757,7 +1869,9 @@ export function createAccountMachinePublisherService(options: {
           // Never fail a good publish over bookkeeping.
         }
       }
-      if (options.onPublished) {
+      // A forgotten computer's project copies left the account with it; its
+      // heartbeat must not send them back.
+      if (options.onPublished && machineForgottenAt == null) {
         try {
           options.onPublished({
             baseUrl,
@@ -1865,7 +1979,9 @@ export function createAccountMachinePublisherService(options: {
       ? ACCOUNT_MACHINE_RETRY_BACKOFF_MS[
           Math.min(transientFailureCount, ACCOUNT_MACHINE_RETRY_BACKOFF_MS.length) - 1
         ]
-      : heartbeatMs;
+      : machineForgottenAt != null
+        ? Math.max(heartbeatMs, ACCOUNT_MACHINE_FORGOTTEN_HEARTBEAT_MS)
+        : heartbeatMs;
     heartbeatTimer = setTimeout(() => {
       heartbeatTimer = null;
       void publishNow().finally(schedule);
@@ -1902,7 +2018,10 @@ export function createAccountMachinePublisherService(options: {
    * not reuse an in-flight attempt — that request was built before the suspend
    * and still says the machine is awake.
    */
-  const publishPowerStateNow = async (budgetMs: number): Promise<void> => {
+  const publishFreshWithinBudget = async (
+    budgetMs: number,
+    options: { sendWhenLate?: boolean } = {},
+  ): Promise<void> => {
     if (!started || disposed) return;
     const deadline = now() + Math.max(250, Math.floor(budgetMs));
     const bounded = (promise: Promise<unknown>): Promise<void> => new Promise((resolve) => {
@@ -1917,8 +2036,22 @@ export function createAccountMachinePublisherService(options: {
       timer.unref?.();
       void promise.then(finish, finish);
     });
-    if (inFlight) await bounded(inFlight);
-    if (disposed || now() >= deadline) return;
+    const stale = inFlight;
+    if (stale) await bounded(stale);
+    if (disposed) return;
+    if (now() >= deadline) {
+      // The caller can wait no longer. A beat that carries news the stale one
+      // lacks (an update install) still goes out once that one ends, unwaited.
+      if (options.sendWhenLate) {
+        void (stale ?? Promise.resolve()).then(async () => {
+          if (disposed) return;
+          clearHeartbeatTimer();
+          await publishNow();
+          schedule();
+        });
+      }
+      return;
+    }
     clearHeartbeatTimer();
     await bounded(publishNow());
     schedule();
@@ -1937,7 +2070,7 @@ export function createAccountMachinePublisherService(options: {
   const publishPowerStateNowOnce = (budgetMs: number): Promise<void> => {
     const existing = powerPublishInFlight;
     if (existing) return existing;
-    const run = publishPowerStateNow(budgetMs).finally(() => {
+    const run = publishFreshWithinBudget(budgetMs).finally(() => {
       if (powerPublishInFlight === run) powerPublishInFlight = null;
     });
     powerPublishInFlight = run;
@@ -2004,11 +2137,18 @@ export function createAccountMachinePublisherService(options: {
     relayStatePollTimer.unref?.();
   };
 
-  return {
+  const publisherApi = {
     start(): void {
       if (started || disposed) return;
       started = true;
       unsubscribeSignIn = options.subscribeToSignIn?.(() => {
+        // A computer the account removed and signed out comes back with this
+        // sign-in. The re-pair goes first: until it lands, the account still
+        // refuses this computer on every route.
+        if (machineSignedOut) {
+          void publisherApi.publishPairing().catch(() => undefined);
+          return;
+        }
         // If sign-in races an older signed-out attempt, run once more after it
         // settles instead of coalescing away the auth transition for 30s.
         requestTriggeredPublish();
@@ -2044,6 +2184,20 @@ export function createAccountMachinePublisherService(options: {
     },
 
     /**
+     * Publish this machine's update state (`readUpdateAnnouncement`) now,
+     * bounded by `budgetMs`. Called right before an install stops the brain,
+     * and when an aborted install clears it. Never throws and never waits past
+     * the budget: the install must not depend on the directory.
+     */
+    async publishUpdateTransition(budgetMs: number = UPDATE_TRANSITION_PUBLISH_BUDGET_MS): Promise<void> {
+      try {
+        await publishFreshWithinBudget(budgetMs, { sendWhenLate: true });
+      } catch {
+        // Best effort by contract.
+      }
+    },
+
+    /**
      * Register this machine as a deliberate, user-initiated link — the only
      * request that carries `pairing: true` and therefore the only one the
      * directory accepts as clearing a revocation. Call it from an explicit
@@ -2068,6 +2222,7 @@ export function createAccountMachinePublisherService(options: {
       // be told so again.
       machineRevoked = false;
       machineRevokedAt = null;
+      machineSignedOut = false;
       resetPublishCadence();
       clearHeartbeatTimer();
       // An in-flight heartbeat would consume the one-shot without the pairing
@@ -2138,8 +2293,15 @@ export function createAccountMachinePublisherService(options: {
         // Only while the removal is latched: a stale date next to a healthy
         // publish would tell the desktop this machine is still removed.
         ...(machineRevoked && machineRevokedAt ? { revokedAt: machineRevokedAt } : {}),
+        ...(machineRevoked && machineSignedOut ? { signOut: true } : {}),
+        ...(machineForgottenAt != null ? { forgottenAt: machineForgottenAt } : {}),
         ...(recoveryGaveUpAtMs != null ? { recoveryGaveUpAt: recoveryGaveUpAtMs } : {}),
       };
+    },
+
+    /** Epoch ms the account hid this computer ("Forget"), or null while it is listed. */
+    getForgottenAt(): number | null {
+      return machineForgottenAt;
     },
 
     dispose(): void {
@@ -2159,6 +2321,7 @@ export function createAccountMachinePublisherService(options: {
       unsubscribePower = null;
     },
   };
+  return publisherApi;
 }
 
 export type AccountMachinePublisherService = ReturnType<
@@ -2220,7 +2383,8 @@ export function createBrainAccountMachinePublisherService(options: {
   const powerSource = options.powerSource === undefined
     ? borrowSharedMachinePowerSource()
     : options.powerSource;
-  return createAccountMachinePublisherService({
+  let repairedRemoval: string | null = null;
+  const publisher: AccountMachinePublisherService = createAccountMachinePublisherService({
     ...(powerSource ? { powerSource } : {}),
     getAccessToken: (tokenOptions) => requireSignedInAccountAccessToken(
       accountAuthService,
@@ -2244,6 +2408,10 @@ export function createBrainAccountMachinePublisherService(options: {
     getSnapshot: options.getSnapshot,
     getMachineKey: options.getMachineKey,
     getInventorySummary: options.getInventorySummary,
+    readUpdateAnnouncement: () => {
+      const updating = readHostUpdatingState();
+      return updating ? { targetVersion: updating.targetVersion ?? null } : null;
+    },
     readCompetingSyncHostOwner: options.readCompetingSyncHostOwner,
     getMachineIdentitySigningPublicKey: () =>
       signingStore.getOrCreate().publicKeyRawBase64,
@@ -2251,7 +2419,42 @@ export function createBrainAccountMachinePublisherService(options: {
     // device sign-in earned in this brain reaches the publish that needs it.
     consumePairingGrant: () => accountAuthService.consumePairingGrant(),
     confirmSupersededMachineKeys: options.confirmSupersededMachineKeys,
-    ...(options.onPublished ? { onPublished: options.onPublished } : {}),
+    onPublished: (event) => {
+      // Once per grant: lets a later "Remove from account" end this
+      // computer's sign-in on the server. Fire and forget.
+      void accountAuthService.ensureGrantEscrowed?.({
+        baseUrl: event.baseUrl,
+        machineKey: event.machineKey,
+        accessToken: event.accessToken,
+      });
+      options.onPublished?.(event);
+    },
+    // The account removed this computer and said to sign it out, unless
+    // someone signed in here after the removal: then it re-pairs, once per
+    // removal (a refused re-pair must not loop).
+    onRemovedFromAccount: ({ revokedAt }) => {
+      signOutRemovedComputer(
+        {
+          account: accountAuthService,
+          captureAnalytics: options.captureAnalytics,
+          logger: options.logger,
+          onSignedInSinceRemoval: () => {
+            const removal = revokedAt ?? "unknown";
+            if (repairedRemoval === removal) return;
+            repairedRemoval = removal;
+            void publisher.publishPairing().catch(() => undefined);
+          },
+        },
+        { revokedAt, source: "directory_register" },
+      );
+    },
+    // The Activity publisher reads this: a forgotten computer publishes none.
+    // Listed again ("Show again" or a reconnect): Forget dropped its lanes
+    // from the account index, so they go up again even if none changed.
+    onForgottenChanged: (forgottenAt) => {
+      setLocalMachineForgottenAt(forgottenAt);
+      if (forgottenAt == null) resendAccountLanes();
+    },
     // The only identity input that does not come out of `secretsDir`, which is
     // the entire point: everything else in this composition is destroyed by the
     // `~/.ade` wipe this anchor exists to survive. Cached for the process, so
@@ -2290,4 +2493,7 @@ export function createBrainAccountMachinePublisherService(options: {
     captureAnalytics: options.captureAnalytics,
     onSustainedFailure: options.onSustainedFailure,
   });
+  // The same sign-out path for any other account or relay request that hears
+  // this computer was removed (`machine_signed_out`) is installed by the brain.
+  return publisher;
 }

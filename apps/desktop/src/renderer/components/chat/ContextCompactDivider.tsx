@@ -76,7 +76,15 @@ export function ContextCompactDivider({ event, startedAt, onRetry }: {
   const textSize = "text-[length:calc(var(--chat-font-size)*11.5/14)]";
 
   let pill: React.ReactNode;
-  if (running) {
+  if (failed && event.failReason === "nothing_to_compact") {
+    // Nothing went wrong: the chat had nothing to compact yet. A note, no Retry.
+    pill = (
+      <span className={cn(PILL_CLASS, textSize, "border-fg/[0.08] bg-fg/[0.03] text-fg/60")} title={detail}>
+        <ArrowsInLineVertical size={13} weight="bold" className="shrink-0 text-fg/35" aria-hidden />
+        <span className="min-w-0 truncate font-medium">{compactionFailLabel(event.failReason)}</span>
+      </span>
+    );
+  } else if (running) {
     pill = (
       <span className={cn(PILL_CLASS, textSize, "border-fg/[0.08] bg-fg/[0.03] text-fg/75")}>
         <CircleNotch size={12} weight="bold" className="shrink-0 text-accent motion-safe:animate-spin" aria-hidden />

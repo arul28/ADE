@@ -25,6 +25,7 @@ create table if not exists lanes (
       icon text,
       tags_json text,
       folder text,
+      created_by_json text,
       status text not null,
       created_at text not null,
       archived_at text,

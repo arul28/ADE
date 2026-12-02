@@ -192,6 +192,39 @@ export function userMessageStartsTurn(
 }
 
 /**
+ * Whether the user message at `index` opened a turn of its own. A plain send
+ * does. A steer does only when it was delivered as its own turn (`delivered`,
+ * or a durable `messageId` as Claude's and Copilot's delivered turns carry)
+ * and one of these holds: it has no turn id (Codex writes the person's message
+ * before its turn has one); it waited in a queue first (an earlier `queued`
+ * row on its steer id; Codex's own queue writes it after its turn started);
+ * or nothing earlier carries its turn id. A steer row inside a turn opened
+ * earlier rode in that turn: a mid-turn command (Codex's `!` shell, which a
+ * CTO chat also gives a `messageId`) or one the live turn took in. One still
+ * queued never does.
+ */
+export function userMessageOpensOwnTurn(
+  envelopes: readonly AgentChatEventEnvelope[],
+  index: number,
+): boolean {
+  const event = envelopes[index]?.event;
+  if (event?.type !== "user_message") return false;
+  const steerId = event.steerId?.trim();
+  if (!steerId) return true;
+  if (event.deliveryState !== "delivered" && !event.messageId?.trim()) return false;
+  const turnId = event.turnId?.trim();
+  if (!turnId) return true;
+  let turnSeenEarlier = false;
+  for (let earlier = 0; earlier < index; earlier += 1) {
+    const other = envelopes[earlier]!.event;
+    if (other.type === "user_message" && other.steerId?.trim() === steerId && other.deliveryState === "queued") return true;
+    const otherTurnId = (other as { turnId?: unknown }).turnId;
+    if (typeof otherTurnId === "string" && otherTurnId.trim() === turnId) turnSeenEarlier = true;
+  }
+  return !turnSeenEarlier;
+}
+
+/**
  * True when a steer settled on a row the model read: settled, and not
  * dropped. An `accepted` row alone never counts — the live turn may still
  * refuse it.
@@ -209,6 +242,22 @@ export type UserMessageChatEvent = Extract<AgentChatEvent, { type: "user_message
  * the time of the row it is emitted at.
  */
 type CanonicalSteerRow = { event: UserMessageChatEvent; timestamp: string };
+
+type SteerDeliveringNotice = Extract<AgentChatEvent, { type: "system_notice" }> & { steerId: string };
+
+/**
+ * "Delivering your queued message...": a staged message, named by its steer
+ * id, left DAEX's queue for the provider. The one test every reader uses.
+ * The notice carries no marker of its own (and saved transcripts have none),
+ * so it is told apart by its word. Takes any chat event, the renderer's row
+ * events too.
+ */
+export function isSteerDeliveringNotice(
+  event: { type: string; steerId?: string; message?: unknown } | null | undefined,
+): event is SteerDeliveringNotice {
+  if (event?.type !== "system_notice") return false;
+  return Boolean(event.steerId?.trim()) && typeof event.message === "string" && /\bdelivering\b/i.test(event.message);
+}
 
 /**
  * One steer is one message, but the host writes its row once per lifecycle
@@ -235,11 +284,17 @@ export function canonicalSteerRows(
   options?: { sessionId?: string },
 ): Map<number, CanonicalSteerRow | null> {
   const rowsBySteerId = new Map<string, Array<{ index: number; event: UserMessageChatEvent }>>();
+  /** Where each steer was last announced as on its way ("Delivering your queued message..."). */
+  const deliveringAtBySteerId = new Map<string, number>();
   for (let index = 0; index < envelopes.length; index += 1) {
     const envelope = envelopes[index]!;
     const event = envelope.event;
-    if (event?.type !== "user_message") continue;
     if (options?.sessionId != null && envelope.sessionId !== options.sessionId) continue;
+    if (isSteerDeliveringNotice(event)) {
+      deliveringAtBySteerId.set(event.steerId.trim(), index);
+      continue;
+    }
+    if (event?.type !== "user_message") continue;
     const steerId = event.steerId?.trim();
     if (!steerId) continue;
     const rows = rowsBySteerId.get(steerId);
@@ -247,7 +302,7 @@ export function canonicalSteerRows(
     else rowsBySteerId.set(steerId, [{ index, event }]);
   }
   const plan = new Map<number, CanonicalSteerRow | null>();
-  for (const rows of rowsBySteerId.values()) {
+  for (const [steerId, rows] of rowsBySteerId) {
     let canonical = rows[rows.length - 1]!;
     for (let k = rows.length - 1; k >= 0; k -= 1) {
       if (isSettledSteerDeliveryState(rows[k]!.event.deliveryState)) {
@@ -256,6 +311,13 @@ export function canonicalSteerRows(
       }
     }
     const stillQueued = canonical.event.deliveryState === "queued";
+    // Left the queue as a turn of its own after its last queued row: that
+    // turn writes the message as a plain row (Codex, Droid, Copilot, ...), so
+    // the staged row would be the same message twice.
+    if (stillQueued && (deliveringAtBySteerId.get(steerId) ?? -1) > rows[rows.length - 1]!.index) {
+      for (const row of rows) plan.set(row.index, null);
+      continue;
+    }
     const turnId = canonical.event.turnId?.trim() ?? "";
     const position = rows.find((row) => {
       if (!stillQueued && row.event.deliveryState === "queued") return false;

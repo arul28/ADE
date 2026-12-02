@@ -1,8 +1,10 @@
 import type {
+  AdeAccountForgottenMachine,
   AdeAccountMachine,
   AdeAccountMachineEndpoint,
   AdeAccountMachinesResult,
   AdeInstallChannel,
+  MachineUpdateAnnouncementState,
 } from "./types/account";
 import { MAX_ADE_HOME_DISPLAY_CHARS } from "./types/account";
 import type { SyncHelloOkPayload } from "./types/sync";
@@ -237,6 +239,34 @@ export function parseAccountMachine(value: unknown): AdeAccountMachine | null {
     ...parseMachineInstall(value),
     ...parseMachineInventory(value),
     ...parseMachinePower(value),
+    ...parseMachineUpdate(value),
+  };
+}
+
+const MAX_UPDATE_TARGET_VERSION_CHARS = 64;
+
+/**
+ * An update the machine is installing. Only `"installing"` counts (a download
+ * never stops a machine); any other value, from an older or newer directory,
+ * reads as none. Dropped, not nulled, when absent, like power.
+ */
+function parseMachineUpdate(value: Record<string, unknown>): {
+  updateState?: MachineUpdateAnnouncementState;
+  updateTargetVersion?: string;
+  updateStateAt?: number;
+} {
+  if (value.updateState !== "installing") return {};
+  const updateTargetVersion = boundedString(value.updateTargetVersion, MAX_UPDATE_TARGET_VERSION_CHARS);
+  const updateStateAt = typeof value.updateStateAt === "number"
+    && Number.isFinite(value.updateStateAt)
+    && value.updateStateAt > 0
+    && value.updateStateAt <= 8_640_000_000_000_000
+    ? value.updateStateAt
+    : null;
+  return {
+    updateState: "installing",
+    ...(updateTargetVersion ? { updateTargetVersion } : {}),
+    ...(updateStateAt === null ? {} : { updateStateAt }),
   };
 }
 
@@ -371,10 +401,20 @@ export function accountMachineRowName(machine: AdeAccountMachine): string | null
 export const ACCOUNT_MACHINE_RECENT_ACTIVITY_MS = 5 * 60_000;
 
 /**
+ * The header every DAEX brain, desktop and CLI request to the account server
+ * and the push relay carries with this computer's machine key. A computer
+ * removed from the account gets `403 machine_signed_out` on any route that
+ * names it here. The name keeps the ADE code name, like `X-ADE-Correlation-ID`.
+ */
+export const ACCOUNT_MACHINE_KEY_HEADER = "X-ADE-Machine-Key";
+
+/** The account server's answer when a live DAEX Cloud computer is removed or forgotten. */
+export const ACCOUNT_MACHINE_CLOUD_COMPUTER_CODE = "cloud_computer";
+
+/**
  * The warning a Remove confirmation adds for a machine that is probably in use
- * right now, or null. A removed machine stays signed in but is refused until
- * someone confirms it on that computer, so removing a live one by mistake cuts
- * it off without anyone at it noticing.
+ * right now, or null. Removing it signs it out, so removing a live one by
+ * mistake cuts off whoever is at it.
  */
 export function accountMachineRecentActivityWarning(
   machine: AdeAccountMachine,
@@ -390,25 +430,137 @@ export function accountMachineRecentActivityWarning(
     : minutes === 1
       ? "1 minute ago"
       : `${minutes} minutes ago`;
-  return `It was active ${when}. Removing it disconnects it from your account until someone confirms it on that computer.`;
+  return `It was active ${when}, so someone may be using it.`;
+}
+
+/*
+ * "Remove from account" signs a machine out; "Forget" only hides it. The copy
+ * for both, shared by the desktop and the hosted web client (iOS mirrors it in
+ * `Brand.swift`). Names come from `accountMachineDisplayName` (or the
+ * forgotten entry's `name`); a missing name reads "this computer".
+ */
+
+/** Menu items for an account machine row. A live DAEX Cloud computer gets only "Delete computer…". */
+export const ACCOUNT_MACHINE_MENU_LABELS = Object.freeze({
+  remove: "Remove from account…",
+  forget: "Forget…",
+  removeThisComputer: "Sign out and remove…",
+  deleteCloudComputer: "Delete computer…",
+});
+
+const nameOrThisComputer = (name: string | null | undefined): string => name?.trim() || "this computer";
+const capitalized = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+export function accountMachineRemoveConfirmTitle(name: string | null | undefined): string {
+  return `Remove ${nameOrThisComputer(name)} from your ${BRAND.NAME} account?`;
 }
 
 /**
- * The body of every Remove confirmation (desktop sheet and web confirm). A
- * machine seen in the last few minutes is probably in use, so that warning
- * comes first. The words for the way back are the button the person will
- * find on that computer, not "sign in", because it is still signed in.
+ * The body of every Remove confirmation for another machine (desktop sheet
+ * and web confirm): what happens, whether it is online now, then the
+ * recent-activity warning and the install's home.
  */
 export function accountMachineRemovalConfirmBody(
   machine: AdeAccountMachine,
   nowMs: number = Date.now(),
 ): string {
+  const name = capitalized(nameOrThisComputer(accountMachineDisplayName(machine)));
   const home = machine.adeHome?.trim();
   return [
+    `${name} will be signed out of ${BRAND.NAME} and disappear from your machine list on every device. Chats, terminals and files on it stay on that computer. To use it with ${BRAND.NAME} again, someone has to sign in on it.`,
+    machine.online
+      ? "It's online now and will be signed out within a minute."
+      : "It's offline. It will be signed out as soon as it connects.",
     accountMachineRecentActivityWarning(machine, nowMs),
     home ? `This install uses ${home}.` : null,
-    `It will no longer connect through your account. To add it back, open ${BRAND.NAME} on that computer and choose Reconnect this computer.`,
   ].filter(Boolean).join("\n\n");
+}
+
+export const ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL = "Remove and sign out";
+
+/** "Sign out and remove…" on this computer. */
+export const THIS_COMPUTER_REMOVE_CONFIRM = Object.freeze({
+  title: `Sign out of ${BRAND.NAME} on this computer?`,
+  body: `This computer leaves your ${BRAND.NAME} account and your machine list on every device. Your chats and files stay here. Sign in again to bring it back.`,
+  confirmLabel: "Sign out and remove",
+});
+
+export function accountMachineForgetConfirmTitle(name: string | null | undefined): string {
+  return `Forget ${nameOrThisComputer(name)}?`;
+}
+
+export function accountMachineForgetConfirmBody(name: string | null | undefined): string {
+  const subject = capitalized(nameOrThisComputer(name));
+  return `${subject} leaves your machine list on every device. It stays signed in to ${BRAND.NAME}. To see it again, choose Show again under Forgotten computers, or reconnect it from that computer.`;
+}
+
+/** Not danger red: Forget hides, it does not sign anything out. */
+export const ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL = "Forget";
+
+export function accountMachineRemovedToast(name: string | null | undefined): string {
+  return `Removed ${nameOrThisComputer(name)} and signed it out`;
+}
+
+export function accountMachineForgottenToast(name: string | null | undefined): string {
+  return `Forgot ${nameOrThisComputer(name)}. It's still signed in.`;
+}
+
+export function accountMachineShownAgainToast(name: string | null | undefined): string {
+  return `${capitalized(nameOrThisComputer(name))} is back in your list`;
+}
+
+/** The disclosure that lists forgotten machines. */
+export function forgottenAccountMachinesHeading(count: number): string {
+  return `Forgotten computers (${count})`;
+}
+
+export const ACCOUNT_MACHINE_SHOW_AGAIN_LABEL = "Show again";
+
+/** 409 `cloud_computer` from Remove or Forget. */
+export const ACCOUNT_MACHINE_CLOUD_COMPUTER_ERROR =
+  `This is a ${BRAND.CLOUD_NAME} computer. Delete it to remove it from your account.`;
+
+/**
+ * On the removed computer (banner, This computer card), after it signed
+ * itself out. `date` is already formatted for the reader ("November 30").
+ */
+export function removedFromAccountNotice(date: string | null): string {
+  return date
+    ? `${BRAND.NAME} signed this computer out because it was removed from your account on ${date}. Sign in to use it again.`
+    : `${BRAND.NAME} signed this computer out because it was removed from your account. Sign in to use it again.`;
+}
+
+export const REMOVED_FROM_ACCOUNT_ACTION_LABEL = "Sign in";
+
+/** The CLI's line on a removed computer. `day` is `YYYY-MM-DD`. */
+export function removedFromAccountCliNotice(day: string | null): string {
+  return `This computer was removed from your ${BRAND.NAME} account${day ? ` on ${day}` : ""} and signed out. Run \`${BRAND.CLI} login\`.`;
+}
+
+/** On a forgotten computer (This computer card). `date` is formatted for the reader. */
+export function forgottenThisComputerNotice(date: string | null): string {
+  return `This computer is hidden from your machine list${date ? ` (forgotten on ${date})` : ""}. It's still signed in.`;
+}
+
+export const SHOW_IN_MY_MACHINES_LABEL = "Show in my machines";
+
+/** Most forgotten machines a list answer may carry (the server sends up to 100). */
+const MAX_FORGOTTEN_MACHINES = 100;
+
+/** The list answer's `forgotten`, newest first; [] from a server that has none. */
+export function parseForgottenAccountMachines(payload: unknown): AdeAccountForgottenMachine[] {
+  if (!isRecord(payload) || !Array.isArray(payload.forgotten)) return [];
+  const forgotten: AdeAccountForgottenMachine[] = [];
+  const seen = new Set<string>();
+  for (const raw of payload.forgotten.slice(0, MAX_FORGOTTEN_MACHINES)) {
+    if (!isRecord(raw)) continue;
+    const machineKey = boundedString(raw.machineKey, MAX_ID_CHARS);
+    const forgottenAt = typeof raw.forgottenAt === "number" && Number.isFinite(raw.forgottenAt) ? raw.forgottenAt : null;
+    if (!machineKey || forgottenAt === null || seen.has(machineKey)) continue;
+    seen.add(machineKey);
+    forgotten.push({ machineKey, deviceId: boundedString(raw.deviceId, MAX_ID_CHARS), name: boundedString(raw.name, MAX_LABEL_CHARS), forgottenAt });
+  }
+  return forgotten;
 }
 
 export function parseAccountMachinesPayload(payload: unknown): AdeAccountMachine[] {
@@ -572,6 +724,13 @@ export async function fetchAccountMachines(args: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /**
+   * This computer's machine key, sent as `X-ADE-Machine-Key` by DAEX
+   * computers (never by a browser). A computer removed from the account is
+   * then answered `403 machine_signed_out`, which `onMachineSignedOut` hears.
+   */
+  machineKey?: string | null;
+  onMachineSignedOut?: (input: { revokedAt: string | null }) => void;
 }): Promise<AdeAccountMachinesResult> {
   const baseUrl = parseTrustedAccountDirectoryBaseUrl(args.baseUrl);
   if (!baseUrl) {
@@ -603,6 +762,7 @@ export async function fetchAccountMachines(args: {
           accept: "application/json",
           authorization: `Bearer ${accessToken}`,
           "x-ade-correlation-id": correlationId,
+          ...(args.machineKey?.trim() ? { [ACCOUNT_MACHINE_KEY_HEADER]: args.machineKey.trim() } : {}),
         },
         credentials: "omit",
         referrerPolicy: "no-referrer",
@@ -624,6 +784,17 @@ export async function fetchAccountMachines(args: {
         response = await requestMachines(refreshedToken);
       }
     }
+    if (response.status === 403 && args.onMachineSignedOut) {
+      const body: unknown = await response.clone().json().catch(() => null);
+      if (body && typeof body === "object" && (body as Record<string, unknown>).code === "machine_signed_out") {
+        const revokedAt = (body as Record<string, unknown>).revokedAt;
+        args.onMachineSignedOut({
+          revokedAt: typeof revokedAt === "number" && Number.isFinite(revokedAt)
+            ? new Date(revokedAt).toISOString()
+            : typeof revokedAt === "string" ? revokedAt : null,
+        });
+      }
+    }
     if (response.status === 401 || response.status === 403) {
       const reason = await readAccountDirectoryHttpReason(response).catch(() => null);
       return {
@@ -642,7 +813,12 @@ export async function fetchAccountMachines(args: {
       };
     }
     const payload = await readBoundedAccountDirectoryJson(response);
-    return { state: "ok", machines: parseAccountMachinesPayload(payload), message: null };
+    return {
+      state: "ok",
+      machines: parseAccountMachinesPayload(payload),
+      forgotten: parseForgottenAccountMachines(payload),
+      message: null,
+    };
   } catch {
     if (args.signal?.aborted) {
       return {

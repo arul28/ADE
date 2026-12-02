@@ -60,7 +60,7 @@ import {
   mergeUnique,
   type LanePaneDetailSelection,
 } from "./laneUtils";
-import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
+import { ProjectSidebarSlot, useHasProjectSidebar, useShowHeldPage } from "../app/projectSidebar/ProjectSidebarSlot";
 import { LaneSidebarList } from "./sidebar/LaneSidebarList";
 import { LaneSidebarBulkContextMenu } from "./sidebar/LaneSidebarBulkContextMenu";
 import { LaneSidebarContextMenu } from "./sidebar/LaneSidebarContextMenu";
@@ -219,9 +219,32 @@ function formatLaneDeleteProgressError(progress: LaneDeleteProgress, laneName: s
   return progress.errorMessage ? `${laneName} delete failed: ${progress.errorMessage}` : `${laneName} delete failed.`;
 }
 
-function laneDeleteWarnings(messagesByLaneId: Map<string, string>): LaneActionError | null {
-  const messages = [...messagesByLaneId.values()];
-  return messages.length > 0 ? { message: messages.join("\n"), kind: "status", reportable: true } : null;
+type LaneDeleteWarning = { message: string; reportable: boolean };
+
+/**
+ * A delete that finished with warnings. A step that warned is named and can
+ * be reported. Otherwise the warning is the worktree removal's own: the
+ * folder's files were still held open, the lane is gone, and the leftover
+ * folder sweep removes them, so it is a quiet note, never "failed".
+ */
+function formatLaneDeleteWarning(progress: LaneDeleteProgress, laneName: string): LaneDeleteWarning {
+  if (progress.steps.some((step) => step.status === "warning" || step.status === "failed")) {
+    return { message: formatLaneDeleteProgressError(progress, laneName), reportable: true };
+  }
+  return {
+    message: `${laneName} was deleted. Some files were still in use; ${BRAND.NAME} will finish removing the folder shortly.`,
+    reportable: false,
+  };
+}
+
+function laneDeleteWarnings(warningsByLaneId: Map<string, LaneDeleteWarning>): LaneActionError | null {
+  const warnings = [...warningsByLaneId.values()];
+  if (warnings.length === 0) return null;
+  return {
+    message: warnings.map((warning) => warning.message).join("\n"),
+    kind: "status",
+    reportable: warnings.some((warning) => warning.reportable),
+  };
 }
 
 /* ---- Component ---- */
@@ -405,7 +428,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const [laneActionKind, setLaneActionKind] = useState<"delete" | "archive" | null>(null);
   const deleteProgressByLaneId = useAppStore((s) => s.laneDeleteProgressByLaneId);
   const setDeleteProgressByLaneId = useAppStore((s) => s.setLaneDeleteProgressByLaneId);
-  const laneDeleteWarningMessagesRef = useRef<Map<string, string>>(new Map());
+  const laneDeleteWarningMessagesRef = useRef<Map<string, LaneDeleteWarning>>(new Map());
   const [managedLaneIds, setManagedLaneIds] = useState<string[]>([]);
   // Manage dialog for ONE lane on another machine (row key). Separate from the
   // local dialog: every write it makes is pinned to that lane's machine.
@@ -925,7 +948,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       clearLaneInspectorTab(laneId);
       if (overallStatus === "completed_with_warnings") {
         const laneName = lanesByIdRef.current?.get(laneId)?.name ?? laneId;
-        laneDeleteWarningMessagesRef.current.set(laneId, formatLaneDeleteProgressError(event.progress, laneName));
+        laneDeleteWarningMessagesRef.current.set(laneId, formatLaneDeleteWarning(event.progress, laneName));
         setLaneActionError(laneDeleteWarnings(laneDeleteWarningMessagesRef.current));
       } else {
         laneDeleteWarningMessagesRef.current.delete(laneId);
@@ -1492,7 +1515,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
             const laneName = lanesByIdRef.current?.get(progress.laneId)?.name ?? progress.laneId;
             laneDeleteWarningMessagesRef.current.set(
               progress.laneId,
-              formatLaneDeleteProgressError(progress, laneName),
+              formatLaneDeleteWarning(progress, laneName),
             );
           }
           refreshLaneIds.push(progress.laneId);
@@ -1709,10 +1732,14 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   /* ---- Create / manage dialogs ---- */
 
+  // Held under History or CTO, the dialog draws only on this page, so the
+  // page comes back first.
+  const showHeldPage = useShowHeldPage();
   const openCreateDialog = useCallback((prefill?: CreateLanePrefill | null) => {
+    showHeldPage?.();
     setCreatePrefill(prefill ?? null);
     setCreateOpen(true);
-  }, []);
+  }, [showHeldPage]);
 
   // Deep links must not re-run on lane list refreshes, or a stale ?laneId from
   // the URL would overwrite the user's current selection. Multi-lane

@@ -15,13 +15,16 @@ import {
   type SessionStatusPresentation,
 } from "../../../../shared/sessionStatusPresentation";
 import { parentsWithBusySubagents } from "../../../../shared/sessionSpawnNesting";
+import { chatRuntimeStatusFields } from "../../../../shared/chatSessionRuntimeProjection";
 import { isSessionSnoozed, sessionWokeMarker, snoozeWakeLabel } from "../../../lib/sessionSnooze";
 import {
   chatToolTypeForProvider,
   preferredSessionLabel,
   primarySessionLabel,
   sessionActivityInstant,
+  sessionGoalTitle,
 } from "../../../lib/sessions";
+import { isTrackedAgentCliToolType } from "../../../../shared/types/sessions";
 import {
   canonicalInputFromSummary,
   sanitizeTerminalInlineText,
@@ -29,7 +32,7 @@ import {
   sessionStatusDisplay,
   type SessionCanonicalUiInput,
 } from "../../../lib/terminalAttention";
-import type { LaneHistoryPr, LaneHistorySession } from "./laneHistoryModel";
+import type { LaneHistoryPr } from "./laneHistoryModel";
 
 /*
   Pure logic behind the Lanes overview column: which chats to list and in what
@@ -75,9 +78,16 @@ function previewOf(row: TerminalSessionSummary, title: string): string | null {
   }
   const note = sanitizeTerminalInlineText(row.statusNote, 140);
   if (note) return note;
+  // An agent CLI's goal, then its reply's or prompt's line; never its
+  // transcript-read summary (`getPreviewLine` in SessionCard.tsx).
+  const agentCli = isTrackedAgentCliToolType(row.toolType);
+  if (agentCli && row.activeGoal?.objective) {
+    const goalLine = sanitizeTerminalInlineText(sessionGoalTitle(row.activeGoal), 140);
+    if (goalLine) return goalLine;
+  }
   const output = sanitizeTerminalInlineText(row.lastOutputPreview, 140);
   if (output && output !== title) return output;
-  const summary = preferredSessionLabel(row.summary);
+  const summary = agentCli ? null : preferredSessionLabel(row.summary);
   if (summary && summary !== title) return summary;
   const goal = preferredSessionLabel(row.goal);
   if (goal && goal !== title) return goal;
@@ -113,18 +123,25 @@ function rowFromTerminal(row: TerminalSessionSummary, nowMs: number, subagentBus
 
 /** A chat with no terminal row of its own (older chats): read its state from the chat summary. */
 function rowFromChat(chat: AgentChatSessionSummary, nowMs: number): LaneChatRow {
-  // An ended chat reads "Stopped", as its closed terminal row would in Work,
-  // unless a PR watch will still wake it.
-  const stopped = chat.status === "ended" && !chat.activePrWatch;
+  // The Work list's own mapping (`chatRuntimeStatusFields`) on the row this
+  // chat's session would have: running between turns, completed once ended
+  // (how a brain stop ends a resting chat). So a stopped chat reads Stopped
+  // here as it does in Work, and an ended one reads Done, not Stopped.
+  const runtime = chatRuntimeStatusFields({ lastOutputPreview: chat.lastOutputPreview ?? null }, chat);
   const input: SessionCanonicalUiInput = {
-    status: stopped ? "disposed" : "running",
-    runtimeState: stopped
-      ? "exited"
-      : chat.awaitingInput ? "waiting-input" : chat.status === "active" ? "running" : "idle",
+    status: chat.status === "ended" ? "completed" : "running",
+    runtimeState: runtime?.runtimeState ?? "idle",
     toolType: chatToolTypeForProvider(chat.provider),
+    pendingInputItemId: runtime?.pendingInputItemId ?? null,
+    attentionSource: runtime?.attentionSource ?? null,
     lastActivityAt: chat.lastActivityAt ?? null,
     lastOutputPreview: chat.lastOutputPreview ?? null,
+    currentTurnStartedAt: runtime?.currentTurnStartedAt ?? chat.currentTurnStartedAt ?? null,
     activePrWatch: chat.activePrWatch,
+    nextWakeAt: chat.nextWakeAt,
+    usageLimitResume: chat.usageLimitResume ?? null,
+    awaitingFirstPrompt: runtime?.awaitingFirstPrompt === true,
+    ...(runtime?.lastTurnInterrupted ? { lastTurnInterrupted: true } : {}),
     nowMs,
   };
   const state = sessionCanonicalUiState(input);
@@ -183,32 +200,6 @@ export function buildLaneChatRows(args: {
 export function capRows<T>(rows: T[], expanded: boolean, cap = LANE_CHATS_CAP): { visible: T[]; hidden: number } {
   if (expanded || rows.length <= cap) return { visible: rows, hidden: 0 };
   return { visible: rows.slice(0, cap), hidden: rows.length - cap };
-}
-
-/* ───────────────────────── Lane identity ───────────────────────── */
-
-/** How close to the lane's creation a chat must start to count as the one that made it. */
-const CREATED_BY_WINDOW_MS = 10 * 60_000;
-
-/** The chat that started with the lane, when one started within minutes of it. */
-export function laneCreatedBy(
-  lane: Pick<LaneSummary, "createdAt" | "laneType">,
-  sessions: Pick<LaneHistorySession, "sessionId" | "provider" | "startedAt" | "title">[],
-): Pick<LaneHistorySession, "sessionId" | "provider" | "title"> | null {
-  if (lane.laneType === "primary") return null;
-  const createdTs = Date.parse(lane.createdAt);
-  if (!Number.isFinite(createdTs)) return null;
-  let first: (typeof sessions)[number] | null = null;
-  let firstTs = Infinity;
-  for (const session of sessions) {
-    const ts = Date.parse(session.startedAt);
-    if (!Number.isFinite(ts) || ts < createdTs - 60_000 || ts > createdTs + CREATED_BY_WINDOW_MS) continue;
-    if (ts < firstTs) {
-      first = session;
-      firstTs = ts;
-    }
-  }
-  return first;
 }
 
 /* ───────────────────────── Status line ───────────────────────── */

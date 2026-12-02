@@ -2,6 +2,7 @@ import type { NoticeKind } from "../ui/notice";
 import { SAVED_CHAT_COMPUTER_GONE_MESSAGE } from "../../state/cloudSavedChats";
 import { BRAND } from "../../../shared/brand";
 import { isRemoteServiceConnectionLost } from "../../../shared/runtimeErrors";
+import { COMPACT_BLOCKED_PENDING_INPUT, COMPACT_BLOCKED_TURN_ACTIVE } from "../../../shared/contextCompaction";
 
 /**
  * The one line a chat pane shows above its composer. Its kind (see
@@ -47,15 +48,26 @@ export type ChatNoticeAction =
   /** Clears the notice when the test says so, and keeps it otherwise. */
   | { clearIf: (notice: ChatNotice) => boolean };
 
+/**
+ * A chat's answer to the person, not a failure: "wait for this turn", "answer
+ * the request first". Caught errors with these words read as a plain note,
+ * with no Report, whichever send, steer or Compact path caught them.
+ */
+const PERSON_ANSWERS = new Set<string>([COMPACT_BLOCKED_TURN_ACTIVE, COMPACT_BLOCKED_PENDING_INPUT]);
+
+function messageKind(message: string): NoticeKind {
+  return PERSON_ANSWERS.has(message.trim()) ? "hint" : "failure";
+}
+
 /** `useReducer(chatNoticeReducer, null)`: its dispatch is stable, like a state setter. */
 export function chatNoticeReducer(current: ChatNotice | null, action: ChatNoticeAction): ChatNotice | null {
   if (typeof action === "function") {
     const message = action(current?.message ?? null);
     if (!message) return null;
-    return message === current?.message ? current : { message, kind: "failure" };
+    return message === current?.message ? current : { message, kind: messageKind(message) };
   }
   if (!action) return null;
-  if (typeof action === "string") return { message: action, kind: "failure" };
+  if (typeof action === "string") return { message: action, kind: messageKind(action) };
   if ("clearIf" in action) return current && action.clearIf(current) ? null : current;
   return action;
 }

@@ -428,7 +428,7 @@ async function createClient(config: ProductAnalyticsReplayConfig, endpointKey: s
   // Recorder first: it installs rrweb where posthog-js looks for it, so the
   // SDK never tries to load a script (and external loading is off anyway).
   await import("posthog-js/dist/posthog-recorder");
-  const [{ posthog }, { SessionReplayExtensions }] = await Promise.all([
+  const [{ posthog }, { SessionReplayExtensions, FeatureFlagsExtensions }] = await Promise.all([
     import("posthog-js/dist/module.slim.no-external"),
     import("posthog-js/dist/extension-bundles"),
   ]);
@@ -439,7 +439,11 @@ async function createClient(config: ProductAnalyticsReplayConfig, endpointKey: s
       ...buildConfig(config, allowed),
       // The slim build takes its replay extension here. `__extensionClasses`
       // is not in posthog-js's public config type, hence the cast below.
-      __extensionClasses: { ...SessionReplayExtensions },
+      // Flags too: the slim build has no flags client, and without one the
+      // recorder never sees the linked `session-replay-real-users` flag
+      // (`onFeatureFlags` answers empty), so it stays pending and records
+      // nothing. Loading flags sends no event of its own.
+      __extensionClasses: { ...SessionReplayExtensions, ...FeatureFlagsExtensions },
     } as Partial<PostHogConfig>,
     "ade_replay",
   );

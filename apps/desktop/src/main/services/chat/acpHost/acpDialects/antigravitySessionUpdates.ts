@@ -24,6 +24,9 @@
  *   `command` so the row opens while the command runs.
  * - File reads (800 lines at most) and MCP output (cut at about 10 KB) come
  *   in the finished update since 1.5.19, with no header; they are left as is.
+ * - `read_file` names its file `AbsolutePath` and its range `StartLine` /
+ *   `EndLine` (agy's tool schema, 1.5.19), so the row showed only `read_file`.
+ *   It becomes `Read` with `file_path` (and `offset` / `limit`), as Grok's does.
  */
 
 import fs from "node:fs";
@@ -103,9 +106,42 @@ function withCommandInput(update: Extract<AcpSessionUpdate, { sessionUpdate: "to
   return { ...update, rawInput: { ...input, command: line, ...cwd } };
 }
 
+/** agy's names for a read's file (`AbsolutePath` in its tool schema) and the usual ones. */
+const READ_PATH_KEYS = ["AbsolutePath", "FilePath", "Path", "TargetFile", "path"] as const;
+
+function positiveLine(value: unknown): number | null {
+  const line = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isInteger(line) && line >= 1 ? line : null;
+}
+
+/**
+ * agy's `read_file` names its file `AbsolutePath` and its range `StartLine` /
+ * `EndLine` (1-based, both included), so the row showed only `read_file`. The
+ * tool is named `Read` and the file copied to `file_path` (a range to
+ * `offset` / `limit`), so the row shows the file like other providers' reads.
+ */
+function withReadInput(update: Extract<AcpSessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>): typeof update {
+  // An update that only carries more input has no name; it is still the read's
+  // when its input names the file the way `read_file` does.
+  const input = record(update.rawInput);
+  const named = update.name === "read_file";
+  if (!named && !(update.kind === "read" && !update.name && typeof input?.AbsolutePath === "string")) return update;
+  const renamed = named ? { ...update, name: "Read" } : update;
+  if (!input || typeof input.file_path === "string") return renamed;
+  const pathKey = READ_PATH_KEYS.find((key) => typeof input[key] === "string" && (input[key] as string).trim());
+  if (!pathKey) return renamed;
+  const filePath = (input[pathKey] as string).trim().replace(WINDOWS_URL_PATH, "$1");
+  const start = positiveLine(input.StartLine);
+  const end = positiveLine(input.EndLine);
+  const range = start !== null
+    ? { offset: start, ...(end !== null && end >= start ? { limit: end - start + 1 } : {}) }
+    : {};
+  return { ...renamed, rawInput: { ...input, file_path: filePath, ...range } };
+}
+
 export function normalizeAntigravitySessionUpdate(raw: AcpSessionUpdate): AcpSessionUpdate {
   if (raw.sessionUpdate !== "tool_call" && raw.sessionUpdate !== "tool_call_update") return raw;
-  const update = withCommandInput(raw);
+  const update = withReadInput(withCommandInput(raw));
   if (!update.content?.length) return update;
   const input = record(update.rawInput);
   const writtenContent = update.name === "write_file" && typeof input?.Content === "string" ? input.Content : null;

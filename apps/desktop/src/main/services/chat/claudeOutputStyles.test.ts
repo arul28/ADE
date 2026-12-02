@@ -17,8 +17,12 @@ let homeRoot: string;
 let previousClaudeConfigDir: string | undefined;
 
 beforeEach(() => {
-  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-claude-output-styles-test-"));
   homeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-claude-output-styles-home-"));
+  // The project sits under the test's home, as a lane sits under $HOME: the
+  // ancestor walk stops there. A project in the OS temp folder would walk on
+  // past it, and on Windows the temp folder is inside the real home, whose
+  // ~/.claude plugins would then leak into these cases.
+  tmpRoot = fs.mkdtempSync(path.join(homeRoot, "project-"));
   vi.spyOn(os, "homedir").mockReturnValue(homeRoot);
   // The shared test setup points CLAUDE_CONFIG_DIR at its own temp dir, which now
   // wins over homedir(). Aim it at this test's home so the user tier is the one

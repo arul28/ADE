@@ -16,7 +16,10 @@ import { createAutomationRuleAccountStore } from "./automationRuleAccountStore";
  */
 
 const roots: string[] = [];
+/** Each computer's open database: closed first, since Windows can't remove an open file. */
+const closers: Array<() => void> = [];
 afterEach(() => {
+  for (const close of closers.splice(0)) close();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -85,6 +88,7 @@ async function createComputer(args: {
     getDeviceId: () => args.name,
   });
   const db = await openFreshKvDb(path.join(adeDir, "ade.db"), silent);
+  closers.push(() => db.close());
   const config = createProjectConfigService({ projectRoot, adeDir, projectId: args.name, db, logger: silent });
   const store = createAutomationRuleAccountStore({
     backend: account,

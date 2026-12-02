@@ -256,7 +256,10 @@ the tab back to another checkout; only a repo that lives nowhere else closes.
 
 1. **Connections › Machines** lists same-account machines, plus Bonjour and
    Tailscale discovery (this machine's own advertisement removed, routes for one
-   machine merged). Discovery also runs at launch and on wake.
+   machine merged). Discovery also runs at launch and on wake. Its **Remove
+   from account…** signs a machine out and **Forget…** only hides it; see
+   `docs/features/sync-and-multi-device/README.md` › Remove from account and
+   Forget.
 2. **Same-account connect** dials the directory-verified Relay; when the row
    carries the host's Ed25519 `pubkey`, adoption may also use Tailscale and LAN
    with sealed `ade-adopt-v1`
@@ -534,7 +537,11 @@ Each machine connection measures itself; nothing is global.
   person's Connect join the dial in flight.
 - **A slow connect says so.** A connect that has not finished in 150 s reads
   "<machine> is taking longer than expected to connect. DAEX is still trying."
-  A late success still turns it connected.
+  A DAEX Cloud Mac the connect starts gets its own wait (about 11 minutes:
+  the start request, `CLOUD_WAKE_START_MS`, plus `wokenMachineConnectWaitMs`),
+  armed as the start request goes out (the wake hook's `onStarting`), so a slow
+  start request never reads as a failure. A Mac that never answers still ends
+  in its own failure. A late success still turns it connected.
 - **Reads after a reconnect are cheap.** The conditional result cache
   (`conditionalActionCache.ts`) keeps results with the host's etag across a
   redial, so the first reads after it can come back "not modified". It is
@@ -662,6 +669,51 @@ guests) update and restart a machine from anywhere. One run per process
 - A brain update this app did not start writes
   `<ade home>/runtime/update-status.json`, which pauses the desktop's service
   repair so it cannot put an older runtime back.
+
+### A machine that is updating
+
+A machine that stops to install an update reads "Updating <machine>…" on every
+other device instead of "Disconnected" or "Can't reach", and the reading fails
+closed.
+
+- **The host announces it.** Right before an install stops the brain, the
+  desktop app (or `daex brain update`) calls `machine.reportUpdateTransition`
+  with `kind: "installing"` and the target version; an install that is called
+  off sends `kind: "cleared"`. Both are bounded and best effort
+  (`localBrainUpdateAnnouncement.ts`), so an update never waits on them. The
+  brain holds the record in `hostUpdatingState.ts` until it stops; a new brain
+  starts with none.
+- **Every device hears it.** The sync host sends it as
+  `hostHealth.updating: { targetVersion, startedAgoMs, platform }` in
+  `hello_ok` and in a `host_health` push to every connected device. Clients pin
+  it to their own clock (`hostUpdatingFromHealth`) and keep it after the link
+  drops. The account publisher sends `updateState: "installing"` in the last
+  directory heartbeat, which covers devices with no link to the machine (see
+  `apps/account-directory/README.md`).
+- **The caller remembers its own attempt.** An update this desktop sent keeps
+  its in-flight attempt across the desktop app's own restart
+  (`machineUpdates.ts`, local storage on desktop only; never on the web
+  client), so the machine it restarted still reads as updating.
+- **One fail-closed verdict.** `resolveMachineUpdatingState`
+  (`apps/desktop/src/shared/machineUpdating.ts`; Swift
+  `resolveSyncMachineUpdatingState` in `SyncMachineWake.swift`) takes the
+  host's announcement, the directory row and the caller's attempt, strongest
+  first. It answers "not updating" for a manual disconnect, a non-reachability
+  failure (a refused sign-in, a link held elsewhere), this computer being
+  offline, a download (only an install stops the machine), a missing,
+  non-finite or future (more than 30 s) start, a directory heartbeat more than
+  5 s after the install beat, sleep announced after the install started, a
+  machine that is back on the target version or newer, or an old-version
+  brain that started after the install. It also expires after the platform's
+  limit: 180 s on Windows (slow after 120 s), 90 s on macOS and Linux (slow
+  after 45 s), 150 s when the platform is unknown (slow after 90 s). Past the
+  slow mark the text adds "taking longer than usual".
+- **Where.** Connections (machine rows and the connection status), Work and
+  Chat (the session list, the chat pane and composer, and the open-failure
+  banner for that machine), the web client,
+  and iOS (Settings › Machines rows, the account machine list, the connection
+  card, the Work machine chip). iOS skips the "wake it?" prompt for a machine
+  that is updating.
 
 ### Account state and reachability
 

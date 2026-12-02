@@ -12,12 +12,13 @@ import { requestChatTerminalFocus } from "./chatTerminalFocus";
 import { CODE_BLOCK_ACTION_BUTTON_CLASS, CODE_BLOCK_ACTION_BUTTON_STYLE } from "./codeBlockActionButton";
 import { captureError } from "../../../shared/sentry/capture";
 import { useChatMachineWake } from "./useChatMachineWake";
-import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
+import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { withChatPin } from "./chatMachinePin";
 import { BRAND } from "../../../shared/brand";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 type RevealTerminal = (terminal: { chatSessionId: string; terminalId: string; ptyId: string; label: string }) => void;
 
@@ -220,6 +221,7 @@ async function startRun(args: {
     ptyId = created.ptyId;
     updateRun(key, id, { terminalId: created.sessionId, ptyId: created.ptyId, status: "running" });
     captureCodeBlockRunFact("code_block_run");
+    markFoundHere("run-code-block");
     const early = earlyExits.find((event) => event.ptyId === created.ptyId);
     showTerminal(scope.sessionId, { terminalId: created.sessionId, ptyId: created.ptyId, label: title, ended: Boolean(early) }, args.reveal);
     if (early) {
@@ -482,7 +484,7 @@ export function ShellCodeBlockRunButton({ code, language }: { code: string; lang
     // sentence.
     setRunAfterWake(true);
     void machine
-      .wakeThen(() => setLaneWaitUntil(Date.now() + WOKEN_MACHINE_CONNECT_WAIT_MS))
+      .wakeThen(() => setLaneWaitUntil(Date.now() + wokenMachineConnectWaitMs(machine.mac === true)))
       .finally(() => setRunAfterWake(false));
   };
 

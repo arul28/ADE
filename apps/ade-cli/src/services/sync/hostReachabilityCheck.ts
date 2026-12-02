@@ -13,6 +13,8 @@ import { resolveTailscaleCliPath } from "./resolveTailscaleCliPath";
 const TAILSCALE_STATUS_TIMEOUT_MS = 4_000;
 /** The relay self-probe dials the relay like a phone would; cap the wait. */
 const RELAY_SELF_PROBE_TIMEOUT_MS = 12_000;
+/** `tailscale serve` itself is capped at 10 s by the sync host. */
+const TAILSCALE_SERVE_RETRY_TIMEOUT_MS = 10_000;
 
 async function readTailscale(): Promise<HostReachabilityFacts["tailscale"]> {
   return await new Promise((resolve) => {
@@ -71,8 +73,14 @@ export async function checkHostReachability(args: {
   accountSignedIn: boolean;
   /** Test seam; production asks the `tailscale` CLI. */
   readTailscaleStatus?: () => Promise<HostReachabilityFacts["tailscale"]>;
+  /**
+   * Re-run this host's `tailscale serve`. Called only when Tailscale is
+   * running but the host's publication is not, which is what a failure from
+   * before Tailscale started ("Tailscale is stopped.") looks like.
+   */
+  retryTailscaleServe?: () => Promise<void>;
 }): Promise<HostReachabilityReport> {
-  const status = await args.getStatus();
+  let status = await args.getStatus();
   const probeEligible = args.accountSignedIn
     && status.routeHealth.relay.enabled
     && status.routeHealth.relay.relayControlConnected
@@ -90,6 +98,15 @@ export async function checkHostReachability(args: {
       : Promise.resolve(null),
     (args.readTailscaleStatus ?? readTailscale)().catch(() => null),
   ]);
+  if (
+    args.retryTailscaleServe
+    && tailscale?.backendState === "Running"
+    && status.routeHealth.tailscale.enabled
+    && !status.routeHealth.tailscale.tailscalePublished
+  ) {
+    await withTimeout(args.retryTailscaleServe().catch(() => undefined), TAILSCALE_SERVE_RETRY_TIMEOUT_MS, undefined);
+    status = await args.getStatus();
+  }
   return diagnoseHostReachability({
     routeHealth: status.routeHealth,
     accountSignedIn: args.accountSignedIn,

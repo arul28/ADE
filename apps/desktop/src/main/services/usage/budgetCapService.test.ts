@@ -1,533 +1,337 @@
-import { beforeAll, describe, expect, it } from "vitest";
+/**
+ * The spend cap's decision before work starts (ADE-233), through
+ * `checkSpendCap` and the machine's counted dollars (`spendCapAccount.ts`).
+ * Money and limits: what a person depends on is that a reached cap blocks or
+ * warns as they chose for chats and for automations, that a CLI is only
+ * warned, that a raised cap lets work through at once, and that an account
+ * server that can't be reached never blocks work (the last totals plus this
+ * computer's own turns stand in). The network (`SpendCapAccountApi`) is the
+ * only thing faked; the account settings store is an in-memory copy.
+ */
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
-import initSqlJs from "sql.js";
-import type { SqlJsStatic } from "sql.js";
-import { createBudgetCapService } from "./budgetCapService";
-import type {
-  BudgetCapConfig,
-  UsageSnapshot
-} from "../../../shared/types/usage";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createBudgetCapService, type SpendCapAccountSource } from "./budgetCapService";
+import { createSpendCapAccount, type SpendCapAccountApi } from "./spendCapAccount";
+import type { AccountSpendTotals } from "../../../../../account-directory/src/cloud/contract";
+import { SPEND_CAP_SETTING_KEY, type SpendCapRule } from "../../../shared/spendCap";
+import type { BudgetCapConfig, UsageSnapshot, UsageWindow } from "../../../shared/types/usage";
+import type { AdeTurnUsageRecord } from "../../../shared/types/turnUsage";
 
-// ---------------------------------------------------------------------------
-// Test helpers
-// ---------------------------------------------------------------------------
+const REPO = "repo:github.com/acme/app";
+const ROOT = "/work/acme-app";
+// A Wednesday afternoon, UTC.
+const NOW = Date.UTC(2026, 11, 2, 15, 0, 0);
+const tempDirs: string[] = [];
 
-type SqlValue = string | number | null | Uint8Array;
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
 
-function mapExecRows(rows: { columns: string[]; values: unknown[][] }[]): Record<string, unknown>[] {
-  const first = rows[0];
-  if (!first) return [];
-  const { columns, values } = first;
-  const out: Record<string, unknown>[] = [];
-  for (const row of values) {
-    const obj: Record<string, unknown> = {};
-    for (let i = 0; i < columns.length; i++) {
-      obj[columns[i] ?? String(i)] = row[i];
-    }
-    out.push(obj);
-  }
-  return out;
+const logger = { debug() {}, info() {}, warn() {}, error() {} } as never;
+
+function kv() {
+  const map = new Map<string, unknown>();
+  return { getJson: <T,>(key: string) => (map.get(key) as T | undefined) ?? null, setJson: (key: string, value: unknown) => void map.set(key, value) } as never;
 }
 
-let SQL: SqlJsStatic;
+function rule(patch: Partial<SpendCapRule>): SpendCapRule {
+  return { id: "cap-1", kind: "usd-per-week", provider: "any", limit: 20, chats: "block", automations: "warn", ...patch };
+}
 
-beforeAll(async () => {
-  const require = createRequire(import.meta.url);
-  const wasmPath = require.resolve("sql.js/dist/sql-wasm.wasm");
-  const wasmDir = path.dirname(wasmPath);
-  SQL = await initSqlJs({
-    locateFile: (file) => path.join(wasmDir, file)
+function sums(usd: number, provider = "claude"): AccountSpendTotals["allProjects"]["day"] {
+  return { usd, estimated: false, byProvider: usd ? { [provider]: { usd, estimated: false } } : {}, machines: 1 };
+}
+
+function totalsAnswer(week: number, day = week): AccountSpendTotals {
+  return { asOf: NOW, dayStart: 0, weekStart: 0, project: { day: sums(day), week: sums(week) }, allProjects: { day: sums(day), week: sums(week) } };
+}
+
+function turn(key: string, usd: number, patch: Partial<AdeTurnUsageRecord> = {}): AdeTurnUsageRecord {
+  return {
+    v: 1, key, at: new Date(NOW - 60_000).toISOString(), startedAt: null, sessionId: key.split(":")[0]!, turnId: key.split(":")[1]!,
+    projectRoot: ROOT, laneId: null, surface: "work", parentSessionId: null, provider: "claude", status: "completed",
+    requestedModel: null, servedModel: null, reasoningEffort: null, account: { provider: "claude", kind: "api_key" },
+    accountKey: "claude:local", inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null,
+    cacheWrite1hTokens: null, reasoningTokens: null, contextTokens: null, contextWindow: null, requestCount: null,
+    subagentTokens: null, costUsd: usd, costSource: "provider", apiEquivalentUsd: null, planUsage: null,
+    factoryCreditsSessionTotal: null, usageConfidence: null, durationMs: null, compactions: 0, ...patch,
+  };
+}
+
+function setup(options: {
+  rows?: Record<string, unknown>;
+  local?: BudgetCapConfig;
+  signedIn?: boolean;
+  windows?: UsageWindow[];
+  ledgerTurns?: AdeTurnUsageRecord[];
+} = {}) {
+  const adeHome = fs.mkdtempSync(path.join(os.tmpdir(), "spend-cap-"));
+  tempDirs.push(adeHome);
+  const rows = new Map<string, unknown>(Object.entries(options.rows ?? {}));
+  let signedIn = options.signedIn ?? true;
+  const server = {
+    totals: totalsAnswer(0) as AccountSpendTotals | null,
+    reachable: true,
+    reported: [] as string[],
+    reads: 0,
+    /** When set, a report is stored at once but its answer waits for this. */
+    holdAnswer: null as Promise<void> | null,
+    /** When set, a totals read takes the sums when it starts but answers after this. */
+    holdTotals: null as Promise<void> | null,
+  };
+  const api: SpendCapAccountApi = {
+    async reportSpendTurns(report) {
+      if (!server.reachable) throw new Error("offline");
+      server.reported.push(...report.turns.map((entry) => entry.turnKey));
+      if (server.holdAnswer) await server.holdAnswer;
+      return { results: report.turns.map((entry) => ({ turnKey: entry.turnKey, ok: true as const, stored: "inserted" as const })) };
+    },
+    async spendTotals() {
+      server.reads += 1;
+      if (!server.reachable) throw new Error("offline");
+      const answer = server.totals;
+      if (server.holdTotals) await server.holdTotals;
+      return answer;
+    },
+  };
+  let clock = NOW;
+  const spend = createSpendCapAccount({
+    adeHome,
+    api: async () => (signedIn ? api : null),
+    accountUserId: () => (signedIn ? "user_1" : null),
+    machineKey: () => "mac-1",
+    repoKeyFor: () => REPO,
+    now: () => clock,
+  });
+  let local = options.local ?? {};
+  const account: SpendCapAccountSource = {
+    readSetting: (scope, key) => rows.get(`${scope}|${key}`),
+    writeSetting: (scope, key, value) => void rows.set(`${scope}|${key}`, value),
+    signedIn: () => signedIn,
+    accountUserId: () => (signedIn ? "user_1" : null),
+    repositoryKeys: () => ({ own: REPO, write: REPO, read: [REPO], unproven: [], aliasesKnown: true }),
+    spend: () => spend,
+    computerName: () => "Studio",
+  };
+  const snapshot: UsageSnapshot = {
+    windows: options.windows ?? [],
+    pacing: { status: "on-track", projectedWeeklyPercent: 0, weekElapsedPercent: 0, expectedPercent: 0, deltaPercent: 0, etaHours: null, willLastToReset: true, resetsInHours: 0 },
+    costs: [], extraUsage: [], lastPolledAt: new Date(NOW).toISOString(), errors: [],
+  };
+  const service = createBudgetCapService({
+    db: kv(),
+    logger,
+    projectConfigService: {
+      get: () => ({ local: { usage: local } }),
+      save: ({ local: next }) => {
+        local = (next?.usage as BudgetCapConfig) ?? {};
+        return { local: next };
+      },
+    },
+    usageTrackingService: { getUsageSnapshot: () => snapshot },
+    projectRoot: ROOT,
+    account,
+    ledger: { readTurns: async () => options.ledgerTurns ?? [] },
+    now: () => clock,
+  });
+  return {
+    service,
+    spend,
+    server,
+    rows,
+    setCaps: (caps: SpendCapRule[], scope = REPO) => rows.set(`${scope}|${SPEND_CAP_SETTING_KEY}`, { v: 1, caps, timeZone: "UTC" }),
+    signOut: () => { signedIn = false; },
+    advance: (ms: number) => { clock += ms; },
+  };
+}
+
+describe("checkSpendCap", () => {
+  it("blocks or warns as the person chose for chats and for automations, and a CLI is only warned", async () => {
+    const env = setup();
+    env.setCaps([rule({ limit: 20, chats: "block", automations: "warn" })]);
+    env.server.totals = totalsAnswer(18);
+    // Under the cap: $18 on the server.
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "pay_per_use" })).action).toBe("allow");
+
+    // This computer's own turn the server has not counted yet takes it over.
+    env.server.reachable = false;
+    env.spend.noteTurn(turn("s1:t1", 3));
+    const chat = await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "pay_per_use" });
+    expect(chat).toMatchObject({ action: "block", capSource: "account" });
+    expect(chat.message).toContain("$20.00");
+    expect((await env.service.checkSpendCap({ surface: "automation", provider: "claude", billing: "unknown" })).action).toBe("warn");
+    expect((await env.service.checkSpendCap({ surface: "cli", provider: "claude" })).action).toBe("warn");
+    // A plan turn adds no dollars, so a dollar cap never stops it.
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "plan" })).action).toBe("allow");
+    // Another provider's cap does not stop Claude.
+    env.setCaps([rule({ provider: "codex" })]);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "pay_per_use" })).action).toBe("allow");
+  });
+
+  it("lets a blocked chat send again as soon as the cap is raised or removed", async () => {
+    const env = setup();
+    env.server.totals = totalsAnswer(25);
+    env.setCaps([rule({ limit: 20 })]);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("block");
+    env.setCaps([rule({ limit: 50 })]);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    env.setCaps([rule({ limit: 20, chats: "warn" })]);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("warn");
+    env.rows.clear();
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+  });
+
+  it("never blocks because the account server can't be reached: the last totals plus own turns stand, else own turns alone", async () => {
+    const env = setup();
+    env.setCaps([rule({ limit: 10, kind: "usd-per-day" })]);
+    // Never read, unreachable, no own turns: nothing is known to be spent.
+    env.server.reachable = false;
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    // Own turns alone count while the server has never answered.
+    env.spend.noteTurn(turn("s1:t1", 11));
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("block");
+
+    // The server answers once ($4 today, the turn above included after it was accepted)...
+    const fresh = setup();
+    fresh.setCaps([rule({ limit: 10, kind: "usd-per-day" })]);
+    fresh.server.totals = totalsAnswer(4);
+    expect((await fresh.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    // ...then goes away. Its last answer stands, and a new own turn adds to it.
+    fresh.server.reachable = false;
+    fresh.advance(5 * 60_000);
+    fresh.spend.noteTurn(turn("s2:t1", 5));
+    expect((await fresh.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    fresh.spend.noteTurn(turn("s2:t2", 2));
+    expect((await fresh.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("block");
+
+    // A weekly cap across midnight: Wednesday's answer ($15 this week) still
+    // counts on Thursday while the server is out of reach.
+    const week = setup();
+    week.setCaps([rule({ limit: 20, kind: "usd-per-week" })]);
+    week.server.totals = totalsAnswer(15, 15);
+    expect((await week.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    week.server.reachable = false;
+    week.advance(12 * 60 * 60_000);
+    week.spend.noteTurn(turn("s3:t1", 6, { at: new Date(NOW + 12 * 60 * 60_000 - 60_000).toISOString() }));
+    expect((await week.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("block");
+  });
+
+  it("counts a turn once when the server's answer already includes it", async () => {
+    const env = setup();
+    env.setCaps([rule({ limit: 10 })]);
+    env.spend.noteTurn(turn("s1:t1", 6));
+    await env.spend.flush();
+    expect(env.server.reported).toEqual(["s1:t1"]);
+    // The server's sum includes the accepted turn: $6, not $12.
+    env.server.totals = totalsAnswer(6);
+    env.advance(2 * 60_000);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+
+    // A totals read while the next report is in flight: the server already
+    // stored that turn and counts it ($6 + $3), and its acceptance comes back
+    // after the read. Once accepted, the turn counts once: $9, under $10.
+    let answer!: () => void;
+    env.server.holdAnswer = new Promise<void>((resolve) => { answer = resolve; });
+    env.advance(2 * 60_000);
+    env.spend.noteTurn(turn("s1:t2", 3));
+    await vi.waitFor(() => expect(env.server.reported).toEqual(["s1:t1", "s1:t2"]));
+    env.server.totals = totalsAnswer(9);
+    env.advance(1_000);
+    // Read during the report: that answer may or may not hold the turn.
+    await env.service.checkSpendCap({ surface: "chat", provider: "claude" });
+    env.advance(1_000);
+    answer();
+    await env.spend.flush();
+    env.advance(1_000);
+    const readsBefore = env.server.reads;
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    // The answer read during the report is read again, not trusted as is.
+    expect(env.server.reads).toBe(readsBefore + 1);
+
+    // A read that starts before a turn is accepted and answers after: its
+    // sums ($9) may lack the turn, so the turn ($3) still counts: $12 blocks.
+    env.setCaps([rule({ limit: 12 })]);
+    let totalsBack!: () => void;
+    env.server.holdTotals = new Promise<void>((resolve) => { totalsBack = resolve; });
+    env.advance(2 * 60_000);
+    const readsBeforeSlow = env.server.reads;
+    const check = env.service.checkSpendCap({ surface: "chat", provider: "claude" });
+    await vi.waitFor(() => expect(env.server.reads).toBe(readsBeforeSlow + 1));
+    env.server.holdTotals = null;
+    env.advance(1_000);
+    env.spend.noteTurn(turn("s1:t3", 3));
+    await env.spend.flush();
+    env.server.totals = totalsAnswer(12);
+    env.advance(1_000);
+    totalsBack();
+    expect((await check).action).toBe("block");
+
+    // A correction ($3 to $5) against an answer that held the first figure:
+    // only the $2 difference adds. $14 stays under $15 while the server is away.
+    env.setCaps([rule({ limit: 15 })]);
+    env.advance(1_000);
+    env.spend.noteTurn(turn("s1:t3", 5));
+    await env.spend.flush();
+    env.server.reachable = false;
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+  });
+
+  it("blocks a plan turn at the plan window's percent, per login when the cap names one", async () => {
+    const window = (accountId: string, percentUsed: number): UsageWindow => ({
+      provider: "claude", windowType: "weekly", accountId, percentUsed, resetsAt: new Date(NOW + 86_400_000).toISOString(), resetsInMs: 86_400_000,
+    });
+    const env = setup({ windows: [window("claude:a", 85), window("claude:b", 40)] });
+    env.setCaps([rule({ kind: "weekly-percent", provider: "claude", limit: 80 })]);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "plan" })).action).toBe("block");
+    // A pay-per-use turn moves no plan window.
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "pay_per_use" })).action).toBe("allow");
+    env.setCaps([rule({ kind: "weekly-percent", provider: "claude", limit: 80, loginId: "claude:b" })]);
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude", billing: "plan" })).action).toBe("allow");
+  });
+
+  it("counts every project for an all-projects cap, and only this computer's cap when signed out", async () => {
+    const env = setup({
+      local: { spendCap: { v: 1, caps: [rule({ limit: 5 })] } },
+      ledgerTurns: [turn("old:1", 3), turn("old:2", 1, { projectRoot: "/elsewhere" })],
+    });
+    env.setCaps([rule({ limit: 30 })], "all");
+    env.server.totals = { ...totalsAnswer(2), allProjects: { day: sums(31), week: sums(31) } };
+    const everywhere = await env.service.checkSpendCap({ surface: "chat", provider: "claude" });
+    expect(everywhere.action).toBe("block");
+    expect(everywhere.message).toContain("across all projects");
+
+    // Signed out: no account cap; this computer's $5 cap counts its own $3 here.
+    env.signOut();
+    expect(await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).toMatchObject({ action: "allow", capSource: "computer" });
   });
 });
 
-function createInMemoryDb() {
-  const raw = new SQL.Database();
-  raw.run(`
-    create table budget_usage_records (
-      id text primary key,
-      scope text not null,
-      scope_id text not null,
-      provider text not null,
-      tokens_used integer not null default 0,
-      cost_usd real not null default 0,
-      week_key text not null,
-      recorded_at text not null
-    )
-  `);
-  raw.run("create index idx_budget_scope_week on budget_usage_records(scope, scope_id, week_key)");
+describe("moveLocalCapToAccount", () => {
+  it("moves the old cap once, keeps the stricter of two computers' old caps, and never replaces a cap a person set", async () => {
+    const old: BudgetCapConfig = { budgetCaps: [{ scope: "global", capType: "weekly-percent", provider: "claude", limit: 70, action: "block" }] };
+    const first = setup({ local: old });
+    // Before the move the old cap still applies.
+    expect(first.service.moveLocalCapToAccount()).toEqual({ moved: true, merged: false });
+    const moved = first.rows.get(`${REPO}|${SPEND_CAP_SETTING_KEY}`) as { caps: SpendCapRule[]; moved: boolean };
+    expect(moved.moved).toBe(true);
+    expect(moved.caps).toEqual([expect.objectContaining({ kind: "weekly-percent", provider: "claude", limit: 70, chats: "warn", automations: "block" })]);
+    expect(first.service.moveLocalCapToAccount()).toEqual({ moved: false, merged: false });
 
-  const run = (sql: string, params: SqlValue[] = []) => raw.run(sql, params);
-  const all = <T extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    params: SqlValue[] = []
-  ): T[] => mapExecRows(raw.exec(sql, params)) as T[];
-  const get = <T extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    params: SqlValue[] = []
-  ): T | null => all<T>(sql, params)[0] ?? null;
-
-  return {
-    raw,
-    db: {
-      run,
-      all,
-      get,
-      getJson: () => null,
-      setJson: () => {},
-      flushNow: () => {},
-      close: () => raw.close()
-    } as any
-  };
-}
-
-function createLogger() {
-  return {
-    debug: () => {},
-    info: () => {},
-    warn: () => {},
-    error: () => {}
-  } as any;
-}
-
-function createMockConfigService(usageConfig: BudgetCapConfig = {}) {
-  let localUsage = usageConfig;
-  return {
-    getEffective: () => ({}),
-    get: () => ({ local: { usage: localUsage }, shared: {}, effective: {}, validation: { ok: true, issues: [] }, trust: { sharedHash: "", localHash: "" }, paths: { sharedPath: "", localPath: "" } }),
-    save: ({ local }: { local?: Record<string, unknown> }) => {
-      localUsage = (local?.usage as BudgetCapConfig | undefined) ?? {};
-      return { local: { usage: localUsage } };
-    },
-  };
-}
-
-function createMockUsageTrackingService(snapshot: UsageSnapshot | null = null) {
-  return { getUsageSnapshot: () => snapshot };
-}
-
-function makeUsageSnapshot(overrides: Partial<UsageSnapshot> = {}): UsageSnapshot {
-  return {
-    windows: [],
-    pacing: { status: "on-track", projectedWeeklyPercent: 50, weekElapsedPercent: 50, expectedPercent: 50, deltaPercent: 0, etaHours: null, willLastToReset: true, resetsInHours: 84 },
-    costs: [],
-    extraUsage: [],
-    lastPolledAt: new Date().toISOString(),
-    errors: [],
-    ...overrides
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-describe("budgetCapService", () => {
-  describe("recordUsage", () => {
-    it("inserts a budget usage record", () => {
-      const { db, raw } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService()
-      });
-
-      svc.recordUsage("automation-rule", "rule-1", {
-        tokensUsed: 5000,
-        costUsd: 0.15,
-        provider: "claude"
-      });
-
-      const rows = mapExecRows(raw.exec("select * from budget_usage_records"));
-      expect(rows).toHaveLength(1);
-      expect(rows[0]!.scope).toBe("automation-rule");
-      expect(rows[0]!.scope_id).toBe("rule-1");
-      expect(rows[0]!.provider).toBe("claude");
-      expect(rows[0]!.tokens_used).toBe(5000);
-      expect(rows[0]!.cost_usd).toBe(0.15);
+    // A second computer with a stricter old cap joins the moved one.
+    const second = setup({
+      local: { budgetCaps: [{ scope: "global", capType: "weekly-percent", provider: "claude", limit: 60, action: "warn" }] },
+      rows: { [`${REPO}|${SPEND_CAP_SETTING_KEY}`]: moved },
     });
+    expect(second.service.moveLocalCapToAccount()).toEqual({ moved: true, merged: true });
+    const joined = second.rows.get(`${REPO}|${SPEND_CAP_SETTING_KEY}`) as { caps: SpendCapRule[]; note: string };
+    expect(joined.caps).toEqual([expect.objectContaining({ limit: 60, automations: "block" })]);
+    expect(joined.note).toContain("stricter");
 
-    it("records multiple entries and accumulates", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService()
-      });
-
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 1000, costUsd: 0.05, provider: "claude" });
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 2000, costUsd: 0.10, provider: "claude" });
-
-      const result = svc.getCumulativeUsage("automation-rule", "rule-1", "claude");
-      expect(result.totalTokens).toBe(3000);
-      expect(result.totalCostUsd).toBeCloseTo(0.15);
-    });
-  });
-
-  describe("getCumulativeUsage", () => {
-    it("returns zero for no records", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService()
-      });
-
-      const result = svc.getCumulativeUsage("global", "all");
-      expect(result.totalTokens).toBe(0);
-      expect(result.totalCostUsd).toBe(0);
-    });
-
-    it("filters by provider when specified", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService()
-      });
-
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 1000, costUsd: 0.05, provider: "claude" });
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 2000, costUsd: 0.10, provider: "codex" });
-
-      const claudeResult = svc.getCumulativeUsage("automation-rule", "rule-1", "claude");
-      expect(claudeResult.totalTokens).toBe(1000);
-
-      const anyResult = svc.getCumulativeUsage("automation-rule", "rule-1", "any");
-      expect(anyResult.totalTokens).toBe(3000);
-    });
-  });
-
-  describe("getGlobalCumulativeUsage", () => {
-    it("sums across all scopes", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService()
-      });
-
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 1000, costUsd: 0.05, provider: "claude" });
-      svc.recordUsage("global", "all", { tokensUsed: 3000, costUsd: 0.20, provider: "claude" });
-
-      const result = svc.getGlobalCumulativeUsage("any");
-      expect(result.totalTokens).toBe(4000);
-      expect(result.totalCostUsd).toBeCloseTo(0.25);
-    });
-  });
-
-  describe("checkBudget", () => {
-    it("allows when no caps are configured", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService()
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(true);
-      expect(result.warnings).toHaveLength(0);
-    });
-
-    it("blocks when weekly-percent cap is exceeded", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "weekly", percentUsed: 92, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "global", capType: "weekly-percent", provider: "any", limit: 90, action: "block" }
-          ]
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(false);
-      expect(result.reason).toContain("exceeds cap of 90%");
-    });
-
-    it("warns but allows when cap action is warn", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "weekly", percentUsed: 92, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "global", capType: "weekly-percent", provider: "any", limit: 90, action: "warn" }
-          ]
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(true);
-      expect(result.warnings.length).toBeGreaterThan(0);
-      expect(result.warnings[0]).toContain("exceeds cap of 90%");
-    });
-
-    it("does not count previous rule usage against a new usd-per-run cap check", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "automation-rule", capType: "usd-per-run", provider: "any", limit: 1.0, action: "block" }
-          ]
-        })
-      });
-
-      // Accumulate usage past the cap
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 50000, costUsd: 0.60, provider: "claude" });
-      svc.recordUsage("automation-rule", "rule-1", { tokensUsed: 50000, costUsd: 0.50, provider: "claude" });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "any");
-      expect(result.allowed).toBe(true);
-      expect(result.remainingUsd).toBeCloseTo(1.0);
-    });
-
-    it("blocks when the active run's usd-per-run cap is exceeded", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "automation-rule", capType: "usd-per-run", provider: "any", limit: 1.0, action: "block" }
-          ]
-        })
-      });
-
-      svc.recordUsage("automation-rule", "run-1", { tokensUsed: 50000, costUsd: 0.60, provider: "claude" });
-      svc.recordUsage("automation-rule", "run-1", { tokensUsed: 50000, costUsd: 0.50, provider: "claude" });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "any", { runScopeId: "run-1" });
-      expect(result.allowed).toBe(false);
-      expect(result.reason).toContain("exceeds cap of $1.00");
-      expect(result.remainingUsd).toBe(0);
-    });
-
-    it("allows when under usd-per-run cap", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "automation-rule", capType: "usd-per-run", provider: "any", limit: 5.0, action: "block" }
-          ]
-        })
-      });
-
-      svc.recordUsage("automation-rule", "run-1", { tokensUsed: 10000, costUsd: 0.50, provider: "claude" });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "any", { runScopeId: "run-1" });
-      expect(result.allowed).toBe(true);
-      expect(result.remainingUsd).toBeCloseTo(4.5);
-    });
-
-    it("emits alert threshold warning", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "weekly", percentUsed: 82, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          alertAtWeeklyPercent: 80
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(true);
-      expect(result.warnings.length).toBeGreaterThan(0);
-      expect(result.warnings[0]).toContain("alert threshold of 80%");
-    });
-
-    it("blocks when preset cap is exceeded", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "weekly", percentUsed: 65, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          preset: "conservative" // 60%
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(false);
-      expect(result.reason).toContain("conservative");
-      expect(result.reason).toContain("60%");
-    });
-
-    it("allows when under preset cap", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "weekly", percentUsed: 50, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          preset: "conservative" // 60%
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(true);
-    });
-
-    it("handles five-hour-percent cap", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "five_hour", percentUsed: 95, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "global", capType: "five-hour-percent", provider: "any", limit: 90, action: "block" }
-          ]
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(false);
-      expect(result.reason).toContain("5-hour usage");
-    });
-
-    it("handles multiple caps - block wins over warn", () => {
-      const { db } = createInMemoryDb();
-      const usageSnapshot = makeUsageSnapshot({
-        windows: [
-          { provider: "claude" as any, windowType: "weekly", percentUsed: 95, resetsAt: "", resetsInMs: 0 }
-        ]
-      });
-
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "global", capType: "weekly-percent", provider: "any", limit: 90, action: "warn" },
-            { scope: "global", capType: "weekly-percent", provider: "any", limit: 95, action: "block" }
-          ]
-        }),
-        usageTrackingService: createMockUsageTrackingService(usageSnapshot)
-      });
-
-      const result = svc.checkBudget("automation-rule", "rule-1", "claude");
-      expect(result.allowed).toBe(false);
-      expect(result.warnings.length).toBeGreaterThan(0);
-    });
-
-    it("scoped caps only match their scope", () => {
-      const { db } = createInMemoryDb();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService({
-          budgetCaps: [
-            { scope: "automation-rule", scopeId: "rule-X", capType: "usd-per-run", provider: "any", limit: 1.0, action: "block" }
-          ]
-        })
-      });
-
-      svc.recordUsage("automation-rule", "run-X", { tokensUsed: 100000, costUsd: 5.0, provider: "claude" });
-
-      // rule-X should be blocked
-      const blockedResult = svc.checkBudget("automation-rule", "rule-X", "any", { runScopeId: "run-X" });
-      expect(blockedResult.allowed).toBe(false);
-
-      // rule-Y should pass (different scopeId)
-      const passResult = svc.checkBudget("automation-rule", "rule-Y", "any", { runScopeId: "run-X" });
-      expect(passResult.allowed).toBe(true);
-    });
-  });
-
-  describe("getConfig", () => {
-    it("returns the config from project config service", () => {
-      const { db } = createInMemoryDb();
-      const config: BudgetCapConfig = {
-        alertAtWeeklyPercent: 80,
-        preset: "conservative"
-      };
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: createMockConfigService(config)
-      });
-
-      const result = svc.getConfig();
-      expect(result.alertAtWeeklyPercent).toBe(80);
-      expect(result.preset).toBe("conservative");
-    });
-  });
-
-  describe("updateConfig", () => {
-    it("persists normalized budget settings back through project config", () => {
-      const { db } = createInMemoryDb();
-      const configService = createMockConfigService();
-      const svc = createBudgetCapService({
-        db,
-        logger: createLogger(),
-        projectConfigService: configService,
-      });
-
-      const saved = svc.updateConfig({
-        preset: "maximize",
-        alertAtWeeklyPercent: 82.4,
-        budgetCaps: [
-          {
-            scope: "automation-rule",
-            scopeId: " nightly-review ",
-            capType: "weekly-percent",
-            provider: "any",
-            limit: 79.9,
-            action: "warn",
-          },
-        ],
-      });
-
-      expect(saved.preset).toBe("maximize");
-      expect(saved.alertAtWeeklyPercent).toBe(82);
-      expect(saved.budgetCaps?.[0]?.scopeId).toBe("nightly-review");
-      expect(saved.budgetCaps?.[0]?.limit).toBe(79.9);
-      expect(configService.get().local.usage?.budgetCaps?.[0]?.scopeId).toBe("nightly-review");
-    });
+    // A cap a person saved (no move mark) stays as they set it.
+    const third = setup({ local: old, rows: { [`${REPO}|${SPEND_CAP_SETTING_KEY}`]: { v: 1, caps: [rule({ limit: 90, kind: "weekly-percent" })] } } });
+    expect(third.service.moveLocalCapToAccount()).toEqual({ moved: false, merged: false });
+    expect((third.rows.get(`${REPO}|${SPEND_CAP_SETTING_KEY}`) as { caps: SpendCapRule[] }).caps[0]?.limit).toBe(90);
   });
 });

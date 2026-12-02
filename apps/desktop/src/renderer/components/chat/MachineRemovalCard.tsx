@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { AppleLogo, Desktop, LinuxLogo, SpinnerGap, Trash, Warning, WindowsLogo } from "@phosphor-icons/react";
+import { SpinnerGap, Trash, Warning } from "@phosphor-icons/react";
+import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import type { PendingInputRequest } from "../../../shared/types";
 import {
   MACHINE_REMOVAL_EFFECT,
@@ -29,14 +30,6 @@ import { BRAND } from "../../../shared/brand";
  * work in use, so Remove arms first: the row turns into a warning and a
  * "Remove anyway" button, and only that second press answers.
  */
-
-function PlatformMark({ platform }: { platform: string | null }) {
-  const value = platform?.toLowerCase() ?? "";
-  if (value.includes("mac") || value.includes("darwin")) return <AppleLogo size={17} weight="fill" />;
-  if (value.includes("win")) return <WindowsLogo size={17} weight="fill" />;
-  if (value.includes("linux")) return <LinuxLogo size={17} weight="fill" />;
-  return <Desktop size={17} weight="duotone" />;
-}
 
 function lastSeenText(card: MachineRemovalRequestCard): string {
   if (card.online) return "Checked in just now";
@@ -100,7 +93,7 @@ export function MachineRemovalComposer({
     >
       <div className="ade-icc-banner ade-mrc-banner">
         <span className="ade-icc-logo">
-          <span className="ade-mrc-tile" aria-hidden><PlatformMark platform={card.platform} /></span>
+          <span className="ade-mrc-tile" aria-hidden><MachinePlatformLogo platform={card.platform} size={17} fallback /></span>
         </span>
         <CardHeading askerFamily={askerFamily} asker={asker} verb="asks to remove" title={card.name} />
         <span className="ade-icc-banner-tools">
@@ -173,7 +166,7 @@ export function MachineRemovalReceipt({
 }) {
   const logo = (
     <span className="ade-icc-receipt-logo ade-mrc-receipt-logo" aria-hidden>
-      <PlatformMark platform={card.platform} />
+      <MachinePlatformLogo platform={card.platform} size={17} fallback />
     </span>
   );
   if (resolution === null) {

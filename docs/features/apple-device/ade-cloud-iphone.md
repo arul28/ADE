@@ -37,6 +37,12 @@ access, credits and limits; clients only show the answer.
   phone. Every command but `status`, `build` and `build-log` starts a phone
   (reads too), idle minutes count, and a phone stops after 5 idle minutes (`CLOUD_PHONE_IDLE_SECONDS`) or 2 hours
   (`CLOUD_PHONE_MAX_MINUTES`). Batch work.
+- **Not on a DAEX Cloud Mac.** That Mac runs its own simulator, so on it
+  `daex devices use ios@cloud` and `daex apple --machine cloud` refuse
+  (`CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR`), `daex devices` lists no `ios@cloud`,
+  and a saved `ios@cloud` is set aside with a note. The Work tools pane sets it
+  aside too (`chosenMachineFor`). A cloud chat's `use ios@<name>` also refuses
+  another DAEX Cloud computer; the person's own machines stay allowed.
 - **`keepAlive` never starts a phone.** A brain without the token sends
   `attach`, which answers 409 `phone_not_running`.
 - **Older brains** (before 1.2.131) have no `cloud_phone` domain. Clients say to
@@ -245,7 +251,12 @@ credits when that switch is on. Out of credits with extra off, a start answers
   `toolchains` makes the brain build on the phone. Each project keeps its last
   good build in memory (12 hours, 50 projects, keyed by the source's paths,
   sizes and change times), so a `launch` of the same source installs it
-  without building. NoMac always builds with the phone up.
+  without building. NoMac always builds with the phone up. The brain decides
+  before it packs (`mayBuildBeforePhone`), as the server routes: the route's
+  first stop, or for a Metal project the first stop not found without the
+  Metal Toolchain (`toolchains[].lacks`). The busy fallback later in the route
+  never takes a build the first stop can do, so on an auto route that starts
+  with NoMac `daex apple build` refuses at once (exit 1) with nothing packed.
 - **Path caches.** Each Revyl build caches its Swift packages
   (`spm-<cache_key>`) and `Pods` beside a `Podfile.lock` (`pods-<cache_key>`),
   saved only after a build that worked and only when a lockfile changed.
@@ -344,7 +355,13 @@ daex apple launch --machine cloud   # one command on the phone
 - `start [--device iphone|iphone-pro-max|ipad]`, `stop`, `status` (lists
   abilities, this period's phones under `recent`, each route stop's Xcode and
   whether it builds before the phone under `builds:`, and for a chat what its
-  phones used, `chatUse`; `stop` prints that line too).
+  phones used, `chatUse`; `stop` prints that line too). For a tester (on the
+  beta list) each phone under `recent` names its provider (`CloudPhoneUse.provider`,
+  sent to no one else).
+- `daex cloud phone-provider` with no pick reads a tester's choice from the
+  account (`phone.providerChoice`) and, for `auto`, the usual order (NoMac, and
+  on paid plans Revyl when NoMac is busy; the server decides each start);
+  with a pick it changes it (the account's, for every phone: an agent never does).
 - `snapshot`, `tap-element --label/--id [--hold-ms]`, `tap x y`,
   `long-press x y`, `type "text" [--submit]`, `key return|escape|delete|tab|space`,
   `swipe`/`scroll`, `button home`, `wait-for-element` (up to 30 s).

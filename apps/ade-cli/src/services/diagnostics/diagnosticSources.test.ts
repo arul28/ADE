@@ -315,7 +315,8 @@ describe("collectMachineDiagnosticSources — service definition", () => {
       name: "domain in on-demand-only mode",
       print: "state = not running\n\truns = 0\n\tpended nondemand spawn = speculative\n",
       log: "launchd: [gui/501 [100016]:] pending spawn, domain in on-demand-only mode: com.ade.runtime\n",
-      note: /on-demand-only mode.*launchctl kickstart gui\/\d+\/com\.ade\.runtime/,
+      // The uid is the test process's own: Windows has none and reports -1.
+      note: /on-demand-only mode.*launchctl kickstart gui\/-?\d+\/com\.ade\.runtime/,
     },
     {
       name: "loaded and never started",
@@ -639,7 +640,9 @@ describe("the new sources go through redaction", () => {
     it("classifies both roots and counts the files it sampled", () => {
       const { home, adeDir } = machineHome();
       const root = project(home, "photon");
-      fs.writeFileSync(path.join(root, "README.md"), "hello", "utf8");
+      // Big enough to own disk blocks everywhere: NTFS keeps a file of a few
+      // hundred bytes inside its MFT record, which reads as zero blocks.
+      fs.writeFileSync(path.join(root, "README.md"), "hello\n".repeat(1000), "utf8");
       const sources = collect({ home, projectRoot: root });
 
       expect(sources.storageEnvironment.roots.map((entry) => entry.label))
@@ -686,7 +689,8 @@ describe("the new sources go through redaction", () => {
     it("renders the section as enums and counts, with no path in it", () => {
       const { home } = machineHome();
       const root = project(home, "photon");
-      fs.writeFileSync(path.join(root, "README.md"), "hello", "utf8");
+      // Owns disk blocks on NTFS too (see above).
+      fs.writeFileSync(path.join(root, "README.md"), "hello\n".repeat(1000), "utf8");
       const agentDir = path.join(home, "Library", "LaunchAgents");
       fs.mkdirSync(agentDir, { recursive: true });
       // A launch agent that names the key and denies it: the case where reads

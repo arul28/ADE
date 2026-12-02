@@ -475,3 +475,102 @@ export async function stopChatDevServer(input: {
   input.logger?.info("dev_servers.stopped", { chatSessionId, port, forced });
   return { ok: true, port, stopped: [...plan.expected.keys()], forced };
 }
+
+/**
+ * The processes below an agent's process before its own stop ran (Grok's
+ * `_x.ai/task/kill`, Qwen's `task/cancel`): pid → start identity.
+ */
+export type ProcessDescendantSnapshot = {
+  rootPid: number;
+  rootStarted: string;
+  members: Map<number, string>;
+  platform: NodeJS.Platform;
+};
+
+export async function snapshotProcessDescendants(
+  rootPid: number | null | undefined,
+  options: { platform?: NodeJS.Platform; logger?: Logger | null } = {},
+): Promise<ProcessDescendantSnapshot | null> {
+  if (!rootPid || !Number.isInteger(rootPid) || rootPid <= 0) return null;
+  const platform = options.platform ?? process.platform;
+  const table = await readProcessTable(platform, undefined, options.logger);
+  const root = table?.get(rootPid);
+  if (!table || !root) return null;
+  const members = new Map<number, string>();
+  for (const pid of descendantsOf(rootPid, childrenIndex(table, platform))) {
+    const entry = table.get(pid);
+    if (entry) members.set(pid, entry.started);
+  }
+  return { rootPid, rootStarted: root.started, members, platform };
+}
+
+/**
+ * Kill what an agent's own stop left behind. Some agents end only the shell
+ * wrapper of a command (Grok on Windows killed the wrapper and left its
+ * `Start-Sleep` running), and Windows does not re-parent the child, so it runs
+ * on with no owner. An orphan here is a process that was below the agent
+ * before the stop, is still the same process, and is no longer below it.
+ * Nothing is touched when the agent itself is gone or changed: that is not a
+ * one-task stop. Never kills this runtime or anything protected around it.
+ * Returns the pids it signalled.
+ */
+export async function killDescendantsOrphanedSince(
+  snapshot: ProcessDescendantSnapshot,
+  options: { settleMs?: number; logger?: Logger | null } = {},
+): Promise<number[]> {
+  if (snapshot.members.size === 0) return [];
+  const { platform } = snapshot;
+  // The wrapper the agent killed may take a moment to exit.
+  await sleep(Math.max(0, options.settleMs ?? 400));
+  const table = await readProcessTable(platform, undefined, options.logger);
+  const root = table?.get(snapshot.rootPid);
+  if (!table || !root || root.started !== snapshot.rootStarted) return [];
+  const stillBelow = new Set(descendantsOf(snapshot.rootPid, childrenIndex(table, platform)));
+  const protectedPids = protectedPidsFor(table, process.pid, platform, [snapshot.rootPid]);
+  const orphans = new Set<number>();
+  for (const [pid, started] of snapshot.members) {
+    const entry = table.get(pid);
+    if (!entry || entry.zombie || entry.started !== started) continue;
+    if (stillBelow.has(pid) || protectedPids.has(pid)) continue;
+    orphans.add(pid);
+  }
+  if (orphans.size === 0) return [];
+  // The top of each orphaned tree; a tree kill takes the rest on Windows.
+  const roots = [...orphans].filter((pid) => {
+    const entry = table.get(pid);
+    const parent = entry ? parentOf(table, entry, platform) : null;
+    return !parent || !orphans.has(parent.pid);
+  });
+  options.logger?.info("agent_chat.orphaned_descendants_killed", {
+    rootPid: snapshot.rootPid,
+    pids: [...orphans],
+  });
+  if (platform === "win32") {
+    await Promise.all(roots.map((pid) => {
+      const invocation = windowsTaskkillInvocation(pid, { force: true });
+      return runText(invocation.command, invocation.args, 15_000).catch(() => "");
+    }));
+    return roots;
+  }
+  for (const pid of orphans) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // Already gone.
+    }
+  }
+  const deadline = Date.now() + 1_000;
+  let alive = [...orphans].filter(isAlive);
+  while (alive.length > 0 && Date.now() < deadline) {
+    await sleep(POLL_MS);
+    alive = alive.filter(isAlive);
+  }
+  for (const pid of alive) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+  return [...orphans];
+}

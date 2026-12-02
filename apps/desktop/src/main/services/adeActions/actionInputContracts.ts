@@ -14,6 +14,8 @@ import {
 } from "../../../shared/adeCloud";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION } from "../../../shared/types/account";
 import { PROVIDER_CONTEXT_PROVIDER_IDS } from "../../../shared/types/providerContext";
+import { CTO_LIVE_REDIRECT_PROVIDERS } from "../../../shared/types/chat";
+import { fallbackProviderListText } from "../../../shared/chatFallbackChain";
 
 const sessionActivityValueInput = SESSION_ACTIVITY_VALUES.map((value) => `"${value}"`).join(" | ");
 const providerContextProviderInput = PROVIDER_CONTEXT_PROVIDER_IDS.map((value) => `"${value}"`).join(" | ");
@@ -148,6 +150,18 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
         + `People only: agents are refused, so ask the user to do it. Refused without confirmation: "${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION}".`,
       input: `object { machine: string (machine key), confirmation: "${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION}" }`,
       example: `daex machines remove <machine-key> --confirm ${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION} --text`,
+    },
+    forgetMachine: {
+      description:
+        "Hide a machine from the DAEX account's list on every device. It stays signed in; unforgetMachine, or reconnecting from that computer, lists it again. "
+        + "People only: agents are refused. A DAEX Cloud computer is refused (delete it instead).",
+      input: "object { machine: string (machine key) }",
+      example: "daex machines forget <machine-key> --text",
+    },
+    unforgetMachine: {
+      description: "List a forgotten machine in the DAEX account again (\"Show again\"). Idempotent.",
+      input: "object { machine: string (machine key) }",
+      example: "daex machines unforget <machine-key> --text",
     },
   },
   proxy: {
@@ -851,6 +865,18 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, instanceId: string }",
       example: "daex actions run chat.switchAccount --input-json '{\"sessionId\":\"chat-123\",\"instanceId\":\"claude-2\"}' --text",
     },
+    getFallbackChain: {
+      description: "Read a chat's fallback chain (the backup models it moves down at a usage limit) and its live state: the step it is on, the model it returns to and when. Same as `daex chat fallback show`.",
+      input: "object { sessionId: string }",
+      example: "daex actions run chat.getFallbackChain --input-json '{\"sessionId\":\"chat-123\"}' --json",
+    },
+    setFallbackChain: {
+      description: "Set or clear a chat's fallback chain. At a usage limit (and, per chain, at the other failures named in `triggers`) the chat moves to the next step that can run, keeps the conversation and continues. `triggers` absent keeps the chain's current ones; usage_limit is always on. Up to 6 steps; account rules only on Claude and Codex steps. "
+        + `On the CTO, steps must be ${fallbackProviderListText(CTO_LIVE_REDIRECT_PROVIDERS)} models. `
+        + "Refused on subagents and side chats. A later model change by a person or an agent removes the chain.",
+      input: "object { sessionId: string, chain: { steps: [{ modelId: string, reasoningEffort?: string, account?: \"auto\" | <account id or email> }], end?: \"wait\" | \"stop\", returnWhenReset?: boolean, triggers?: (\"usage_limit\" | \"overloaded\" | \"model_unavailable\" | \"budget\" | \"access\" | \"cli_missing\")[] } | null }",
+      example: "daex actions run chat.setFallbackChain --input-json '{\"sessionId\":\"chat-123\",\"chain\":{\"steps\":[{\"modelId\":\"openai/gpt-6.2-sol\",\"reasoningEffort\":\"high\"}],\"end\":\"wait\",\"returnWhenReset\":true}}' --json",
+    },
     listCliChildSessions: {
       description: "List tracked CLI sessions spawned with a parent chat (`daex new chat --mode cli --parent …`), with status, exit code, lane, and parent. `chat.getTurnStatus` and `chat.readTranscript` also answer for these ids.",
       input: "object { laneId?: string, parentSessionId?: string, includeArchived?: boolean }  (archived hidden by default)",
@@ -890,6 +916,16 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       description: "Press a button, submit a field, pick an option or close a pane that a Claude Code mod drew. Names the generation and the control from getClaudePluginUi. User clients only.",
       input: "object { sessionId: string, generation: number, kind: \"press\" | \"input\" | \"select\" | \"closePane\", target?: { plugin, handle }, key?, value?, site?: { component: \"AbovePrompt\" } | { component: \"Pane\", paneId }, paneId? }",
       example: "daex actions run chat.actOnClaudePluginUi --input-json '{\"sessionId\":\"chat-123\",\"generation\":1,\"kind\":\"press\",\"target\":{\"plugin\":\"my-mod\",\"handle\":42}}' --json",
+    },
+    getCopilotShellAuthPrompts: {
+      description: "Read the shell password prompts open on a Copilot chat (which program asked, its prompt, command and folder; never an answer). A read tells the chat someone is there. User clients only.",
+      input: "object { sessionId: string }",
+      example: "daex actions run chat.getCopilotShellAuthPrompts --input-json '{\"sessionId\":\"chat-123\"}' --json",
+    },
+    answerCopilotShellAuthPrompt: {
+      description: "Answer or cancel one shell password prompt on a Copilot chat. The value goes only to the program that asked; it is never stored or logged. User clients only.",
+      input: "object { sessionId: string, promptId: string, action: \"accept\" | \"cancel\", value?: string (with accept) }",
+      example: "daex actions run chat.answerCopilotShellAuthPrompt --input-json '{\"sessionId\":\"chat-123\",\"promptId\":\"p-1\",\"action\":\"cancel\"}' --json",
     },
     listThreadComments: {
       description: "List a chat's pending thread comments (the user's unsent notes on parts of agent replies). User clients only.",
@@ -1001,7 +1037,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       description: "Start a tracked provider CLI session in a lane and type the kickoff prompt into it (what the phone's New CLI does). "
         + "An agent names the model; presetId is a Custom provider's id (`daex harness providers --text`).",
       input: "object { laneId: string, provider: string, kickoffPrompt: string, model: string (required from an agent), reasoningEffort?, "
-        + "permissionMode?, fastMode?, instanceId?, presetId?, credentialId?, title?, disposition?: \"background\" }",
+        + "permissionMode?, droidPermissionMode?, musePermissionMode?, devinPermissionMode?, fastMode?, instanceId?, presetId?, credentialId?, title?, disposition?: \"background\" }",
       example: "daex new chat --mode cli --lane <lane> --provider codex --model openai/gpt-5.6-sol --prompt \"fix the tests\"",
     },
     handoffSession: {
@@ -1071,10 +1107,12 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     reportCliTurnSignal: {
       description:
         "Internal: a tracked agent CLI's own hook reports its turn (Claude's UserPromptSubmit, Stop, StopFailure, "
-        + "PermissionRequest, Notification, Elicitation) and the agents beside it (SubagentStart, SubagentStop, SessionEnd). "
+        + "PermissionRequest, Notification, Elicitation), the agents beside it (SubagentStart, SubagentStop, SessionEnd) "
+        + "its goal (a `/goal` line, PostToolUse on SetGoal), and the one line of the prompt or reply its Work row shows; "
+        + "Codex's Stop hook (`provider: \"codex\"`) sends only that reply line. "
         + "Run by `ade __ade-cli-turn-hook` from the hook DAEX adds to the launch; agents do not call it. "
-        + "The runtime reads it as working, done, background work or needs you. Unknown sessions answer ok: false.",
-      input: "object { sessionId: string, provider: \"claude\", payload: { hook_event_name: string, prompt_id?: string, notification_type?: string, tool_name?: string, agent_id?: string, agent_type?: string, message?: string } }",
+        + "The runtime reads it as working, done, background work, a goal or needs you. Unknown sessions answer ok: false.",
+      input: "object { sessionId: string, provider: \"claude\" | \"codex\", payload: { hook_event_name: string, prompt_id?: string, turn_id?: string, notification_type?: string, tool_name?: string, agent_id?: string, agent_type?: string, message?: string, goal_command?: \"set\" | \"clear\" | \"show\", goal_condition?: string, stop_hook_active?: \"true\", prompt_line?: string, reply_line?: string } }",
       example: "daex actions run session.reportCliTurnSignal --input-json '{\"sessionId\":\"term-123\",\"provider\":\"claude\",\"payload\":{\"hook_event_name\":\"Stop\"}}'",
     },
     moveOnBoard: {
@@ -1264,6 +1302,35 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       description: "Ask whether a scope is inside its budget right now, and collect any soft-threshold warnings.",
       input: "positional argsList [scope, scopeId, provider, context?]",
       example: "daex actions run budget.checkBudget --args-json '[\"project\",\"my-project\",\"any\"]' --json",
+    },
+  },
+  machine_stats: {
+    get: {
+      description: "Read this machine's load and capabilities: CPU, memory, disk, battery, running builds, signed-in CLIs, Xcode.",
+      input: "no input",
+      example: "daex actions run machine_stats.get --json",
+    },
+    getMemoryPressure: {
+      description:
+        "Read how short of memory this machine is: level ok | warn | critical, the reasons (commit, available, os, swap), "
+        + "and the numbers (RAM available, Windows commit charge and limit, swap). Shared 15 s cache per machine.",
+      input: "no input",
+      example: "daex actions run machine_stats.getMemoryPressure --json",
+    },
+    listMemoryHogs: {
+      description:
+        "List the apps using the most memory on this machine, by app (process count, memory, Windows commit), "
+        + "with whether the person may close each and why not. Names stay between the machine and its owner.",
+      input: "object { limit?: number } (1-20, default 6)",
+      example: "daex actions run machine_stats.listMemoryHogs --input-json '{\"limit\":6}' --json",
+    },
+    stopProcessGroup: {
+      description:
+        "Close one app's processes by its groupKey from listMemoryHogs: graceful first, force only when asked. "
+        + "Refuses the OS, security software, remote access, WSL, Docker, other users' processes and DAEX itself. "
+        + "Person-only: the desktop asks the person to confirm first; agents cannot call it.",
+      input: "object { groupKey: string, force?: boolean }",
+      example: "daex actions run machine_stats.stopProcessGroup --input-json '{\"groupKey\":\"user_app:chrome\"}' --json",
     },
   },
   project_config: {

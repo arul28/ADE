@@ -224,8 +224,8 @@ test("deduplicates bursts and enforces a per-feature daily cap", () => {
 
 test("emits one prior-day budget rollup before the next day's event", () => {
   const harness = createHarness();
-  harness.analytics.captureAppOpened();
-  harness.analytics.captureAppOpened();
+  harness.analytics.captureAppOpened(MARKETING_SCREENS.HOME);
+  harness.analytics.captureAppOpened(MARKETING_SCREENS.HOME);
   harness.advance(86_400_000);
   harness.analytics.captureScreen(MARKETING_SCREENS.HOME);
 

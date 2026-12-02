@@ -98,7 +98,7 @@ Read `AgentChatEvent` in `shared/types/chat.ts` for fields. Notes per type:
 
 | Type | Notes |
 |---|---|
-| `user_message` | Text, attachments, `turnId`, optional `steerId` and `deliveryState`: `queued`, `delivered`, `inline` (folded into the live turn), `accepted` ("Steering…", written first by Cursor/OpenCode/Pi before the provider takes it), `failed`. A refused steer never stays `accepted`. `sentAt` shows a held send's real send time. `metadata.boardMove` renders as a divider. Messages a person did not type (`agentRelay`, `automationRun`, `scheduledWake`) fold into one compact row (`resolveUserMessageBody`). |
+| `user_message` | Text, attachments, `turnId`, optional `steerId` and `deliveryState`: `queued`, `delivered` (sent as its own turn after a queue, or a mid-turn command carrying the open turn's id), `inline` (folded into the live turn), `accepted` ("Steering…", written first by Cursor/OpenCode/Pi before the provider takes it), `failed`. A refused steer never stays `accepted`. `sentAt` shows a held send's real send time. `metadata.boardMove` renders as a divider. Messages a person did not type (`agentRelay`, `automationRun`, `scheduledWake`) fold into one compact row (`resolveUserMessageBody`). |
 | `text` | Streaming assistant text; optional Codex `phase` (below). |
 | `transcript_retraction` | Removes earlier text rows by provider `messageId` (Claude refusal fallback, `supersedes`). JSONL stays append-only. |
 | `reasoning` | Thought rows. |
@@ -117,7 +117,7 @@ Read `AgentChatEvent` in `shared/types/chat.ts` for fields. Notes per type:
 | `conversation_reset` | New Claude conversation inside one DAEX session. |
 | `interrupt_receipt`, `queue_recovery`, `command_lifecycle` | Claude queue state after Stop; Undo window (8 s); DAEX-owned message lifecycle. |
 | `claude_goal_updated` / `_cleared` | Claude `/goal`. |
-| `session_meta_updated` | Title and mode fields changed elsewhere; re-seeds composer controls live. |
+| `session_meta_updated` | Title, mode or model fields changed elsewhere; re-seeds composer controls live. |
 | `turn_diff_summary` | Git before/after SHAs and per-file stats for a turn on a lane. |
 | `context_usage` | Occupancy samples (`origin`: `live`, `snapshot`, `compact`, `command`); `state` other than `measured` hides the old percentage. `/context` renders its breakdown card. |
 | `context_compact` | Compaction lifecycle per `compactionId`: `started` once, `completed` (tokens, summary) or `failed` (`failReason`). Open compactions close as failed when their turn ends. |
@@ -549,6 +549,14 @@ still names `.ade/transcripts/<sessionId>.chat.jsonl` (that column syncs);
   stops tasks.
 - **Codex staged messages:** a rejected steer goes to `thread/queue/add`;
   `cancelSteer` re-reads the server queue (`clientUserMessageId` = `steerId`).
-  Failed deletes or unreadable queues keep the chip.
+  Failed deletes or unreadable queues keep the chip. `moveSteer` sends the
+  whole queue in its new order to `thread/queue/reorder`; submissions DAEX has
+  no row for keep their places.
+- **Codex interrupt & continue:** `turn/interrupt`, a wait until the turn has
+  no active, awaited or reserved turn (`waitForHostedTurnToSettleAfterInterrupt`),
+  then the message as a new turn; like Stop's default it clears Codex's queue.
+- **Codex per-task stop:** `chat.stopTask` ends one background terminal
+  (`thread/backgroundTerminals/terminate`) or one subagent (`turn/interrupt` on
+  its child thread). A refused interrupt says why and leaves the runtime up.
 - **Codex turn ends:** every path runs `settleCodexPendingInputs` (plan
   approvals arrive after `turn/completed`).

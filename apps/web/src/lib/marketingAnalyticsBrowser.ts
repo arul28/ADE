@@ -19,6 +19,8 @@ import {
 const PREFERENCE_STORAGE_KEY = "ade.analytics.enabled.v1";
 const PREFERENCE_EVENT = "ade:analytics-preference-changed";
 const LANDING_STORAGE_KEY = "ade.analytics.marketing.landing.v1";
+const HUMAN_STORAGE_KEY = "ade.analytics.marketing.human.v1";
+const HUMAN_EVENT = "ade:marketing-visitor-verified";
 const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 
 type AnalyticsPreferenceDetail = { enabled: boolean };
@@ -62,6 +64,125 @@ function safePreferenceRead(): boolean {
   }
 }
 
+/**
+ * Link scanners (mail link-safety checks, chat link previews, search
+ * crawlers) open every `ade-app.dev/open` link in a real browser that claims
+ * to be an ordinary one, run the page and press its links. They made about
+ * 95% of the site's visits. A scanner never moves a mouse the way a person
+ * does, so nothing is sent until the page sees a person: several trusted
+ * mouse moves, a touch, a key press or a scroll wheel. Events captured before
+ * that wait in memory (`heldUntil`, before any quota or dedupe) and go out with
+ * their own page and time once it happens; a page that never sees one sends
+ * nothing. A browser that passed once is remembered.
+ */
+const HUMAN_POINTER_MOVES = 3;
+const HUMAN_SIGNALS = ["pointermove", "pointerdown", "touchstart", "keydown", "wheel"] as const;
+
+let humanVerified = false;
+let humanWatchInstalled = false;
+/** Windows watched for a person: this page, and the same-origin live demo frame. */
+const watchedWindows = new Set<Window>();
+/** This page load's arrival may become the first touch once, after a person shows up. */
+let arrivalUsed = false;
+let persistArrivalFirstTouch: (() => void) | null = null;
+
+function readHumanFlag(): boolean {
+  try {
+    return window.localStorage.getItem(HUMAN_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function markHuman(): void {
+  if (humanVerified) return;
+  humanVerified = true;
+  for (const target of watchedWindows) {
+    try {
+      for (const type of HUMAN_SIGNALS) target.removeEventListener(type, onHumanSignal, { capture: true });
+    } catch {
+      // A frame that navigated away has nothing left to remove.
+    }
+  }
+  watchedWindows.clear();
+  try {
+    window.localStorage.setItem(HUMAN_STORAGE_KEY, "true");
+  } catch {
+    // Remembered for this page load only.
+  }
+  if (safePreferenceRead()) persistArrivalFirstTouch?.();
+  analytics?.releaseHeld();
+  window.dispatchEvent(new CustomEvent(HUMAN_EVENT));
+}
+
+let pointerMoves = 0;
+let lastPointer = "";
+
+function onHumanSignal(event: Event): void {
+  if (!event.isTrusted) return;
+  if (event.type === "pointermove" || event.type === "pointerdown") {
+    const pointer = event as PointerEvent;
+    if (pointer.pointerType === "touch") return markHuman();
+    if (event.type === "pointerdown") {
+      // An automated click moves the pointer once, straight to its target, then
+      // presses: the moves have to come between presses, never add up across them.
+      pointerMoves = 0;
+      return;
+    }
+    const position = `${pointer.screenX},${pointer.screenY}`;
+    if (position === lastPointer) return;
+    lastPointer = position;
+    pointerMoves += 1;
+    if (pointerMoves >= HUMAN_POINTER_MOVES) markHuman();
+    return;
+  }
+  markHuman();
+}
+
+function watchForHuman(): void {
+  if (humanWatchInstalled || typeof window === "undefined") return;
+  humanWatchInstalled = true;
+  if (readHumanFlag()) {
+    humanVerified = true;
+    return;
+  }
+  listenForHuman(window);
+}
+
+function listenForHuman(target: Window): void {
+  if (watchedWindows.has(target)) return;
+  watchedWindows.add(target);
+  for (const type of HUMAN_SIGNALS) target.addEventListener(type, onHumanSignal, { capture: true, passive: true });
+}
+
+/**
+ * The live demo is a same-origin frame, and its mouse, keys and wheel never
+ * reach this page: watch it with the same rules, so a person who only uses the
+ * demo counts.
+ */
+export function watchMarketingFrameForHuman(frame: Window | null | undefined): void {
+  // Already a person (this page, or this browser before): nothing to watch.
+  if (!frame || isMarketingVisitorVerified()) return;
+  try {
+    listenForHuman(frame);
+  } catch {
+    // A cross-origin frame cannot be watched.
+  }
+}
+
+/** Whether this page has seen a person (or this browser did before). */
+export function isMarketingVisitorVerified(): boolean {
+  if (typeof window === "undefined") return false;
+  watchForHuman();
+  return humanVerified;
+}
+
+export function onMarketingVisitorVerified(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(HUMAN_EVENT, listener);
+  return () => window.removeEventListener(HUMAN_EVENT, listener);
+}
+
 function browserStorage(): StorageLike | null {
   try {
     const storage = window.localStorage;
@@ -78,7 +199,7 @@ function browserStorage(): StorageLike | null {
  * blockers drop requests to PostHog's own domain, and much of ADE's audience
  * runs one. Elsewhere (previews, local dev) the configured host is used.
  */
-const FIRST_PARTY_HOSTS = new Set(["ade-app.dev", "www.ade-app.dev"]);
+const FIRST_PARTY_HOSTS = new Set(["daex.dev", "www.daex.dev", "ade-app.dev", "www.ade-app.dev"]);
 
 function firstPartyPostHogHost(): string | null {
   if (typeof window === "undefined") return null;
@@ -134,29 +255,47 @@ function landingContext(): (() => Record<string, string>) | undefined {
     landing = null;
   }
   const arrival = readMarketingLanding(window.location.href, document.referrer);
-  if (!landing) {
-    landing = marketingLandingProperties(arrival);
+  // A new landing is written to session storage only once the page has seen
+  // a person, like the first touch below.
+  let landingSaved = landing !== null;
+  const sessionLanding = landing ?? marketingLandingProperties(arrival);
+  const saveLanding = () => {
+    if (landingSaved) return;
+    landingSaved = true;
     try {
-      window.sessionStorage.setItem(LANDING_STORAGE_KEY, JSON.stringify(landing));
+      window.sessionStorage.setItem(LANDING_STORAGE_KEY, JSON.stringify(sessionLanding));
     } catch {
       // Without session storage the landing lives for this page load only.
     }
-  }
-  const sessionLanding = landing;
+  };
   // This page load's arrival can be the first touch once. After an opt-out
-  // clears it, a later opt-in on the same page does not bring it back.
-  let arrivalSeen = false;
+  // clears it, a later opt-in on the same page does not bring it back. It is
+  // written only once the page has seen a person (`markHuman`); until then the
+  // held events carry it from memory.
+  persistArrivalFirstTouch = () => {
+    saveLanding();
+    if (arrivalUsed) return;
+    arrivalUsed = true;
+    try {
+      if (!window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY)) {
+        window.localStorage.setItem(FIRST_TOUCH_STORAGE_KEY, JSON.stringify(firstTouchProperties(arrival)));
+      }
+    } catch {
+      // Without local storage the first touch lives for this page load only.
+    }
+  };
   return () => {
     let firstTouch: Record<string, string> | null = null;
+    if (humanVerified) saveLanding();
     try {
       const stored = window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY);
       if (stored) {
         firstTouch = JSON.parse(stored) as Record<string, string>;
-      } else if (!arrivalSeen) {
+        arrivalUsed = true;
+      } else if (!arrivalUsed) {
         firstTouch = firstTouchProperties(arrival);
-        window.localStorage.setItem(FIRST_TOUCH_STORAGE_KEY, JSON.stringify(firstTouch));
+        if (humanVerified) persistArrivalFirstTouch?.();
       }
-      arrivalSeen = true;
     } catch {
       firstTouch = null;
     }
@@ -182,6 +321,7 @@ const analytics =
         storage: analyticsStorage,
         isEnabled: safePreferenceRead,
         context: landingContext(),
+        heldUntil: isMarketingVisitorVerified,
         transport: (payload) => sendToPostHog(captureUrl, payload),
       })
     : null;
@@ -222,6 +362,8 @@ function replayOptedOut(): boolean {
 export function marketingReplayConfig(): { projectToken: string; apiHost: string; distinctId: string } | null {
   if (!analytics || !captureUrl) return null;
   if (replayOptedOut()) return null;
+  // Replay starts once the visit is a person's (see `watchForHuman`).
+  if (!isMarketingVisitorVerified()) return null;
   const distinctId = analytics.replayDistinctId();
   if (!distinctId) return null;
   return { projectToken: projectTokenFromEnv(), apiHost: captureUrl.replace(/\/i\/v0\/e\/$/, ""), distinctId };
@@ -236,12 +378,17 @@ export function setMarketingAnalyticsEnabled(enabled: boolean): void {
     // Keep the in-page API stable when storage is unavailable.
     preferenceOverride = enabled;
   }
-  if (!enabled) analytics?.reset();
+  if (!enabled) {
+    analytics?.reset();
+    arrivalUsed = true;
+  }
   window.dispatchEvent(new CustomEvent(PREFERENCE_EVENT, { detail: { enabled } }));
   if (enabled) {
-    analytics?.captureAppOpened();
     const screen = normalizeMarketingScreen(window.location.pathname);
-    if (screen) analytics?.captureScreen(screen);
+    if (screen) {
+      analytics?.captureAppOpened(screen);
+      analytics?.captureScreen(screen);
+    }
   }
 }
 
@@ -260,13 +407,16 @@ export function installMarketingAnalyticsPreferenceApi(): void {
     if (event.key !== PREFERENCE_STORAGE_KEY) return;
     preferenceOverride = undefined;
     const enabled = safePreferenceRead();
-    if (!enabled) analytics?.reset();
+    if (!enabled) {
+      analytics?.reset();
+      arrivalUsed = true;
+    }
     window.dispatchEvent(new CustomEvent(PREFERENCE_EVENT, { detail: { enabled } }));
   });
 }
 
-export function captureMarketingAppOpened(): void {
-  analytics?.captureAppOpened();
+export function captureMarketingAppOpened(screen: MarketingScreen): void {
+  analytics?.captureAppOpened(screen);
 }
 
 export function captureMarketingScreen(screen: MarketingScreen): void {

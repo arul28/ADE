@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentChatSession } from "../../../shared/types";
+import { BRAND } from "../../../shared/brand";
 import { projectAttachmentsDir } from "../../../shared/chatAttachmentStagingFs";
 import { cursorProjectSlug } from "../../../shared/cursorProjectSlug";
 import { isAdeCliCommandWord } from "../../../shared/cliCommandNames";
@@ -135,7 +136,10 @@ export function resolveCursorSdkPolicy(session: CursorSessionModeInput): CursorS
       chatMode: "agent",
       approvalPolicy: "never",
       fullAuto: true,
-      hardGuards: true,
+      // Full access has no limits (owner's rule): the lane path guard and the
+      // `.ade/secrets` fence apply only below it, so a Full access chat may
+      // read and write outside its lane like any other provider's.
+      hardGuards: false,
       ...strictMcp,
       autoReview: false,
     };
@@ -480,12 +484,173 @@ function adeSlashCommandPromptIndexes(words: string[]): Set<number> {
   return ignored;
 }
 
+/** cmd.exe's own switches (`/c`, `/K`, `/s`, `/q`, `/d`, `/a`, `/u`, `/v:on`, `/e:off`, `/t:0a`…). */
+const CMD_SWITCH = /^\/(?:[acdkqrsu]|[efv]:(?:on|off)|t:[0-9a-f]{1,2})$/iu;
+/** The switches after which cmd's arguments are the command it runs. */
+const CMD_RUN_SWITCH = /^\/[ckr]$/iu;
+
+const POSIX_SHELL_WORD = /^(?:ba|z|da|k)?sh(?:\.exe)?$/iu;
+/** sh/bash/zsh options that take the next word as their value. */
+const POSIX_SHELL_VALUE_OPTION = /^(?:[-+][oO]|--rcfile|--init-file)$/u;
+const POWERSHELL_WORD = /^(?:powershell|pwsh)(?:\.exe)?$/iu;
+/** PowerShell parameters (full names; a unique prefix also works) that take the next word. */
+const POWERSHELL_VALUE_PARAMS = [
+  "executionpolicy", "windowstyle", "outputformat", "inputformat", "configurationname",
+  "configurationfile", "version", "psconsolefile", "workingdirectory", "settingsfile", "custompipename",
+];
+const POWERSHELL_VALUE_ALIASES = new Set(["ep", "ex", "w", "o", "of", "if", "wd", "v"]);
+
+/** Wrappers that run the command after them, and their options that take the next word. */
+const COMMAND_WRAPPER_VALUE_OPTIONS = new Map<string, readonly string[]>([
+  ["env", ["-u", "--unset", "-C", "--chdir"]],
+  ["nice", ["-n", "--adjustment"]],
+  ["nohup", []],
+  ["time", ["-o", "--output", "-f", "--format"]],
+  ["command", []],
+  ["exec", ["-a"]],
+]);
+
+/** Stands for an `-EncodedCommand` the guard could not decode; `pathGuardReason` refuses it. */
+const UNREADABLE_ENCODED_COMMAND = "\u0000ade-unreadable-encoded-command";
+
+type ShellCommandStructure = {
+  /** Words that are a shell's own switches, not paths (cmd's `/c`). */
+  switches: Set<number>;
+  /** Words that are a command line of their own, checked word by word. */
+  commandTexts: Set<number>;
+  /** Decoded `-EncodedCommand` scripts, checked the same way. */
+  decodedTexts: string[];
+};
+
+function decodePowerShellEncodedCommand(value: string): string | null {
+  const text = value.trim();
+  if (!text || text.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(text)) return null;
+  const bytes = Buffer.from(text, "base64");
+  return bytes.length % 2 === 0 ? bytes.toString("utf16le") : null;
+}
+
+/**
+ * The real command word of every simple command: past leading `NAME=value`
+ * assignments and past `env`/`nice`/`nohup`/`time`/`command`/`exec` with
+ * their options. `env -S "…"` is itself a command line.
+ */
+function commandWordIndexes(words: string[], structure: ShellCommandStructure): number[] {
+  const indexes: number[] = [];
+  for (let start = 0; start < words.length; start += 1) {
+    if (start > 0 && !SHELL_OPERATOR.test(words[start - 1] ?? "")) continue;
+    let index = start;
+    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index] ?? "")) index += 1;
+    for (let valueOptions = COMMAND_WRAPPER_VALUE_OPTIONS.get(words[index] ?? ""); valueOptions; valueOptions = COMMAND_WRAPPER_VALUE_OPTIONS.get(words[index] ?? "")) {
+      const wrapper = words[index];
+      index += 1;
+      while (index < words.length && !stopsNotePromptScan(words[index] ?? "")) {
+        const option = words[index] ?? "";
+        if (wrapper === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(option)) {
+          index += 1;
+        } else if (!option.startsWith("-")) {
+          break;
+        } else if (option === "--") {
+          index += 1;
+          break;
+        } else if (wrapper === "env" && (option === "-S" || option === "--split-string")) {
+          if (index + 1 < words.length) structure.commandTexts.add(index + 1);
+          index += 2;
+        } else {
+          index += valueOptions.includes(option) ? 2 : 1;
+        }
+      }
+    }
+    if (index < words.length && !stopsNotePromptScan(words[index] ?? "")) indexes.push(index);
+  }
+  return indexes;
+}
+
+/**
+ * Words a shell runs as a command line of its own, so their paths are checked
+ * word by word rather than as one opaque word:
+ * - `cmd /c …` (Windows): cmd's switches are not paths (read as one, `/c` is
+ *   `C:\c`); only the switch run right after `cmd`/`cmd.exe` counts, and `/c`,
+ *   `/k` or `/r` ends it. A quoted command (`cmd /c "type C:\x"`) is split.
+ * - `bash -c "…"` (also sh, zsh, dash, ksh): the operand of `-c`, alone or in
+ *   a cluster such as `-lc`, past options that take a value (`-o pipefail`).
+ * - `powershell`/`pwsh` `-Command …`: everything after it; `-EncodedCommand`
+ *   is decoded (base64 UTF-16LE), and refused when it cannot be.
+ * Only a bare shell name counts; a shell named by path is a path and checked as one.
+ */
+function shellCommandStructure(words: string[]): ShellCommandStructure {
+  const structure: ShellCommandStructure = { switches: new Set(), commandTexts: new Set(), decodedTexts: [] };
+  const restAreCommandTexts = (from: number, onlyWithSpaces: boolean) => {
+    for (let cursor = from; cursor < words.length && !stopsNotePromptScan(words[cursor] ?? ""); cursor += 1) {
+      if (!onlyWithSpaces || /\s/u.test(words[cursor] ?? "")) structure.commandTexts.add(cursor);
+    }
+  };
+  for (const index of commandWordIndexes(words, structure)) {
+    const command = words[index] ?? "";
+    if (process.platform === "win32" && /^cmd(?:\.exe)?$/iu.test(command)) {
+      let cursor = index + 1;
+      while (cursor < words.length && CMD_SWITCH.test(words[cursor] ?? "")) {
+        structure.switches.add(cursor);
+        cursor += 1;
+        if (CMD_RUN_SWITCH.test(words[cursor - 1] ?? "")) {
+          restAreCommandTexts(cursor, true);
+          break;
+        }
+      }
+    } else if (POSIX_SHELL_WORD.test(command)) {
+      for (let cursor = index + 1; cursor < words.length; cursor += 1) {
+        const option = words[cursor] ?? "";
+        if (stopsNotePromptScan(option) || !/^[-+]./u.test(option) || option === "--") break;
+        if (POSIX_SHELL_VALUE_OPTION.test(option)) {
+          cursor += 1;
+        } else if (/^-[A-Za-z]*c[A-Za-z]*$/u.test(option)) {
+          if (cursor + 1 < words.length && !stopsNotePromptScan(words[cursor + 1] ?? "")) structure.commandTexts.add(cursor + 1);
+          break;
+        }
+      }
+    } else if (POWERSHELL_WORD.test(command)) {
+      for (let cursor = index + 1; cursor < words.length; cursor += 1) {
+        const word = words[cursor] ?? "";
+        if (stopsNotePromptScan(word)) break;
+        const param = /^[-/]([A-Za-z]+)$/u.exec(word)?.[1]?.toLowerCase();
+        // A bare word is the command in Windows PowerShell and the script in
+        // pwsh; checking it as command text covers both.
+        if (!param) {
+          restAreCommandTexts(cursor, false);
+          break;
+        }
+        if (param === "c" || (param.length >= 3 && "command".startsWith(param))) {
+          restAreCommandTexts(cursor + 1, false);
+          break;
+        }
+        if (param === "e" || param === "ec" || (param.length >= 2 && "encodedcommand".startsWith(param))) {
+          const encoded = words[cursor + 1];
+          if (encoded != null && !stopsNotePromptScan(encoded)) {
+            structure.decodedTexts.push(decodePowerShellEncodedCommand(encoded) ?? UNREADABLE_ENCODED_COMMAND);
+          }
+          break;
+        }
+        if (param === "f" || (param.length >= 2 && "file".startsWith(param))) break;
+        if (POWERSHELL_VALUE_ALIASES.has(param) || (param.length >= 2 && POWERSHELL_VALUE_PARAMS.some((name) => name.startsWith(param)))) {
+          cursor += 1;
+        }
+      }
+    }
+  }
+  return structure;
+}
+
 function collectShellCommandPaths(command: string, out: string[]): void {
   const words = shellWords(command);
   const ignored = adeSlashCommandPromptIndexes(words);
+  const structure = shellCommandStructure(words);
+  for (const decoded of structure.decodedTexts) {
+    if (decoded === UNREADABLE_ENCODED_COMMAND) out.push(decoded);
+    else collectShellCommandPaths(decoded, out);
+  }
   for (let index = 0; index < words.length; index += 1) {
-    if (ignored.has(index)) continue;
+    if (ignored.has(index) || structure.switches.has(index)) continue;
     const word = words[index] ?? "";
+    if (structure.commandTexts.has(index)) collectShellCommandPaths(word, out);
     const token = trimShellToken(word);
     const flagValue = /^--?[A-Za-z0-9][A-Za-z0-9_-]*=(.+)$/.exec(token)?.[1];
     if (flagValue && looksLikePathToken(flagValue)) {
@@ -705,6 +870,9 @@ function pathGuardReason(args: {
     collectShellCommandPaths(args.value, candidates);
   }
   for (const candidate of candidates) {
+    if (candidate === UNREADABLE_ENCODED_COMMAND) {
+      return `${BRAND.NAME} could not read this encoded PowerShell command, so it cannot check the paths in it.`;
+    }
     if (process.platform !== "win32" && isWindowsAbsolutePath(candidate)) {
       return `Path is outside the active lane: ${candidate}`;
     }
@@ -747,7 +915,7 @@ function pathGuardReason(args: {
       || relUnderDataFolder.startsWith(".daex/secrets/")
       || isSecretReal
     ) {
-      return `Path is protected by DAEX: ${candidate}`;
+      return `Path is protected by ${BRAND.NAME}: ${candidate}`;
     }
   }
   return null;

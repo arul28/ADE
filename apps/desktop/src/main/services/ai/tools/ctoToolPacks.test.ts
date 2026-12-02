@@ -14,6 +14,7 @@ import { CTO_TOOL_PACK_NAMES, type CtoToolPack } from "./ctoToolPacks";
 function previewShapedDeps(overrides: Partial<CtoOperatorToolDeps> = {}): CtoOperatorToolDeps {
   return {
     currentSessionId: "preview",
+    logger: { warn: vi.fn() },
     defaultLaneId: "lane-1",
     resolveExecutionLane: vi.fn().mockResolvedValue("lane-1"),
     laneService: { list: vi.fn().mockResolvedValue([]), create: vi.fn() } as any,

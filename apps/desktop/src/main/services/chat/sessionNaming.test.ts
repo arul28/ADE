@@ -13,6 +13,7 @@ import {
   buildSessionMetadataSystemPrompt,
   clipFromEnd,
   extractLatestAssistantParagraphs,
+  hasModelControlMarkup,
   isProviderLevelNamingFailure,
   parseGeneratedSessionMetadata,
   runNamingAcrossProviders,
@@ -33,6 +34,22 @@ function modelsFor(...prefixes: string[]): ModelDescriptor[] {
 
 const OPENAI_MODELS = modelsFor("openai/");
 const ANTHROPIC_MODELS = modelsFor("anthropic/");
+
+describe("hasModelControlMarkup", () => {
+  // true: a model's raw output, never a title. false: words a person wrote.
+  it.each([
+    ["<｜tool▁call▁begin｜> AskQuestion", true],
+    ["<|im_start|>assistant", true],
+    ["[INST] fix the build [/INST]", true],
+    ["<tool_call>{\"name\":\"read\"}</tool_call>", true],
+    ["<invoke name=\"AskQuestion\">", true],
+    ["Fix the <Button> focus ring", false],
+    ["Compare a|b and c|d columns", false],
+    ["Fix flaky login test", false],
+  ])("%s -> %s", (raw, expected) => {
+    expect(hasModelControlMarkup(raw)).toBe(expected);
+  });
+});
 
 describe("isProviderLevelNamingFailure", () => {
   // true condemns the whole provider (the account or binary cannot run it);

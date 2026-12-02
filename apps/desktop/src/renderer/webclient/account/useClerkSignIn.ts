@@ -40,6 +40,14 @@ export type ClerkSignInSetup = {
    * id there.
    */
   landingUrl?: string;
+  /**
+   * Where a sign-up this card makes comes from, sent to Clerk as
+   * `unsafe_metadata` (`daex_signup_surface`, `daex_signup_source`,
+   * `daex_signup_entry`). Only a
+   * suggestion: the account server's Clerk webhook keeps a value only when it
+   * is on its own closed list (`signupOrigin` in signupAnalytics.ts).
+   */
+  signupOrigin?: { surface: "web_client" | "desktop" | "cli"; source?: string | null; entry?: string | null };
 };
 
 export type ClerkSignInStep =
@@ -101,6 +109,25 @@ function emailCodeFactor(signIn: ClerkSignIn): string | null {
     ?.emailAddressId ?? null;
 }
 
+/** The sign-up's `unsafe_metadata` param (a JSON string, as clerk-js sends it), or nothing. */
+function signupMetadataParam(origin: ClerkSignInSetup["signupOrigin"]): { unsafe_metadata?: string } {
+  if (!origin) return {};
+  return {
+    unsafe_metadata: JSON.stringify({
+      daex_signup_surface: origin.surface,
+      ...(origin.source ? { daex_signup_source: origin.source } : {}),
+      ...(origin.entry ? { daex_signup_entry: origin.entry } : {}),
+    }),
+  };
+}
+
+/** Clerk refused the metadata param itself: the sign-up goes on without it. */
+function refusedMetadataParam(cause: unknown): boolean {
+  return cause instanceof ClerkApiError
+    && (cause.code === "form_param_unknown" || cause.code === "form_param_format_invalid" || cause.code === "form_param_value_invalid")
+    && JSON.stringify(cause.meta).includes("unsafe_metadata");
+}
+
 export function useClerkSignIn(setup: ClerkSignInSetup) {
   const api = useMemo(() => new ClerkFrontendApi({ fapiBase: setup.fapiBase }), [setup.fapiBase]);
   const [step, setStep] = useState<ClerkSignInStep>({ kind: "loading" });
@@ -113,6 +140,18 @@ export function useClerkSignIn(setup: ClerkSignInSetup) {
   const setupRef = useRef(setup);
   setupRef.current = setup;
   const finishedRef = useRef(false);
+
+  /** A sign-up with where it came from; never lost to that metadata. */
+  const createSignUp = useCallback(async (params: Record<string, string | boolean | undefined>) => {
+    const metadata = signupMetadataParam(setupRef.current.signupOrigin);
+    if (!metadata.unsafe_metadata) return await api.createSignUp(params);
+    try {
+      return await api.createSignUp({ ...params, ...metadata });
+    } catch (cause) {
+      if (!refusedMetadataParam(cause)) throw cause;
+      return await api.createSignUp(params);
+    }
+  }, [api]);
 
   /**
    * A step this card does not show (a second factor): the card's one button
@@ -165,7 +204,7 @@ export function useClerkSignIn(setup: ClerkSignInSetup) {
       const captcha = signUpNeedsCaptcha(env, { captchaBypass: client.captchaBypass, oauthStrategy: strategy })
         ? await runClerkCaptcha(env)
         : {};
-      const created = await api.createSignUp({ transfer: true, ...LEGAL_ACCEPTED, ...captcha });
+      const created = await createSignUp({ transfer: true, ...LEGAL_ACCEPTED, ...captcha });
       if (created.status === "complete" && created.createdSessionId) return finish(created.createdSessionId);
       reportSignUpIncomplete(created, "oauth");
       throw new ClerkApiError({
@@ -179,7 +218,7 @@ export function useClerkSignIn(setup: ClerkSignInSetup) {
     const session = activeClerkSession(client);
     if (!failure && session) return finish(session.id);
     throw new ClerkApiError({ code: "oauth_incomplete", message: failure ?? "Sign-in didn't complete. Try again.", status: 200 });
-  }, [api, finish, handToHostedPage]);
+  }, [api, createSignUp, finish, handToHostedPage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -285,9 +324,9 @@ export function useClerkSignIn(setup: ClerkSignInSetup) {
 
   const startSignUp = useCallback(async (email: string): Promise<ClerkSignUp> => {
     const captcha = needsCaptcha(null) && environment ? await runClerkCaptcha(environment) : {};
-    const created = await api.createSignUp({ email_address: email, ...LEGAL_ACCEPTED, ...captcha });
+    const created = await createSignUp({ email_address: email, ...LEGAL_ACCEPTED, ...captcha });
     return await api.prepareSignUpEmailCode(created.id);
-  }, [api, environment, needsCaptcha]);
+  }, [api, createSignUp, environment, needsCaptcha]);
 
   const submitEmail = useCallback((rawEmail: string) => run("email", async () => {
     const email = rawEmail.trim();

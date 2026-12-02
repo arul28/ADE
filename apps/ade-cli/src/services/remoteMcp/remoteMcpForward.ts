@@ -17,7 +17,7 @@ import {
   isTimeoutError,
   REMOTE_MCP_CALL_ID_HEADER,
 } from "./remoteMcpHttp";
-import { findTypedTool } from "./remoteMcpTools";
+import { findTypedTool, MACHINES_TOOL_NAME } from "./remoteMcpTools";
 
 /**
  * The account's computers as ADE MCP sees them, and sending a tool call on to
@@ -55,6 +55,9 @@ export type RemoteMcpCallContext = {
   accountMount: boolean;
 };
 
+/** A call the HTTP layer said nothing about: no bearer to forward, not forwarded, the per-machine address. */
+export const NO_CALL_CONTEXT: RemoteMcpCallContext = { bearer: null, via: null, protocolVersion: null, accountMount: false };
+
 type RemoteMcpMachineRef = { key: string; name: string };
 
 export type RemoteMcpRosterMachine = RemoteMcpMachine & {
@@ -77,16 +80,26 @@ export type RemoteMcpMachineRouter = {
   resolve(selector: string): Promise<RemoteMcpResolvedMachine>;
   /** Why a computer cannot take a call now, as a sentence; null when it can. */
   unavailableReason(machine: RemoteMcpRosterMachine): string | null;
+  /**
+   * Sends a call to another computer. `signal` aborts when the app cancels
+   * the call: the wait ends and the cancel is sent on, so that computer stops
+   * the run too.
+   */
   forward(
     machine: RemoteMcpRosterMachine,
     call: { name: string; arguments: Record<string, unknown> },
     context: RemoteMcpCallContext,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<RemoteMcpToolResult>;
 };
 
 export type RemoteMcpDirectoryMachine = { machineKey: string; name: string | null; online: boolean; lastSeenAt?: number | null };
 
+/** How long passing a cancel on to another computer may take. */
+const CANCEL_SEND_TIMEOUT_MS = 5_000;
+/** What a call the app cancelled answers (the app no longer reads it) and logs. */
+export const CANCELLED_TEXT = "The app cancelled this call, so DAEX stopped it.";
 /** How long a directory read is reused; Settings and machines_list both read it. */
 const DIRECTORY_TTL_MS = 15_000;
 const DIRECTORY_FAILURE_TTL_MS = 5_000;
@@ -352,44 +365,65 @@ export function createRemoteMcpMachineRouter(deps: {
     return `${notServingSentence(machine.name, machine.notServingReason ?? "relay_disconnected")}${lastSeen}`;
   };
 
-  const forward: RemoteMcpMachineRouter["forward"] = async (machine, call, context, timeoutMs) => {
+  const forward: RemoteMcpMachineRouter["forward"] = async (machine, call, context, timeoutMs, signal) => {
     const relay = deps.relayUrl()?.replace(/\/+$/, "");
     if (!relay) return toolError(`This machine has no relay address yet, so it can't reach ${machine.name}.`);
     if (!context.bearer) return toolError(`This call has no token to send on to ${machine.name}.`);
     if (!machine.endpointKey) return toolError(unavailableReason(machine) ?? `${machine.name} can't take calls.`);
+    if (signal?.aborted) return toolError(CANCELLED_TEXT);
     // A read-only typed tool may be sent twice; anything else is tried again
     // only when the first try never left this computer, and goes out on a
     // connection of its own.
     const typed = findTypedTool(call.name);
     const retryAfterSend = typed !== null && !typed.write;
+    const url = `${relay}/m/${machine.endpointKey}/mcp`;
+    // The same id on a retry, so a target that knows it runs the call once. It
+    // is the request's JSON-RPC id too, so a cancel can name the call there.
+    const callId = randomUUID();
+    const headers = {
+      authorization: `Bearer ${context.bearer}`,
+      "content-type": "application/json",
+      accept: "application/json",
+      "mcp-protocol-version": context.protocolVersion || REMOTE_MCP_DEFAULT_PROTOCOL_VERSION,
+      // Cloudflare's bot check refuses some default library agents (error 1010).
+      "user-agent": `DAEX/${remoteMcpAdeVersion()} (DAEX MCP forward)`,
+      [REMOTE_MCP_VIA_HEADER]: encodeViaHeader(thisMachine().name),
+    };
+    // The app cancelled: tell the other computer, so it stops the run and
+    // frees its slot. Sent once, never retried; an older DAEX there ignores it.
+    const sendCancel = (): void => {
+      void (deps.fetchImpl ?? fetch)(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: callId, reason: "The app cancelled the call." } }),
+        signal: AbortSignal.timeout(CANCEL_SEND_TIMEOUT_MS),
+      }).then((answer) => answer.body?.cancel()).catch((error: unknown) => {
+        deps.logger?.warn?.("remote_mcp.forward_cancel_failed", { machine: machine.machineKey, error: getErrorMessage(error) });
+      });
+    };
+    signal?.addEventListener("abort", sendCancel, { once: true });
     let response: Response;
     let body: string;
     try {
       // A read may reuse a pooled connection (and is retried); a write gets a
       // fresh one, so a socket the relay closed while idle can't fail it.
       const fetchImpl = deps.fetchImpl ?? (retryAfterSend ? fetch : fetchOnFreshConnection);
-      response = await fetchThroughRelayWithRetry(fetchImpl, `${relay}/m/${machine.endpointKey}/mcp`, {
+      response = await fetchThroughRelayWithRetry(fetchImpl, url, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${context.bearer}`,
-          "content-type": "application/json",
-          accept: "application/json",
-          "mcp-protocol-version": context.protocolVersion || REMOTE_MCP_DEFAULT_PROTOCOL_VERSION,
-          // Cloudflare's bot check refuses some default library agents (error 1010).
-          "user-agent": `DAEX/${remoteMcpAdeVersion()} (DAEX MCP forward)`,
-          [REMOTE_MCP_VIA_HEADER]: encodeViaHeader(thisMachine().name),
-          // The same id on a retry, so a target that knows it runs the call once.
-          [REMOTE_MCP_CALL_ID_HEADER]: randomUUID(),
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call }),
-      }, timeoutMs, { retryAfterSend });
+        headers: { ...headers, [REMOTE_MCP_CALL_ID_HEADER]: callId },
+        body: JSON.stringify({ jsonrpc: "2.0", id: callId, method: "tools/call", params: call }),
+      }, timeoutMs, { retryAfterSend, ...(signal ? { cancel: signal } : {}) });
       body = await response.text();
     } catch (error) {
+      if (signal?.aborted) return toolError(CANCELLED_TEXT);
       if (isTimeoutError(error)) {
         return toolError(`${machine.name} didn't answer within ${Math.round(timeoutMs / 1000)}s. It may still be running the call.`);
       }
       deps.logger?.warn?.("remote_mcp.forward_failed", { machine: machine.machineKey, error: getErrorMessage(error) });
       return toolError(describeNetworkError(error, machine.name));
+    } finally {
+      // Answered (or failed) first: a later cancel has nothing left to stop there.
+      signal?.removeEventListener("abort", sendCancel);
     }
     let parsed: Record<string, unknown> | null = null;
     try {
@@ -453,5 +487,66 @@ export function withMachineLabel(result: RemoteMcpToolResult, machine: RemoteMcp
     ...(result.structuredContent && typeof result.structuredContent === "object"
       ? { structuredContent: { ...result.structuredContent, machine: machineRef } }
       : {}),
+  };
+}
+
+/**
+ * This machine's own row of a run on every machine, held to the same budget as
+ * a forwarded one: past it, the row says what the forwarder says for a machine
+ * that did not answer, and the run goes on to finish (and free its slot) on its
+ * own. The timer is cleared when the run answers first and never keeps the
+ * process alive.
+ */
+export async function withinDeadline(run: Promise<RemoteMcpToolResult>, timeoutMs: number, machineName: string): Promise<RemoteMcpToolResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<RemoteMcpToolResult>((resolve) => {
+    timer = setTimeout(
+      () => resolve(toolError(`${machineName} didn't answer within ${Math.round(timeoutMs / 1000)}s. It may still be running the call.`)),
+      timeoutMs,
+    );
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([run, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function machinesToolDefinition() {
+  return {
+    name: MACHINES_TOOL_NAME,
+    title: "List machines",
+    description: "The machines on this DAEX account: online, serving or why not, and which one answers.",
+    inputSchema: { type: "object", properties: {} as Record<string, unknown> },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  };
+}
+
+/** machines_list's answer: every machine of the account, its state, and which one answers. */
+export function machinesListAnswer(roster: readonly RemoteMcpRosterMachine[]): RemoteMcpToolResult {
+  const machines = roster.map((machine) => ({
+    name: machine.name,
+    key: machine.machineKey,
+    ...(machine.hostname ? { hostname: machine.hostname } : {}),
+    online: machine.online,
+    included: machine.included,
+    // null: its ADE never reported, so whether it serves is unknown.
+    serving: servingStateKnown(machine) ? machine.serving : null,
+    notServingReason: machine.notServingReason,
+    reportedAt: machine.reportedAt,
+    lastSeenAt: machine.lastSeenAt ?? null,
+    supported: machine.supported,
+    isThisMachine: machine.isThisMachine,
+  }));
+  const describe = (machine: RemoteMcpRosterMachine) => [
+    machine.isThisMachine ? `${machine.name} (answering)` : machine.name,
+    machine.online === null ? "online unknown" : machine.online ? "online" : "offline",
+    rosterStateWords(machine),
+  ].join(" · ");
+  return {
+    content: [{ type: "text", text: roster.map(describe).join("\n") || "No machines found." }],
+    structuredContent: { view: MACHINES_TOOL_NAME, machines },
+    isError: false,
   };
 }

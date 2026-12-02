@@ -224,7 +224,7 @@ describe("isAllowedAdeAction", () => {
     const CALLED_BY_STRING = [
       // src/preload/preload.ts
       "approveToolUse", "archiveSession", "cancelDispatchedSteer", "cancelScheduledWork",
-      "cancelSteer", "clearCodexGoal", "copyTempAttachment", "createDraft",
+      "cancelSteer", "clearCodexGoal", "clearGoal", "copyTempAttachment", "createDraft",
       "createScheduledWork", "createSession", "deleteDraft", "deleteSession",
       "dispatchSteer", "editSteer", "ensureCtoSession", "fileSearch",
       "generateAutoLaneIdentity", "getAvailableModels", "getChatEventHistory",
@@ -242,6 +242,7 @@ describe("isAllowedAdeAction", () => {
       "resolveSmartLinkPreview", "resolveSourceFavicons", "resolveUnprocessedMessage", "respondToInput",
       "restoreCancelledQueue", "rewindFiles", "saveTempAttachment", "sendMessage",
       "setClaudeOutputStyle", "setCodexGoal", "setCodexGoalStatus", "setParallelLaunchState",
+      "setGoal", "editGoal", "pauseGoal", "resumeGoal",
       "setScheduledWorkPaused", "steer", "stopTask", "suggestLaneNameFromPrompt",
       "terminateCodexBackgroundTerminal", "unarchiveSession", "updateSession",
       "validateCrossMachineSource", "warmupModel",

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { WarningCircle } from "@phosphor-icons/react";
 import type { ChatErrorPresentation } from "../../../shared/chatErrorPresentation";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -32,8 +33,12 @@ export function TurnFailureLine({
   disabled: boolean;
   /** Resolves to an error message when the retry could not start. */
   onRetry?: () => Promise<string | null>;
-  /** The one step that fixes this failure (unlocking ADE Free Models), as a quiet link before Retry. */
-  action?: { label: string; onClick: () => void };
+  /**
+   * The one step that fixes this failure (unlocking ADE Free Models), as a
+   * quiet link before Retry. `to` opens a page of the app instead (the spend
+   * cap's settings).
+   */
+  action?: { label: string; onClick: () => void } | { label: string; to: string };
 }) {
   const [retryPending, setRetryPending] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -66,7 +71,9 @@ export function TurnFailureLine({
         {repeatCount > 1 ? (
           <span className="tabular-nums text-fg/40" title={`Failed the same way ${repeatCount} times`}>×{repeatCount}</span>
         ) : null}
-        {action ? (
+        {action && "to" in action ? (
+          <AppLink to={action.to} label={action.label} />
+        ) : action ? (
           <button type="button" className={LINK_CLASS} onClick={action.onClick}>
             {action.label}
           </button>
@@ -98,5 +105,20 @@ export function TurnFailureLine({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** A link to a page of the app; nothing outside the app's router (a test, a detached view). */
+function AppLink({ to, label }: { to: string; label: string }) {
+  if (!useInRouterContext()) return null;
+  return <AppLinkButton to={to} label={label} />;
+}
+
+function AppLinkButton({ to, label }: { to: string; label: string }) {
+  const navigate = useNavigate();
+  return (
+    <button type="button" className={LINK_CLASS} onClick={() => navigate(to)}>
+      {label}
+    </button>
   );
 }

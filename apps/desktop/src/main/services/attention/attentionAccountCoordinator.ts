@@ -36,6 +36,7 @@ type AccountAttentionClient = Pick<
   | "setAttentionSessionMuted"
   | "listAttentionDevices"
   | "putAttentionDevicePreferences"
+  | "renameAttentionDevice"
   | "putAttentionProjectPreferences"
 >> & {
   /**
@@ -959,6 +960,34 @@ export class AttentionAccountCoordinator {
         partial as AttentionScopePatch,
       ),
     );
+  }
+
+  /**
+   * Name one phone on the account, or clear its name with `null`. Account data
+   * on the relay, so no pin: every machine, the web client and the phone read
+   * the same name. Returns the name the relay stored (it cleans it).
+   */
+  async renameDevice(
+    deviceId: unknown,
+    customName: unknown,
+    expectedAccountOwnerId: unknown,
+  ): Promise<{ customName: string | null }> {
+    const normalizedDeviceId = typeof deviceId === "string" ? deviceId.trim() : "";
+    if (!normalizedDeviceId || (customName !== null && typeof customName !== "string")) {
+      throw new Error("A valid phone name is required.");
+    }
+    const accountOwnerId = this.requireCurrentAccountOwner(expectedAccountOwnerId);
+    if (!this.options.accountAttentionClient?.renameAttentionDevice) {
+      throw accountActivityNotReadyError();
+    }
+    const result = await this.options.accountAttentionClient.renameAttentionDevice(
+      accountOwnerId,
+      normalizedDeviceId,
+      customName,
+    );
+    this.observePreferences(accountOwnerId, result.preferences);
+    this.requireCurrentAccountOwner(accountOwnerId);
+    return { customName: result.customName };
   }
 
   /**

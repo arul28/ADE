@@ -1,5 +1,6 @@
 import {
   AgentChatEventEnvelope,
+  codexAppServerSpawns,
   createAgentChatService,
   createService,
   fs,
@@ -24,11 +25,9 @@ function codexTurnStartText(payload: Record<string, unknown> | undefined): strin
   return params?.input?.map((item) => typeof item.text === "string" ? item.text : "").join("\n") ?? "";
 }
 
+/** The `spawn` calls that started a Codex app-server, read the same way on Windows' `cmd.exe` launch. */
 function codexAppServerSpawnIndexes(): number[] {
-  return vi.mocked(spawn).mock.calls.flatMap((call, index) => {
-    const args = call[1] as unknown;
-    return Array.isArray(args) && args.includes("app-server") ? [index] : [];
-  });
+  return codexAppServerSpawns().map((program) => program.callIndex);
 }
 
 describe("createAgentChatService", () => {
@@ -200,8 +199,8 @@ describe("createAgentChatService", () => {
         onEvent: (event: AgentChatEventEnvelope) => {
           events.push({
             type: event.event.type,
-            tool: "tool" in event.event ? event.event.tool : undefined,
-            itemId: "itemId" in event.event ? event.event.itemId : undefined,
+            tool: "tool" in event.event ? event.event.tool ?? undefined : undefined,
+            itemId: "itemId" in event.event ? event.event.itemId ?? undefined : undefined,
           });
         },
       });

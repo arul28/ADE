@@ -1,0 +1,98 @@
+---
+title: "Run Claude Code in the cloud for free"
+description: "Run Claude Code on a free cloud computer with DAEX: sign in on the web, connect your Claude plan, start a cloud lane and close your laptop."
+canonical: "https://ade-app.dev/docs/guides/claude-code-in-the-cloud-free"
+icon: "cloud"
+---
+
+Running Claude Code in the cloud means the agent works on a computer that isn't yours: it clones your repository, edits files, runs commands and tests there, and keeps going when your laptop is closed. With DAEX you get that for free. Sign in at [app.ade-app.dev](https://app.ade-app.dev), connect GitHub and your Claude plan, and start a lane on **DAEX Cloud**. Each cloud lane gets its own Linux computer, and the Small size has no time limit (on the Free plan it stays free while sponsored cards show; see [what is free](#what-is-free)). You don't need to install anything.
+
+## What you need
+
+- A DAEX account. Sign in on the web or the iPhone app; no desktop install is needed.
+- A GitHub repository. DAEX Cloud clones it from GitHub, so the cloud computer starts from what you pushed.
+- A Claude plan (Pro or Max) or an Anthropic API key. DAEX runs Claude Code with your own sign-in; it doesn't resell model usage.
+
+## Start Claude Code on DAEX Cloud
+
+<Steps>
+  <Step title="Sign in on the web">
+    Open [app.ade-app.dev](https://app.ade-app.dev) and sign in. Your account already has DAEX Cloud: it shows in every machine list and every **Run on** menu, with nothing to set up.
+  </Step>
+  <Step title="Connect GitHub and pick a repository">
+    Connect GitHub when DAEX asks, then open the repository you want Claude to work on.
+  </Step>
+  <Step title="Start a chat and pick Claude">
+    Start a new chat. Under **Run on**, pick **DAEX Cloud** and leave the size on **Small**. In the model picker, pick a Claude model.
+  </Step>
+  <Step title="Send the task">
+    Write what you want done and send it. DAEX makes a computer for this lane, joins it to your account, clones the repository and starts Claude Code there. The chat shows each step.
+  </Step>
+  <Step title="Sign in to Claude once">
+    The first time, the chat's setup card asks you to sign in to Claude: open the link, approve with your Claude account, and paste back the code Claude shows. DAEX keeps that sign-in in your account, so later cloud lanes use your Claude plan without asking again.
+  </Step>
+</Steps>
+
+<Frame caption="A new chat with Claude Opus 5.5, set to run on DAEX Cloud in a new lane on a Small computer.">
+  <img src="/media/current/composer-cloud.jpg" alt="The DAEX composer with Claude Opus 5.5, Run on set to DAEX Cloud, Auto-create lane and size Small" />
+</Frame>
+
+<Tip>
+Sign-ins you already have on your own computers reach DAEX Cloud too, in about a minute. If you use an Anthropic API key in the desktop app, it follows your account to DAEX Cloud. See [Connect a provider](/getting-started/connect-provider).
+</Tip>
+
+## Close your laptop
+
+Once the chat shows Claude working, you can close the tab or the laptop. The lane, its chat and its terminals live on the cloud computer, not on your machine, so the turn keeps running. Come back on the web or the iPhone app to read the transcript, answer a question or send the next message.
+
+When nothing is running, the computer goes to sleep on its own. Reading the chat never wakes it; sending a message does, and DAEX holds your message until the computer is up. The full rules are in [Run coding agents with your laptop closed](/guides/run-coding-agents-with-laptop-closed).
+
+<Note>
+If Claude stops to ask for approval, it waits for you. Pick a permission mode that fits how much you want to check while you're away. See [Permissions](/configuration/permissions).
+</Note>
+
+## What is free
+
+As of December 2026:
+
+- **Small computers have no time limit.** Small is 2 CPUs and 4 GB of memory, enough for most coding work. On a paid plan, Small never uses credits.
+- **On the Free plan**, Small uses no credits while sponsored cards show in your DAEX Cloud chats. DAEX offers sponsored cards in the US, Canada, the UK and Australia. Otherwise Small uses 5 credits an hour from the plan's monthly credits.
+- **The Free plan has up to 2 cloud computers**, one per cloud lane, asleep or not. Bigger sizes (for an Android emulator or a heavy build) use credits.
+- **Monthly credits on Free** need a connected GitHub account at least 30 days old, or a card saved with no charge.
+- Small computers are for your own work and fall under fair use.
+
+<Frame caption="The size menu: Small has no time limit; the bigger sizes are full computers for Docker and Android.">
+  <img src="/media/current/composer-cloud-size.jpg" alt="The size menu for a new DAEX Cloud computer: Small unlimited, Medium, Large and X-Large" />
+</Frame>
+
+The Claude side is your own plan or key: DAEX doesn't add a charge for running Claude Code. Plans, credits and sizes: [Pricing](/cloud/pricing).
+
+## Chat or CLI
+
+DAEX runs Claude Code two ways on a cloud lane, and both use the same sign-in:
+
+- **Chat:** DAEX drives Claude Code through the Claude Agent SDK. You get a typed transcript with tool calls, diffs, subagents and approval cards, on the desktop, the web and the phone.
+- **CLI:** the real `claude` program in a DAEX terminal on the cloud computer, if you prefer Claude Code's own screen. A CLI session on a new cloud lane starts from the app.
+
+See [Claude Code in DAEX](/ai-tools/claude-code) for permission modes and what DAEX handles for you.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="DAEX Cloud" icon="cloud" href="/cloud/overview">
+    How cloud lanes, sleep and credits work.
+  </Card>
+  <Card title="Claude Code" icon="robot" href="/ai-tools/claude-code">
+    Permission modes, transcripts and where Claude runs.
+  </Card>
+  <Card title="Connect a provider" icon="key" href="/getting-started/connect-provider">
+    Add Claude, Codex or any of the 13 agents.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    From sign-in to your first merged change.
+  </Card>
+</CardGroup>
+
+<Card title="Sign in to DAEX and start a cloud lane" icon="arrow-right-to-bracket" href="https://app.ade-app.dev" horizontal>
+  Free, no install. Open app.ade-app.dev, connect GitHub and run Claude Code on DAEX Cloud.
+</Card>

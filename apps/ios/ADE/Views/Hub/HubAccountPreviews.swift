@@ -9,7 +9,9 @@ import SwiftUI
 // computer), `offline-computers` (the account's computers are all offline),
 // `empty` (no projects, no computer), `loading`, `cant-load` (first start
 // offline), `saved` (a read failed, the saved list shows), `real-shape` (20
-// projects on 5 computers, 3 of them offline; see `realShape`).
+// projects on 5 computers, 3 of them offline; see `realShape`), `cloud`
+// (`zero-computers` with a Pro DAEX Cloud account and its model list, so the
+// composer starts on DAEX Cloud with the computer in its destination pill).
 //
 // `-adeLiveAccountFixture <state>` seeds the same states into the normal app
 // (live pairing and sync, no Clerk), for a paired dev test machine. Like every
@@ -118,6 +120,10 @@ enum HubAccountPreviewData {
       AccountService.shared.seedPreviewMachines(machines(online: false))
       store.seedPreview(projects: projects, display: display, phase: .offline, lastSuccessAt: Date().addingTimeInterval(-3_600))
     default:
+      if state == "cloud" {
+        _ = CloudPreviews.view("duo-cloud-v3-pro-on-sizes-mac")
+        AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.catalog, catalogError: nil, entries: [])
+      }
       AccountService.shared.seedPreviewMachines([])
       store.seedPreview(
         projects: projects.map { project in

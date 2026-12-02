@@ -25,6 +25,15 @@ enum WorkFreeModelBadge: String, Equatable {
     case .adSupported: return "Ad-supported"
     }
   }
+
+  /// The tag's text when a narrow row has no room for `label`: the model's
+  /// name comes first, so the tag gives way before the name is cut.
+  var shortLabel: String {
+    switch self {
+    case .free: return "Free"
+    case .adSupported: return "Ads"
+    }
+  }
 }
 
 /// One model's place on the Free page.
@@ -85,6 +94,23 @@ func workIsAdeFreeModel(_ modelId: String?) -> Bool {
   workAdeFreeModel(modelId: modelId) != nil
 }
 
+/// A chat that reports to a parent chat (`chatReportsToParent`): stored
+/// `subagent` with a parent. It never runs an ADE Free Model (the brain
+/// refuses its turns), so it sends no "seen" report and shows no card. A chat
+/// of its own (no parent, or a parent it stopped reporting to) does both.
+func workChatReportsToParent(spawnKind: AgentChatSpawnKind?, parentSessionId: String?) -> Bool {
+  guard spawnKind == .subagent else { return false }
+  return !(parentSessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+/// `ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE`, in fewer words for a phone alert.
+let workAdeFreeModelsReportingChatMessage =
+  "A \(Brand.name) Free Model runs only in a chat of its own. Take this chat over, or start a new chat."
+/// `ADE_FREE_MODELS_REPORTING_CHANGE_SHORT`: the reason under a grey "Report back" on a chat that runs one.
+let workAdeFreeModelsReportBackBlockedLine = "Not with a free model"
+/// `ADE_FREE_MODELS_REPORTING_ROW_LINE`: the picker's line on their rows in such a chat.
+let workAdeFreeModelsReportingRowLine = "Only in a chat of its own"
+
 /// A free model that shows sponsored cards in its chats: never picked for a
 /// person who did not choose it (`isAdSupportedFreeModelId`).
 func workIsAdSupportedFreeModel(_ modelId: String) -> Bool {
@@ -123,6 +149,68 @@ func workPickFreeDefaultModelId(freeModelIds: [String], preferred: [String]) -> 
   let candidates = freeModelIds.filter { !workIsAdSupportedFreeModel($0) }
   for id in preferred where candidates.contains(id) { return id }
   return candidates.first
+}
+
+/// OpenCode Zen's free model a new chat starts on when nothing else is
+/// preferred (`FREE_MODEL_FALLBACK_DEFAULT_ID` in `shared/modelRegistry.ts`).
+let workFreeModelFallbackDefaultId = "opencode/opencode/big-pickle"
+
+/// What the account has to run a chat with on DAEX Cloud (`CloudSignInFacts`
+/// in `shared/freeModels.ts`): DAEX Cloud's sign-ins not all switched off, a
+/// saved DAEX Cloud key, a Claude pass, a carried sign-in that reaches DAEX Cloud.
+struct WorkCloudSignInFacts: Equatable {
+  let signInsEnabled: Bool
+  let savedKey: Bool
+  let claudePass: Bool
+  let signInOn: Bool
+
+  /// From `GET /cloud/sign-ins` (`cloudSignInFactsOfSignIns`). Nil when not
+  /// known (not read, the vault didn't answer, or a server that leaves
+  /// `carried` out). A server that leaves `carriedOn` out reads every carried
+  /// sign-in as on: the safe side.
+  init?(_ signIns: CloudAccountSignIns?) {
+    guard let signIns, !signIns.unknown, !signIns.carried.isEmpty else { return nil }
+    signInsEnabled = signIns.carriedOn?.enabled ?? true
+    savedKey = signIns.signIns.contains(where: { $0.saved })
+    claudePass = signIns.claudePasses > 0
+    signInOn = (signIns.carriedOn?.providers ?? signIns.carried).values.contains(true)
+  }
+}
+
+/// Whether the account has nothing a DAEX Cloud computer could run a chat
+/// with (`cloudNothingSignedIn` in `shared/freeModels.ts`). Nil when not known,
+/// or when DAEX Cloud's sign-ins are switched off. Only `true` starts a new
+/// DAEX Cloud chat on a free model.
+func workCloudNothingSignedIn(_ facts: WorkCloudSignInFacts?) -> Bool? {
+  guard let facts, facts.signInsEnabled else { return nil }
+  return !facts.savedKey && !facts.claudePass && !facts.signInOn
+}
+
+/// The free model a new DAEX Cloud chat starts on when the account has
+/// nothing to run one with there, or nil (`cloudChatFreeDefaultModelId` in
+/// `shared/freeModels.ts`): the first DAEX Free Model DAEX Cloud lists while
+/// they run for this person and they have not said no (the first message
+/// asks, in `submitOnCloud`), else OpenCode Zen's (`workZenFreeDefaultModelId`).
+func workCloudFreeDefaultModelId(freeModels: CloudFreeModelsState?, listedModelIds: [String]) -> String? {
+  if let freeModels, freeModels.available, freeModels.locked == nil,
+     freeModels.throttle != CloudFreeModelsState.paused,
+     freeModels.consent != CloudSponsoredState.declined {
+    for model in workAdeFreeModels {
+      if let id = listedModelIds.first(where: { workAdeFreeModel(modelId: $0)?.alias == model.alias }) { return id }
+    }
+  }
+  return workZenFreeDefaultModelId(listedModelIds: listedModelIds)
+}
+
+/// OpenCode Zen's free model of `listedModelIds` a new chat starts on
+/// (`zenFreeDefaultModelId` in `shared/freeModels.ts`), nil when none is
+/// listed. The phone has no copy of the model manifest's `defaults.free`, so
+/// it prefers Big Pickle (`FREE_MODEL_FALLBACK_DEFAULT_ID`), else the first listed.
+func workZenFreeDefaultModelId(listedModelIds: [String]) -> String? {
+  workPickFreeDefaultModelId(
+    freeModelIds: listedModelIds.filter { workIsFreeModel($0) },
+    preferred: [workFreeModelFallbackDefaultId]
+  )
 }
 
 /// Search finds a free model by its badge ("free") and its source ("zen").
@@ -603,21 +691,38 @@ struct WorkModelNameWithFreeBadge<Name: View>: View {
   }
 
   var body: some View {
+    if let modelId, let badge = workFreeModelEntry(modelId: modelId)?.badge {
+      if badge.shortLabel == badge.label {
+        row(badge: badge, short: false)
+      } else {
+        // The whole name first: a row with no room for the full tag gets the
+        // short one, and the name is cut only when even that leaves no room.
+        ViewThatFits(in: .horizontal) {
+          row(badge: badge, short: false)
+          row(badge: badge, short: true)
+        }
+      }
+    } else {
+      HStack(spacing: 6) { name }
+    }
+  }
+
+  private func row(badge: WorkFreeModelBadge, short: Bool) -> some View {
     HStack(spacing: 6) {
       name
-      if let modelId, let entry = workFreeModelEntry(modelId: modelId) {
-        WorkFreeModelBadgeTag(badge: entry.badge)
-      }
+      WorkFreeModelBadgeTag(badge: badge, short: short)
     }
   }
 }
 
 /// The small tag beside a free model's name, wherever the model shows.
+/// `short` draws the narrow-row text; the spoken label stays the full one.
 struct WorkFreeModelBadgeTag: View {
   let badge: WorkFreeModelBadge
+  var short = false
 
   var body: some View {
-    ADEKitTag(text: badge.label, tone: badge == .free ? .ok : .neutral, keepsCase: true)
+    ADEKitTag(text: short ? badge.shortLabel : badge.label, tone: badge == .free ? .ok : .neutral, keepsCase: true)
       .accessibilityLabel(badge.label)
   }
 }
@@ -741,12 +846,15 @@ struct WorkFreeModelsSetupPane: View {
 /// The one-time sheet before a person's first ADE Free Model: they are free
 /// because each chat that uses one shows sponsored cards, and what Gravity
 /// receives. Agree saves the account's yes (`PUT /cloud/free-models/consent`),
-/// on every device at once; Not now picks nothing.
+/// on every device at once; Not now picks nothing (and saves the no when
+/// `onDecline` is set: the first message of a DAEX Cloud chat).
 struct WorkFreeModelsConsentSheet: View {
   let modelName: String
   /// Saves the yes: nil when it worked, else the sentence to show.
   let onAgree: @MainActor () async -> String?
   let onNotNow: () -> Void
+  /// Saves the no instead of only closing: nil when it worked, else the sentence to show.
+  var onDecline: (@MainActor () async -> String?)? = nil
   @State private var busy = false
   @State private var error: String?
 
@@ -783,7 +891,7 @@ struct WorkFreeModelsConsentSheet: View {
         HStack(spacing: 8) {
           WorkSponsoredCTA(title: "Agree", primary: true) { agree() }
             .disabled(busy)
-          WorkSponsoredCTA(title: "Not now") { onNotNow() }
+          WorkSponsoredCTA(title: "Not now") { notNow() }
             .disabled(busy)
         }
       }
@@ -822,6 +930,17 @@ struct WorkFreeModelsConsentSheet: View {
       busy = false
     }
   }
+
+  private func notNow() {
+    guard let onDecline else { return onNotNow() }
+    guard !busy else { return }
+    busy = true
+    error = nil
+    Task { @MainActor in
+      error = await onDecline()
+      busy = false
+    }
+  }
 }
 
 /// The one sheet an ADE Free Model opens before it's picked. It reads the
@@ -838,6 +957,8 @@ struct WorkFreeModelsGateSheet: View {
   /// Unlocked, and the person already agreed: pick the model.
   let onReady: () -> Void
   let onClose: () -> Void
+  /// Not now saves the no (`WorkFreeModelsConsentSheet.onDecline`); nil only closes.
+  var onDecline: (@MainActor () async -> String?)? = nil
   @ObservedObject private var accountStore = AccountCloudStore.shared
 
   private enum Phase: Equatable {
@@ -869,7 +990,7 @@ struct WorkFreeModelsGateSheet: View {
       case .locked(let lock):
         WorkFreeModelsLockSheet(lock: lock, modelName: modelName, onDone: onClose)
       case .consent:
-        WorkFreeModelsConsentSheet(modelName: modelName, onAgree: onAgree, onNotNow: onClose)
+        WorkFreeModelsConsentSheet(modelName: modelName, onAgree: onAgree, onNotNow: onClose, onDecline: onDecline)
       case .ready, .gone:
         ProgressView()
           .controlSize(.small)
@@ -1045,4 +1166,75 @@ func workFreeModelsProgressText(received: Double?, total: Double?) -> String? {
   whole.countStyle = .file
   whole.allowedUnits = [.useMB]
   return "\(part.string(fromByteCount: Int64(received))) of \(whole.string(fromByteCount: Int64(total)))"
+}
+
+/// The DAEX Free Models sheet a DAEX Cloud send opened (`submitOnCloud`),
+/// waiting for its answer: "granted" or "declined" once saved, nil when it
+/// closed with none. It answers once. Used on the main thread only.
+final class WorkCloudFreeModelsAsk: Identifiable {
+  let id = UUID()
+  let modelId: String
+  let modelName: String
+  private var resume: CheckedContinuation<String?, Never>?
+
+  init(modelId: String, modelName: String, resume: CheckedContinuation<String?, Never>) {
+    self.modelId = modelId
+    self.modelName = modelName
+    self.resume = resume
+  }
+
+  func answer(_ consent: String?) {
+    resume?.resume(returning: consent)
+    resume = nil
+  }
+}
+
+/// Opens the gate sheet for `ask` and answers it: Agree and Not now save the
+/// answer (`cloudSaveFreeModelsAnswer`), closing or swiping it away (or the
+/// page going) answers nil.
+struct WorkCloudFreeModelsAskSheet: ViewModifier {
+  @Binding var ask: WorkCloudFreeModelsAsk?
+
+  func body(content: Content) -> some View {
+    content.sheet(item: $ask) { ask in
+      WorkFreeModelsGateSheet(modelId: ask.modelId, modelName: ask.modelName) {
+        await answer(ask, CloudSponsoredState.granted)
+      } onReady: {
+        finish(ask, CloudSponsoredState.granted)
+      } onClose: {
+        finish(ask, nil)
+      } onDecline: {
+        await answer(ask, CloudSponsoredState.declined)
+      }
+      .onDisappear { ask.answer(nil) }
+    }
+  }
+
+  @MainActor
+  private func answer(_ ask: WorkCloudFreeModelsAsk, _ consent: String) async -> String? {
+    if let failure = await cloudSaveFreeModelsAnswer(consent) { return failure }
+    finish(ask, consent)
+    return nil
+  }
+
+  private func finish(_ ask: WorkCloudFreeModelsAsk, _ consent: String?) {
+    ask.answer(consent)
+    self.ask = nil
+  }
+}
+
+extension View {
+  /// `WorkCloudFreeModelsAskSheet`.
+  func workCloudFreeModelsAsk(_ ask: Binding<WorkCloudFreeModelsAsk?>) -> some View {
+    modifier(WorkCloudFreeModelsAskSheet(ask: ask))
+  }
+}
+
+/// Asks for the DAEX Free Models yes through `ask` (the screen's
+/// `workCloudFreeModelsAsk` sheet) and waits for the answer.
+@MainActor
+func workAskCloudFreeModels(modelId: String, modelName: String, into ask: Binding<WorkCloudFreeModelsAsk?>) async -> String? {
+  await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
+    ask.wrappedValue = WorkCloudFreeModelsAsk(modelId: modelId, modelName: modelName, resume: resume)
+  }
 }

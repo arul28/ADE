@@ -2259,6 +2259,13 @@ export type AppState = {
     includeStatus?: boolean;
     includeSnapshots?: boolean;
     includeConflictStatus?: boolean;
+    /**
+     * The lane set just changed (a lifecycle event, a chat in a lane this
+     * store has never seen). A read already on its way may have started
+     * before that change, so this queues a read of its own instead of
+     * joining it.
+     */
+    fresh?: boolean;
   }) => Promise<void>;
   /**
    * Schedules one coalesced lane read WITH git status when this store's lane
@@ -3993,7 +4000,8 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       // read of its own instead of joining it.
       const activeAccount = activeLaneRefreshAccount;
       const activeSatisfies =
-        activeRequest != null
+        options?.fresh !== true
+        && activeRequest != null
         && activeProjectKey === requestProjectKey
         && activeAccount != null
         && isReadStillOwned(activeProjectKey, activeAccount)
@@ -4011,11 +4019,22 @@ const createAppState: StateCreator<AppState> = (set, get) => {
 
     laneRefreshInFlight = (async () => {
       let nextRequest: LaneRefreshRequest | null = request;
+      // A failed read whose status or snapshots no later read in this run
+      // supplied: the run still fails for its callers.
+      let unansweredFailure: { error: unknown; request: LaneRefreshRequest } | null = null;
       while (nextRequest) {
         activeLaneRefreshRequest = nextRequest;
         pendingLaneRefreshRequest = null;
         try {
           await runRefresh(nextRequest);
+          if (
+            unansweredFailure
+            && (nextRequest.includeStatus || !unansweredFailure.request.includeStatus)
+            && (nextRequest.includeSnapshots || !unansweredFailure.request.includeSnapshots)
+            && (nextRequest.includeConflictStatus || !unansweredFailure.request.includeConflictStatus)
+          ) {
+            unansweredFailure = null;
+          }
         } catch (error) {
           // Shown where the empty list would read "No lanes yet". Only this
           // project's newest read may say so: the same rule as a success.
@@ -4049,10 +4068,19 @@ const createAppState: StateCreator<AppState> = (set, get) => {
               },
             });
           }
+          // A read queued behind this one (a lane lifecycle event's fresh
+          // read) still runs: its lanes may be what this one could not see.
+          // The run ends with the last read's outcome.
+          if (pendingLaneRefreshRequest) {
+            unansweredFailure = { error, request: nextRequest };
+            nextRequest = pendingLaneRefreshRequest;
+            continue;
+          }
           throw error;
         }
         nextRequest = pendingLaneRefreshRequest;
       }
+      if (unansweredFailure) throw unansweredFailure.error;
     })().finally(() => {
       laneRefreshInFlight = null;
       activeLaneRefreshProjectKey = null;

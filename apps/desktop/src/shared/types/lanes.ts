@@ -134,6 +134,26 @@ export type DeviceMarker = {
   platform: string;
 };
 
+/**
+ * Who made a lane: the person (the app, the phone, the web client), an agent
+ * (a chat or CLI that ran `daex lanes create` or `daex new chat`, or an
+ * agent tool), an automation, or the `daex` CLI run by hand. Recorded once,
+ * at creation, in the lane's row (`lanes.created_by_json`); a lane adopted
+ * from a worktree made outside DAEX, and every lane made before this was
+ * recorded, has none.
+ */
+export type LaneCreatorKind = "person" | "agent" | "automation" | "cli";
+
+export type LaneCreator = {
+  kind: LaneCreatorKind;
+  /** The agent chat's title or the automation's name; null when there is none. */
+  label?: string | null;
+  /** An agent's chat session. */
+  chatSessionId?: string | null;
+  /** An agent's provider (`claude`, `codex`, …), when known. */
+  provider?: string | null;
+};
+
 export type LaneSummary = {
   id: string;
   name: string;
@@ -146,6 +166,8 @@ export type LaneSummary = {
   attachedRootPath?: string | null;
   /** Set only on the summary `create` returns: how the lane started. */
   createdFrom?: LaneCreatedFrom | null;
+  /** Who made the lane; null or absent when unknown (and from older hosts). */
+  createdBy?: LaneCreator | null;
   isEditProtected: boolean;
   status: LaneStatus;
   /** Non-null when the worktree HEAD has drifted off `branchRef`. */
@@ -460,6 +482,8 @@ export type CreateLaneArgs = {
    * stops the git checkout while it runs.
    */
   operationId?: string;
+  /** Who is making the lane (`LaneCreator`); omitted is unknown. */
+  createdBy?: LaneCreator | null;
 };
 
 export type ImportBranchLaneArgs = {
@@ -467,6 +491,8 @@ export type ImportBranchLaneArgs = {
   name?: string;
   description?: string;
   baseBranch?: string;
+  /** Who is making the lane (`LaneCreator`); omitted is unknown. */
+  createdBy?: LaneCreator | null;
   /**
    * A caller-chosen id (a UUID) for this run. Passing it to `cancelGitWrite`
    * stops the git checkout while it runs.
@@ -810,6 +836,9 @@ export type LaneDeleteEvent = {
  */
 export const LANES_INVALIDATED_LANE_ID = "__ade_web_invalidation__";
 
+/** Why a lane was made without a person asking for a new one (`LaneLifecycleEvent.origin`). */
+export type LaneCreatedOrigin = "automation" | "move";
+
 /**
  * Fired once when a lane reaches a lifecycle transition, or when its persisted
  * branch identity changes and every renderer surface must refresh. Distinct from
@@ -844,8 +873,17 @@ export type LaneLifecycleEvent = {
   lane?: LaneSummary;
   /** `lane-branch-updated` from a drift resolution: the branch the lane left. */
   previousBranchRef?: string;
-  /** `lane-branch-updated` from a drift resolution: the branch the lane follows now. */
+  /** `lane-branch-updated` from a drift resolution: the branch the lane follows now. `lane-archived`: the branch it was on. */
   branchRef?: string;
+  /** `lane-archived`: the lane's folder, for automations that match on it. */
+  folder?: string | null;
+  /**
+   * `lane-created`: who made the lane when it was not a person asking for a
+   * new one. An automation run's own lane, or an existing lane arriving on
+   * this machine (a moved chat's copy, a kept DAEX Cloud lane restored).
+   * `lane.created` rules skip both.
+   */
+  origin?: LaneCreatedOrigin;
   /** True when ADE adopted the branch on its own because an agent in the lane switched to it. */
   adoptedByAgent?: boolean;
   /**

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { describeMachineUpdatingDetail, type MachineUpdatingVerdict } from "../../../shared/machineUpdating";
+import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { useAgentChatApi, useChatPaneScope } from "./agentChatApi";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import type { ComposerDraftStore } from "./chatLiveEvents";
@@ -86,7 +88,7 @@ import {
   type ProviderFamily,
   type FastTier,
 } from "../../../shared/modelRegistry";
-import { codexDaybreakProgram } from "../../../shared/codexDaybreak";
+import { codexDaybreakBlocked, codexDaybreakProgram } from "../../../shared/codexDaybreak";
 import { claudeApprovalOptionsOfferSession } from "../../../shared/claudePermissionDialog";
 import {
   composerTriggerForSelection,
@@ -121,7 +123,7 @@ import {
   shouldFoldPastedText,
 } from "../../../shared/composerPasteFolding";
 import { chipDisplayLabel, chipFromPath, chipFromSmartLink, chipGlyph } from "../../../shared/chips";
-import { composerDomPointAtSerializedOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
+import { composerCursorOffsetAt, composerPointAtCursorOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
 import {
   composerModelInfo,
   composerModelSuggestionsFor,
@@ -149,6 +151,7 @@ import {
   isHeicAttachment,
   type ActiveTurnSendMode,
   type AgentChatCopilotContextTier,
+  type AgentChatCopilotAutoTier,
 } from "../../../shared/types/chat";
 import { cn } from "../ui/cn";
 import { PendingInputStack, type PendingInputStackEntry } from "./PendingInputStack";
@@ -204,6 +207,7 @@ import {
 import {
   draftAttachmentPastedLines,
   draftAttachmentSource,
+  rememberAttachmentMachine,
   rememberDraftAttachmentSource,
 } from "./draftAttachmentSources";
 import { holdAttachmentBytes, isHeldAttachmentPath, releaseHeldAttachments } from "./heldChatAttachments";
@@ -335,12 +339,18 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
-import { devinModeFromControls, openCodePermissionModeForDevin } from "../../lib/nativeLaunchControls";
-import { devinChatPermissionMode } from "../../../shared/modelPermissions";
+import {
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
+} from "../../lib/nativeLaunchControls";
+import { devinChatPermissionMode, type PiPermissionMode } from "../../../shared/modelPermissions";
 import { chatApiPin, requireChatPin, withChatPin } from "./chatMachinePin";
 
 /** The Devin modes a parallel slot's OpenCode word carries without loss. */
@@ -454,8 +464,26 @@ const HEIC_CONVERSION_MESSAGES: Record<HeicConversionErrorCode, string> = {
 /** Why an attachment failed, as a person reads it, and whether the link to its machine dropped. */
 type AttachmentError = { text: string; connection: boolean };
 
-/** A dropped or slow link to the machine the file was going to is worth one more try, and nothing to report. */
-function attachmentErrorMessage(error: unknown, filename: string): AttachmentError {
+/** The machine a file was going to, when it reads as installing an update. */
+type AttachmentMachineUpdating = { machineName: string; verdict: Extract<MachineUpdatingVerdict, { updating: true }> } | null;
+
+/** Read when an attachment fails, so the composer does not re-render on every connection change. */
+function attachmentMachineUpdatingNow(
+  binding: OpenProjectBinding | null | undefined,
+  machineLabel: string | null | undefined,
+): AttachmentMachineUpdating {
+  if (binding?.kind !== "remote") return null;
+  const verdict = machineUpdatingVerdictForTargetNow(binding.targetId);
+  if (!verdict.updating) return null;
+  return { machineName: machineLabel?.trim() || binding.runtimeName || "That machine", verdict };
+}
+
+/**
+ * A dropped or slow link to the machine the file was going to is worth one
+ * more try, and nothing to report. A machine installing an update says so
+ * instead of "the connection dropped".
+ */
+function attachmentErrorMessage(error: unknown, filename: string, updating: AttachmentMachineUpdating = null): AttachmentError {
   if (error instanceof AttachmentConversionError) {
     return { text: HEIC_CONVERSION_MESSAGES[error.code], connection: false };
   }
@@ -464,7 +492,12 @@ function attachmentErrorMessage(error: unknown, filename: string): AttachmentErr
   // "Connection was interrupted before ADE could confirm…" is ambiguous, but a
   // retry stages a fresh copy: the worst a landed first try leaves is an
   // unused file on that machine, never a second attachment.
-  if (isConnectionTroubleText(reason)) return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  if (isConnectionTroubleText(reason)) {
+    if (updating) {
+      return { text: `Couldn't attach ${name} — ${describeMachineUpdatingDetail(updating.machineName, updating.verdict)}`, connection: true };
+    }
+    return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  }
   return { text: `Couldn't attach ${name}.${reason ? ` ${reason}` : " Try again."}`, connection: false };
 }
 
@@ -532,46 +565,15 @@ function setAttachmentChipRing(chip: HTMLElement, lit: boolean): void {
 }
 
 /**
- * A collapsed range at a serialized-text offset. Mirrors the composer's
- * `getRichCursorTextOffset` walk exactly (chips count as their token, context
- * chips count as nothing), so an offset read there lands back in the same spot.
+ * A collapsed range at an offset in the composer's caret space, the same space
+ * `getRichCursorTextOffset` reads: raw text, each chip as its token, one for a
+ * line break or a block edge, and nothing for a context card. The two are
+ * inverses, so an offset read there lands back in the same spot.
  */
 function rangeAtComposerTextOffset(editor: HTMLElement, requestedOffset: number): Range {
+  const point = composerPointAtCursorOffset(editor, requestedOffset);
   const range = document.createRange();
-  let remaining = Math.max(0, requestedOffset);
-  let placed = false;
-  const visit = (node: Node) => {
-    if (placed) return;
-    if (node.nodeType === Node.TEXT_NODE) {
-      const length = node.textContent?.length ?? 0;
-      if (remaining <= length) {
-        range.setStart(node, remaining);
-        placed = true;
-        return;
-      }
-      remaining -= length;
-      return;
-    }
-    if (!(node instanceof HTMLElement)) return;
-    if (node.dataset.iosContextId || node.dataset.appControlContextId || node.dataset.builtInBrowserContextId) return;
-    const chipText = node.dataset.composerChipText;
-    if (chipText != null) {
-      if (remaining <= chipText.length) {
-        if (remaining < chipText.length / 2) range.setStartBefore(node);
-        else range.setStartAfter(node);
-        placed = true;
-        return;
-      }
-      remaining -= chipText.length;
-      return;
-    }
-    node.childNodes.forEach(visit);
-  };
-  editor.childNodes.forEach(visit);
-  if (!placed) {
-    range.selectNodeContents(editor);
-    range.collapse(false);
-  }
+  range.setStart(point.node, point.offset);
   range.collapse(true);
   return range;
 }
@@ -972,7 +974,8 @@ function buildSlashCommands(
 
 // Clipped when it gives up width, so its label never runs over the next chip.
 const COMPOSER_TOOLBAR_PICKER_TRIGGER = "max-w-[min(9.5rem,34vw)] shrink min-w-0 overflow-hidden";
-const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger max-w-[min(9.5rem,34vw)] shrink min-w-[4.5rem]";
+// Its width limit follows the width of the prompt box (`.ade-chat-composer-model-trigger` in `index.css`).
+const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger shrink min-w-[4.5rem]";
 
 /**
  * Which machine this chat is executing on, next to the model and thinking-level
@@ -2510,6 +2513,7 @@ function AgentChatComposerImpl({
   providerRuntimeMissing,
   allowCliOnlyModels = false,
   offersAdeFreeModels = false,
+  adeFreeModelsBlockedInChat = false,
   openCodeAssumed = false,
   listsHarnessPresets = true,
   onOpenHarnessSettings,
@@ -2680,6 +2684,7 @@ function AgentChatComposerImpl({
   devinCloudHandoffAvailable = false,
   onHandoffToDevinCloud,
   fixedModelLabel = null,
+  modelAccessory = null,
   showAppControlToggle = false,
   appControlOpen = false,
   onToggleAppControl,
@@ -2753,6 +2758,8 @@ function AgentChatComposerImpl({
   allowCliOnlyModels?: boolean;
   /** The model picker may offer ADE Free Models (a chat a person watches; see ModelPicker). */
   offersAdeFreeModels?: boolean;
+  /** The chat reports to its parent: its picker shows ADE Free Models as unavailable (see ModelPicker). */
+  adeFreeModelsBlockedInChat?: boolean;
   /** The chat runs where OpenCode is always there (a new chat on ADE Cloud; see ModelPicker). */
   openCodeAssumed?: boolean;
   /** False on a tracked-CLI launch, where a preset would be dropped anyway. */
@@ -2862,9 +2869,9 @@ function AgentChatComposerImpl({
   onCopilotPermissionModeChange?: (mode: "plan" | "ask" | "assisted" | "auto-edit" | "full-auto") => void;
   copilotContextTier?: AgentChatCopilotContextTier;
   onCopilotContextTierChange?: (modelId: string, tier: AgentChatCopilotContextTier) => void;
-  copilotAutoTier?: "efficiency" | "balance" | "intelligence" | null;
+  copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
-  onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
+  onCopilotAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void;
   musePermissionMode?: AgentChatMusePermissionMode;
   /** Devin's own mode; the picker lists Devin's chat modes, or its terminal modes when `devinPermissionSurface` is "cli". */
   devinPermissionMode?: AgentChatDevinPermissionMode;
@@ -2898,8 +2905,15 @@ function AgentChatComposerImpl({
    * `options` is the picker's own selection shape: fast mode, a Cursor Cloud
    * service tier, and — when the row came from the harnesses tab or from a
    * stored key's declared models — the brain that row names.
+   * False when the pick is refused; `"pending"` while a question about it is
+   * open (the pick then applies, or not, on the answer). `onApplied` runs
+   * only when a `"pending"` pick is later applied after that answer.
    */
-  onModelChange: (modelId: string, options?: ModelPickerSelection) => boolean | void;
+  onModelChange: (
+    modelId: string,
+    options?: ModelPickerSelection,
+    onApplied?: () => void,
+  ) => boolean | void | "pending";
   onReasoningEffortChange: (reasoningEffort: string | null) => void;
   onFastModeChange?: (enabled: boolean, tier?: FastTier) => void;
   /** Codex Daybreak for this chat (or draft): see `shared/codexDaybreak.ts`. */
@@ -3098,6 +3112,11 @@ function AgentChatComposerImpl({
    * version it started with), so show it as a label instead of the picker.
    */
   fixedModelLabel?: string | null;
+  /**
+   * A small mark after the model and thinking-level controls (the chat's
+   * fallback chain). The pane hands a stable element.
+   */
+  modelAccessory?: React.ReactNode;
   showAppControlToggle?: boolean;
   appControlOpen?: boolean;
   onToggleAppControl?: () => void;
@@ -3366,6 +3385,11 @@ function AgentChatComposerImpl({
       // `modes` entirely, so interrupt is the only target left there — the CTO
       // thread cannot stage a message for later.
       : activeTurnSendCapability.modes.find(activeTurnSendModeDispatchable) ?? "queue";
+  // A provider that can only stage the next turn (its profile's steer row)
+  // does not promise a steer.
+  const activeTurnPlaceholder = effectiveActiveTurnSendMode === "queue"
+    ? "Queue a message for the next turn..."
+    : "Steer the active turn...";
   // The split send affordance appears for any provider with at least one wired
   // atomic active-turn delivery handler. Everything else keeps the single queue
   // button.
@@ -3523,6 +3547,10 @@ function AgentChatComposerImpl({
   const attachmentMachineBinding = composerMachineBinding ?? (projectChatPane ? chatRuntimeScope.binding : null);
   const latestComposerMachineBindingRef = useRef(attachmentMachineBinding);
   latestComposerMachineBindingRef.current = attachmentMachineBinding;
+  // Read when an attachment fails: "<machine> is updating" instead of "the
+  // connection dropped" while that machine installs an update.
+  const composerMachineLabelRef = useRef(composerMachineLabel);
+  composerMachineLabelRef.current = composerMachineLabel;
   // Catalog bucket for every model-derived control in this composer (picker
   // rows, availability, thinking levels). Empty only when no machine is known.
   const modelCatalogScopeKey = catalogScopeKey ?? modelRuntimePin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
@@ -4605,6 +4633,8 @@ function AgentChatComposerImpl({
             rememberPreviewUrl(staged.path, staged.previewDataUrl ?? pendingImage?.previewUrl);
           }
           rememberAttachmentSize(staged.path, file.size);
+          // Saved where the call went: a send to a chat elsewhere copies it there first.
+          if (!isHeldAttachmentPath(staged.path)) rememberAttachmentMachine(staged.path, attachmentApiPin);
           const pastedLineCount = pastedTextFilesRef.current.get(file);
           if (pastedLineCount != null) {
             pastedTextLineCountsRef.current.set(staged.path, pastedLineCount);
@@ -4626,7 +4656,7 @@ function AgentChatComposerImpl({
           addedInBatch += 1;
         } catch (error) {
           if (sessionSwitched()) break;
-          const message = attachmentErrorMessage(error, sourceAttachmentName);
+          const message = attachmentErrorMessage(error, sourceAttachmentName, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current));
           if (pendingImage && cancelledPendingImageAttachmentsRef.current.has(pendingImage.id)) {
             cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
             continue;
@@ -4651,7 +4681,7 @@ function AgentChatComposerImpl({
       // Only a retry has a tile to mark; a batch's probe failing reads as before.
       if (sessionSwitched()) return;
       if (!retryPending) throw error;
-      failRetry(attachmentErrorMessage(error, retryPending.name));
+      failRetry(attachmentErrorMessage(error, retryPending.name, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       // After a switch the flag and the retry list belong to the new chat.
       if (!retryPending && !sessionSwitched()) {
@@ -4715,7 +4745,7 @@ function AgentChatComposerImpl({
       if (attachmentSessionEpochRef.current !== ownerEpoch) return;
       // Reading this computer's clipboard failed: nothing to retry with.
       dropPendingImageAttachment(pendingImage.id);
-      setAttachError(attachmentErrorMessage(error, "the clipboard image"));
+      setAttachError(attachmentErrorMessage(error, "the clipboard image", attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       if (attachmentSessionEpochRef.current === ownerEpoch) fileAddInProgressRef.current = false;
       if (clipboardWasEmpty && fallbackFiles?.length) void addFileAttachments(fallbackFiles);
@@ -4780,6 +4810,7 @@ function AgentChatComposerImpl({
         return;
       }
       rememberPreviewUrl(tempPath, localPreview);
+      if (!heldPath) rememberAttachmentMachine(tempPath, attachmentApiPin);
       onAddAttachment({ path: tempPath, type: inferAttachmentType(tempPath, image.mimeType) });
       queueAttachmentChip(tempPath, pendingChipPlacement);
       dropPendingImageAttachment(pendingImage.id);
@@ -4789,7 +4820,7 @@ function AgentChatComposerImpl({
         cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
         return;
       }
-      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename), retry);
+      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)), retry);
     }
   };
   const uploadClipboardImageRef = useRef(uploadClipboardImage);
@@ -5056,35 +5087,25 @@ function AgentChatComposerImpl({
     if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
     const range = selection.getRangeAt(0);
     if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
-    let offset = 0;
-    let found = false;
-    const visit = (node: Node) => {
-      if (found) return;
-      if (node === range.startContainer) {
-        offset += range.startOffset;
-        found = true;
-        return;
-      }
-      if (node.nodeType === Node.TEXT_NODE) {
-        offset += node.textContent?.length ?? 0;
-        return;
-      }
-      if (
-        node instanceof HTMLElement
-        && (
-          node.dataset.iosContextId
-          || node.dataset.appControlContextId
-          || node.dataset.builtInBrowserContextId
-        )
-      ) return;
-      if (node instanceof HTMLElement && node.dataset.composerChipText != null) {
-        offset += node.dataset.composerChipText.length;
-        return;
-      }
-      node.childNodes.forEach(visit);
-    };
-    editor.childNodes.forEach(visit);
-    return offset;
+    // The same caret space `restoreRichCaretAtTextOffset` and
+    // `rangeAtComposerTextOffset` resolve, so reading the caret and putting it
+    // back is one round trip and never drifts by a chip or a collapsed space.
+    return composerCursorOffsetAt(editor, range.startContainer, range.startOffset);
+  }, [serializeRichEditor]);
+
+  /**
+   * The caret as an offset in the serialized draft text, for the checks that
+   * compare against `serializeRichEditor()` (prompt-history line breaks). A
+   * line break counts there but the caret space resolves it to the next line,
+   * and a context card counts as one space, so the two are not interchangeable.
+   */
+  const getRichDraftCursorOffset = useCallback((): number => {
+    const editor = richEditorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
+    const range = selection.getRangeAt(0);
+    if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
+    return serializedComposerOffsetAt(editor, range.startContainer, range.startOffset);
   }, [serializeRichEditor]);
 
   /**
@@ -5185,42 +5206,10 @@ function AgentChatComposerImpl({
   const restoreRichCaretAtTextOffset = useCallback((editor: HTMLElement, requestedOffset: number) => {
     const selection = window.getSelection();
     if (!selection) return;
-    let remaining = Math.max(0, requestedOffset);
-    let placed = false;
+    const point = composerPointAtCursorOffset(editor, requestedOffset);
     const range = document.createRange();
-    const visit = (node: Node) => {
-      if (placed) return;
-      if (node.nodeType === Node.TEXT_NODE) {
-        const length = node.textContent?.length ?? 0;
-        if (remaining <= length) {
-          range.setStart(node, remaining);
-          range.collapse(true);
-          placed = true;
-          return;
-        }
-        remaining -= length;
-        return;
-      }
-      if (!(node instanceof HTMLElement)) return;
-      const chipText = node.dataset.composerChipText;
-      if (chipText != null) {
-        if (remaining <= chipText.length) {
-          if (remaining < chipText.length / 2) range.setStartBefore(node);
-          else range.setStartAfter(node);
-          range.collapse(true);
-          placed = true;
-          return;
-        }
-        remaining -= chipText.length;
-        return;
-      }
-      node.childNodes.forEach(visit);
-    };
-    editor.childNodes.forEach(visit);
-    if (!placed) {
-      range.selectNodeContents(editor);
-      range.collapse(false);
-    }
+    range.setStart(point.node, point.offset);
+    range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
     richSelectionRef.current = range.cloneRange();
@@ -6451,7 +6440,7 @@ function AgentChatComposerImpl({
     const promotionCaret = richPromotionCaretRef.current;
     if (promotionCaret !== null) {
       richPromotionCaretRef.current = null;
-      const point = composerDomPointAtSerializedOffset(editor, promotionCaret);
+      const point = composerPointAtCursorOffset(editor, promotionCaret);
       const range = document.createRange();
       range.setStart(point.node, point.offset);
       range.collapse(true);
@@ -6701,14 +6690,23 @@ function AgentChatComposerImpl({
   // Only a Codex catalog lists access programs, and only for the signed-in
   // account, so the switch appears where Daybreak can apply. Once on, it stays
   // visible on any Codex model so it can always be turned off again.
+  // Codex 0.172 also says when the account must enroll first, or when the
+  // model has no Daybreak: the switch then shows, off and locked, and says why.
+  const daybreakBlock = codexDaybreak === true ? null : codexDaybreakBlocked(fastModeDescriptor?.daybreakAvailability);
+  const daybreakBlockReason = daybreakBlock?.reason ?? null;
   const daybreakOffered = !parallelChatMode && Boolean(onCodexDaybreakChange)
     && (codexDaybreakProgram(fastModeDescriptor?.cyberAccessPrograms) != null
+      || daybreakBlockReason != null
       || (codexDaybreak === true && fastModeDescriptor?.family === "openai" && sessionProvider === "codex"));
   const daybreakControl = useMemo(
     () => (daybreakOffered && onCodexDaybreakChange
-      ? { active: codexDaybreak === true, onChange: onCodexDaybreakChange }
+      ? {
+          active: codexDaybreak === true,
+          onChange: onCodexDaybreakChange,
+          ...(daybreakBlockReason ? { blocked: codexDaybreakBlocked(daybreakBlockReason) } : {}),
+        }
       : null),
-    [codexDaybreak, daybreakOffered, onCodexDaybreakChange],
+    [codexDaybreak, daybreakBlockReason, daybreakOffered, onCodexDaybreakChange],
   );
 
   /* Where this chat executes.
@@ -6868,6 +6866,12 @@ function AgentChatComposerImpl({
       if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
       else onOpenCodePermissionModeChange?.(value);
     },
+    // Pi's tier rides in the OpenCode word (`piPermissionModeFromControls`).
+    pi: (mode: PiPermissionMode) => {
+      const value = openCodePermissionModeForPi(mode);
+      if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
+      else onOpenCodePermissionModeChange?.(value);
+    },
     cursor: (value: string) => {
       if (parallelControlSlot) parallelControlSlot.onCursorModeChange(value);
       else onCursorModeChange?.(value);
@@ -7014,11 +7018,27 @@ function AgentChatComposerImpl({
       );
     }
 
+    // Pi's "plan" tier is only its read-only tool set, not a planning mode,
+    // so a personal pane keeps it (no `withoutPlanning`).
+    if (sp === "pi") {
+      return (
+        <PermissionModePicker
+          ariaLabel="Pi permission mode"
+          selectedValue={piPermissionModeFromControls({ opencodePermissionMode: opmUse ?? "edit" })}
+          options={PI_PERMISSION_OPTIONS}
+          title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
+          onSelect={permissionAppliers.pi}
+        />
+      );
+    }
+
+    // Every other provider on OpenCode's permission words (Qwen, Kimi, Grok,
+    // Antigravity, ...) is named as itself.
     return (
       <PermissionModePicker
-        ariaLabel="OpenCode permission mode"
+        ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
         selectedValue={opmUse ?? "edit"}
-        options={withoutPlanning(OPENCODE_PERMISSION_OPTIONS)}
+        options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
       />
@@ -7214,7 +7234,7 @@ function AgentChatComposerImpl({
 
     const cursorOffset = target instanceof HTMLTextAreaElement
       ? target.selectionStart ?? currentText.length
-      : getRichCursorTextOffset();
+      : getRichDraftCursorOffset();
     const atFirstLine = cursorOffset <= 0 || currentText.lastIndexOf("\n", cursorOffset - 1) < 0;
     const atLastLine = currentText.indexOf("\n", cursorOffset) < 0;
 
@@ -7257,7 +7277,7 @@ function AgentChatComposerImpl({
     if (!entry) return true;
     applyPromptHistoryEntry(entry, nextIndex, currentText);
     return true;
-  }, [applyPromptHistoryEntry, getRichCursorTextOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
+  }, [applyPromptHistoryEntry, getRichDraftCursorOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
 
   /** A search pick lands as ↑ would: ↓ past the newest still restores the draft. */
   const pickPromptFromSearch = useCallback((entry: AgentChatPromptHistoryEntry, index: number) => {
@@ -7784,6 +7804,10 @@ function AgentChatComposerImpl({
         // that default action has updated the controlled draft, promote the
         // composer to the rich editor and tokenize the pasted URL.
         window.requestAnimationFrame(() => {
+          // A link plus trailing whitespace promotes in the textarea's own
+          // onChange, which unmounts that textarea before this frame; its value
+          // then reads as empty and would clear the draft the person just pasted.
+          if (!node.isConnected) return;
           onDraftChange(node.value);
           lastPlainSelectionRef.current = node.selectionStart ?? node.value.length;
           promoteToRichEditor();
@@ -8958,6 +8982,7 @@ function AgentChatComposerImpl({
             catalogScopeKey={modelCatalogScopeKey}
             allowCliOnlyModels={allowCliOnlyModels}
             offersAdeFreeModels={offersAdeFreeModels}
+            adeFreeModelsBlockedInChat={adeFreeModelsBlockedInChat}
             openCodeAssumed={openCodeAssumed}
             listsHarnessPresets={listsHarnessPresets}
             {...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {})}
@@ -9001,8 +9026,12 @@ function AgentChatComposerImpl({
             {...(onCopilotAutoTierChange ? { onCopilotAutoTierChange } : {})}
           />
           <ComposerModelHintChip chip={modelHint.chip} />
+          {modelAccessory}
         </>
       ) : null}
+      {/* A surface that hides model controls (the CTO) still shows the
+          chat's fallback chain mark: it says the chat is on a backup. */}
+      {hideModelControls ? modelAccessory : null}
       {/* The harness a Custom pick runs in, next to the model it applies
           to. Only a Custom pick gets one: every other model names its own
           provider already, in the trigger beside this. */}
@@ -9021,7 +9050,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, adeFreeModelsBlockedInChat, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial
@@ -10140,7 +10169,7 @@ function AgentChatComposerImpl({
                     )}>
                       {answer
                         ? answer.placeholder
-                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                     </div>
                   )
                 ) : null}
@@ -10342,11 +10371,16 @@ function AgentChatComposerImpl({
                     const editIntent = pendingDraftEditIntentRef.current;
                     pendingDraftEditIntentRef.current = null;
                     onDraftChange(val, editIntent ?? undefined);
-                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
-                      setSmartLinkEditorEnabled(true);
-                    }
                     const cursorPos = event.target.selectionStart ?? val.length;
                     lastPlainSelectionRef.current = cursorPos;
+                    // A pasted link with a trailing space promotes right here,
+                    // before the paste's own rAF can record the caret. Without
+                    // its offset the new editor seeds with no selection of its
+                    // own and the caret can come back before the chip.
+                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
+                      richPromotionCaretRef.current = cursorPos;
+                      setSmartLinkEditorEnabled(true);
+                    }
                     if (imeComposingRef.current) return;
                     evaluatePlainTrigger(event.currentTarget, cursorPos, true);
                   }}
@@ -10393,7 +10427,7 @@ function AgentChatComposerImpl({
                   data-chat-composer-text=""
                   // A suggestion draws as its own one-line hint: a long placeholder
                   // would wrap, and the field sizes itself to fit it.
-                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   onCopy={handleCopy}

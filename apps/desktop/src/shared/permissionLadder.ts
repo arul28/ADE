@@ -112,6 +112,17 @@ const ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode> = {
   "full-auto": "yolo",
 };
 
+/**
+ * Kimi has no accept-edits tier: its next mode up (`yolo`) runs commands
+ * unasked too, and its dialect refuses `auto-edit`. The rung steps down to ask.
+ */
+const KIMI_ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode | null> = {
+  "plan": "plan",
+  "ask": "default",
+  "auto-edit": null,
+  "full-auto": "yolo",
+};
+
 const CURSOR_BY_LEVEL: Record<PermissionLevel, string | null> = {
   "plan": "ask",
   "ask": "agent",
@@ -348,6 +359,16 @@ export type SessionPermissionFields = {
   interactionMode?: string | null;
 };
 
+/**
+ * Every field that sets a chat's access, `provider` aside: what a caller
+ * reads a chat's access from, and what a caller that set any of them chose.
+ */
+export const SESSION_PERMISSION_FIELDS = [
+  "permissionMode", "interactionMode", "claudePermissionMode", "codexApprovalPolicy", "codexSandbox", "codexConfigSource",
+  "opencodePermissionMode", "droidPermissionMode", "copilotPermissionMode", "acpPermissionMode", "devinPermissionMode",
+  "musePermissionMode", "cursorModeId",
+] as const satisfies ReadonlyArray<Exclude<keyof SessionPermissionFields, "provider">>;
+
 const ACP_LADDER_PROVIDERS: ReadonlySet<string> = new Set(ACP_PROVIDER_IDS);
 
 /** ADE's generic composer word, read as a level; null when it defers to a file. */
@@ -512,10 +533,34 @@ export function permissionFieldsForLevel(
       return { permissionMode: GENERIC_BY_LEVEL[level] };
     case "devin":
       return { devinPermissionMode: DEVIN_BY_LEVEL[level], acpPermissionMode: resolved.acpPermissionMode };
+    case "kimi":
+      return { acpPermissionMode: nearestSupported(KIMI_ACP_BY_LEVEL, level).value };
     default:
       return ACP_LADDER_PROVIDERS.has(provider ?? "")
         ? { acpPermissionMode: resolved.acpPermissionMode }
         : { permissionMode: GENERIC_BY_LEVEL[level] };
+  }
+}
+
+/**
+ * A move onto another provider that names no permission fields (the fallback
+ * chain, an agent, the CLI) runs at most at the level the chat has now. Each
+ * provider keeps its own fields across a switch, so without this a chain that
+ * moved back to Codex ran with the full access set there before, after the
+ * person had lowered the chat on Claude. Fields at or below the level are kept,
+ * so a return restores the person's own pick there. Kimi has no auto-edit
+ * mode (its dialect refuses one): an auto-edit carried from another ACP agent
+ * runs as Kimi's ask mode, the same fail-closed mapping as the generic word.
+ * `session.provider` is the provider the chat moves to.
+ */
+export function capPermissionsForProviderSwitch(session: SessionPermissionFields, previousProvider: string): void {
+  const current = sessionPermissionLevel({ ...session, provider: previousProvider }, "ask");
+  const carried = sessionPermissionLevel(session, "full-auto");
+  if (permissionLevelRank(carried) > permissionLevelRank(current)) {
+    Object.assign(session, permissionFieldsForLevel(session.provider, current));
+  }
+  if (session.provider === "kimi" && session.acpPermissionMode === "auto-edit") {
+    session.acpPermissionMode = "default";
   }
 }
 
@@ -541,6 +586,34 @@ export function permissionCeilingClamp(
   const requested = sessionPermissionLevel(fields, "full-auto");
   if (permissionLevelRank(requested) <= permissionLevelRank(ceiling)) return null;
   return { requested, level: ceiling, patch: permissionFieldsForLevel(fields.provider, ceiling) };
+}
+
+/** The provider's own modes a tracked CLI launch carries beside the generic word. */
+export type CliNativePermissionModes = {
+  droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's terminal mode. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
+};
+
+/**
+ * An agent's CLI launch modes capped at `ceiling`, the rule
+ * `clampGenericPermissionMode` applies to the word: a mode above the ceiling
+ * becomes its provider's mode for the ceiling, one at or under it stays, and
+ * an absent one stays absent. These modes win over the word when the CLI
+ * starts (`buildTrackedCliLaunchCommand`), so capping the word alone is not enough.
+ */
+export function clampCliNativePermissionModes(
+  modes: CliNativePermissionModes,
+  ceiling: PermissionLevel,
+): CliNativePermissionModes {
+  const above = (level: PermissionLevel) => permissionLevelRank(level) > permissionLevelRank(ceiling);
+  const clamped: CliNativePermissionModes = {};
+  const { droidPermissionMode: droid, musePermissionMode: muse, devinPermissionMode: devin } = modes;
+  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? DROID_BY_LEVEL[ceiling] : droid;
+  if (muse) clamped.musePermissionMode = above(permissionLevelForMuse(muse)) ? MUSE_BY_LEVEL[ceiling] : muse;
+  if (devin) clamped.devinPermissionMode = above(permissionLevelForDevin(devin)) ? DEVIN_BY_LEVEL[ceiling] : devin;
+  return clamped;
 }
 
 /** A permission level from untrusted JSON (a wire claim, a state file), or null. */
@@ -571,4 +644,47 @@ export function clampGenericPermissionMode<T extends string>(
 ): T | "plan" | "default" | "edit" | "full-auto" | null | undefined {
   const level = levelForGenericMode(mode ?? "default") ?? "full-auto";
   return permissionLevelRank(level) <= permissionLevelRank(ceiling) ? mode : GENERIC_BY_LEVEL[ceiling];
+}
+
+const CURSOR_MODE_IDS: ReadonlySet<string> = new Set(["agent", "default", "ask", "plan", "full-auto"]);
+
+/**
+ * Whether the session carries the field its provider's runtime picks its mode
+ * from. Where it does not (a session from an older brain, a mode left to a
+ * config file), the ladder would read a default `ask` the chat may not run.
+ */
+export function runtimePermissionFieldsPresent(session: SessionPermissionFields): boolean {
+  switch (session.provider) {
+    case "claude": return Boolean(session.claudePermissionMode);
+    case "codex": return Boolean(session.codexSandbox && session.codexApprovalPolicy);
+    case "cursor": {
+      // With no mode of its own, Cursor reads the generic word, else the OpenCode one.
+      const mode = session.cursorModeId?.trim().toLowerCase();
+      return mode ? CURSOR_MODE_IDS.has(mode) : session.permissionMode != null;
+    }
+    case "droid": return Boolean(session.droidPermissionMode);
+    case "copilot": return Boolean(session.copilotPermissionMode);
+    case "opencode": return Boolean(session.opencodePermissionMode) && session.opencodePermissionMode !== "config-toml";
+    case "muse": return Boolean(session.musePermissionMode);
+    case "pi": return session.permissionMode != null;
+    case "devin": return Boolean(session.devinPermissionMode || session.acpPermissionMode || session.permissionMode);
+    default:
+      // ACP chats: their own mode, else the generic word. Kimi runs `edit` as
+      // its default mode, which the ladder would read as auto-edit.
+      if (session.acpPermissionMode) return true;
+      return session.permissionMode != null && !(session.provider === "kimi" && session.permissionMode === "edit");
+  }
+}
+
+/**
+ * The access a new chat really runs with, read from its native permission
+ * fields by the same ladder the permission ceiling uses. "unknown" when the
+ * answer depends on something DAEX cannot read (a Codex config.toml, an
+ * OpenCode config, Droid's settings, a provider the ladder does not know) or
+ * the session lacks the field its runtime reads.
+ */
+export function spawnedChatAccess(session: SessionPermissionFields): PermissionLevel | "unknown" {
+  if (!runtimePermissionFieldsPresent(session)) return "unknown";
+  const level = sessionPermissionLevel(session, "plan");
+  return level === sessionPermissionLevel(session, "full-auto") ? level : "unknown";
 }

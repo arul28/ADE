@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { LaneSummary, PrCheck, TerminalSessionSummary } from "../../../../shared/types";
+import type { PrCheck, TerminalSessionSummary } from "../../../../shared/types";
 import type { LaneHistoryPr } from "./laneHistoryModel";
 import {
   LANE_CHATS_CAP,
   buildLaneChatRows,
   capRows,
-  laneCreatedBy,
   laneOverviewSections,
   laneStatusItems,
   prMergeFact,
@@ -104,7 +103,9 @@ describe("buildLaneChatRows", () => {
     });
     expect(rows.map((row) => [row.sessionId, row.title])).toEqual([["mirrored", "Fix lanes"], ["old-chat", "Old chat"]]);
     expect(rows[1]!.toolType).toBe("codex-chat");
-    expect(rows[1]!.rank).toBe(3);
+    // An ended chat reads as Work reads its completed row: Done, not Stopped.
+    expect(rows[1]!.presentation?.label).toBe("Done");
+    expect(rows[1]!.rank).toBe(2);
   });
 });
 
@@ -220,19 +221,6 @@ describe("laneStatusItems", () => {
       .toEqual(["Up to date"]);
     expect(laneStatusItems({ lane: { laneType: "primary", status: { ...status, behind: 9 } }, baseLabel: "main", upstream: null }).map((item) => item.text))
       .toEqual(["Clean"]);
-  });
-});
-
-describe("laneCreatedBy", () => {
-  it("is the first chat that started within minutes of the lane", () => {
-    const lane = { createdAt: at(600), laneType: "worktree" } as Pick<LaneSummary, "createdAt" | "laneType">;
-    const sessions = [
-      { sessionId: "late", provider: "codex", startedAt: at(300), title: null },
-      { sessionId: "first", provider: "claude", startedAt: at(599), title: "Kickoff" },
-    ];
-    expect(laneCreatedBy(lane, sessions)?.sessionId).toBe("first");
-    expect(laneCreatedBy(lane, [sessions[0]!])).toBeNull();
-    expect(laneCreatedBy({ ...lane, laneType: "primary" }, sessions)).toBeNull();
   });
 });
 

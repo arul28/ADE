@@ -419,7 +419,7 @@ extension WorkChatSessionView {
     Task { @MainActor in
       modelUpdateInFlight = true
       defer { modelUpdateInFlight = false }
-      if await onSelectModel(offer.toModelId) { modelUpgradeOffer = nil }
+      if await onSelectModel(offer.toModelId, nil) { modelUpgradeOffer = nil }
     }
   }
 

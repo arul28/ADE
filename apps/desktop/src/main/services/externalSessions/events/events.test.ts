@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { dedentUserText } from "./common";
 import { afterEach, describe, expect, it } from "vitest";
@@ -162,20 +163,22 @@ describe("loadExternalSessionEvents — Claude", () => {
     expect(preview.events.some(({ event }) => event.type === "system_notice")).toBe(false);
 
     const imported = await load("claude", filePath, { purpose: "import" });
-    expect(shape(imported.events)[0]).toBe("notice:Session imported from claude CLI (sess-1)");
+    expect(shape(imported.events)[0]).toBe("notice:Imported from Claude (session sess-1)");
     expect(imported.events.slice(1)).toHaveLength(preview.events.length);
   });
 });
 
 describe("loadExternalSessionEvents — Codex rollout", () => {
   const ts = (second: number) => `2026-09-23T17:00:${String(second).padStart(2, "0")}.000Z`;
+  // Codex writes a command's cwd as a `file://` URL; on Windows `file:///repo` names no drive.
+  const repoRoot = path.resolve("/repo");
   const current = [
     { timestamp: ts(0), type: "session_meta", payload: { id: "sess-1", cwd: "/repo" } },
     { timestamp: ts(1), type: "event_msg", payload: { type: "task_started", turn_id: "turn-1" } },
     { timestamp: ts(2), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>x</environment_context>" }] } },
     { timestamp: ts(2), type: "event_msg", payload: { type: "item_completed", turn_id: "turn-1", item: { type: "UserMessage", id: "um-1", content: [{ type: "text", text: "Run the tests" }] } } },
     { timestamp: ts(3), type: "response_item", payload: { type: "custom_tool_call", call_id: "call-exec", name: "exec", input: "await tools.exec_command({cmd:'npm test'})" } },
-    { timestamp: ts(4), type: "event_msg", payload: { type: "item_completed", turn_id: "turn-1", item: { type: "CommandExecution", id: "exec-1", command: ["/bin/zsh", "-lc", "npm test"], cwd: "file:///repo", aggregated_output: "ok\n", exit_code: 0, duration: { secs: 1, nanos: 500_000_000 }, status: "completed" } } },
+    { timestamp: ts(4), type: "event_msg", payload: { type: "item_completed", turn_id: "turn-1", item: { type: "CommandExecution", id: "exec-1", command: ["/bin/zsh", "-lc", "npm test"], cwd: pathToFileURL(repoRoot).href, aggregated_output: "ok\n", exit_code: 0, duration: { secs: 1, nanos: 500_000_000 }, status: "completed" } } },
     { timestamp: ts(5), type: "response_item", payload: { type: "custom_tool_call_output", call_id: "call-exec", output: [{ type: "input_text", text: "ok" }] } },
     { timestamp: ts(5), type: "response_item", payload: { type: "function_call", call_id: "call-wait", name: "wait", arguments: "{\"cell_id\":\"1\"}" } },
     { timestamp: ts(6), type: "response_item", payload: { type: "function_call_output", call_id: "call-wait", output: "done" } },
@@ -202,7 +205,7 @@ describe("loadExternalSessionEvents — Codex rollout", () => {
       "text:All green.",
     ]);
     const command = page.events[1]!.event;
-    expect(command).toMatchObject({ type: "command", cwd: path.resolve("/repo"), output: "ok\n", exitCode: 0, durationMs: 1500, turnId: "turn-1" });
+    expect(command).toMatchObject({ type: "command", cwd: repoRoot, output: "ok\n", exitCode: 0, durationMs: 1500, turnId: "turn-1" });
     expect(toolArgs(page.events, "call-spawn")).toEqual({ task_name: "scan" });
     expect(toolResult(page.events, "call-mcp")).toBe("state");
   });
@@ -526,7 +529,7 @@ describe("loadExternalSessionEvents — other providers", () => {
     expect(shape(preview.events)).toEqual(["user_message:only sample"]);
     const imported = await load("qwen", null, { purpose: "import", record: sampled });
     expect(shape(imported.events)).toEqual([
-      "notice:Session imported from qwen CLI (sess-1)",
+      "notice:Imported from Qwen (session sess-1)",
       "user_message:only sample",
     ]);
   });

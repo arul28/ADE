@@ -59,6 +59,7 @@ import type { AgentChatModelCatalogRefreshProvider, OpenProjectBinding } from ".
 import { familyForRefreshProvider, refreshProviderForFamily } from "./runtimeCatalogCache";
 import { CustomPickerPane } from "./CustomPickerPane";
 import { FreeModelsEmptyState } from "./FreeModelsEmptyState";
+import { familyToolProvider, ProviderToolGate } from "./ProviderToolGate";
 import { useFreeModelsStatus } from "./useFreeModelsStatus";
 import { freeModelEntry, freeModelSourceLabel, isFreeModel } from "../../../../shared/freeModels";
 import { ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../../shared/adeFreeModels";
@@ -275,11 +276,14 @@ export type ModelPickerContentProps = {
    */
   adeFreeModelIds?: readonly string[];
   /**
-   * The ADE Free Models are locked for this account (the GitHub rule): their
-   * rows stay listed with a lock and this short line in place of their
-   * details, and picking one opens the unlock sheet (`ModelPicker`).
+   * The ADE Free Models rows are held: they stay listed with a lock and this
+   * short line in place of their details, and a pick goes to `ModelPicker`,
+   * which decides what it does. Under the GitHub rule (`dimmed: false`) the
+   * rows look available and a pick opens the unlock sheet; in a chat that
+   * reports to its parent (`dimmed: true`) they look unavailable and a pick
+   * only says why.
    */
-  adeFreeLockedLine?: string | null;
+  adeFreeLock?: AdeFreeRowLock | null;
   /**
    * The chat runs where OpenCode is always there (a new chat on ADE Cloud):
    * never "OpenCode needed", and no probe of the picker's machine for free
@@ -287,6 +291,9 @@ export type ModelPickerContentProps = {
    */
   openCodeAssumed?: boolean;
 };
+
+/** How the ADE Free Models rows are held in the list (`ModelPickerContentProps.adeFreeLock`). */
+export type AdeFreeRowLock = { line: string; dimmed: boolean };
 
 const NO_ADE_FREE_MODELS: readonly string[] = [];
 
@@ -328,7 +335,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   onCopilotContextTierChange,
   runtimePin = null,
   adeFreeModelIds = NO_ADE_FREE_MODELS,
-  adeFreeLockedLine = null,
+  adeFreeLock = null,
   openCodeAssumed = false,
 }: ModelPickerContentProps) {
   // hidePermissionRail is currently a forward-compat hook (see prop docs).
@@ -1156,6 +1163,25 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     && !activeFamilyNeedsOpencode
     && !activeProviderRefreshFailed
     && !activeProviderRefreshing;
+  const setupBanner = showSetupBanner && activeProviderFamily
+    ? <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} />
+    : null;
+
+  // A provider that is not ready may only lack its downloaded agent on the
+  // picker's machine (a sign-in made after launch): the banner says so, with
+  // the download, before any sign-in prompt. Not mounted for a ready provider.
+  const showToolGateBanner =
+    activeProviderFamily != null
+    && !isEmpty
+    && !familyIsReady(activeProviderFamily)
+    && familyToolProvider(activeProviderFamily, { cli: allowCliOnlyModels }) != null
+    && !activeProviderRefreshFailed
+    && !activeProviderRefreshing;
+  // The agent landed on the machine: read its status and this page's models again.
+  const handleProviderToolReady = useCallback(() => {
+    void refreshFreeModelsMachine();
+    if (activeCatalogFamily && onProviderRailSelect) onProviderRailSelect(activeCatalogFamily, { force: true });
+  }, [activeCatalogFamily, onProviderRailSelect, refreshFreeModelsMachine]);
 
   // Which providers are spreading new chats across their accounts. Read once
   // per mount; the setting only changes from Settings, which is not open at the
@@ -1392,9 +1418,19 @@ export const ModelPickerContent = memo(function ModelPickerContent({
               </div>
             ) : null}
 
-            {showSetupBanner && activeProviderFamily ? (
-              <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} />
-            ) : null}
+            {showToolGateBanner && activeProviderFamily ? (
+              <ProviderToolGate
+                // One instance per provider and machine: its read belongs to them.
+                key={`${activeProviderFamily}:${runtimePin?.key ?? "tab"}`}
+                family={activeProviderFamily}
+                cli={allowCliOnlyModels}
+                runtimePin={runtimePin}
+                variant="banner"
+                onReady={handleProviderToolReady}
+              >
+                {setupBanner}
+              </ProviderToolGate>
+            ) : setupBanner}
 
             {activeProviderRefreshFailed && activeRefreshProvider && !isEmpty ? (
               <ProviderRefreshError
@@ -1432,6 +1468,9 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                 providerAuthStatus={effectiveAuth}
                 getProviderLabel={refreshProviderLabel}
                 isProviderReady={providerIsReady}
+                runtimePin={runtimePin}
+                cli={allowCliOnlyModels}
+                onProviderToolReady={handleProviderToolReady}
                 {...(onOpenSignIn
                   && (!activeProviderFamily || !hideSignInFamilies?.includes(activeProviderFamily))
                   ? { onOpenSignIn }
@@ -1493,7 +1532,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                         } : {})}
                         omitProviderInDetail={providerScopedList && m.family === activeProviderFamily}
                         freeBadge={freeModelEntry(m)?.badge ?? null}
-                        {...(adeFreeLockedLine && isAdeFreeModelId(m.id) ? { lockedLine: adeFreeLockedLine } : {})}
+                        {...(adeFreeLock && isAdeFreeModelId(m.id) ? { lockedLine: adeFreeLock.line, lockedDimmed: adeFreeLock.dimmed } : {})}
                         {...(onOpenSignIn && !hideSignInFamilies?.includes(pickerFamilyForModel(m))
                           ? { onSignIn: () => onOpenSignIn(pickerFamilyForModel(m), m.authTypes) }
                           : {})}

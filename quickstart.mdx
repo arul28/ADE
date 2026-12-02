@@ -1,49 +1,48 @@
 ---
 title: "Quickstart"
-description: "Install DAEX, open a project, create a lane, and run your first agent task."
+description: "Run your first coding agent in DAEX in five minutes: sign in on the web, connect GitHub and an agent, start a lane on a free DAEX Cloud computer, send a task, and follow it from your phone. Or install DAEX on your own computer."
 icon: "rocket"
 ---
 
-This page is the shortest useful path. You can tune providers, permissions, Linear, mobile, and worker settings later.
-
-<Tip>
-No computer of your own? Skip the install. Sign in at [app.ade-app.dev](https://app.ade-app.dev) or in the iOS app, connect GitHub, open a repository, and pick **DAEX Cloud** under **Run on**. Each cloud lane gets its own computer. See [DAEX Cloud](/cloud/overview).
-</Tip>
-
-<Frame>
-  <img src="/media/current/work-tab.jpg" alt="The DAEX desktop app" />
-</Frame>
+The fastest way to try DAEX needs no install and no computer of your own. You sign in on the web, and your first task runs on a free DAEX Cloud computer that keeps working after you close the tab.
 
 <Steps>
-  <Step title="Install DAEX">
-    One command installs the DAEX brain, registers it as a background service, and offers to sign you in and add the desktop app.
+  <Step title="Sign in at app.ade-app.dev">
+    Open [app.ade-app.dev](https://app.ade-app.dev) and sign in with an email code, Google, GitHub or Apple. The account is free, and the same one signs in the desktop app and the iPhone app.
 
-    <CodeGroup>
-    ```bash macOS & Linux
-    curl -fsSL https://ade-app.dev/install.sh | sh
-    ```
+    <Frame>
+      <img src="/media/current/web-sign-in.jpg" alt="The DAEX sign-in page at app.ade-app.dev with Google, GitHub, Apple and email" />
+    </Frame>
+  </Step>
+  <Step title="Connect GitHub">
+    On Home, the **Get started with DAEX** card starts with **Connect GitHub**. DAEX reads your repositories and opens pull requests with it. Then pick **Add a project** and choose a repository. It stays on GitHub; DAEX works on a copy.
+  </Step>
+  <Step title="Connect an agent">
+    Pick the coding agent you already use: Claude, Codex, Cursor, Droid, OpenCode, Copilot and seven more. Use your existing subscription sign-in or an API key; see [Connect a provider](/getting-started/connect-provider).
 
-    ```powershell Windows
-    irm https://ade-app.dev/install.ps1 | iex
-    ```
-    </CodeGroup>
+    You can do this at your first message: if DAEX Cloud has no sign-in for the agent yet, the setup card shows a **Sign in to** step for it. Sign in once and it follows your account to every cloud computer.
 
-    Prefer to click? Download the desktop app for [Apple Silicon](https://ade-app.dev/download/mac-arm64), [Intel](https://ade-app.dev/download/mac-x64), [Windows x64](https://ade-app.dev/download/windows), or [Linux](/getting-started/linux). On Windows and Linux, a few features differ — see [DAEX on Windows](/getting-started/windows) and [DAEX on Linux](/getting-started/linux). On a Linux server, DAEX can run headless as the brain and you drive it from elsewhere — see [Connect a machine](/getting-started/connect-machine). Full detail: [Install DAEX](/getting-started/install). The optional iOS companion is on [TestFlight](https://testflight.apple.com/join/ZSdJGKPy).
+    <Frame caption="Settings › Providers lists all 13 agents and which ones are ready.">
+      <img src="/media/current/settings-providers.jpg" alt="Settings › Providers with 13 coding agents, five signed in and eight not set up" />
+    </Frame>
   </Step>
-  <Step title="Connect one AI provider">
-    Open **Settings -> AI Providers** and verify at least one provider. Claude Code, Codex, Muse Code, Cursor, Factory Droid, OpenCode, and seven more are the agent paths — see [Agents and models](/concepts/agents-and-models).
+  <Step title="Start a lane on DAEX Cloud">
+    Open the project and start a new chat. Under **Run on**, choose **DAEX Cloud** and keep the **Small** size. A **lane** is one task on its own branch, and each cloud lane gets its own Linux computer.
+
+    Small computers have no time limit. They use no credits on any paid plan, and on Free they use none while ads are on (otherwise 5 credits an hour). Free includes 2 cloud computers. See [Plans and pricing](/cloud/pricing).
+
+    <Frame caption="Run on DAEX Cloud, Auto-create lane, and the Small size: no time limit.">
+      <img src="/media/current/composer-cloud-size.jpg" alt="A new chat set to run on DAEX Cloud with the size menu open: Small, Medium, Large and X-Large" />
+    </Frame>
   </Step>
-  <Step title="Open a Git repository">
-    Use **Open Repository** on the welcome screen or press `Cmd+O` (`Ctrl+O` on Windows). Choose the repository root, not a subfolder.
-  </Step>
-  <Step title="Create a lane">
-    In **Lanes**, create a new lane from your default branch. A lane is DAEX's name for a git worktree — it gets its own branch and working copy under `.ade/worktrees/`, isolated from your main checkout.
-  </Step>
-  <Step title="Ask for one small change">
-    Open the lane in **Work** or **Chat** and send a narrow task. Start with something easy to inspect.
-  </Step>
-  <Step title="Review and commit">
-    Use **Files** to inspect the diff, run tests from **Run** or the terminal, then commit and create a PR when it looks right.
+  <Step title="Send your first task, then close the laptop">
+    Send one narrow task. The setup card shows the computer starting, the repository cloning and your message going out; then the agent works on its own.
+
+    Close the tab or the laptop. The agent keeps going on DAEX Cloud. Follow it, answer its questions and review the diff from any browser or from the [iPhone app](/tools/ios-companion). When it is done, open a pull request from the lane.
+
+    <Frame caption="A finished task: the agent's summary, its subagents, and the files it changed.">
+      <img src="/media/current/work-chat.jpg" alt="A finished DAEX chat with three subagents that reported back and a files-changed summary" />
+    </Frame>
   </Step>
 </Steps>
 
@@ -53,21 +52,50 @@ No computer of your own? Skip the install. Sign in at [app.ade-app.dev](https://
 Add a GET /health endpoint that returns { "status": "ok" } and add one test for it.
 ```
 
-Pick a version of that prompt that fits your project. The goal is to exercise the loop: lane, chat, edit, test, review, commit.
+Pick a version that fits your project. The goal is to exercise the loop once: lane, chat, edit, test, review, pull request.
+
+<Tip>
+The lane starts from the copy of its branch on GitHub. Push anything the agent needs before you start.
+</Tip>
+
+## Prefer your own computer?
+
+DAEX also runs on your Mac, Windows PC or Linux box, and your computer shows up next to DAEX Cloud in every machine list. Install it with one command:
+
+<CodeGroup>
+```bash macOS & Linux
+curl -fsSL https://ade-app.dev/install.sh | sh
+```
+
+```powershell Windows
+irm https://ade-app.dev/install.ps1 | iex
+```
+</CodeGroup>
+
+This installs the DAEX brain as a background service, then offers to sign you in, get your agents, and add the desktop app. Prefer to click? Download for [Apple Silicon](https://ade-app.dev/download/mac-arm64), [Intel Mac](https://ade-app.dev/download/mac-x64), [Windows x64](https://ade-app.dev/download/windows) or [Linux](/getting-started/linux).
+
+Then:
+
+1. Sign in, and connect an agent in **Settings › AI Providers**.
+2. **Open Repository** (`Cmd+O`, or `Ctrl+O` on Windows and Linux) and choose a Git repository.
+3. Start a new chat with the lane set to **Auto-create lane** and **Run on** set to this computer. DAEX makes a lane for the task: its own branch and worktree, away from your main checkout.
+4. Review the diff in **Files**, then commit and open a pull request.
+
+Full detail: [Install DAEX](/getting-started/install) and [Your first task](/getting-started/first-task).
 
 ## What to read next
 
 <CardGroup cols={2}>
+  <Card title="Your first task" icon="list-check" href="/getting-started/first-task">
+    The same loop in more detail: watching tool calls, reviewing, and getting unstuck.
+  </Card>
   <Card title="Key concepts" icon="lightbulb" href="/key-concepts">
-    Understand the product vocabulary without reading a reference manual.
+    Machines, lanes, chats, agents and proof, in two minutes.
   </Card>
-  <Card title="Your first task" icon="rocket" href="/getting-started/first-task">
-    More detail on choosing a provider, watching tool calls, and reviewing output.
+  <Card title="DAEX Cloud" icon="cloud" href="/cloud/overview">
+    How cloud lanes sleep, wake and keep their work.
   </Card>
-  <Card title="Lanes" icon="code-branch" href="/lanes/overview">
-    How DAEX keeps parallel work isolated.
-  </Card>
-  <Card title="Pull requests" icon="code-pull-request" href="/tools/pull-requests">
-    How finished lane work moves into GitHub review.
+  <Card title="Use DAEX in the browser" icon="globe" href="/getting-started/web">
+    What works on the web, and what needs the desktop app.
   </Card>
 </CardGroup>

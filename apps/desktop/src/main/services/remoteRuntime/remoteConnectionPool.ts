@@ -9,6 +9,7 @@ import type {
   RemoteRuntimeBufferedEvent,
   RemoteRuntimeConnectResult,
   RemoteRuntimeHostStorageWait,
+  RemoteRuntimeHostUpdating,
   RemoteRuntimePortForward,
   RemoteRuntimePortForwardRequest,
   RemoteRuntimeMachineProjectCapability,
@@ -27,6 +28,7 @@ import {
 import type { AdeActionRegistryEntry } from "../../../shared/types/automations";
 import type { SyncHostHealth } from "../../../shared/types/sync";
 import { hostStorageWaitFromHealth } from "../../../shared/connectionDiagnosis";
+import { hostUpdatingChangeKey, hostUpdatingFromHealth } from "../../../shared/machineUpdating";
 import {
   isRemoteRuntimeConnectionError,
   isRuntimeTransportTimeoutError,
@@ -411,6 +413,7 @@ const MACHINE_PROJECT_METHOD_CAPABILITY = new Map<string, RemoteRuntimeMachinePr
   ["projects.removeIcon", "setIcon"],
   ["projects.inspectRemoval", "removeCopy"],
   ["projects.removeCopy", "removeCopy"],
+  ["projects.copySize", "copySize"],
   ["projects.accountList", "accountList"],
 ]);
 
@@ -425,6 +428,7 @@ const MACHINE_PROJECT_CAPABILITY_LABEL: Record<RemoteRuntimeMachineProjectCapabi
   listMyGitHubRepos: "listing GitHub repositories on the remote machine",
   setIcon: "changing project icons",
   removeCopy: "removing projects with their folders",
+  copySize: "measuring a project's size",
   accountList: "reading the account's project list",
 };
 
@@ -720,6 +724,9 @@ export class RemoteConnectionPool {
   private readonly hostStorageWaitListeners = new Set<
     (targetId: string, wait: RemoteRuntimeHostStorageWait | null) => void
   >();
+  private readonly hostUpdatingListeners = new Set<
+    (targetId: string, updating: RemoteRuntimeHostUpdating | null) => void
+  >();
   private readonly portForwardInvalidationListeners = new Set<
     (targetId: string) => void
   >();
@@ -774,6 +781,18 @@ export class RemoteConnectionPool {
     this.hostStorageWaitListeners.add(listener);
     return () => {
       this.hostStorageWaitListeners.delete(listener);
+    };
+  }
+
+  /**
+   * A paired machine said it is stopping to install an update, or (null) that
+   * the install was called off. Read from `host_health` pushes that carry the
+   * `updating` key; an older host's push without it changes nothing.
+   */
+  onHostUpdatingChange(listener: (targetId: string, updating: RemoteRuntimeHostUpdating | null) => void): () => void {
+    this.hostUpdatingListeners.add(listener);
+    return () => {
+      this.hostUpdatingListeners.delete(listener);
     };
   }
 
@@ -2081,9 +2100,26 @@ export class RemoteConnectionPool {
       const waitKey = (wait: RemoteRuntimeHostStorageWait | null | undefined): string | null =>
         wait ? `${wait.reason}:${wait.path}` : null;
       let lastWaitKey = waitKey(entry.result.hostStorageWait);
+      // Same for an update install (`hostUpdatingChangeKey`).
+      let lastUpdatingKey = hostUpdatingChangeKey(entry.result.hostUpdating);
       entry.pairedTransport.connection.onEnvelope((envelope) => {
         if (cleanedUp || envelope.type !== "host_health") return;
-        const wait = hostStorageWaitFromHealth(envelope.payload as SyncHostHealth | null, Date.now());
+        const health = envelope.payload as SyncHostHealth | null;
+        if (health && typeof health === "object" && "updating" in health) {
+          const updating = hostUpdatingFromHealth(health, Date.now());
+          const key = hostUpdatingChangeKey(updating);
+          if (key !== lastUpdatingKey) {
+            lastUpdatingKey = key;
+            for (const listener of [...this.hostUpdatingListeners]) {
+              try {
+                listener(targetId, updating);
+              } catch {
+                // Lifecycle notifications are best-effort.
+              }
+            }
+          }
+        }
+        const wait = hostStorageWaitFromHealth(health, Date.now());
         const key = waitKey(wait);
         if (key === lastWaitKey) return;
         lastWaitKey = key;
@@ -2173,6 +2209,17 @@ export class RemoteConnectionPool {
   /** The machine was edited: what failed before may work now. */
   clearConnectFailure(targetId: string): void {
     this.connectFailureBackoffByTargetId.delete(targetId);
+  }
+
+  /**
+   * The machine is known to be coming up (a cloud computer's wake): a timed
+   * backoff from dials while it slept ends now. A failure only the person can
+   * fix stays. The next failure starts the backoff over at its first step.
+   */
+  clearRetryConnectFailure(targetId: string): void {
+    if (this.connectFailureBackoffByTargetId.get(targetId)?.kind === "retry") {
+      this.connectFailureBackoffByTargetId.delete(targetId);
+    }
   }
 
   /** Throws `RemoteConnectBackoffError` while a recent failure holds dials back. */

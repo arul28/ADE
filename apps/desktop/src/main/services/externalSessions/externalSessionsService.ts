@@ -30,6 +30,7 @@ import type {
   TerminalToolType,
 } from "../../../shared/types";
 import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { transplantClaudeSession } from "./claudeSessionTransplant";
 import { liveClaudeSessionIds } from "./claudeLiveSessions";
 import { claudeConfigDir } from "./discoverClaude";
@@ -1244,6 +1245,7 @@ export function createExternalSessionsService(args: ExternalSessionsServiceArgs)
     try {
       const result = await runImport(importArgs);
       report("completed");
+      markFeatureFound("import-chats");
       return result;
     } catch (error) {
       report("failed");
@@ -1593,6 +1595,9 @@ export function createExternalSessionsService(args: ExternalSessionsServiceArgs)
       resumeMetadata: metadata,
       ...launchFields,
       ...(Object.keys(launchEnv).length ? { env: launchEnv } : {}),
+      // A resumed Droid's settings, as data: the PTY host adds DAEX's MCP
+      // servers to them. A copy (`droid --fork`) writes none.
+      ...(structuredResumeLaunch?.droidSettings ? { droidSettings: structuredResumeLaunch.droidSettings } : {}),
     };
 
     const created = await args.ptyService.create(ptyArgs);

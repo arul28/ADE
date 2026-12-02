@@ -3,7 +3,8 @@
 // ---------------------------------------------------------------------------
 
 import { ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelByAlias } from "./adeFreeModels";
-import type { CodexAccessProgram } from "./codexDaybreak";
+import type { CodexAccessProgram, CodexDaybreakAvailability } from "./codexDaybreak";
+import type { AgentChatCopilotAutoTierOption } from "./types/chat";
 import bundledModelManifestJson from "./model-manifest.json";
 import { compareTextInsensitive } from "./formatting";
 import {
@@ -89,11 +90,15 @@ export type ModelDescriptor = {
   supportedContextTiers?: string[];
   /** Copilot's long-context window size, when its catalog publishes one. */
   longContextWindow?: number;
+  /** Copilot Auto only: the Auto profiles this account may pick (`shared/copilotAutoTier.ts`). */
+  copilotAutoTiers?: AgentChatCopilotAutoTierOption[];
   /** Provider-reported multiplier used for request-cost display when available. */
   billingMultiplier?: number;
   serviceTiers?: string[];
   /** Codex runtime catalog only: access programs this account may ask for (`shared/codexDaybreak.ts`). */
   cyberAccessPrograms?: CodexAccessProgram[];
+  /** Codex runtime catalog only: whether the account must enroll first (`shared/codexDaybreak.ts`). */
+  daybreakAvailability?: CodexDaybreakAvailability;
   color: string;
   providerRoute: string;
   providerModelId: string;
@@ -1489,6 +1494,8 @@ const liveAcpReportsByProvider = new Map<LiveModelProviderGroup, Map<string, Mod
  * changes (a new report, or a manifest patch to the curated row).
  */
 let curatedAcpLiveRows = new Map<string, ModelDescriptor>();
+/** Devin's listed release per curated family row (see `rebuildCuratedAcpLiveRows`). */
+let devinReleaseRowByCuratedId = new Map<string, ModelDescriptor>();
 
 function rebuildCuratedAcpLiveRows(): void {
   const next = new Map<string, ModelDescriptor>();
@@ -1507,8 +1514,38 @@ function rebuildCuratedAcpLiveRows(): void {
       next.set(curatedId, merged);
     }
   }
+  // Devin's curated rows are its family words (`swe`, `gpt`), which Devin runs
+  // as the family's current release. Once Devin has listed that release
+  // (`devin models list`: `swe-2-flash-medium`, "SWE-2 Flash Medium", with the
+  // family's words as aliases), the row carries Devin's own name for it, so the
+  // picker and a chat's chip read what Devin runs. The id and the `--model`
+  // word stay the family's, so a saved chat keeps working.
+  devinReleaseRowByCuratedId = devinFamilyReleaseRows();
+  for (const [curatedId, release] of devinReleaseRowByCuratedId) {
+    const curated = next.get(curatedId) ?? curatedById.get(curatedId);
+    if (!curated || curated.displayName === release.displayName) continue;
+    next.set(curatedId, { ...curated, displayName: release.displayName });
+  }
   curatedAcpLiveRows = next;
   rebuildServedIndexes();
+}
+
+function devinFamilyReleaseRows(): Map<string, ModelDescriptor> {
+  const out = new Map<string, ModelDescriptor>();
+  const live = dynamicAcpByProvider.get("devin");
+  if (!live?.size) return out;
+  const families = MODEL_REGISTRY.filter((row) => row.providerRoute === "devin-acp");
+  for (const release of live.values()) {
+    const name = release.displayName?.trim();
+    if (!name) continue;
+    const words = new Set((release.aliases ?? []).map((alias) => alias.trim().toLowerCase()).filter(Boolean));
+    if (!words.size) continue;
+    for (const family of families) {
+      if (out.has(family.id)) continue;
+      if (words.has(family.providerModelId.trim().toLowerCase())) out.set(family.id, release);
+    }
+  }
+  return out;
 }
 
 /** The row the registry serves for a curated descriptor: live efforts applied when an ACP session reported them. */
@@ -2275,11 +2312,52 @@ export function normalizeAnthropicRuntimeAlias(modelId: string): {
 }
 
 function formatOpenCodeDisplayName(modelId: string): string {
-  return modelId
-    .split(/[-_/]+/g)
-    .filter(Boolean)
-    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-    .join(" ");
+  const words: string[] = [];
+  for (const segment of modelId.split(/[-_/]+/g).filter(Boolean)) {
+    const previous = words[words.length - 1];
+    // A version's parts join with dots: `claude-haiku-4-5` is "Claude Haiku
+    // 4.5", not "4 5". Short numbers only; a date stamp stays its own word.
+    if (previous !== undefined && /^\d{1,2}$/.test(segment) && /\d$/.test(previous)) {
+      words[words.length - 1] = `${previous}.${segment}`;
+      continue;
+    }
+    words.push(segment.charAt(0).toUpperCase() + segment.slice(1));
+  }
+  return words.join(" ");
+}
+
+/** Model-line words Devin writes in capitals. */
+const DEVIN_UPPERCASE_WORDS: ReadonlySet<string> = new Set(["swe", "gpt", "glm", "oss"]);
+
+/**
+ * A Devin model's name from its id, written the way Devin names its models
+ * (its ACP `model` options, Devin 3000.15.14): `swe-2-flash-medium` is
+ * "SWE-2 Flash Medium", `swe-1-6-slow` "SWE-1.6 Slow", `claude-fable-5-2-medium`
+ * "Claude Fable 5.2 Medium". Only for an id with no name of its own: a
+ * restored chat or a status that lists ids before any live list named them.
+ * The generic tidy gave "Swe 2 Flash Medium", which is not Devin's name.
+ */
+function formatDevinModelDisplayName(modelId: string): string {
+  const words: string[] = [];
+  for (const segment of modelId.split(/[-_/\s]+/g).filter(Boolean)) {
+    const previous = words[words.length - 1];
+    // Short numbers only: a date stamp (`20260101`) is a word of its own.
+    if (/^\d{1,2}$/.test(segment) && previous !== undefined) {
+      // A version's parts join with dots (`1-6` is 1.6), and a capitalised
+      // line name takes its version with a hyphen (`swe-2` is SWE-2).
+      if (/\d$/.test(previous)) {
+        words[words.length - 1] = `${previous}.${segment}`;
+        continue;
+      }
+      if (DEVIN_UPPERCASE_WORDS.has(previous.toLowerCase())) {
+        words[words.length - 1] = `${previous}-${segment}`;
+        continue;
+      }
+    }
+    const lower = segment.toLowerCase();
+    words.push(DEVIN_UPPERCASE_WORDS.has(lower) ? lower.toUpperCase() : segment.charAt(0).toUpperCase() + segment.slice(1));
+  }
+  return words.join(" ") || modelId;
 }
 
 export function parseDynamicOpenCodeModelRef(modelId: string): { modelId: string } | null {
@@ -2506,7 +2584,10 @@ export function createDynamicAcpModelDescriptor(
   return {
     id: acpRegistryIdFor(provider, modelId),
     shortId: modelId,
-    displayName: options?.displayName?.trim() || formatOpenCodeDisplayName(modelId),
+    // The agent's own name when it gave one. Devin's ids follow its naming
+    // closely enough to rebuild it; other agents' ids get the generic tidy.
+    displayName: options?.displayName?.trim()
+      || (provider === "devin" ? formatDevinModelDisplayName(modelId) : formatOpenCodeDisplayName(modelId)),
     family: metadata.family,
     authTypes: ["cli-subscription"],
     contextWindow: options?.contextWindow ?? 200_000,
@@ -2643,6 +2724,20 @@ export function curatedReasoningHintForModelName(name: string): boolean | undefi
     !candidate.providerRoute.endsWith("-acp")
     && (normalize(candidate.providerModelId) === wanted || normalize(candidate.shortId) === wanted));
   return row?.capabilities.reasoning;
+}
+
+/**
+ * The registry ids a provider's live list named for this account: curated rows
+ * it reported (by either id) and its own rows. Empty before any live list.
+ */
+export function liveCatalogModelIds(provider: LiveModelProviderGroup): Set<string> {
+  const ids = new Set<string>();
+  for (const [curatedId, live] of liveAcpReportsByProvider.get(provider) ?? []) {
+    ids.add(curatedId);
+    ids.add(live.id);
+  }
+  for (const id of dynamicAcpByProvider.get(provider)?.keys() ?? []) ids.add(id);
+  return ids;
 }
 
 /** Live ACP models the registry does not curate. Reports of curated models ride their curated row. */
@@ -3692,7 +3787,13 @@ function listProviderModelsInternal(provider: ModelProviderGroup): ModelDescript
     const shownCurated = hasLiveAcpModelCatalog(provider)
       ? curated.filter((descriptor) => reported?.has(descriptor.id))
       : curated;
-    return [...shownCurated, ...getDynamicAcpModelDescriptors(provider)];
+    // A Devin family row shown under its release's name stands for that
+    // release, so the release is not listed twice.
+    const standsFor = provider === "devin"
+      ? new Set(shownCurated.map((row) => devinReleaseRowByCuratedId.get(row.id)?.id).filter(Boolean))
+      : null;
+    const live = getDynamicAcpModelDescriptors(provider);
+    return [...shownCurated, ...(standsFor?.size ? live.filter((row) => !standsFor.has(row.id)) : live)];
   }
   return curated;
 }

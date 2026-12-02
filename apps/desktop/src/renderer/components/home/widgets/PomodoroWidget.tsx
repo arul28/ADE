@@ -3,7 +3,7 @@ import { ArrowCounterClockwise, Pause, Play, Timer } from "@phosphor-icons/react
 import { create } from "zustand";
 import { WelcomeCardHead } from "../../projects/ProjectWelcomeSidePanels";
 import { showToast } from "../../app/toast/toastStore";
-import { localDayKey } from "../../usage/ActivityHeatmap";
+import { localDayKey } from "../../../lib/localDay";
 import { useWidgetSpan, useWidgetVisible } from "../HomeWidgetGrid";
 import type { HomeWidgetProps } from "../homeWidgetRegistry";
 import "../homeWidgets.css";

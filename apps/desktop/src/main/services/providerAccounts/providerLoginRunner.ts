@@ -33,6 +33,8 @@ import {
   writeLoginCode,
 } from "../shared/cliLoginPty";
 import { pinnedLoginCliState, type PinnedProviderCli } from "../pty/pinnedProviderCli";
+import { markFeatureFound } from "../onboarding/featureFound";
+import { PROVIDER_LOGIN_CARRY } from "../providerLogins/providerLoginCarry";
 
 /** Hosts a provider sign-in link lives on; any other link is a fallback. */
 const AUTH_HOSTS = ["claude.ai", "anthropic.com", "auth.openai.com", "chatgpt.com", "openai.com"];
@@ -46,6 +48,12 @@ export type ProviderLoginRunnerDeps = {
 
 type LoginRecord = {
   status: ProviderLoginStatus;
+  /**
+   * The account read as signed in when this started (a login on disk the
+   * provider may have refused). Its CLI's failed exit then proves nothing:
+   * the old login still reads back.
+   */
+  signedInAtStart: boolean;
   pty: IPty | null;
   rawOutput: string;
   /** Codes pasted into this sign-in, redacted from the output if the CLI echoes them. */
@@ -100,11 +108,20 @@ export function createProviderLoginRunner(deps: ProviderLoginRunnerDeps) {
       const verified = instance ? await deps.verify(instance) : null;
       // A cancel, the timeout, or a new start may have ended it meanwhile.
       if (record.status.state !== "verifying") return;
-      if (verified?.signedIn) {
+      // Signing in again: only the CLI's clean exit is a new login. A failed
+      // one leaves the old (maybe refused) login to read back as "signed in",
+      // and the chat that asked would fail on it and ask again.
+      if (verified?.signedIn && (exitCode === 0 || !record.signedInAtStart)) {
         finish(record, {
           state: "succeeded",
           ...(verified.account?.email ? { email: verified.account.email } : {}),
         });
+        // A sign-in that just worked, for a provider ADE carries: it follows the
+        // account to the person's other computers and DAEX Cloud.
+        const provider = record.status.provider;
+        if (PROVIDER_LOGIN_CARRY.some((row) => row.provider === provider && row.carry === "carried")) {
+          markFeatureFound("sign-in-once");
+        }
         return;
       }
       const reason = exitCode === 0
@@ -199,6 +216,8 @@ export function createProviderLoginRunner(deps: ProviderLoginRunnerDeps) {
         output: "",
         startedAt: now().toISOString(),
       },
+      // A login the provider refused (`loginBroken`) is still on disk and can read back.
+      signedInAtStart: instance.signedIn === true || instance.loginBroken === true,
       pty: null,
       rawOutput: "",
       submittedCodes: [],

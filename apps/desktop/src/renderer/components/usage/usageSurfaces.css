@@ -408,6 +408,71 @@
 .usage-pace[data-tone="hot"] { color: var(--kit-crit); }
 .usage-pace[data-tone="warm"] { color: var(--kit-warn); }
 
+/* Banked limit resets: the account's last row, shaped like the limit rows
+   above it. The count turns green only when a reset can be spent now and the
+   account is at a limit, the one moment it is the answer. */
+.usage-reset-row { grid-template-areas: "label value"; align-items: center; }
+.usage-reset-row .usage-limit-label { display: inline-flex; align-items: center; gap: 6px; }
+.usage-reset-row .usage-limit-value { display: inline-flex; align-items: center; gap: 3px; }
+.usage-reset-row[data-ready="true"] .usage-limit-value > b { color: var(--kit-ok); }
+.usage-reset-caret { margin-left: 5px; transition: transform 140ms ease; }
+.usage-reset-row[aria-expanded="true"] .usage-reset-caret { transform: rotate(180deg); }
+
+/* The panel under the bars: one block per kind of reset. */
+.usage-resets {
+  display: flex; flex-direction: column; gap: 0;
+  margin: 2px 6px 2px; padding: 2px 10px;
+  border: 1px solid var(--kit-rule); border-radius: var(--radius-md, 8px);
+  background: color-mix(in srgb, var(--color-fg) 2.5%, transparent);
+}
+.usage-reset {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline; column-gap: 12px; row-gap: 3px;
+  padding: 8px 0;
+}
+.usage-reset + .usage-reset { border-top: 1px solid var(--kit-rule); }
+.usage-reset-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.usage-reset-name { font-size: 12px; font-weight: 500; color: var(--color-fg); }
+.usage-reset-count { font-size: 11px; color: var(--kit-text-3); font-variant-numeric: tabular-nums; }
+.usage-reset-expiry { justify-self: end; font-size: 11px; color: var(--kit-text-3); white-space: nowrap; }
+.usage-reset-effect { grid-column: 1 / -1; margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--kit-text-2); text-wrap: pretty; }
+.usage-reset-actions {
+  grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 3px;
+}
+.usage-reset-reason { min-width: 0; font-size: 11px; line-height: 1.35; color: var(--kit-text-3); }
+.usage-reset[data-blocked="true"] .usage-reset-name { color: var(--kit-text-2); }
+.usage-reset-actions > .kit-btn { flex: none; }
+/* A reset that waits reads as unavailable at a glance, not as a pale twin of the live button. */
+.usage-reset[data-blocked="true"] .usage-reset-actions > .kit-btn:disabled { opacity: 0.38; border-style: dashed; }
+
+/* The confirm step takes the action row's place. */
+.usage-reset-confirm {
+  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px;
+  margin-top: 4px; padding: 9px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--kit-hover);
+}
+.usage-reset-confirm-title { margin: 0; font-size: 12px; font-weight: 500; color: var(--color-fg); }
+.usage-reset-confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.usage-reset-preview { display: flex; flex-direction: column; gap: 5px; }
+.usage-reset-preview-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--kit-text-3); }
+.usage-reset-preview-nums { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-reset-preview-nums b { font-weight: 500; color: var(--kit-ok); }
+/* Room left now in the meter's own fill, the room that comes back in the
+   success tint, the rest as the track. */
+.usage-reset-preview-bar { display: flex; height: 5px; border-radius: 999px; overflow: hidden; background: var(--kit-track); }
+.usage-reset-preview-kept { background: var(--kit-fill, color-mix(in srgb, var(--color-fg) 38%, transparent)); }
+.usage-reset-preview-back {
+  background: repeating-linear-gradient(-45deg,
+    color-mix(in srgb, var(--kit-ok) 85%, transparent) 0 3px,
+    color-mix(in srgb, var(--kit-ok) 55%, transparent) 3px 6px);
+}
+.usage-reset-outcome { margin: 0; padding: 4px 6px 6px; font-size: 11.5px; color: var(--color-fg); }
+@media (prefers-reduced-motion: reduce) {
+  .usage-reset-caret { transition: none; }
+}
+
 /* One window: its name and headroom on one line, the bar under them full
    width. Two lines read at a glance; three columns squeezed the bar between a
    label and a number and forced the shorthand. */
@@ -618,3 +683,147 @@
 /* In Settings the card already names the account, so the row's head is only
    its pace and marks: they read as a status line under the email, from the left. */
 .usage-account-head > .usage-account-marks:first-child { margin-left: 0; justify-content: flex-start; }
+
+/* ── Month recap ─────────────────────────────────────────────────────────
+   "November so far" across every machine: active days in the serif italic
+   the rest of DAEX uses for a headline number, one bar a day tinted by the
+   day's main provider, then three or four counts and the token split. Static
+   paint; bars grow in once, nothing loops. */
+
+.usage-month {
+  --month-accent: color-mix(in srgb, var(--color-accent) 78%, var(--color-fg));
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 16px;
+  border: 1px solid var(--kit-panel-edge);
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(90% 120% at 100% 0%, color-mix(in srgb, var(--color-accent) 11%, transparent), transparent 62%),
+    var(--kit-panel-bg);
+  overflow: hidden;
+}
+.usage-month[data-compact] { padding: 14px 14px 13px; gap: 10px; }
+
+.usage-month-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.usage-month-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--kit-text-2);
+}
+.usage-month-eyebrow > span { color: var(--kit-text-3); }
+.usage-month-share { margin: -4px -6px -4px 0; }
+
+.usage-month-hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.usage-month-days {
+  font-family: ui-serif, "New York", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  font-size: 40px;
+  font-style: italic;
+  line-height: 0.9;
+  letter-spacing: -0.03em;
+  color: var(--color-fg);
+  font-variant-numeric: tabular-nums;
+}
+.usage-month[data-compact] .usage-month-days { font-size: 34px; }
+.usage-month-days-label { font-size: 13px; font-weight: 500; color: var(--color-fg); }
+.usage-month-of { color: var(--kit-text-3); font-weight: 400; }
+.usage-month-streak {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #f97316 16%, transparent);
+  color: color-mix(in srgb, #fb923c 85%, var(--color-fg));
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.usage-month-streak[data-quiet] {
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+  color: var(--kit-text-2);
+  font-weight: 500;
+}
+
+/* One bar a day. Height is the day's activity level; the tint is its main provider. */
+.usage-month-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 46px;
+}
+.usage-month[data-compact] .usage-month-strip { height: 38px; gap: 2px; }
+.usage-month-bar {
+  --bar-tint: var(--color-accent);
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--bar-tint) 78%, transparent);
+  transform-origin: bottom;
+  animation: usage-month-grow 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.usage-month-bar[data-level="0"] { height: 3px; background: color-mix(in srgb, var(--color-fg) 10%, transparent); }
+.usage-month-bar[data-level="1"] { height: 28%; background: color-mix(in srgb, var(--bar-tint) 45%, transparent); }
+.usage-month-bar[data-level="2"] { height: 50%; background: color-mix(in srgb, var(--bar-tint) 60%, transparent); }
+.usage-month-bar[data-level="3"] { height: 74%; }
+.usage-month-bar[data-level="4"] { height: 100%; background: var(--bar-tint); }
+.usage-month-bar[data-future] {
+  height: 3px;
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--color-fg) 14%, transparent);
+  animation: none;
+}
+.usage-month-bar[data-busiest] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--bar-tint) 70%, var(--color-fg)), 0 0 12px -2px var(--bar-tint); }
+.usage-month-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--kit-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-month-stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  margin: 0;
+  border-top: 1px solid var(--kit-rule);
+  padding-top: 10px;
+}
+.usage-month-stats > div { min-width: 0; padding: 0 10px; border-left: 1px solid var(--kit-rule); }
+.usage-month-stats > div:first-child { padding-left: 0; border-left: 0; }
+.usage-month-stats dd {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--color-fg);
+  font-variant-numeric: tabular-nums;
+}
+.usage-month-stats dt { margin-top: 1px; font-size: 11px; color: var(--kit-text-3); }
+
+.usage-month-split { display: flex; flex-direction: column; gap: 6px; }
+.usage-month-split-bar { display: flex; gap: 2px; height: 6px; border-radius: 999px; overflow: hidden; }
+.usage-month-split-bar > i { flex-basis: 0; min-width: 3px; }
+.usage-month-split-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--kit-text-2); }
+.usage-month-split-legend > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.usage-month-split-legend i { width: 7px; height: 7px; border-radius: 2px; }
+.usage-month-split-legend b { font-weight: 500; color: var(--kit-text-3); font-variant-numeric: tabular-nums; }
+
+.usage-month-empty { margin: 0; font-size: 12px; line-height: 1.5; color: var(--kit-text-3); }
+
+@keyframes usage-month-grow {
+  from { transform: scaleY(0.15); opacity: 0.4; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-month-bar { animation: none; }
+}
+html[data-motion="reduced"] .usage-month-bar { animation: none; }

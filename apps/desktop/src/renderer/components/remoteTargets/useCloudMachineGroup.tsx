@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
-import { UserMinus } from "@phosphor-icons/react";
+import { EyeSlash, UserMinus } from "@phosphor-icons/react";
+import { ACCOUNT_MACHINE_MENU_LABELS } from "../../../shared/accountDirectory";
 import { cloudCatalogOf, cloudMachineSelfUpdating, type CloudMachine } from "../../../shared/adeCloud";
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { accountMachineDisplayName } from "../../../shared/accountDirectory";
@@ -14,12 +15,20 @@ import { cloudBoxContext, useCloudBoxActions, type CloudBoxContext } from "./use
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { useCloudMachines } from "./useCloudMachines";
+import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { BRAND } from "../../../shared/brand";
+import { isCloudMacMachine } from "../../../shared/cloudMac";
+import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 
 /** While a box's row lags, how often the account list is read again. */
 const CLOUD_ROW_CATCH_UP_REFRESH_MS = 15_000;
-/** How long a running box's row may lag (still asleep) before the list stops re-reading. */
-const CLOUD_ROW_CATCH_UP_MS = 3 * 60_000;
+/**
+ * How long a running box's row may lag (still asleep) before the list stops
+ * re-reading: as long as a woken computer gets to come back
+ * (`wokenMachineConnectWaitMs`). Its DAEX starts minutes after it reads
+ * running, a Mac's longest.
+ */
+const cloudRowCatchUpMs = (mac: boolean) => wokenMachineConnectWaitMs(mac);
 
 /** What a row in the ADE Cloud group carries beyond the ordinary row. */
 export type RowExtras = {
@@ -74,15 +83,19 @@ export function useCloudMachineGroup(args: {
   );
   // A box the provider just woke (or resized) runs before its brain reports in,
   // so its row still says asleep. Read the account list again every 15 s
-  // until the row catches up, for at most 3 minutes; no standing poll.
-  const cloudRowsBehind = useMemo(() => {
+  // until the row catches up, for at most 3 minutes (a Mac: its start); no standing poll.
+  const { cloudRowsBehind, cloudMacRowBehind } = useMemo(() => {
     const keys: string[] = [];
+    let mac = false;
     for (const [machineKey, box] of cloudByMachineKey) {
       if (box.state !== "running") continue;
       const machine = (accountMachines ?? []).find((entry) => entry.machineKey === machineKey);
-      if (machine && !machineIsAwake(accountMachinePresence(machine, { connected: false }))) keys.push(machineKey);
+      if (machine && !machineIsAwake(accountMachinePresence(machine, { connected: false }))) {
+        keys.push(machineKey);
+        mac ||= isCloudMacMachine(box);
+      }
     }
-    return keys.sort().join(",");
+    return { cloudRowsBehind: keys.sort().join(","), cloudMacRowBehind: mac };
   }, [cloudByMachineKey, accountMachines]);
   // When the lag started, and for which rows. A newly lagging row (another
   // box woken) starts a new window; a row that caught up does not.
@@ -96,11 +109,11 @@ export function useCloudMachineGroup(args: {
     const previous = cloudBehindSince.current;
     const since = previous && [...keys].every((key) => previous.keys.has(key)) ? previous.since : Date.now();
     cloudBehindSince.current = { keys, since };
-    if (Date.now() - since > CLOUD_ROW_CATCH_UP_MS) return;
+    if (Date.now() - since > cloudRowCatchUpMs(cloudMacRowBehind)) return;
     // Re-armed by each new account list, so one read at a time.
     const timer = window.setTimeout(() => onAccountMachinesChanged(), CLOUD_ROW_CATCH_UP_REFRESH_MS);
     return () => window.clearTimeout(timer);
-  }, [cloudRowsBehind, onAccountMachinesChanged, accountMachines]);
+  }, [cloudRowsBehind, cloudMacRowBehind, onAccountMachinesChanged, accountMachines]);
 
   const activityItemsById = useActivityStore((state) => state.itemsById);
   const activityItems = useMemo(() => Object.values(activityItemsById), [activityItemsById]);
@@ -117,6 +130,14 @@ export function useCloudMachineGroup(args: {
     if (!machineKey) return null;
     return cloudByMachineKey.get(machineKey) ?? cloudBoxes.find((box) => box.machineKey === machineKey) ?? null;
   }, [cloudBoxes, cloudByMachineKey, rowAccountMachine]);
+  // A row the account (or a cloud connection) knows as an ADE Cloud computer,
+  // for when the provider's list did not answer and no box stands for it.
+  const cloudIndex = useAdeCloudLaneComputers();
+  const rowIsCloudComputer = useCallback((row: MachineRow): boolean => isAdeCloudComputer({
+    machineKey: rowAccountMachine(row)?.machineKey ?? (row.kind === "saved" ? row.target.pairedMachine?.machineKey ?? null : null),
+    hostname: row.kind === "saved" ? row.target.hostname ?? null : null,
+    targetId: row.kind === "saved" ? row.target.id : null,
+  }, cloudIndex), [cloudIndex, rowAccountMachine]);
 
   const cloudActions = useCloudBoxActions({
     refresh: cloudMachines.refresh,
@@ -153,7 +174,7 @@ export function useCloudMachineGroup(args: {
 
   /**
    * The extras every row gets: a cloud box its strip and box actions, any
-   * other account machine Remove from ADE.
+   * other account machine Remove from account and Forget.
    */
   function rowExtrasFor(row: MachineRow): RowExtras {
     const accountMachine = rowAccountMachine(row);
@@ -166,7 +187,7 @@ export function useCloudMachineGroup(args: {
       return {
         footer: boxStrip(ctx, false),
         extraActions: cloudActions.actionsFor(ctx, onAccountError),
-        // Remove from ADE takes the saved connection with it; without an
+        // Delete computer takes the saved connection with it; without an
         // account row, the row keeps its own Remove from this computer.
         hideLocalRemove: ctx.accountMachine != null,
         selfUpdating: cloudMachineSelfUpdating(box),
@@ -177,24 +198,53 @@ export function useCloudMachineGroup(args: {
     const name = row.kind === "saved" ? row.target.name : accountMachineDisplayName(accountMachine) ?? "this computer";
     // A box deleted on the provider site leaves its row on the account, offline for good.
     const deletedBox = cloudResult?.state === "ok" && isDeletedCloudRow(accountMachine, cloudResult.deletedInstanceIds ?? []);
+    const targetId = row.kind === "saved" ? row.target.id : row.kind === "account" ? row.matchedTargetId : null;
     const removeFromAde = () => void cloudActions.removeFromAde({
       machine: accountMachine,
       name,
-      targetId: row.kind === "saved" ? row.target.id : row.kind === "account" ? row.matchedTargetId : null,
-      box: null,
+      targetId,
+      onError: onAccountError,
+    });
+    const forgetFromAccount = () => void cloudActions.forgetFromAccount({
+      machine: accountMachine,
+      name,
+      targetId,
       deletedOnCloud: deletedBox,
       onError: onAccountError,
     });
+    // A row whose cloud computer was deleted on the provider's side only
+    // needs its entry gone: Forget is the cleanup, nothing is left to sign out.
+    if (deletedBox) {
+      return {
+        extraActions: [{
+          key: "forget-ade",
+          label: ACCOUNT_MACHINE_MENU_LABELS.forget,
+          ariaLabel: `Forget ${name}`,
+          icon: <EyeSlash size={14} />,
+          onSelect: forgetFromAccount,
+        }],
+        parked: cloudDeletedRow(name, forgetFromAccount),
+      };
+    }
     return {
-      extraActions: [{
-        key: "remove-ade",
-        label: `Remove from ${BRAND.NAME}`,
-        ariaLabel: `Remove ${name} from ${BRAND.NAME}`,
-        icon: <UserMinus size={14} />,
-        danger: true,
-        onSelect: removeFromAde,
-      }],
-      parked: deletedBox ? cloudDeletedRow(name, removeFromAde) : null,
+      extraActions: [
+        {
+          key: "remove-ade",
+          label: ACCOUNT_MACHINE_MENU_LABELS.remove,
+          ariaLabel: `Remove ${name} from your ${BRAND.NAME} account`,
+          icon: <UserMinus size={14} />,
+          danger: true,
+          onSelect: removeFromAde,
+        },
+        {
+          key: "forget-ade",
+          label: ACCOUNT_MACHINE_MENU_LABELS.forget,
+          ariaLabel: `Forget ${name}`,
+          icon: <EyeSlash size={14} />,
+          onSelect: forgetFromAccount,
+        },
+      ],
+      parked: null,
     };
   }
 
@@ -206,12 +256,25 @@ export function useCloudMachineGroup(args: {
   for (const section of ["connected", "available", "unavailable"] as const) {
     for (const row of sections[section]) {
       const box = rowBox(row);
-      if (box && !matchedBoxIds.has(box.instanceId)) {
-        matchedBoxIds.add(box.instanceId);
-        cloudRows.push({ row, section, box });
-      } else {
-        listedSections[section].push(row);
+      if (box) {
+        if (!matchedBoxIds.has(box.instanceId)) {
+          matchedBoxIds.add(box.instanceId);
+          cloudRows.push({ row, section, box });
+        }
+        continue;
       }
+      const accountMachine = rowAccountMachine(row);
+      const deletedBox = cloudResult?.state === "ok"
+        && accountMachine != null
+        && isDeletedCloudRow(accountMachine, cloudResult.deletedInstanceIds ?? []);
+      if (!deletedBox && rowIsCloudComputer(row)) {
+        // ADE Cloud is one machine: a live cloud computer never lists as one
+        // of the person's own, even before the provider box list answers or
+        // when its saved row has no machineKey for `rowBox`. Provider-deleted
+        // boxes stay listed so the user can forget them.
+        continue;
+      }
+      listedSections[section].push(row);
     }
   }
   // Boxes ADE made that no row stands for: joining, removed from ADE, or

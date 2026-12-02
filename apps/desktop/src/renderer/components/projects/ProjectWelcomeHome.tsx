@@ -23,7 +23,7 @@ import { dayMetric } from "../usage/UsageWeekCompare";
 import { formatCountdownShort } from "../usage/usageWindowFormat";
 import { formatCompact } from "../../lib/format";
 import type { WebMachineEntry } from "../../webclient/workspace/webWorkspaceModel";
-import { welcomeRelativeTime } from "./ProjectWelcomeWebRows";
+import { welcomeRelativeTime } from "./projectPathText";
 import { FitList } from "../home/HomeFitList";
 import type { HomeHeadline } from "../home/homeHeadline";
 import {

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
 import { getErrorMessage } from "../../../../desktop/src/main/services/shared/utils";
+import { markFeatureFound } from "../../../../desktop/src/main/services/onboarding/featureFound";
 import {
   captureAdeMcpAnalytics,
   type FeatureAnalytics,
@@ -626,6 +627,7 @@ export function createRemoteMcpService(args: {
   const events = createRemoteMcpEvents({
     machines,
     listProjects: args.listProjects,
+    ...(args.accountProjects ? { accountProjects: args.accountProjects } : {}),
     vault: args.vault,
     connection: (id) => store.list().find((connection) => connection.id === id) ?? null,
     servingHere: serving,
@@ -741,6 +743,7 @@ export function createRemoteMcpService(args: {
       if (thisMachineOnly && !machineKey) throw new Error("This machine has no relay identity yet. Try again in a moment.");
       const created = store.create({ kind: "app", ...input, ...(machineKey ? { machineKey } : {}) });
       captureAdeMcpAnalytics({ analytics, surface: "api", action: "app_connected", outcome: "completed" });
+      markFeatureFound("ade-mcp");
       args.logger?.info?.("remote_mcp.app_connected", {
         connectionId: created.connection.id,
         scope: created.connection.scope,
@@ -883,6 +886,7 @@ export function createRemoteMcpService(args: {
         action: "server_toggled",
         outcome: input.enabled ? "enabled" : "disabled",
       });
+      if (input.enabled) markFeatureFound("ade-mcp");
       args.logger?.info?.("remote_mcp.enabled_changed", { enabled: input.enabled });
       pushSettings();
       announceIfChanged();

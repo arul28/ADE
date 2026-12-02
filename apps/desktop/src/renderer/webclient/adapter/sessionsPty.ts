@@ -861,6 +861,10 @@ function startCliSessionArgs(record: Record<string, unknown>): Record<string, un
   const presetId = optionalLaunchString(launch, "presetId");
   const credentialId = optionalLaunchString(launch, "credentialId");
   const droidPermissionMode = fromLaunch("droidPermissionMode");
+  // Muse's and Devin's own modes travel like Droid's; the host keeps only the
+  // launching provider's (`trackedCliNativeModes`).
+  const musePermissionMode = fromLaunch("musePermissionMode");
+  const devinPermissionMode = fromLaunch("devinPermissionMode");
   const startupDelayMs = numberField(record, "startupDelayMs");
   const initialInputDelayMs = numberField(record, "initialInputDelayMs");
   return {
@@ -878,6 +882,8 @@ function startCliSessionArgs(record: Record<string, unknown>): Record<string, un
     permissionMode: fromLaunch("permissionMode") ?? record.permissionMode,
     instanceId: launchInstanceId(record),
     ...(droidPermissionMode ? { droidPermissionMode } : {}),
+    ...(musePermissionMode ? { musePermissionMode } : {}),
+    ...(devinPermissionMode ? { devinPermissionMode } : {}),
     ...(typeof launch.fastMode === "boolean" ? { fastMode: launch.fastMode } : {}),
     ...(launch.fastTier === "ultrafast" ? { fastTier: "ultrafast" } : {}),
     ...(presetId ? { presetId } : {}),

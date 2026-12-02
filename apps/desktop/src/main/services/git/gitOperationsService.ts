@@ -608,6 +608,16 @@ export function createGitOperationsService({
       return (await listUnmergedFiles(lane.worktreePath, 10_000)).length > 0;
     };
 
+    // A stacked lane's parent branch can be gone (merged and deleted, then
+    // pruned just above); git would then fail with its own raw text.
+    const baseExists = await runGit(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: lane.worktreePath,
+      timeoutMs: 5_000,
+    });
+    if (baseExists.exitCode !== 0 && !baseExists.timedOut) {
+      throw new AdeExpectedError(`Could not find the base branch "${baseRef}".`, "user");
+    }
+
     if (mode === "rebase") {
       const res = await runGit(["rebase", baseRef], { cwd: lane.worktreePath, timeoutMs: 60_000 });
       if (res.exitCode === 0) return;

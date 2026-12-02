@@ -118,6 +118,9 @@ export function OpenCodeProviderDetailModal({
     () => signInTarget.methods.filter((m) => m.type === "cloud"),
     [signInTarget.methods],
   );
+  // A Google sign-in an OpenCode add-on offers through the Antigravity or
+  // Gemini CLI login (`isHiddenGoogleAddonOAuth`): said once, never offered.
+  const hasHiddenSignIn = signInTarget.methods.some((m) => m.type === "hidden");
   // Logins live on the machine this Settings page is showing.
   const { pin, machineName, isThisMachine } = useSettingsMachineScope();
   // How the machine reads inside a sentence: "Ready on this computer".
@@ -354,6 +357,12 @@ export function OpenCodeProviderDetailModal({
                 </section>
               ) : null}
 
+              {hasHiddenSignIn ? (
+                <div style={{ fontSize: 11, fontFamily: MONO_FONT, color: COLORS.textMuted, lineHeight: 1.5 }}>
+                  {`Google sign-in through OpenCode add-ons is hidden in ${BRAND.NAME}: Google's Antigravity terms don't allow other apps to use that login. Use a Gemini API key instead.`}
+                </div>
+              ) : null}
+
               {supportsApi ? (
                 <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <div style={sectionLabelStyle}>API key</div>
@@ -464,7 +473,7 @@ export function OpenCodeProviderDetailModal({
                 </section>
               ) : null}
 
-              {!showOauthSection && !supportsApi ? (
+              {!showOauthSection && !supportsApi && !hasHiddenSignIn ? (
                 <div style={{ fontSize: 11, fontFamily: MONO_FONT, color: COLORS.textMuted, lineHeight: 1.5 }}>
                   No sign-in methods or API key fields are available for this provider yet. Refresh the catalog or retry sign-in methods.
                 </div>

@@ -148,7 +148,7 @@ function buildConfig(apiHost: string, distinctId: string, allowed: { value: bool
 
 async function createClient(config: { projectToken: string; apiHost: string; distinctId: string }): Promise<void> {
   await import("posthog-js/dist/posthog-recorder");
-  const [{ posthog }, { SessionReplayExtensions, AnalyticsExtensions }] = await Promise.all([
+  const [{ posthog }, { SessionReplayExtensions, AnalyticsExtensions, FeatureFlagsExtensions }] = await Promise.all([
     import("posthog-js/dist/module.slim.no-external"),
     import("posthog-js/dist/extension-bundles"),
   ]);
@@ -163,7 +163,15 @@ async function createClient(config: { projectToken: string; apiHost: string; dis
       // The slim build takes its replay extension here. `__extensionClasses`
       // is not in posthog-js's public config type, hence the cast below.
       // Heatmaps only from the analytics bundle: autocapture stays off.
-      __extensionClasses: { ...SessionReplayExtensions, heatmaps: AnalyticsExtensions.heatmaps },
+      // Flags too: the slim build has no flags client, and without one the
+      // recorder never sees the linked `session-replay-real-users` flag
+      // (`onFeatureFlags` answers empty), so it stays pending and records
+      // nothing. Loading flags sends no event of its own.
+      __extensionClasses: {
+        ...SessionReplayExtensions,
+        ...FeatureFlagsExtensions,
+        heatmaps: AnalyticsExtensions.heatmaps,
+      },
     } as Partial<PostHogConfig>,
     "ade_marketing_replay",
   );

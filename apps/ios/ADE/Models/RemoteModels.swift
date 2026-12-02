@@ -763,6 +763,78 @@ struct LaneSummary: Codable, Identifiable, Equatable {
   var createdAt: String
   var archivedAt: String?
   var devicesOpen: [DeviceMarker]?
+  /// Who made the lane; nil when unknown (and from older brains).
+  var createdBy: LaneCreator? = nil
+}
+
+/// Who made a lane (desktop `LaneCreator`, stored in `lanes.created_by_json`):
+/// the person (`person`), an agent's chat (`agent`, with its title and
+/// provider), an automation (`automation`, with its name), or the `daex` CLI
+/// run by hand (`cli`). Decodes from anything: a shape this build does not
+/// know reads as unknown (`isKnown` false) and never fails the lane list.
+struct LaneCreator: Codable, Equatable, Hashable {
+  var kind: String
+  var label: String? = nil
+  var chatSessionId: String? = nil
+  var provider: String? = nil
+
+  private enum CodingKeys: String, CodingKey { case kind, label, chatSessionId, provider }
+
+  init(kind: String, label: String? = nil, chatSessionId: String? = nil, provider: String? = nil) {
+    self.kind = kind
+    self.label = label
+    self.chatSessionId = chatSessionId
+    self.provider = provider
+  }
+
+  init(from decoder: Decoder) throws {
+    guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+      kind = ""
+      return
+    }
+    func text(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    kind = text(.kind) ?? ""
+    label = text(.label)
+    chatSessionId = text(.chatSessionId)
+    provider = text(.provider)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(kind, forKey: .kind)
+    try c.encodeIfPresent(label, forKey: .label)
+    try c.encodeIfPresent(chatSessionId, forKey: .chatSessionId)
+    try c.encodeIfPresent(provider, forKey: .provider)
+  }
+
+  var isKnown: Bool { ["person", "agent", "automation", "cli"].contains(kind) }
+}
+
+/// The lane's "made by" words, as the desktop Lanes overview says them: "by
+/// you", "by Codex" (the agent's provider; "by an agent" when no provider is
+/// known, as desktop keeps the chat's title for its tooltip), "by <automation
+/// name>", "with daex". Nil for unknown.
+func laneCreatorPhrase(_ creator: LaneCreator?) -> String? {
+  guard let creator, creator.isKnown else { return nil }
+  switch creator.kind {
+  case "person":
+    return "by you"
+  case "agent":
+    if let name = ADESharedTheme.providerDisplayName(for: creator.provider) {
+      return "by \(name)"
+    }
+    return "by an agent"
+  case "automation":
+    return creator.label.map { "by \($0)" } ?? "by an automation"
+  case "cli":
+    return "with \(Brand.cliName)"
+  default:
+    return nil
+  }
 }
 
 /// Where a new lane's branch starts, and on which copy of that branch
@@ -1322,6 +1394,292 @@ struct AgentChatSwitchAccountResult: Decodable, Equatable {
   }
 }
 
+// MARK: - Fallback chain
+
+/// Mirrors desktop `FALLBACK_CHAIN_MAX_STEPS` (`shared/chatFallbackChain.ts`):
+/// at most this many steps after the chat's own model.
+let fallbackChainMaxSteps = 6
+
+/// What moves a chat down its chain (desktop `AgentChatFallbackChain.triggers`).
+/// A usage limit always does; the person turns the others on.
+enum AgentChatFallbackTrigger: String, CaseIterable, Identifiable {
+  case usageLimit = "usage_limit"
+  case overloaded
+  case modelUnavailable = "model_unavailable"
+  case budget
+  case access
+  case cliMissing = "cli_missing"
+
+  var id: String { rawValue }
+
+  /// Desktop `FALLBACK_TRIGGER_COPY[trigger].label`, word for word.
+  var title: String {
+    switch self {
+    case .usageLimit: return "Usage limit"
+    case .overloaded: return "Provider overloaded"
+    case .modelUnavailable: return "Model unavailable"
+    case .budget: return "Out of credits"
+    case .access: return "No access"
+    case .cliMissing: return "CLI missing"
+    }
+  }
+
+  /// Known values in table order, with the usage limit always on. Absent or
+  /// empty means the usage limit alone, as on the host.
+  static func normalized(_ raw: [String]?) -> [AgentChatFallbackTrigger] {
+    let picked = Set((raw ?? []).compactMap(AgentChatFallbackTrigger.init(rawValue:)))
+    return allCases.filter { $0 == .usageLimit || picked.contains($0) }
+  }
+}
+
+/// Which account runs a step (Claude and Codex only). Desktop
+/// `AgentChatFallbackAccountRule`; an unknown kind decodes as no rule.
+enum AgentChatFallbackAccountRule: Hashable, Codable {
+  case account(instanceId: String)
+  case mostRoom
+
+  private enum CodingKeys: String, CodingKey { case kind, instanceId }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let kind = c.lenient(String.self, forKey: .kind)
+    if kind == "most_room" {
+      self = .mostRoom
+    } else if kind == "account", let id = nonEmptyTrimmed(c.lenient(String.self, forKey: .instanceId)) {
+      self = .account(instanceId: id)
+    } else {
+      throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown account rule")
+    }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .mostRoom:
+      try c.encode("most_room", forKey: .kind)
+    case let .account(instanceId):
+      try c.encode("account", forKey: .kind)
+      try c.encode(instanceId, forKey: .instanceId)
+    }
+  }
+}
+
+/// One backup after the chat's own model. Desktop `AgentChatFallbackStep`.
+struct AgentChatFallbackStep: Hashable, Decodable {
+  var modelId: String
+  var provider: String
+  var reasoningEffort: String?
+  var account: AgentChatFallbackAccountRule?
+  /// The named account as people read it (filled by the host).
+  var accountLabel: String?
+
+  init(modelId: String, provider: String, reasoningEffort: String? = nil, account: AgentChatFallbackAccountRule? = nil, accountLabel: String? = nil) {
+    self.modelId = modelId
+    self.provider = provider
+    self.reasoningEffort = reasoningEffort
+    self.account = account
+    self.accountLabel = accountLabel
+  }
+
+  private enum CodingKeys: String, CodingKey { case modelId, provider, reasoningEffort, account, accountLabel }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    guard let modelId = nonEmptyTrimmed(c.lenient(String.self, forKey: .modelId)),
+          let provider = nonEmptyTrimmed(c.lenient(String.self, forKey: .provider))
+    else {
+      throw DecodingError.dataCorruptedError(forKey: .modelId, in: c, debugDescription: "A step needs a model and a provider")
+    }
+    self.modelId = modelId
+    self.provider = provider
+    reasoningEffort = nonEmptyTrimmed(c.lenient(String.self, forKey: .reasoningEffort))
+    account = c.lenient(AgentChatFallbackAccountRule.self, forKey: .account)
+    accountLabel = nonEmptyTrimmed(c.lenient(String.self, forKey: .accountLabel))
+  }
+}
+
+/// A chat's fallback chain. Desktop `AgentChatFallbackChain`.
+struct AgentChatFallbackChain: Hashable, Decodable {
+  var steps: [AgentChatFallbackStep]
+  /// "wait" (for the reset, then continue) or "stop" (and wait for the person).
+  var end: String
+  var returnWhenReset: Bool
+  var updatedAt: String?
+  /// Usage limit first, always on. Absent on the wire means the usage limit alone.
+  var triggers: [AgentChatFallbackTrigger]
+
+  init(steps: [AgentChatFallbackStep], end: String = "wait", returnWhenReset: Bool = false, updatedAt: String? = nil, triggers: [AgentChatFallbackTrigger] = [.usageLimit]) {
+    self.steps = steps
+    self.end = end
+    self.returnWhenReset = returnWhenReset
+    self.updatedAt = updatedAt
+    self.triggers = AgentChatFallbackTrigger.normalized(triggers.map(\.rawValue))
+  }
+
+  private enum CodingKeys: String, CodingKey { case steps, end, returnWhenReset, updatedAt, triggers }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    steps = Array((c.lenient(ADELossyArray<AgentChatFallbackStep>.self, forKey: .steps)?.wrappedValue ?? []).prefix(fallbackChainMaxSteps))
+    end = c.lenient(String.self, forKey: .end) == "stop" ? "stop" : "wait"
+    returnWhenReset = c.lenient(Bool.self, forKey: .returnWhenReset) ?? false
+    updatedAt = c.lenient(String.self, forKey: .updatedAt)
+    triggers = AgentChatFallbackTrigger.normalized(c.lenient(ADELossyArray<String>.self, forKey: .triggers)?.wrappedValue)
+  }
+}
+
+/// Where the chain has the chat now. The parts of desktop
+/// `AgentChatFallbackChainState` the phone shows.
+struct AgentChatFallbackChainState: Hashable, Decodable {
+  struct Origin: Hashable, Decodable {
+    var label: String?
+    var provider: String?
+    var modelId: String?
+    var model: String?
+  }
+
+  /// The step the chat runs on now; nil while it is on its own model.
+  var stepIndex: Int?
+  /// The model the chain moved the chat away from.
+  var origin: Origin?
+  /// When it goes back to `origin` (only with "Go back when it resets").
+  var returnAt: String?
+
+  init(stepIndex: Int? = nil, origin: Origin? = nil, returnAt: String? = nil) {
+    self.stepIndex = stepIndex
+    self.origin = origin
+    self.returnAt = returnAt
+  }
+
+  private enum CodingKeys: String, CodingKey { case stepIndex, origin, returnAt }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let index = c.lenient(Int.self, forKey: .stepIndex)
+    stepIndex = (index ?? -1) >= 0 ? index : nil
+    origin = c.lenient(Origin.self, forKey: .origin)
+    returnAt = nonEmptyTrimmed(c.lenient(String.self, forKey: .returnAt))
+  }
+}
+
+/// What `chat.getFallbackChain` and `chat.setFallbackChain` answer. Desktop
+/// `AgentChatFallbackChainView`; every field but the session id is read
+/// leniently, so a newer or older brain never breaks the page.
+struct AgentChatFallbackChainView: Hashable, Decodable {
+  var sessionId: String
+  var provider: String
+  var modelId: String?
+  var fallbackChain: AgentChatFallbackChain?
+  var fallbackChainState: AgentChatFallbackChainState?
+  var supported: Bool
+  var unsupportedReason: String?
+  /// The providers a step may run on (the CTO's five); nil means any.
+  var allowedStepProviders: [String]?
+  var canFallFromCurrent: Bool
+  /// The chat's own model is at a usage limit now.
+  var limitedNow: Bool
+  var notes: [String]
+  /// The triggers this brain understands. Nil on a brain from before
+  /// triggers: the page hides the "Move on when" toggles and sends none.
+  var supportedTriggers: [AgentChatFallbackTrigger]?
+  /// The triggers some provider in this chain can notice. Nil means unknown.
+  var detectableTriggers: [AgentChatFallbackTrigger]?
+
+  init(
+    sessionId: String,
+    provider: String,
+    modelId: String? = nil,
+    fallbackChain: AgentChatFallbackChain? = nil,
+    fallbackChainState: AgentChatFallbackChainState? = nil,
+    supported: Bool = true,
+    unsupportedReason: String? = nil,
+    allowedStepProviders: [String]? = nil,
+    canFallFromCurrent: Bool = true,
+    limitedNow: Bool = false,
+    notes: [String] = [],
+    supportedTriggers: [AgentChatFallbackTrigger]? = nil,
+    detectableTriggers: [AgentChatFallbackTrigger]? = nil
+  ) {
+    self.sessionId = sessionId
+    self.provider = provider
+    self.modelId = modelId
+    self.fallbackChain = fallbackChain
+    self.fallbackChainState = fallbackChainState
+    self.supported = supported
+    self.unsupportedReason = unsupportedReason
+    self.allowedStepProviders = allowedStepProviders
+    self.canFallFromCurrent = canFallFromCurrent
+    self.limitedNow = limitedNow
+    self.notes = notes
+    self.supportedTriggers = supportedTriggers
+    self.detectableTriggers = detectableTriggers
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case sessionId, provider, modelId, fallbackChain, fallbackChainState, supported, unsupportedReason
+    case allowedStepProviders, canFallFromCurrent, limitedNow, notes, supportedTriggers, detectableTriggers
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    sessionId = try c.decode(String.self, forKey: .sessionId)
+    provider = c.lenient(String.self, forKey: .provider) ?? ""
+    modelId = nonEmptyTrimmed(c.lenient(String.self, forKey: .modelId))
+    let chain = c.lenient(AgentChatFallbackChain.self, forKey: .fallbackChain)
+    fallbackChain = chain?.steps.isEmpty == false ? chain : nil
+    fallbackChainState = c.lenient(AgentChatFallbackChainState.self, forKey: .fallbackChainState)
+    supported = c.lenient(Bool.self, forKey: .supported) ?? true
+    unsupportedReason = nonEmptyTrimmed(c.lenient(String.self, forKey: .unsupportedReason))
+    allowedStepProviders = c.lenient(ADELossyArray<String>.self, forKey: .allowedStepProviders)?.wrappedValue
+    canFallFromCurrent = c.lenient(Bool.self, forKey: .canFallFromCurrent) ?? true
+    // `limitedNow` is an object while limited and null while the model runs.
+    let limited = c.lenient(RemoteJSONValue.self, forKey: .limitedNow)
+    limitedNow = limited != nil && limited != .null
+    notes = (c.lenient(ADELossyArray<String>.self, forKey: .notes)?.wrappedValue ?? []).compactMap { nonEmptyTrimmed($0) }
+    supportedTriggers = c.lenient(ADELossyArray<String>.self, forKey: .supportedTriggers)
+      .map { AgentChatFallbackTrigger.normalized($0.wrappedValue) }
+    detectableTriggers = c.lenient(ADELossyArray<String>.self, forKey: .detectableTriggers)
+      .map { $0.wrappedValue.compactMap(AgentChatFallbackTrigger.init(rawValue:)) }
+  }
+
+  /// The step the chat runs on now, when the chain moved it.
+  var activeStepIndex: Int? {
+    guard let index = fallbackChainState?.stepIndex, let chain = fallbackChain, chain.steps.indices.contains(index) else { return nil }
+    return index
+  }
+}
+
+/// One step as the phone sends it (desktop `AgentChatFallbackStepInput`).
+struct AgentChatFallbackStepInput: Hashable, Encodable {
+  var modelId: String
+  var reasoningEffort: String?
+  var account: AgentChatFallbackAccountRule?
+}
+
+/// A chain as the phone sends it (desktop `AgentChatFallbackChainInput`).
+struct AgentChatFallbackChainInput: Hashable, Encodable {
+  var steps: [AgentChatFallbackStepInput]
+  var end: String
+  var returnWhenReset: Bool
+  /// Sent only to a brain that lists `supportedTriggers`; nil leaves the key out.
+  var triggers: [String]?
+}
+
+/// `chat.setFallbackChain`'s payload. `chain: null` clears the chain, so the
+/// key is always written, null included.
+struct AgentChatSetFallbackChainRequest: Encodable {
+  var sessionId: String
+  var chain: AgentChatFallbackChainInput?
+
+  private enum CodingKeys: String, CodingKey { case sessionId, chain }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(sessionId, forKey: .sessionId)
+    if let chain { try c.encode(chain, forKey: .chain) } else { try c.encodeNil(forKey: .chain) }
+  }
+}
+
 /// `ttl` is "5m" or "1h"; `since` is when Claude started that lifetime (the
 /// start of the turn's last request), absent when the host did not see one.
 struct AgentChatPromptCache: Codable, Equatable {
@@ -1422,6 +1780,8 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
   var copilotPermissionMode: String?
   var copilotContextTier: String?
   var copilotAutoTier: String?
+  /// Devin chat mode (`accept-edits`, `smart`, `ask`, `plan`, `bypass`). Older hosts omit it.
+  var devinPermissionMode: String? = nil
   /// True while the runtime holds an Auto-profile change as pending (`pending` status).
   /// Transient host metadata: cleared by `session.model_change` or a failure.
   var copilotAutoTierPending: Bool? = nil
@@ -1453,7 +1813,13 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
   var claudeGoal: AgentChatClaudeGoal? = nil
   /// Codex `thread/goal` state mirrored by the paired host. Older hosts omit it.
   var codexGoal: AgentChatCodexGoal? = nil
+  /// The goal of a provider with no goal record of its own (Muse, OpenCode,
+  /// Cursor, the ACP agents). Older brains omit it.
+  var chatGoal: ChatGoal? = nil
   var status: String
+  /// The resting chat's last turn was stopped (ended `interrupted`); its row
+  /// reads Stopped, not Done. Older brains omit it.
+  var lastTurnInterrupted: Bool? = nil
   /// Start of the currently active provider turn; nil when no turn is running.
   var currentTurnStartedAt: String? = nil
   var idleSinceAt: String?
@@ -1583,6 +1949,7 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
       lhs.copilotPermissionMode == rhs.copilotPermissionMode,
       lhs.copilotContextTier == rhs.copilotContextTier,
       lhs.copilotAutoTier == rhs.copilotAutoTier,
+      lhs.devinPermissionMode == rhs.devinPermissionMode,
       lhs.copilotAutoTierPending == rhs.copilotAutoTierPending,
       lhs.cursorModeId == rhs.cursorModeId,
       lhs.cursorModeIdWasCleared == rhs.cursorModeIdWasCleared,
@@ -1596,6 +1963,8 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
       lhs.completion == rhs.completion,
       lhs.claudeGoal == rhs.claudeGoal,
       lhs.codexGoal == rhs.codexGoal,
+      lhs.chatGoal == rhs.chatGoal,
+      lhs.lastTurnInterrupted == rhs.lastTurnInterrupted,
       lhs.identityKey == rhs.identityKey,
       lhs.surface == rhs.surface,
       lhs.automationId == rhs.automationId,
@@ -1732,6 +2101,7 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
   var copilotPermissionMode: String?
   var copilotContextTier: String?
   var copilotAutoTier: String?
+  var devinPermissionMode: String?
   var cursorModeId: String?
   /// True when the event carried `cursorModeId: null` (an intentional clear the
   /// host emits to drop a cursor mode) rather than omitting the key. Absent-key
@@ -1758,6 +2128,18 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
   /// True when the event carried `usageLimitResume: null` — the limit cleared.
   /// Same null-vs-absent gate as `cursorModeIdWasCleared`.
   var usageLimitResumeWasCleared: Bool = false
+  /// The chat's model, changed anywhere (a person, an agent, the CLI, another
+  /// window, the provider). The host sends these together, with the preset,
+  /// which the phone reads from the summary; older hosts never send them.
+  var provider: String?
+  var model: String?
+  var modelId: String?
+  /// True when the event carried `modelId: null`. Same null-vs-absent gate as
+  /// `cursorModeIdWasCleared`.
+  var modelIdWasCleared: Bool = false
+  /// Nil with `reasoningEffortWasCleared` means the model's default effort.
+  var reasoningEffort: String?
+  var reasoningEffortWasCleared: Bool = false
 
   private enum CodingKeys: String, CodingKey {
     case permissionMode
@@ -1774,6 +2156,7 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
     case copilotPermissionMode
     case copilotContextTier
     case copilotAutoTier
+    case devinPermissionMode
     case cursorModeId
     case cursorModeSnapshot
     case cursorConfigValues
@@ -1781,6 +2164,10 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
     case spawnKind
     case subagentTakeoverPromptShownAt
     case usageLimitResume
+    case provider
+    case model
+    case modelId
+    case reasoningEffort
   }
 
   init(from decoder: Decoder) throws {
@@ -1811,6 +2198,7 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
     copilotPermissionMode = try c.decodeIfPresent(String.self, forKey: .copilotPermissionMode)
     copilotContextTier = try c.decodeIfPresent(String.self, forKey: .copilotContextTier)
     copilotAutoTier = try c.decodeIfPresent(String.self, forKey: .copilotAutoTier)
+    devinPermissionMode = try c.decodeIfPresent(String.self, forKey: .devinPermissionMode)
     // Distinguish `cursorModeId: null` (an intentional clear) from an absent
     // key. decodeIfPresent collapses both to nil, so gate on `contains`: a
     // present-but-null key means the host cleared the cursor mode.
@@ -1854,6 +2242,35 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
       usageLimitResume = nil
       usageLimitResumeWasCleared = false
     }
+    provider = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .provider))
+    model = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .model))
+    if c.contains(.modelId) {
+      modelId = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .modelId))
+      modelIdWasCleared = modelId == nil
+    }
+    if c.contains(.reasoningEffort) {
+      reasoningEffort = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .reasoningEffort))
+      reasoningEffortWasCleared = reasoningEffort == nil
+    }
+  }
+
+  private static func nonEmpty(_ value: String?) -> String? {
+    guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return value
+  }
+
+  /// The chat's model as the event named it. A host sends the model group
+  /// only whole, so a lone effort or model id is read as no model change.
+  var modelChange: AgentChatModelChange? {
+    guard let provider, let model else { return nil }
+    return AgentChatModelChange(
+      provider: provider,
+      model: model,
+      modelId: modelId,
+      modelIdWasCleared: modelIdWasCleared,
+      reasoningEffort: reasoningEffort,
+      reasoningEffortWasCleared: reasoningEffortWasCleared
+    )
   }
 
   /// True when the event carries at least one mode field. A bare
@@ -1873,6 +2290,7 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
       || copilotPermissionMode != nil
       || copilotContextTier != nil
       || copilotAutoTier != nil
+      || devinPermissionMode != nil
       || cursorModeId != nil
       || cursorModeIdWasCleared
       || cursorModeSnapshot != nil
@@ -1885,7 +2303,23 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
       || subagentTakeoverPromptShownAtWasCleared
       || usageLimitResume != nil
       || usageLimitResumeWasCleared
+      || modelChange != nil
   }
+}
+
+/// A chat's model and effort from a live `session_meta_updated` (changed by a
+/// person, an agent, the CLI or another window). `SyncService` keeps the last
+/// one per chat with a stamp, so an open chat applies each change once and a
+/// summary fetched after it wins (`reconcileChatSummaryModeFromCacheIfNeeded`).
+struct AgentChatModelChange: Equatable {
+  var provider: String
+  var model: String
+  var modelId: String?
+  var modelIdWasCleared: Bool
+  var reasoningEffort: String?
+  var reasoningEffortWasCleared: Bool
+  /// Set by `SyncService` when it keeps the change; 0 until then.
+  var stamp: Int = 0
 }
 
 extension AgentChatSessionSummary {
@@ -1912,6 +2346,7 @@ extension AgentChatSessionSummary {
     if let v = update.copilotPermissionMode { copilotPermissionMode = v }
     if let v = update.copilotContextTier { copilotContextTier = v }
     if let v = update.copilotAutoTier { copilotAutoTier = v }
+    if let v = update.devinPermissionMode { devinPermissionMode = v }
     if let v = update.cursorModeId {
       cursorModeId = v
       cursorModeIdWasCleared = false
@@ -1958,6 +2393,16 @@ extension AgentChatSessionSummary {
       // onto it now that the host has said the limit lifted.
       usageLimitResumeWasCleared = true
     }
+    if let change = update.modelChange { applyModelChange(change) }
+  }
+
+  /// The chat's model and effort as a live `session_meta_updated` named them.
+  /// An explicit null id or effort is applied (no id; the model's default).
+  mutating func applyModelChange(_ change: AgentChatModelChange) {
+    provider = change.provider
+    model = change.model
+    if change.modelId != nil || change.modelIdWasCleared { modelId = change.modelId }
+    if change.reasoningEffort != nil || change.reasoningEffortWasCleared { reasoningEffort = change.reasoningEffort }
   }
 
   /// Overlay the mode fields from another summary (used to fold a cache-side
@@ -1992,6 +2437,7 @@ extension AgentChatSessionSummary {
     if let v = other.copilotPermissionMode { copilotPermissionMode = v }
     if let v = other.copilotContextTier { copilotContextTier = v }
     if let v = other.copilotAutoTier { copilotAutoTier = v }
+    if let v = other.devinPermissionMode { devinPermissionMode = v }
     if other.cursorModeIdWasCleared == true {
       cursorModeId = nil
       cursorModeIdWasCleared = true
@@ -2084,10 +2530,6 @@ struct CtoOnboardingState: Codable, Hashable {
   var completedSteps: [String]
 }
 
-/// Backup models the CTO may have, as the host caps them (desktop
-/// `CTO_MAX_FALLBACK_MODELS`).
-let ctoMaxFallbackModels = 3
-
 /// Mirrors desktop `CtoIdentity`. The server has no top-level `id`; we
 /// derive one from `name` for SwiftUI Identifiable semantics.
 struct CtoIdentity: Codable, Hashable, Identifiable {
@@ -2101,8 +2543,6 @@ struct CtoIdentity: Codable, Hashable, Identifiable {
   /// normalizes a preference on any other provider back to null, so this is a
   /// real state on a healthy install, not just a decoding tolerance.
   var modelPreferences: CtoModelPreferences?
-  /// Backup models, in order (at most three). Older hosts omit it.
-  var fallbackModels: [CtoModelPreferences]? = nil
   /// How the CTO looks. Absent means the default look.
   var avatar: CtoAvatarLook? = nil
   /// "focused" | "friendly" | "playful". Absent means focused.
@@ -2131,7 +2571,6 @@ struct CtoIdentityPatch: Codable, Hashable {
   var systemPromptExtension: String?
   var onboardingState: CtoOnboardingState?
   var modelPreferences: CtoModelPreferences?
-  var fallbackModels: [CtoModelPreferences]?
   var avatar: CtoAvatarLook?
   var personality: String?
   var timeZone: String? = nil
@@ -2203,18 +2642,26 @@ struct CtoNeed: Decodable, Hashable, Identifiable {
   var laneId: String?
   var line: String
   var setAt: String
+  /// The account machine key of the machine the chat runs on, when it is not
+  /// the CTO's home (a chat the CTO started there). Nil from older hosts.
+  var machineId: String?
+  /// That machine's name, when the CTO knew it.
+  var machineName: String?
 
   var id: String { childSessionId }
 
-  init(childSessionId: String, childTitle: String, laneId: String?, line: String, setAt: String) {
+  init(childSessionId: String, childTitle: String, laneId: String?, line: String, setAt: String, machineId: String? = nil, machineName: String? = nil) {
     self.childSessionId = childSessionId
     self.childTitle = childTitle
     self.laneId = laneId
     self.line = line
     self.setAt = setAt
+    self.machineId = machineId
+    self.machineName = machineName
   }
 
-  private enum CodingKeys: String, CodingKey { case childSessionId, childTitle, laneId, line, setAt }
+  private enum CodingKeys: String, CodingKey { case childSessionId, childTitle, laneId, line, setAt, machine }
+  private enum MachineKeys: String, CodingKey { case id, name }
 
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -2223,6 +2670,11 @@ struct CtoNeed: Decodable, Hashable, Identifiable {
     laneId = (try? container.decodeIfPresent(String.self, forKey: .laneId)) ?? nil
     line = (try? container.decodeIfPresent(String.self, forKey: .line)) ?? ""
     setAt = (try? container.decodeIfPresent(String.self, forKey: .setAt)) ?? ""
+    // Absent or null from an older host, or for a chat on the CTO's own machine.
+    let machine = try? container.nestedContainer(keyedBy: MachineKeys.self, forKey: .machine)
+    let id = (try? machine?.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    machineId = (id?.isEmpty ?? true) ? nil : id
+    machineName = machineId == nil ? nil : ((try? machine?.decodeIfPresent(String.self, forKey: .name)) ?? nil)
   }
 }
 
@@ -3105,6 +3557,7 @@ struct AgentChatSession: Codable, Identifiable, Equatable {
   var copilotPermissionMode: String?
   var copilotContextTier: String?
   var copilotAutoTier: String?
+  var devinPermissionMode: String? = nil
   var copilotAutoTierPending: Bool? = nil
   var cursorModeSnapshot: RemoteJSONValue?
   var cursorModeId: String?
@@ -3158,6 +3611,7 @@ struct AgentChatSession: Codable, Identifiable, Equatable {
     case copilotPermissionMode
     case copilotContextTier
     case copilotAutoTier
+    case devinPermissionMode
     case copilotAutoTierPending
     case cursorModeSnapshot
     case cursorModeId
@@ -3210,6 +3664,7 @@ struct AgentChatSession: Codable, Identifiable, Equatable {
     copilotPermissionMode = try container.decodeIfPresent(String.self, forKey: .copilotPermissionMode)
     copilotContextTier = try container.decodeIfPresent(String.self, forKey: .copilotContextTier)
     copilotAutoTier = try container.decodeIfPresent(String.self, forKey: .copilotAutoTier)
+    devinPermissionMode = try container.decodeIfPresent(String.self, forKey: .devinPermissionMode)
     copilotAutoTierPending = try container.decodeIfPresent(Bool.self, forKey: .copilotAutoTierPending)
     cursorModeSnapshot = try container.decodeIfPresent(RemoteJSONValue.self, forKey: .cursorModeSnapshot)
     cursorModeId = try container.decodeIfPresent(String.self, forKey: .cursorModeId)
@@ -3260,6 +3715,7 @@ struct AgentChatSession: Codable, Identifiable, Equatable {
     try container.encodeIfPresent(copilotPermissionMode, forKey: .copilotPermissionMode)
     try container.encodeIfPresent(copilotContextTier, forKey: .copilotContextTier)
     try container.encodeIfPresent(copilotAutoTier, forKey: .copilotAutoTier)
+    try container.encodeIfPresent(devinPermissionMode, forKey: .devinPermissionMode)
     try container.encodeIfPresent(copilotAutoTierPending, forKey: .copilotAutoTierPending)
     try container.encodeIfPresent(cursorModeSnapshot, forKey: .cursorModeSnapshot)
     try container.encodeIfPresent(cursorModeId, forKey: .cursorModeId)
@@ -3599,6 +4055,27 @@ enum AgentChatTodoStatus: String, Codable, Equatable {
   }
 }
 
+/// What Codex 0.172's auto-review said about one action (desktop
+/// `auto_approval_review` fields, `shared/codexAutoReview.ts`). All optional:
+/// a row from an older brain carries none and reads as approved.
+struct AgentChatAutoReviewDetail: Equatable, Hashable {
+  /// Codex's review id. With a denied verdict and `overridable`, the person may
+  /// approve it anyway through `chat.respondToInput` with
+  /// `codexAutoReviewItemId(reviewId)`.
+  var reviewId: String?
+  /// `approved`, `denied`, `timedOut` or `aborted`.
+  var verdict: String?
+  /// `low`, `medium`, `high` or `critical`.
+  var riskLevel: String?
+  var overridable: Bool
+}
+
+/// The `respondToInput` item id that approves the denied review `reviewId`
+/// (desktop `codexAutoReviewItemId`).
+func codexAutoReviewItemId(_ reviewId: String) -> String {
+  "codex-auto-review:\(reviewId)"
+}
+
 enum AgentChatAutoApprovalReviewStatus: String, Codable, Equatable {
   case started
   case completed
@@ -3668,10 +4145,11 @@ struct AgentChatCodexGoal: Codable, Equatable {
 
 /// A chat's live goal projected onto its Work row (desktop `SessionActiveGoal`).
 struct SessionActiveGoal: Codable, Equatable, Hashable {
-  /// `"codex"` or `"claude"`.
+  /// The chat's provider id. Older brains send only `"codex"` or `"claude"`.
   var provider: String
   var objective: String
-  /// Codex goal status; Claude goals are always `active` while they exist.
+  /// `active` or `paused` (`ChatGoalStatus`); older brains send Codex's own
+  /// words (`usage_limited`).
   var status: String
 }
 
@@ -3682,6 +4160,89 @@ struct AgentChatClaudeGoal: Codable, Equatable {
   var tokensAtStart: Int
   var lastReason: String?
   var updatedAt: Double
+}
+
+/// The chat's goal for every provider that has one (desktop `ChatGoal` in
+/// `shared/chatGoals.ts`). Codex and Claude (and Copilot, which rides Claude's
+/// events) still send their own records; the rest send this one, on the
+/// summary (`chatGoal`) and as `goal_updated` / `goal_cleared` events.
+///
+/// Every field decodes on its own, so a goal shape a newer host adds never
+/// fails the summary or event it rides on. A record without an objective or
+/// with a status this build does not know is not live.
+struct ChatGoal: Codable, Equatable, Hashable {
+  var objective: String
+  /// `active`, `paused`, `reached`, `blocked` or `cleared`.
+  var status: String
+  /// Epoch milliseconds of the last change the brain saw.
+  var updatedAt: Double = 0
+  /// False when the provider reports no goal status back (Grok, Antigravity),
+  /// or before its first goal read answers: the record is what DAEX sent.
+  var statusReported: Bool = true
+  var tokensUsed: Double? = nil
+  var timeUsedSeconds: Double? = nil
+  var checks: Int? = nil
+  var lastReason: String? = nil
+  var percentComplete: Double? = nil
+  var currentWork: String? = nil
+  /// The provider's own status word when it is not one of ours.
+  var providerStatus: String? = nil
+
+  private enum CodingKeys: String, CodingKey {
+    case objective, status, updatedAt, statusReported, tokensUsed, timeUsedSeconds
+    case checks, lastReason, percentComplete, currentWork, providerStatus
+  }
+
+  init(
+    objective: String,
+    status: String,
+    updatedAt: Double = 0,
+    statusReported: Bool = true,
+    tokensUsed: Double? = nil,
+    timeUsedSeconds: Double? = nil,
+    checks: Int? = nil,
+    lastReason: String? = nil,
+    percentComplete: Double? = nil,
+    currentWork: String? = nil,
+    providerStatus: String? = nil
+  ) {
+    self.objective = objective
+    self.status = status
+    self.updatedAt = updatedAt
+    self.statusReported = statusReported
+    self.tokensUsed = tokensUsed
+    self.timeUsedSeconds = timeUsedSeconds
+    self.checks = checks
+    self.lastReason = lastReason
+    self.percentComplete = percentComplete
+    self.currentWork = currentWork
+    self.providerStatus = providerStatus
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func text(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    objective = text(.objective) ?? ""
+    status = text(.status) ?? ""
+    updatedAt = ((try? c.decodeIfPresent(Double.self, forKey: .updatedAt)) ?? nil) ?? 0
+    statusReported = ((try? c.decodeIfPresent(Bool.self, forKey: .statusReported)) ?? nil) != false
+    tokensUsed = (try? c.decodeIfPresent(Double.self, forKey: .tokensUsed)) ?? nil
+    timeUsedSeconds = (try? c.decodeIfPresent(Double.self, forKey: .timeUsedSeconds)) ?? nil
+    checks = ((try? c.decodeIfPresent(Double.self, forKey: .checks)) ?? nil).map { Int($0) }
+    lastReason = text(.lastReason)
+    percentComplete = (try? c.decodeIfPresent(Double.self, forKey: .percentComplete)) ?? nil
+    currentWork = text(.currentWork)
+    providerStatus = text(.providerStatus)
+  }
+
+  /// Desktop `chatGoalIsLive`: an objective, and a known status other than cleared.
+  var isLive: Bool {
+    !objective.isEmpty && ["active", "paused", "reached", "blocked"].contains(status)
+  }
 }
 
 /// Lifecycle state for a context-compaction event. Hosts emit `started` when
@@ -4965,6 +5526,10 @@ enum AgentChatEvent: Decodable, Equatable {
   case commandLifecycle(commandUuid: String, status: String, preview: String?, steerId: String?, turnId: String?)
   case claudeGoalUpdated(goal: AgentChatClaudeGoal, turnId: String?)
   case claudeGoalCleared(turnId: String?)
+  /// The chat's goal for every provider without a record of its own
+  /// (`goal_updated`). A goal that is not live reads as cleared.
+  case goalUpdated(goal: ChatGoal, turnId: String?)
+  case goalCleared(turnId: String?)
   case activity(activity: AgentChatActivityKind, detail: String?, turnId: String?)
   case stepBoundary(stepNumber: Int, turnId: String?)
   case todoUpdate(items: [AgentChatTodoItem], turnId: String?)
@@ -5051,7 +5616,7 @@ enum AgentChatEvent: Decodable, Equatable {
   case webSearch(query: String, action: String?, actions: [CodexWebSearchAction]?, results: [CodexWebSearchResult]?, resultsTotal: Int?, itemId: String, logicalItemId: String?, turnId: String?, status: String)
   case codexImageGeneration(itemId: String, turnId: String?, prompt: String?, revisedPrompt: String?, result: String?, savedPath: String?, resultOriginalBytes: Int?, resultOmittedBytes: Int?, status: String)
   case codexImageView(itemId: String, turnId: String?, path: String?, url: String?, title: String?, urlOriginalBytes: Int?, urlOmittedBytes: Int?, status: String)
-  case autoApprovalReview(targetItemId: String, reviewStatus: AgentChatAutoApprovalReviewStatus, action: String?, review: String?, turnId: String?)
+  case autoApprovalReview(targetItemId: String, reviewStatus: AgentChatAutoApprovalReviewStatus, action: String?, review: String?, turnId: String?, verdict: AgentChatAutoReviewDetail? = nil)
   case promptSuggestion(suggestion: String, turnId: String?)
   case planText(text: String, turnId: String?, itemId: String?)
   /// A completed provider/model transition recorded in this chat's transcript.
@@ -5325,6 +5890,13 @@ extension AgentChatEvent {
     case resultsTotal
     case reviewStatus
     case review
+    case reviewId
+    case verdict
+    case riskLevel
+    case overridable
+    case mediaKind
+    case paths
+    case jobId
     case suggestion
     case targetItemId
     case resolution
@@ -5625,6 +6197,16 @@ extension AgentChatEvent {
       self = .claudeGoalCleared(
         turnId: try container.decodeIfPresent(String.self, forKey: .turnId)
       )
+    case "goal_updated":
+      let turnId = (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
+      // Desktop `reduceChatGoalEvent`: a goal that is not live clears it.
+      if let goal = (try? container.decodeIfPresent(ChatGoal.self, forKey: .goal)) ?? nil, goal.isLive {
+        self = .goalUpdated(goal: goal, turnId: turnId)
+      } else {
+        self = .goalCleared(turnId: turnId)
+      }
+    case "goal_cleared":
+      self = .goalCleared(turnId: (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil)
     case "activity":
       self = .activity(
         activity: try container.decode(AgentChatActivityKind.self, forKey: .activity),
@@ -5981,12 +6563,72 @@ extension AgentChatEvent {
         status: try container.decode(String.self, forKey: .status)
       )
     case "auto_approval_review":
+      // Codex 0.172's verdict fields, each on its own so a newer shape drops
+      // the field and never the row.
+      let detail = AgentChatAutoReviewDetail(
+        reviewId: (try? decodeNonEmptyString(forKey: .reviewId)) ?? nil,
+        verdict: (try? decodeNonEmptyString(forKey: .verdict)) ?? nil,
+        riskLevel: (try? decodeNonEmptyString(forKey: .riskLevel)) ?? nil,
+        overridable: ((try? container.decodeIfPresent(Bool.self, forKey: .overridable)) ?? nil) == true
+      )
       self = .autoApprovalReview(
         targetItemId: try container.decode(String.self, forKey: .targetItemId),
         reviewStatus: try container.decode(AgentChatAutoApprovalReviewStatus.self, forKey: .reviewStatus),
         action: try container.decodeIfPresent(String.self, forKey: .action),
         review: try container.decodeIfPresent(String.self, forKey: .review),
-        turnId: try container.decodeIfPresent(String.self, forKey: .turnId)
+        turnId: try container.decodeIfPresent(String.self, forKey: .turnId),
+        verdict: detail
+      )
+    case "generated_media":
+      // Media any provider generated (desktop `GeneratedMediaCard`). An image
+      // takes the image-generation card the phone already draws; a video or a
+      // 3D model reads as the tool that made it, with its saved file.
+      let itemId = try container.decode(String.self, forKey: .itemId)
+      let turnId = (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
+      let mediaKind = ((try? container.decodeIfPresent(String.self, forKey: .mediaKind)) ?? nil) ?? "image"
+      let status = ((try? container.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? "completed"
+      let prompt = (try? decodeNonEmptyString(forKey: .prompt)) ?? nil
+      let paths = ((try? container.decodeIfPresent([String].self, forKey: .paths)) ?? nil) ?? []
+      let url = (try? decodeNonEmptyString(forKey: .url)) ?? nil
+      let error = (try? decodeNonEmptyString(forKey: .error)) ?? nil
+      if mediaKind == "image" {
+        self = .codexImageGeneration(
+          itemId: itemId,
+          turnId: turnId,
+          prompt: prompt,
+          revisedPrompt: nil,
+          result: url,
+          savedPath: paths.first,
+          resultOriginalBytes: (try? container.decodeIfPresent(Int.self, forKey: .urlOriginalBytes)) ?? nil,
+          resultOmittedBytes: (try? container.decodeIfPresent(Int.self, forKey: .urlOmittedBytes)) ?? nil,
+          status: status
+        )
+        return
+      }
+      let tool = ((try? decodeNonEmptyString(forKey: .tool)) ?? nil)
+        ?? (mediaKind == "video" ? "generate_video" : "generate_3d_model")
+      if status == "running" {
+        self = .toolCall(
+          tool: tool,
+          args: .string(prompt ?? (mediaKind == "video" ? "Generating video" : "Generating 3D model")),
+          itemId: itemId,
+          logicalItemId: nil,
+          parentItemId: nil,
+          turnId: turnId
+        )
+        return
+      }
+      let lines = paths + [url, error, prompt.map { "Prompt: \($0)" }].compactMap { $0 }
+      self = .toolResult(
+        tool: tool,
+        result: .string(lines.isEmpty ? (status == "failed" ? "Generation failed" : "Generated") : lines.joined(separator: "\n")),
+        itemId: itemId,
+        logicalItemId: nil,
+        parentItemId: nil,
+        turnId: turnId,
+        status: status,
+        sources: nil,
+        sourceRefsOmittedForMobile: nil
       )
     case "prompt_suggestion":
       self = .promptSuggestion(
@@ -6048,6 +6690,8 @@ extension AgentChatEvent {
     case .commandLifecycle: return "command_lifecycle"
     case .claudeGoalUpdated: return "claude_goal_updated"
     case .claudeGoalCleared: return "claude_goal_cleared"
+    case .goalUpdated: return "goal_updated"
+    case .goalCleared: return "goal_cleared"
     case .activity: return "activity"
     case .stepBoundary: return "step_boundary"
     case .todoUpdate: return "todo_update"
@@ -6147,6 +6791,7 @@ struct AgentChatLaunchDefaults: Codable, Equatable {
   var copilotPermissionMode: String?
   var copilotContextTier: String?
   var copilotAutoTier: String?
+  var devinPermissionMode: String? = nil
   var cursorModeId: String?
   var updatedAt: String
 }
@@ -6391,6 +7036,7 @@ struct AgentChatUpdateSessionRequest: Codable, Equatable {
   var copilotPermissionMode: String?
   var copilotContextTier: String?
   var copilotAutoTier: String?
+  var devinPermissionMode: String? = nil
   var cursorModeId: String?
   var cursorConfigValues: [String: RemoteJSONValue]?
   var unifiedPermissionMode: String?
@@ -6453,6 +7099,63 @@ struct AgentChatModelInfo: Codable, Equatable, Identifiable {
   var supportedContextTiers: [String]? = nil
   var contextWindow: Int? = nil
   var longContextWindow: Int? = nil
+  /// Copilot Auto only: the profiles the machine's Copilot account may pick.
+  var copilotAutoTiers: [AgentChatCopilotAutoTierOption]? = nil
+}
+
+/// One Copilot Auto profile as the account's Copilot reports it (desktop
+/// `AgentChatCopilotAutoTierOption`): `standard`, `high`, `max` or
+/// `intelligence`. A tier Copilot lists but refuses for this plan comes with
+/// `enabled: false` and its reason. Decodes from anything: a bad row reads as
+/// an empty tier, which the picker leaves out.
+struct AgentChatCopilotAutoTierOption: Codable, Equatable, Hashable {
+  var tier: String
+  var label: String
+  var description: String? = nil
+  var enabled: Bool = true
+  var reason: String? = nil
+  /// High and Max run several passes, each a billed model request.
+  var multiPass: Bool = false
+
+  private enum CodingKeys: String, CodingKey { case tier, label, description, enabled, reason, multiPass }
+
+  init(tier: String, label: String, description: String? = nil, enabled: Bool = true, reason: String? = nil, multiPass: Bool = false) {
+    self.tier = tier
+    self.label = label
+    self.description = description
+    self.enabled = enabled
+    self.reason = reason
+    self.multiPass = multiPass
+  }
+
+  init(from decoder: Decoder) throws {
+    guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+      tier = ""
+      label = ""
+      return
+    }
+    func text(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    tier = text(.tier)?.lowercased() ?? ""
+    label = text(.label) ?? ""
+    description = text(.description)
+    enabled = ((try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? nil) ?? true
+    reason = text(.reason)
+    multiPass = ((try? c.decodeIfPresent(Bool.self, forKey: .multiPass)) ?? nil) ?? false
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(tier, forKey: .tier)
+    try c.encode(label, forKey: .label)
+    try c.encodeIfPresent(description, forKey: .description)
+    try c.encode(enabled, forKey: .enabled)
+    try c.encodeIfPresent(reason, forKey: .reason)
+    try c.encode(multiPass, forKey: .multiPass)
+  }
 }
 
 extension AgentChatModelInfo {
@@ -6502,6 +7205,8 @@ struct AgentChatModelCatalogModel: Codable, Equatable, Identifiable {
   var supportedContextTiers: [String]? = nil
   var contextWindow: Int? = nil
   var longContextWindow: Int? = nil
+  /// Copilot Auto only: the profiles the machine's Copilot account may pick.
+  var copilotAutoTiers: [AgentChatCopilotAutoTierOption]? = nil
 }
 
 struct AgentChatModelCatalogSubsection: Codable, Equatable, Identifiable {
@@ -6850,6 +7555,57 @@ struct TerminalResumeMetadata: Codable, Equatable {
   var spawnKind: AgentChatSpawnKind? = nil
 }
 
+/// The spawn lineage alone, as the brain stores it in a session's
+/// `resume_metadata_json` column when the CLI has no resume record (a Devin
+/// CLI, or any CLI before it reports a session id): `{ orchestrationParentSessionId,
+/// launchedBySessionId, spawnKind }` with no provider or launch. The full
+/// `TerminalResumeMetadata` decode refuses that shape, so lineage reads from
+/// this one instead. Each field decodes on its own.
+struct TerminalSpawnLineage: Codable, Equatable {
+  var orchestrationParentSessionId: String? = nil
+  var launchedBySessionId: String? = nil
+  var spawnKind: AgentChatSpawnKind? = nil
+
+  init(orchestrationParentSessionId: String? = nil, launchedBySessionId: String? = nil, spawnKind: AgentChatSpawnKind? = nil) {
+    self.orchestrationParentSessionId = orchestrationParentSessionId
+    self.launchedBySessionId = launchedBySessionId
+    self.spawnKind = spawnKind
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case orchestrationParentSessionId, launchedBySessionId, spawnKind
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func id(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    orchestrationParentSessionId = id(.orchestrationParentSessionId)
+    launchedBySessionId = id(.launchedBySessionId)
+    spawnKind = (try? c.decodeIfPresent(AgentChatSpawnKind.self, forKey: .spawnKind)) ?? nil
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encodeIfPresent(orchestrationParentSessionId, forKey: .orchestrationParentSessionId)
+    try c.encodeIfPresent(launchedBySessionId, forKey: .launchedBySessionId)
+    try c.encodeIfPresent(spawnKind, forKey: .spawnKind)
+  }
+
+  var isEmpty: Bool { orchestrationParentSessionId == nil && launchedBySessionId == nil && spawnKind == nil }
+}
+
+/// Why a tracked agent CLI waits on its sign-in (desktop `TerminalSignInNeed`).
+/// Only what the row needs; extra fields are ignored.
+struct TerminalSignInNeed: Codable, Equatable {
+  var provider: String? = nil
+  /// `no-login`, `signed-out-screen` or `refused`.
+  var reason: String? = nil
+}
+
 struct FilesQuickOpenItem: Codable, Identifiable, Equatable {
   var id: String { path }
   var path: String
@@ -6940,6 +7696,16 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   var pendingInputItemId: String? = nil
   /// Live-only Codex non-blocking steering question. Older hosts omit it.
   var steeringInput: Bool? = nil
+  /// Live-only: a tracked agent CLI, or an open chat, that has not run a turn
+  /// yet. The row reads "Ready", not "Done". Older brains and database rows
+  /// omit it.
+  var awaitingFirstPrompt: Bool? = nil
+  /// A resting chat or tracked CLI whose last turn was stopped. The row reads
+  /// "Stopped", not "Done". Older brains and database rows omit it.
+  var lastTurnInterrupted: Bool? = nil
+  /// Live-only: a tracked agent CLI waits on its provider's sign-in on the
+  /// terminal's machine; the row reads "Sign in needed". Older brains omit it.
+  var signInNeeded: TerminalSignInNeed? = nil
   /// Present when this Work row is a Cursor Cloud chat. Cursor owns that
   /// agent's name, so ADE hides Rename.
   var cursorCloudAgentId: String? = nil
@@ -6978,6 +7744,11 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   var crossMachineHandoff: AgentChatCrossMachineHandoffRecord? = nil
   /// Batch move awaiting approval in this caller chat. Older hosts omit it.
   var crossMachineBatchApproval: AgentChatCrossMachineBatchMoveApproval? = nil
+  /// The tools this session is using (desktop `TerminalSessionSummary.toolUse`,
+  /// kept by the brain that runs it). Older hosts omit it: no marks.
+  var toolUse: [SessionToolUse]? = nil
+  /// When the running turn began, for the marks' liveness rule. Older hosts omit it.
+  var currentTurnStartedAt: String? = nil
   /// Client-only: the segmented setup rail of a chat launch that still owns
   /// this row (`workOverlayChatLaunches`). Never on the wire — not in
   /// `CodingKeys` — and nil for every ordinary session.
@@ -7041,6 +7812,9 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.chatSessionId == rhs.chatSessionId,
       lhs.pendingInputItemId == rhs.pendingInputItemId,
       lhs.steeringInput == rhs.steeringInput,
+      lhs.awaitingFirstPrompt == rhs.awaitingFirstPrompt,
+      lhs.lastTurnInterrupted == rhs.lastTurnInterrupted,
+      lhs.signInNeeded == rhs.signInNeeded,
       lhs.cursorCloudAgentId == rhs.cursorCloudAgentId,
       lhs.cursorRuntime == rhs.cursorRuntime,
       lhs.parentIdentityKey == rhs.parentIdentityKey,
@@ -7052,6 +7826,8 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.claudeTag == rhs.claudeTag,
       lhs.crossMachineHandoff == rhs.crossMachineHandoff,
       lhs.crossMachineBatchApproval == rhs.crossMachineBatchApproval,
+      lhs.toolUse == rhs.toolUse,
+      lhs.currentTurnStartedAt == rhs.currentTurnStartedAt,
       lhs.launchRail == rhs.launchRail
     else { return false }
     return true
@@ -7102,6 +7878,9 @@ extension TerminalSessionSummary {
     case chatSessionId
     case pendingInputItemId
     case steeringInput
+    case awaitingFirstPrompt
+    case lastTurnInterrupted
+    case signInNeeded
     case cursorCloudAgentId
     case cursorRuntime
     case parentIdentityKey
@@ -7113,6 +7892,8 @@ extension TerminalSessionSummary {
     case claudeTag
     case crossMachineHandoff
     case crossMachineBatchApproval
+    case toolUse
+    case currentTurnStartedAt
   }
 
   init(from decoder: Decoder) throws {
@@ -7159,6 +7940,10 @@ extension TerminalSessionSummary {
     chatSessionId = try container.decodeIfPresent(String.self, forKey: .chatSessionId)
     pendingInputItemId = try container.decodeIfPresent(String.self, forKey: .pendingInputItemId)
     steeringInput = try container.decodeIfPresent(Bool.self, forKey: .steeringInput)
+    // Tolerant: these decorate the row and must never drop it.
+    awaitingFirstPrompt = (try? container.decodeIfPresent(Bool.self, forKey: .awaitingFirstPrompt)) ?? nil
+    lastTurnInterrupted = (try? container.decodeIfPresent(Bool.self, forKey: .lastTurnInterrupted)) ?? nil
+    signInNeeded = (try? container.decodeIfPresent(TerminalSignInNeed.self, forKey: .signInNeeded)) ?? nil
     cursorCloudAgentId = try container.decodeIfPresent(String.self, forKey: .cursorCloudAgentId)
     cursorRuntime = try container.decodeIfPresent(String.self, forKey: .cursorRuntime)
     parentIdentityKey = try container.decodeIfPresent(String.self, forKey: .parentIdentityKey)
@@ -7172,6 +7957,9 @@ extension TerminalSessionSummary {
     claudeTag = try? container.decodeIfPresent(String.self, forKey: .claudeTag)
     crossMachineHandoff = try? container.decodeIfPresent(AgentChatCrossMachineHandoffRecord.self, forKey: .crossMachineHandoff)
     crossMachineBatchApproval = try? container.decodeIfPresent(AgentChatCrossMachineBatchMoveApproval.self, forKey: .crossMachineBatchApproval)
+    // Tolerant like the decorations above: a mark this build cannot read drops the marks, never the row.
+    toolUse = try? container.decodeIfPresent([SessionToolUse].self, forKey: .toolUse)
+    currentTurnStartedAt = try? container.decodeIfPresent(String.self, forKey: .currentTurnStartedAt)
   }
 }
 
@@ -8989,8 +9777,117 @@ extension MobileUsageAccount {
 }
 
 struct MobileUsageResetCredits: Codable, Equatable {
+  /// More than zero means a reset can be spent now.
   var availableCount: Int
   var nextExpiresAt: String? = nil
+  /// What each kind of banked reset does and whether it can be spent now.
+  /// Older hosts omit it; the rows then show one "Limit reset".
+  var groups: [MobileUsageResetCreditGroup]? = nil
+}
+
+extension MobileUsageResetCredits {
+  /// Lenient like `boundResetCreditGroups` in
+  /// `apps/desktop/src/shared/usageResetCredit.ts`: a group this build cannot
+  /// read (an unknown kind from a newer host) drops alone, a repeated kind
+  /// keeps its first, and at most one usable group stays `next`. With no
+  /// spendable reset (`availableCount` 0) no group is spendable either. In an
+  /// extension so the memberwise init stays.
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    availableCount = try c.decode(Int.self, forKey: .availableCount)
+    nextExpiresAt = (try? c.decodeIfPresent(String.self, forKey: .nextExpiresAt)) ?? nil
+    let raw = ((try? c.decodeIfPresent(ADELossyArray<MobileUsageResetCreditGroup>.self, forKey: .groups)) ?? nil)?
+      .wrappedValue
+    guard let raw else {
+      groups = nil
+      return
+    }
+    var seen = Set<MobileUsageResetCreditGroup.Kind>()
+    var nextTaken = false
+    var kept: [MobileUsageResetCreditGroup] = []
+    for var group in raw where group.count > 0 && !seen.contains(group.kind) {
+      seen.insert(group.kind)
+      if group.blocked == nil && (availableCount <= 0 || (group.waiting ?? 0) >= group.count) {
+        group.blocked = .unavailable
+      }
+      if group.blocked != nil {
+        group.waiting = nil
+      } else if let waiting = group.waiting {
+        // Below the count, so a spendable kind keeps one to spend.
+        group.waiting = waiting > 0 ? min(waiting, group.count - 1) : nil
+      }
+      let isNext = group.next == true && !nextTaken && group.blocked == nil
+      if isNext { nextTaken = true }
+      group.next = isNext ? true : nil
+      kept.append(group)
+    }
+    groups = kept
+  }
+}
+
+/// One kind of banked reset on an account. Mirrors `UsageResetCreditGroup` in
+/// `apps/desktop/src/shared/types/usage.ts`.
+struct MobileUsageResetCreditGroup: Codable, Equatable, Identifiable {
+  enum Kind: String, Codable, Equatable, Hashable {
+    case session, weekly, fable, full
+  }
+
+  /// Why a banked reset cannot be spent now. A reason this build has never
+  /// heard of reads as `unavailable`, never as "usable".
+  enum Block: String, Codable, Equatable {
+    case cooldown
+    case blockedFiveHour = "blocked_five_hour"
+    case blockedSevenDay = "blocked_seven_day"
+    case blockedModel = "blocked_model"
+    case blockedOther = "blocked_other"
+    case cannotClear = "cannot_clear"
+    case needsLimit = "needs_limit"
+    case paused
+    case unavailable
+  }
+
+  var id: String { kind.rawValue }
+  var kind: Kind
+  /// Resets of this kind left.
+  var count: Int
+  /// When the soonest of them lapses.
+  var expiresAt: String? = nil
+  /// For a Fable reset: about how much of the weekly limit it gives back.
+  var givesBackPercent: Double? = nil
+  var blocked: Block? = nil
+  /// For a spendable kind: how many of `count` cannot be spent now.
+  var waiting: Int? = nil
+  /// The kind a spend uses next. The server picks the order.
+  var next: Bool? = nil
+}
+
+extension MobileUsageResetCreditGroup {
+  /// An unknown `kind` throws, so the lossy array drops the group; every other
+  /// odd field drops alone.
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    kind = try c.decode(Kind.self, forKey: .kind)
+    if let whole = try? c.decode(Int.self, forKey: .count) {
+      count = min(whole, 99)
+    } else {
+      count = 0
+    }
+    expiresAt = (try? c.decodeIfPresent(String.self, forKey: .expiresAt)) ?? nil
+    if let percent = (try? c.decodeIfPresent(Double.self, forKey: .givesBackPercent)) ?? nil, percent.isFinite {
+      givesBackPercent = max(0, min(100, percent.rounded()))
+    } else {
+      givesBackPercent = nil
+    }
+    // Present at all, even as null, means "not now", like the desktop's bound.
+    if c.contains(.blocked) {
+      let rawBlock = (try? c.decode(String.self, forKey: .blocked)) ?? ""
+      blocked = Block(rawValue: rawBlock) ?? .unavailable
+    } else {
+      blocked = nil
+    }
+    waiting = (try? c.decodeIfPresent(Int.self, forKey: .waiting)) ?? nil
+    next = (try? c.decodeIfPresent(Bool.self, forKey: .next)) ?? nil
+  }
 }
 
 struct MobileUsageProviderStatus: Codable, Equatable {

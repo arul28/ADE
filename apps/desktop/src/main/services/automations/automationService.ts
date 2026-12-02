@@ -52,7 +52,7 @@ import type {
 import type { ChatLaunchArgs, ChatLaunchLaneConfig } from "../../../shared/types/chatLaunch";
 import { followCloudLaneLaunch } from "../../../shared/cloudLaneLaunch";
 import { AUTOMATION_LANE_MODES, AUTOMATION_STEP_TYPES, AUTOMATION_TRIGGER_TYPES, triggerDeliveryKeyForType } from "../../../shared/types";
-import type { AutomationCapabilities } from "../../../shared/types";
+import type { AutomationCapabilities, LaneLifecycleEvent } from "../../../shared/types";
 import { advanceLaneToPrHead, resolvePrBranchLane, type AutomationPrLaneService } from "./automationPrBranchLane";
 import {
   createAutomationTestRuns,
@@ -89,7 +89,7 @@ import type { BudgetCapProvider } from "../../../shared/types/usage";
 import { buildClaudeReadOnlyWorkerAllowedTools } from "../ai/tools/workerSandboxDefaults";
 import { isRecord, matchesGlob, normalizeSet, nowIso, resolvePathWithinRoot, safeJsonParse } from "../shared/utils";
 import { terminateProcessTree } from "../shared/processExecution";
-import { getAppDefaultModelDescriptor, getDefaultModelDescriptor, getModelById, modelSupportsFastMode, resolveChatProviderForDescriptor, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
+import { getAppDefaultModelDescriptor, getDefaultModelDescriptor, getModelById, getModelDescriptorForPermissionMode, modelSupportsFastMode, resolveChatProviderForDescriptor, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
 import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { ADE_FREE_MODELS_UNWATCHED_MESSAGE } from "../freeModels/adeFreeModelsLaunch";
 import { cursorPermissionFromMisfiledOpenCode } from "../../../shared/cursorModes";
@@ -102,6 +102,7 @@ import {
 import { SessionTurnAbandonedError } from "../chat/sessionTurnLimits";
 import { PENDING_INPUT_SEND_BLOCKED_MESSAGE } from "../../../shared/pendingInputAnswers";
 import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { CROSS_MACHINE_CALLER_FIELDS } from "../../../shared/crossMachineHandoff";
 import { BRAND } from "../../../shared/brand";
 import { ADE_CLI_COMMAND_NAMES } from "../../../shared/cliCommandNames";
@@ -633,7 +634,6 @@ type AutomationScheduledCleanupRow = {
 
 type ProjectConfigService = ReturnType<typeof createProjectConfigService>;
 
-const AUTOMATION_SCOPE = "automation-rule";
 const AUTOMATION_TOOL_BASELINE = buildClaudeReadOnlyWorkerAllowedTools();
 const PUBLISH_CAPABLE_TOOL_FAMILIES = new Set<AutomationToolFamily>(["github", "linear", "browser"]);
 const TOOL_FAMILY_ALLOWED_TOOLS: Record<AutomationToolFamily, string[]> = {
@@ -1569,6 +1569,35 @@ function toAction(row: AutomationActionRow): AutomationActionResult {
     errorMessage: row.error_message ?? null,
     output: row.output ?? null,
   };
+}
+
+/**
+ * Runs the lane.created / lane.archived automations from the lane's own
+ * lifecycle event, so every way a lane is made or archived counts: the
+ * desktop, the CLI, the phone, an agent, a Linear launch. Both hosts call it
+ * from `laneService`'s `onLifecycleEvent`. A lane with an `origin` (an
+ * automation's own, a moved chat's copy) does not run `lane.created` rules.
+ */
+export function dispatchLaneAutomation(
+  automations: Pick<ReturnType<typeof createAutomationService>, "onLaneCreated" | "onLaneArchived"> | null | undefined,
+  event: LaneLifecycleEvent,
+): void {
+  if (!automations || !event.laneId) return;
+  if (event.type === "lane-created" && event.lane && !event.origin) {
+    automations.onLaneCreated({
+      laneId: event.laneId,
+      laneName: event.laneName,
+      branchRef: event.lane.branchRef,
+      folder: event.lane.folder ?? null,
+    });
+  } else if (event.type === "lane-archived") {
+    automations.onLaneArchived({
+      laneId: event.laneId,
+      laneName: event.laneName,
+      branchRef: event.branchRef ?? null,
+      folder: event.folder ?? null,
+    });
+  }
 }
 
 export function createAutomationService({
@@ -2537,6 +2566,8 @@ export function createAutomationService({
     // `{{run.id}}` for later steps; a test waits for this row to answer.
     args.trigger.run = { ...args.trigger.run, id: runId, automationId: args.rule.id };
     testRunStartedListeners.get(args.trigger)?.(inserted);
+    // The run row exists: a real trigger started it, not a manual run or a test.
+    if (!args.trigger.test && args.trigger.triggerType !== "manual") markFeatureFound("automations");
     return inserted;
   };
 
@@ -3168,12 +3199,16 @@ export function createAutomationService({
   const runCommand = async (args: { command: string; cwd: string; timeoutMs: number }): Promise<{ output: string; exitCode: number | null }> => {
     const startedAt = Date.now();
     const shellFile = process.platform === "win32" ? (process.env.ComSpec?.trim() || "cmd.exe") : "sh";
-    const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", args.command] : ["-lc", args.command];
+    // cmd.exe gets the command as typed, as Node's own `shell: true` passes it: `/s /c "<command>"`
+    // with verbatim arguments. Without that, Node escapes each `"` as `\"`, which cmd.exe does not
+    // read, so a command with a quoted path or argument fails.
+    const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", `"${args.command}"`] : ["-lc", args.command];
     const child = spawn(shellFile, shellArgs, {
       cwd: args.cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      windowsVerbatimArguments: process.platform === "win32",
     });
     let stdout = "";
     let stderr = "";
@@ -3663,7 +3698,10 @@ export function createAutomationService({
           trigger.summary ?? null,
         ].filter(Boolean).join("\n");
       // Starts the way the project's new-lane defaults say.
-      const lane = await laneService.create({ name: laneName, description });
+      const lane = await laneService.create(
+        { name: laneName, description, createdBy: { kind: "automation", label: rule.name } },
+        { origin: "automation" },
+      );
       trigger.laneId = lane.id;
       trigger.laneName = lane.name;
       trigger.branch = lane.branchRef;
@@ -4189,7 +4227,8 @@ export function createAutomationService({
     const lane = await laneService.create({
       name: candidate,
       description,
-    });
+      createdBy: { kind: "automation", label: rule.name },
+    }, { origin: "automation" });
     trigger.laneId = lane.id;
     trigger.laneName = lane.name;
     trigger.branch = lane.branchRef;
@@ -4542,25 +4581,50 @@ export function createAutomationService({
           summary: args.rule.prompt?.trim() || `${args.rule.name} agent session dispatched`,
           ingressEventId: args.trigger.ingressEventId ?? null,
         });
-    // New runs start at zero; the `usd-per-run` preflight catches resumed runs
-    // with existing usage while in-flight enforcement uses records for this run id.
-    const budgetCheck = budgetCapServiceRef?.checkBudget(
-      AUTOMATION_SCOPE as Parameters<NonNullable<typeof budgetCapServiceRef>["checkBudget"]>[0],
-      args.rule.id,
-      budgetProvider,
-      { runScopeId: run.id },
-    );
+    // A rule bound to one chat runs there: no new chat, and no new lane either
+    // (the chat already lives in one).
+    const boundChatId = args.trigger.linearAgent ? null : args.rule.execution?.session?.chatSessionId?.trim() || null;
+    const chatService = agentChatServiceRef;
+    // The spend cap (account-wide, `budgetCapService.checkSpendCap`): a cap
+    // set to block automations stops the run, and the run's history says why;
+    // the next run checks again. Returns the refusal, or null.
+    // A local model is free and never capped. A rule bound to a chat runs on
+    // that chat's own model, so the chat's model decides; an unreadable chat
+    // counts as paid.
+    const spendCapRefusal = async (): Promise<string | null> => {
+      let capModel: { authTypes: readonly string[] } | undefined = modelDescriptor;
+      let capProvider: string = resolvedChat?.provider ?? budgetProvider;
+      if (boundChatId) {
+        capModel = undefined;
+        try {
+          const chat = await chatService.getSessionSummary(boundChatId);
+          const chatModel = chat?.modelId ?? chat?.model ?? "";
+          capModel = chatModel ? getModelDescriptorForPermissionMode(chatModel) : undefined;
+          if (chat?.provider) capProvider = chat.provider;
+        } catch (error) {
+          logger.warn("automations.spend_cap_chat_read_failed", {
+            automationId: args.rule.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (capModel?.authTypes.length && capModel.authTypes.every((type) => type === "local")) return null;
+      const decision = await budgetCapServiceRef?.checkSpendCap({
+        surface: "automation",
+        provider: capProvider,
+        automationRuleId: args.rule.id,
+      });
+      return decision?.action === "block" ? decision.message ?? "The spend cap stopped this automation run." : null;
+    };
+    const capRefusal = await spendCapRefusal();
     reportRunId?.(run.id);
-    if (budgetCheck && !budgetCheck.allowed) {
-      const message = budgetCheck.reason ?? "Budget cap blocked automation run.";
+    if (capRefusal) {
+      const message = capRefusal;
       updateRun(run.id, { ended_at: nowIso(), status: "failed", error_message: message });
       emit({ type: "runs-updated", automationId: args.rule.id, runId: run.id });
       throw new Error(message);
     }
 
-    // A rule bound to one chat runs there: no new chat, and no new lane either
-    // (the chat already lives in one).
-    const boundChatId = args.trigger.linearAgent ? null : args.rule.execution?.session?.chatSessionId?.trim() || null;
     // On ADE Cloud the lane is made with the chat, on its own computer (below).
     // A Linear agent run answers in its own lane here.
     const cloudTarget = args.trigger.linearAgent ? null : automationCloudTarget(args.rule.execution);
@@ -4672,7 +4736,6 @@ export function createAutomationService({
     }
 
     if (boundChatId) {
-      const chatService = agentChatServiceRef;
       try {
         sessionId = boundChatId;
         updateRun(run.id, {
@@ -4682,15 +4745,21 @@ export function createAutomationService({
           confidence_json: JSON.stringify(confidence),
         });
         emit({ type: "runs-updated", automationId: args.rule.id, runId: run.id });
-        const result = await runInBoundChat(boundChatId, () => chatService.runSessionTurn({
-          sessionId: boundChatId,
-          text: prompt,
-          // What the chat shows as the incoming message: which automation, and what set it off.
-          displayText: `${args.rule.name}${args.trigger.summary?.trim() ? ` · ${args.trigger.summary.trim()}` : ""}`,
-          metadata: { automationRun: { automationId: args.rule.id, runId: run.id, name: args.rule.name } },
-          reasoningEffort,
-          ...agentTurnLimits(args.rule.execution?.session),
-        }));
+        const result = await runInBoundChat(boundChatId, async () => {
+          // A run queued behind another one in this chat asks the cap again
+          // when its turn comes.
+          const queuedRefusal = await spendCapRefusal();
+          if (queuedRefusal) throw new Error(queuedRefusal);
+          return chatService.runSessionTurn({
+            sessionId: boundChatId,
+            text: prompt,
+            // What the chat shows as the incoming message: which automation, and what set it off.
+            displayText: `${args.rule.name}${args.trigger.summary?.trim() ? ` · ${args.trigger.summary.trim()}` : ""}`,
+            metadata: { automationRun: { automationId: args.rule.id, runId: run.id, name: args.rule.name } },
+            reasoningEffort,
+            ...agentTurnLimits(args.rule.execution?.session),
+          });
+        });
         const unfinished = unfinishedAgentTurn(result);
         if (unfinished) throw new Error(unfinished.output);
         finishAction({ id: actionId, status: "succeeded", output: result.outputText || `Ran in chat ${boundChatId}.` });
@@ -5822,6 +5891,20 @@ export function createAutomationService({
     });
   });
 
+  /**
+   * The breaker under `lane.created`. The `origin` tag stops a rule's own
+   * create-lane steps; this stops the rest (an agent a rule started, making
+   * lanes with `daex`). More than `LANE_CREATED_BURST_LIMIT` lanes in a minute
+   * that a rule would hear pauses the trigger, and it stays paused until no
+   * lane has come for `LANE_CREATED_QUIET_MS`, so a loop stops instead of
+   * running at the limit.
+   */
+  const LANE_CREATED_BURST_LIMIT = 12;
+  const LANE_CREATED_BURST_WINDOW_MS = 60_000;
+  const LANE_CREATED_QUIET_MS = 10 * 60_000;
+  let laneCreatedDispatches: number[] = [];
+  let laneCreatedPausedUntil = 0;
+
   return {
     syncFromConfig,
 
@@ -6463,6 +6546,23 @@ export function createAutomationService({
     },
 
     onLaneCreated(args: { laneId: string; laneName: string; branchRef?: string | null; folder?: string | null }) {
+      const listened = listRunnableRules().some((rule) => rule.enabled
+        && rule.triggers.some((trigger) => triggerTypesMatch(trigger.type, "lane.created")));
+      if (!listened) return;
+      const now = Date.now();
+      if (now < laneCreatedPausedUntil) {
+        // Still coming: the pause waits for a quiet stretch. Logged once, when it began.
+        laneCreatedPausedUntil = now + LANE_CREATED_QUIET_MS;
+        return;
+      }
+      laneCreatedDispatches = laneCreatedDispatches.filter((at) => now - at < LANE_CREATED_BURST_WINDOW_MS);
+      if (laneCreatedDispatches.length >= LANE_CREATED_BURST_LIMIT) {
+        laneCreatedPausedUntil = now + LANE_CREATED_QUIET_MS;
+        laneCreatedDispatches = [];
+        logger.error("automations.lane_created.paused", { laneId: args.laneId, limit: LANE_CREATED_BURST_LIMIT });
+        return;
+      }
+      laneCreatedDispatches.push(now);
       const keywords = dedupeStrings([args.folder]);
       void dispatchTrigger({
         triggerType: "lane.created",
@@ -6473,6 +6573,8 @@ export function createAutomationService({
         summary: `Lane created: ${args.laneName}`,
         reason: "lane_created",
         scheduledAt: nowIso(),
+      }).catch((error) => {
+        logger.warn("automations.lane_created.failed", { laneId: args.laneId, error: error instanceof Error ? error.message : String(error) });
       });
     },
 
@@ -6487,6 +6589,8 @@ export function createAutomationService({
         summary: `Lane archived: ${args.laneName}`,
         reason: "lane_archived",
         scheduledAt: nowIso(),
+      }).catch((error) => {
+        logger.warn("automations.lane_archived.failed", { laneId: args.laneId, error: error instanceof Error ? error.message : String(error) });
       });
     },
 

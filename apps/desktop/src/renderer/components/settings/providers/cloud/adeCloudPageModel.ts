@@ -14,6 +14,7 @@ import {
 import {
   adeCloudPageLine,
   ADE_CLOUD_REACH_LINE,
+  expiredCopyText,
   signInCardBucket,
   signInOriginName,
   type AdeCloudAccountPart,
@@ -51,6 +52,8 @@ export type SignInCardModel = {
   renewedLine: string | null;
   /** "cloud-a renews it while Mac Studio is off." */
   renewsNowLine: string | null;
+  /** "Expired. Sign in again on Mac Studio": every copy's recorded expiry has passed (`expiredCopyText`). */
+  expiredLine: string | null;
   on: boolean;
   /** K1. */
   inUse: boolean;
@@ -99,6 +102,7 @@ function signInCard(signIn: ProviderLoginSignIn, now: number): SignInCardModel {
     sourceLine: captured != null ? `${source} · ${dayText(captured, now)}` : source,
     renewedLine,
     renewsNowLine,
+    expiredLine: expiredCopyText(signIn, now),
     on: signIn.onForCloud,
     inUse: signIn.inUseOnCloud,
     capturedMs: captured ?? 0,
@@ -123,6 +127,8 @@ function accountCard(copies: ProviderLoginSignIn[], now: number): SignInCardMode
     keys: [lead.key, ...ordered.filter((signIn) => signIn !== lead).map((signIn) => signIn.key)],
     originIsThisComputer: ordered.some((signIn) => signIn.origin.thisComputer),
     sourceLine: newest > 0 ? `${source} · ${dayText(newest, now)}` : source,
+    // One live copy of the account is enough for the sync to use it.
+    expiredLine: ordered.every((signIn) => expiredCopyText(signIn, now) != null) ? card.expiredLine : null,
     on: ordered.some((signIn) => signIn.onForCloud),
     inUse: ordered.some((signIn) => signIn.inUseOnCloud),
     capturedMs: Math.max(...ordered.map((signIn) => parseTime(signIn.capturedAt) ?? 0)),

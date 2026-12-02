@@ -6,7 +6,8 @@ import type {
   TerminalSessionSummary,
 } from "../../../shared/types";
 import { isTurnInFlightError } from "../../../shared/codedError";
-import { showToast } from "../app/toast/toastStore";
+import { READABLE_TOAST_DURATION_MS, showToast } from "../app/toast/toastStore";
+import { ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE } from "../../../shared/adeFreeModels";
 import { confirmDialog, promptDialog } from "../ui/dialog";
 import {
   canonicalInputFromSummary,
@@ -506,6 +507,19 @@ export async function setChatSpawnKind(
       tone: "success",
     });
   } catch (error) {
+    // The free-model rule is an answer, not a failure: the person takes the
+    // chat over or starts a new one. It is said as it is, with no "failed" and
+    // no Report. The text is the match: an error's kind does not cross IPC.
+    if (machineErrorText(error).includes(ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE)) {
+      showToast({
+        id: `session-spawn-kind-refused:${session.id}`,
+        tone: "info",
+        title: "This chat can't report back",
+        message: ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE,
+        durationMs: READABLE_TOAST_DURATION_MS,
+      });
+      return;
+    }
     reportFailure(reports ? "Report back" : "Stop reports", session.id, error);
   }
 }
@@ -553,9 +567,10 @@ export async function restartAgentSession(
 }
 
 /**
- * Set a chat's goal: Codex through its goal API, Claude through its native
- * `/goal` command (sent like a typed command). Either way the agent keeps
- * working across turns until the goal is met.
+ * Set a chat's goal through the shared `chat.setGoal` action, on the chat's
+ * own machine: the brain picks the provider's engine (Codex's goal API,
+ * Claude's and the ACP agents' `/goal`, OpenCode's goal plugin, Muse's MSP).
+ * The agent keeps working across turns until the goal is met.
  */
 export async function setChatGoal(
   session: Pick<TerminalSessionSummary, "id" | "toolType">,
@@ -569,12 +584,7 @@ export async function setChatGoal(
   }))?.replace(/\s*[\r\n]+\s*/g, " ").trim();
   if (!objective) return;
   try {
-    if (session.toolType === "codex-chat") {
-      await withChatPin(pin, (target) => window.ade.agentChat.codex.setGoal({ sessionId: session.id, objective }, target));
-    } else {
-      const args = { sessionId: session.id, text: `/goal ${objective}` };
-      await sendWithCloudWakeMark(session.id, pin, () => withChatPin(pin, (target) => window.ade.agentChat.send(args, target)));
-    }
+    await sendWithCloudWakeMark(session.id, pin, () => withChatPin(pin, (target) => window.ade.agentChat.goal.set({ sessionId: session.id, objective }, target)));
     showToast({ id: `chat-goal:${session.id}`, title: "Goal set", message: objective });
   } catch (error) {
     reportFailure("Set goal", session.id, error);

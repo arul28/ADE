@@ -1,6 +1,6 @@
 import type { ChatLaunchArgs, ChatLaunchChatArgs, ChatLaunchLaneConfig } from "../../../../shared/types";
 import type { DraftLaunchKind, DraftLaunchMode, PreparedDraftLaunch } from "../../../lib/draftLaunchJobs";
-import { cloudLaunchAppArgs, cloudLaunchLaneFields } from "../../../../shared/cloudLaneLaunch";
+import { CLOUD_LAUNCH_TOO_BIG_MESSAGE, cloudLaunchAppArgs, cloudLaunchLaneFields } from "../../../../shared/cloudLaneLaunch";
 import { isCloudTierId } from "../../../../shared/cloudTiers";
 import { newCloudLaunchId } from "../../../../shared/accountCloudLaunches";
 import type { StartAccountCloudChat } from "../../../state/accountCloudLaunches";
@@ -88,6 +88,8 @@ export function buildAccountCloudDraftStart(input: {
     chat: { create: portable, message },
     laneConfig: input.laneConfig,
   }));
+  // Without its settings the chat would lose its issue or run looser than the pick.
+  if (!launch) throw new Error(CLOUD_LAUNCH_TOO_BIG_MESSAGE);
   return {
     launchId,
     accountProjectId: input.accountProjectId,

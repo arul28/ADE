@@ -1,14 +1,22 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
 import { isLaneShareGuestCommand } from "./laneShareGuestPolicy";
-import { fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
+import { chatRowsHiddenAfterFailedRead, fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
+import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { awaitCliProviderLogin } from "../../../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { readGithubContributionCalendar } from "../../../../desktop/src/main/services/usage/githubActivityStats";
+import {
+  isMachineStatsRemoteCommandAction,
+  machineStatsRemoteCommandDescriptors,
+  runMachineStatsRemoteCommand,
+} from "./machineStatsRemoteCommands";
 import { buildProviderLoginsDomainService } from "../../../../desktop/src/main/services/providerLogins/providerLoginActions";
 import { PROVIDER_LOGIN_ACCOUNT_WRITES } from "../../../../desktop/src/shared/types/providerLogins";
 import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../../desktop/src/shared/laneGitHubIssue";
 import { parseLaneLinearIssueValue } from "../../../../desktop/src/shared/laneLinearIssue";
+import { COPILOT_AUTO_TIER_INPUT_VALUES, normalizeCopilotAutoTier } from "../../../../desktop/src/shared/copilotAutoTier";
 import { pickKeptLaneRestoreArgs } from "../../../../desktop/src/shared/cloudKeptLaneRestore";
 import { cloudDomainEnabled } from "../../../../desktop/src/shared/adeCloud";
+import type { AgentChatSetFallbackChainArgs } from "../../../../desktop/src/shared/chatFallbackChain";
 import { isCtoNotesFile } from "../../../../desktop/src/shared/types/cto";
 import { parseGitHubIssueListState } from "../../../../desktop/src/shared/githubIssueList";
 import { normalizeGitHubPrListFilters } from "../../../../desktop/src/shared/githubPrSearch";
@@ -20,7 +28,9 @@ import type {
   SessionAttentionSource,
   TerminalRuntimeState,
   TerminalSessionStatus,
+  TerminalSessionSummary,
 } from "../../../../desktop/src/shared/types";
+import type { SessionToolUseRecord } from "../../../../desktop/src/main/services/sessions/sessionToolUseRecord";
 import { parsePrWatchMode, type GetPrChatWatchArgs, type SetPrChatWatchArgs } from "../../../../desktop/src/shared/prWatch";
 import { normalizeThreadCommentAnchor } from "../../../../desktop/src/shared/threadComments";
 import {
@@ -37,6 +47,7 @@ import {
   AGENT_CHAT_DROID_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   droidPermissionModeFromLegacyPermissionMode,
+  isAgentChatDevinPermissionMode,
   isAgentChatDroidPermissionMode,
   isAgentChatTurnRecoveryAction,
   normalizeAgentChatSessionMetadataFields,
@@ -110,6 +121,7 @@ import type {
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
   AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexGetGoalArgs,
   AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
@@ -207,7 +219,6 @@ import type {
   LaneGitHubIssue,
   LinearConnectionStatus,
   PersonalChatScopeContract,
-  PrGithubCoords,
   PublishProjectInput,
   PublishProjectResult,
   ProjectConfigCandidate,
@@ -293,7 +304,9 @@ import type {
   WriteTextAtomicArgs,
 } from "../../../../desktop/src/shared/types";
 import { isAdeUsageCostBreakdownBy, isAdeUsageRangePreset, isAdeUsageScope, normalizeCtoArchiveQuery, normalizeCtoRecallArgs, type AdeUsageCostBreakdownBy } from "../../../../desktop/src/shared/types";
+import type { UsageResetCreditKind } from "../../../../desktop/src/shared/types";
 import { SHELL_BLOCK_RUN_ENV } from "../../../../desktop/src/shared/types/sync";
+import { requirePrGithubCoords } from "../../../../desktop/src/shared/types/prs";
 import { isLinearIssueOrdering, isLinearIssueViewType } from "../../../../desktop/src/shared/types";
 import {
   defaultLinearDisplayPreferences,
@@ -315,10 +328,14 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isLaunchProfilePlaceholderTitle,
+  isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
   resolveCleanShellLaunchFields,
+  trackedCliNativeModes,
+  clampLaunchProfilePermissionMode,
   validateLaunchProfilePermissionMode,
   type TrackedCliLaunchCommand,
 } from "../../../../desktop/src/shared/cliLaunch";
@@ -392,9 +409,9 @@ import {
 import type { createLinearIssueTracker } from "../../../../desktop/src/main/services/cto/linearIssueTracker";
 import type { createProjectConfigService } from "../../../../desktop/src/main/services/config/projectConfigService";
 import type { createConflictService } from "../../../../desktop/src/main/services/conflicts/conflictService";
-import { appendDiffTruncationNotice, MAX_DIFF_SIDE_TEXT_BYTES, type createDiffService } from "../../../../desktop/src/main/services/diffs/diffService";
+import type { createDiffService } from "../../../../desktop/src/main/services/diffs/diffService";
+import { getTurnFileDiffFromGit } from "../../../../desktop/src/main/services/chat/turnFileDiff";
 import type { createFileService } from "../../../../desktop/src/main/services/files/fileService";
-import { runGit } from "../../../../desktop/src/main/services/git/git";
 import type { createGitOperationsService } from "../../../../desktop/src/main/services/git/gitOperationsService";
 import type { createGithubService } from "../../../../desktop/src/main/services/github/githubService";
 import type { createJiraService } from "../../../../desktop/src/main/services/jira/jiraService";
@@ -467,6 +484,9 @@ import {
   type MachineUpdatePairing,
 } from "./machineUpdateRemoteCommands";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+
+/** Loaded on use: an ask for one provider's models starts its missing agent (`askForModels`). */
+const agentToolSignInFetch = () => import("../../../../desktop/src/main/services/tools/agentToolSignInFetch");
 
 export type ExternalSessionsRemoteService = {
   list(args?: ExternalSessionListArgs): Promise<ExternalSessionSummary[]>;
@@ -682,6 +702,8 @@ type SyncRemoteCommandServiceArgs = {
   /** Jev decisions for the hosted web client; absent answers null, the caller's fallback. */
   jevService?: Pick<JevService, "decide" | "status"> | null;
   agentChatService?: ReturnType<typeof createAgentChatService>;
+  /** The tools each session uses now: the rows' `toolUse` marks. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "withToolUse"> | null;
   chatLaunchService?: ChatLaunchService | null;
   cursorCloudFleetService?: ReturnType<typeof createCursorCloudFleetService> | null;
   /** The `cloud` action domain (the phone's ADE Cloud page); null with no project runtime yet. */
@@ -1641,7 +1663,7 @@ function parseFastForwardCrossMachineHandoffLaneArgs(
 /** Copilot's round-3 chat fields, as the contract spells them. */
 const COPILOT_PERMISSION_MODE_VALUES = ["plan", "ask", "assisted", "auto-edit", "full-auto"] as const;
 const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const;
-const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as const;
+const COPILOT_AUTO_TIER_VALUES = COPILOT_AUTO_TIER_INPUT_VALUES;
 
 function parseCrossMachineTargetArgs(
   value: Record<string, unknown>,
@@ -1706,7 +1728,9 @@ function parseCrossMachineTargetArgs(
   const musePermissionMode = parseEnum("musePermissionMode", AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
   const copilotPermissionMode = parseEnum("copilotPermissionMode", COPILOT_PERMISSION_MODE_VALUES);
   const copilotContextTier = parseEnum("copilotContextTier", COPILOT_CONTEXT_TIER_VALUES);
-  const copilotAutoTier = parseEnum("copilotAutoTier", COPILOT_AUTO_TIER_VALUES);
+  const copilotAutoTierInput = parseEnum("copilotAutoTier", COPILOT_AUTO_TIER_VALUES);
+  // `balance` from an older phone is Fusion Standard.
+  const copilotAutoTier = copilotAutoTierInput === undefined ? undefined : normalizeCopilotAutoTier(copilotAutoTierInput) ?? undefined;
   const permissionMode = parseEnum("permissionMode", ["default", "auto", "plan", "edit", "full-auto", "config-toml"] as const);
   const cursorModeId = parseNullableString("cursorModeId");
   const cursorConfigValues = parseConfigValues();
@@ -2177,6 +2201,8 @@ function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
     ...(isRecord(value.linearIssue) ? { linearIssue: value.linearIssue as CreateLaneArgs["linearIssue"] } : {}),
     ...(isRecord(value.githubIssue) ? { githubIssue: value.githubIssue as CreateLaneArgs["githubIssue"] } : {}),
     ...(isRecord(value.jiraIssue) ? { jiraIssue: value.jiraIssue as CreateLaneArgs["jiraIssue"] } : {}),
+    // A paired device's command (the phone, the web client) is the person's.
+    createdBy: { kind: "person" },
   };
 }
 
@@ -2200,6 +2226,9 @@ function parseAgentChatLaunchCliArgs(value: Record<string, unknown>): AgentChatL
   const title = asTrimmedString(value.title);
   const disposition = value.disposition === "background" ? "background" : undefined;
   const fastMode = asOptionalBoolean(value.fastMode);
+  const droidPermissionMode = asTrimmedString(value.droidPermissionMode);
+  const musePermissionMode = asTrimmedString(value.musePermissionMode);
+  const devinPermissionMode = asTrimmedString(value.devinPermissionMode);
   return {
     laneId: requireString(value.laneId, "chat.launchCli requires laneId."),
     provider: requireString(value.provider, "chat.launchCli requires provider.") as AgentChatLaunchCliArgs["provider"],
@@ -2209,6 +2238,10 @@ function parseAgentChatLaunchCliArgs(value: Record<string, unknown>): AgentChatL
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(value.fastTier === "ultrafast" ? { fastTier: "ultrafast" as const } : {}),
     ...(permissionMode ? { permissionMode: permissionMode as AgentChatLaunchCliArgs["permissionMode"] } : {}),
+    // A provider's own mode, only when it is one of that provider's modes.
+    ...(isAgentChatDroidPermissionMode(droidPermissionMode) ? { droidPermissionMode } : {}),
+    ...(isMusePermissionMode(musePermissionMode) ? { musePermissionMode } : {}),
+    ...(isAgentChatDevinPermissionMode(devinPermissionMode) ? { devinPermissionMode } : {}),
     ...(asTrimmedString(value.instanceId) ? { instanceId: asTrimmedString(value.instanceId) } : {}),
     ...(asTrimmedString(value.presetId) ? { presetId: asTrimmedString(value.presetId) } : {}),
     ...(asTrimmedString(value.credentialId) ? { credentialId: asTrimmedString(value.credentialId) } : {}),
@@ -2453,6 +2486,14 @@ function parseStartCliSessionArgs(value: Record<string, unknown>): SyncStartCliS
   if (droidPermissionMode && provider !== "droid") {
     throw new Error("work.startCliSession droidPermissionMode is only supported for Droid.");
   }
+  // Muse's and Devin's own modes are kept only for that provider and only when
+  // real. A mismatched or unknown one is left out, not refused: a newer phone
+  // may know a mode this host does not, and the word it sends beside it is the
+  // narrower fallback the CLI then starts from.
+  const { musePermissionMode, devinPermissionMode } = trackedCliNativeModes(provider, {
+    musePermissionMode: asTrimmedString(value.musePermissionMode),
+    devinPermissionMode: asTrimmedString(value.devinPermissionMode),
+  });
   const initialInput = typeof value.initialInput === "string" && value.initialInput.trim().length > 0
     ? value.initialInput.slice(0, 20_000)
     : null;
@@ -2464,6 +2505,8 @@ function parseStartCliSessionArgs(value: Record<string, unknown>): SyncStartCliS
     provider,
     permissionMode: parseCliPermissionMode(value.permissionMode),
     ...(droidPermissionMode !== undefined ? { droidPermissionMode } : {}),
+    ...(musePermissionMode ? { musePermissionMode } : {}),
+    ...(devinPermissionMode ? { devinPermissionMode } : {}),
     title: asTrimmedString(value.title),
     initialInput,
     cols: asOptionalNumber(value.cols),
@@ -2745,7 +2788,7 @@ async function getRemoteWorkSession(
   if (!projected && isChatToolType(enriched.toolType) && enriched.lastTurnFailedAt) {
     enriched = fallbackUnprojectedChatSession(enriched);
   }
-  return enriched;
+  return args.sessionToolUse?.withToolUse([enriched])[0] ?? enriched;
 }
 
 function resolveControllerSuppliedPath(rawPath: string, projectRoot: string): string {
@@ -2823,33 +2866,9 @@ async function getRemoteTurnFileDiff(args: SyncRemoteCommandServiceArgs, payload
   const laneCwd = laneId ? resolveLaneWorktreePathForSync(args, laneId) : null;
   if (laneId && !laneCwd) throw new Error("chat.getTurnFileDiff: that lane has no worktree on this computer.");
   const cwd = laneCwd ?? requireProjectRoot(args, "chat.getTurnFileDiff");
-  const language = parsed.filePath.split(".").pop() ?? undefined;
-  const readSide = async (spec: string): Promise<{ exists: boolean; text: string; isTruncated?: boolean; isBinary?: boolean }> => {
-    const result = await runGit(["show", spec], {
-      cwd,
-      timeoutMs: 10_000,
-      maxOutputBytes: MAX_DIFF_SIDE_TEXT_BYTES + 64 * 1024,
-    });
-    if (result.exitCode !== 0) return { exists: false, text: "" };
-    const buf = Buffer.from(result.stdout, "utf8");
-    if (buf.includes(0)) return { exists: true, text: "", isBinary: true };
-    if (buf.length <= MAX_DIFF_SIDE_TEXT_BYTES) return { exists: true, text: result.stdout };
-    return {
-      exists: true,
-      text: appendDiffTruncationNotice(buf.subarray(0, MAX_DIFF_SIDE_TEXT_BYTES).toString("utf8")),
-      isTruncated: true,
-    };
-  };
-  const original = await readSide(`${parsed.beforeSha}:${parsed.filePath}`);
-  const modified = await readSide(`${parsed.afterSha}:${parsed.filePath}`);
-  return {
-    path: parsed.filePath,
-    mode: "commit",
-    language,
-    original,
-    modified,
-    ...(original.isBinary || modified.isBinary ? { isBinary: true } : {}),
-  };
+  // The one implementation the runtime action uses: an uncommitted turn reads
+  // the file on disk, with the commit side in the checkout's line endings.
+  return getTurnFileDiffFromGit(cwd, parsed);
 }
 
 async function listRemoteWorkSessions(
@@ -2858,29 +2877,43 @@ async function listRemoteWorkSessions(
 ) {
   const sessions = args.ptyService.enrichSessions(args.sessionService.list(filters));
   const laneId = typeof filters.laneId === "string" ? filters.laneId.trim() : "";
-  const allChats = await args.agentChatService
-    ?.listSessions(laneId || undefined, { includeIdentity: true })
-    .catch(() => [] as AgentChatSessionSummary[]) ?? [];
-
-  const identitySessionIds = new Set(
-    allChats.filter((chat) => Boolean(chat.identityKey)).map((chat) => chat.sessionId),
-  );
-  const visibleSessions = identitySessionIds.size > 0
-    ? sessions.filter((session) => !identitySessionIds.has(session.id))
+  let allChats: AgentChatSessionSummary[] = [];
+  // The CTO thread has its own page and a side chat lives inside its main
+  // chat, so neither is a Work row (the desktop list hides both the same way).
+  const hiddenSessionIds = new Set<string>();
+  if (args.agentChatService) {
+    try {
+      allChats = await args.agentChatService.listSessions(laneId || undefined, {
+        includeIdentity: true,
+        includeSideChats: true,
+      });
+    } catch (error) {
+      args.logger.warn("sessions.chat_projection_failed", { laneId: laneId || null, error: getErrorMessage(error) });
+      for (const id of await chatRowsHiddenAfterFailedRead(args.agentChatService, sessions, args.logger)) {
+        hiddenSessionIds.add(id);
+      }
+    }
+  }
+  for (const chat of allChats) {
+    if (chat.identityKey || chat.sideChatParentSessionId) hiddenSessionIds.add(chat.sessionId);
+  }
+  const visibleSessions = hiddenSessionIds.size > 0
+    ? sessions.filter((session) => !hiddenSessionIds.has(session.id))
     : sessions;
 
   const chatSummaryBySessionId = new Map(
-    allChats.filter((chat) => !chat.identityKey).map((chat) => [chat.sessionId, chat] as const),
+    allChats.filter((chat) => !hiddenSessionIds.has(chat.sessionId)).map((chat) => [chat.sessionId, chat] as const),
   );
+  const withToolUse = (rows: TerminalSessionSummary[]) => args.sessionToolUse?.withToolUse(rows) ?? rows;
   if (chatSummaryBySessionId.size === 0) {
-    return visibleSessions.map((session) =>
+    return withToolUse(visibleSessions.map((session) =>
       isChatToolType(session.toolType) && session.lastTurnFailedAt
         ? fallbackUnprojectedChatSession(session)
         : session,
-    );
+    ));
   }
 
-  return visibleSessions.map((session) => {
+  return withToolUse(visibleSessions.map((session) => {
     if (!isChatToolType(session.toolType)) return session;
     const chat = chatSummaryBySessionId.get(session.id);
     if (!chat) {
@@ -2889,7 +2922,7 @@ async function listRemoteWorkSessions(
     // Runtime fields are projected for running rows only; lineage for all chat rows.
     if (session.status !== "running") return projectChatLineage(session, chat);
     return projectChatOntoSession(session, chat);
-  });
+  }));
 }
 
 function parseSendToSessionArgs(value: Record<string, unknown>): SyncSendToSessionArgs {
@@ -3249,6 +3282,14 @@ function parseAgentChatCodexSetGoalStatusArgs(value: Record<string, unknown>): A
 function parseAgentChatCodexClearGoalArgs(value: Record<string, unknown>): AgentChatCodexClearGoalArgs {
   return {
     sessionId: requireString(value.sessionId, "chat.clearCodexGoal requires sessionId."),
+  };
+}
+
+/** `chat.setGoal` ... `chat.clearGoal`: set and edit carry the objective. */
+function parseAgentChatGoalArgs(value: Record<string, unknown>, action: string, needsObjective: boolean): AgentChatGoalArgs {
+  return {
+    sessionId: requireString(value.sessionId, `${action} requires sessionId.`),
+    ...(needsObjective ? { objective: requireString(value.objective, `${action} requires objective.`) } : {}),
   };
 }
 
@@ -3646,16 +3687,6 @@ function parseChatModelCatalogArgs(value: Record<string, unknown>): AgentChatMod
 
 function requirePrId(value: Record<string, unknown>, action: string): string {
   return requireString(value.prId, `${action} requires prId.`);
-}
-
-function requirePrGithubCoords(value: Record<string, unknown>, action: string): PrGithubCoords {
-  const repoOwner = requireString(value.repoOwner, `${action} requires repoOwner.`);
-  const repoName = requireString(value.repoName, `${action} requires repoName.`);
-  const githubPrNumber = asOptionalNumber(value.githubPrNumber);
-  if (githubPrNumber == null || !Number.isInteger(githubPrNumber) || githubPrNumber <= 0) {
-    throw new Error(`${action} requires a positive integer githubPrNumber.`);
-  }
-  return { repoOwner, repoName, githubPrNumber };
 }
 
 function parseGithubStackRepo(
@@ -4073,6 +4104,42 @@ async function deleteLaneWithRuntimeCleanup(
   args.portAllocationService?.release(deleteArgs.laneId);
   // The phone offers to restore what the delete kept.
   return { ok: true, savedWork: result.savedWork ?? null };
+}
+
+/**
+ * Deletes a lane only when no chat, CLI or shell ever ran in it (open,
+ * ended or archived). A discarded phone start removes the lane it made with
+ * this. The check and the delete run here together, so a session that
+ * someone starts first keeps the lane.
+ */
+async function deleteLaneIfUnused(
+  args: SyncRemoteCommandServiceArgs,
+  payload: Record<string, unknown>,
+): Promise<{ deleted: boolean }> {
+  const laneId = requireString(payload.laneId, "lanes.deleteIfUnused requires laneId.");
+  let laneType: string;
+  try {
+    laneType = args.laneService.getLaneBaseAndBranch(laneId).laneType;
+  } catch {
+    return { deleted: false }; // Already gone.
+  }
+  if (laneType === "primary") return { deleted: false };
+  const teardownEnv = await buildLaneEnvTeardown(
+    {
+      laneService: args.laneService,
+      projectConfigService: args.projectConfigService,
+      portAllocationService: args.portAllocationService,
+      laneEnvironmentService: args.laneEnvironmentService,
+      logger: args.logger,
+    },
+    laneId,
+    { includeArchived: true },
+  );
+  // Synchronous from this read to the delete call: nothing starts between.
+  if (args.sessionService.list({ laneId, limit: 1 }).length > 0) return { deleted: false };
+  await args.laneService.delete({ laneId }, { teardownEnv });
+  args.portAllocationService?.release(laneId);
+  return { deleted: true };
 }
 
 async function unarchiveLaneWithRuntimeSetup(
@@ -4516,7 +4583,7 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     }
   });
   register("lanes.importBranch", { viewerAllowed: true, queueable: true }, async (payload) =>
-    phoneLaneSummary(await args.laneService.importBranch(parseImportBranchArgs(payload))));
+    phoneLaneSummary(await args.laneService.importBranch({ ...parseImportBranchArgs(payload), createdBy: { kind: "person" } })));
   register("lanes.previewBranchSwitch", { viewerAllowed: true }, async (payload) =>
     args.laneService.previewBranchSwitch(parseGitCheckoutBranchArgs(payload)));
   // Every git worktree is now a lane the moment it exists, so there is nothing
@@ -4564,6 +4631,10 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     unarchiveLaneWithRuntimeSetup(args, payload));
   register("lanes.delete", { viewerAllowed: true, queueable: true }, async (payload) =>
     deleteLaneWithRuntimeCleanup(args, payload));
+  // Never queued: a delete sent later could find a session started meanwhile
+  // gone. An older host refuses the unknown action and keeps the lane.
+  register("lanes.deleteIfUnused", { viewerAllowed: true }, async (payload) =>
+    deleteLaneIfUnused(args, payload));
   // Deleted lanes whose unsaved work a delete kept (Recently deleted).
   register("lanes.listDeleted", { viewerAllowed: true }, async () => args.laneService.listDeletedLanes());
   register("lanes.restoreDeleted", { viewerAllowed: true }, async (payload) =>
@@ -4932,7 +5003,7 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
     const cols = clampCliDimension(parsed.cols, DEFAULT_CLI_COLS, 20, MAX_CLI_COLS);
     const rows = clampCliDimension(parsed.rows, DEFAULT_CLI_ROWS, 4, MAX_CLI_ROWS);
     const { provider } = parsed;
-    const permissionMode = parsed.permissionMode ?? "default";
+    const permissionMode = clampLaunchProfilePermissionMode(provider, parsed.permissionMode ?? "default");
     validateLaunchProfilePermissionMode(provider, permissionMode);
     const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider] as TerminalToolType;
     // On a cloud computer, the account's sign-in for this CLI is written before
@@ -4980,15 +5051,16 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
         presetEnv: remotePreset?.env ?? null,
       });
     const resolvedModel = trackedPreset?.model || parsed.modelId || parsed.model || null;
+    // Droid's, Muse's or Devin's own mode, in the command and in the resume
+    // metadata, so a resumed CLI keeps the mode it started with.
+    const nativeModes = trackedCliNativeModes(provider, parsed);
     const resumeMetadata = provider === "shell"
       ? null
       : buildCliIdentityResumeMetadata({
           provider,
           targetId: provider === "claude" ? preassignedSessionId ?? null : null,
           permissionMode,
-          ...(parsed.droidPermissionMode !== undefined
-            ? { droidPermissionMode: parsed.droidPermissionMode }
-            : {}),
+          ...nativeModes,
           model: resolvedModel,
           reasoningEffort: parsed.reasoningEffort ?? null,
           fastMode: parsed.fastMode ?? null,
@@ -5010,7 +5082,7 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
         provider,
         permissionMode,
         sessionActivityReportingEnabled: args.sessionActivityReportingEnabled,
-        ...(parsed.droidPermissionMode !== undefined ? { droidPermissionMode: parsed.droidPermissionMode } : {}),
+        ...nativeModes,
         sessionId: preassignedSessionId,
         model: parsed.modelId ?? parsed.model ?? undefined,
         reasoningEffort: parsed.reasoningEffort ?? undefined,
@@ -5033,6 +5105,7 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
             ...(trackedPreset?.model ? { model: trackedPreset.model } : {}),
           }
           : {}),
+        machineGuidance: cloudMacCliGuidance(),
       });
     }
 
@@ -5050,20 +5123,27 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
       // The caller's delay applies only when the provider launch sets none.
       ...(parsed.initialInputDelayMs !== undefined ? { initialInputDelayMs: parsed.initialInputDelayMs } : {}),
       ...launch,
+      // Names the session from the person's prompt, wherever the launch put it.
+      ...(typeof parsed.initialInput === "string" && parsed.initialInput.trim() ? { firstPrompt: parsed.initialInput } : {}),
       // Attached before the spawn, the same way a desktop CLI launch does it,
       // so the CLI inherits ADE_LINEAR_* on the machine that owns the lane.
       ...(parsed.linearIssues?.length ? { linearIssues: parsed.linearIssues } : {}),
       ...(resumeMetadata ? { resumeMetadata } : {}),
     });
 
-    if (initialInputMeta.goal) {
+    // A title the caller named is the person's: no automatic title replaces it.
+    const explicitTitle = Boolean(parsed.title?.trim())
+      && !isLaunchProfilePlaceholderTitle(parsed.title, provider)
+      && title === parsed.title?.trim();
+    if (initialInputMeta.goal || explicitTitle) {
       const session = args.sessionService.get(result.sessionId);
       args.sessionService.updateMeta({
         sessionId: result.sessionId,
-        ...(session?.goal?.trim().length ? {} : { goal: initialInputMeta.goal }),
+        ...(session?.goal?.trim().length || !initialInputMeta.goal ? {} : { goal: initialInputMeta.goal }),
         ...(initialInputMeta.promptTitle && title === initialInputMeta.promptTitle
           ? { title: initialInputMeta.promptTitle, manuallyNamed: false }
           : {}),
+        ...(explicitTitle ? { manuallyNamed: true } : {}),
       });
     }
 
@@ -5492,15 +5572,21 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   });
   register("chat.listDrafts", { viewerAllowed: true }, async () =>
     listDrafts(requireService(args.db, "Database not available.")));
+  // The owner's paired phone, web client or desktop writes what its person
+  // typed, as `chat.send` does: the draft's delivery counts as theirs. A
+  // lane-share guest's (`context.author`) does not. Never read from `payload`.
   register("chat.createDraft", { viewerAllowed: true }, async (payload, context) =>
-    createDraft(requireService(args.db, "Database not available."), payload, { author: context.author ?? null }));
+    createDraft(requireService(args.db, "Database not available."), payload, {
+      author: context.author ?? null,
+      createdByPerson: !context.author,
+    }));
   register("chat.deleteDraft", { viewerAllowed: true }, async (payload) => {
     const id = typeof payload.id === "string" ? payload.id.trim() : "";
     if (!id) throw new Error("Missing draft id.");
     return deleteDraft(requireService(args.db, "Database not available."), id);
   });
-  register("chat.updateDraft", { viewerAllowed: true }, async (payload) =>
-    updateDraft(requireService(args.db, "Database not available."), payload));
+  register("chat.updateDraft", { viewerAllowed: true }, async (payload, context) =>
+    updateDraft(requireService(args.db, "Database not available."), payload, { byPerson: !context.author }));
   // Claim-first restore: the host deletes the row and hands back the text, and
   // a null result is the caller's signal that another machine got there first.
   register("chat.claimDraft", { viewerAllowed: true }, async (payload) => {
@@ -5669,6 +5755,22 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
       sessionId: requireString(payload.sessionId, "chat.switchAccount requires sessionId."),
       instanceId: requireString(payload.instanceId, "chat.switchAccount requires instanceId."),
     }));
+  // The chat's fallback chain (the web client's editor). Owner devices only,
+  // like the account switch: it decides which model and login a limit moves to.
+  register("chat.getFallbackChain", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").getFallbackChain({
+      sessionId: requireString(payload.sessionId, "chat.getFallbackChain requires sessionId."),
+    }));
+  register("chat.setFallbackChain", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) => {
+    // `chain: null` clears it; a person's call, so no runtime actor.
+    if (payload.chain !== null && !isRecord(payload.chain)) {
+      throw new Error("chat.setFallbackChain requires chain (an object, or null to clear it).");
+    }
+    return requireService(args.agentChatService, "Agent chat service not available.").setFallbackChain({
+      sessionId: requireString(payload.sessionId, "chat.setFallbackChain requires sessionId."),
+      chain: payload.chain as AgentChatSetFallbackChainArgs["chain"],
+    });
+  });
   register("chat.setScheduledWorkPaused", { viewerAllowed: true, queueable: false }, async (payload) => {
     const paused = asOptionalBoolean(payload.paused);
     if (paused === undefined) throw new Error("chat.setScheduledWorkPaused requires paused.");
@@ -5827,8 +5929,9 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   // shows the launch optimistically and offers Retry, and a lane appearing
   // minutes later from an offline outbox would surprise everyone.
   const requireChatLaunchService = () => requireService(args.chatLaunchService, "New-lane launches are not available on this host.");
+  // The lane it makes is the person's, as for `lanes.create`.
   register("chat.startLaunch", { viewerAllowed: true }, async (payload) =>
-    requireChatLaunchService().start(parseChatLaunchArgs(withoutClientRuntimeActor(payload))));
+    requireChatLaunchService().start(parseChatLaunchArgs({ ...withoutClientRuntimeActor(payload), createdBy: { kind: "person" } })));
   register("chat.getLaunch", { viewerAllowed: true }, async (payload) =>
     requireChatLaunchService().get(parseChatLaunchIdArgs(payload, "chat.getLaunch")));
   register("chat.listLaunches", { viewerAllowed: true }, async () => args.chatLaunchService?.list() ?? []);
@@ -5999,6 +6102,17 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.").setCodexGoalStatus(parseAgentChatCodexSetGoalStatusArgs(payload)));
   register("chat.clearCodexGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.").clearCodexGoal(parseAgentChatCodexClearGoalArgs(payload)));
+  // One goal action per concept, every provider with goals (the iPhone's goal card).
+  register("chat.setGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").setGoal(parseAgentChatGoalArgs(payload, "chat.setGoal", true)));
+  register("chat.editGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").editGoal(parseAgentChatGoalArgs(payload, "chat.editGoal", true)));
+  register("chat.pauseGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").pauseGoal(parseAgentChatGoalArgs(payload, "chat.pauseGoal", false)));
+  register("chat.resumeGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").resumeGoal(parseAgentChatGoalArgs(payload, "chat.resumeGoal", false)));
+  register("chat.clearGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").clearGoal(parseAgentChatGoalArgs(payload, "chat.clearGoal", false)));
   register("chat.archive", { viewerAllowed: true, queueable: true }, async (payload) => {
     await requireService(args.agentChatService, "Agent chat service not available.").archiveSession(parseAgentChatArchiveArgs(payload, "chat.archive"));
     return { ok: true };
@@ -6037,8 +6151,15 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.").getLaunchDefaults());
   register("chat.models", { viewerAllowed: true }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.").getAvailableModels(parseChatModelsArgs(payload)));
-  register("chat.modelCatalog", { viewerAllowed: true }, async (payload) =>
-    requireService(args.agentChatService, "Agent chat service not available.").getModelCatalog(parseChatModelCatalogArgs(payload)));
+  register("chat.modelCatalog", { viewerAllowed: true }, async (payload, context) => {
+    const service = requireService(args.agentChatService, "Agent chat service not available.");
+    const catalogArgs = parseChatModelCatalogArgs(payload);
+    // One provider's models asked for: its missing agent starts downloading
+    // here. A viewer reads the catalog but starts no download, as
+    // `ai.pinnedToolDownload` is a controller's.
+    if (context.controller === true) (await agentToolSignInFetch()).requestAgentToolForCatalogRead(catalogArgs);
+    return service.getModelCatalog(catalogArgs);
+  });
 
 }
 
@@ -6077,6 +6198,24 @@ function registerPersonalChatRemoteCommands({ args, register }: RemoteCommandReg
     async (payload) => await scope.streamEvents(payload),
     "runtime",
   );
+}
+
+/**
+ * This machine's load and memory stress, for Settings › Machines and the
+ * memory warning in DAEX Web and on the phone: the same readers, with the same
+ * caches, the `machine_stats` action domain uses (`adeActions/registry.ts`).
+ * Machine-level, so they answer the same from any project scope.
+ */
+function registerMachineStatsRemoteCommands({ args, register }: RemoteCommandRegistrationDeps): void {
+  for (const { action, policy, scope } of machineStatsRemoteCommandDescriptors()) {
+    if (!isMachineStatsRemoteCommandAction(action)) continue;
+    register(
+      action,
+      policy,
+      async (payload) => await runMachineStatsRemoteCommand(action, payload, args.logger),
+      scope,
+    );
+  }
 }
 
 /**
@@ -8199,10 +8338,16 @@ function registerMiscRemoteCommands({ args, register }: RemoteCommandRegistratio
   // phone's and the web client's Free page download OpenCode with them.
   // Reading is a viewer's; a download is a controller's.
   const pinnedProviderTools = () => import("../../../../desktop/src/main/services/ai/pinnedProviderTools");
-  register("ai.pinnedToolStatus", { viewerAllowed: true }, async (payload) =>
-    (await pinnedProviderTools()).getPinnedProviderToolStatus(
-      requireString(payload.provider, "ai.pinnedToolStatus requires provider."),
-    ), "runtime");
+  // `open`: a model surface opened this provider's page, so a missing agent
+  // this machine shows signs of using starts downloading (`askForModels`).
+  // A viewer may read the status, but only a controller's `open` downloads.
+  register("ai.pinnedToolStatus", { viewerAllowed: true }, async (payload, context) => {
+    const provider = requireString(payload.provider, "ai.pinnedToolStatus requires provider.");
+    if (payload.open === true && context.controller === true) {
+      (await agentToolSignInFetch()).requestAgentToolForModels(provider, { kind: provider === "cursor" ? "cli" : "chat" });
+    }
+    return (await pinnedProviderTools()).getPinnedProviderToolStatus(provider);
+  }, "runtime");
   register("ai.pinnedToolDownload", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
     (await pinnedProviderTools()).startPinnedProviderToolDownload(
       requireString(payload.provider, "ai.pinnedToolDownload requires provider."),
@@ -9111,6 +9256,8 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     }
     return await service.consumeResetCredit({
       accountId: requireString(payload.accountId, "usage.consumeResetCredit requires accountId."),
+      // The kind the person confirmed; the service checks it and drops junk.
+      ...(typeof payload.kind === "string" ? { kind: payload.kind as UsageResetCreditKind } : {}),
     });
   }, "runtime");
 
@@ -9207,6 +9354,7 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
   registerChatRemoteCommands({ args, register });
   registerPersonalChatRemoteCommands({ args, register });
   registerMachineUpdateRemoteCommands({ args, register });
+  registerMachineStatsRemoteCommands({ args, register });
   registerModelPickerRemoteCommands({ args, register });
   registerWorkToolsRemoteCommands({ args, register });
   registerComputerUseRemoteCommands({ args, register });

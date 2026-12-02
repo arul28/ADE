@@ -90,9 +90,23 @@ export function visibleCatalogCards(hasSideChat: boolean): CatalogCardId[] {
   return WORK_TOOL_TILES.filter((card) => card !== "side-chat" || hasSideChat);
 }
 
-/** Whether a machine can run a device kind. ADE Cloud's iPhone is only ever the ios one. */
+/**
+ * Whether a machine can run a device kind. DAEX Cloud's iPhone is only ever
+ * the ios one. On DAEX Cloud the Android emulator runs on a Linux full
+ * computer (it has KVM): never on a cloud Mac, and not on a standard computer
+ * (`cloudNoAndroid`, read from the account's computers; unread counts as yes).
+ */
 export function machineRunsKind(kind: DeviceKind, machine: ToolMachine): boolean {
-  return machine.isCloudIphone ? deviceKindRunsOnCloud(kind) : deviceKindRunsOnPlatform(kind, machine.platform);
+  if (machine.isCloudIphone) return deviceKindRunsOnCloud(kind);
+  if (kind === "android" && machine.adeCloud) return machine.platform !== "darwin" && machine.cloudNoAndroid !== true;
+  return deviceKindRunsOnPlatform(kind, machine.platform);
+}
+
+/** The chat's DAEX Cloud computer: a Mac, a Linux computer, or none (the chat is on a computer of the person's). */
+export function chatCloudKind(machines: readonly ToolMachine[]): "mac" | "linux" | null {
+  const chat = machines.find((machine) => machine.isChat && machine.adeCloud === true);
+  if (!chat) return null;
+  return chat.platform === "darwin" ? "mac" : "linux";
 }
 
 /** The machines a device kind can run on, the chat's own first; offline ones only when chosen. */
@@ -118,14 +132,20 @@ export function machinesForKind(
     .map(({ machine }) => machine);
 }
 
-/** The machine this chat's device of `kind` is on: its choice, else the chat's own machine. */
+/**
+ * The machine this chat's device of `kind` is on: its choice, else the chat's
+ * own machine. A saved `ios@cloud` on a DAEX Cloud Mac chat is set aside, as
+ * the CLI sets it aside there: that Mac runs its own simulator.
+ */
 export function chosenMachineFor(
   kind: DeviceKind,
   sources: ChatDeviceSources | null,
   machines: readonly ToolMachine[],
 ): ToolMachine | null {
   const choice = sources?.[kind];
-  if (choice?.kind === "cloud") return ADE_CLOUD_TOOL_MACHINE;
+  if (choice?.kind === "cloud") {
+    return chatCloudKind(machines) === "mac" ? machines.find((machine) => machine.isChat) ?? null : ADE_CLOUD_TOOL_MACHINE;
+  }
   if (choice) {
     const listed = machines.find((machine) => sameMachineKey(machine.key, choice.machineKey));
     if (listed) return listed;

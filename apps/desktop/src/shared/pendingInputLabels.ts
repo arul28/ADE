@@ -66,6 +66,8 @@ const CHAT_PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   kimi: "Kimi",
   grok: "Grok",
   copilot: "GitHub Copilot",
+  devin: "Devin",
+  antigravity: "Antigravity",
 };
 
 export function providerDisplayLabel(

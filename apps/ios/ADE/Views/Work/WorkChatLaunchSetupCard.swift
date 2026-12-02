@@ -51,6 +51,8 @@ struct WorkChatLaunchSetupCard: View {
       footer
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    // Past the prompt box's size the steps' names were cut to "Start ag…".
+    .dynamicTypeSize(...workComposerMaxDynamicType)
     .adeGlassCard(cornerRadius: 16, padding: 14)
     .overlay {
       if launch.phase == .failed {
@@ -88,7 +90,9 @@ struct WorkChatLaunchSetupCard: View {
             .foregroundStyle(
               launch.phase == .failed || chatLaunchCompletedWithWarnings(launch) ? ADEColor.warning : ADEColor.textPrimary
             )
-            .lineLimit(1)
+            // The title wraps rather than cut ("Lane set up in 7m…"); the time beside it never shrinks.
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
             .contentTransition(.opacity)
           Spacer(minLength: 8)
           WorkChatLaunchDurationText(
@@ -97,8 +101,19 @@ struct WorkChatLaunchSetupCard: View {
             isLive: launch.endedAt == nil && (launch.phase == .running || launch.phase == .awaitingClient)
           )
           .accessibilityLabel("Elapsed")
+          .layoutPriority(2)
         }
-        chips
+        // Both chips on one line when they fit whole; else the lane gets its own line.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) {
+            laneChip
+            baseChip
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            laneChip
+            baseChip
+          }
+        }
       }
     }
   }
@@ -108,42 +123,47 @@ struct WorkChatLaunchSetupCard: View {
     case .failed: return "exclamationmark.triangle.fill"
     case .cancelled: return "minus"
     case .completed: return chatLaunchCompletedWithWarnings(launch) ? "exclamationmark.triangle.fill" : "checkmark"
-    case .running, .awaitingClient: return chatLaunchLaneIsReady(launch) ? "checkmark" : "arrow.branch"
+    // Still working: the lane mark while the lane sets up, then the agent's.
+    case .running, .awaitingClient:
+      guard chatLaunchLaneIsReady(launch) else { return "arrow.branch" }
+      return launch.kind == .cli ? "terminal" : "sparkles"
     }
   }
 
-  private var chips: some View {
-    HStack(spacing: 6) {
-      let name = launch.laneName.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !name.isEmpty {
-        WorkChatLaunchChip {
-          WorkLaneLogoMark(color: WorkChatLaunchTone.running, size: 9)
-          Text(name)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .contentTransition(.opacity)
-          if launch.laneNaming {
-            ProgressView()
-              .controlSize(.mini)
-              .scaleEffect(0.6)
-              .frame(width: 10, height: 10)
-              .accessibilityLabel("Naming lane")
-          }
+  @ViewBuilder
+  private var laneChip: some View {
+    let name = launch.laneName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !name.isEmpty {
+      WorkChatLaunchChip {
+        WorkLaneLogoMark(color: WorkChatLaunchTone.running, size: 9)
+        Text(name)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .contentTransition(.opacity)
+        if launch.laneNaming {
+          ProgressView()
+            .controlSize(.mini)
+            .scaleEffect(0.6)
+            .frame(width: 10, height: 10)
+            .accessibilityLabel("Naming lane")
         }
-        .layoutPriority(1)
-        .accessibilityLabel("Lane \(name)")
       }
-      if let base = chatLaunchBaseLabel(launch) {
-        WorkChatLaunchChip(mono: true) {
-          Image(systemName: "arrow.triangle.branch")
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(ADEColor.textMuted)
-          Text(base)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        .accessibilityLabel("Base \(base)")
+      .accessibilityLabel("Lane \(name)")
+    }
+  }
+
+  @ViewBuilder
+  private var baseChip: some View {
+    if let base = chatLaunchBaseLabel(launch) {
+      WorkChatLaunchChip(mono: true) {
+        Image(systemName: "arrow.triangle.branch")
+          .font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(ADEColor.textMuted)
+        Text(base)
+          .lineLimit(1)
+          .truncationMode(.middle)
       }
+      .accessibilityLabel("Base \(base)")
     }
   }
 
@@ -306,6 +326,13 @@ struct WorkChatLaunchSetupCard: View {
       switch action {
       case .cancel, .delete:
         deleteConfirmationPresented = true
+      case .discard:
+        // Nothing of it is on the machine any more: no question to ask.
+        actions.onDiscard()
+      case .openChat:
+        actions.onOpenChat()
+      case .openLane:
+        actions.onOpenLane()
       case .retry:
         actions.onRetry()
       case .startNow, .startAnyway:
@@ -322,6 +349,13 @@ enum WorkChatLaunchCardAction: Hashable {
   case retry
   case startAnyway
   case delete
+  /// A start the phone runs that failed before anything ran: drop it.
+  case discard
+  /// A start the phone runs whose chat exists but whose first message failed.
+  case openChat
+  /// A start the phone runs that may have made its agent in its lane, but
+  /// can't tell: look there instead of starting it twice.
+  case openLane
 
   var title: String {
     switch self {
@@ -330,6 +364,9 @@ enum WorkChatLaunchCardAction: Hashable {
     case .retry: return "Retry"
     case .startAnyway: return "Start anyway"
     case .delete: return "Delete"
+    case .discard: return "Discard"
+    case .openChat: return "Open chat"
+    case .openLane: return "Open lane"
     }
   }
 
@@ -340,6 +377,9 @@ enum WorkChatLaunchCardAction: Hashable {
     case .retry: return "arrow.clockwise"
     case .startAnyway: return "play.fill"
     case .delete: return "trash"
+    case .discard: return "xmark"
+    case .openChat: return "bubble.left"
+    case .openLane: return "rectangle.stack"
     }
   }
 }
@@ -348,13 +388,26 @@ struct WorkChatLaunchCardActions {
   var onDelete: () -> Void
   var onRetry: () -> Void
   var onStartNow: () -> Void
+  var onOpenChat: () -> Void = {}
+  var onDiscard: () -> Void = {}
+  var onOpenLane: () -> Void = {}
 }
 
 /// Which buttons the card offers. Running: Start now (while the environment
 /// runs) and Cancel. Failed: Retry, Start anyway (lane exists and the
-/// environment is what failed), Delete.
+/// environment is what failed), Delete. A start the phone runs offers nothing
+/// while it runs (its calls cannot be taken back mid-way). When it failed:
+/// Retry (unless a step may have happened and can't be checked), then Open
+/// chat once its chat exists, Open lane when its agent may run there, or
+/// Discard.
 func workChatLaunchCardActions(_ launch: ChatLaunchSnapshot) -> [WorkChatLaunchCardAction] {
   guard !launch.agentStarted else { return [] }
+  if launch.runByPhone {
+    guard launch.phase == .failed else { return [] }
+    if launch.sessionCreated { return launch.retryBlocked ? [.openChat] : [.retry, .openChat] }
+    if launch.retryBlocked { return launch.laneCreated ? [.openLane, .discard] : [.discard] }
+    return [.retry, .discard]
+  }
   switch launch.phase {
   case .running, .awaitingClient:
     return chatLaunchCanStartNow(launch) ? [.startNow, .cancel] : [.cancel]

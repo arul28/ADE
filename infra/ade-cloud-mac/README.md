@@ -15,7 +15,10 @@ This folder is what runs on it.
 | --- | --- |
 | `~/drive/.daex/env.sh` | Where DAEX's files are; sourced by the boot, the supervisor and every command the server runs (`MAC_EXEC_PRELUDE`). Picks the newer of the template's DAEX and the one `ade brain update` installed. |
 | `~/drive/.daex/boot.sh` | The boot job. The server runs it once per session with the brain's env (`bootMac`). It links the agents' dotfiles to the drive, then starts `supervise.sh` as the NoMac service `daex` and returns within seconds. |
-| `~/drive/.daex/supervise.sh` | The brain's supervisor (the Mac counterpart of `infra/ade-cloud/template/ade-entrypoint.sh`): it unlocks the login keychain, brings DAEX up to `ADE_MIN_VERSION`, and keeps `ade --role cto serve` running with backoff. |
+| `~/drive/.daex/supervise.sh` | The brain's supervisor (the Mac counterpart of `infra/ade-cloud/template/ade-entrypoint.sh`): it unlocks the login keychain, runs `update.sh` once, runs the screen grant before each brain start, and keeps `ade --role cto serve` running with backoff. |
+| `~/drive/.daex/update.sh` | The update at each start: the running build's channel feed (the Beta feed, or the newest stable release; plain release downloads, no GitHub API and no token) names the newest build, and `ade brain update` installs the newer of it and `ADE_MIN_VERSION` (the server's floor) when that is newer than the drive's build; it never moves back. Bounded: 120 s to download, then 60 s from the moment the release is staged, and never stopped once it swaps files in. |
+| `~/drive/.daex/screen.sh` | The screen grant: Screen Recording, Accessibility and event posting for each DAEX binary on the drive, so `daex screen` works with nobody there to click Allow. Details below. |
+| `~/drive/.daex/bin/` | `timeout` (and `gtimeout`, a link): a small Perl script with GNU `timeout`'s options, exit codes and process-group signals, since macOS has none. Last on the PATH. |
 | `~/drive/.daex/ade/` | The template's DAEX release (binary and runtime). |
 | `~/drive/.daex/tools/` | The agents that release pins, baked (`ADE_TOOLS_BAKED_ROOTS`). |
 | `~/drive/.daex/home/` | The dotfiles agents keep in `$HOME` (`.claude`, `.codex`, `.config/gh`, `.ssh`, …), linked from `$HOME` at each boot. |
@@ -39,6 +42,43 @@ The loop marks the brain `ADE_BRAIN_SUPERVISOR=entrypoint`. A restart, such as
 one. It never installs launchd's service beside it
 (`apps/ade-cli/src/serviceManager/entrypointSupervisor.ts`).
 
+## The screen
+
+The agent drives the Mac's own screen with `daex screen`, as on a person's Mac:
+the runtime's driver (`<runtime>/native/ade-desktop-driver`, in the darwin
+runtime archive) gives the lane a private virtual display. macOS asks a person
+to allow Screen Recording and Accessibility; a cloud Mac has nobody to ask, and
+each session starts a new macOS. So `screen.sh` writes the grants into the
+system's privacy database before each brain start. macOS holds the brain
+responsible for the driver it starts, so the grant is for the brain binaries
+(the template's and the updated one), by real path and tied to the file's own
+code signature. macOS also shows an alert at a binary's first capture, and
+again each month, asking to let it "bypass the system private window picker"
+(replayd's approvals file in the user's Library). Nobody can answer it on a
+cloud Mac, so `screen.sh` writes the same answer the provider image writes for
+its own shells, for DAEX's binaries only, before the session's first capture.
+
+It relies on the provider image: System Integrity Protection off and `sudo`
+with no password. It fails closed and quiet: when System Integrity Protection
+is on, the database has another layout, or a binary is not signed by DAEX's
+own Developer ID team (an Apple binary such as a shell, another developer's
+file, or an unsigned one), it writes nothing for it, logs one line in
+`brain-entrypoint.log`, and `daex screen` reports that permission is required.
+It writes only its own three rows, and running it again rewrites the same
+rows. A session counts as granted only when every binary got its grant and the
+privacy daemon restarted; otherwise the next brain start tries again.
+
+## Script updates
+
+A drive keeps the scripts of the template it was copied from. The darwin
+runtime archive carries the scripts of its release (`<runtime>/cloud-mac`), and
+a brain that starts on a cloud Mac brings the drive's scripts to its own build's
+(`apps/ade-cli/src/services/power/cloudMacDriveScripts.ts`): each script is
+parsed by bash first, each replace is a rename, and a drive whose scripts a
+newer DAEX wrote (`~/drive/.daex/.scripts-version`) is left alone. It then runs
+the screen grant once, so a drive whose old supervisor had no grant gets its
+screen in the same session.
+
 ## Build a template
 
 ```sh
@@ -57,8 +97,11 @@ daex secrets exec --env CLOUD_OWNER_TOKEN -- node scripts/cloud-owner.mjs mac-te
 - **Upkeep.** A template drive unused for 25 days gets a 2-minute session in
   the daily upkeep (NoMac deletes a drive after 30 days without one). A
   missing template sends the owner an alert.
-- **Min version.** `--min-version` brings an older drive's DAEX up to that
-  release at its next boot.
+- **Min version.** Each start brings the drive to its channel's newest build
+  (`update.sh`). `--min-version` is the floor when the feed can't be read.
+- **After a release.** Rebuild the channel's template from the new release, so
+  a new lane's first start has no update to wait for, and its scripts are the
+  release's.
 
 ## What the drive never holds
 

@@ -12,6 +12,7 @@ import {
   type MusicState,
 } from "../../../shared/types/music";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -221,6 +222,14 @@ async function run(command: MusicCommand): Promise<MusicCommandResult> {
     error: error instanceof Error ? error.message : String(error),
   }));
   useMusicStore.setState({ lastError: result.ok ? null : friendlyMusicError(result.error), lastErrorFromConnect: false });
+  // Playback was asked for and the player took it.
+  if (result.ok && (
+    command.type === "play"
+    || command.type === "toggle"
+    || command.type === "playAt"
+    || command.type === "playItems"
+    || command.type === "playCollection"
+  )) markFoundHere("music");
   return result;
 }
 

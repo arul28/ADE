@@ -8,6 +8,7 @@ import initSqlJs from "sql.js";
 import type { Database, SqlJsStatic } from "sql.js";
 import {
   createAutomationService,
+  dispatchLaneAutomation,
   normalizeRuntimeRule,
   presetToTemplate,
   resolveLaneNameTemplate,
@@ -28,6 +29,9 @@ import {
 } from "../state/dbMaintenanceApi";
 
 type SqlValue = string | number | null | Uint8Array;
+
+/** A run-command that prints the folder it runs in, the same through `sh -lc` and `cmd.exe /c` (`pwd` is not a Windows command). */
+const PRINT_CWD = `"${process.execPath}" -e "process.stdout.write(process.cwd())"`;
 
 type AdeDb = {
   run: (sql: string, params?: SqlValue[]) => void;
@@ -195,6 +199,25 @@ describe("triggerMatches", () => {
   });
 });
 
+describe("dispatchLaneAutomation", () => {
+  const lane = { branchRef: "refs/heads/feature", folder: "web" } as never;
+  it.each([
+    ["a lane a person made runs lane.created", { type: "lane-created", laneId: "l1", laneName: "Feature", lane }, "created"],
+    ["an automation's own lane does not", { type: "lane-created", laneId: "l1", laneName: "Feature", lane, origin: "automation" }, null],
+    ["a moved chat's copy does not", { type: "lane-created", laneId: "l1", laneName: "Feature", lane, origin: "move" }, null],
+    ["an archive runs lane.archived", { type: "lane-archived", laneId: "l1", laneName: "Feature", branchRef: "refs/heads/feature", folder: "web" }, "archived"],
+    ["a rename runs nothing", { type: "lane-renamed", laneId: "l1", laneName: "Feature" }, null],
+  ] as const)("%s", (_name, event, expected) => {
+    const automations = { onLaneCreated: vi.fn(), onLaneArchived: vi.fn() };
+    dispatchLaneAutomation(automations, event as never);
+    const lane = { laneId: "l1", laneName: "Feature", branchRef: "refs/heads/feature", folder: "web" };
+    if (expected === "created") expect(automations.onLaneCreated).toHaveBeenCalledWith(lane);
+    else expect(automations.onLaneCreated).not.toHaveBeenCalled();
+    if (expected === "archived") expect(automations.onLaneArchived).toHaveBeenCalledWith(lane);
+    else expect(automations.onLaneArchived).not.toHaveBeenCalled();
+  });
+});
+
 describe("advanceLaneToPrHead", () => {
   const git = (cwd: string, ...args: string[]) => {
     return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
@@ -224,7 +247,8 @@ describe("advanceLaneToPrHead", () => {
     try {
       await advanceLaneToPrHead(lane, "Bump", 7);
       expect(git(lane, "rev-parse", "HEAD")).toBe(prHead);
-      expect(fs.readFileSync(path.join(lane, "a.txt"), "utf8")).toBe("two\n");
+      // The content is the contract; git may check it out with CRLF on Windows (core.autocrlf).
+      expect(fs.readFileSync(path.join(lane, "a.txt"), "utf8").replace(/\r\n/g, "\n")).toBe("two\n");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -290,7 +314,7 @@ describe("resolvePrBranchLane", () => {
       advanceLaneToPrHead: async () => {},
     });
     expect(result).toEqual(lane);
-    expect(createLaneFromPrBranch).toHaveBeenCalledWith({ prUrlOrNumber: pr.url, laneName: "Dependabot: Bump" });
+    expect(createLaneFromPrBranch).toHaveBeenCalledWith({ prUrlOrNumber: pr.url, laneName: "Dependabot: Bump" }, { origin: "automation" });
   });
 
   it("uses the lane a racing event just imported instead of failing", async () => {
@@ -1276,6 +1300,56 @@ describe("automationService integration", () => {
     service.dispose();
   });
 
+  it("pauses lane.created rules during a burst of new lanes until lanes stop coming", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-11-30T12:00:00Z"));
+    const { db } = createInMemoryAdeDb();
+    const logger = { ...createLogger(), error: vi.fn() };
+    // A lane.created rule that matches none of these lanes, so no run starts;
+    // each dispatch still looks the lane up once.
+    const rule = {
+      id: "on-release-lane",
+      name: "On release lane",
+      trigger: { type: "lane.created" as const, namePattern: "Release*" },
+      actions: [{ type: "run-command" as const, command: "echo lane", timeoutMs: 10_000 }],
+      enabled: true,
+    };
+    const getLaneBaseAndBranch = vi.fn(() => ({ baseRef: "main", branchRef: "feature", worktreePath: "/tmp" }));
+    const service = createAutomationService({
+      db: db as any,
+      logger,
+      projectId: "proj",
+      projectRoot: "/tmp",
+      laneService: { list: async () => [], getLaneWorktreePath: () => "/tmp", getLaneBaseAndBranch } as any,
+      projectConfigService: {
+        get: () => ({ trust: { sharedHash: "", localHash: "" }, effective: { automations: [rule], providerMode: "guest" } }),
+      } as any,
+    });
+    const newLane = (n: number) => service.onLaneCreated({ laneId: `lane-${n}`, laneName: `Feature ${n}` });
+    try {
+      for (let n = 0; n < 20; n += 1) newLane(n);
+      expect(getLaneBaseAndBranch).toHaveBeenCalledTimes(12);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.error).toHaveBeenCalledWith("automations.lane_created.paused", expect.objectContaining({ limit: 12 }));
+
+      // Lanes still coming keep it paused, past the first ten minutes.
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      newLane(20);
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      newLane(21);
+      expect(getLaneBaseAndBranch).toHaveBeenCalledTimes(12);
+
+      // Ten quiet minutes later the rules hear new lanes again.
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      newLane(22);
+      expect(getLaneBaseAndBranch).toHaveBeenCalledTimes(13);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+    } finally {
+      service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("dispatches commit trigger and logs the run", async () => {
     const { db, raw } = createInMemoryAdeDb();
     const logger = createLogger();
@@ -1438,8 +1512,8 @@ describe("automationService integration", () => {
       name: "Lane command",
       trigger: { type: "manual" as const },
       triggers: [{ type: "manual" as const }],
-      execution: { kind: "built-in" as const, targetLaneId: "lane-target", builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] } },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      execution: { kind: "built-in" as const, targetLaneId: "lane-target", builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] } },
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -1490,9 +1564,9 @@ describe("automationService integration", () => {
       execution: {
         kind: "built-in" as const,
         laneMode: "require-on-trigger" as const,
-        builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] },
+        builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -1541,9 +1615,9 @@ describe("automationService integration", () => {
       execution: {
         kind: "built-in" as const,
         laneMode: "require-on-trigger" as const,
-        builtIn: { actions: [{ type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 }] },
+        builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 }] },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -1591,8 +1665,8 @@ describe("automationService integration", () => {
       name: "Resume rule",
       trigger: { type: "github.issue_opened" as const },
       triggers: [{ type: "github.issue_opened" as const }],
-      execution: { kind: "built-in" as const, builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] } },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      execution: { kind: "built-in" as const, builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] } },
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true,
     };
     const insertAcceptedEvent = (id: string, eventKey: string) => raw.run(
@@ -1663,9 +1737,9 @@ describe("automationService integration", () => {
       execution: {
         kind: "built-in" as const,
         laneMode: "require-on-trigger" as const,
-        builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] },
+        builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -2007,7 +2081,7 @@ describe("automationService integration", () => {
       expect(createLane).toHaveBeenCalledWith(expect.objectContaining({
         name: "Fix checkout",
         description: "https://github.com/arul28/ADE/issues/123",
-      }));
+      }), { origin: "automation" });
       expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
         laneId: "lane-issue",
         modelId: "opencode/openai/gpt-5.4",
@@ -2472,7 +2546,7 @@ describe("automationService integration", () => {
       getLaneBaseAndBranch: () => ({ baseRef: "main", branchRef: "main", worktreePath: projectRoot })
     } as any;
     const budgetCapService = {
-      checkBudget: vi.fn(() => ({ allowed: false, reason: "Budget exceeded" })),
+      checkSpendCap: vi.fn(async () => ({ action: "block", message: "Budget exceeded", noticeKey: "k", capSource: "account" })),
     };
 
     const service = createAutomationService({
@@ -2490,12 +2564,11 @@ describe("automationService integration", () => {
 
     try {
       await expect(service.triggerManually({ id: "agent-budget" })).rejects.toThrow("Budget exceeded");
-      expect(budgetCapService.checkBudget).toHaveBeenCalledWith(
-        "automation-rule",
-        "agent-budget",
-        expect.any(String),
-        { runScopeId: expect.any(String) },
-      );
+      expect(budgetCapService.checkSpendCap).toHaveBeenCalledWith({
+        surface: "automation",
+        provider: expect.any(String),
+        automationRuleId: "agent-budget",
+      });
       expect(createSession).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
@@ -2571,7 +2644,7 @@ describe("automationService integration", () => {
       expect(run.status).toBe("succeeded");
       expect(createLane).toHaveBeenCalledWith(expect.objectContaining({
         name: "Fallback rule name",
-      }));
+      }), { origin: "automation" });
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
     }
@@ -2595,11 +2668,11 @@ describe("automationService integration", () => {
         targetLaneId: "lane-rule",
         builtIn: {
           actions: [
-            { type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 },
+            { type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 },
           ],
         },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 }],
       enabled: true,
     };
 
@@ -2961,7 +3034,7 @@ describe("automationService integration", () => {
     const projectId = "proj";
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-automation-budget-provider-"));
     const createSession = vi.fn(async () => ({ id: "session-1" }));
-    const checkBudget = vi.fn(() => ({ allowed: false, reason: "Budget exceeded" }));
+    const checkSpendCap = vi.fn(async () => ({ action: "block", message: "Budget exceeded", noticeKey: "k", capSource: "account" }));
 
     const rule = {
       id: "agent-budget-provider",
@@ -3012,15 +3085,13 @@ describe("automationService integration", () => {
         createSession,
       } as any,
       budgetCapService: {
-        checkBudget,
+        checkSpendCap,
       } as any,
     });
 
     try {
       await expect(service.triggerManually({ id: "agent-budget-provider" })).rejects.toThrow("Budget exceeded");
-      expect(checkBudget).toHaveBeenCalledWith("automation-rule", "agent-budget-provider", "codex", {
-        runScopeId: expect.any(String),
-      });
+      expect(checkSpendCap).toHaveBeenCalledWith({ surface: "automation", provider: "codex", automationRuleId: "agent-budget-provider" });
       expect(createSession).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
@@ -3313,8 +3384,8 @@ describe("automationService integration", () => {
           laneNamePreset: "issue-title" as const,
           builtIn: {
             actions: [
-              { type: "run-command" as const, command: "pwd", timeoutMs: 10_000 },
-              { type: "run-command" as const, command: "pwd", timeoutMs: 10_000 },
+              { type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 },
+              { type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 },
             ],
           },
         },

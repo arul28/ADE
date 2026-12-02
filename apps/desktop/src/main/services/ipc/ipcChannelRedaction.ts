@@ -31,6 +31,10 @@ export const ipcChannelRedactionMap: Record<string, ReadonlySet<string>> = {
   [IPC.accountPairMachine]: new Set(["machineKey"]),
   [IPC.accountRenameMachine]: new Set(["machineKey", "customName"]),
   [IPC.accountRemoveMachine]: new Set(["machineKey"]),
+  [IPC.accountForgetMachine]: new Set(["machineKey"]),
+  [IPC.accountUnforgetMachine]: new Set(["machineKey"]),
+  // A phone's name is the person's own text, like a computer's.
+  [IPC.attentionRenameDevice]: new Set(["deviceId", "customName"]),
   // A Pi sign-in prompt answer is the credential itself when Pi asks for an
   // API key, so it must never reach a verbose IPC trace.
   [IPC.aiPiLoginSubmit]: new Set(["value"]),
@@ -50,6 +54,8 @@ export const ipcChannelRedactionMap: Record<string, ReadonlySet<string>> = {
   // An answer can be a secret: the private secret card and every `isSecret`
   // question send their value here, under a generic word.
   [IPC.agentChatRespondToInput]: new Set(["answers", "responseText"]),
+  // A Copilot shell prompt's answer is a password or passphrase.
+  [IPC.agentChatCopilotShellAuthAnswer]: new Set(["value"]),
 };
 
 /**

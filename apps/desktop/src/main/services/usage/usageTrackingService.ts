@@ -185,8 +185,11 @@ import { buildCostBreakdown } from "./usageCostBreakdown";
 import type { ProductAnalyticsCapture } from "../../../shared/types/productAnalytics";
 import {
   resetCreditOutcomeKey,
+  resetKindOf,
+  resetKindSpoken,
   type ResetCreditOutcomeKey,
 } from "../../../shared/usageResetCredit";
+import type { UsageResetCreditKind } from "../../../shared/types";
 import { usageScopeSelectedCapture } from "../analytics/usageScopeAnalytics";
 import {
   captureModelPriceAnalytics,
@@ -224,6 +227,7 @@ import {
   pollOpenCodeQuota,
 } from "./extraProviderQuota";
 import { createMuseQuotaStore, type MuseQuotaStore } from "./museLiveQuota";
+import { createAntigravityQuotaReader } from "./antigravityLiveQuota";
 import { PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { localDayKey, localDayOffset, localDayStart } from "./localDay";
 import { buildTurnUsageLedgerSummary, repriceTurnForUserPrices, type TurnUsageLedger } from "./turnUsageLedger";
@@ -2136,7 +2140,10 @@ async function consumeCodexResetCredit(args: {
   if (inFlight) return inFlight;
   const idempotencyKey = codexResetCreditIdempotencyKeys.get(key) ?? randomUUID();
   codexResetCreditIdempotencyKeys.set(key, idempotencyKey);
-  const attempt = (async (): Promise<UsageResetCreditResult> => {
+  // Started on the next tick: an attempt that answers before its first await
+  // must not run its `finally` before it is in the map, or the map would keep
+  // the finished attempt and hand its answer to every later spend.
+  const attempt = Promise.resolve().then(async (): Promise<UsageResetCreditResult> => {
     try {
       const responses = await runCodexAppServerJsonRpc({
         logger: args.logger,
@@ -2179,7 +2186,7 @@ async function consumeCodexResetCredit(args: {
     } finally {
       codexResetCreditConsumeInFlight.delete(key);
     }
-  })();
+  });
   codexResetCreditConsumeInFlight.set(key, attempt);
   return attempt;
 }
@@ -2228,17 +2235,15 @@ function readCachedClaudeResetCredits(configHome: string | undefined): ClaudeRes
 
 /**
  * The client-facing shape. `nextCreditId` is a redemption handle, not a fact a
- * client needs, so it stays in the main process — the same `availableCount` /
- * `nextExpiresAt` contract the generic "Use reset" control already reads.
+ * client needs, so it stays in the main process; the rest (the count, the
+ * kinds and why one cannot be spent) is what the reset controls read.
  */
 function claudeResetCreditsContract(
   credits: ClaudeResetCredits | null,
 ): UsageAccount["resetCredits"] | null {
   if (!credits) return null;
-  return {
-    availableCount: credits.availableCount,
-    ...(credits.nextExpiresAt ? { nextExpiresAt: credits.nextExpiresAt } : {}),
-  };
+  const { nextCreditId: _handle, ...contract } = credits;
+  return contract;
 }
 
 /**
@@ -2341,16 +2346,36 @@ const claudeResetCreditRequestIds = new Map<string, { requestId: string; grantId
 async function spendClaudeResetCredit(args: {
   logger: Logger;
   configHome?: string;
+  /**
+   * The kind the person confirmed. Claude spends the grant it named as next,
+   * and a reading newer than the confirm can have moved that to another kind:
+   * then nothing is spent, rather than a reset the person did not choose.
+   */
+  expectedKind?: UsageResetCreditKind;
 }): Promise<UsageResetCreditResult> {
   const key = claudeResetCreditCacheKey(args.configHome);
   const inFlight = claudeResetCreditConsumeInFlight.get(key);
   if (inFlight) return inFlight;
-  const attempt = (async (): Promise<UsageResetCreditResult> => {
+  // Started on the next tick: an attempt that answers before its first await
+  // must not run its `finally` before it is in the map, or the map would keep
+  // the finished attempt and hand its answer to every later spend.
+  const attempt = Promise.resolve().then(async (): Promise<UsageResetCreditResult> => {
     try {
       const held = claudeResetCreditRequestIds.get(key);
       // A held claim is retried exactly, even when a newer probe has selected a
       // different grant; only a fresh claim reads the cache.
-      const grantId = held?.grantId ?? readCachedClaudeResetCredits(args.configHome)?.nextCreditId;
+      const cached = held ? null : readCachedClaudeResetCredits(args.configHome);
+      const nextKind = cached?.groups?.find((group) => group.next)?.kind;
+      if (args.expectedKind && nextKind && nextKind !== args.expectedKind) {
+        // Expected, not a defect: a newer reading moved the next reset.
+        args.logger.info("usage.claude_reset_credit_kind_changed", { expected: args.expectedKind, next: nextKind });
+        return {
+          ok: false,
+          status: "failure",
+          message: `Nothing was used. The next reset is now ${resetKindSpoken(nextKind)}, not ${resetKindSpoken(args.expectedKind)}. Check it, then try again.`,
+        };
+      }
+      const grantId = held?.grantId ?? cached?.nextCreditId;
       if (!grantId) {
         // Nothing was sent, so no request id is minted or held.
         return {
@@ -2387,7 +2412,7 @@ async function spendClaudeResetCredit(args: {
     } finally {
       claudeResetCreditConsumeInFlight.delete(key);
     }
-  })();
+  });
   claudeResetCreditConsumeInFlight.set(key, attempt);
   return attempt;
 }
@@ -3620,6 +3645,7 @@ const USAGE_PROVIDER_LABEL: Record<UsageProvider, string> = {
   opencode: "OpenCode",
   kimi: "Kimi",
   muse: PROVIDER_DISPLAY_NAME.muse,
+  antigravity: "Antigravity",
 };
 
 /**
@@ -4490,10 +4516,11 @@ export function createUsageTrackingService({
   // Cursor session and would call the network from unrelated quota tests.
   // Production has no VITEST, so the real pollers run there. An injected poller
   // still runs under test.
+  const extraPollsDisabled = () => process.env.VITEST === "true" && process.env.ADE_USAGE_EXTRA_PROVIDERS !== "1";
   const defaultExtraPoll = (
     poll: (context: UsageProviderPollContext) => Promise<UsageProviderPollResult>,
   ): ((context?: UsageProviderPollContext) => Promise<UsageProviderPollResult>) => (context) => {
-    if (process.env.VITEST === "true" && process.env.ADE_USAGE_EXTRA_PROVIDERS !== "1") {
+    if (extraPollsDisabled()) {
       return Promise.resolve({ disposition: "not_signed_in", windows: [], errors: [] });
     }
     return poll(context ?? { reason: "automatic" });
@@ -4506,6 +4533,10 @@ export function createUsageTrackingService({
   // Muse's reading is pushed by its chat runtime (MSP `usage/read` and
   // `usage/changed`); the poll only publishes the latest one, no I/O.
   const runMuseUsagePoll = dependencies?.pollMuseUsage ?? (() => museQuota.poll());
+  // Antigravity's reading is agy's own `/usage`, read only while a usage
+  // surface is on screen or on a Refresh, cached 5 min (antigravityLiveQuota.ts).
+  const antigravityQuota = createAntigravityQuotaReader();
+  const runAntigravityUsagePoll = defaultExtraPoll(antigravityQuota.poll);
   const providerStrategies: UsageProviderStrategy[] = [
     { provider: "claude", poll: (context) => runClaudeUsagePoll(context) },
     { provider: "codex", poll: (context) => runCodexUsagePoll(context) },
@@ -4515,6 +4546,7 @@ export function createUsageTrackingService({
     { provider: "opencode", poll: (context) => runOpenCodeUsagePoll(context) },
     { provider: "kimi", poll: (context) => runKimiUsagePoll(context) },
     { provider: "muse", poll: (context) => runMuseUsagePoll(context) },
+    { provider: "antigravity", poll: (context) => runAntigravityUsagePoll(context) },
   ];
   /**
    * A caller that injects any ledger scanner is a harness isolating the
@@ -5791,7 +5823,11 @@ export function createUsageTrackingService({
             };
           }
           try {
-            const result = await strategy.poll({ reason, previousSnapshot: lastSnapshot });
+            const result = await strategy.poll({
+              reason,
+              previousSnapshot: lastSnapshot,
+              onScreen: demandLeaseUntilMs > Date.now(),
+            });
             if (result.disposition === "preserve_previous" || result.disposition === "not_signed_in") {
               if (result.disposition === "not_signed_in") {
                 providerFailureCount[strategy.provider] = 0;
@@ -5977,9 +6013,18 @@ export function createUsageTrackingService({
           dailyUsage7d.codex = codexResult.dailyUsage7d;
           cachedDaily7d = dailyUsage7d;
         }
+        // Antigravity's AI credits line (antigravityLiveQuota.ts): replaced by a
+        // read that ran, kept through a poll that read nothing, dropped on a sign-out.
+        const antigravityPollEntry = resultsByProvider.get("antigravity");
+        const antigravityResult: UsageProviderPollResult | null = antigravityPollEntry && !antigravityPollEntry.skipped
+          ? antigravityPollEntry.result
+          : null;
+        const keepAntigravityMessages = antigravityPollEntry != null && !antigravityResult && !antigravityPollEntry.absent;
         const providerMessages = [
-          ...(lastSnapshot.providerMessages ?? []).filter((message) => message.provider !== "codex"),
+          ...(lastSnapshot.providerMessages ?? []).filter((message) => message.provider !== "codex"
+            && (message.provider !== "antigravity" || keepAntigravityMessages)),
           ...(codexResult.providerMessages ?? []),
+          ...(antigravityResult?.providerMessages ?? []),
         ];
         let spendControlReached = codexResult.spendControlReached;
         if (typeof spendControlReached !== "boolean" && (codexPollEntry?.skipped || codexResult.windows.length === 0)) {
@@ -6162,8 +6207,14 @@ export function createUsageTrackingService({
     // A poll that has not finished (a fresh launch, or the first one still
     // waiting out the launch quiet period) leaves the panel empty: the person
     // is looking at it, so poll now. A completed poll that legitimately found
-    // no windows is not a reason to poll again on every open.
-    if (!hasCompletedPoll || nowMs - Date.parse(snapshot.lastPolledAt) > ACTIVE_POLL_INTERVAL_MS) {
+    // no windows is not a reason to poll again on every open. Antigravity is
+    // read only while a surface is on screen, so its reading being past its
+    // cache is a reason too.
+    if (
+      !hasCompletedPoll
+      || nowMs - Date.parse(snapshot.lastPolledAt) > ACTIVE_POLL_INTERVAL_MS
+      || (!extraPollsDisabled() && antigravityQuota.wantsRead(nowMs))
+    ) {
       void poll({ reason: "automatic" }).catch(() => {});
     }
     // Someone is looking at limits: pull the other machines' readings too, so a
@@ -6257,20 +6308,21 @@ export function createUsageTrackingService({
    * the poll is what makes the popup stop showing the old numbers.
    */
   async function consumeResetCredit(
-    args: { accountId: string },
+    args: { accountId: string; kind?: UsageResetCreditKind },
   ): Promise<UsageResetCreditResult> {
     // Reached straight off the action domain, so the argument is whatever the
     // caller sent — a missing one must answer like every other bad account id
     // rather than throwing a TypeError out of the RPC.
     const accountId = typeof args?.accountId === "string" ? args.accountId.trim() : "";
+    const kind = resetKindOf(args?.kind);
     // A login whose banked resets only another machine can read: that machine
     // holds the working login, so the claim has to run there.
     const shown = accountId
       ? quotaForDisplay(lastSnapshot).accounts?.find((account) => account.id === accountId)
       : undefined;
     const lentFrom = shown?.resetCreditsOn;
-    if (lentFrom) return await consumePeerResetCredit(accountId, lentFrom, shown?.email?.trim() ?? "");
-    return await consumeOwnResetCredit({ accountId });
+    if (lentFrom) return await consumePeerResetCredit(accountId, lentFrom, shown?.email?.trim() ?? "", kind);
+    return await consumeOwnResetCredit({ accountId, ...(kind ? { kind } : {}) });
   }
 
   /**
@@ -6281,10 +6333,11 @@ export function createUsageTrackingService({
     accountId: string,
     lentFrom: NonNullable<UsageAccount["resetCreditsOn"]>,
     email: string,
+    kind: UsageResetCreditKind | undefined,
   ): Promise<UsageResetCreditResult> {
     const provider = resetCreditProviderForAccountId(accountId) ?? undefined;
     const result = spendPeerResetCredit
-      ? await spendPeerResetCredit({ ...lentFrom, email, timeoutMs: PEER_RESET_CREDIT_TIMEOUT_MS })
+      ? await spendPeerResetCredit({ ...lentFrom, email, ...(kind ? { kind } : {}), timeoutMs: PEER_RESET_CREDIT_TIMEOUT_MS })
       : {
         ok: false,
         status: "failure" as const,
@@ -6307,7 +6360,7 @@ export function createUsageTrackingService({
    * here calls this directly, so a claim never travels on to a third machine.
    */
   async function consumeOwnResetCredit(
-    args: { accountId: string; email?: string },
+    args: { accountId: string; email?: string; kind?: UsageResetCreditKind },
   ): Promise<UsageResetCreditResult> {
     const accountId = typeof args?.accountId === "string" ? args.accountId.trim() : "";
     if (!accountId) {
@@ -6362,6 +6415,8 @@ export function createUsageTrackingService({
       : await spendClaudeResetCredit({
         logger,
         ...(configHome ? { configHome } : {}),
+        // Codex has one kind; Claude checks the kind it would spend.
+        ...(resetKindOf(args?.kind) ? { expectedKind: resetKindOf(args?.kind) } : {}),
       });
     // A spent reset ends the five-hour window now; start the next one rather
     // than waiting for a poll to notice.

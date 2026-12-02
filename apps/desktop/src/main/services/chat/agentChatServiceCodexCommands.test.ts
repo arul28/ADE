@@ -559,7 +559,9 @@ describe("createAgentChatService", () => {
       const guardianNotice = onEvent.mock.calls
         .map((call) => call[0])
         .find((env: any) => env?.event?.type === "system_notice" && env.event.message.startsWith("🛡 guardian:"));
-      expect(guardianNotice?.event.noticeKind).toBe("error");
+      // A guardian warning that isn't a verdict echo (a failed review, too many
+      // denials) is a caution, not an error.
+      expect(guardianNotice?.event.noticeKind).toBe("warning");
 
       const deprecationNotice = onEvent.mock.calls
         .map((call) => call[0])

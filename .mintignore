@@ -17,3 +17,15 @@ packages/
 
 # Source-of-truth media library lives elsewhere; the docs reference the
 # committed copies under /media, /logo, and /favicon.png directly.
+
+# Repo notes and agent instructions at the root are not public doc pages
+# (with seo.indexing "all" they would land in the sitemap).
+AGENTS.md
+CLAUDE.md
+WINDOWS_PORT.md
+RUNTIME-EMBEDDING-EXCEPTION.md
+scripts/
+evals/
+metadata/
+media/README.md
+assets/**/README.md

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
+  AgentChatCopilotAutoTier,
   AgentChatCopilotContextTier,
   AgentChatSession,
   AgentChatSessionSummary,
@@ -8,10 +9,12 @@ import type {
   CtoIdentity,
   CtoSnapshot,
 } from "../../../shared/types";
+import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { pinKey } from "../../state/pinKey";
 import { useStableBinding } from "../../state/laneMachineRouting";
 import { usePinTargetsTab } from "../../state/crossMachineLanes";
@@ -20,7 +23,7 @@ import { TechnicalDetailsFold } from "../app/errorSurfaceKit";
 import { CtoHomeChooser } from "./CtoHomeChooser";
 import { ctoHomeCandidates } from "./ctoHomeMachine";
 import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
-import { useCtoHome, type CtoHomeState } from "./useCtoHome";
+import { useCtoHome } from "./useCtoHome";
 import { CtoSettingsPage, type CtoIdentityPatch, type CtoSettingsSection } from "./CtoSettingsPage";
 import { resolveModelSelection, useCtoModelOptions } from "./useCtoModelOptions";
 import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/CtoAvatar";
@@ -32,11 +35,11 @@ import { CtoWelcome } from "./CtoWelcome";
 import { useCtoLiveState } from "./useCtoLiveState";
 import { useCtoActivityData } from "./useCtoActivityData";
 import { CtoWaitingOnYou } from "./CtoWaitingOnYou";
-import { openCtoChat } from "./ctoNavigation";
-import { useNavigate } from "react-router-dom";
+import { useCtoNeedOpener } from "./useCtoNeedOpener";
 import {
   CTO_PANEL_DOCK_MIN_WIDTH,
-  ctoStatusPhrase,
+  ctoPageStage,
+  ctoPageStatusPhrase,
   readCtoPanelOpen,
   resolveCtoPrimaryLaneId,
   writeCtoPanelOpen,
@@ -49,6 +52,7 @@ import { CtoGreeting } from "./CtoGreeting";
 import { CtoAccountCopyView } from "./CtoAccountCopyView";
 import "./ctoPage.css";
 import { BRAND } from "../../../shared/brand";
+import { useMachineLaneListFollowsLifecycle } from "../../hooks/useLaneListInvalidation";
 
 const MAX_WAKING_RETRIES = 4;
 
@@ -83,61 +87,6 @@ function readCrossMachineCapability(snapshot: Pick<CtoSnapshot, "capabilities"> 
   return snapshot?.capabilities?.crossMachine === true;
 }
 
-/** Which whole-page view the stage shows. */
-type CtoPageStage =
-  | "bridgeMissing"
-  | "chooser"
-  | "loading"
-  | "cloudGone"
-  | "cloudAsleep"
-  | "away"
-  | "welcome"
-  | "thread"
-  | "error"
-  | "waking";
-
-/** The stage's view. Order matters: the first match wins. */
-function ctoPageStage(input: {
-  bridgeMissing: boolean;
-  showChooser: boolean;
-  homeStatus: CtoHomeState["status"];
-  /** The home is an ADE Cloud computer that can't be reached right now. */
-  awayCloud: boolean;
-  awayCloudGone: boolean;
-  showWelcome: boolean;
-  threadReady: boolean;
-  failed: boolean;
-}): CtoPageStage {
-  if (input.bridgeMissing) return "bridgeMissing";
-  if (input.showChooser) return "chooser";
-  if (input.homeStatus === "loading") return "loading";
-  if (input.homeStatus === "offline") {
-    if (!input.awayCloud) return "away";
-    return input.awayCloudGone ? "cloudGone" : "cloudAsleep";
-  }
-  if (input.showWelcome) return "welcome";
-  if (input.threadReady) return "thread";
-  return input.failed ? "error" : "waking";
-}
-
-/**
- * The header's status word. A home on another machine that can't be reached
- * is away, not asleep; only an ADE Cloud computer sleeps, or is gone. Null
- * until there is a CTO to describe.
- */
-function ctoPageStatusPhrase(input: {
-  offline: boolean;
-  awayCloud: boolean;
-  awayCloudGone: boolean;
-  identityLoaded: boolean;
-  facts: Parameters<typeof ctoStatusPhrase>[0];
-}): string | null {
-  if (input.offline && !input.awayCloud) return "Away";
-  if (input.awayCloudGone) return "Gone";
-  if (input.identityLoaded || input.offline) return ctoStatusPhrase(input.facts);
-  return null;
-}
-
 /** Width of the page's own box, for docking the panel. Container width, not the window's. */
 function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
   const [width, setWidth] = useState(0);
@@ -166,6 +115,10 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const ctoPin = useStableBinding(ctoHome.status === "ready" ? ctoHome.pin : null);
   const homeReady = ctoPin != null;
   const pinTargetsTab = usePinTargetsTab(ctoPin);
+  // A home on another machine: the lanes the CTO makes there reach the
+  // sidebar now, not on the union's slow lane cadence. The tab's own copy is
+  // followed for every page in `ProjectRouteContent`.
+  useMachineLaneListFollowsLifecycle({ active: active && !pinTargetsTab, pin: ctoPin });
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const sessionCacheKey = `${scopeKey ?? ""}|${pinKey(ctoPin)}`;
   // The home machine's lanes, not the tab's: the CTO's primary lane is there.
@@ -197,6 +150,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     if (!awayCloudInstanceId) return;
     setWaking(true);
     try {
+      // The person's own Wake: Pricing v3 counts it as use (at most 1.5 s, never fails the wake).
+      await noteCloudPersonStart(awayCloudInstanceId);
       // A paired computer wakes by connecting; one this app has no
       // connection to yet is woken through ADE Cloud.
       const target = ctoHome.home && !ctoHome.home.isThisMachine ? ctoHome.home.machineId : null;
@@ -221,6 +176,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const [homeCrossMachine, setHomeCrossMachine] = useState<boolean | null>(null);
   /** The CTO the page is showing now; a read answered for another is dropped. */
   const lastCacheKeyRef = useRef(sessionCacheKey);
+  /** Bumped by every chain save: a session read started before one is older than the page's chain. */
+  const chainSaveVersionRef = useRef(0);
   const isCurrentCto = (key: string) => lastCacheKeyRef.current === key;
 
   const [session, setSession] = useState<AgentChatSession | null>(() => ctoPrimarySessions.get(sessionCacheKey) ?? null);
@@ -240,7 +197,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   const wakingRetriesRef = useRef(0);
 
-  const { availableModelIds, loadingModels, openProviderSettings } = useCtoModelOptions(ctoPin);
+  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(ctoPin);
 
   const primaryLaneId = useMemo(() => resolveCtoPrimaryLaneId(lanes), [lanes]);
 
@@ -311,10 +268,24 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   // Opening settings re-reads the identity: the phone, the CLI or a usage-limit
   // move may have changed the model or account since this page loaded.
+  // The session too: a chain saved from the composer, or a move down the
+  // chain, since this page read it (the settings page's chain and its
+  // "Change the main model?" check read it).
   useEffect(() => {
     if (!active) return;
     void loadSummary();
-  }, [active, loadSummary, settingsOpen]);
+    if (!settingsOpen || !ctoPin || !window.ade?.cto || !ctoPrimarySessions.has(sessionCacheKey)) return;
+    const key = sessionCacheKey;
+    const saveVersion = chainSaveVersionRef.current;
+    void window.ade.cto.ensureSession({}, ctoPin)
+      .then((next) => {
+        if (!isCurrentCto(key) || chainSaveVersionRef.current !== saveVersion) return;
+        ctoPrimarySessions.set(key, next);
+        setSession(next);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref; keyed on the pin's key
+  }, [active, ctoPin?.key, loadSummary, sessionCacheKey, settingsOpen]);
 
   // The CTO keeps the person's clock: routines and "now" use this zone even
   // when it lives on a computer in another one (ADE Cloud runs on UTC). Written
@@ -428,19 +399,33 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           },
         },
       }, ctoPin);
-      if (session) {
+      // On a fallback step, a thinking-level change of the main model is
+      // saved for when the chain brings the thread back; moving the thread to
+      // the main model now would be a model change, which removes the chain.
+      // Read where the chain is now: this page's copy of the session can be older.
+      const sameMain = selection.modelId === ctoIdentity?.modelPreferences?.modelId;
+      const keepsChainStep = sameMain && Boolean(session && window.ade.agentChat.getFallbackChain
+        ? await window.ade.agentChat.getFallbackChain({ sessionId: session.id }, ctoPin)
+          .then((view) => view.fallbackChainState?.origin)
+          // Unknown: this page's copy may be stale, so the thread is left as
+          // it is and only the preference is saved (the next ensure applies it).
+          .catch(() => true)
+        : session?.fallbackChainState?.origin);
+      if (session && !keepsChainStep) {
         const modelUpdate = selection.modelId === session.modelId
           ? { reasoningEffort: selection.reasoningEffort }
           : {};
-        // The saved Copilot window rides along, so "Switch back" from a
-        // backup lands on the main pick's window, not the backup's.
+        // The saved Copilot window and Fusion profile ride along, so "Switch
+        // back" from a backup lands on the main pick's, not the backup's.
         const contextTier = saved.identity.modelPreferences?.copilotContextTier;
+        const autoTier = saved.identity.modelPreferences?.copilotAutoTier;
         const updated = await window.ade.agentChat.updateSession({
           sessionId: session.id,
           modelId: selection.modelId,
           ...modelUpdate,
           fastMode: nextFastMode,
           ...(contextTier ? { copilotContextTier: contextTier } : {}),
+          ...(autoTier ? { copilotAutoTier: autoTier } : {}),
         }, ctoPin);
         ctoPrimarySessions.set(sessionCacheKey, updated);
         setSession(updated);
@@ -455,7 +440,22 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     } finally {
       setSwitchingModel(false);
     }
-  }, [ctoPin, currentFastMode, refreshSession, session, sessionCacheKey, switchingModel]);
+  }, [ctoIdentity, ctoPin, currentFastMode, refreshSession, session, sessionCacheKey, switchingModel]);
+
+  /** The chain editor in settings saved: this page's copy of the CTO session shows it at once. */
+  const handleFallbackChainSaved = useCallback((view: AgentChatFallbackChainView) => {
+    chainSaveVersionRef.current += 1;
+    setSession((current) => {
+      if (!current || current.id !== view.sessionId) return current;
+      const next: AgentChatSession = {
+        ...current,
+        fallbackChain: view.fallbackChain,
+        fallbackChainState: view.fallbackChainState ?? null,
+      };
+      ctoPrimarySessions.set(sessionCacheKey, next);
+      return next;
+    });
+  }, [sessionCacheKey]);
 
   /**
    * Which account runs the main model (null: the provider's default). Saved
@@ -483,12 +483,16 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   }, [ctoIdentity, ctoPin, refreshSession, switchingModel]);
 
   /**
-   * Copilot's context window for the main model. Saved on the identity first
-   * (the next fresh thread and the return from a backup read it there), then
-   * applied to the thread when the thread is on the main model. On a backup
-   * the thread keeps the backup's window until it returns.
+   * A Copilot setting of the main model (its context window, or Auto's Fusion
+   * profile). Saved on the identity first (the next fresh thread and the
+   * return from a backup read it there), then applied to the thread when the
+   * thread is on the main model. On a backup the thread keeps the backup's
+   * until it returns.
    */
-  const handleContextTierChange = useCallback(async (tier: AgentChatCopilotContextTier) => {
+  const handleCopilotSettingChange = useCallback(async (
+    change: { copilotContextTier: AgentChatCopilotContextTier } | { copilotAutoTier: AgentChatCopilotAutoTier },
+    failureTitle: string,
+  ) => {
     if (!window.ade?.cto || switchingModel || !ctoPin) return;
     const current = ctoIdentity?.modelPreferences;
     if (!current) return;
@@ -497,16 +501,13 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     setSwitchingModel(true);
     try {
       const saved = await window.ade.cto.updateIdentity({
-        patch: { modelPreferences: { ...current, copilotContextTier: tier } },
+        patch: { modelPreferences: { ...current, ...change } },
       }, ctoPin);
       if (!isCurrentCto(key)) return;
       setCtoIdentity(saved.identity);
-      // On a backup the thread keeps the backup's window until it returns.
+      // On a backup the thread keeps the backup's settings until it returns.
       if (session?.provider === "copilot" && (session.modelId ?? current.modelId) === current.modelId) {
-        const updated = await window.ade.agentChat.updateSession({
-          sessionId: session.id,
-          copilotContextTier: tier,
-        }, ctoPin);
+        const updated = await window.ade.agentChat.updateSession({ sessionId: session.id, ...change }, ctoPin);
         ctoPrimarySessions.set(key, updated);
         if (isCurrentCto(key)) setSession(updated);
       }
@@ -514,9 +515,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       // Settings cover the thread's error pane, so the failure is a toast.
       if (isCurrentCto(key)) {
         showToast({
-          id: "cto-context-window-failed",
+          id: "cto-copilot-setting-failed",
           tone: "error",
-          title: "Couldn't change the context window",
+          title: failureTitle,
           message: err instanceof Error ? err.message : undefined,
         });
       }
@@ -625,7 +626,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     libraryOpen: panelShown && panelTab === "library",
   });
   const runningChildren = useMemo(() => activity.children.filter((child) => child.running).length, [activity.children]);
-  const navigate = useNavigate();
+  // A need's chat opens on its own machine: the CTO's home, or the one the need names.
+  const needOpener = useCtoNeedOpener({ needs: activity.needs, ctoPin, pinTargetsTab, active });
   const waitingOnYou = useMemo(
     () => (activity.needs.length || activity.needsError
       ? (
@@ -633,11 +635,12 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           needs={activity.needs}
           error={activity.needsError}
           onRetry={activity.refresh}
-          onOpen={(need) => openCtoChat(navigate, need.childSessionId, need.laneId, ctoPin, pinTargetsTab)}
+          onOpen={needOpener.open}
+          machineName={needOpener.machineName}
         />
       )
       : null),
-    [activity.needs, activity.needsError, activity.refresh, ctoPin, navigate, pinTargetsTab],
+    [activity.needs, activity.needsError, activity.refresh, needOpener],
   );
 
   const baseAvatarState = welcomeWaking
@@ -662,6 +665,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       awaitingInput,
       asleep: offline || needsModelPick,
       runningChildren,
+      needsCount: activity.needs.length,
     },
   });
 
@@ -842,6 +846,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
             name={ctoDisplayName}
             availableModelIds={availableModelIds}
             loadingModels={loadingModels}
+            runtimePin={ctoPin}
+            awaitingToolFamilies={awaitingToolFamilies}
+            onModelsChanged={reloadModels}
             switchingModel={switchingModel}
             waking={welcomeWaking}
             error={error}
@@ -936,12 +943,17 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               currentReasoningEffort={currentReasoningEffort}
               currentFastMode={currentFastMode}
               currentContextTier={session?.copilotContextTier ?? null}
+              currentAutoTier={session?.copilotAutoTier ?? null}
               availableModelIds={availableModelIds}
               loadingModels={loadingModels}
               switchingModel={switchingModel}
               onModelChange={(modelId, reasoningEffort) => void handleModelChange(modelId, reasoningEffort)}
+              fallbackChain={session?.fallbackChain ?? null}
+              fallbackChainState={session?.fallbackChainState ?? null}
+              onFallbackChainSaved={handleFallbackChainSaved}
               onAccountChange={handleAccountChange}
-              onContextTierChange={(tier) => void handleContextTierChange(tier)}
+              onContextTierChange={(tier) => void handleCopilotSettingChange({ copilotContextTier: tier }, "Couldn't change the context window")}
+              onAutoTierChange={(tier) => void handleCopilotSettingChange({ copilotAutoTier: tier }, "Couldn't change the Fusion profile")}
               onFastModeChange={(enabled) => void handleFastModeChange(enabled)}
               onOpenProviderSettings={openProviderSettings}
               onIdentityChange={handleIdentityChange}

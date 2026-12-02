@@ -23,6 +23,7 @@ export const TRACKED_AGENT_CLI_TOOL_TYPES: readonly TrackedAgentCliToolType[] = 
   "kimi",
   "grok",
   "copilot",
+  "devin",
   "antigravity",
   "claude-orchestrated",
   "codex-orchestrated",

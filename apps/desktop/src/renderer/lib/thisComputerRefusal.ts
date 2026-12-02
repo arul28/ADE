@@ -2,6 +2,7 @@ import type { ThisMachineRefusal } from "../../shared/accountMachineRefusal";
 import type { ReconnectOutcome } from "../../shared/reconnectOutcome";
 import type { AccountDeviceLoginPrompt } from "./accountLogin";
 import { BRAND } from "../../shared/brand";
+import { REMOVED_FROM_ACCOUNT_ACTION_LABEL, removedFromAccountNotice } from "../../shared/accountDirectory";
 
 /**
  * What ADE says when the account directory refuses THIS computer, and what the
@@ -40,6 +41,15 @@ export function describeThisComputerRefusal(
 ): ThisComputerRefusalCopy {
   const removedOn = formatRemovalDate(refusal.revokedAt, now);
   const gaveUp = refusal.recoveryGaveUpAt != null;
+  // A removal that signed this computer out: signing in is the way back
+  // (the sign-in runs the re-pair itself).
+  if (refusal.signOut) {
+    return {
+      title: removedFromAccountNotice(removedOn),
+      detail: "",
+      action: REMOVED_FROM_ACCOUNT_ACTION_LABEL,
+    };
+  }
   if (refusal.code === "pairing_authentication_required") {
     return {
       title: "This computer needs you to confirm it's you before it can rejoin your account",

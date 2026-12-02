@@ -1,6 +1,7 @@
+import dns from "node:dns";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFreeModelsRelay, type FreeModelsRelay } from "./freeModelsRelay";
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: string };
@@ -48,6 +49,33 @@ function relayFor(baseUrl: string, tokens: { calls: Array<{ forceRefresh?: boole
   cleanups.push(() => relay.close());
   return relay;
 }
+
+/**
+ * The name lookup is the network boundary: `host` resolves to 127.0.0.1 as
+ * `plan` says for each lookup (after a delay, or failing with a code); other
+ * hosts resolve as usual.
+ */
+function stubLookup(host: string, plan: (call: number) => { delayMs: number } | { code: string }): { calls: () => number } {
+  const real = dns.lookup as (...args: unknown[]) => void;
+  let calls = 0;
+  const spy = vi.spyOn(dns, "lookup").mockImplementation(((name: string, options: unknown, callback?: unknown) => {
+    const done = (typeof options === "function" ? options : callback) as (...args: unknown[]) => void;
+    const opts = typeof options === "function" ? {} : options;
+    if (name !== host) return real.call(dns, name, opts, done);
+    calls += 1;
+    const step = plan(calls);
+    if ("code" in step) {
+      setImmediate(() => done(Object.assign(new Error(`getaddrinfo ${step.code} ${host}`), { code: step.code })));
+      return;
+    }
+    setTimeout(() => real.call(dns, "127.0.0.1", opts, done), step.delayMs);
+  }) as unknown as typeof dns.lookup);
+  cleanups.push(() => spy.mockRestore());
+  return { calls: () => calls };
+}
+
+/** The account server under a name, so each new connection looks it up. */
+const namedBase = (baseUrl: string) => baseUrl.replace("127.0.0.1", "free-models-upstream.test");
 
 const completion = (baseURL: string, apiKey: string, body = { model: "glm-5.3-flash", stream: true }) => fetch(`${baseURL}/chat/completions`, {
   method: "POST",
@@ -205,5 +233,55 @@ describe("freeModelsRelay", () => {
 
     await closed;
     await expect(reader.read()).rejects.toThrow();
+  });
+
+  // The keep-alive agent's 5 s socket timer runs from the socket's creation; the
+  // relay's own limits must replace it before the lookup, or a lost lookup
+  // answer (resolvers wait 5 s, then ask again) ends the turn.
+  it("reaches the account server when a new connection's name lookup takes longer than 5 s", async () => {
+    const upstream = await startUpstream((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end("data: [DONE]\n\n");
+    });
+    cleanups.push(upstream.close);
+    const lookups = stubLookup("free-models-upstream.test", () => ({ delayMs: 5_500 }));
+    const relay = relayFor(namedBase(upstream.baseUrl), { calls: [], next: () => "account-token" });
+    const chat = await relay.register("chat-a");
+
+    const response = await completion(chat.baseURL, chat.apiKey);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("data: [DONE]\n\n");
+    expect(upstream.seen).toHaveLength(1);
+    expect(lookups.calls()).toBe(1);
+  }, 15_000);
+
+  // The account server counts a call when it arrives. A request that never
+  // connected sent nothing and may go once more; one that connected may have
+  // been counted and must never go twice.
+  it("sends again only a request that never connected", async () => {
+    const upstream = await startUpstream((req, res) => {
+      if (upstream.seen.length === 1) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      req.socket.destroy();
+    });
+    cleanups.push(upstream.close);
+    const lookups = stubLookup("free-models-upstream.test", (call) => (call === 1 ? { code: "EAI_AGAIN" } : { delayMs: 0 }));
+    const relay = relayFor(namedBase(upstream.baseUrl), { calls: [], next: () => "account-token" });
+    const chat = await relay.register("chat-a");
+
+    const retried = await completion(chat.baseURL, chat.apiKey);
+    expect(retried.status).toBe(200);
+    expect(await retried.text()).toBe("data: [DONE]\n\n");
+    expect(lookups.calls()).toBe(2);
+    expect(upstream.seen).toHaveLength(1);
+
+    const dropped = await completion(chat.baseURL, chat.apiKey);
+    expect(dropped.status).toBe(403);
+    expect((await dropped.json()).error.code).toBe("free_models_unreachable");
+    expect(upstream.seen).toHaveLength(2);
   });
 });

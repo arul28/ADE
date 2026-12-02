@@ -44,7 +44,7 @@ one-shots, terminals):
 - `apps/ade-cli/src/commands/tools.ts`: `daex tools`.
 - `apps/desktop/src/main/services/tools/agentToolDemand.ts`: which tools a
   machine fetches at startup. `agentToolsCacheService.ts`: the desktop launch
-  pass.
+  pass. `agentToolSignInFetch.ts`: the same rule after a sign-in.
 - `apps/desktop/src/main/services/ai/pinnedProviderTools.ts`: provider → tool
   map, the blocker sentence, `requirePinnedProviderExecutable`.
 - `apps/desktop/src/main/services/ai/claudeFallForward.ts`,
@@ -334,6 +334,27 @@ are the only chat such a person can start. `ADE_TOOLS_PREFETCH` narrows it:
 `signals` (default), `used` (recent use only, for a DAEX Cloud computer whose
 sign-ins were all copied in) or `off`.
 
+A sign-in after launch runs the same rule (`agentToolSignInFetch.ts`, 1 s
+debounce): a login change, a key saved for Muse, Devin or Antigravity, or a
+provider status read (one scan at most every 30 s). This covers a CLI-only
+machine that had no sign-ins at startup. A status-read scan never restarts a
+tool whose last download failed; only that provider's own sign-in or the
+user's Retry does.
+
+An ask for one provider's models is the other moment (`askForModels`, no
+debounce): a `chat.modelCatalog` read that names a `refreshProvider` and is not
+`cached` (the picker opening that provider's page), or `ai.pinnedToolStatus`
+with `open: true` (the picker's provider page, the provider's Settings page).
+That provider's missing tool starts at once, under every `ADE_TOOLS_PREFETCH`
+policy, when the machine shows a sign of using it (its sign-in landed there,
+its key, its CLI on the PATH). So on a DAEX Cloud computer only the provider the
+person opened downloads, and the page says "Getting <Agent> on <machine>…" and
+re-reads its models when the download lands. Without a sign nothing downloads
+and the page offers Download; an ask never restarts a failed download (the page
+shows the failure and its Retry), and finding no sign is not checked again for
+30 s. A sign-in that lands alone on a `used` computer still waits for the ask
+or the first use.
+
 ### Downloading on demand
 
 `onDemand.ts` is off until a process calls `enablePinnedToolFetch` (desktop
@@ -350,8 +371,9 @@ sign-ins were all copied in) or `off`.
   the launch when it lands), `daex harness env`.
 - A DAEX Cloud launch that knows its agent starts only that agent's tools
   early (`startPinnedToolsForLaunch`).
-- **A status read never downloads**: not the AI status refresh, model lists,
-  sign-in checks or usage reads. A provider whose copy is missing but
+- **A status read never downloads**: not the AI status refresh, the full
+  model list, sign-in checks or usage reads (one provider's model list is an
+  ask, above). A provider whose copy is missing but
   downloadable and whose sign-in is on disk keeps its models and carries
   `runtimeDownloadPending`, so a chat can still start and its first turn
   downloads. Otherwise a DAEX Cloud computer with every sign-in copied would

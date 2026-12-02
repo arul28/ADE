@@ -57,6 +57,15 @@ dropped from the sync wire. Clients read typed fields.
   factories and re-registers them via `customTools` under the same names, with
   an approval card before `execute` (a gated `bash` keeps the user's shell and
   prefix).
+- On Windows, Pi's `bash` runs in Git Bash: the user's own `shellPath` in Pi's
+  `settings.json` wins; with none, DAEX reads Git Bash in as the default
+  (`findWindowsGitBash` in `main/services/ai/windowsGitBash.ts`, by install
+  location only, never a `bash.exe` found by name; `withPiDefaultShellPath`),
+  never writing the file.
+  Without Git Bash, Pi picks its own shell, which can be WSL's `bash.exe`, and
+  the worker logs that once. The Pi worker's environment keeps `ProgramFiles`,
+  which Pi needs to find Git Bash itself. A Pi CLI in a DAEX terminal gets the
+  full environment and has no shell flag, so it picks the same Git Bash.
 - DAEX's `default` mode in Pi means "ask before changing the workspace", not
   read-only.
 - A tool whose factory a Pi build does not export is withheld and reported as

@@ -219,7 +219,10 @@ issue (model, effort, fast, kickoff prompt, branch); "Lane only" makes lanes
 without agents. Up to three run at once (`BATCH_LAUNCH_CONCURRENCY`): lane, then
 chat or CLI, then kickoff. A failure before the session exists deletes the new
 lane; a failed kickoff keeps it ("Needs attention"). The batch goes to one machine
-with the project open, every call pinned there.
+with the project open, every call pinned there. A CLI row sends the provider's
+own mode beside the word, as the Work CLI launch does (Droid AGI, Devin Ask),
+only when the CLI that starts is the provider whose controls the dialog showed;
+a Custom provider that runs another harness gets the word alone.
 
 Lane names: Linear keeps its own; GitHub `#123 Title` on `gh-123-short-title`;
 Jira `PROJ-123 Title` on `proj-123-short-title`. Each lane records its issue:

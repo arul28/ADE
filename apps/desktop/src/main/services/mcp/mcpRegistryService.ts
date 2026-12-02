@@ -21,6 +21,7 @@ import {
   MCP_SECRET_VAULT_KIND,
   isValidMcpFieldName,
   isValidMcpRegistryName,
+  mcpOAuthRequiredVaultKey,
   mcpOAuthTokenState,
   mcpOAuthVaultKey,
   mcpRegistryState,
@@ -223,7 +224,20 @@ export function createMcpRegistryAuthTokenResolver(args: {
       const key = mcpOAuthVaultKey(server.name);
       const raw = await args.readSecret(key);
       const token = parseMcpOAuthToken(raw);
-      if (!token || mcpOAuthTokenState(token, server) === "none") return { registryConfigured: true, serverName: server.name };
+      // A provider's runtime met this server's sign-in challenge: the account
+      // now knows it wants one, so the next launch on any computer holds it
+      // back until it is signed in rather than handing over its bare URL.
+      const markRequired = async () => {
+        const requiredKey = mcpOAuthRequiredVaultKey(server.name);
+        if (!server.url || sameMcpServerUrl(await args.readSecret(requiredKey), server.url)) return;
+        if (!(await args.writeSecret(requiredKey, server.url, null))) {
+          args.logger?.warn("mcp_registry.oauth_required_not_saved", { server: server.name });
+        }
+      };
+      if (!token || mcpOAuthTokenState(token, server) === "none") {
+        await markRequired();
+        return { registryConfigured: true, serverName: server.name };
+      }
       const current = raw ? await renewDueMcpToken({
         key,
         raw,
@@ -238,7 +252,10 @@ export function createMcpRegistryAuthTokenResolver(args: {
         logger: args.logger,
         server: server.name,
       }) : token;
-      if (mcpOAuthTokenState(current, server) !== "valid") return { registryConfigured: true, serverName: server.name };
+      if (mcpOAuthTokenState(current, server) !== "valid") {
+        await markRequired();
+        return { registryConfigured: true, serverName: server.name };
+      }
       const expiresIn = current.expiresAt
         ? Math.max(0, Math.ceil((Date.parse(current.expiresAt) - Date.now()) / 1000))
         : 3600;
@@ -294,15 +311,40 @@ export function createMcpRegistryService(options: McpRegistryServiceOptions) {
   });
   // Keyed by URL: the answer is about the server, not about its name here.
   const probes = new Map<string, { at: number; needsSignIn: boolean }>();
+  // URLs the background pass has probed in this run: once each, never a poll.
+  const backgroundProbed = new Set<string>();
 
-  const needsSignIn = async (url: string): Promise<boolean> => {
+  /** True, false, or null when the server could not be reached (which is not "needs a sign-in"). */
+  const needsSignIn = async (url: string): Promise<boolean | null> => {
     const cached = probes.get(url);
     if (cached && Date.now() - cached.at < PROBE_TTL_MS) return cached.needsSignIn;
     const probe = await probeMcpAuth(url, fetchImpl);
-    // Unreachable is not "needs a sign-in": the row must not offer one it can't do.
+    if (probe.kind === "unknown") return null;
     const answer = probe.kind === "sign-in";
-    if (probe.kind !== "unknown") probes.set(url, { at: Date.now(), needsSignIn: answer });
+    probes.set(url, { at: Date.now(), needsSignIn: answer });
     return answer;
+  };
+
+  /**
+   * Keeps the account's sign-in-required mark (`mcpOAuthRequiredVaultKey`) in
+   * step with what the server just answered, and says whether the server wants
+   * a sign-in. Launches read the mark to hold the server back; a server that
+   * stopped asking is handed over again. An unreachable server keeps its mark.
+   */
+  const syncSignInRequired = async (server: McpRegistryServer & { url: string }, answer: boolean | null): Promise<boolean> => {
+    const key = mcpOAuthRequiredVaultKey(server.name);
+    const stored = await vault.get(ACCOUNT_SCOPE_ALL, MCP_SECRET_VAULT_KIND, key);
+    if (!stored.ok) return answer === true;
+    const marked = sameMcpServerUrl(stored.value, server.url);
+    if (answer === true && !marked) {
+      const saved = await vault.set(ACCOUNT_SCOPE_ALL, MCP_SECRET_VAULT_KIND, key, server.url);
+      if (!saved.ok) options.logger?.warn("mcp_registry.oauth_required_not_saved", { server: server.name });
+    } else if (answer === false && stored.value != null) {
+      const removed = await vault.remove(ACCOUNT_SCOPE_ALL, MCP_SECRET_VAULT_KIND, key);
+      // The stale mark keeps holding the server back on every machine until a clear works.
+      if (!removed.ok) options.logger?.warn("mcp_registry.oauth_required_clear_failed", { server: server.name });
+    }
+    return answer ?? marked;
   };
 
   const tokenStore: McpTokenStore = {
@@ -357,7 +399,9 @@ export function createMcpRegistryService(options: McpRegistryServiceOptions) {
     if (state !== "none") return { ok: true, value: { server: server.name, state, expiresAt: token?.expiresAt ?? null } };
     // A server with a header of its own already says how it signs in.
     if (server.headerNames.length) return { ok: true, value: null };
-    return { ok: true, value: (await needsSignIn(server.url)) ? { server: server.name, state: "needed", expiresAt: null } : null };
+    const url = server.url;
+    const required = await syncSignInRequired({ ...server, url }, await needsSignIn(url));
+    return { ok: true, value: required ? { server: server.name, state: "needed", expiresAt: null } : null };
   };
 
   /** Removes every vault item under one server, except the keys named. */
@@ -450,9 +494,23 @@ export function createMcpRegistryService(options: McpRegistryServiceOptions) {
         const servers = readCachedMcpRegistry(options.adeHome, null).cached?.servers ?? [];
         for (const server of servers) {
           if (server.transport === "stdio" || !server.url || !server.enabled) continue;
-          await currentSignIn(server).catch((error: unknown) => {
+          const url = server.url;
+          const current = await currentSignIn(server).catch((error: unknown) => {
             options.logger?.warn("mcp_registry.oauth_renewal_failed", { reason: error instanceof Error ? error.message : String(error) });
+            return null;
           });
+          // A server with no sign-in and no header of its own is asked once
+          // per run whether it wants one, so a server added before the mark
+          // existed (or on another computer) is held back from agents too,
+          // without the settings page being opened.
+          if (!current?.ok || mcpOAuthTokenState(current.value, server) !== "none" || server.headerNames.length) continue;
+          if (backgroundProbed.has(url)) continue;
+          backgroundProbed.add(url);
+          await needsSignIn(url)
+            .then((answer) => syncSignInRequired({ ...server, url }, answer))
+            .catch((error: unknown) => {
+              options.logger?.warn("mcp_registry.oauth_probe_failed", { reason: error instanceof Error ? error.message : String(error) });
+            });
         }
       };
       const timer = setInterval(() => void renewDue(), RENEW_EVERY_MS);
@@ -485,7 +543,12 @@ export function createMcpRegistryService(options: McpRegistryServiceOptions) {
       const kept = keep ? normalizeMcpRegistryServer(keep) : null;
       // An edit keeps the sign-in; it is dropped only with the server. One for
       // an old URL is ignored at launch, and the next sign-in replaces it.
-      return await removeServerSecrets(server, kept && kept.name === server ? [...mcpSecretVaultKeys(kept), mcpOAuthVaultKey(server)] : []);
+      // The sign-in-required mark is kept the same way: it names the URL it
+      // was seen for, so an edit to another URL makes it stale by itself.
+      return await removeServerSecrets(
+        server,
+        kept && kept.name === server ? [...mcpSecretVaultKeys(kept), mcpOAuthVaultKey(server), mcpOAuthRequiredVaultKey(server)] : [],
+      );
     },
 
     /** The servers the provider CLIs have here. Names only. */

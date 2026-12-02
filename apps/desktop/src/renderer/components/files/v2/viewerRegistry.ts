@@ -38,6 +38,12 @@ const SPREADSHEET_EXTS = new Set(["xlsx"]);
 const PRESENTATION_EXTS = new Set(["pptx"]);
 const WORD_EXTS = new Set(["docx"]);
 const DOCUMENT_EXTS = new Set(["doc", "ppt", "xls"]);
+/**
+ * 3D models (`viewers/Model3dViewer.tsx`, three.js loaded only when one
+ * opens). Formats three cannot draw here still route there and get its
+ * open-in-the-system-viewer card.
+ */
+export const MODEL_3D_EXTS: ReadonlySet<string> = new Set(["glb", "gltf", "fbx", "usdz", "usd", "usda", "usdc", "obj", "stl"]);
 
 export function extensionOf(path: string): string {
   const base = path.toLowerCase().split(/[\\/]/).pop() ?? "";
@@ -68,6 +74,7 @@ export function resolveViewerKind(ctx: ViewerResolveContext): ViewerKind {
   if (PRESENTATION_EXTS.has(ext)) return "presentation";
   if (WORD_EXTS.has(ext)) return "word";
   if (DOCUMENT_EXTS.has(ext)) return "document";
+  if (MODEL_3D_EXTS.has(ext)) return "model3d";
   // previewKind === "image" already returned above, so only text/binary remain here.
   if (ctx.isPartial && !ctx.isBinary) return "largeText";
   if (ext === "html" || ext === "htm") return "html";

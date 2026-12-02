@@ -19,7 +19,7 @@ func workChatLaunchOptimisticSession(_ entry: ChatLaunchEntry) -> TerminalSessio
     pinned: false,
     manuallyNamed: nil,
     goal: nil,
-    toolType: toolTypeForProvider(entry.resolvedProvider),
+    toolType: snapshot.kind == .cli ? workCliToolType(provider: entry.resolvedProvider) : toolTypeForProvider(entry.resolvedProvider),
     title: workChatLaunchRowTitle(snapshot),
     status: "running",
     startedAt: activity,
@@ -68,7 +68,8 @@ func workOverlayChatLaunches(
   lanes: [LaneSummary],
   launches: [ChatLaunchEntry]
 ) -> (sessions: [TerminalSessionSummary], lanes: [LaneSummary]) {
-  let pending = launches.filter { $0.snapshot.kind == .chat && isChatLaunchPending($0.snapshot) }
+  // A CLI start this phone runs lists too: its row opens the start's page.
+  let pending = launches.filter { ($0.snapshot.kind == .chat || $0.snapshot.runByPhone) && isChatLaunchPending($0.snapshot) }
   guard !pending.isEmpty else { return (sessions, lanes) }
   var nextSessions = sessions
   var nextLanes = lanes

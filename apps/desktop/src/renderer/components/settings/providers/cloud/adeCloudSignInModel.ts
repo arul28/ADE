@@ -38,6 +38,7 @@ import type { ProviderTileFact } from "../ProviderTileView";
 import { isRecord } from "../../../../../shared/agentObservationNormalizers";
 import { DAY_MS, endsInDaysText, parseTime, shortDate } from "./adeCloudTime";
 import { BRAND } from "../../../../../shared/brand";
+import { loginUsability } from "../../../../../shared/savedLoginUsability";
 
 /** "Sign-ins from your computers reach …": the one sentence under the title. */
 export const ADE_CLOUD_REACH_LINE = "Sign-ins from your computers reach each cloud computer in about a minute.";
@@ -61,11 +62,14 @@ export function keyringAllowWords(store: ProviderLoginKeyringStore | null | unde
     : store === "credential_manager" ? "this computer's Credential Manager"
       : store === "keyring" ? "this computer's keyring"
         : "this computer's OS keyring";
-  const label = store === "keychain" ? "Allow on this Mac" : "Allow on this computer";
+  const label = store === "keychain" ? "Copy from Keychain"
+    : store === "credential_manager" ? "Copy from Credential Manager"
+      : store === "keyring" ? "Copy from keyring"
+        : "Copy sign-in";
   return {
     where,
     label,
-    aria: `${label}: ${BRAND.NAME} copies the Antigravity sign-in from ${where}`,
+    aria: `${label}: ${BRAND.NAME} copies the Antigravity sign-in from ${where} into your ${BRAND.NAME} account`,
     waiting: store === "keychain" ? "Waiting for macOS…"
       : store === "credential_manager" ? "Reading Credential Manager…"
         : store === "keyring" ? "Waiting for the keyring…"
@@ -418,6 +422,18 @@ export function signInOriginName(origin: ProviderLoginSignIn["origin"]): string 
   return origin.label;
 }
 
+/**
+ * "Expired. Sign in again on Mac Studio" for a copy in the account whose
+ * recorded expiry has passed, else null. A computer that gets the copy gets
+ * it without its refresh token, so by the rule the sign-in sync uses
+ * (`loginUsability`) it can't work there, and the sync no longer writes it.
+ * A copy with no recorded expiry (Droid) is never called expired here.
+ */
+export function expiredCopyText(signIn: Pick<ProviderLoginSignIn, "expiresAt" | "origin">, now: number): string | null {
+  if (loginUsability({ hasToken: true, renews: false, expiresAt: signIn.expiresAt }, now) !== "expired") return null;
+  return `Expired. Sign in again on ${signIn.origin.thisComputer ? "this computer" : signInOriginName(signIn.origin)}`;
+}
+
 /** "From Mac Studio", or "From 3 computers" when the same account came from several (one card per account). */
 function originLine(signIn: ProviderLoginSignIn, all: readonly ProviderLoginSignIn[]): string {
   const bucket = signInCardBucket(signIn);
@@ -461,6 +477,12 @@ function carriedTile(input: AdeCloudTileInput, row: ProviderLoginProviderStatus 
   if (applied?.state === "failed") {
     return unknown("T7", `Couldn't put it on ${cloudName ? keepWhole(cloudName) : "the cloud computer"}. Tries again soon.`, { kind: "recheck" });
   }
+  // T16: the account's copy has expired and the cloud computer can't renew it, so it did not write it.
+  if (applied?.state === "expired") {
+    const copy = signIns.find((signIn) => signIn.key === applied.key) ?? inUse;
+    const where = copy ? (copy.origin.thisComputer ? "this computer" : signInOriginName(copy.origin)) : "the computer it came from";
+    return notSignedIn("T16", (copy && expiredCopyText(copy, now)) ?? `Expired. Sign in again on ${where}`, { kind: "sign-in-here" }, "warn");
+  }
   if (applied?.state === "own" || applied?.state === "kept_local") return signedIn("T5", [{ text: "Signed in on the cloud computer" }]);
   // The account picks the saved key, or no sign-in is on and the key stands in ("Used when no sign-in is on").
   const keySaved = hasSavedKey(provider, input.saved);
@@ -473,6 +495,9 @@ function carriedTile(input: AdeCloudTileInput, row: ProviderLoginProviderStatus 
     if (applied?.state === "applied" && applied.key !== inUse.key && cloudName) {
       return signedIn("T4", [{ text: `${originLine(inUse, signIns)} · On its way to ${cloudName}` }, ...repoLine], action);
     }
+    // T16 from the account alone: a fixed copy past its end date works nowhere it is copied to.
+    const expiredText = inUse.class === "fixed" ? expiredCopyText(inUse, now) : null;
+    if (expiredText) return notSignedIn("T16", expiredText, { kind: "sign-in-here" }, "warn");
     const expiresAt = parseTime(inUse.expiresAt);
     const endsSoon = expiresAt != null
       && expiresAt - now <= ENDS_SOON_DAYS * DAY_MS

@@ -1,6 +1,7 @@
 import { findRemoteWorkCopyForLane, isRemoteWorkLaneId, onRemoteWorkCopyReleased, registerRemoteWorkDeviceCheck } from "../remoteWork/remoteWorkCopyService";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { externalChatContext } from "../chat/externalChats";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCallback, spawn, type ChildProcess } from "node:child_process";
@@ -7910,6 +7911,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       if (!bundleId) throw new Error(`Could not read the bundle identifier of ${appBundle}.`);
       await installTracked(device.udid, bundleId, () => installAppOnSimulator(device, appBundle));
       maintenance?.touch(device.udid);
+      markFeatureFound("ios-simulator");
       let pid: number | null = null;
       if (installArgs.launch) {
         const state = await hub(runtime).relaunchApp({
@@ -8713,6 +8715,14 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       const extra = laneDevices.findExtra(runtime.key, udid);
       return { released: true, device: { udid, name: extra?.name ?? null, extra: true } };
     },
+    /** The chats holding a device lease now: their "tool in use" marks (`sessionToolUseRecord.ts`). Not an action. */
+    deviceLeaseHoldingChats: (): Array<{ chat: string; acquiredAt: string; target: string | null }> =>
+      deviceLeases.holdingChats().map(({ chat, acquiredAt, key }) => {
+        // A lease key is the lane's key, or the lane's key and an extra device's udid.
+        const split = key.indexOf("\u0000");
+        const device = split < 0 ? laneDevices.get(key) : laneDevices.findExtra(key.slice(0, split), key.slice(split + 1));
+        return { chat, acquiredAt, target: device?.name ?? null };
+      }),
     deviceLeaseStatus: async (leaseArgs: { laneId?: string | null; chatSessionId?: string | null; deviceUdid?: string | null } = {}) => {
       const runtime = resolveRuntime(leaseArgs);
       const target = leaseTarget(runtime, leaseArgs.deviceUdid);

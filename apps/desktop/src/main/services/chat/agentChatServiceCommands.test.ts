@@ -1,11 +1,13 @@
 import {
   AgentChatEventEnvelope,
   claudeSdkCreateSessionCompat,
+  claudeSdkResumeSessionCompat,
   createAgentChatService,
   createClaudeStreamFixture,
   createService,
   detectAllAuth,
   fs,
+  installClaudeResponseFixture,
   installRealTranscriptParser,
   makeDefaultClaudeSession,
   mockState,
@@ -1031,6 +1033,49 @@ describe("createAgentChatService", () => {
       )).toBe(true);
     });
 
+    it("runs the turn Codex starts from its own queue as the queued message's turn", async () => {
+      // Codex 0.172 starts a queued submission itself when the running turn
+      // ends; DAEX sends no turn/start, and the turn names its message only in
+      // the userMessage item's clientId (the steer id DAEX queued it under).
+      const { service, session, events } = await setupQueuedCodexTurn();
+      const { steerId } = await service.steer({ sessionId: session.id, text: "check in" });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { turn: { id: "turn-1", status: "completed" } },
+      });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-1")).toBe(true);
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/started",
+        params: { turn: { id: "queue-turn-2", status: "inProgress", items: [] } },
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "item/started",
+        params: {
+          turnId: "queue-turn-2",
+          item: { id: "user-item-2", type: "userMessage", clientId: steerId, content: [{ type: "text", text: "check in" }] },
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(events.some((event) =>
+          event.event.type === "user_message"
+          && event.event.steerId === steerId
+          && event.event.deliveryState === "delivered"
+          && event.event.turnId === "queue-turn-2",
+        )).toBe(true);
+      });
+      expect(events.some((event) =>
+        event.event.type === "status"
+        && event.event.turnStatus === "started"
+        && event.event.turnId === "queue-turn-2",
+      )).toBe(true);
+    });
+
     it("cancels a queued Codex message and clears the staged chip", async () => {
       const { service, session, events } = await setupQueuedCodexTurn();
 
@@ -1062,14 +1107,15 @@ describe("createAgentChatService", () => {
       }));
       const { steerId } = await service.steer({ sessionId: session.id, text: "check in" });
       mockState.codexResponseOverrides.set("thread/queue/list", {
-        queuedSubmissions: [{ id: "recovered-submission", clientUserMessageId: steerId }],
+        data: [{ id: "recovered-submission", clientUserMessageId: steerId }],
+        nextCursor: null,
       });
 
       await service.cancelSteer({ sessionId: session.id, steerId, requireQueued: true });
 
       expect(mockState.codexRequestPayloads.some((payload) =>
         payload.method === "thread/queue/delete"
-        && (payload.params as { id?: string }).id === "recovered-submission",
+        && (payload.params as { queuedSubmissionId?: string }).queuedSubmissionId === "recovered-submission",
       )).toBe(true);
     });
 
@@ -1586,6 +1632,45 @@ describe("createAgentChatService", () => {
       expect(metaEvent?.opencodePermissionMode).toBe("plan");
     });
 
+    it("tells the open copies the model and effort when a save changes them, and only then", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/anthropic/claude-sonnet-5",
+      });
+      const modelNotices = () => events
+        .map((envelope) => envelope.event)
+        .filter((event): event is Extract<typeof event, { type: "session_meta_updated" }> =>
+          event.type === "session_meta_updated" && "modelId" in event);
+      events.length = 0;
+
+      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.5" });
+      expect(modelNotices()).toHaveLength(1);
+      expect(modelNotices()[0]).toMatchObject({
+        provider: "opencode",
+        modelId: "opencode/openai/gpt-5.5",
+        presetId: null,
+      });
+      expect(modelNotices()[0]?.model).toBe((await service.getSessionSummary(session.id))?.model);
+
+      await service.updateSession({ sessionId: session.id, reasoningEffort: "high" });
+      expect(modelNotices()).toHaveLength(2);
+      expect(modelNotices()[1]).toMatchObject({
+        modelId: "opencode/openai/gpt-5.5",
+        reasoningEffort: "high",
+      });
+
+      // A save that leaves the model as it is sends no model notice.
+      await service.updateSession({ sessionId: session.id, title: "Renamed" });
+      await service.updateSession({ sessionId: session.id, opencodePermissionMode: "plan" });
+      expect(modelNotices()).toHaveLength(2);
+    });
+
     it("replays the full transcript when switching to an out-of-family model", async () => {
       const { service } = createService();
       const session = await service.createSession({
@@ -1610,6 +1695,70 @@ describe("createAgentChatService", () => {
       expect(updated.provider).toBe("codex");
       expect(persisted.pendingTranscriptReplay).toContain("Seamless replay-fork on model change.");
       expect(persisted.pendingTranscriptReplay).toContain("verbatim replay");
+    });
+
+    it("starts a new Claude thread with the replay on a round trip, never the old one as well", async () => {
+      const { send } = installClaudeResponseFixture({ sdkSessionId: "sdk-round-trip", responseText: "Noted." });
+      const { service } = createService();
+      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      await service.sendMessage({ sessionId: session.id, text: "Remember the round trip." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(readPersistedChatState(session.id).sdkSessionId).toBe("sdk-round-trip"));
+      // From here on: what the round trip launches.
+      vi.mocked(claudeSdkCreateSessionCompat).mockClear();
+      vi.mocked(claudeSdkResumeSessionCompat).mockClear();
+
+      await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+      const back = await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+
+      expect(back.provider).toBe("claude");
+      // Back on Claude, the chat waits for a new thread, across a restart too:
+      // neither its saved SDK session nor the lane's pointer to it is resumed.
+      const persisted = readPersistedChatState(session.id);
+      expect(persisted.claudeFreshThreadPending).toBe(true);
+      expect(persisted.sdkSessionId).toBeUndefined();
+
+      await service.sendMessage({ sessionId: session.id, text: "Still there?" }, { awaitDispatch: true });
+      // The new thread learns the conversation from the replay instead.
+      await vi.waitFor(() => expect(send.mock.calls.some((call) => JSON.stringify(call[0]).includes("Still there?"))).toBe(true));
+      const firstPrompt = send.mock.calls
+        .map((call) => JSON.stringify(call[0]))
+        .find((sent) => sent.includes("Still there?"));
+      expect(firstPrompt).toContain("Remember the round trip.");
+      // Once: the replay carries the conversation, so no tail repeats it.
+      expect(firstPrompt).not.toContain("Recent Conversation Tail");
+      expect(firstPrompt?.split("Remember the round trip.").length).toBe(2);
+      // A fresh launch, never a resume of the thread it left.
+      expect(claudeSdkCreateSessionCompat).toHaveBeenCalled();
+      expect(claudeSdkResumeSessionCompat).not.toHaveBeenCalled();
+    });
+
+    it("keeps the replay for the next send when the first turn after a switch fails before Claude gets it", async () => {
+      const { service } = createService();
+      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      await service.sendMessage({ sessionId: session.id, text: "Carry this across." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(session.status).toBe("idle"));
+      await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+      // Claude cannot start: the turn fails before its message is written.
+      let launchFailures = 0;
+      vi.mocked(claudeSdkCreateSessionCompat).mockImplementation(() => {
+        launchFailures += 1;
+        throw new Error("Claude Code failed to start.");
+      });
+      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+
+      await service.sendMessage({ sessionId: session.id, text: "First turn on Claude." }).catch(() => undefined);
+      await vi.waitFor(() => expect(session.status).toBe("idle"));
+
+      // The injected launch failure is what kept it.
+      expect(launchFailures).toBeGreaterThan(0);
+      expect(readPersistedChatState(session.id).pendingTranscriptReplay).toContain("Carry this across.");
+
+      // The next launch succeeds and carries the replay.
+      const { send } = installClaudeResponseFixture({ sdkSessionId: "sdk-after-failure", responseText: "Noted." });
+      await service.sendMessage({ sessionId: session.id, text: "Second try." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(send.mock.calls.some((call) => JSON.stringify(call[0]).includes("Second try."))).toBe(true));
+      const prompt = send.mock.calls.map((call) => JSON.stringify(call[0])).find((sent) => sent.includes("Second try."));
+      expect(prompt).toContain("Carry this across.");
     });
 
     it("changes only the model when switching models with independent settings selected", async () => {
@@ -1690,7 +1839,7 @@ describe("createAgentChatService", () => {
       });
 
       expect(sessionService.updateMeta).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionId: session.id, title: "AI Chat" }),
+        expect.objectContaining({ sessionId: session.id, title: "OpenCode chat" }),
       );
     });
 
@@ -1884,7 +2033,7 @@ describe("createAgentChatService", () => {
         onEvent: (event: AgentChatEventEnvelope) => events.push(event),
       });
       // A provider-level failure condemns each provider in turn, so the chain
-      // runs out of models — the chat must still never sit on "Claude Chat".
+      // runs out of models — the chat must still never sit on "Claude chat".
       aiIntegrationService.summarizeTerminal.mockRejectedValue(
         new Error("The model is not supported when using Codex with a ChatGPT account."),
       );
@@ -1892,11 +2041,11 @@ describe("createAgentChatService", () => {
       const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
       await service.sendMessage({ sessionId: session.id, text: "Rewrite the lane naming fallback chain" });
       await waitForEvent(events, (event): event is AgentChatEventEnvelope => event.event.type === "done");
-      await waitFor(() => (sessionService.get(session.id)?.title ?? "") !== "Claude Chat");
+      await waitFor(() => (sessionService.get(session.id)?.title ?? "") !== "Claude chat");
 
       const title = sessionService.get(session.id)?.title ?? "";
       expect(aiIntegrationService.summarizeTerminal).toHaveBeenCalled();
-      expect(title).not.toBe("Claude Chat");
+      expect(title).not.toBe("Claude chat");
       expect(title.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
       expect(title.toLowerCase()).toContain("lane");
     });

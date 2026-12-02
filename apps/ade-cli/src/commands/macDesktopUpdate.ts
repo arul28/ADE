@@ -289,7 +289,7 @@ async function installOverClosedApp(args: {
   env: NodeJS.ProcessEnv;
   run: MacCommandRunner;
   downloadFile: (url: string, outPath: string) => Promise<void>;
-  stopService: () => { ok: boolean; message: string };
+  stopService: () => { ok: boolean; message: string } | Promise<{ ok: boolean; message: string }>;
   onStep: (message: string) => Promise<void>;
 }): Promise<{ ok: boolean; applied: boolean; message: string }> {
   const { app, targetVersion, run } = args;
@@ -323,7 +323,7 @@ async function installOverClosedApp(args: {
   }
 
   await args.onStep(`Stopping the ${BRAND.NAME} background service to install ${targetVersion}.`);
-  const stopped = args.stopService();
+  const stopped = await args.stopService();
   if (!stopped.ok) {
     await cleanupExpanded();
     return { ok: false, applied: false, message: `The background service could not be stopped, so nothing was installed: ${stopped.message}` };
@@ -437,7 +437,7 @@ export type MacDesktopUpdateArgs = {
   /** Asks the open app, over its desktop bridge, to install its own update. */
   requestAppUpdate: (targetVersion: string) => Promise<DesktopAppUpdateRouting>;
   /** Stops the background service with this release's code; ok false leaves it running. */
-  stopService: () => { ok: boolean; message: string };
+  stopService: () => { ok: boolean; message: string } | Promise<{ ok: boolean; message: string }>;
   writeStatus: (state: "applying" | "succeeded" | "failed", message: string, error?: string) => Promise<void>;
 };
 

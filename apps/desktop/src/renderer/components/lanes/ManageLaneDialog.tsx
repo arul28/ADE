@@ -1276,7 +1276,11 @@ function DeleteProgressStrip({ progress }: { progress: LaneDeleteProgress }) {
         <div className="mt-2 text-[11px] text-emerald-300">Delete completed. Refreshing lane list...</div>
       ) : null}
       {progress.overallStatus === "completed_with_warnings" ? (
-        <div className="mt-2 text-[11px] text-amber-300">Lane deleted. Some branch cleanup needs attention.</div>
+        <div className="mt-2 text-[11px] text-amber-300">
+          {progress.steps.some((step) => step.status === "warning")
+            ? "Lane deleted. Some branch cleanup needs attention."
+            : `Lane deleted. Some files were still in use; ${BRAND.NAME} will finish removing the folder shortly.`}
+        </div>
       ) : null}
     </div>
   );

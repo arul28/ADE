@@ -11,6 +11,8 @@ import fs from "node:fs";
 import readline from "node:readline";
 import type { RemoteMcpMachineRouter } from "../../apps/ade-cli/src/services/remoteMcp/remoteMcpForward";
 import { createRemoteMcpProtocol } from "../../apps/ade-cli/src/services/remoteMcp/remoteMcpProtocol";
+import type { RemoteMcpEvents } from "../../apps/ade-cli/src/services/remoteMcp/remoteMcpEvents";
+import { FOLLOW_TOOL_NAME } from "../../apps/ade-cli/src/services/remoteMcp/remoteMcpFollow";
 import type { RemoteRunResult } from "../../apps/ade-cli/src/services/remoteMcp/remoteMcpRunner";
 import {
   buildTypedToolResult,
@@ -52,6 +54,8 @@ const protocol = createRemoteMcpProtocol({
   listProjects: () => PROJECTS.map(({ projectId, displayName, rootPath, lastOpenedAt }) => ({ projectId, displayName, rootPath, lastOpenedAt })),
   record: () => {},
   machines: machineRouter,
+  // Tool calls never reach the protocol here (callTool answers them), so no events run.
+  events: {} as RemoteMcpEvents,
 });
 
 const LANE_IDS = new Set(["lane-main", "lane-fix-login", "lane-deps", "lane-new"]);
@@ -101,6 +105,18 @@ function callTool(name: string, rawInput: Input): Record<string, unknown> {
       content: [{ type: "text", text: JSON.stringify(result) }],
       structuredContent: { view: MACHINES_TOOL_NAME, ...(result && typeof result === "object" ? result : {}) },
     };
+  }
+  // `follow` is not a CLI command: the case's scripted text, or what DAEX says to an app with no address.
+  if (name === FOLLOW_TOOL_NAME) {
+    if (typeof input.session === "string" && !SESSION_IDS.has(input.session)) return errorResult(`No chat "${input.session}" on this account.`);
+    const result = scripted(name, input);
+    const text = typeof result === "string" ? result : [
+      `Following ${typeof input.session === "string" ? `chat ${input.session}` : "every chat and PR this connection can read"}: turns ended, questions waiting, chats it started finishing, notices, usage limits, PR changes.`,
+      "No address to send to, so nothing is pushed. It lasts 14 days past your last follow or events_poll call.",
+      "cursor: ade1_eyJ0IjoxNzYxNjUyODAwMDAwLCJtIjp7fX0",
+      "Next: Read updates with events_poll, passing only this cursor, when the person asks or every few minutes while you work alongside; pass back each answer's cursor.",
+    ].join("\n");
+    return { content: [{ type: "text", text }], structuredContent: { view: FOLLOW_TOOL_NAME } };
   }
   const project = projectFor(input);
   if ("error" in project) return errorResult(project.error);

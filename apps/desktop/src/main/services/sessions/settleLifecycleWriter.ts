@@ -7,8 +7,7 @@ import type { SessionSettleOverride, SessionSettleSource } from "../../../shared
  *
  * Extracted from `sessionService` so the "no settle-tuple SQL outside this
  * unit" invariant is a FILE boundary rather than a pair of offsets inside a
- * 1900-line module — `settleLifecycleWriter.test.ts` allowlists this file and
- * scans everything else.
+ * 1900-line module.
  */
 /** What a settle-lifecycle mutation is asking for. */
 export type SettleLifecycleIntent =

@@ -164,6 +164,7 @@ export type TurnFoldEventProjection =
   | { type: "subagent_started"; agentId?: string; taskId?: string }
   | { type: "subagent_spawn_anchor" | "subagent_result_card"; agentKey?: string }
   | { type: "task_list" }
+  | { type: "auto_approval_review"; blocked: boolean }
   | { type: HistoryEventType }
   | { type: "unknown" };
 
@@ -211,6 +212,7 @@ const HISTORY_EVENT_TYPE_LIST = [
   "turn_health",
   "codex_safety_buffering",
   "codex_sleep",
+  // Folds once settled; a blocked one stays (see `classifyTurnFoldProjection`).
   "auto_approval_review",
   "command_lifecycle",
   "conversation_reset",
@@ -222,8 +224,10 @@ const HISTORY_EVENT_TYPE_LIST = [
   "claude_goal_cleared",
   "codex_goal_updated",
   "codex_goal_cleared",
+  "goal_updated",
+  "goal_cleared",
 ] as const;
-type HistoryEventType = Exclude<typeof HISTORY_EVENT_TYPE_LIST[number], "reasoning">;
+type HistoryEventType = Exclude<typeof HISTORY_EVENT_TYPE_LIST[number], "reasoning" | "auto_approval_review">;
 const HISTORY_EVENT_TYPES: ReadonlySet<string> = new Set(HISTORY_EVENT_TYPE_LIST);
 
 /** Status and diagnostics receipts: a fold of only these hides nothing worth opening. */
@@ -291,6 +295,9 @@ function projectTurnFoldEvent(input: TurnFoldEventInput): TurnFoldEventProjectio
       return { type: input.type, agentKey: string("agentKey") };
     case "task_list":
       return { type: "task_list" };
+    case "auto_approval_review":
+      // A blocked action is what the person acts on ("Approve anyway").
+      return { type: "auto_approval_review", blocked: string("reviewStatus") === "completed" && string("verdict") === "denied" };
     default:
       if (HISTORY_EVENT_TYPES.has(input.type)) return { type: input.type as HistoryEventType };
       return { type: "unknown" };
@@ -386,6 +393,8 @@ function classifyTurnFoldProjection(event: TurnFoldEventProjection): TurnFoldRow
       return "keep";
     case "system_notice":
       return classifySystemNotice(event);
+    case "auto_approval_review":
+      return event.blocked ? "keep" : "history";
     case "ade_card": {
       // A new-lane setup record folds once setup has finished; every other
       // card (PR/CI/review/merge/conflict, proof, quota, unknown) stays.

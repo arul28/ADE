@@ -408,8 +408,8 @@ function providerRows(state: MockState, own = true): ProviderLoginProviderStatus
           canAllow: true,
           allowedAt: state.antigravityAllowedAt,
           message: state.antigravityAllowedAt
-            ? "Copied from this computer. Allow again to update."
-            : `The agy CLI keeps this sign-in in the Keychain. Allow ${BRAND.NAME} to copy it once; macOS asks you first.`,
+            ? `Your ${BRAND.NAME} account has a copy of this sign-in. Copy it again only after you sign in to Antigravity again on this computer.`
+            : `Antigravity keeps this sign-in in this Mac's Keychain. To use it on ${BRAND.CLOUD_NAME}, let ${BRAND.NAME} copy it into your ${BRAND.NAME} account; macOS may ask you first.`,
         },
       }
       : {}),

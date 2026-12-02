@@ -1,4 +1,5 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
+import type { SessionToolUseRecord } from "../../../../desktop/src/main/services/sessions/sessionToolUseRecord";
 import fs from "node:fs";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import path from "node:path";
@@ -178,6 +179,8 @@ type SyncServiceArgs = {
     typeof createComputerUseArtifactBrokerService
   >;
   agentChatService: ReturnType<typeof createAgentChatService>;
+  /** The tools each session uses now: the phone's and the web client's row marks. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "withToolUse"> | null;
   chatLaunchService?: ChatLaunchService | null;
   cursorCloudFleetService?: ReturnType<typeof createCursorCloudFleetService> | null;
   /** The `cloud` action domain (the phone's ADE Cloud page); null with no project runtime yet. */
@@ -1157,6 +1160,7 @@ export function createSyncService(args: SyncServiceArgs) {
     aiIntegrationService: args.aiIntegrationService,
     jevService: args.jevService,
     agentChatService: args.agentChatService,
+    sessionToolUse: args.sessionToolUse ?? null,
     chatLaunchService: args.chatLaunchService,
     cursorCloudFleetService: args.cursorCloudFleetService,
     cloudActions: args.cloudActions,
@@ -1362,6 +1366,7 @@ export function createSyncService(args: SyncServiceArgs) {
     ptyService: args.ptyService,
     sessionActivityReportingEnabled: args.sessionActivityReportingEnabled,
     agentChatService: args.agentChatService,
+    sessionToolUse: args.sessionToolUse ?? null,
     chatLaunchService: args.chatLaunchService,
     cursorCloudFleetService: args.cursorCloudFleetService,
     cloudActions: args.cloudActions,
@@ -2225,6 +2230,11 @@ export function createSyncService(args: SyncServiceArgs) {
       const snapshot = await this.getStatus();
       args.onStatusChanged?.(snapshot);
       return snapshot;
+    },
+
+    /** Retry this machine's `tailscale serve` publication now; see `retryTailnetDiscovery`. */
+    async retryTailscaleServe(): Promise<void> {
+      await hostService?.retryTailnetDiscovery?.();
     },
 
     setHostDiscoveryEnabled(enabled: boolean): void {

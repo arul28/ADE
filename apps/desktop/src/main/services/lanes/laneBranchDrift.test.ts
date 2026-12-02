@@ -25,6 +25,7 @@ describe("parseWorktreeStatusPorcelainV2", () => {
       untracked: 0,
       headBranchRef: "hotfix-auth",
       upstreamBehind: 3,
+      upstreamRef: "origin/hotfix-auth",
       headOid: oid,
     });
   });

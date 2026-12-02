@@ -1,6 +1,7 @@
 import type { SentryEventMirror, SentryMirrorEvent } from "../../../shared/sentry/eventFilter";
 import type { ProductAnalyticsException, ProductAnalyticsSurface } from "../../../shared/types/productAnalytics";
 import type { ProductAnalyticsService } from "./productAnalyticsService";
+import { EXCEPTION_DETAIL_PROPERTIES, exceptionDetailValue, type ExceptionDetailKey } from "./exceptionPolicy";
 
 type ExceptionAnalytics = Pick<ProductAnalyticsService, "captureInternal">;
 
@@ -44,7 +45,17 @@ export function exceptionPayloadFromSentryEvent(
     exceptions.push({ type: "Problem", value: event.message, handled: true, mechanism: "capture_problem" });
   }
   const processTag = event.tags?.process;
+  // A log bridge error is otherwise only its event name in PostHog. Its event
+  // tag and a few already-scrubbed attributes go along, as closed values only.
+  const logEvent = exceptionDetailValue(event.tags?.["log.event"]);
+  const details: Record<string, string | number> = {};
+  for (const key of Object.keys(EXCEPTION_DETAIL_PROPERTIES) as ExceptionDetailKey[]) {
+    const value = exceptionDetailValue(event.extra?.[key]);
+    if (value !== null) details[key] = value;
+  }
   return {
+    ...(typeof logEvent === "string" ? { logEvent } : {}),
+    ...(Object.keys(details).length ? { details } : {}),
     exceptions,
     level: mirrorLevel(event.level),
     // Only a fingerprint ADE chose (`["provider", provider, kind]`). Without

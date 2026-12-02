@@ -86,6 +86,8 @@ final class MachineFleet: ObservableObject {
     var appVersion: String? = nil
     /// What its last hello said about its last update.
     var updateFacts: HostUpdateFacts? = nil
+    /// The install it announced over its link, kept after the link drops.
+    var hostLiveUpdating: SyncHostLiveUpdating? = nil
     /// An ADE Cloud computer of the account.
     var isCloud: Bool = false
     /// Its chats, sessions and lanes show in the project's lists
@@ -496,7 +498,9 @@ final class MachineFleet: ObservableObject {
     let choice = keepLiveChoices
     let dropped = pinsBefore.filter { !pinnedKeys.contains($0) }
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: waking ? max(timeout, SyncService.cloudWakeConnectTimeout) : timeout)
+    let wakeWait = syncService?.cloudWakeWait(fleetKey: machineKey) ?? SyncService.cloudWakeConnectTimeout
+    let waitedFor = waking ? max(timeout, wakeWait) : timeout
+    let deadline = clock.now.advanced(by: waitedFor)
     // A woken computer comes up with a new heartbeat and maybe a new address:
     // the account is read every few seconds during the wake, and each change
     // dials it at once with what it published (`accountMachinesLoaded`).
@@ -544,7 +548,7 @@ final class MachineFleet: ObservableObject {
       if case .needsAttention(let detail)? = machine(for: machineKey)?.state {
         message = "Couldn't connect to \(name): \(detail)"
       } else {
-        message = "\(name) did not answer within 2 minutes. Try again."
+        message = SyncService.cloudWakeTimeoutMessage(name: name, wait: waitedFor)
       }
       syncService?.recordCloudWakeFailure(fleetKey: machineKey, message: message)
     }
@@ -904,6 +908,7 @@ final class MachineFleet: ObservableObject {
         routeKind: state == .live ? connection.liveRouteKind : nil,
         appVersion: connection.hostAppVersion,
         updateFacts: connection.hostUpdateFacts,
+        hostLiveUpdating: connection.hostLiveUpdating,
         isCloud: isCloud,
         listsWork: fleetMachineListsWork(
           isLive: state == .live,

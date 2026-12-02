@@ -10,6 +10,11 @@ and hear back when a child they started finishes. The words agents see
 
 - `apps/ade-cli/src/cliMachineTargeting.ts`, `cliChatLocate.ts`,
   `cliRemoteWork.ts` — CLI targeting, chat location, work-copy sends.
+- `apps/ade-cli/src/cliFlagValueVerbs.ts` — a read-only command typed with a
+  value flag before its subcommand (`chat --session <id> status`) is read
+  subcommand-first; targeting hands on that order, so it reaches the same
+  machine as the usual spelling. A command that changes anything is never
+  reordered.
 - `apps/ade-cli/src/services/account/machineBridge.ts`,
   `agentMachineBridge.ts` — brain-to-brain pools and `machines.call`.
 - `apps/desktop/src/main/services/remoteWork/` — `remoteWorkCopyService.ts`
@@ -19,6 +24,9 @@ and hear back when a child they started finishes. The words agents see
   parent in another scope or on another machine.
 - `apps/desktop/src/main/services/machineStats/machineStatsService.ts` — load
   stats; `renderer/components/lanes/laneMachines.ts` (`autoLaneMachine`).
+  `memoryPressure.ts` and `memoryHogs.ts` beside it — memory stress and the
+  biggest memory users; `apps/ade-cli/src/services/sync/machineStatsRemoteCommands.ts`
+  serves `machine_stats.*` to paired phones and DAEX Web.
 - `apps/desktop/src/shared/rpcLiveness.ts` — dead-link detection.
 
 ## What an agent can do
@@ -110,8 +118,9 @@ survive between runs. A new copy waits up to 20 s, else answers
   copy as its lane (`remoteWorkLaneIdFor`), preferring one of the user's own free
   simulators; a device DAEX made is held while the copy exists.
 - **Where it shows.** The chat's brain records each forwarded shell and
-  simulator call in memory (`noteRemoteWork`); the chat header shows that
-  machine's logo with the commands and Stop. Settings › Machines lists copies
+  simulator call in memory (`noteRemoteWork`); the chat's row and header show
+  that machine's mark ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)),
+  whose menu lists the commands and Stop. Settings › Machines lists copies
   (`remote_work.list`, `remote_work.delete`).
 
 ## Choosing a machine for new work
@@ -123,6 +132,11 @@ Nothing moves by itself; "Least loaded" picks only when someone starts new work.
   macOS), disk, running builds, battery, keep-awake, and (every 3 minutes at
   most) signed-in CLIs, Xcode and work copies. Cached 5 s; nothing runs unless
   asked.
+- `machine_stats.getMemoryPressure` (cached 15 s) and `machine_stats.listMemoryHogs`
+  (on-demand) report early memory/commit/swap pressure and top memory-using app
+  groups for any online machine (Windows, macOS, Linux). `machine_stats.stopProcessGroup`
+  is person-only (refused for agents and automations) and enforces a server-side
+  denylist protecting OS, remote-access, WSL, Docker, and DAEX processes.
 - Each machine has a preference (Prefer, Normal, Less often, Manual only) in the
   account settings store (`machine.placement.<machineKey>`), with localStorage
   first for signed-out or SSH machines.
