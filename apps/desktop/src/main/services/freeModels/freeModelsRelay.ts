@@ -231,8 +231,8 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
       clearTimeout(connectTimer);
     };
     request.once("socket", (socket) => {
-      // A kept-alive socket is ready; a new one is ready after TCP, and TLS for https.
-      if (request.reusedSocket || (!socket.connecting && !secure)) markConnected();
+      // A pooled socket is open already; a new one is ready after TCP, and TLS for https.
+      if (request.reusedSocket || !socket.connecting) markConnected();
       else socket.once(secure ? "secureConnect" : "connect", markConnected);
     });
     request.once("close", () => clearTimeout(connectTimer));
