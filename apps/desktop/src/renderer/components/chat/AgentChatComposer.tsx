@@ -540,9 +540,9 @@ function setAttachmentChipRing(chip: HTMLElement, lit: boolean): void {
 
 /**
  * A collapsed range at an offset in the composer's caret space, the same space
- * `getRichCursorTextOffset` reads: raw text, each chip as its token, and context
- * cards and line breaks as nothing. The two are inverses, so an offset read
- * there lands back in the same spot.
+ * `getRichCursorTextOffset` reads: raw text, each chip as its token, one for a
+ * line break or a block edge, and nothing for a context card. The two are
+ * inverses, so an offset read there lands back in the same spot.
  */
 function rangeAtComposerTextOffset(editor: HTMLElement, requestedOffset: number): Range {
   const point = composerPointAtCursorOffset(editor, requestedOffset);
@@ -5059,6 +5059,21 @@ function AgentChatComposerImpl({
   }, [serializeRichEditor]);
 
   /**
+   * The caret as an offset in the serialized draft text, for the checks that
+   * compare against `serializeRichEditor()` (prompt-history line breaks). A
+   * line break counts there but the caret space resolves it to the next line,
+   * and a context card counts as one space, so the two are not interchangeable.
+   */
+  const getRichDraftCursorOffset = useCallback((): number => {
+    const editor = richEditorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
+    const range = selection.getRangeAt(0);
+    if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
+    return serializedComposerOffsetAt(editor, range.startContainer, range.startOffset);
+  }, [serializeRichEditor]);
+
+  /**
    * Where a chip for an attachment arriving now should go: the caret, as a
    * serialized-text offset. Read at the moment of the paste or drop, because
    * staging is async and the chip lands after the bytes do.
@@ -7173,7 +7188,7 @@ function AgentChatComposerImpl({
 
     const cursorOffset = target instanceof HTMLTextAreaElement
       ? target.selectionStart ?? currentText.length
-      : getRichCursorTextOffset();
+      : getRichDraftCursorOffset();
     const atFirstLine = cursorOffset <= 0 || currentText.lastIndexOf("\n", cursorOffset - 1) < 0;
     const atLastLine = currentText.indexOf("\n", cursorOffset) < 0;
 
@@ -7216,7 +7231,7 @@ function AgentChatComposerImpl({
     if (!entry) return true;
     applyPromptHistoryEntry(entry, nextIndex, currentText);
     return true;
-  }, [applyPromptHistoryEntry, getRichCursorTextOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
+  }, [applyPromptHistoryEntry, getRichDraftCursorOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
 
   /** A search pick lands as ↑ would: ↓ past the newest still restores the draft. */
   const pickPromptFromSearch = useCallback((entry: AgentChatPromptHistoryEntry, index: number) => {

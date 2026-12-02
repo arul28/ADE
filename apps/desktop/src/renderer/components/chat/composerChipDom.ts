@@ -115,14 +115,15 @@ export function serializedComposerOffsetAt(
 /**
  * The rich editor's caret space, which is NOT the serialized draft space above.
  *
- * A caret can only sit in raw text: text nodes count their raw length, each chip
- * its whole token, and a context card, a line break and a block's edge count
- * nothing (the caret can be beside them but not inside them). Read with
- * `composerCursorOffsetAt` and written with `composerPointAtCursorOffset`, so a
- * caret always comes back to the same DOM point. `serializeComposerDom` is the
- * other space: it collapses runs of spaces and counts context cards and line
- * breaks, which is right for comparing draft text and wrong for a caret (a
- * collapsed run would pull the offset short and land it inside the next word).
+ * Text nodes count their raw length and each chip its whole token. A line break
+ * and a block's edge count one (the writer resolves them to the far side, where
+ * the next line starts), while a context card counts nothing (the caret can sit
+ * beside it, not inside it). Read with `composerCursorOffsetAt` and written with
+ * `composerPointAtCursorOffset`, so a caret always comes back to the same DOM
+ * point. `serializeComposerDom` is the other space: it collapses runs of spaces
+ * and counts a context card as a space, which is right for comparing draft text
+ * and wrong for a caret (a collapsed run would pull the offset short and land it
+ * inside the next word).
  */
 export function composerCursorOffsetAt(
   root: HTMLElement,
@@ -146,9 +147,11 @@ function composerCursorLength(node: Node): number {
       || node.dataset.appControlContextId
       || node.dataset.builtInBrowserContextId
     ) return 0;
+    if (node.tagName === "BR") return 1;
   }
   let total = 0;
   node.childNodes.forEach((child) => { total += composerCursorLength(child); });
+  if (node instanceof HTMLElement && (node.tagName === "DIV" || node.tagName === "P")) total += 1;
   return total;
 }
 
@@ -158,7 +161,9 @@ function composerCursorLength(node: Node): number {
  * A chip's start stays before it, and an offset inside the token (or at its end)
  * goes after it, because the caret cannot stand inside a
  * `contentEditable="false"` node. That rule is what keeps a caret typed after a
- * pasted link on the link's chip side instead of jumping to its left edge.
+ * pasted link on the link's chip side instead of jumping to its left edge. A
+ * line break or block edge at the offset resolves to the far side, so a caret at
+ * the start of the next line does not fall back to the previous line's end.
  */
 export function composerPointAtCursorOffset(
   root: HTMLElement,
@@ -208,7 +213,28 @@ export function composerPointAtCursorOffset(
       }
       return;
     }
+    if (node.tagName === "BR") {
+      if (remaining === 0) {
+        found = pointAt(node, false);
+        return;
+      }
+      if (remaining <= 1) {
+        found = pointAt(node, true);
+        return;
+      }
+      remaining -= 1;
+      return;
+    }
     node.childNodes.forEach(visit);
+    // A block's edge is the newline its serialized form ends with; a caret there
+    // is the block's own end (after the last chip on the line).
+    if (!found && (node.tagName === "DIV" || node.tagName === "P")) {
+      if (remaining <= 1) {
+        found = { node, offset: node.childNodes.length };
+        return;
+      }
+      remaining -= 1;
+    }
   };
   root.childNodes.forEach(visit);
   return found ?? { node: root, offset: root.childNodes.length };

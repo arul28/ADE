@@ -81,4 +81,27 @@ describe("caret offsets beside chips and context cards", () => {
       }
     }
   });
+
+  it("keeps a caret on the line it was on across a line break", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = "first<br>second";
+    const second = editor.lastChild as Text;
+    const startOfSecond = composerCursorOffsetAt(editor, second, 0);
+    // Five letters plus the line break, so it is not the same as the end of
+    // "first" (which is 5).
+    expect(startOfSecond).toBe(6);
+    const point = composerPointAtCursorOffset(editor, startOfSecond);
+    expect(point.node).toBe(editor);
+    expect(point.offset).toBe(2);
+    // The other side still round-trips: the end of "first" stays there.
+    expect(composerPointAtCursorOffset(editor, 5)).toEqual({ node: editor.firstChild, offset: 5 });
+
+    const blocks = document.createElement("div");
+    blocks.innerHTML = "<div>line one</div><div>line two</div>";
+    const endOfFirstBlock = composerCursorOffsetAt(blocks, blocks.firstElementChild!, 1);
+    expect(endOfFirstBlock).toBe(9);
+    const blockPoint = composerPointAtCursorOffset(blocks, endOfFirstBlock);
+    expect(blockPoint.node).toBe(blocks.firstElementChild);
+    expect(blockPoint.offset).toBe(1);
+  });
 });
