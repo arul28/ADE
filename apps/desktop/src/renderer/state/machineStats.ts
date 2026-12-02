@@ -129,8 +129,8 @@ export function useMachineStatsMap(
 /* ---------- memory stress (`machine_stats.getMemoryPressure`) ---------- */
 
 /*
- * One read per machine, shared by every chat header, terminal header and
- * Settings page that shows it: a machine with ten chats open polls once.
+ * One read per machine, shared by the top-bar memory-pressure indicator and
+ * Settings pages: a machine shown in multiple places polls once.
  * It polls only while something is mounted and the window is visible, once a
  * minute (the brain keeps its own 15 s answer, so two windows share that).
  * Another machine's answer belongs to the account and goes on a sign-out.
@@ -141,6 +141,7 @@ const PRESSURE_POLL_MS = 60_000;
 const PRESSURE_STALE_MS = 30_000;
 /** Healthy this long ends an incident a person hid; the next stress shows again. */
 export const MEMORY_STRESS_QUIET_MS = 10 * 60_000;
+const THIS_MACHINE_PRESSURE_KEY = "local:this-machine";
 
 export type MemoryPressureView = {
   /** `undefined` while the first read runs; null when the machine cannot answer (no runtime). */
@@ -149,6 +150,24 @@ export type MemoryPressureView = {
   failed: boolean;
   /** A person hid the badge for this incident. */
   hidden: boolean;
+};
+
+export type MachineMemoryWatchTarget = {
+  /** Stable identifier: `THIS_MACHINE_ID` or a remote connection's `targetId`. */
+  id: string;
+  /** Settings › Machines id when remote (defaults to `id`). */
+  machineId?: string;
+  /** Explicit machine pin (`machineScopePin`), never null so tab switches cannot misroute. */
+  pin: OpenProjectBinding;
+  /** Person-facing machine name ("This computer", "Windows PC", "DAEX Cloud"). */
+  label: string;
+};
+
+export type MachineMemoryPressureEntry = MachineMemoryWatchTarget & MemoryPressureView & {
+  key: string;
+  refresh: () => void;
+  hide: () => void;
+  showAgain: () => void;
 };
 
 type PressureEntry = {
@@ -163,17 +182,30 @@ type PressureEntry = {
 };
 
 const EMPTY_VIEW: MemoryPressureView = { pressure: undefined, failed: false, hidden: false };
+const EMPTY_WATCH_ENTRIES: readonly MachineMemoryPressureEntry[] = [];
 const pressureEntries = new Map<string, PressureEntry>();
 let visibilityListening = false;
 
-/** The copy a pressure key reads through (`tab:` keys name the tab's binding). */
-function pressureCopyKey(key: string): string {
-  return key.startsWith("tab:") ? key.slice(4) : key;
+/** Canonical per-machine cache key so the top bar and Settings share one reading and Hide state. */
+export function memoryPressureKeyForPin(
+  pin: OpenProjectBinding | null,
+  tabBinding: OpenProjectBinding | null = null,
+): string {
+  const effective = pin ?? tabBinding;
+  if (!effective) return THIS_MACHINE_PRESSURE_KEY;
+  if (effective.kind === "remote") return `remote:${effective.targetId}`;
+  if (effective.kind === "local") return THIS_MACHINE_PRESSURE_KEY;
+  const rawKey = (effective as { key?: unknown }).key;
+  if (typeof rawKey === "string" && rawKey.startsWith("remote:")) {
+    const targetId = rawKey.slice("remote:".length).split(":")[0];
+    if (targetId) return `remote:${targetId}`;
+  }
+  return THIS_MACHINE_PRESSURE_KEY;
 }
 
 registerAccountOwnedCache("machineStats.memoryPressure", () => {
   for (const [key, entry] of pressureEntries) {
-    if (!isAccountOwnedCopyKey(pressureCopyKey(key))) continue;
+    if (!isAccountOwnedCopyKey(key)) continue;
     entry.request += 1;
     entry.at = 0;
     entry.hiddenIncident = null;
@@ -214,11 +246,11 @@ function readPressure(key: string, entry: PressureEntry): void {
     .then(() => getMemoryPressure(pin))
     .then(
       (pressure) => {
-        if (request !== entry.request || !isReadStillOwned(pressureCopyKey(key), stamp)) return;
+        if (request !== entry.request || !isReadStillOwned(key, stamp)) return;
         setView(entry, withIncident(entry, pressure ?? null, false));
       },
       () => {
-        if (request !== entry.request || !isReadStillOwned(pressureCopyKey(key), stamp)) return;
+        if (request !== entry.request || !isReadStillOwned(key, stamp)) return;
         // Keep the last answer on screen; say the read failed.
         setView(entry, { ...entry.view, failed: true });
       },
@@ -242,8 +274,8 @@ function pressureEntry(key: string, pin: OpenProjectBinding | null): PressureEnt
     entry = { pin, view: EMPTY_VIEW, at: 0, listeners: new Set(), timer: null, request: 0, hiddenIncident: null };
     pressureEntries.set(key, entry);
   }
-  // The newest pin for the same key (same machine and copy) is the one to call.
-  entry.pin = pin;
+  // Prefer an explicit pin over null so a tab-scoped caller cannot drop a machine-scope route.
+  if (pin !== null || entry.pin === null) entry.pin = pin;
   return entry;
 }
 
@@ -253,7 +285,7 @@ function subscribePressure(key: string, pin: OpenProjectBinding | null, listener
   if (entry.listeners.size === 1) {
     ensureVisibilityListener();
     const visible = typeof document === "undefined" || document.visibilityState === "visible";
-    if (visible && Date.now() - entry.at >= PRESSURE_STALE_MS) readPressure(key, entry);
+    if (visible && (entry.view.pressure == null || Date.now() - entry.at >= PRESSURE_STALE_MS)) readPressure(key, entry);
     entry.timer = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       readPressure(key, entry);
@@ -268,15 +300,15 @@ function subscribePressure(key: string, pin: OpenProjectBinding | null, listener
   };
 }
 
-/** The key one surface's pin reads under: the pin's, or the tab's own binding for the unpinned path. */
+/** The canonical per-machine key one surface's pin reads under. */
 export function useMemoryPressureKey(pin: OpenProjectBinding | null): string {
-  const tabKey = useAppStore((state) => state.projectBinding?.key ?? state.project?.rootPath ?? null);
-  return cacheKey(pin, tabKey);
+  const tabBinding = useAppStore((state) => state.projectBinding);
+  return memoryPressureKeyForPin(pin, tabBinding);
 }
 
 /**
  * One machine's memory stress, shared by every surface showing it. Effects
- * key on the pin's key, never the pin object. `enabled: false` reads nothing.
+ * key on the canonical machine key, never the pin object. `enabled: false` reads nothing.
  */
 export function useMachineMemoryPressure(
   pin: OpenProjectBinding | null,
@@ -301,6 +333,76 @@ export function useMachineMemoryPressure(
     hide: () => hideMemoryStress(key),
     showAgain: () => showMemoryStressAgain(key),
   }), [view, key]);
+}
+
+/**
+ * Several machines' memory stress at once (the app top bar), sharing the exact
+ * same per-machine cache, 60 s cadence, visibility gating, and Hide state as
+ * Settings. Keyed on target pins' keys, never object identity.
+ */
+export function useMachinesMemoryPressure(
+  targets: readonly MachineMemoryWatchTarget[],
+  enabled = true,
+): readonly MachineMemoryPressureEntry[] {
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  const signature = targets
+    .map((target) => `${target.id}\0${memoryPressureKeyForPin(target.pin)}\0${target.pin.key}\0${target.label}\0${target.machineId ?? ""}`)
+    .join("\n");
+  const snapshotRef = useRef<{
+    enabled: boolean;
+    signature: string;
+    views: MemoryPressureView[];
+    entries: readonly MachineMemoryPressureEntry[];
+  }>({
+    enabled: false,
+    signature: "",
+    views: [],
+    entries: EMPTY_WATCH_ENTRIES,
+  });
+
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!enabled || !signature) return () => {};
+      const unsubs = targetsRef.current.map((target) =>
+        subscribePressure(memoryPressureKeyForPin(target.pin), target.pin, listener),
+      );
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    [enabled, signature],
+  );
+
+  const getSnapshot = useCallback((): readonly MachineMemoryPressureEntry[] => {
+    const current = targetsRef.current;
+    if (!enabled || current.length === 0) return EMPTY_WATCH_ENTRIES;
+    const views = current.map((target) => pressureEntries.get(memoryPressureKeyForPin(target.pin))?.view ?? EMPTY_VIEW);
+    const prev = snapshotRef.current;
+    if (
+      prev.enabled === enabled
+      && prev.signature === signature
+      && prev.views.length === views.length
+      && prev.views.every((view, index) => view === views[index])
+    ) {
+      return prev.entries;
+    }
+    const entries: MachineMemoryPressureEntry[] = current.map((target, index) => {
+      const key = memoryPressureKeyForPin(target.pin);
+      return {
+        ...target,
+        ...views[index]!,
+        key,
+        refresh: () => readPressure(key, pressureEntry(key, target.pin)),
+        hide: () => hideMemoryStress(key),
+        showAgain: () => showMemoryStressAgain(key),
+      };
+    });
+    snapshotRef.current = { enabled, signature, views, entries };
+    return entries;
+  }, [enabled, signature]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_WATCH_ENTRIES);
 }
 
 /** Hides the badge until the machine has been healthy for {@link MEMORY_STRESS_QUIET_MS}. */

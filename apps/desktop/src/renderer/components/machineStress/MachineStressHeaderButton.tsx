@@ -1,7 +1,10 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Memory } from "@phosphor-icons/react";
-import type { OpenProjectBinding } from "../../../shared/types";
+import { Cpu } from "@phosphor-icons/react";
+import { ADE_CLOUD_NAME } from "../../../shared/adeCloudMachine";
+import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
+import { machineScopeDomainAnswered, machineScopePin } from "../../../shared/machineScope";
+import type { RemoteRuntimeConnectionStatus } from "../../../shared/types/remoteRuntime";
 import type { MachineMemoryPressure } from "../../../shared/types/machineStats";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
@@ -9,37 +12,56 @@ import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
 } from "../../lib/workSidebarBrowserResize";
-import { useAppStore } from "../../state/appStore";
-import { machineEntryForBinding, useMachineEntryForBinding } from "../../state/crossMachineLanes";
-import { useMachineMemoryPressure } from "../../state/machineStats";
+import {
+  adeCloudLaneComputerForMachine,
+  isAdeCloudComputer,
+  machineLabelForMachine,
+  useAdeCloudLaneComputers,
+  type AdeCloudIndexState,
+} from "../../state/adeCloudLaneIndex";
+import { connectionOnline } from "../../state/laneMachineRouting";
+import {
+  useMachinesMemoryPressure,
+  type MachineMemoryPressureEntry,
+  type MachineMemoryWatchTarget,
+} from "../../state/machineStats";
 import { HeaderSheet } from "../app/HeaderSheet";
 import { settingsRouteFor, type SettingsTabId } from "../settings/settingsManifest";
 import { Button } from "../ui/Button";
-import { machineLabelOf, MemoryHogList, memoryPressureSummary, MemoryStressSummary } from "./MachineMemoryPanel";
+import { SmartTooltip, type SmartTooltipContent } from "../ui/SmartTooltip";
+import { cn } from "../ui/cn";
+import { MemoryHogList, memoryPressureSummary, MemoryStressSummary } from "./MachineMemoryPanel";
 
 /*
- * The early memory-stress warning for one machine, in a chat or terminal
- * header beside its other status icons. Hidden while the machine is healthy.
+ * The early memory-stress indicator in the app top bar, beside
+ * ResponsivenessIndicator and StoragePressureIndicator. Watches this computer
+ * (desktop only) and every connected remote machine without ever dialing an
+ * offline machine or waking a resting DAEX Cloud computer. Hidden while every
+ * watched machine is healthy or hidden for its incident.
  *
- * The badge opens a sheet beside it: how full memory is, the apps using the
- * most, and Close on the ones a person may close, behind a confirm (graceful
- * first, Force close only after a second confirm). The list and Close live in
- * `MachineMemoryPanel`, which Settings shows too.
- *
- * One read per machine, shared by every header that shows it
- * (`useMachineMemoryPressure`); nothing is read while the machine is offline,
- * so a poll never wakes a resting DAEX Cloud computer.
+ * - Hover (`SmartTooltip`): one concise line per stressed machine, worst-first.
+ * - Click (`HeaderSheet`): top apps and confirmed Close / Force close for each
+ *   stressed machine, with a machine switcher row when two or more machines
+ *   need attention.
  */
 
 export type MachineStressHeaderButtonProps = {
-  /** The machine's pin: a chat's `chatRuntimePin`, a terminal's `runtimePin`. Null reaches the tab's machine. */
-  pin: OpenProjectBinding | null;
-  /** The machine's name as the header shows it; omitted or null reads "This computer". */
-  machineName?: string | null;
-  /** False reads nothing (the machine is offline, or its cloud computer rests). Default true. */
-  active?: boolean;
-  /** Opens Service status; by default the badge navigates to Settings › Service status. */
+  /** False reads nothing (e.g. cold welcome screen). Default true. */
+  enabled?: boolean;
+  /** Hosted web has no local computer; watches connected remote machines only. */
+  webMode?: boolean;
+  /** Live remote-runtime connections from the top bar's connection snapshot. */
+  connections?: readonly RemoteRuntimeConnectionStatus[] | null;
+  /** Active tab's machine id, used only to break severity ties in ordering. */
+  activeMachineId?: string | null;
+  /** Opens Service status for This computer; defaults to Settings › Service status. */
   onOpenServiceStatus?: () => void;
+  /** Stable focus target when recovery or Hide removes the badge while focused. */
+  focusFallback?: React.RefObject<HTMLElement>;
+};
+
+export type StressedMachineEntry = MachineMemoryPressureEntry & {
+  pressure: MachineMemoryPressure & { level: "warn" | "critical" };
 };
 
 const SHEET_WIDTH_PX = 380;
@@ -47,54 +69,221 @@ const SHEET_WIDTH_PX = 380;
 const SHEET_EDGE_PX = 12;
 const SHEET_GAP_PX = 6;
 const SHEET_MIN_HEIGHT_PX = 160;
+const CRITICAL_COLOR = "#F87171";
+const WARNING_COLOR = "#FBBF24";
 
-/** Whether a pinned machine is known to be offline. The tab's own machine is the window's concern. */
-function usePinOnline(pin: OpenProjectBinding | null): boolean {
-  const boundKey = useAppStore((state) => state.projectBinding?.key ?? null);
-  const entry = useMachineEntryForBinding(pin);
-  return !pin || pin.key === boundKey || entry?.online !== false;
+function levelRank(level: "warn" | "critical"): number {
+  return level === "critical" ? 0 : 1;
 }
 
-export function MachineStressHeaderButton({ pin, machineName, active = true, onOpenServiceStatus }: MachineStressHeaderButtonProps) {
-  const online = usePinOnline(pin);
-  const memory = useMachineMemoryPressure(pin, active && online);
-  const level = memory.pressure?.level;
-  if (!memory.pressure || level === "ok" || level === undefined || memory.hidden) return null;
+function levelWord(level: "warn" | "critical"): string {
+  return level === "critical" ? "Almost full" : "Running low";
+}
+
+/**
+ * Connected machines whose memory the top bar may read: This computer on
+ * desktop, plus every online non-reconnecting remote machine whose brain can
+ * answer `machine_stats` on the machine route and is not a resting DAEX Cloud
+ * computer. Pure so tests pin every exclusion rule without timers.
+ */
+export function buildMemoryPressureWatchTargets(args: {
+  webMode: boolean;
+  connections: readonly RemoteRuntimeConnectionStatus[] | null | undefined;
+  cloudIndex: Pick<AdeCloudIndexState, "computers" | "cloudComputers">;
+}): MachineMemoryWatchTarget[] {
+  const { webMode, connections, cloudIndex } = args;
+  const targets: MachineMemoryWatchTarget[] = [];
+  const seenKeys = new Set<string>();
+
+  if (!webMode) {
+    const localPin = machineScopePin({ kind: "this", name: THIS_MACHINE_NAME });
+    seenKeys.add(localPin.key);
+    targets.push({
+      id: THIS_MACHINE_ID,
+      machineId: THIS_MACHINE_ID,
+      pin: localPin,
+      label: THIS_MACHINE_NAME,
+    });
+  }
+
+  const eligibleRemote: Array<{
+    connection: RemoteRuntimeConnectionStatus;
+    hostname: string | null;
+    machineKey: string | null;
+    isCloud: boolean;
+    cloudLaneLabel: string | null;
+  }> = [];
+
+  for (const connection of connections ?? []) {
+    if (!connectionOnline(connection) || connection.reconnectingSinceMs != null) continue;
+    const caps = connection.capabilities;
+    if (caps) {
+      if (caps.machineScope === false) continue;
+      if (caps.machineScopeDomains && !machineScopeDomainAnswered(caps.machineScopeDomains, "machine_stats")) {
+        continue;
+      }
+    }
+    const hostname = connection.target.hostname ?? null;
+    const machineKey = connection.target.pairedMachine?.machineKey ?? null;
+    const laneComputer = adeCloudLaneComputerForMachine(
+      { hostname, targetId: connection.target.id },
+      cloudIndex.computers,
+    );
+    // Never poll a DAEX Cloud computer that is resting, stopping, or still starting.
+    if (laneComputer && laneComputer.state !== "running") continue;
+    const isCloud = laneComputer != null || isAdeCloudComputer(
+      { hostname, machineKey, targetId: connection.target.id },
+      cloudIndex,
+    );
+    const cloudLaneLabel = laneComputer?.laneName?.trim() || null;
+    eligibleRemote.push({ connection, hostname, machineKey, isCloud, cloudLaneLabel });
+  }
+
+  const awakeCloudCount = eligibleRemote.filter((item) => item.isCloud).length;
+  for (const { connection, hostname, machineKey, isCloud, cloudLaneLabel } of eligibleRemote) {
+    const rawName = connection.target.name?.trim() || hostname?.trim() || connection.target.id;
+    let label: string;
+    if (isCloud) {
+      label = awakeCloudCount > 1 && cloudLaneLabel ? `${ADE_CLOUD_NAME} · ${cloudLaneLabel}` : ADE_CLOUD_NAME;
+    } else {
+      label = machineLabelForMachine(
+        { hostname, machineKey, targetId: connection.target.id, name: rawName },
+        cloudIndex.computers,
+      );
+    }
+    const pin = machineScopePin({
+      kind: "remote",
+      targetId: connection.target.id,
+      name: label,
+      hostname,
+    });
+    if (seenKeys.has(pin.key)) continue;
+    seenKeys.add(pin.key);
+    targets.push({
+      id: connection.target.id,
+      machineId: connection.target.id,
+      pin,
+      label,
+    });
+  }
+
+  return targets;
+}
+
+/** Filters to visible stressed machines sorted worst-first, active tab's machine ahead of ties. */
+export function sortStressedMachines(
+  entries: readonly MachineMemoryPressureEntry[],
+  activeMachineId?: string | null,
+): StressedMachineEntry[] {
+  const stressed: StressedMachineEntry[] = [];
+  for (const entry of entries) {
+    if (entry.hidden || !entry.pressure || entry.pressure.level === "ok") continue;
+    stressed.push(entry as StressedMachineEntry);
+  }
+  stressed.sort((left, right) => {
+    const bySeverity = levelRank(left.pressure.level) - levelRank(right.pressure.level);
+    if (bySeverity !== 0) return bySeverity;
+    const leftActive = activeMachineId != null && left.id === activeMachineId ? 0 : 1;
+    const rightActive = activeMachineId != null && right.id === activeMachineId ? 0 : 1;
+    if (leftActive !== rightActive) return leftActive - rightActive;
+    const leftThis = left.id === THIS_MACHINE_ID ? 0 : 1;
+    const rightThis = right.id === THIS_MACHINE_ID ? 0 : 1;
+    if (leftThis !== rightThis) return leftThis - rightThis;
+    return left.label.localeCompare(right.label);
+  });
+  return stressed;
+}
+
+function nbspUnits(text: string): string {
+  return text.replace(/(\d)\s+(B|KB|MB|GB|TB)\b/g, "$1\u00A0$2");
+}
+
+function buildTooltipContent(stressed: readonly StressedMachineEntry[]): SmartTooltipContent {
+  if (stressed.length === 1) {
+    const entry = stressed[0]!;
+    const summary = nbspUnits(memoryPressureSummary(entry.pressure));
+    const word = levelWord(entry.pressure.level);
+    return {
+      label: `Memory pressure on ${entry.label}`,
+      description: summary ? `${word} · ${summary}` : word,
+      effect: "Click to see what's using memory.",
+    };
+  }
+  const lines = stressed.map((entry) => {
+    const summary = nbspUnits(memoryPressureSummary(entry.pressure));
+    const word = levelWord(entry.pressure.level);
+    return summary ? `${entry.label} · ${word} — ${summary}` : `${entry.label} · ${word}`;
+  });
+  return {
+    label: `Memory pressure (${stressed.length} machines)`,
+    description: lines.join("\n"),
+    effect: "Click to inspect apps on each machine.",
+  };
+}
+
+export function MachineStressHeaderButton({
+  enabled = true,
+  webMode = false,
+  connections = null,
+  activeMachineId = null,
+  onOpenServiceStatus,
+  focusFallback,
+}: MachineStressHeaderButtonProps) {
+  const cloudIndex = useAdeCloudLaneComputers();
+  const targets = useMemo(
+    () => buildMemoryPressureWatchTargets({ webMode, connections, cloudIndex }),
+    [webMode, connections, cloudIndex],
+  );
+  const entries = useMachinesMemoryPressure(targets, enabled);
+  const stressed = useMemo(
+    () => sortStressedMachines(entries, activeMachineId),
+    [entries, activeMachineId],
+  );
+  if (stressed.length === 0) return null;
   return (
-    <StressControl
-      pin={pin}
-      pressure={memory.pressure}
-      pressureKey={memory.key}
-      machineLabel={machineLabelOf(machineName)}
-      onHide={memory.hide}
+    <StressTopBarControl
+      stressed={stressed}
       onOpenServiceStatus={onOpenServiceStatus}
+      focusFallback={focusFallback}
     />
   );
 }
 
-function StressControl({
-  pin,
-  pressure,
-  pressureKey,
-  machineLabel,
-  onHide,
+function StressTopBarControl({
+  stressed,
   onOpenServiceStatus,
+  focusFallback,
 }: {
-  pin: OpenProjectBinding | null;
-  pressure: MachineMemoryPressure;
-  pressureKey: string;
-  machineLabel: string;
-  onHide: () => void;
+  stressed: readonly StressedMachineEntry[];
   onOpenServiceStatus?: () => void;
+  focusFallback?: React.RefObject<HTMLElement>;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [position, setPosition] = useState({ top: 0, left: 0, maxHeight: SHEET_MIN_HEIGHT_PX });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  const critical = pressure.level === "critical";
-  const title = `Memory pressure on ${machineLabel}`;
+
+  const active = stressed.find((entry) => entry.id === selectedId) ?? stressed[0]!;
+  const multiple = stressed.length > 1;
+  const critical = stressed.some((entry) => entry.pressure.level === "critical");
+  const color = critical ? CRITICAL_COLOR : WARNING_COLOR;
+  const ariaLabel = multiple
+    ? `Memory pressure on ${stressed.length} machines`
+    : `Memory pressure on ${active.label}`;
+  const sheetTitle = multiple ? "Memory pressure" : `Memory pressure on ${active.label}`;
+  const tooltip = useMemo(() => buildTooltipContent(stressed), [stressed]);
+
+  // Recovery or Hide removes both the sheet and its trigger. Return keyboard
+  // focus to a stable top-bar container when either still held focus.
+  useLayoutEffect(() => () => {
+    const activeElement = document.activeElement;
+    if (activeElement === triggerRef.current || panelRef.current?.contains(activeElement)) {
+      focusFallback?.current?.focus({ preventScroll: true });
+    }
+  }, [focusFallback]);
 
   useEffect(() => {
     if (!open) return;
@@ -117,6 +306,7 @@ function StressControl({
       setOpen(false);
       return;
     }
+    setSelectedId(stressed[0]!.id);
     // Screen rect and window, converted into the viewport frame the sheet is written in.
     const frame = fixedFrameOf(null);
     const rect = fixedRect(frame, trigger.getBoundingClientRect());
@@ -132,42 +322,85 @@ function StressControl({
     setOpen(true);
   };
 
-  const openServiceStatus = () => {
+  const openMachineSettings = () => {
     setOpen(false);
-    if (onOpenServiceStatus) onOpenServiceStatus();
-    else if (pin?.kind === "remote") {
-      // The machine's own page, by its machine id (a pin's target id can differ).
-      const machineId = machineEntryForBinding(useAppStore.getState(), pin)?.machineId ?? pin.targetId;
-      navigateToAppTarget({ kind: "settings", tab: "machines" satisfies SettingsTabId, anchor: "memory", machineId });
+    if (active.pin.kind === "remote") {
+      navigateToAppTarget({
+        kind: "settings",
+        tab: "machines" satisfies SettingsTabId,
+        anchor: "memory",
+        machineId: active.machineId ?? active.pin.targetId,
+      });
+    } else if (onOpenServiceStatus) {
+      onOpenServiceStatus();
     } else {
       navigate(settingsRouteFor("storage.diagnostics"));
     }
   };
 
+  const handleHide = () => {
+    active.hide();
+  };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" ? 1 : -1;
+    const nextIndex = (index + delta + stressed.length) % stressed.length;
+    setSelectedId(stressed[nextIndex]!.id);
+  };
+
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-opacity hover:opacity-80"
-        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        aria-label={title}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={`${title}: ${memoryPressureSummary(pressure)}`}
-        data-memory-stress={pressure.level}
-        onClick={(event) => toggle(event.currentTarget)}
+      <SmartTooltip
+        forceEnabled={!open}
+        side="bottom"
+        content={tooltip}
+        wrapperStyle={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
       >
-        <Memory
-          size={15}
-          weight="fill"
-          className={critical ? "text-[color:var(--color-error)]" : "text-[color:var(--color-warning)]"}
-        />
-      </button>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={cn(
+            "ade-shell-control inline-flex h-[24px] shrink-0 items-center justify-center rounded-md",
+            "border transition-[background-color,color,border-color,box-shadow] duration-150",
+            multiple ? "gap-1 px-1.5" : "w-[24px]",
+          )}
+          style={{
+            WebkitAppRegion: "no-drag",
+            color,
+            borderColor: `${color}80`,
+            background: `${color}1f`,
+            boxShadow: critical
+              ? `0 0 0 1px ${color}44, 0 0 20px -6px ${color}`
+              : `0 0 0 1px ${color}22, 0 0 16px -10px ${color}`,
+            outline: "none",
+          } as React.CSSProperties}
+          aria-label={ariaLabel}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-memory-stress={critical ? "critical" : "warn"}
+          data-memory-stress-count={stressed.length}
+          onClick={(event) => toggle(event.currentTarget)}
+        >
+          <Cpu size={14} weight="fill" aria-hidden />
+          {multiple ? (
+            <span className="kit-num text-[11px] font-semibold leading-none">{stressed.length}</span>
+          ) : null}
+        </button>
+      </SmartTooltip>
       <HeaderSheet
         open={open}
         panelRef={panelRef}
-        title={title}
+        icon={
+          <Cpu
+            size={15}
+            weight="fill"
+            className={active.pressure.level === "critical" ? "text-[color:var(--color-error)]" : "text-[color:var(--color-warning)]"}
+            aria-hidden
+          />
+        }
+        title={sheetTitle}
         ariaLabelledBy={titleId}
         width="w-[min(380px,calc(100vw_/_var(--ade-web-zoom-factor,1)_-_24px))]"
         panelStyle={{ right: "auto", ...position }}
@@ -177,24 +410,55 @@ function StressControl({
         }}
       >
         <div className="space-y-3 p-4">
-          <MemoryStressSummary pressure={pressure} machineLabel={machineLabel} />
-          <MemoryHogList pin={pin} pressureKey={pressureKey} machineLabel={machineLabel} />
+          {multiple ? (
+            <div
+              role="tablist"
+              aria-label="Machines short of memory"
+              className="flex flex-wrap gap-1.5"
+            >
+              {stressed.map((entry, index) => {
+                const isSelected = entry.id === active.id;
+                const entryCritical = entry.pressure.level === "critical";
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setSelectedId(entry.id)}
+                    onKeyDown={(event) => handleTabKeyDown(event, index)}
+                    className={cn(
+                      "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors",
+                      isSelected
+                        ? "border-fg/20 bg-fg/[0.1] text-fg"
+                        : "border-fg/[0.08] bg-fg/[0.02] text-fg/65 hover:border-fg/15 hover:text-fg/90",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        entryCritical ? "bg-[color:var(--color-error)]" : "bg-[color:var(--color-warning)]",
+                      )}
+                      aria-hidden
+                    />
+                    <span className="truncate">{entry.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          <MemoryStressSummary pressure={active.pressure} machineLabel={active.label} />
+          <MemoryHogList key={active.key} pin={active.pin} pressureKey={active.key} machineLabel={active.label} />
           <p className="text-xs leading-relaxed text-fg/60">
-            Hide keeps the badge out of the way until memory recovers. {pin?.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.
+            {multiple
+              ? `Hide keeps ${active.label} out of the badge until memory recovers. ${active.pin.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.`
+              : `Hide keeps the badge out of the way until memory recovers. ${active.pin.kind === "remote" ? "Machine settings" : "Service status"} shows it any time.`}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" casing="sentence" onClick={openServiceStatus}>
-              {pin?.kind === "remote" ? "Machine settings" : "Service status"}
+            <Button type="button" variant="ghost" size="sm" casing="sentence" onClick={openMachineSettings}>
+              {active.pin.kind === "remote" ? "Machine settings" : "Service status"}
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              casing="sentence"
-              onClick={() => {
-                setOpen(false);
-                onHide();
-              }}
-            >
+            <Button type="button" size="sm" casing="sentence" onClick={handleHide}>
               Hide
             </Button>
           </div>

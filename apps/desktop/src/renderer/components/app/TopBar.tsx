@@ -155,6 +155,8 @@ import { useAppResourcePressureSampling } from "../../lib/resourcePressure";
 import { ResponsivenessIndicator } from "./ResponsivenessIndicator";
 import { ShellNavTab } from "./ShellNavTab";
 import { StoragePressureIndicator } from "./StoragePressureIndicator";
+import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
+import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
@@ -3418,6 +3420,14 @@ export function TopBar({
           />
         ) : null}
         <StoragePressureIndicator enabled={workspaceProjectOpen} />
+        <MachineStressHeaderButton
+          enabled={projectHydrated === true && showWelcome !== true}
+          webMode={webMode}
+          connections={remoteSnapshot?.connections ?? null}
+          activeMachineId={remoteBinding ? remoteBinding.targetId : THIS_MACHINE_ID}
+          onOpenServiceStatus={() => openSettings(settingsRouteFor("storage.diagnostics"))}
+          focusFallback={trailingControlsRef}
+        />
 
         {/* App-global voice capture — visible from any tab while recording. */}
         <GlobalVoiceCaptureIndicator />
