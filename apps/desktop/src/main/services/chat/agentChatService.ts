@@ -14379,7 +14379,19 @@ export function createAgentChatService(args: {
       ok: moved.ok,
       ...(moved.ok ? {} : { error: moved.message }),
     });
+    // On a removed account the home this resume reads may hold only an older
+    // copy, so a failed copy stops it (any start: a send, a restart resume, a
+    // scheduled wake). On a listed account the home's own copy is the chat's,
+    // and resuming it is what happened before this copy existed.
+    if (!moved.ok && removedAccountMoveDue(managed)) throw removedAccountResumeRefusal("Claude", moved.message);
   };
+
+  /** The error a start on a removed account gets when its conversation could not be copied. */
+  const removedAccountResumeRefusal = (providerName: string, failure: string): AdeExpectedError =>
+    new AdeExpectedError(
+      `${BRAND.NAME} did not resume this chat: its account was removed, and its ${providerName} conversation could not be copied to the account it moved to (${failure}). Nothing was sent; try again.`,
+      "user",
+    );
 
   /**
    * The resolved harness preset (or bare provider-card key) for a chat.
@@ -50992,6 +51004,9 @@ export function createAgentChatService(args: {
       ok: moved.ok,
       ...(moved.ok ? {} : { error: moved.message }),
     });
+    // Only reached on a removed account: the default's home may hold an older
+    // rollout, so a failed copy stops the resume instead of reading it.
+    if (!moved.ok) throw removedAccountResumeRefusal("Codex", moved.message);
   };
 
   /**
