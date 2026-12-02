@@ -1099,6 +1099,38 @@ describe("explicit provider-thread continuity recovery", () => {
     }
   });
 
+  it("retires an app-server whose resume hit its deadline after a Stop, without recovery", async () => {
+    const session = await createPersistedCodexThread();
+    // Initialize is answered; the resume never is.
+    mockState.delayedCodexMethods.add("thread/resume");
+    vi.useFakeTimers();
+    const { service } = createService();
+    try {
+      const firstSend = service.sendMessage({ sessionId: session.id, text: "Then stop." }, { awaitDispatch: true });
+      firstSend.catch(() => {});
+      await waitForFakeTimerCondition(
+        () => mockState.codexRequestPayloads.some((payload) => payload.method === "thread/resume"),
+        "the app-server to receive thread/resume",
+      );
+      await service.interrupt({ sessionId: session.id });
+      await vi.advanceTimersByTimeAsync(30_001);
+      await expect(firstSend).rejects.toThrow("Stopped before the turn started");
+      expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
+      const initializesBefore = mockState.codexRequestPayloads.filter((payload) => payload.method === "initialize").length;
+
+      mockState.delayedCodexMethods.clear();
+      const secondSend = service.sendMessage({ sessionId: session.id, text: "Continue." }, { awaitDispatch: true });
+      secondSend.catch(() => {});
+      // The silent process is not handed back: the next send starts a fresh one.
+      await waitForFakeTimerCondition(
+        () => mockState.codexRequestPayloads.filter((payload) => payload.method === "initialize").length > initializesBefore,
+        "a fresh app-server to be started",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retires an app-server that never answers thread/resume on an explicit retry", async () => {
     const session = await createPersistedCodexThread();
     writePersistedChatState(session.id, {

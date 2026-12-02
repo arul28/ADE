@@ -3329,7 +3329,8 @@ function isCodexRequestTimeoutError(error: unknown): boolean {
  */
 function isCodexAppServerUnresponsiveError(error: unknown): boolean {
   return isCodexRequestTimeoutError(error)
-    || (isCodexResumeFailureError(error) && error.codexRequestTimeout === true);
+    || (isCodexResumeFailureError(error) && error.codexRequestTimeout === true)
+    || (error instanceof CodexResumeStoppedError && error.codexRequestTimeout);
 }
 
 function rejectPendingCodexRequests(
@@ -7256,13 +7257,16 @@ const CODEX_WRITER_LOCK_FORK_TIMEOUT_MS = 30_000;
  * renderer sees is unchanged.
  */
 class CodexResumeStoppedError extends Error {
-  constructor() {
+  /** The resume it stopped hit its deadline: the app-server never answered, so it is retired, not reused. */
+  readonly codexRequestTimeout: boolean;
+  constructor(options?: { codexRequestTimeout?: boolean }) {
     super("Stopped before the turn started. Send again to continue.");
+    this.codexRequestTimeout = options?.codexRequestTimeout === true;
   }
 }
 
-function codexResumeStoppedError(): CodexResumeStoppedError {
-  return markExpected(new CodexResumeStoppedError(), "user");
+function codexResumeStoppedError(cause?: unknown): CodexResumeStoppedError {
+  return markExpected(new CodexResumeStoppedError({ codexRequestTimeout: isCodexRequestTimeoutError(cause) }), "user");
 }
 
 /**
@@ -7280,8 +7284,9 @@ async function resumeCodexThread<T>(
     response = await retryAfterCodexUnarchive(runtime, params.threadId, () =>
       runtime.request<T>("thread/resume", params, options));
   } catch (error) {
-    // A resume that fails after Stop (its deadline, say) is the Stop's, not a resume failure.
-    if (stopSignal?.aborted) throw codexResumeStoppedError();
+    // A resume that fails after Stop (its deadline, say) is the Stop's, not a
+    // resume failure; a deadline still marks the app-server as unresponsive.
+    if (stopSignal?.aborted) throw codexResumeStoppedError(error);
     throw error;
   }
   if (stopSignal?.aborted) throw codexResumeStoppedError();
@@ -64065,7 +64070,7 @@ export function createAgentChatService(args: {
         // say why, instead of the recovery refusal below. A busy refusal is
         // owed and runs when the work settles, so the next send gets through.
         if (!refresh.refreshed) {
-          throw markExpected(new Error(refresh.reason ?? "The CTO could not get a fresh thread yet. Try again in a moment."), "user");
+          throw markExpected(new Error(`${refresh.reason ?? "The CTO could not get a fresh thread yet."} Send your message again when it is done.`), "user");
         }
       }
       assertContinuityDispatchAllowed(managed);
