@@ -585,18 +585,28 @@ function StartedCard({
   // takes the focus when the card appears is not them); an Open on its way,
   // or one that failed (the card and its pin stay to try again).
   const holdsRef = useRef(new Set<"pointer" | "keyboard" | "open">());
+  // A card that left (a successful Open hides the pop-up first) never arms
+  // again: an answer that comes back after it would start a timer nothing
+  // clears, and hide a pop-up shown again since.
+  const mountedRef = useRef(false);
   // Only a chat that started hides on its own; a launch still starting or one
   // that failed stays until the person acts or presses Escape.
   const autoHides = phase === "started";
   const arm = useCallback(() => {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = autoHides && holdsRef.current.size === 0
+    timerRef.current = mountedRef.current && autoHides && holdsRef.current.size === 0
       ? window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS)
       : null;
   }, [autoHides]);
   const pause = useCallback(() => {
     if (timerRef.current != null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
+  }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
   useEffect(() => {
     arm();

@@ -95,9 +95,11 @@ is "Main checkout") and "on {machine}" for another machine, with **Open** and
 **New prompt**. It hides itself after 4 s (`sent-timeout`) unless something
 holds it: the pointer on the card, the person working it with the keyboard,
 or an **Open** on its way or refused (a refused Open keeps the card and its
-pin until the person acts). The pin is never guessed: a launch with no machine
-recorded shows "Started" without **Open**, and says the chat is in the Work
-tab.
+pin until the person acts). A card that has left never arms the timer again
+(an Open's answer arrives after main hid the pop-up and the card unmounted),
+so it cannot hide a pop-up shown again since. The pin is never guessed: a
+launch with no machine recorded shows "Started" without **Open**, and says
+the chat is in the Work tab.
 
 A new DAEX Cloud lane is the one hand-off whose machine does not exist at
 Send: the chat runs on the computer its launch makes, and the tab's project
