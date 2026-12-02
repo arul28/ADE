@@ -1,4 +1,5 @@
 import type { AgentChatEventEnvelope, AgentChatFileRef } from "../../../shared/types";
+import { captureError } from "../../../shared/sentry/capture";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
@@ -77,6 +78,8 @@ function warnStoredCopy(what: string, error: unknown): void {
   if (last != null && now - last < STORED_COPY_WARN_INTERVAL_MS) return;
   lastStoredCopyWarnAt.set(what, now);
   console.warn(`[chat] held-attachments stored copy: ${what} failed`, error instanceof Error ? error.message : String(error));
+  // Throttled with the warning above, so a broken store reports once a minute per kind.
+  captureError(error, { level: "warning", handled: true, fingerprint: ["held-attachments", what] });
 }
 
 /**

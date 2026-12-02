@@ -141,45 +141,52 @@ describe("eraser hit testing", () => {
 });
 
 describe("redaction", () => {
-  it("replaces the rect with uniform blocks set by the mark's seed, keeps no source pixel, and leaves the rest alone", () => {
+  it("fills the rect with opaque blocks set only by the mark's seed, whatever the source, and leaves the rest alone", () => {
     const width = 40;
     const height = 24;
-    // Dark "ink" on light "paper", like text in a screenshot.
-    const source = new Uint8ClampedArray(width * height * 4);
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const ink = (x + y) % 3 === 0 || x % 5 === 0;
-        source.set(ink ? [20, 20, 20, 255] : [240, 240, 240, 255], (y * width + x) * 4);
-      }
-    }
     const rect = { x: 4, y: 4, width: 24, height: 16 };
-    const redact = (seed: number) => {
+    const filled = (rgba: [number, number, number, number]) => {
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let i = 0; i < data.length; i += 4) data.set(rgba, i);
+      return data;
+    };
+    const redact = (source: Uint8ClampedArray, seed: number) => {
       const data = new Uint8ClampedArray(source);
       pixelateRegion({ data, width, height }, rect, 8, seed);
       return data;
     };
-    const out = redact(0x9e3779b9);
     const pixel = (data: Uint8ClampedArray, x: number, y: number) => Array.from(data.slice((y * width + x) * 4, (y * width + x) * 4 + 4));
+    const white = filled([255, 255, 255, 255]);
+    const black = filled([0, 0, 0, 255]);
+    const clear = filled([200, 30, 90, 0]);
+    const seed = 0x9e3779b9;
+    const fromWhite = redact(white, seed);
+    const fromBlack = redact(black, seed);
+    const fromClear = redact(clear, seed);
 
     const inside = new Set<string>();
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         const within = x >= 4 && x < 28 && y >= 4 && y < 20;
         if (!within) {
-          expect(pixel(out, x, y)).toEqual(pixel(source, x, y));
+          expect(pixel(fromWhite, x, y)).toEqual(pixel(white, x, y));
+          expect(pixel(fromBlack, x, y)).toEqual(pixel(black, x, y));
           continue;
         }
-        inside.add(pixel(out, x, y).join(","));
-        // Blurred, quantized and jittered: no pixel keeps its own ink or paper value.
-        expect(pixel(out, x, y)).not.toEqual(pixel(source, x, y));
+        // Not one bit of the source's colour, brightness or alpha survives:
+        // white, black and transparent sources redact to the same opaque pixel.
+        expect(pixel(fromWhite, x, y)).toEqual(pixel(fromBlack, x, y));
+        expect(pixel(fromClear, x, y)).toEqual(pixel(fromBlack, x, y));
+        expect(pixel(fromWhite, x, y)[3]).toBe(255);
+        inside.add(pixel(fromWhite, x, y).join(","));
       }
     }
     // At most one colour per grid cell: a 24x16 rect on an 8px grid of any phase spans 4x3 cells.
     expect(inside.size).toBeLessThanOrEqual(12);
     // The same seed always redacts the same way (the preview and the PNG agree),
-    // and another seed gives another grid and jitter over the same rect.
-    expect(redact(0x9e3779b9)).toEqual(out);
-    expect(redact(0x12345678)).not.toEqual(out);
+    // and another seed gives another grid and grain over the same rect.
+    expect(redact(white, seed)).toEqual(fromWhite);
+    expect(redact(white, 0x12345678)).not.toEqual(fromWhite);
   });
 
   it("uses blocks coarse enough to hide text on large and small captures", () => {

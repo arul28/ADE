@@ -161,7 +161,7 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
       kind: .file,
       state: .ready
     )
-    let stored = WorkComposerDraftAttachmentCache.write([attachment], for: draftKey)
+    let stored = WorkComposerDraftAttachmentCache.stageFiles([attachment], for: draftKey)
     XCTAssertEqual(stored.count, 1)
 
     let restored = WorkComposerDraftAttachmentCache.read(stored, for: draftKey)
@@ -372,8 +372,8 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
       kind: .file,
       state: .ready
     )
-    let liveFiles = WorkComposerDraftAttachmentCache.write([attachment], for: liveKey)
-    let deadFiles = WorkComposerDraftAttachmentCache.write([attachment], for: deadKey)
+    let liveFiles = WorkComposerDraftAttachmentCache.stageFiles([attachment], for: liveKey)
+    let deadFiles = WorkComposerDraftAttachmentCache.stageFiles([attachment], for: deadKey)
     XCTAssertFalse(WorkComposerDraftAttachmentCache.read(liveFiles, for: liveKey).isEmpty)
     XCTAssertFalse(WorkComposerDraftAttachmentCache.read(deadFiles, for: deadKey).isEmpty)
 
@@ -470,8 +470,16 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
       )
     )
 
+    // Display name is the basename, as production's fetch gives it; a full
+    // path would make the `[File #1: c.pdf]` token come back renamed.
     let restore = try await workChatRestoreDraftAttachments(entry, for: draftKey) { ref, id in
-      WorkChatInputAttachment(id: id, filename: ref.path, kind: workChatAttachmentRefKind(ref), hostRef: ref, state: .ready)
+      WorkChatInputAttachment(
+        id: id,
+        filename: URL(fileURLWithPath: ref.path).lastPathComponent,
+        kind: workChatAttachmentRefKind(ref),
+        hostRef: ref,
+        state: .ready
+      )
     }
     XCTAssertEqual(restore.attachments.map(\.id), tray.map(\.id))
     XCTAssertEqual(restore.attachments[1].uploadData, Data("b-bytes".utf8), "the un-uploaded slot comes back from the cache")
@@ -520,6 +528,12 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
     let text = "a [Image #1] b [Image #2] c [Image #3] d [Image #4]"
     workChatPersistComposerAttachments([first, second, third, fourth], text: text, for: draftKey)
     let entry = try XCTUnwrap(WorkComposerDraftStore.loadEntry(draftKey))
+    // The tracker still holds the dead ref as settled (adopted earlier). The
+    // cache fallback must drop it, or the bytes never upload again and the
+    // next persist writes the dead ref back.
+    let uploads = WorkComposerAttachmentUploads.shared
+    defer { uploads.release([first.id]) }
+    uploads.adopt(id: first.id, ref: AgentChatFileRef(path: "/gone/1.jpg", type: "image"))
 
     let restore = try await workChatRestoreDraftAttachments(entry, for: draftKey) { ref, id in
       guard ref.path.hasPrefix("/live/") else { throw URLError(.notConnectedToInternet) }
@@ -530,6 +544,7 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
     XCTAssertTrue(restore.hasUnresolvedRefs)
     XCTAssertEqual(restore.attachments[0].uploadData, Data("first".utf8))
     XCTAssertNil(restore.attachments[0].hostRef, "a cache fallback uploads again")
+    XCTAssertNil(uploads.ref(for: first.id), "the dead tracked ref is dropped with the fallback")
     XCTAssertEqual(restore.attachments[1].hostRef?.path, "/gone/2.jpg", "the unreachable ref is kept, not dropped")
     XCTAssertEqual(restore.attachments[1].kind, .image)
     XCTAssertEqual(restore.attachments[2].hostRef?.path, "/live/3.jpg")
@@ -640,6 +655,22 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
     XCTAssertEqual(reverted[1].revision, 3)
     XCTAssertFalse(originals.hasOriginal(for: id), "a reverted image is the original again")
     XCTAssertNil(WorkImageAnnotationEdit.reverting(id, in: reverted, originals: originals, uploads: uploads))
+
+    // One store serves every chat: chat B pruning to its own tray must never
+    // cost chat A (or a keyless composer) its Revert.
+    let chatA = try XCTUnwrap(workChatInputAttachment(from: base, filename: "a.png", id: UUID()))
+    let chatB = try XCTUnwrap(workChatInputAttachment(from: base, filename: "b.png", id: UUID()))
+    let keyless = try XCTUnwrap(workChatInputAttachment(from: base, filename: "c.png", id: UUID()))
+    defer { uploads.release([chatA.id, chatB.id, keyless.id]) }
+    _ = try XCTUnwrap(WorkImageAnnotationEdit.applying(markup, to: chatA.id, in: [chatA], ownerKey: "chat:a", originals: originals, uploads: uploads))
+    _ = try XCTUnwrap(WorkImageAnnotationEdit.applying(markup, to: chatB.id, in: [chatB], ownerKey: "chat:b", originals: originals, uploads: uploads))
+    _ = try XCTUnwrap(WorkImageAnnotationEdit.applying(markup, to: keyless.id, in: [keyless], originals: originals, uploads: uploads))
+    originals.retain(only: [], forOwner: "chat:b")
+    XCTAssertFalse(originals.hasOriginal(for: chatB.id), "chat B's unstaged original is pruned")
+    XCTAssertTrue(originals.hasOriginal(for: chatA.id), "another chat's original survives")
+    XCTAssertTrue(originals.hasOriginal(for: keyless.id), "a keyless composer's original survives")
+    originals.retain(only: [chatA.id], forOwner: "chat:a")
+    XCTAssertTrue(originals.hasOriginal(for: chatA.id), "a still-staged original survives its own chat's prune")
   }
 
   /// An annotation releases an id and uploads the new bytes under the SAME

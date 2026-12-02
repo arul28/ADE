@@ -171,6 +171,12 @@ func workChatRestoreDraftAttachments(
     }
     if let file = slot.localFile,
        let cached = WorkComposerDraftAttachmentCache.read([file], for: key).first {
+      if let ref = slot.ref {
+        // The ref is dead; the cached bytes are this slot now. Drop a tracked
+        // upload that still names the dead ref, so these bytes upload again
+        // and the next persist does not write that ref back.
+        WorkComposerAttachmentUploads.shared.invalidateIfMatching(id: slot.id, path: ref.path)
+      }
       result.attachments.append(cached)
       continue
     }

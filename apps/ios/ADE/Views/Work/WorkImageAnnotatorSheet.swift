@@ -12,9 +12,13 @@ import UIKit
 ///
 /// In memory and bounded: a draft image is at most a few MB of JPEG, the
 /// composer holds at most `workChatInputAttachmentLimit` of them, and an
-/// original only matters while its attachment is still staged. The in-chat
-/// composer calls `retain(only:)` with its tray on every persist; the bound
-/// covers the other composers.
+/// original only matters while its attachment is still staged.
+///
+/// One store serves every composer, so each original remembers the draft key
+/// of the composer that annotated it (nil for the composers with no key). An
+/// in-chat composer calls `retain(only:forOwner:)` with its own key and tray
+/// on every persist, which prunes only that chat's originals: chat B saving
+/// never costs chat A its Revert. The bound covers the keyless composers.
 @MainActor
 final class WorkImageAnnotationOriginals {
   static let shared = WorkImageAnnotationOriginals()
@@ -26,6 +30,7 @@ final class WorkImageAnnotationOriginals {
   }
 
   private var originals: [UUID: Original] = [:]
+  private var owners: [UUID: String] = [:]
   private var order: [UUID] = []
   private let maxEntries: Int
 
@@ -43,15 +48,18 @@ final class WorkImageAnnotationOriginals {
 
   /// Keeps the FIRST bytes seen for an id. A second annotation on top of the
   /// first must not replace the true original with the first markup.
-  func rememberIfAbsent(_ attachment: WorkChatInputAttachment) {
+  /// `ownerKey` is the annotating composer's draft key, nil when it has none.
+  func rememberIfAbsent(_ attachment: WorkChatInputAttachment, ownerKey: String? = nil) {
     guard originals[attachment.id] == nil else { return }
     guard let data = attachment.uploadData ?? attachment.image?.jpegData(compressionQuality: 0.9) else { return }
     originals[attachment.id] = Original(data: data, filename: attachment.filename, mimeType: attachment.mimeType)
+    owners[attachment.id] = ownerKey.flatMap { $0.isEmpty ? nil : $0 }
     order.removeAll { $0 == attachment.id }
     order.append(attachment.id)
     while order.count > maxEntries {
       let oldest = order.removeFirst()
       originals[oldest] = nil
+      owners[oldest] = nil
     }
   }
 
@@ -59,21 +67,26 @@ final class WorkImageAnnotationOriginals {
   /// IS the original again.
   func take(_ id: UUID) -> Original? {
     order.removeAll { $0 == id }
+    owners[id] = nil
     return originals.removeValue(forKey: id)
   }
 
   func forget(_ ids: [UUID]) {
     for id in ids {
       originals[id] = nil
+      owners[id] = nil
       order.removeAll { $0 == id }
     }
   }
 
-  /// Drops every original whose attachment is no longer in `ids`.
-  func retain(only ids: Set<UUID>) {
-    guard originals.keys.contains(where: { !ids.contains($0) }) else { return }
-    originals = originals.filter { ids.contains($0.key) }
-    order.removeAll { !ids.contains($0) }
+  /// Drops `ownerKey`'s originals whose attachment is no longer in `ids`.
+  /// Originals another chat (or a keyless composer) recorded are never
+  /// touched, whatever `ids` holds.
+  func retain(only ids: Set<UUID>, forOwner ownerKey: String) {
+    guard !ownerKey.isEmpty else { return }
+    let stale: [UUID] = owners.compactMap { id, owner in owner == ownerKey && !ids.contains(id) ? id : nil }
+    guard !stale.isEmpty else { return }
+    forget(stale)
   }
 }
 
@@ -95,10 +108,14 @@ enum WorkImageAnnotationEdit {
   /// Saved as lossless PNG, like desktop's annotator, so ink and text edges
   /// stay crisp; JPEG (the composer's usual sizing) only when the PNG would be
   /// over the image upload limit.
+  ///
+  /// `ownerKey` is the composer's draft key; the original it records is
+  /// pruned only by that composer (`retain(only:forOwner:)`).
   static func applying(
     _ annotated: UIImage,
     to id: UUID,
     in attachments: [WorkChatInputAttachment],
+    ownerKey: String? = nil,
     originals: WorkImageAnnotationOriginals? = nil,
     uploads: WorkComposerAttachmentUploads? = nil
   ) -> [WorkChatInputAttachment]? {
@@ -127,7 +144,7 @@ enum WorkImageAnnotationEdit {
     } else {
       return nil
     }
-    originals.rememberIfAbsent(current)
+    originals.rememberIfAbsent(current, ownerKey: ownerKey)
     replacement.revision = current.revision + 1
     uploads.release([id])
     var next = attachments
@@ -396,13 +413,16 @@ struct WorkImageAnnotatorSheet: View {
   let image: UIImage
   /// An earlier annotation's original is still kept for this attachment.
   let canRevert: Bool
-  let onDone: (UIImage) -> Void
+  /// Saves the flattened picture into the attachment. Nil on success; on
+  /// failure, the sentence to show, and the editor stays open with the ink.
+  let onDone: (UIImage) -> String?
   let onRevert: () -> Void
 
   @Environment(\.dismiss) private var dismiss
   @StateObject private var model = WorkImageAnnotatorModel()
   @State private var confirmingDiscard = false
   @State private var confirmingRevert = false
+  @State private var saveFailure: String?
 
   var body: some View {
     NavigationStack {
@@ -481,14 +501,32 @@ struct WorkImageAnnotatorSheet: View {
     } message: {
       Text("Every annotation on this image is removed.")
     }
+    .alert(
+      "Couldn't save your markup",
+      isPresented: Binding(
+        get: { saveFailure != nil },
+        set: { if !$0 { saveFailure = nil } }
+      )
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(saveFailure ?? "")
+    }
   }
 
+  /// Dismisses only once the attachment holds the markup. A failed save
+  /// (the picture could not be encoded, the attachment was removed) keeps
+  /// the editor open with every stroke, and says what went wrong.
   private func finish() {
     guard model.hasStrokes, let flattened = model.flattened() else {
       dismiss()
       return
     }
-    onDone(flattened)
+    if let failure = onDone(flattened) {
+      ADEHaptics.error()
+      saveFailure = failure
+      return
+    }
     ADEHaptics.success()
     dismiss()
   }

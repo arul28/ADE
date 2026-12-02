@@ -18249,15 +18249,24 @@ export function AgentChatPane({
       const queuedText = composed.text;
       const queuedDisplayText = composed.displayText ?? (contextOnly ? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT : text);
       const queuedAttachments = [...attachments];
+      const queuedAttachmentDraftIds = [...attachmentDraftIdsRef.current];
       const draftBeforeQueue = draft;
       // What comes back goes to the chat it was typed in: the open composer
       // while that chat is still open here, else that chat's saved draft.
       const draftStorageKeyAtQueue = composerDraftStorageKeyRef.current;
-      const putBackQueued = (putBack: { text?: string; attachments?: AgentChatFileRef[]; contextAttachments: AgentChatContextAttachment[] }) => {
+      const putBackQueued = (putBack: {
+        text?: string;
+        attachments?: AgentChatFileRef[];
+        attachmentDraftIds?: string[];
+        contextAttachments: AgentChatContextAttachment[];
+      }) => {
+        const putBackAttachments = putBack.attachments ?? [];
+        const putBackIds = putBack.attachmentDraftIds ?? [];
         if (paneMountedRef.current && composerDraftStorageKeyRef.current === draftStorageKeyAtQueue) {
           mergeRestoredIntoComposer({
             text: putBack.text ?? "",
-            attachments: putBack.attachments ?? [],
+            attachments: putBackAttachments,
+            attachmentDraftIds: putBackIds,
             combine: (current, restoredText) => (current.trim().length || !restoredText ? current : restoredText),
           });
           setContextAttachments((current) => mergeChatContextAttachments(current, putBack.contextAttachments));
@@ -18266,10 +18275,26 @@ export function AgentChatPane({
         const saved = readComposerDraftSnapshot(draftStorageKeyAtQueue, initialNativeControls)
           ?? normalizeStoredComposerDraft({ text: "" }, initialNativeControls);
         if (!saved) return;
+        // The put-back's files follow the ones already saved, and its words'
+        // tokens are renumbered for that merged list, so `[Image #1]` keeps
+        // naming its own picture, not one the saved draft already had. Saved
+        // files keep their ids; each put-back file brings its own.
+        const mergedAttachments = putBackAttachments.length
+          ? mergeAttachments(saved.attachments, putBackAttachments)
+          : saved.attachments;
+        const savedIdByPath = new Map(saved.attachments.map((attachment, index) => [attachment.path, saved.attachmentDraftIds[index]]));
+        const putBackIdByPath = new Map(putBackAttachments.map((attachment, index) => [attachment.path, putBackIds[index]]));
+        const mergedIds = mergedAttachments.map((attachment) => (
+          savedIdByPath.get(attachment.path) ?? putBackIdByPath.get(attachment.path) ?? createDraftAttachmentId()
+        ));
+        const keepSavedText = saved.text.trim().length > 0 || !putBack.text;
         writeComposerDraftSnapshot(draftStorageKeyAtQueue, {
           ...saved,
-          text: saved.text.trim().length || !putBack.text ? saved.text : putBack.text,
-          attachments: putBack.attachments?.length ? mergeAttachments(saved.attachments, putBack.attachments) : saved.attachments,
+          text: keepSavedText
+            ? saved.text
+            : renumberAttachmentTokens(putBack.text ?? "", putBackAttachments, mergedAttachments),
+          attachments: mergedAttachments,
+          attachmentDraftIds: mergedIds,
           contextAttachments: mergeChatContextAttachments(saved.contextAttachments, putBack.contextAttachments),
           updatedAt: new Date().toISOString(),
         });
@@ -18279,8 +18304,8 @@ export function AgentChatPane({
           detail: {
             storageKey: draftStorageKeyAtQueue,
             text: putBack.text ?? "",
-            attachments: putBack.attachments ?? [],
-            attachmentDraftIds: [],
+            attachments: putBackAttachments,
+            attachmentDraftIds: putBackIds,
             contextAttachments: putBack.contextAttachments,
           },
         }));
@@ -18306,7 +18331,12 @@ export function AgentChatPane({
           setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status" });
         }
       } catch (queueError) {
-        putBackQueued({ text: draftBeforeQueue, attachments: queuedAttachments, contextAttachments: queuedContextAttachments });
+        putBackQueued({
+          text: draftBeforeQueue,
+          attachments: queuedAttachments,
+          attachmentDraftIds: queuedAttachmentDraftIds,
+          contextAttachments: queuedContextAttachments,
+        });
         setError(errorMessage(queueError));
       }
       return;
@@ -19278,8 +19308,16 @@ export function AgentChatPane({
         // its own notice). Restore the composer rather than clearing it as if the
         // send succeeded, and surface a brief inline notice. Returning null keeps
         // the caller from dispatching a message that was never accepted.
-        setDraft((current) => (current.trim().length ? current : draftSnapshot));
-        if (!attachmentsRef.current.length) setAttachmentsWithIds(attachmentsSnapshot, attachmentDraftIdsAtSend);
+        // Words and files come back together: a picture attached while the
+        // steer was out stays, the dropped message's files join it, and its
+        // `[Image #k]` tokens are renumbered for the merged list so each still
+        // names its own file.
+        mergeRestoredIntoComposer({
+          text: draftSnapshot,
+          attachments: attachmentsSnapshot,
+          attachmentDraftIds: attachmentDraftIdsAtSend,
+          combine: (current, restoredText) => (current.trim().length ? current : restoredText),
+        });
         setContextAttachments((current) => (current.length ? current : contextAttachmentsSnapshot));
         setIosElementContextItems((current) => (current.length ? current : iosContextSnapshot));
         setAppControlContextItems((current) => (current.length ? current : appControlContextSnapshot));

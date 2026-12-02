@@ -45,12 +45,10 @@ export function mosaicBlockSize(doc: { width: number; height: number }): number 
 
 type PixelBuffer = { data: Uint8ClampedArray; width: number; height: number };
 
-/** Box-blur passes run before block averaging (three box passes approximate a Gaussian). */
-const REDACTION_BLUR_PASSES = 3;
-/** Each block's channels snap to multiples of this before the jitter. */
-const REDACTION_QUANTUM = 24;
-/** Per-block, per-channel jitter: an integer in [-18, 18]. */
-const REDACTION_JITTER = 18;
+/** The redaction's charcoal base colour (RGB). */
+const REDACTION_BASE = [38, 42, 48] as const;
+/** Per-block monochrome grain: an integer in [-10, 10] added to every channel. */
+const REDACTION_GRAIN = 10;
 
 /** One redaction's block colours, on a grid of `size` px cells whose first cell starts at (`x`, `y`). */
 type RedactionGrid = {
@@ -64,38 +62,30 @@ type RedactionGrid = {
 };
 
 /**
- * The redacted look of `rect` in `pixels`, as one colour per block.
+ * The redacted look of `rect` in an `area` of that size, as one colour per
+ * block.
  *
- * A plain mosaic (each block the exact average of the pixels under it, on a
- * grid fixed to the image's origin) can be read back: Depix-style tools render
- * candidate text in the same font, pixelate it on the same grid and match the
- * block averages. Three steps break that match:
+ * Every block is opaque charcoal with a faint monochrome grain, and nothing
+ * else: no colour, brightness or alpha of the pixels underneath goes into it.
+ * A mosaic made from the source (even blurred, quantized and jittered) still
+ * leaks a coarse copy of it, which font-matching tools (Depix and the like)
+ * and plain "is that a dark or a light line" reading can use; a fill that
+ * never reads the source leaks nothing.
  *
- * 1. The region is box-blurred first (three passes, radius half a block), so
- *    every block's colour also carries its neighbours' ink and no block holds
- *    one glyph run's own average.
- * 2. Each block's average snaps to a coarse step and then gets a per-block
- *    jitter of up to ±18 per channel, which swamps the small differences
- *    between candidate strings that matching depends on.
- * 3. The grid's phase and the jitter come from `seed` (the mark's random
- *    `seed`), not from the image's origin or the visible rect, so an attacker
- *    can neither assume where cells fall nor recompute the noise.
- *
- * The result is still a mosaic of roughly the right colours, so it reads as a
- * redaction. Every value is a pure function of the pixels and `seed`, so the
- * preview and the PNG compute the same blocks. Pixels outside `rect` are
- * never read.
+ * The grid's phase and the grain come from `seed` (the mark's random `seed`)
+ * alone, so the block pattern reads as a redaction, and the preview and the
+ * PNG compute the very same blocks.
  */
 function redactionGrid(
-  pixels: PixelBuffer,
+  area: { width: number; height: number },
   rect: AnnotationRect,
   blockSize: number,
   seed: number,
 ): RedactionGrid | null {
-  const x0 = clamp(Math.floor(rect.x), 0, pixels.width);
-  const y0 = clamp(Math.floor(rect.y), 0, pixels.height);
-  const x1 = clamp(Math.ceil(rect.x + rect.width), 0, pixels.width);
-  const y1 = clamp(Math.ceil(rect.y + rect.height), 0, pixels.height);
+  const x0 = clamp(Math.floor(rect.x), 0, area.width);
+  const y0 = clamp(Math.floor(rect.y), 0, area.height);
+  const x1 = clamp(Math.ceil(rect.x + rect.width), 0, area.width);
+  const y1 = clamp(Math.ceil(rect.y + rect.height), 0, area.height);
   if (x1 <= x0 || y1 <= y0) return null;
   const size = Math.max(1, Math.round(blockSize));
   // The grid hangs off the rect's own (unclipped) corner, shifted by a phase
@@ -103,7 +93,7 @@ function redactionGrid(
   const anchorX = Math.floor(rect.x) + (hash32(seed, 1) % size) - size;
   const anchorY = Math.floor(rect.y) + (hash32(seed, 2) % size) - size;
   // First cell that touches the visible part, and its index from the anchor
-  // (the jitter is keyed by that index, so clipping never reshuffles it).
+  // (the grain is keyed by that index, so clipping never reshuffles it).
   const firstCol = Math.floor((x0 - anchorX) / size);
   const firstRow = Math.floor((y0 - anchorY) / size);
   const gridX = anchorX + firstCol * size;
@@ -111,51 +101,15 @@ function redactionGrid(
   const cols = Math.ceil((x1 - gridX) / size);
   const rows = Math.ceil((y1 - gridY) / size);
 
-  const regionWidth = x1 - x0;
-  const regionHeight = y1 - y0;
-  const region = new Float32Array(regionWidth * regionHeight * 4);
-  for (let y = 0; y < regionHeight; y += 1) {
-    const from = ((y0 + y) * pixels.width + x0) * 4;
-    region.set(pixels.data.subarray(from, from + regionWidth * 4), y * regionWidth * 4);
-  }
-  const radius = Math.max(1, Math.round(size / 2));
-  const scratch = new Float32Array(region.length);
-  for (let pass = 0; pass < REDACTION_BLUR_PASSES; pass += 1) {
-    boxBlurAxis(region, scratch, regionWidth, regionHeight, radius, true);
-    boxBlurAxis(scratch, region, regionWidth, regionHeight, radius, false);
-  }
-
   const colors = new Uint8ClampedArray(cols * rows * 4);
   for (let row = 0; row < rows; row += 1) {
-    const cy0 = Math.max(gridY + row * size, y0) - y0;
-    const cy1 = Math.min(gridY + (row + 1) * size, y1) - y0;
     for (let col = 0; col < cols; col += 1) {
-      const cx0 = Math.max(gridX + col * size, x0) - x0;
-      const cx1 = Math.min(gridX + (col + 1) * size, x1) - x0;
-      if (cx1 <= cx0 || cy1 <= cy0) continue;
-      let r = 0;
-      let g = 0;
-      let b = 0;
-      let a = 0;
-      for (let y = cy0; y < cy1; y += 1) {
-        for (let x = cx0; x < cx1; x += 1) {
-          const i = (y * regionWidth + x) * 4;
-          r += region[i]!;
-          g += region[i + 1]!;
-          b += region[i + 2]!;
-          a += region[i + 3]!;
-        }
-      }
-      const count = (cx1 - cx0) * (cy1 - cy0);
+      const grain = (hash32(seed, firstCol + col, firstRow + row, 3) % (REDACTION_GRAIN * 2 + 1)) - REDACTION_GRAIN;
       const out = (row * cols + col) * 4;
-      const cellCol = firstCol + col;
-      const cellRow = firstRow + row;
-      [r, g, b].forEach((sum, channel) => {
-        const quantized = Math.round(sum / count / REDACTION_QUANTUM) * REDACTION_QUANTUM;
-        const jitter = (hash32(seed, cellCol, cellRow, channel + 3) % (REDACTION_JITTER * 2 + 1)) - REDACTION_JITTER;
-        colors[out + channel] = quantized + jitter;
-      });
-      colors[out + 3] = Math.round(a / count);
+      colors[out] = REDACTION_BASE[0] + grain;
+      colors[out + 1] = REDACTION_BASE[1] + grain;
+      colors[out + 2] = REDACTION_BASE[2] + grain;
+      colors[out + 3] = 255;
     }
   }
   return { x: gridX, y: gridY, size, cols, rows, colors };
@@ -163,9 +117,8 @@ function redactionGrid(
 
 /**
  * Redacts `rect` of `pixels` in place with `redactionGrid`'s blocks. The
- * original pixels are overwritten, so nothing under a redaction is in the PNG,
- * and what replaces them is blurred, quantized and jittered, not the plain
- * block average a font-matching attack inverts.
+ * original pixels are overwritten with an opaque fill that never read them,
+ * so nothing under a redaction, not even its rough colours, is in the PNG.
  */
 export function pixelateRegion(
   pixels: PixelBuffer,
@@ -189,34 +142,6 @@ export function pixelateRegion(
       data[i + 1] = grid.colors[from + 1]!;
       data[i + 2] = grid.colors[from + 2]!;
       data[i + 3] = grid.colors[from + 3]!;
-    }
-  }
-}
-
-/** One box-blur pass along x (`horizontal`) or y, repeating edge pixels. */
-function boxBlurAxis(
-  source: Float32Array,
-  target: Float32Array,
-  width: number,
-  height: number,
-  radius: number,
-  horizontal: boolean,
-): void {
-  const length = horizontal ? width : height;
-  const lines = horizontal ? height : width;
-  const step = horizontal ? 4 : width * 4;
-  const span = radius * 2 + 1;
-  const last = length - 1;
-  for (let line = 0; line < lines; line += 1) {
-    const base = horizontal ? line * width * 4 : line * 4;
-    for (let c = 0; c < 4; c += 1) {
-      const origin = base + c;
-      let sum = 0;
-      for (let k = -radius; k <= radius; k += 1) sum += source[origin + clamp(k, 0, last) * step]!;
-      for (let i = 0; i < length; i += 1) {
-        target[origin + i * step] = sum / span;
-        sum += source[origin + Math.min(i + radius + 1, last) * step]! - source[origin + Math.max(i - radius, 0) * step]!;
-      }
     }
   }
 }
@@ -293,31 +218,18 @@ export function browserTextMeasure(): TextMeasure {
 export type RedactionPreview = { href: string; x: number; y: number; width: number; height: number };
 
 /**
- * The preview of one blur mark: `redactionGrid` run on the image's pixels
- * under `rect`, drawn one pixel per block, for an `<image>` with
- * `image-rendering: pixelated` clipped to the rect. The PNG gets the same
- * blocks. Null when there is no 2D canvas.
+ * The preview of one blur mark: `redactionGrid`'s blocks for `rect`, drawn
+ * one pixel per block, for an `<image>` with `image-rendering: pixelated`
+ * clipped to the rect. The PNG gets the same blocks. It never reads the
+ * picture. Null when there is no 2D canvas.
  */
 export function createRedactionPreview(
-  image: AnnotationImageSource,
   doc: { width: number; height: number },
   mark: Pick<BoxMark, "rect" | "seed">,
 ): RedactionPreview | null {
   const { rect } = mark;
   try {
-    const x = Math.max(0, Math.floor(rect.x));
-    const y = Math.max(0, Math.floor(rect.y));
-    const w = Math.min(doc.width, Math.ceil(rect.x + rect.width)) - x;
-    const h = Math.min(doc.height, Math.ceil(rect.y + rect.height)) - y;
-    if (w <= 0 || h <= 0) return null;
-    const source = create2dCanvas(w, h);
-    source.ctx.drawImage(image, -x, -y, doc.width, doc.height);
-    const grid = redactionGrid(
-      source.ctx.getImageData(0, 0, w, h),
-      { x: rect.x - x, y: rect.y - y, width: rect.width, height: rect.height },
-      mosaicBlockSize(doc),
-      redactionSeed(mark),
-    );
+    const grid = redactionGrid(doc, rect, mosaicBlockSize(doc), redactionSeed(mark));
     if (!grid) return null;
     const out = create2dCanvas(grid.cols, grid.rows);
     const blocks = out.ctx.createImageData(grid.cols, grid.rows);
@@ -325,8 +237,8 @@ export function createRedactionPreview(
     out.ctx.putImageData(blocks, 0, 0);
     return {
       href: out.canvas.toDataURL("image/png"),
-      x: x + grid.x,
-      y: y + grid.y,
+      x: grid.x,
+      y: grid.y,
       width: grid.cols * grid.size,
       height: grid.rows * grid.size,
     };
@@ -415,9 +327,9 @@ function drawMark(
 /**
  * Renders the picture at full natural resolution (cropped to the active crop)
  * and returns PNG base64 without the `data:` prefix. Marks draw in order; a
- * blur rect pixelates the pixels already drawn under it, so a redaction
- * destroys both the screenshot's pixels and any mark beneath it, while a mark
- * added after it stays crisp on top.
+ * blur rect overwrites the pixels already drawn under it with an opaque fill,
+ * so a redaction destroys both the screenshot's pixels and any mark beneath
+ * it, while a mark added after it stays crisp on top.
  */
 export async function flattenAnnotationsToPng(
   image: AnnotationImageSource,

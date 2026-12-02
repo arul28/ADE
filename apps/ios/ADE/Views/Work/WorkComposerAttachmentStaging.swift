@@ -270,7 +270,9 @@ func workChatPersistComposerAttachments(
       unsaved.append(attachment)
     }
   }
-  let localFiles = WorkComposerDraftAttachmentCache.write(unsaved + backups, for: key)
+  // Stage, commit, then sweep: the old revision's file outlives the commit
+  // that stops naming it, so a crash in between never strands the entry.
+  let localFiles = WorkComposerDraftAttachmentCache.stageFiles(unsaved + backups, for: key)
   WorkComposerDraftStore.saveDraft(
     text: text,
     attachments: refs,
@@ -281,6 +283,7 @@ func workChatPersistComposerAttachments(
     ordinals: WorkComposerDraftStore.AttachmentOrdinals(numbering: numbering ?? attachments),
     for: key
   )
+  WorkComposerDraftAttachmentCache.pruneUnusedFiles(keeping: localFiles, for: key)
 }
 
 /// Tracks the host upload that starts the moment an attachment becomes `.ready`,
@@ -488,6 +491,17 @@ final class WorkComposerAttachmentUploads {
     }
   }
 
+  /// Forgets `id`'s settled ref when it is the one at `path`: a restore found
+  /// that ref dead on the host and fell back to this phone's cached bytes
+  /// under the same id. Left tracked, `begin` would skip the re-upload and
+  /// the next persist would write the dead ref back. A newer upload (another
+  /// path, or still in flight) is left alone.
+  func invalidateIfMatching(id: UUID, path: String) {
+    guard let entry = entries[id], entry.settled, let ref = entry.ref, ref.path == path else { return }
+    entries[id] = nil
+    order.removeAll { $0 == id }
+  }
+
   func release(_ ids: [UUID]) {
     for id in ids {
       entries[id]?.task.cancel()
@@ -606,22 +620,22 @@ enum WorkComposerDraftAttachmentCache {
     }
   }
 
-  /// Writes the set and drops every other file under the key. A file is named
-  /// by its attachment id, the bytes' `revision` and their size, so a
-  /// re-persist of bytes already on disk (an upload landing, a tray change
-  /// elsewhere) rewrites nothing and hashes nothing, and an annotation under
-  /// the same id gets a new file. This runs on the main actor on every tray
-  /// change, so it must never read or digest the bytes it already holds: up
-  /// to 50 MB per tile.
+  /// Makes sure every file in the set is on disk and returns the records for
+  /// the draft store. Deletes nothing: the files the stored entry still names
+  /// stay until the new records are committed, then `pruneUnusedFiles` sweeps
+  /// them. Deleting first left a committed entry naming a file that was gone
+  /// whenever the app died between the two steps.
+  ///
+  /// A file is named by its attachment id, the bytes' `revision` and their
+  /// size, so a re-persist of bytes already on disk (an upload landing, a
+  /// tray change elsewhere) rewrites nothing and hashes nothing, and an
+  /// annotation under the same id gets a new file. This runs on the main
+  /// actor on every tray change, so it must never read or digest the bytes it
+  /// already holds: up to 50 MB per tile.
   @discardableResult
-  static func write(_ attachments: [WorkChatInputAttachment], for draftKey: String) -> [StoredFile] {
-    guard let directory = directory(for: draftKey) else { return [] }
-    guard !attachments.isEmpty else {
-      purge(draftKey)
-      return []
-    }
+  static func stageFiles(_ attachments: [WorkChatInputAttachment], for draftKey: String) -> [StoredFile] {
+    guard let directory = directory(for: draftKey), !attachments.isEmpty else { return [] }
     var stored: [StoredFile] = []
-    var kept = Set<String>()
     var totalBytes = 0
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -644,7 +658,6 @@ enum WorkComposerDraftAttachmentCache {
           continue
         }
       }
-      kept.insert(name)
       totalBytes += data.count
       stored.append(StoredFile(
         id: attachment.id,
@@ -655,12 +668,23 @@ enum WorkComposerDraftAttachmentCache {
         uploadFailed: attachment.isUploadFailed ? true : nil
       ))
     }
-    if let existing = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
-      for name in existing where !kept.contains(name) {
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
-      }
-    }
     return stored
+  }
+
+  /// Drops every file under the key that `kept` does not name (the whole
+  /// folder when it names none). Call only after the draft store committed
+  /// `kept`, so the stored entry never names a file this deleted.
+  static func pruneUnusedFiles(keeping kept: [StoredFile], for draftKey: String) {
+    guard let directory = directory(for: draftKey) else { return }
+    guard !kept.isEmpty else {
+      purge(draftKey)
+      return
+    }
+    let names = Set(kept.map(\.name))
+    guard let existing = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+    for name in existing where !names.contains(name) {
+      try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+    }
   }
 
   /// `<id>-r<revision>-<bytes>`. The revision changes whenever the bytes are
@@ -952,8 +976,9 @@ private struct WorkPersistedDraftAttachmentsModifier: ViewModifier {
   private func persist() {
     guard !key.isEmpty else { return }
     let ready = attachments.filter(\.isReady)
-    let files = WorkComposerDraftAttachmentCache.write(ready, for: key)
+    let files = WorkComposerDraftAttachmentCache.stageFiles(ready, for: key)
     WorkComposerDraftStore.saveAttachments([], owner: nil, localFiles: files, for: key)
+    WorkComposerDraftAttachmentCache.pruneUnusedFiles(keeping: files, for: key)
   }
 }
 

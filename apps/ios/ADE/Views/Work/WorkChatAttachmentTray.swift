@@ -871,6 +871,9 @@ struct WorkChatInputAttachmentTray: View {
   /// Set by the composer when an image or file pill is tapped. The tray opens
   /// that attachment's preview and clears the request.
   var openRequest: Binding<UUID?>? = nil
+  /// The composer's draft key. An annotation's original is recorded under it,
+  /// so only this composer's persist prunes it. Nil on the keyless composers.
+  var draftKey: String? = nil
   /// ONE presentation state, not two. Two `.sheet(item:)` modifiers on the same
   /// view are not a supported SwiftUI arrangement — whichever one loses can
   /// silently never present — and the two states are mutually exclusive anyway:
@@ -930,9 +933,19 @@ struct WorkChatInputAttachmentTray: View {
               preview = nil
             },
             onAnnotate: { annotated in
-              guard let updated = WorkImageAnnotationEdit.applying(annotated, to: attachment.id, in: attachments)
-              else { return }
+              guard attachments.contains(where: { $0.id == attachment.id }) else {
+                return "This image is no longer attached to the message."
+              }
+              guard let updated = WorkImageAnnotationEdit.applying(
+                annotated,
+                to: attachment.id,
+                in: attachments,
+                ownerKey: draftKey
+              ) else {
+                return "The marked-up image could not be prepared. Try again."
+              }
               attachments = updated
+              return nil
             },
             onRevertAnnotation: {
               guard let updated = WorkImageAnnotationEdit.reverting(attachment.id, in: attachments) else { return }
@@ -1212,8 +1225,9 @@ private struct WorkChatInputAttachmentPreview: View {
   /// An earlier annotation's original is kept for this attachment.
   let canRevertAnnotation: Bool
   let onRemove: () -> Void
-  /// The flattened picture, to replace this attachment's bytes in place.
-  let onAnnotate: (UIImage) -> Void
+  /// The flattened picture, to replace this attachment's bytes in place. Nil
+  /// on success; otherwise what went wrong, and the editor stays open.
+  let onAnnotate: (UIImage) -> String?
   let onRevertAnnotation: () -> Void
 
   @Environment(\.dismiss) private var dismiss

@@ -194,7 +194,7 @@ function MarkShape({
       const { rect } = mark;
       const preview = redactionFor(mark);
       if (!preview) {
-        return <rect data-mark-id={mark.id} x={rect.x} y={rect.y} width={rect.width} height={rect.height} fill="rgba(60,60,64,0.96)" />;
+        return <rect data-mark-id={mark.id} x={rect.x} y={rect.y} width={rect.width} height={rect.height} fill="rgb(38,42,48)" />;
       }
       return (
         <g data-mark-id={mark.id}>

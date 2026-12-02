@@ -236,9 +236,12 @@ export function ChatAttachmentPreviewModal({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape") return;
     // The annotator answers its own Escape (finish a label, leave a crop,
-    // ask before discarding marks); the popup never closes under it.
+    // ask before discarding marks); the popup never closes under it. An
+    // Escape it left alone (its code still loading, nothing marked yet) goes
+    // back to the preview.
     if (annotating) {
       event.stopPropagation();
+      stopAnnotating();
       return;
     }
     event.stopPropagation();
@@ -309,7 +312,18 @@ export function ChatAttachmentPreviewModal({
         </div>
         <div className={annotating ? "flex min-h-0 flex-1 flex-col" : "min-h-0 flex-1"}>
           {annotating && annotation ? (
-            <Suspense fallback={<Centered>Opening {title}…</Centered>}>
+            <Suspense
+              fallback={(
+                <Centered>
+                  <span className="flex flex-col items-center gap-3">
+                    <span>Opening {title}…</span>
+                    <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={stopAnnotating}>
+                      Cancel
+                    </button>
+                  </span>
+                </Centered>
+              )}
+            >
               <ImageAnnotator
                 loadImageDataUrl={loadAnnotationSource}
                 title={title}

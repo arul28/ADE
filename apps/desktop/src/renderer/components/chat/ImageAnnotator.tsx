@@ -195,11 +195,20 @@ export function ImageAnnotator({
   }, [loadAttempt]);
 
   if (source.status === "loading") {
-    return <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-fg/55">Opening {title}…</div>;
+    return (
+      <AnnotatorSourceStatus onCancel={onCancel}>
+        <div className="flex flex-col items-center gap-3 text-sm text-fg/55">
+          <span>Opening {title}…</span>
+          <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      </AnnotatorSourceStatus>
+    );
   }
   if (source.status === "error") {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+      <AnnotatorSourceStatus onCancel={onCancel}>
         <Banner
           layout="inline"
           model={{
@@ -214,7 +223,7 @@ export function ImageAnnotator({
             ],
           }}
         />
-      </div>
+      </AnnotatorSourceStatus>
     );
   }
   return (
@@ -228,6 +237,45 @@ export function ImageAnnotator({
       onRevertToOriginal={onRevertToOriginal}
       onCancel={onCancel}
     />
+  );
+}
+
+/**
+ * The annotator before its picture is open (still reading, or the read
+ * failed). Nothing is marked yet, so Escape backs out to the preview at once,
+ * never closing the dialog around it: by the key's own bubble when focus is
+ * here, else by a window listener (focus left for the dialog's edge), so a
+ * read that hangs never traps the user.
+ */
+function AnnotatorSourceStatus({ onCancel, children }: { onCancel: () => void; children: ReactNode }) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  useEffect(() => {
+    rootRef.current?.focus({ preventScroll: true });
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      onCancelRef.current();
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, []);
+  return (
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      className="flex min-h-0 flex-1 items-center justify-center p-6 outline-none"
+      data-testid="image-annotator-source"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -298,12 +346,12 @@ function AnnotatorWorkspace({
     return (mark: BoxMark): RedactionPreview | null => {
       let preview = cache.get(mark);
       if (preview === undefined) {
-        preview = createRedactionPreview(image, size, mark);
+        preview = createRedactionPreview(size, mark);
         cache.set(mark, preview);
       }
       return preview;
     };
-  }, [image, doc.width, doc.height]);
+  }, [doc.width, doc.height]);
   const dirty = canUndo(state) || hasEdits(doc);
 
   // Focus lands on the annotator so its shortcuts work straight away. A
@@ -394,6 +442,24 @@ function AnnotatorWorkspace({
   const save = async () => {
     if (busyRef.current) return;
     let current = state;
+    // A drag still under the pointer (Cmd/Ctrl+Enter before release) is part
+    // of what the user sees and is saving: a blur box mid-drag must never be
+    // left out of the PNG.
+    const gesture = gestureRef.current;
+    if (gesture) {
+      if (gesture.kind === "crop") {
+        cancelGesture();
+      } else {
+        gestureRef.current = null;
+        clearDraft();
+        const finished = finishGesture(gesture, mapping().scale);
+        if (finished) {
+          current = applyFinishedGesture(current, finished);
+          const next = current;
+          setState(() => next);
+        }
+      }
+    }
     const draft = textDraftRef.current;
     if (draft) {
       // A label still being typed is part of what the user is saving.
@@ -691,36 +757,17 @@ function AnnotatorWorkspace({
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     const m = mapping();
     clearDraft();
-    if (gesture.kind === "stroke") {
-      setState((previous) => addMark(previous, { id: createMarkId(), kind: gesture.tool, points: gesture.points, color: gesture.color, size: gesture.size }));
+    if (gesture.kind !== "crop") {
+      const finished = finishGesture(gesture, m.scale);
+      if (finished) setState((previous) => applyFinishedGesture(previous, finished));
       return;
     }
-    if (gesture.kind === "shape") {
-      const minimum = MIN_SHAPE_SCREEN_PX / m.scale;
-      if (gesture.tool === "arrow") {
-        if (Math.hypot(gesture.current.x - gesture.anchor.x, gesture.current.y - gesture.anchor.y) < minimum * 2) return;
-        setState((previous) => addMark(previous, { id: createMarkId(), kind: "arrow", from: gesture.anchor, to: gesture.current, color: gesture.color, size: gesture.size }));
-        return;
-      }
-      const rect = rectFromPoints(gesture.anchor, gesture.current);
-      if (rect.width < minimum || rect.height < minimum) return;
-      const mark: BoxMark = { id: createMarkId(), kind: gesture.tool as BoxMark["kind"], rect, color: gesture.color, size: gesture.size };
-      if (mark.kind === "blur") mark.seed = createRedactionSeed();
-      setState((previous) => addMark(previous, mark));
-      return;
-    }
-    if (gesture.kind === "erase") {
-      if (gesture.ids.size > 0) setState((previous) => eraseMarks(previous, gesture.ids));
-      return;
-    }
-    if (gesture.kind === "crop") {
-      setCropDraft((draft) => {
-        if (!draft) return draft;
-        // A click without a drag keeps the old rect instead of a sliver.
-        if (gesture.handle === "new" && (draft.width < MIN_SHAPE_SCREEN_PX / m.scale || draft.height < MIN_SHAPE_SCREEN_PX / m.scale)) return gesture.start;
-        return normalizeCrop(draft, doc);
-      });
-    }
+    setCropDraft((draft) => {
+      if (!draft) return draft;
+      // A click without a drag keeps the old rect instead of a sliver.
+      if (gesture.handle === "new" && (draft.width < MIN_SHAPE_SCREEN_PX / m.scale || draft.height < MIN_SHAPE_SCREEN_PX / m.scale)) return gesture.start;
+      return normalizeCrop(draft, doc);
+    });
   };
 
   const handlePointerCancel = () => cancelGesture();
@@ -990,6 +1037,36 @@ function AnnotatorWorkspace({
       </div>
     </div>
   );
+}
+
+type FinishedGesture = { kind: "add"; mark: AnnotationMark } | { kind: "erase"; ids: ReadonlySet<string> };
+
+/**
+ * What a drag adds (or erases) once it ends, at `scale` screen pixels per
+ * image pixel; null for a click too small to count. Ids and blur seeds are
+ * made here, once, never inside a state updater.
+ */
+function finishGesture(gesture: Exclude<Gesture, { kind: "crop" }>, scale: number): FinishedGesture | null {
+  if (gesture.kind === "stroke") {
+    return { kind: "add", mark: { id: createMarkId(), kind: gesture.tool, points: gesture.points, color: gesture.color, size: gesture.size } };
+  }
+  if (gesture.kind === "erase") {
+    return gesture.ids.size > 0 ? { kind: "erase", ids: gesture.ids } : null;
+  }
+  const minimum = MIN_SHAPE_SCREEN_PX / scale;
+  if (gesture.tool === "arrow") {
+    if (Math.hypot(gesture.current.x - gesture.anchor.x, gesture.current.y - gesture.anchor.y) < minimum * 2) return null;
+    return { kind: "add", mark: { id: createMarkId(), kind: "arrow", from: gesture.anchor, to: gesture.current, color: gesture.color, size: gesture.size } };
+  }
+  const rect = rectFromPoints(gesture.anchor, gesture.current);
+  if (rect.width < minimum || rect.height < minimum) return null;
+  const mark: BoxMark = { id: createMarkId(), kind: gesture.tool, rect, color: gesture.color, size: gesture.size };
+  if (mark.kind === "blur") mark.seed = createRedactionSeed();
+  return { kind: "add", mark };
+}
+
+function applyFinishedGesture(state: AnnotationState, finished: FinishedGesture): AnnotationState {
+  return finished.kind === "add" ? addMark(state, finished.mark) : eraseMarks(state, finished.ids);
 }
 
 function textMarkFromDraft(draft: TextDraft): AnnotationMark | null {

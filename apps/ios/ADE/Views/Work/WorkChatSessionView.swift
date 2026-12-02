@@ -4319,6 +4319,13 @@ private struct WorkChatComposerDraftInput: View {
   /// The key whose saved attachments are being brought back right now. The
   /// tray is not that draft's yet, so nothing may be persisted over it.
   @State private var restoringDraftKey: String?
+  /// Set when `unresolvedRestoreKey`'s restore brought a ref back that the
+  /// host could not answer. While the tray still matches the restored set
+  /// (`unresolvedRestoreSignature`), no autosave rewrites that stored entry:
+  /// it is the copy that still names every slot. Any change to the tray, a
+  /// send, or leaving the chat ends the hold.
+  @State private var unresolvedRestoreKey: String?
+  @State private var unresolvedRestoreSignature: String?
   @State private var stopMode: AgentChatStopMode = .stopAndClear
   @State private var stopHapticToken = 0
   @State private var activeSendMode: WorkActiveSendMode = .inline
@@ -4353,7 +4360,7 @@ private struct WorkChatComposerDraftInput: View {
       var next = inputAttachments
       next.removeAll { $0.filename == "attachment-limit" }
       if let image {
-        guard attachmentsAvailable else { return handoff.reply(.attachmentsUnavailable) }
+        guard attachmentsAvailable, !restoringThisDraft else { return handoff.reply(.attachmentsUnavailable) }
         guard next.count < workChatInputAttachmentLimit else { return handoff.reply(.attachmentLimit) }
         guard let attachment = liveInspectAttachment(image, id: attachmentId ?? UUID()) else {
           return handoff.reply(.attachmentsUnavailable)
@@ -4526,7 +4533,7 @@ private struct WorkChatComposerDraftInput: View {
   /// Whether a big text paste may become a file here: the host must take the
   /// chunked file route, and personal chats are images-only.
   private var acceptsPastedFiles: Bool {
-    canAttach
+    canAttachNow
       && attachmentsAvailable
       && !isPersonalChat
       && syncService.supportsViewerRemoteAction(workChatFileAttachmentHostAction)
@@ -4538,11 +4545,30 @@ private struct WorkChatComposerDraftInput: View {
     composerCollapsed
   }
 
+  /// This chat's saved attachments are still coming back. The field may
+  /// already show the saved text, but the tray is not the draft's yet.
+  private var restoringThisDraft: Bool {
+    restoringDraftKey != nil && restoringDraftKey == draftPersistenceKey
+  }
+
+  /// No send (or retry) while the draft restores: it would send the
+  /// half-restored tray and write that over the saved draft.
+  private var canSendNow: Bool {
+    canSend && !restoringThisDraft
+  }
+
+  /// No new attachment while the draft restores: a tile staged now would be
+  /// numbered against the empty tray, so its `[Image #k]` would collide with
+  /// the saved text's, and it could push a saved slot past the limit.
+  private var canAttachNow: Bool {
+    canAttach && !restoringThisDraft
+  }
+
   private var sendEnabled: Bool {
     workChatInputCanSend(
       text: draftState.text,
       attachments: inputAttachments,
-      baseEnabled: canSend,
+      baseEnabled: canSendNow,
       canUploadAttachments: canUploadAttachments,
       hasSendableThreadComments: hasSendableThreadComments
     )
@@ -4581,6 +4607,8 @@ private struct WorkChatComposerDraftInput: View {
     let outgoingAttachments = workChatInputReadyAttachments(inputAttachments)
     let text = workChatOutgoingText(originalText, attachmentCount: outgoingAttachments.count)
     let restoredAttachments = inputAttachments
+    // A send writes the tray it sends, so an unresolved restore's hold ends.
+    clearUnresolvedRestoreHold()
     // The text was numbered against the whole tray; text and numbering go in
     // one write so a restore after a failed send renumbers correctly.
     workChatPersistComposerAttachments(
@@ -4643,6 +4671,7 @@ private struct WorkChatComposerDraftInput: View {
         )
       }
       .buttonStyle(.plain)
+      .disabled(!canSendNow)
       .accessibilityIdentifier("Work.Chat.Composer.SendFailure")
       .accessibilityLabel(sendFailureNotice)
       .accessibilityHint("Sends this message again")
@@ -4655,7 +4684,8 @@ private struct WorkChatComposerDraftInput: View {
       compact: composerCollapsed,
       onExpand: { applyFold(.expand) },
       chatSessionId: sessionId.isEmpty ? nil : sessionId,
-      openRequest: $attachmentPreviewRequest
+      openRequest: $attachmentPreviewRequest,
+      draftKey: draftPersistenceKey.isEmpty ? nil : draftPersistenceKey
     )
   }
 
@@ -4705,7 +4735,7 @@ private struct WorkChatComposerDraftInput: View {
             controller: suggestionController,
             canCompose: canCompose,
             placeholder: composerPlaceholder,
-            acceptsPastedImages: canCompose && attachmentsAvailable,
+            acceptsPastedImages: canCompose && attachmentsAvailable && !restoringThisDraft,
             onPasteImages: { images in
               workChatInputPasteImages(images, into: $inputAttachments)
             },
@@ -4897,16 +4927,23 @@ private struct WorkChatComposerDraftInput: View {
   /// Also skipped while the tray does not hold `key`'s draft yet (before its
   /// restore ran, or while it is still running): persisting the empty tray of
   /// a freshly mounted composer would wipe the very draft about to come back.
+  /// And skipped while an unresolved restore's hold stands for `key`
+  /// (`unresolvedRestoreHolds`): the stored entry still names the slots the
+  /// host could not answer, and rewriting it from the tray would drop them.
+  ///
   /// The text goes in the same write when this composer's text is `key`'s.
   @MainActor
   private func persistDraftAttachments(for key: String) {
     guard !draftState.isSendInFlight(for: key),
           restoredDraftKey == key,
-          restoringDraftKey != key else { return }
+          restoringDraftKey != key,
+          !unresolvedRestoreHolds(for: key) else { return }
     // The one place annotation originals are dropped (besides a confirmed
-    // send): whatever is no longer staged here. Behind the same guards, so an
-    // unconfirmed send's emptied tray does not cost its images their revert.
-    WorkImageAnnotationOriginals.shared.retain(only: Set(inputAttachments.map(\.id)))
+    // send): this chat's originals whose image is no longer staged here.
+    // Behind the same guards, so an unconfirmed send's emptied tray does not
+    // cost its images their revert; scoped to `key`, so another chat's
+    // originals are never touched.
+    WorkImageAnnotationOriginals.shared.retain(only: Set(inputAttachments.map(\.id)), forOwner: key)
     workChatPersistComposerAttachments(
       inputAttachments,
       text: draftState.boundPersistenceKey == key ? draftState.text : nil,
@@ -4934,7 +4971,9 @@ private struct WorkChatComposerDraftInput: View {
       // The visible attachments belong to the chat we just left. Flush them
       // under that key and clear, exactly as `bind` does for the text. Not the
       // text: the field may already show the new chat's.
-      if !draftState.isSendInFlight(for: previousKey), restoringDraftKey != previousKey {
+      if !draftState.isSendInFlight(for: previousKey),
+         restoringDraftKey != previousKey,
+         !unresolvedRestoreHolds(for: previousKey) {
         workChatPersistComposerAttachments(inputAttachments, for: previousKey)
       }
       // Keep upload entries alive across navigation. Cancelling this local
@@ -4944,6 +4983,8 @@ private struct WorkChatComposerDraftInput: View {
       // bounded tracker drops old entries when it reaches its cap.
       inputAttachments = []
     }
+    // A hold belongs to the tray that was restored; this tray is another.
+    clearUnresolvedRestoreHold()
     restoredDraftKey = key
     guard !key.isEmpty, inputAttachments.isEmpty,
           let entry = WorkComposerDraftStore.loadEntry(key),
@@ -4979,28 +5020,69 @@ private struct WorkChatComposerDraftInput: View {
       return
     }
     guard draftPersistenceKey == key, restoredDraftKey == key else { return }
-    // Anything staged while the restore ran stays, after the restored tiles.
-    let current = inputAttachments
+    // Attaching is off while the restore runs (`canAttachNow`), so `current`
+    // is normally empty. Anything that still arrived stays, after the
+    // restored tiles; past the limit, the newest arrivals give way to the
+    // saved slots and the limit notice says so, rather than dropping either
+    // silently.
+    let current = inputAttachments.filter { !workChatInputAttachmentIsLimitNotice($0) }
     let currentIds = Set(current.map(\.id))
-    let merged = Array(
-      (restore.attachments.filter { !currentIds.contains($0.id) } + current)
-        .prefix(workChatInputAttachmentLimit)
-    )
+    let combined = restore.attachments.filter { !currentIds.contains($0.id) } + current
+    var merged = Array(combined.prefix(workChatInputAttachmentLimit))
+    if combined.count > workChatInputAttachmentLimit {
+      merged.append(WorkChatInputAttachment(
+        filename: "attachment-limit",
+        state: .failed("You can attach up to \(workChatInputAttachmentLimit) attachments at a time.")
+      ))
+    }
     // The saved text was numbered against the saved slots. If the field does
     // not hold it yet, the store's copy is renumbered and `bind` picks it up.
+    // A field that gained tiles meanwhile also holds their tokens, numbered
+    // against a different tray; renumbering by the saved numbering would move
+    // those onto saved slots, so that text is left exactly as written.
     let textIsBound = draftState.boundPersistenceKey == key
-    let renumbered = restore.renumberedText(textIsBound ? draftState.text : entry.text, against: merged)
-    if textIsBound, renumbered != draftState.text {
-      draftState.text = renumbered
+    let renumbered: String
+    if textIsBound {
+      renumbered = current.isEmpty ? restore.renumberedText(draftState.text, against: merged) : draftState.text
+      if renumbered != draftState.text {
+        draftState.text = renumbered
+      }
+    } else {
+      renumbered = restore.renumberedText(entry.text, against: merged)
     }
-    if merged.map(\.id) != current.map(\.id) {
+    if merged.map(\.id) != inputAttachments.map(\.id) {
       inputAttachments = merged
     }
     // An unresolved ref came back as a ref-only tile, so the tray still names
     // every saved slot; but the stored entry is the copy that must survive,
-    // so it is not rewritten from a restore that could not reach the host.
-    guard !restore.hasUnresolvedRefs, !draftState.isSendInFlight(for: key) else { return }
+    // so it is not rewritten from a restore that could not reach the host,
+    // now or by the autosave the new tray signature starts. The hold lasts
+    // until the tray changes.
+    if restore.hasUnresolvedRefs {
+      unresolvedRestoreKey = key
+      unresolvedRestoreSignature = workChatAttachmentSignature(merged)
+      return
+    }
+    guard !draftState.isSendInFlight(for: key) else { return }
     workChatPersistComposerAttachments(merged, text: renumbered, for: key)
+  }
+
+  /// Whether `key`'s stored entry must not be rewritten from the tray yet:
+  /// an unresolved restore for `key` is on screen and the tray is still
+  /// exactly what it brought back. The first change to the tray ends the
+  /// hold, and that change is persisted as usual.
+  @MainActor
+  private func unresolvedRestoreHolds(for key: String) -> Bool {
+    guard let holdKey = unresolvedRestoreKey, holdKey == key else { return false }
+    if workChatAttachmentSignature(inputAttachments) == unresolvedRestoreSignature { return true }
+    clearUnresolvedRestoreHold()
+    return false
+  }
+
+  @MainActor
+  private func clearUnresolvedRestoreHold() {
+    unresolvedRestoreKey = nil
+    unresolvedRestoreSignature = nil
   }
 
   @MainActor
@@ -5015,8 +5097,8 @@ private struct WorkChatComposerDraftInput: View {
       draft: $draftState.text,
       attachments: $inputAttachments,
       canCompose: canCompose && !settingsMutationInFlight,
-      canAttach: canAttach && !settingsMutationInFlight,
-      attachHint: workChatComposerAttachHint(canCompose: canCompose, canAttach: canAttach),
+      canAttach: canAttachNow && !settingsMutationInFlight,
+      attachHint: workChatComposerAttachHint(canCompose: canCompose, canAttach: canAttachNow),
       attachmentsAvailable: attachmentsAvailable,
       onDictate: { dictationCoordinator.requestStart() },
       draftsAvailable: draftsAvailable,
@@ -5190,7 +5272,7 @@ private struct WorkChatComposerDraftInput: View {
           WorkChatComposerSendButton(
             draftState: draftState,
             attachments: $inputAttachments,
-            canSend: canSend,
+            canSend: canSendNow,
             canUploadAttachments: canUploadAttachments,
             sending: sending,
             accessibilityLabelText: "Stage message",
@@ -5205,7 +5287,7 @@ private struct WorkChatComposerDraftInput: View {
       WorkChatComposerSendButton(
         draftState: draftState,
         attachments: $inputAttachments,
-        canSend: canSend,
+        canSend: canSendNow,
         canUploadAttachments: canUploadAttachments,
         sending: sending,
         hasSendableThreadComments: hasSendableThreadComments,
@@ -5220,7 +5302,7 @@ private struct WorkChatComposerDraftInput: View {
     WorkChatComposerSendButton(
       draftState: draftState,
       attachments: $inputAttachments,
-      canSend: canSend,
+      canSend: canSendNow,
       canUploadAttachments: canUploadAttachments,
       sending: sending,
       accessibilityLabelText: activeSendModeTitle(effectiveActiveSendMode),
