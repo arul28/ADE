@@ -64067,10 +64067,10 @@ export function createAgentChatService(args: {
       if (recovery?.state === "required" && recovery.supersededBySessionId && ctoRecoversContinuityInPlace(managed.session)) {
         const refresh = recoverCtoInPlace(managed);
         // Refused (the CTO is busy: a turn, an account move, background work):
-        // say why, instead of the recovery refusal below. A busy refusal is
-        // owed and runs when the work settles, so the next send gets through.
+        // Say why and ask the person to retry once the CTO is idle. Some
+        // background work finishes without a turn settling.
         if (!refresh.refreshed) {
-          throw markExpected(new Error(`${refresh.reason ?? "The CTO could not get a fresh thread yet."} Send your message again when it is done.`), "user");
+          throw markExpected(new Error(`${refresh.reason ?? "The CTO could not get a fresh thread yet."} Send your message again when the CTO is idle.`), "user");
         }
       }
       assertContinuityDispatchAllowed(managed);
@@ -82356,7 +82356,7 @@ export function createAgentChatService(args: {
    * open work and live state, and the last 40 messages. Nothing replays the
    * whole transcript.
    *
-   * Busy is not refused: the refresh is owed, and the next settled turn runs it.
+   * When busy, remember the refresh so turn settlement can try again.
    */
   const refreshCtoProviderThread = (
     managed: ManagedChatSession,
@@ -82374,7 +82374,7 @@ export function createAgentChatService(args: {
     if (ctoThreadIsBusy(managed)) {
       managed.ctoRefreshPending ??= reason;
       persistChatState(managed);
-      return { refreshed: false, reason: "The CTO is working. It gets a fresh context as soon as this turn ends.", retryable: true };
+      return { refreshed: false, reason: "The CTO needs to finish its current work before it can refresh.", retryable: true };
     }
     managed.ctoRefreshInFlight = true;
     try {
