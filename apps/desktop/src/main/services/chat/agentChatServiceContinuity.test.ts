@@ -850,8 +850,24 @@ describe("explicit provider-thread continuity recovery", () => {
     expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/resume")).toHaveLength(resumes);
   });
 
-  it("continues on a fork of a thread another process keeps holding", async () => {
+  it.each([
+    { entry: "a send", retry: false },
+    // The receipt says the chat moved to a copy, not that it got the original back.
+    { entry: "Try again", retry: true },
+  ])("continues on a fork of a thread another process keeps holding via $entry", async ({ retry }) => {
     const session = await createPersistedCodexThread();
+    if (retry) {
+      writePersistedChatState(session.id, {
+        ...readPersistedChatState(session.id),
+        continuityRecovery: {
+          state: "required",
+          reason: "unknown",
+          provider: "codex",
+          originalThreadId: "thread-1",
+          at: new Date().toISOString(),
+        },
+      });
+    }
     mockState.codexResponseOverrides.set("thread/resume", (payload) => {
       const threadId = (payload.params as { threadId?: string } | undefined)?.threadId;
       return threadId === "thread-1"
@@ -864,22 +880,33 @@ describe("explicit provider-thread continuity recovery", () => {
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const sent = service.sendMessage({ sessionId: session.id, text: "Carry on." }, { awaitDispatch: true });
+      const done = retry
+        ? service.recoverContinuity({ sessionId: session.id, mode: "retry_original" })
+        : service.sendMessage({ sessionId: session.id, text: "Carry on." }, { awaitDispatch: true });
       await vi.advanceTimersByTimeAsync(30_000);
-      await sent;
+      const result = await done;
+      if (retry) expect(result).toMatchObject({ ok: true, threadId: "thread-fork" });
     } finally {
       vi.useRealTimers();
     }
-    await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
 
     expect(mockState.codexRequestPayloads.find((payload) => payload.method === "thread/fork"))
       .toMatchObject({ params: { threadId: "thread-1" } });
-    expect(mockState.codexRequestPayloads.find((payload) => payload.method === "turn/start"))
-      .toMatchObject({ params: { threadId: "thread-fork" } });
     expect(readPersistedChatState(session.id)).toMatchObject({ threadId: "thread-fork" });
     expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
     expect(events.some((entry) => entry.event.type === "system_notice"
       && entry.event.message.includes("continued on a copy"))).toBe(true);
+    if (retry) {
+      const receipt = events.filter((entry) => entry.event.type === "system_notice"
+        && typeof entry.event.detail === "object"
+        && entry.event.detail?.kind === "continuity_recovery").at(-1)?.event as { message: string; detail?: unknown } | undefined;
+      expect(receipt?.message).not.toBe("Reconnected to the original thread.");
+      expect(receipt?.detail).toMatchObject({ state: "reconstructed", originalThreadId: "thread-1", reconstructedThreadId: "thread-fork" });
+    } else {
+      await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
+      expect(mockState.codexRequestPayloads.find((payload) => payload.method === "turn/start"))
+        .toMatchObject({ params: { threadId: "thread-fork" } });
+    }
     service.forceDisposeAll();
   });
 

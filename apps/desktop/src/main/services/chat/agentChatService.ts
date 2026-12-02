@@ -62007,16 +62007,22 @@ export function createAgentChatService(args: {
   const emitReconnectedToOriginalThread = (
     managed: ManagedChatSession,
     recovery: AgentChatContinuityRecovery,
+    /** The thread "Try again" got: a copy of the original when another process kept it (`resumeCodexThreadPastWriterLock`). */
+    resumedThreadId?: string,
   ): void => {
+    const copied = Boolean(resumedThreadId && recovery.originalThreadId && resumedThreadId !== recovery.originalThreadId);
     emitChatEvent(managed, {
       type: "system_notice",
       noticeKind: "info",
-      message: "Reconnected to the original thread.",
+      message: copied
+        ? "Continued on a copy of the original thread, which another Codex process still has open."
+        : "Reconnected to the original thread.",
       detail: {
         kind: "continuity_recovery",
         state: "reconstructed",
         reason: recovery.reason,
         originalThreadId: recovery.originalThreadId,
+        ...(copied ? { reconstructedThreadId: resumedThreadId } : {}),
         originalThreadResumed: true,
       },
     });
@@ -74024,7 +74030,7 @@ export function createAgentChatService(args: {
           runtime.canAttachResumedTurnStart = true;
           sessionService.setResumeCommand(sessionId, `chat:codex:${resumedThreadId}`);
           persistChatState(managed);
-          emitReconnectedToOriginalThread(managed, recovery);
+          emitReconnectedToOriginalThread(managed, recovery, resumedFromThreadId);
           return { ok: true, mode: args.mode, threadId: resumedThreadId };
         } catch (error) {
           const errorText = error instanceof Error ? error.message : String(error);
