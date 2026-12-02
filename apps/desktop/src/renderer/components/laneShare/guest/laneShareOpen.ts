@@ -58,27 +58,31 @@ export function laneShareOpenPlace(
 
 let openSeq = 0;
 
-type OpenToken = {
-  /** No newer share open started. */
-  newest: () => boolean;
-  /** The newest open, and the page address is the one it started on. */
-  samePage: () => boolean;
-};
+/** The router's history position: a page the person opens (or Back/Forward) moves it; a replace keeps it. */
+function historyIndex(): unknown {
+  if (typeof window === "undefined") return null;
+  const state = window.history.state as { idx?: unknown } | null;
+  return state?.idx ?? null;
+}
 
 /**
- * One share open at a time: the newest open wins. While the received list
- * loads, a page the person moves to also stops the open. A project switch
- * restores that tab's own page, so after a switch only `newest` counts; a
- * tab the person pressed meanwhile fails the repository check instead.
+ * One share open at a time: the newest open wins, and a page the person opens
+ * meanwhile stops it. A project switch restores that tab's own page with a
+ * replace, which keeps the history position, so it does not count.
  */
-function beginOpen(): OpenToken {
+function beginOpen(): () => boolean {
   const seq = ++openSeq;
-  const startHref = typeof window === "undefined" ? "" : window.location.href;
-  const newest = () => seq === openSeq;
-  return {
-    newest,
-    samePage: () => newest() && (typeof window === "undefined" || window.location.href === startHref),
-  };
+  const startIndex = historyIndex();
+  return () => seq === openSeq && historyIndex() === startIndex;
+}
+
+function bindingIsPlace(binding: OpenProjectBinding | null, place: LaneShareOpenPlace): boolean {
+  if (!binding) return false;
+  if (place.kind === "local_tab") return binding.kind === "local" && binding.rootPath === place.rootPath;
+  if (place.kind === "remote_tab") {
+    return binding.kind === "remote" && binding.targetId === place.targetId && binding.projectId === place.projectId;
+  }
+  return false;
 }
 
 /** Opens a share where it belongs (see `laneShareOpenPlace`). */
@@ -94,9 +98,10 @@ async function openLaneShareGuarded(
   entry: Pick<LaneShareReceivedEntry, "grantId" | "state" | "repoKey">,
   navigate: (path: string) => void,
   sessionId: string | null,
-  token: OpenToken,
+  stillCurrent: () => boolean,
 ): Promise<void> {
   const state = useAppStore.getState();
+  const startBindingKey = state.projectBinding?.key ?? null;
   const place = laneShareOpenPlace(entry, state);
   if (place.kind === "share_tab") {
     openLaneShareTab(entry.grantId);
@@ -107,7 +112,10 @@ async function openLaneShareGuarded(
     if (place.kind === "remote_tab") await state.switchRemoteProject(place.targetId, place.projectId);
     else if (place.kind === "local_tab") await state.switchProjectToPath(place.rootPath);
   } catch (error) {
-    if (!token.newest()) return;
+    if (!stillCurrent()) return;
+    // A tab the person pressed meanwhile stands.
+    const binding = useAppStore.getState().projectBinding;
+    if ((binding?.key ?? null) !== startBindingKey && !bindingIsPlace(binding, place)) return;
     // The tab did not open: the share's own tab still shows the lane.
     logRendererDebugEvent("lane_share.open_project_switch_failed", {
       grantId: entry.grantId,
@@ -118,10 +126,10 @@ async function openLaneShareGuarded(
     navigate(laneShareGuestPath(entry.grantId, sessionId));
     return;
   }
-  if (!token.newest()) return;
-  // A tab the person pressed meanwhile supersedes the switch without an
-  // error: that choice stands, so the open stops here.
-  if (place.kind !== "active_tab" && (!entry.repoKey || !matchesShareRepo(repoKeyOfBinding(useAppStore.getState().projectBinding), entry.repoKey))) {
+  if (!stillCurrent()) return;
+  // A tab the person pressed meanwhile (even one of the same repository)
+  // supersedes the switch without an error: that choice stands.
+  if (place.kind !== "active_tab" && !bindingIsPlace(useAppStore.getState().projectBinding, place)) {
     logRendererDebugEvent("lane_share.open_superseded", { grantId: entry.grantId, place: place.kind });
     return;
   }
@@ -144,14 +152,14 @@ export async function openLaneShareByGrantId(
   grantId: string,
   navigate: (path: string) => void,
 ): Promise<void> {
-  const token = beginOpen();
+  const stillCurrent = beginOpen();
   if (useLaneShareGuestStore.getState().received == null) {
     await loadLaneShareReceived();
-    if (!token.samePage()) return;
+    if (!stillCurrent()) return;
   }
   const known = useLaneShareGuestStore.getState().received?.find((entry) => entry.grantId === grantId) ?? null;
   if (known?.state === "active") {
-    await openLaneShareGuarded(known, navigate, null, token);
+    await openLaneShareGuarded(known, navigate, null, stillCurrent);
     return;
   }
   navigate(laneShareGuestPath(grantId));

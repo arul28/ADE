@@ -250,6 +250,9 @@ final class LaneShareStatusStore {
   private(set) var revokePending: Set<String> = []
   @ObservationIgnored private var reading: Set<String> = []
   @ObservationIgnored private var failedAt: [String: Date] = [:]
+  /// Counts the lists stored per key: a background read drops its answer
+  /// when a newer list (the sheet's, Settings') was stored while it waited.
+  @ObservationIgnored private var storeCount: [String: Int] = [:]
 
   /// One key per machine and project: a project switch never shows another project's shares.
   static func key(_ machine: ProjectCopyMachine, sync: SyncService) -> String {
@@ -271,6 +274,7 @@ final class LaneShareStatusStore {
 
   func store(_ result: LaneShareListResult, forKey key: String) {
     failedAt[key] = nil
+    storeCount[key, default: 0] += 1
     // A grant the directory lists as over (revoked, ended) has finished its revoke.
     for entry in result.shares where !entry.isLive && revokePending.contains(entry.grantId) {
       revokePending.remove(entry.grantId)
@@ -300,12 +304,15 @@ final class LaneShareStatusStore {
     if let lastFailure = failedAt[key], now.timeIntervalSince(lastFailure) < Self.staleAfter { return }
     guard !reading.contains(key), sync.supportsLaneShareList(on: machine) else { return }
     reading.insert(key)
+    let countAtStart = storeCount[key, default: 0]
     Task { @MainActor in
       defer { reading.remove(key) }
       do {
         let result = try await sync.listLaneShares(on: machine)
         // Drop the answer if the focused machine or active project switched while waiting.
         guard Self.key(machine, sync: sync) == key else { return }
+        // A newer list was stored while this read waited: keep that one.
+        guard storeCount[key, default: 0] == countAtStart else { return }
         store(result, forKey: key)
       } catch {
         failedAt[key] = Date()
