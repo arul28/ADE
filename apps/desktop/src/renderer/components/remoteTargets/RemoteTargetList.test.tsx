@@ -2209,17 +2209,16 @@ describe("RemoteTargetList", () => {
     ).toBeTruthy();
   });
 
-  // A machine installing an update reads "Updating", never "Can't reach",
-  // from any of the signals, and fails closed the moment any doubt shows.
+  // Each signal the list holds reaches the updating verdict: a machine
+  // installing an update reads "Updating", never "Can't reach", and fails
+  // closed on this computer's own doubt. Which signal wins, the time limits
+  // and the failure kinds are the resolver's (`shared/machineUpdating.test.ts`).
   it.each([
-    { name: "the machine's own announcement", hostAgoMs: 10_000, directoryAgoMs: null, failure: "unreachable", offline: false, asleep: false, shows: "Updating to 1.3.0…" },
-    { name: "the account directory's announcement", hostAgoMs: null, directoryAgoMs: 10_000, failure: "unreachable", offline: false, asleep: false, shows: "Updating to 1.3.0…" },
-    { name: "an install past the usual time", hostAgoMs: 60_000, directoryAgoMs: null, failure: "timeout", offline: false, asleep: false, shows: "Updating to 1.3.0 (taking longer than usual)…" },
-    { name: "an install past its platform's limit", hostAgoMs: 100_000, directoryAgoMs: null, failure: "unreachable", offline: false, asleep: false, shows: null },
-    { name: "a refused pairing", hostAgoMs: 10_000, directoryAgoMs: null, failure: "pairing", offline: false, asleep: false, shows: null },
-    { name: "this computer offline", hostAgoMs: 10_000, directoryAgoMs: null, failure: "unreachable", offline: true, asleep: false, shows: null },
-    { name: "sleep after the install", hostAgoMs: null, directoryAgoMs: 10_000, failure: "unreachable", offline: false, asleep: true, shows: null },
-  ])("an unreachable machine with $name reads $shows", async ({ hostAgoMs, directoryAgoMs, failure, offline, asleep, shows }) => {
+    { name: "the machine's own announcement", hostAgoMs: 10_000, directoryAgoMs: null, offline: false, asleep: false, updating: true },
+    { name: "the account directory's announcement", hostAgoMs: null, directoryAgoMs: 10_000, offline: false, asleep: false, updating: true },
+    { name: "this computer offline", hostAgoMs: 10_000, directoryAgoMs: null, offline: true, asleep: false, updating: false },
+    { name: "the directory's sleep after the install", hostAgoMs: null, directoryAgoMs: 10_000, offline: false, asleep: true, updating: false },
+  ])("an unreachable machine with $name reads updating: $updating", async ({ hostAgoMs, directoryAgoMs, offline, asleep, updating }) => {
     const now = Date.now();
     const target = {
       id: "target-updating",
@@ -2244,7 +2243,7 @@ describe("RemoteTargetList", () => {
           version: "1.2.0",
           projects: [],
           lastError: "Could not reach the machine.",
-          lastErrorInfo: { kind: "unreachable", failure, message: "Could not reach the machine." },
+          lastErrorInfo: { kind: "unreachable", failure: "unreachable", message: "Could not reach the machine." },
           lastAttemptedAt: now,
           connectedAt: null,
           hostUpdating: hostAgoMs == null ? null : { targetVersion: "1.3.0", startedAt: now - hostAgoMs, platform: "darwin" },
@@ -2267,8 +2266,8 @@ describe("RemoteTargetList", () => {
     render(<RemoteTargetList accountMachines={[directory]} accountMachinesState="ok" thisComputerOffline={offline} />);
 
     await screen.findByRole("button", { name: "Actions for Studio Mac" });
-    if (shows) {
-      expect(await screen.findByText(shows)).toBeTruthy();
+    if (updating) {
+      expect(await screen.findByText(/Updating to 1\.3\.0/)).toBeTruthy();
       expect(screen.queryByText(/Can't reach/)).toBeNull();
       expect(screen.queryByText(/Offline/)).toBeNull();
     } else {

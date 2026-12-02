@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RemoteRuntimeConnectionStatus } from "../../../shared/types";
+import type { AdeAccountStatus, RemoteRuntimeConnectionStatus } from "../../../shared/types";
+import type * as AccountOwnedCaches from "../../state/accountOwnedCaches";
 
 // The account-change drops, run by hand: a sign-out runs every registered one.
 const accountDrops = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("../../state/accountOwnedCaches", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../state/accountOwnedCaches")>()),
+  ...(await importOriginal<typeof AccountOwnedCaches>()),
   registerAccountOwnedCache: (name: string, drop: () => void) => {
     accountDrops.set(name, drop);
     return () => accountDrops.delete(name);
@@ -13,6 +14,12 @@ vi.mock("../../state/accountOwnedCaches", async (importOriginal) => ({
 }));
 
 const STORAGE_KEY = "ade.machineUpdates.inFlightAttempts.v1";
+const USER_ID = "user-a";
+
+/** Saved the way `accountScopedCopy` keeps a value: under the account it was read for. */
+function saveAttempts(value: unknown): void {
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ v: 1, userId: USER_ID, value }));
+}
 
 function storedAttempt(startedAgoMs: number, downloading = false) {
   return { message: "Studio updated — reconnecting…", pendingVersion: "1.3.0", downloading, startedAtMs: Date.now() - startedAgoMs };
@@ -37,6 +44,9 @@ async function loadStore() {
   accountDrops.clear();
   const updates = await import("./machineUpdates");
   const updating = await import("./useMachineUpdatingState");
+  // The account status answers: the copy saved for this account comes back.
+  const { publishAccountStatus } = await import("../../lib/account");
+  publishAccountStatus({ signedIn: true, userId: USER_ID } as AdeAccountStatus);
   return { ...updates, ...updating };
 }
 
@@ -51,13 +61,13 @@ describe("machine update attempts across a restart", () => {
   });
 
   it("keeps only in-flight attempts, and only an install masks a lost link", async () => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    saveAttempts({
       installing: storedAttempt(10_000),
       downloading: storedAttempt(10_000, true),
       expired: storedAttempt(6 * 60_000),
       malformed: { pendingVersion: 7, startedAtMs: "soon" },
       future: storedAttempt(-10 * 60_000),
-    }));
+    });
     const { machineUpdatesNow, machineUpdatingVerdictFor } = await loadStore();
     const { attempts } = machineUpdatesNow();
     expect(Object.keys(attempts).sort()).toEqual(["downloading", "installing"]);
@@ -77,7 +87,7 @@ describe("machine update attempts across a restart", () => {
   });
 
   it("drops the attempts, in memory and on disk, when the account changes", async () => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ installing: storedAttempt(10_000) }));
+    saveAttempts({ installing: storedAttempt(10_000) });
     const { machineUpdatesNow } = await loadStore();
     expect(Object.keys(machineUpdatesNow().attempts)).toEqual(["installing"]);
 
@@ -88,7 +98,7 @@ describe("machine update attempts across a restart", () => {
   });
 
   it("never reads or keeps attempts on the hosted web client", async () => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ installing: storedAttempt(10_000) }));
+    saveAttempts({ installing: storedAttempt(10_000) });
     (window as { __adeWebClient?: boolean }).__adeWebClient = true;
     const { machineUpdatesNow } = await loadStore();
     expect(machineUpdatesNow().attempts).toEqual({});

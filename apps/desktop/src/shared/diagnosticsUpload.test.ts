@@ -226,6 +226,29 @@ describe("uploadDiagnosticReport", () => {
 
     await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl }))
       .resolves.toEqual({ ok: false, reason: "rate_limited", httpStatus: 429 });
+
+    // A body that stalls instead: the upload's deadline still ends the read
+    // (as a real fetch's body aborts with its signal), so the caller's one
+    // upload slot is never held forever.
+    vi.useFakeTimers();
+    try {
+      const stalling = (async (_input: RequestInfo | URL, init?: RequestInit) => ({
+        status: 429,
+        ok: false,
+        text: () => new Promise<string>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      }) as unknown as Response) as unknown as typeof fetch;
+      let result: unknown = null;
+      void uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: stalling, timeoutMs: 5_000 })
+        .then((value) => { result = value; });
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(result).toBeNull();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(result).toEqual({ ok: false, reason: "rate_limited", httpStatus: 429 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("treats an unusable success body as a failure rather than inventing a reference", async () => {
