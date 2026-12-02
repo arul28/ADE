@@ -45,8 +45,22 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
   const readsBrainCopy = options.readsBrainCopy === true;
   useEffect(() => {
     if (!active) return undefined;
+    let disposed = false;
     let signedIn = false;
     let accountUserId: string | null = null;
+    let notifySignedIn: (() => void) | null = null;
+    // The status bus and the first read both land here. Only a CHANGE is
+    // worth a pull: the bus republishes the same status on every cached read.
+    // The first read may answer from the cache without publishing (a restart
+    // within its lifetime: the pop-up shown again), so its answer counts too.
+    const applyStatus = (status: { signedIn: boolean; userId?: string | null }) => {
+      if (disposed) return;
+      const nextUserId = status.signedIn ? status.userId?.trim() || null : null;
+      if (status.signedIn === signedIn && nextUserId === accountUserId) return;
+      signedIn = status.signedIn;
+      accountUserId = nextUserId;
+      notifySignedIn?.();
+    };
     // Per-device settings (Apple devices) file under this computer's sync
     // device id. It arrives asynchronously; when it does, re-run the pull so
     // those rows hydrate without waiting for the next tick.
@@ -55,6 +69,7 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
     const sync = window.ade?.sync;
     void (sync?.getLocalStatus ? sync.getLocalStatus() : sync?.getStatus?.())
       ?.then((status) => {
+        if (disposed) return;
         localDeviceId = status?.localDevice?.deviceId?.trim() || null;
         if (localDeviceId) notifyDeviceId?.();
       })
@@ -65,17 +80,14 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
       getApi: () => window.ade?.accountSettings ?? null,
       isSignedIn: () => signedIn,
       getAccountUserId: () => accountUserId,
-      subscribeSignedIn: (listener) =>
-        subscribeAccountStatus((status) => {
-          // Only a CHANGE is worth a pull. The status bus republishes the same
-          // signed-in status on every cached read, and hydrating on each of
-          // those would be a request storm carrying no new information.
-          const nextUserId = status.signedIn ? status.userId?.trim() || null : null;
-          if (status.signedIn === signedIn && nextUserId === accountUserId) return;
-          signedIn = status.signedIn;
-          accountUserId = nextUserId;
-          listener();
-        }),
+      subscribeSignedIn: (listener) => {
+        notifySignedIn = listener;
+        const unsubscribe = subscribeAccountStatus(applyStatus);
+        return () => {
+          notifySignedIn = null;
+          unsubscribe();
+        };
+      },
       getProjectRemote: () => null,
       getLocalDeviceId: () => localDeviceId,
       subscribeLocalDeviceId: (listener) => {
@@ -85,9 +97,8 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
         };
       },
     });
-    // Seeds `signedIn` through the status bus above, which is also what a later
-    // sign-in arrives on. One subscriber, one path.
-    void fetchAccountStatus().catch(() => undefined);
+    // Seeds `signedIn` through the same handler a later sign-in arrives on.
+    void fetchAccountStatus().then(applyStatus).catch(() => undefined);
     // Published so a save or a launch can await the brain's own answer instead
     // of racing the 30-second tick; see `accountSettingsFlush`.
     registerAccountSettingsSync(stop);
@@ -103,6 +114,7 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
       void compactStoredHarnessPresetLogos(rootAppStoreApi).catch(() => undefined);
     });
     return () => {
+      disposed = true;
       stopLogoCompaction();
       registerAccountSettingsSync(null);
       stop();

@@ -839,7 +839,11 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     // whether or not the window is even visible. The brain signals this
     // renderer after it persists newly pulled rows; this local-cache read stays
     // as a safety net for missed events and runtime restarts.
-    if (!mergedAccount || hasDirtyKeys()) {
+    // A page that reads the brain's copy never asks the relay to merge (the
+    // project window does): its held edits go out, and the read below stays.
+    if (options.readsBrainCopy) {
+      flushDirty();
+    } else if (!mergedAccount || hasDirtyKeys()) {
       resync();
       return;
     }

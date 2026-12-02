@@ -679,11 +679,15 @@ describe("accountSettingsSync (renderer)", () => {
     expect(api.sync).not.toHaveBeenCalled();
     expect(api.set).not.toHaveBeenCalled();
 
+    // An edit the brain refused stays held: the next tick sends it again,
+    // and still never asks the relay to merge.
+    api.set.mockResolvedValueOnce({ ok: false, unavailable: true, message: "offline" });
     state.setTheme("dusk");
     await settle();
     expect(api.set).toHaveBeenCalledWith(expect.objectContaining({ scope: "all", key: "theme", value: "dusk" }));
     timers[0]?.();
     await settle();
+    expect(api.set).toHaveBeenCalledTimes(2);
     expect(api.sync).not.toHaveBeenCalled();
     stop();
   });
