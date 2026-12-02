@@ -78,6 +78,18 @@ Storage (`apps/desktop/src/main/services/storage/`):
   `app/StoragePressureIndicator.tsx`, `settings/RecentlyDeletedSection.tsx`.
 - `apps/desktop/src/shared/types/storage.ts` — storage contracts.
 
+Memory stress (`apps/desktop/src/main/services/machineStats/`):
+
+- `memoryPressure.ts`, `hostMemorySignals.ts` — the per-OS memory-stress
+  reading (`machine_stats.getMemoryPressure`, one 15 s cache per brain).
+- `memoryHogs.ts`, `processGroups.ts` — the biggest memory users by app and
+  Close (`machine_stats.listMemoryHogs`, `machine_stats.stopProcessGroup`).
+- `apps/ade-cli/src/services/sync/machineStatsRemoteCommands.ts` — the same
+  actions for a paired phone or DAEX Web.
+- UI: `renderer/components/machineStress/` (`MachineStressHeaderButton.tsx`,
+  `MachineMemoryPanel.tsx`), `renderer/state/machineStats.ts`,
+  `renderer/webclient/adapter/machineStats.ts`.
+
 Diagnostics:
 
 - `renderer/lib/windowResponsiveness.ts` tracks stalls in the desktop window.

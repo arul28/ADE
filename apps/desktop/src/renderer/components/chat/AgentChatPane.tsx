@@ -19171,13 +19171,18 @@ export function AgentChatPane({
       // reached the computer: Stop takes them back, as their own Cancel does.
       const queue = cloudQueueRef.current;
       const open = queue.address ? queue.messages : [];
+      let allTakenBack = open.length > 0;
       for (const message of open) {
-        if (message.state !== "queued") continue;
+        if (message.state !== "queued") {
+          allTakenBack = false;
+          continue;
+        }
         await queue.cancel(message.messageId).catch((cancelError: unknown) => {
+          allTakenBack = false;
           setError(plainErrorText(cancelError, `${BRAND.NAME} couldn't take the message back.`));
         });
       }
-      if (open.length > 0 && open.every((message) => message.state === "queued")) return;
+      if (allTakenBack) return;
       // The machine has the message: stop the turn it starts. With none
       // started yet there is nothing to stop, which is not an error.
       try {

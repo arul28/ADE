@@ -1467,12 +1467,12 @@ describe("cloud idle sleep freeze", () => {
     ["a wake half an hour after the sleep, with an ask that rejects on abort", 30 * minute, "wall", 2_000, true],
   ] as const)("lifts the freeze at %s with the ask still open, once the server reads it running, and stops waiting on the ask", async (_name, asleepMs, clocks, liftWithinMs, rejectsOnAbort) => {
     let state: "running" | "sleeping" = "sleeping";
-    const asks: Array<{ reject: (error: Error) => void }> = [];
+    const asks: Array<{ reject: (error: Error) => void; signal: AbortSignal | undefined }> = [];
     const computer = idleComputer({
       readSleepState: async () => state,
       // The first ask's answer is lost to the sleep; a later one is answered.
       ask: (signal) => (asks.length > 0 ? Promise.resolve() : new Promise<void>((_resolve, reject) => {
-        asks.push({ reject });
+        asks.push({ reject, signal });
         if (rejectsOnAbort) signal?.addEventListener("abort", () => reject(new Error("This operation was aborted")));
       })),
     });
@@ -1489,6 +1489,8 @@ describe("cloud idle sleep freeze", () => {
       await idleStep;
       expect(computer.events).toContain("cloud.idle_sleep_ask_left_open");
       expect(computer.events).not.toContain("cloud.idle_sleep_failed");
+      // The dead ask's request is cancelled, so its connection is not held for minutes.
+      expect(asks[0]!.signal?.aborted).toBe(true);
       const looks = computer.looks();
       await computer.keepAwake.tick();
       expect(computer.looks()).toBe(looks + 1);

@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { MachineMemoryPressure, MemoryHogGroup } from "../../../shared/types/machineStats";
+import { getToasts } from "../app/toast/toastStore";
 import { DialogHost } from "../ui/dialog";
 import { __resetDialogRequestsForTests } from "../ui/dialog/confirm";
 import { useAppStore } from "../../state/appStore";
@@ -113,21 +114,33 @@ describe("MachineStressHeaderButton", () => {
     expect(api.stopProcessGroup).not.toHaveBeenCalled();
   });
 
-  it("closes on the machine the list was read from, even when the tab is rebound while the confirm is open", async () => {
+  // A null pin means the tab's machine. The Close goes where the list was read,
+  // never to a machine the tab was bound to while the confirm was open.
+  it.each([
+    ["a tab bound to one machine, rebound to another", true],
+    ["a tab bound to no machine, then bound to one", false],
+  ] as const)("closes only on the machine the list was read from: %s", async (_name, boundFirst) => {
     const first = nextPin();
     const second = nextPin();
-    useAppStore.setState({ projectBinding: first });
+    if (boundFirst) useAppStore.setState({ projectBinding: first });
     renderButton(null);
     fireEvent.click(await screen.findByRole("button", { name: "Memory pressure on Windows PC" }));
     const sheet = await screen.findByRole("dialog", { name: "Memory pressure on Windows PC" });
-    await waitFor(() => expect(api.listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, first));
+    await waitFor(() => expect(api.listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, boundFirst ? first : null));
     fireEvent.click(await within(sheet).findByRole("button", { name: "Close" }));
     const dialog = (await screen.findByText("Close this app?")).closest("[role='dialog'],[role='alertdialog']") as HTMLElement;
 
     act(() => useAppStore.setState({ projectBinding: second }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(api.stopProcessGroup).toHaveBeenCalledTimes(1));
-    expect(api.stopProcessGroup).toHaveBeenCalledWith({ groupKey: "user_app:chrome" }, first);
+    if (boundFirst) {
+      await waitFor(() => expect(api.stopProcessGroup).toHaveBeenCalledTimes(1));
+      expect(api.stopProcessGroup).toHaveBeenCalledWith({ groupKey: "user_app:chrome" }, first);
+    } else {
+      // The null call would now reach the newly bound machine: refused, nothing sent.
+      await waitFor(() => expect(getToasts().some((toast) => toast.title === "Nothing was closed")).toBe(true));
+      expect(api.stopProcessGroup).not.toHaveBeenCalled();
+    }
+    expect(api.stopProcessGroup).not.toHaveBeenCalledWith(expect.anything(), second);
   });
 
   it("says it couldn't load the list, never an empty one, and Retry reads again", async () => {

@@ -76,6 +76,7 @@ function scheduleChatSendStartExpiry(): void {
     if (changed) publishChatSendStarts();
     else scheduleChatSendStartExpiry();
   }, Math.max(0, soonest - Date.now()));
+  (chatSendStartTimer as { unref?: () => void }).unref?.();
 }
 
 /** A send to `sessionId` is going out now (not a steer: a steer joins a turn that already runs). */

@@ -2244,3 +2244,237 @@ final class SyncReconnectFlapTrackerTests: XCTestCase {
     XCTAssertTrue(message.contains("15 s"))
   }
 }
+
+// MARK: - machine_stats (memory pressure)
+//
+// `machine_stats.*` is not in the required phone contract: an older brain
+// never advertises it, and every path must refuse locally before the wire.
+// A Close (`machine_stats.stopProcessGroup`) ends apps on a computer, so it
+// must never sit in the offline queue and replay later.
+
+extension SyncRecoveryPolicyTests {
+  private static let memoryStatsActions: [[String: Any]] = [
+    machineMemoryPressureRemoteAction,
+    machineMemoryHogsRemoteAction,
+    machineStopProcessGroupRemoteAction,
+  ].map { action in
+    // Queueable on purpose: even a descriptor that allows queueing must not queue a Close.
+    ["action": action, "policy": ["viewerAllowed": true, "queueable": true]] as [String: Any]
+  }
+
+  private static func memoryPressurePayload(_ level: String) -> [String: Any] {
+    [
+      "at": 1_764_633_600_000.0,
+      "platform": "darwin",
+      "level": level,
+      "reasons": level == "ok" ? [String]() : ["available", "swap"],
+      "totalBytes": 68_719_476_736.0,
+      "availableBytes": level == "ok" ? 34_359_738_368.0 : 2_147_483_648.0,
+      "commitUsedBytes": NSNull(),
+      "commitLimitBytes": NSNull(),
+      "swapUsedBytes": 6_442_450_944.0,
+      "swapTotalBytes": 8_589_934_592.0,
+    ]
+  }
+
+  private static func memoryPressure(_ level: String) throws -> MachineMemoryPressure {
+    try JSONDecoder().decode(
+      MachineMemoryPressure.self,
+      from: JSONSerialization.data(withJSONObject: memoryPressurePayload(level))
+    )
+  }
+
+  /// Lets the main actor run the store's read tasks to their end.
+  @MainActor
+  private func drainMainActor() async {
+    for _ in 0..<200 { await Task.yield() }
+  }
+
+  @MainActor
+  private func makeMemoryStatsService(
+    deviceId: String,
+    features: [String: Any]
+  ) throws -> (service: SyncService, cleanup: () -> Void) {
+    // The offline queue lives in the app's defaults: start empty, put it back after.
+    let defaultsKeys = connectionDefaultsKeys + ["ade.sync.pendingOperations"]
+    let defaultsSnapshot = snapshotDefaults(keys: defaultsKeys)
+    UserDefaults.standard.removeObject(forKey: "ade.sync.pendingOperations")
+    let baseURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
+    let database = DatabaseService(baseURL: baseURL)
+    let service = SyncService(database: database)
+    service.beginOutboundEnvelopeCaptureForTesting()
+    service.configureConnectedTransportForTesting()
+    try service.applyHelloPayloadForTesting([
+      "brain": ["deviceId": deviceId, "deviceName": "Mac Studio"],
+      "features": features,
+    ])
+    let previousShared = SyncService.shared
+    SyncService.shared = service
+    return (service, { [self] in
+      SyncService.shared = previousShared
+      service.endOutboundEnvelopeCaptureForTesting()
+      service.disconnect(clearCredentials: false, suspendAutoReconnect: true)
+      self.restoreDefaults(defaultsSnapshot, keys: defaultsKeys)
+      database.close()
+      try? FileManager.default.removeItem(at: baseURL)
+    })
+  }
+
+  @MainActor
+  func testMachineCloseIsRefusedLocallyOnALegacyHost() async throws {
+    // An older brain: no compatibility block, no machine_stats.* at all.
+    let legacy = try makeMemoryStatsService(deviceId: "legacy-memory-host", features: [
+      "commandRouting": ["actions": [["action": "work.listSessions", "policy": ["viewerAllowed": true]]]],
+    ])
+    defer { legacy.cleanup() }
+    let legacyKey = try XCTUnwrap(legacy.service.focusedMachineKey)
+    XCTAssertEqual(legacy.service.hostCompatibilityMode, .limited, "The handshake degrades; it does not fail.")
+    XCTAssertFalse(legacy.service.machineSupportsMemoryStress(fleetKey: legacyKey), "No badge on a brain that never offered the read.")
+    do {
+      _ = try await legacy.service.stopMachineProcessGroup(fleetKey: legacyKey, groupKey: "app:chrome", force: false)
+      XCTFail("A Close on a brain that never advertised it must be refused on the phone.")
+    } catch {
+      XCTAssertEqual((error as NSError).userInfo["ADEErrorCode"] as? String, "unsupported_action")
+    }
+    XCTAssertEqual(legacy.service.capturedOutboundEnvelopeCountForTesting(type: "command"), 0)
+    XCTAssertTrue(legacy.service.pendingOperationsForTesting().isEmpty)
+  }
+
+  @MainActor
+  func testMachineCloseGoesLiveOnlyAndIsNeverQueuedWhileOffline() async throws {
+    let host = try makeMemoryStatsService(deviceId: "memory-host", features: [
+      "mobileCompatibility": ["mode": "full", "missingActions": [String]()],
+      "commandRouting": ["actions": Self.memoryStatsActions],
+    ])
+    defer { host.cleanup() }
+    let service = host.service
+    let key = try XCTUnwrap(service.focusedMachineKey)
+
+    // Connected: the Close goes out once, live, to this machine.
+    let live = Task { try await service.stopMachineProcessGroup(fleetKey: key, groupKey: "app:chrome", force: false) }
+    await drainMainActor()
+    let requestId = try XCTUnwrap(service.capturedOutboundRequestIdsForTesting(type: "command").last)
+    XCTAssertEqual(service.capturedCommandForTesting(requestId: requestId)?.action, machineStopProcessGroupRemoteAction)
+    service.completeCapturedRequestForTesting(requestId: requestId, result: [
+      "groupKey": "app:chrome", "displayName": "Google Chrome", "notFound": false,
+      "stoppedCount": 31, "remainingCount": 0, "stillRunning": false, "freedBytesEstimate": 8_589_934_592.0,
+      "memoryAfter": Self.memoryPressurePayload("ok"),
+    ])
+    let result = try await live.value
+    XCTAssertEqual(result.stoppedCount, 31)
+
+    // Offline: the command is still advertised, but nothing goes out and nothing is kept for later.
+    service.disconnect(clearCredentials: false, suspendAutoReconnect: true)
+    XCTAssertEqual(service.focusedMachineKey, key)
+    XCTAssertTrue(service.machineAllowsPhoneAction(machineStopProcessGroupRemoteAction, onMachine: key))
+    service.resetOutboundEnvelopeCaptureForTesting()
+    for force in [false, true] {
+      do {
+        _ = try await service.stopMachineProcessGroup(fleetKey: key, groupKey: "app:chrome", force: force)
+        XCTFail("A Close while offline must fail now, not wait in a queue.")
+      } catch {
+        XCTAssertEqual((error as NSError).code, 14)
+      }
+    }
+    XCTAssertEqual(service.capturedOutboundEnvelopeCountForTesting(type: "command"), 0)
+    XCTAssertFalse(
+      service.pendingOperationsForTesting().contains { $0.action.hasPrefix("machine_stats.") },
+      "A Close must never replay after a reconnect."
+    )
+  }
+
+  /// Another machine's memory belongs to the account: a read that started
+  /// before a sign-out or an account change never lands after it.
+  @MainActor
+  func testLateMemoryReadAfterAnAccountChangeIsDropped() async throws {
+    let account = AccountService.shared
+    try XCTSkipIf(account.identity != nil && !account.isPreviewSeeded, "The test host is signed in to a real account.")
+    func identity(_ id: String) -> AccountIdentity {
+      AccountIdentity(userId: id, displayName: "Sam Rivera", email: nil, imageURL: nil, providerLabel: "Email", providerId: "email")
+    }
+    let host = try makeMemoryStatsService(deviceId: "memory-account-host", features: [
+      "mobileCompatibility": ["mode": "full", "missingActions": [String]()],
+      "commandRouting": ["actions": Self.memoryStatsActions],
+    ])
+    defer { host.cleanup() }
+    let service = host.service
+    let key = try XCTUnwrap(service.focusedMachineKey)
+    account.seedPreviewSignedIn(identity("user_memory_a"))
+    let store = MachineMemoryStressStore.shared
+    await drainMainActor()
+
+    // A read for account A lands.
+    store.refresh(fleetKey: key)
+    await drainMainActor()
+    let first = try XCTUnwrap(service.capturedOutboundRequestIdsForTesting(type: "command").last)
+    XCTAssertEqual(service.capturedCommandForTesting(requestId: first)?.action, machineMemoryPressureRemoteAction)
+    service.completeCapturedRequestForTesting(requestId: first, result: Self.memoryPressurePayload("warn"))
+    await drainMainActor()
+    XCTAssertEqual(store.reading(key).pressure?.level, .warn)
+
+    // A second read is out when the account changes.
+    service.resetOutboundEnvelopeCaptureForTesting()
+    store.refresh(fleetKey: key)
+    await drainMainActor()
+    let late = try XCTUnwrap(service.capturedOutboundRequestIdsForTesting(type: "command").last)
+    account.seedPreviewSignedIn(identity("user_memory_b"))
+    await drainMainActor()
+    XCTAssertNil(store.reading(key).pressure, "The last account's answer goes on the change.")
+
+    service.completeCapturedRequestForTesting(requestId: late, result: Self.memoryPressurePayload("critical"))
+    await drainMainActor()
+    XCTAssertNil(store.reading(key).pressure, "A read the last account started must not land for the next one.")
+    XCTAssertFalse(store.reading(key).showsBadge)
+
+    await account.signOut()
+    await drainMainActor()
+  }
+
+  /// A resting or offline machine is never asked (a read would wake it), and
+  /// Hide holds through healthy reads until a full quiet period has passed.
+  @MainActor
+  func testRestingMachineIsNeverReadAndHideHoldsThroughEarlyHealthyReads() async throws {
+    let host = try makeMemoryStatsService(deviceId: "memory-resting-host", features: [
+      "mobileCompatibility": ["mode": "full", "missingActions": [String]()],
+      "commandRouting": ["actions": Self.memoryStatsActions],
+    ])
+    defer { host.cleanup() }
+    let service = host.service
+    let store = MachineMemoryStressStore.shared
+
+    // A DAEX Cloud computer at rest: not the focused machine, no live link.
+    let resting = "machine:resting-cloud-\(UUID().uuidString)"
+    XCTAssertFalse(service.machineMemoryStressReachable(fleetKey: resting))
+    store.refresh(fleetKey: resting)
+    let watcher = Task { await store.watch(fleetKey: resting) }
+    await drainMainActor()
+    watcher.cancel()
+    await watcher.value
+    XCTAssertEqual(service.capturedOutboundEnvelopeCountForTesting(type: "command"), 0, "Nothing may dial or wake a resting computer.")
+    XCTAssertEqual(store.reading(resting), .empty)
+
+    // The focused machine, offline: no read either, and nothing queued.
+    let focused = try XCTUnwrap(service.focusedMachineKey)
+    service.disconnect(clearCredentials: false, suspendAutoReconnect: true)
+    store.refresh(fleetKey: focused)
+    await drainMainActor()
+    XCTAssertEqual(service.capturedOutboundEnvelopeCountForTesting(type: "command"), 0)
+    XCTAssertFalse(service.pendingOperationsForTesting().contains { $0.action.hasPrefix("machine_stats.") })
+
+    // Hide: healthy reads inside the quiet period keep the badge hidden, and
+    // stress again inside it is the same incident.
+    let hidden = "machine:hide-\(UUID().uuidString)"
+    store.note(try Self.memoryPressure("critical"), fleetKey: hidden)
+    XCTAssertTrue(store.reading(hidden).showsBadge)
+    store.hide(fleetKey: hidden)
+    XCTAssertFalse(store.reading(hidden).showsBadge)
+    for level in ["ok", "ok", "warn", "ok", "critical"] {
+      store.note(try Self.memoryPressure(level), fleetKey: hidden)
+      XCTAssertTrue(store.reading(hidden).hidden, "Hidden still after a \(level) read inside the quiet period.")
+      XCTAssertFalse(store.reading(hidden).showsBadge)
+    }
+    store.showAgain(fleetKey: hidden)
+    XCTAssertTrue(store.reading(hidden).showsBadge, "Show again brings the badge back at once.")
+  }
+}

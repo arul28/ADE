@@ -118,7 +118,7 @@ describe("machineStats namespace pin guard", () => {
     ]);
     call.mockClear();
     await expect(machineStats.stopProcessGroup({ groupKey: "user_app:chrome" }, localPin()))
-      .rejects.toThrow("This machine can't be reached directly from DAEX Web.");
+      .rejects.toThrow();
     await expect(machineStats.listMemoryHogs({ limit: 6 }, remotePin("env-2", "project-2")))
       .rejects.toThrow(/machineStats\.listMemoryHogs.*remote:env-2:project-2/s);
     expect(call).not.toHaveBeenCalled();

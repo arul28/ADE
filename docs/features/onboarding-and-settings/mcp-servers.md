@@ -145,7 +145,9 @@ machine; the vault makes every computer signed in. At launch
 person set that header. When a server needs browser sign-in (detected via a
 `401` probe or a runtime auth request such as Copilot's `onMcpAuthRequest` and
 recorded account-wide in `mcp/<server>/oauth/required` keyed to its URL) or its
-stored token has expired without renewal and no hand-set header is present,
+stored token has expired without renewal, and this machine holds no hand-set
+credential header for it (`Authorization`, `Cookie`, an API key or token
+header; `isMcpAuthHeaderName`, so `X-Workspace-Id` does not count),
 DAEX withholds that server from launched chats and tracked CLIs across all
 providers instead of passing an unauthenticated URL that can trigger surprise
 browser tabs. Settings shows a **Sign in required** badge and new chats note

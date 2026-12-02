@@ -109,8 +109,10 @@ struct MachineStopProcessGroupResult: Decodable, Equatable {
   let memoryAfter: MachineMemoryPressure?
 }
 
+/// "9.4 GB", kept on one line: a wrapped summary never splits a number from its unit.
 func machineMemoryBytes(_ bytes: Double) -> String {
   ByteCountFormatter.string(fromByteCount: Int64(max(0, bytes)), countStyle: .memory)
+    .replacingOccurrences(of: " ", with: "\u{00A0}")
 }
 
 func machineMemoryProcessCount(_ count: Int) -> String {

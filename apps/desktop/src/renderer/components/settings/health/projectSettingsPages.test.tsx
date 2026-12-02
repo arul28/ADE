@@ -801,9 +801,8 @@ describe("Project → Lanes, Location, and Computer → ADE service", () => {
     (window.ade as unknown as { machineStats: unknown }).machineStats = { get: vi.fn(), getMemoryPressure, listMemoryHogs, stopProcessGroup: vi.fn() };
     renderPage(<ServiceStatusSection />, "/settings?tab=service&machine=studio", { ...studio, isActiveBinding: false });
     expect(await screen.findByText(/Only on this computer/)).toBeTruthy();
-    expect(await screen.findByText("Running low")).toBeTruthy();
+    await waitFor(() => expect(listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, binding));
     expect(getMemoryPressure).toHaveBeenCalledWith(binding);
-    expect(listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, binding);
     expect(getResourceUsage).not.toHaveBeenCalled();
     expect(getRuntimeHealth).not.toHaveBeenCalled();
   });

@@ -128,7 +128,8 @@ struct MachineMemoryPressureSheet: View {
         .frame(maxWidth: .infinity)
       }
       .background(ADEColor.pageBackground.ignoresSafeArea())
-      .navigationTitle("Memory pressure on \(label)")
+      // Short, so it never truncates beside Close; the text below names the machine.
+      .navigationTitle("Memory pressure")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
@@ -137,8 +138,25 @@ struct MachineMemoryPressureSheet: View {
         }
       }
     }
+    .modifier(MachineMemorySheetBars())
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
+  }
+}
+
+/// One close button does not earn the side bar on iPhone Duo's outer
+/// display: the sheet keeps its full width for the list.
+private struct MachineMemorySheetBars: ViewModifier {
+  func body(content: Content) -> some View {
+    #if compiler(>=6.4) && !ADE_IOS_SDK_27_0
+    if #available(iOS 27.1, *) {
+      content.toolbarVerticalBehavior(.disabled)
+    } else {
+      content
+    }
+    #else
+    content
+    #endif
   }
 }
 
@@ -264,9 +282,14 @@ struct MachineMemoryHogList: View {
   private func row(_ group: MachineMemoryHogGroup) -> some View {
     ADESettingsRow(title: group.displayName, hint: "\(group.processCountText) · \(machineMemoryBytes(group.shownBytes))") {
       if group.canStop && canClose {
-        Button(closing == group.groupKey ? "Closing…" : "Close") {
+        Button {
           outcome = nil
           confirmClose = group
+        } label: {
+          // At least 44×44 to tap, though the word is narrower.
+          Text(closing == group.groupKey ? "Closing…" : "Close")
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .font(.subheadline.weight(.semibold))
         .buttonStyle(.borderless)
@@ -352,6 +375,12 @@ struct SettingsMachineMemorySection: View {
                   value: pressure.summary,
                   tone: pressure.level == .critical ? .crit : pressure.level == .warn ? .warn : nil
                 )
+                if reading.failed {
+                  // The numbers above are from the last read (desktop's stale banner).
+                  ADESettingsActionRow(title: "Retry", symbol: "arrow.clockwise") {
+                    store.refresh(fleetKey: fleetKey)
+                  }
+                }
                 if reading.hidden {
                   ADESettingsActionRow(title: "Show the header badge again") {
                     store.showAgain(fleetKey: fleetKey)
@@ -361,7 +390,17 @@ struct SettingsMachineMemorySection: View {
               MachineMemoryHogList(fleetKey: fleetKey, machineLabel: machineMemoryLabel(machineName))
             } else {
               ADESettingsRows {
-                ADESettingsRow(reading.failed ? "Couldn't read memory." : "Reading…")
+                if reading.failed {
+                  ADESettingsRow(title: "Couldn't read memory.") {
+                    Button("Retry") { store.refresh(fleetKey: fleetKey) }
+                      .font(.subheadline.weight(.semibold))
+                      .buttonStyle(.borderless)
+                      .frame(minWidth: 44, minHeight: 44)
+                      .accessibilityIdentifier("MachineMemory.ReadRetry")
+                  }
+                } else {
+                  ADESettingsLoadingRow(title: "Reading…")
+                }
               }
             }
           }
@@ -372,7 +411,7 @@ struct SettingsMachineMemorySection: View {
   }
 
   private func hint(_ reading: MachineMemoryStressStore.Reading) -> String? {
-    if reading.pressure != nil && reading.failed { return "Couldn't refresh." }
+    if reading.pressure != nil && reading.failed { return "Couldn't refresh memory. These numbers are from the last read." }
     if reading.hidden { return "The header badge is hidden until memory recovers." }
     return nil
   }

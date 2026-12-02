@@ -24,6 +24,9 @@ and hear back when a child they started finishes. The words agents see
   parent in another scope or on another machine.
 - `apps/desktop/src/main/services/machineStats/machineStatsService.ts` — load
   stats; `renderer/components/lanes/laneMachines.ts` (`autoLaneMachine`).
+  `memoryPressure.ts` and `memoryHogs.ts` beside it — memory stress and the
+  biggest memory users; `apps/ade-cli/src/services/sync/machineStatsRemoteCommands.ts`
+  serves `machine_stats.*` to paired phones and DAEX Web.
 - `apps/desktop/src/shared/rpcLiveness.ts` — dead-link detection.
 
 ## What an agent can do
