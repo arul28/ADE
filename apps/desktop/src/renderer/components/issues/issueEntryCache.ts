@@ -23,6 +23,11 @@ export type IssueEntry<T> = {
 
 type InternalEntry<T> = IssueEntry<T> & { promise: Promise<T | null> | null; editSequence: number };
 
+/** False when the browser knows it is offline; a hover prefetch then reads nothing. */
+export function browserIsOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
 export function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
@@ -47,6 +52,18 @@ export function createIssueEntryCache<T>(options: { maxEntries: number; staleMs:
   const read = (key: string | null): IssueEntry<T> => (key ? entries.get(key) ?? empty : empty);
 
   const peek = (key: string): T | null => entries.get(key)?.issue ?? null;
+
+  /**
+   * Whether a hover prefetch should read `key`: nothing is held, or only a
+   * list row (`fetchedAt: 0`). Never while a read is in flight, and never after
+   * a failed read (a rate limit or an outage is not retried by a pointer).
+   */
+  const needsPrefetch = (key: string): boolean => {
+    const current = entries.get(key);
+    if (!current) return true;
+    if (current.promise || current.error || current.editing) return false;
+    return current.fetchedAt === 0;
+  };
 
   /**
    * Read through `fetch` unless a fresh copy is held or a read is in flight.
@@ -121,5 +138,5 @@ export function createIssueEntryCache<T>(options: { maxEntries: number; staleMs:
     }
   };
 
-  return { entries, empty, write, read, peek, load, edit };
+  return { entries, empty, write, read, peek, needsPrefetch, load, edit };
 }

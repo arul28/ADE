@@ -5,6 +5,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { CommandPalette } from "./CommandPalette";
+
+// Render counters. Every palette render reads `paletteSectionsTotal` once, and
+// every command row renders its glyph, so these count palette renders and
+// command-row renders without touching either component.
+const paletteRenders = { count: 0 };
+const glyphRenders: string[] = [];
+vi.mock("./commandPaletteSections", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./commandPaletteSections")>();
+  return {
+    ...actual,
+    paletteSectionsTotal: (...args: Parameters<typeof actual.paletteSectionsTotal>) => {
+      paletteRenders.count += 1;
+      return actual.paletteSectionsTotal(...args);
+    },
+  };
+});
+vi.mock("./commandPaletteMarks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./commandPaletteMarks")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    CommandPaletteGlyph: (props: { id: string }) => {
+      glyphRenders.push(props.id);
+      return createElement(actual.CommandPaletteGlyph, props);
+    },
+  };
+});
 import { useAppStore } from "../../state/appStore";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 
@@ -318,6 +345,74 @@ describe("CommandPalette", () => {
         name: "You already work on this repo locally",
       }),
     ).toBeNull();
+  });
+
+  describe("highlight", () => {
+    async function openFilteredTo(query: string) {
+      render(
+        <MemoryRouter initialEntries={["/start"]}>
+          <LocationProbe />
+          <CommandPalette open onOpenChange={vi.fn()} />
+        </MemoryRouter>,
+      );
+      const input = await screen.findByPlaceholderText(/./);
+      fireEvent.change(input, { target: { value: query } });
+      const rows = await waitFor(() => {
+        const found = Array.from(document.querySelectorAll<HTMLElement>("[data-cmd-item]"));
+        expect(found.length).toBeGreaterThan(2);
+        return found;
+      });
+      return { input, rows };
+    }
+    const rowIndex = (rows: HTMLElement[], title: string) => rows.findIndex((row) => row.textContent?.includes(title));
+
+    it("moves with the arrow keys without re-rendering the palette or other rows, and Enter runs the highlighted command", async () => {
+      const { input, rows } = await openFilteredTo("go to");
+      const target = rowIndex(rows, "Go to Files");
+      expect(target).toBeGreaterThan(0);
+
+      for (let step = 0; step < target; step += 1) {
+        paletteRenders.count = 0;
+        glyphRenders.length = 0;
+        fireEvent.keyDown(input, { key: "ArrowDown" });
+        expect(paletteRenders.count).toBe(0);
+        // Only the row losing the highlight and the row gaining it.
+        expect(glyphRenders).toHaveLength(2);
+      }
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/files"));
+    });
+
+    it("follows the pointer the same way, and Enter runs the hovered command", async () => {
+      const { input, rows } = await openFilteredTo("go to");
+      const target = rowIndex(rows, "Go to Work");
+      expect(target).toBeGreaterThan(0);
+
+      paletteRenders.count = 0;
+      glyphRenders.length = 0;
+      fireEvent.mouseEnter(rows[target]!);
+      expect(paletteRenders.count).toBe(0);
+      expect(glyphRenders).toHaveLength(2);
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/work"));
+    });
+
+    it("starts again at the first row when the query changes", async () => {
+      const { input, rows } = await openFilteredTo("go to");
+      const lanesRow = rowIndex(rows, "Go to Lanes");
+      expect(lanesRow).toBeGreaterThanOrEqual(0);
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+
+      // Same rows, new query: the highlight goes back to the top.
+      fireEvent.change(input, { target: { value: "go to " } });
+      for (let step = 0; step < lanesRow; step += 1) fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/lanes"));
+    });
   });
 
   describe("threads", () => {

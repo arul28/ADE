@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PendingInputRequest } from "../../../shared/types";
-import { approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { approvalDescriptionText, approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
 
 function request(providerMetadata: Record<string, unknown>): Pick<PendingInputRequest, "providerMetadata"> {
   return { providerMetadata };
@@ -45,5 +45,24 @@ describe("approvalDetailIsRedundant", () => {
     expect(approvalDetailIsRedundant(detail, "This command requires approval")).toBe(false);
     expect(approvalDetailIsRedundant(detail, null)).toBe(false);
     expect(approvalDetailIsRedundant(null, "anything")).toBe(true);
+  });
+
+  it.each([
+    // The same command, but the detail holds a character a screen would not draw.
+    ["git status\r", "Run command: git status\r"],
+    ["git status\r", "Run command: git status"],
+    ["rm -rf ./build\u202E", "Run command: rm -rf ./build"],
+    ["ls\u200B", "Run command: ls\u200B"],
+  ])("keeps a detail with hidden characters in its own box: %j", (text, description) => {
+    expect(approvalDetailIsRedundant({ text, kind: "command" }, description)).toBe(false);
+  });
+
+  it("compares the detail with the prose as shown, masked", () => {
+    const raw = "API_KEY=sk-live-0123456789abcdef npm run deploy";
+    const detail = approvalRequestDetail(request({ input: { command: raw } }));
+    expect(detail?.text).not.toContain("sk-live-0123456789abcdef");
+    // The prose quotes the raw command; masked, it shows the same text as the detail.
+    expect(approvalDetailIsRedundant(detail, `Run command: ${raw}`)).toBe(true);
+    expect(approvalDescriptionText(`Run command: ${raw}`)).not.toContain("sk-live-0123456789abcdef");
   });
 });

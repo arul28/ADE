@@ -3,7 +3,7 @@ import type { AgentChatContextAttachment, GitHubIssueTypeOption, GitHubIssueWrit
 import type { GitHubIssueTemplateSet } from "../../../shared/githubIssueTemplates";
 import { makeGitHubIssueContextAttachment } from "../../../shared/chatContextAttachments";
 import { githubIssueId, type GitHubIssueCommentLike, type GitHubIssueLike, type GitHubIssuePatch } from "../../../shared/laneGitHubIssue";
-import { createIssueEntryCache, errorMessage, type IssueEntry } from "./issueEntryCache";
+import { browserIsOnline, createIssueEntryCache, errorMessage, type IssueEntry } from "./issueEntryCache";
 import { useActiveProjectRoot } from "../../state/appStore";
 import { useActiveRepositoryReader, useActiveRepositoryTab } from "../../state/repositoryScope";
 import { cacheScopePin } from "../../lib/tabBindingKey";
@@ -205,6 +205,24 @@ export function loadGitHubIssue(
     { unavailable: "GitHub is not available here.", failed: "GitHub request failed." },
     options,
   );
+}
+
+/**
+ * Read a whole issue ahead of a click (a row rested on), under the same key
+ * and machine the viewer reads. Only when the cache holds nothing or just the
+ * list row, nothing is in flight and the last read did not fail; never with no
+ * machine online or offline. Errors stay in the entry, as a viewer read's do.
+ */
+export function prefetchGitHubIssue(
+  projectRoot: string | null,
+  owner: string,
+  repo: string,
+  number: number,
+  pin: GitHubIssuePin,
+): void {
+  if (!pin || !browserIsOnline()) return;
+  if (!entries.needsPrefetch(issueKey(projectRoot, owner, repo, number))) return;
+  void loadGitHubIssue(projectRoot, owner, repo, number, { pin });
 }
 
 export function peekGitHubIssue(projectRoot: string | null, owner: string, repo: string, number: number): GitHubIssueDetail | null {

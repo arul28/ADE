@@ -1,5 +1,6 @@
 import type { PendingInputRequest } from "../../../shared/types";
 import { redactCommandLine } from "../../../shared/secretRedaction";
+import { hasHiddenApprovalChars } from "../../../shared/approvalText";
 
 /**
  * The thing an approval is actually about, pulled out of the request.
@@ -50,14 +51,29 @@ export function approvalRequestDetail(
 }
 
 /**
- * True when the prose already contains the detail verbatim — in which case
- * repeating it below would just be the same string twice in one card.
+ * The card's prose as it is shown: masked like the command under it. A policy
+ * reason or a provider headline can quote the command, secret and all.
+ */
+export function approvalDescriptionText(description: string | null | undefined): string | null {
+  return description ? redactCommandLine(description) : null;
+}
+
+/**
+ * True when the shown prose already contains the detail verbatim — in which
+ * case repeating it below would just be the same string twice in one card.
+ *
+ * A detail that holds a character a screen would not draw (`\r`, a direction
+ * override, a zero-width space) is never redundant: the exact command keeps
+ * its own box, where each such character is named, and a match inside prose
+ * that a screen draws differently is no proof the two read alike.
  */
 export function approvalDetailIsRedundant(
   detail: ApprovalRequestDetail | null,
   description: string | null | undefined,
 ): boolean {
   if (!detail) return true;
-  if (!description) return false;
-  return description.includes(detail.text);
+  const shown = approvalDescriptionText(description);
+  if (!shown) return false;
+  if (hasHiddenApprovalChars(detail.text)) return false;
+  return shown.includes(detail.text);
 }

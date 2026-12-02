@@ -141,6 +141,22 @@ async function readHistoryPage(
     readBytes = Math.min(CHAT_EVENT_HISTORY_PAGE_MAX_BYTES, readBytes * 2);
   }
 
+  return {
+    ...parsePageSlice(slice, startOffset, sessionId),
+    startOffset,
+    hasMore: startOffset > 0,
+  };
+}
+
+/**
+ * The envelopes of `sessionId` in `slice` (whole JSONL rows that start at
+ * byte `sliceStart`), with each row's byte offset.
+ */
+function parsePageSlice(
+  slice: Buffer,
+  sliceStart: number,
+  sessionId: string,
+): Pick<TranscriptHistoryPageRead, "envelopes" | "envelopeStartOffsets"> {
   const raw = slice.toString("utf8");
   const envelopes = parseAgentChatTranscript(raw)
     .filter((entry) => entry.sessionId === sessionId);
@@ -159,7 +175,7 @@ async function readHistoryPage(
           && parsed.event
           && typeof parsed.event === "object"
         ) {
-          parsedLineOffsets.push(startOffset + lineStart);
+          parsedLineOffsets.push(sliceStart + lineStart);
         }
       } catch {
         // Keep offset discovery aligned with the transcript parser: malformed
@@ -173,13 +189,8 @@ async function readHistoryPage(
   // fallback for tests/custom parser shims whose output is not line-derived.
   const envelopeStartOffsets = parsedLineOffsets.length === envelopes.length
     ? parsedLineOffsets
-    : envelopes.map(() => startOffset);
-  return {
-    envelopes,
-    envelopeStartOffsets,
-    startOffset,
-    hasMore: startOffset > 0,
-  };
+    : envelopes.map(() => sliceStart);
+  return { envelopes, envelopeStartOffsets };
 }
 
 /**
@@ -353,26 +364,54 @@ async function readOmittedRowPage(args: {
     scan = chunkStart;
   }
 
-  const rowBytes = end - rowStart;
   const page: TranscriptHistoryPageRead = {
     envelopes: [],
     envelopeStartOffsets: [],
     startOffset: rowStart,
     hasMore: rowStart > 0,
   };
+  const standIn = await omittedRowStandIn({
+    transcriptPath,
+    sessionId,
+    rowStart,
+    rowBytes: end - rowStart,
+    parse: args.parse,
+    ...(signal ? { signal } : {}),
+  });
+  if (standIn) {
+    page.envelopes.push(standIn);
+    page.envelopeStartOffsets.push(rowStart);
+  }
+  return page;
+}
+
+/**
+ * The display-only stand-in for the oversized row `[rowStart, rowStart +
+ * rowBytes)`, or null when the row is another chat's or torn (the normal
+ * parse drops those too). See `readOmittedRowPage` for the rules.
+ */
+async function omittedRowStandIn(args: {
+  transcriptPath: string;
+  sessionId: string;
+  rowStart: number;
+  rowBytes: number;
+  parse: boolean;
+  signal?: AbortSignal;
+}): Promise<AgentChatEventEnvelope | null> {
+  const { transcriptPath, sessionId, rowStart, rowBytes, signal } = args;
   let fields: OmittedRowFields;
   if (args.parse && rowBytes <= OMITTED_ROW_PARSE_MAX_BYTES) {
     const row = await readHistoryFileRange(transcriptPath, rowStart, rowBytes, signal);
     if (row.length < rowBytes) throw new Error(HISTORY_CHANGED_DURING_READ);
     const parsed = parseOmittedRowFields(row.toString("utf8"), sessionId);
-    if (!parsed) return page;
+    if (!parsed) return null;
     fields = parsed;
   } else {
     const head = await readHistoryFileRange(transcriptPath, rowStart, 1024, signal);
     const leading = LEADING_ENVELOPE_FIELDS.exec(head.toString("utf8"));
     const rowSessionId = leading ? decodeJsonStringBody(leading[1]!) : null;
     // A row that names another chat is dropped, as a parsed one would be.
-    if (rowSessionId !== null && rowSessionId.trim() !== sessionId) return page;
+    if (rowSessionId !== null && rowSessionId.trim() !== sessionId) return null;
     // The event's type, when the row starts `"event":{"type":…` as usual, so a
     // huge tool result is not reported as a possible missing message; else
     // left unknown (treated as possibly a message).
@@ -381,7 +420,7 @@ async function readOmittedRowPage(args: {
 
   const kindLabel = fields.eventType ? OMITTED_ROW_KIND_LABELS[fields.eventType] : undefined;
   const stoodInFor = kindLabel ? ` (${kindLabel})` : "";
-  page.envelopes.push({
+  return {
     sessionId,
     timestamp: fields.timestamp ?? new Date(0).toISOString(),
     event: {
@@ -398,9 +437,7 @@ async function readOmittedRowPage(args: {
       },
     },
     ...(fields.targetKind ? { provenance: { targetKind: fields.targetKind } } : {}),
-  });
-  page.envelopeStartOffsets.push(rowStart);
-  return page;
+  };
 }
 
 const SEQUENCE_PROBE_CHUNK_BYTES = 64 * 1024;
@@ -599,6 +636,207 @@ export async function readTranscriptHistoryPageBeforeSequence(args: {
     ...page,
     envelopes: page.envelopes.filter((_, index) => keep[index]),
     envelopeStartOffsets: page.envelopeStartOffsets.filter((_, index) => keep[index]),
+  };
+}
+
+/**
+ * A page of NEWER history: the rows in `[startOffset, endOffset)`, oldest
+ * first. `startOffset` is the requested `afterOffset` (moved to the next line
+ * start when it was not on one); `endOffset` is the next request's
+ * `afterOffset`. Both are append-stable byte offsets, so a page never shifts
+ * when the chat writes more.
+ */
+export type TranscriptHistoryNewerPageRead = TranscriptHistoryPageRead & {
+  /** Byte offset just past the page's last whole row (a line start). */
+  endOffset: number;
+  /**
+   * Whole rows exist past `endOffset`. False once the read reached the end of
+   * the file: what is left there is at most one row still being written, and
+   * the live stream delivers it.
+   */
+  hasNewer: boolean;
+};
+
+/**
+ * Read one page of history NEWER than `afterOffset`: the forward twin of
+ * `readTranscriptHistoryPage`, for a client that jumped back into a chat's
+ * history and scrolls down toward the live tail.
+ *
+ * - `afterOffset >= file size` → empty page, `hasNewer: false`.
+ * - The page holds only whole rows. When the window ends inside a row, the
+ *   read grows up to the 2 MB page ceiling. A row larger than that becomes the
+ *   whole page, as its `system_notice` stand-in (see `readOmittedRowPage`).
+ * - `endOffset` is strictly greater than `afterOffset` whenever `hasNewer` is
+ *   true, so a cursor loop always ends.
+ */
+export async function readTranscriptHistoryPageAfterOffset(args: {
+  transcriptPath: string;
+  sessionId: string;
+  afterOffset: number;
+  maxBytes?: number | null;
+  signal?: AbortSignal;
+}): Promise<TranscriptHistoryNewerPageRead> {
+  const { transcriptPath, sessionId, signal } = args;
+  const afterOffset = Number.isFinite(args.afterOffset) ? Math.max(0, Math.floor(args.afterOffset)) : 0;
+  const size = await readHistoryFileSize(transcriptPath);
+  const emptyAt = (offset: number, hasNewer = false): TranscriptHistoryNewerPageRead => ({
+    envelopes: [],
+    envelopeStartOffsets: [],
+    startOffset: offset,
+    hasMore: offset > 0,
+    endOffset: offset,
+    hasNewer,
+  });
+  if (afterOffset >= size) return emptyAt(afterOffset);
+
+  const pageBytes = clampHistoryPageBytes(args.maxBytes);
+  // Read one byte before the cursor (when there is one) to tell whether the
+  // cursor sits on a line start; a stale cursor inside a row moves to the next.
+  const readStart = Math.max(0, afterOffset - 1);
+  let readBytes = pageBytes;
+  while (true) {
+    signal?.throwIfAborted();
+    const length = Math.min(size - readStart, readBytes + (afterOffset - readStart));
+    const slice = await readHistoryFileRange(transcriptPath, readStart, length, signal);
+    const reachedEnd = readStart + slice.length >= size;
+    let bodyStart = afterOffset - readStart;
+    if (afterOffset > 0 && slice[0] !== 0x0a) {
+      const newline = slice.indexOf(0x0a);
+      if (newline < 0) {
+        if (reachedEnd) return emptyAt(afterOffset);
+        if (readBytes >= CHAT_EVENT_HISTORY_PAGE_MAX_BYTES) {
+          // The cursor sits inside a row too large to page: start after it.
+          const rowEnd = await findRowEndAfter({ transcriptPath, from: readStart + slice.length, size, signal });
+          if (rowEnd == null) return emptyAt(afterOffset);
+          return await readTranscriptHistoryPageAfterOffset({ ...args, afterOffset: rowEnd });
+        }
+        readBytes = Math.min(CHAT_EVENT_HISTORY_PAGE_MAX_BYTES, readBytes * 2);
+        continue;
+      }
+      bodyStart = newline + 1;
+    }
+    const startOffset = readStart + bodyStart;
+    const lastNewline = slice.lastIndexOf(0x0a);
+    if (lastNewline >= bodyStart) {
+      const endOffset = readStart + lastNewline + 1;
+      return {
+        ...parsePageSlice(slice.subarray(bodyStart, lastNewline + 1), startOffset, sessionId),
+        startOffset,
+        hasMore: startOffset > 0,
+        endOffset,
+        hasNewer: !reachedEnd && endOffset < size,
+      };
+    }
+    // No whole row in the window. At the end of the file that is a row still
+    // being written: the live stream delivers it.
+    if (reachedEnd) return emptyAt(startOffset);
+    if (readBytes >= CHAT_EVENT_HISTORY_PAGE_MAX_BYTES) {
+      const rowEnd = await findRowEndAfter({ transcriptPath, from: readStart + slice.length, size, signal });
+      if (rowEnd == null) return emptyAt(startOffset);
+      const standIn = await omittedRowStandIn({
+        transcriptPath,
+        sessionId,
+        rowStart: startOffset,
+        rowBytes: rowEnd - startOffset,
+        parse: true,
+        ...(signal ? { signal } : {}),
+      });
+      return {
+        envelopes: standIn ? [standIn] : [],
+        envelopeStartOffsets: standIn ? [startOffset] : [],
+        startOffset,
+        hasMore: startOffset > 0,
+        endOffset: rowEnd,
+        hasNewer: rowEnd < size,
+      };
+    }
+    readBytes = Math.min(CHAT_EVENT_HISTORY_PAGE_MAX_BYTES, readBytes * 2);
+  }
+}
+
+/**
+ * The offset just past the first newline at or after `from`, read forward in
+ * bounded chunks; null when the file ends first (a row still being written).
+ */
+async function findRowEndAfter(args: {
+  transcriptPath: string;
+  from: number;
+  size: number;
+  signal?: AbortSignal;
+}): Promise<number | null> {
+  let scan = args.from;
+  while (scan < args.size) {
+    args.signal?.throwIfAborted();
+    const chunk = await readHistoryFileRange(
+      args.transcriptPath,
+      scan,
+      Math.min(OMITTED_ROW_SCAN_CHUNK_BYTES, args.size - scan),
+      args.signal,
+    );
+    if (chunk.length === 0) return null;
+    const newline = chunk.indexOf(0x0a);
+    if (newline >= 0) return scan + newline + 1;
+    scan += chunk.length;
+  }
+  return null;
+}
+
+/** A bounded slice of history around one sequence, with cursors both ways. */
+export type TranscriptHistoryWindowRead = TranscriptHistoryNewerPageRead & {
+  /**
+   * Byte offset of the first row whose sequence is at or after the requested
+   * one (the file size when no row is). The window holds the rows from about
+   * a quarter page before it to a page after it.
+   */
+  anchorOffset: number;
+};
+
+/**
+ * A window of history around `aroundSequence`, read without paging from the
+ * tail: a binary search finds the row (O(log size) bounded reads), then one
+ * page reads back from it and one page reads forward. A match deep in a chat
+ * far larger than any client's resident window is one request away.
+ *
+ * The window keeps a quarter of its bytes before the row and the rest after
+ * it: a reader steps through matches forward and reads on from each one.
+ * `startOffset`/`hasMore` continue older (`readTranscriptHistoryPage`);
+ * `endOffset`/`hasNewer` continue newer
+ * (`readTranscriptHistoryPageAfterOffset`). A sequence past the end, or a
+ * transcript with no sequences, answers with the newest page.
+ */
+export async function readTranscriptHistoryWindowAroundSequence(args: {
+  transcriptPath: string;
+  sessionId: string;
+  aroundSequence: number;
+  maxBytes?: number | null;
+  signal?: AbortSignal;
+}): Promise<TranscriptHistoryWindowRead> {
+  const pageBytes = clampHistoryPageBytes(args.maxBytes);
+  const common = {
+    transcriptPath: args.transcriptPath,
+    sessionId: args.sessionId,
+    ...(args.signal ? { signal: args.signal } : {}),
+  };
+  const sequence = Number.isFinite(args.aroundSequence) ? Math.max(1, Math.floor(args.aroundSequence)) : 1;
+  const anchorOffset = await findTranscriptOffsetForSequence({ ...common, sequence });
+  const older = await readTranscriptHistoryPage({
+    ...common,
+    beforeOffset: anchorOffset,
+    maxBytes: Math.floor(pageBytes / 4),
+  });
+  const newer = await readTranscriptHistoryPageAfterOffset({
+    ...common,
+    afterOffset: anchorOffset,
+    maxBytes: pageBytes,
+  });
+  return {
+    envelopes: [...older.envelopes, ...newer.envelopes],
+    envelopeStartOffsets: [...older.envelopeStartOffsets, ...newer.envelopeStartOffsets],
+    startOffset: anchorOffset > 0 ? older.startOffset : 0,
+    hasMore: anchorOffset > 0 && older.hasMore,
+    endOffset: newer.endOffset,
+    hasNewer: newer.hasNewer,
+    anchorOffset,
   };
 }
 

@@ -7744,6 +7744,10 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   var crossMachineHandoff: AgentChatCrossMachineHandoffRecord? = nil
   /// Batch move awaiting approval in this caller chat. Older hosts omit it.
   var crossMachineBatchApproval: AgentChatCrossMachineBatchMoveApproval? = nil
+  /// Completed model/provider moves of a DAEX chat, oldest first (desktop
+  /// `TerminalSessionSummary.modelHandoffHistory`). Drives the row's stack of
+  /// provider marks. Older hosts omit it.
+  var modelHandoffHistory: [AgentChatModelHandoffEntry]? = nil
   /// The tools this session is using (desktop `TerminalSessionSummary.toolUse`,
   /// kept by the brain that runs it). Older hosts omit it: no marks.
   var toolUse: [SessionToolUse]? = nil
@@ -7826,6 +7830,7 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.claudeTag == rhs.claudeTag,
       lhs.crossMachineHandoff == rhs.crossMachineHandoff,
       lhs.crossMachineBatchApproval == rhs.crossMachineBatchApproval,
+      lhs.modelHandoffHistory == rhs.modelHandoffHistory,
       lhs.toolUse == rhs.toolUse,
       lhs.currentTurnStartedAt == rhs.currentTurnStartedAt,
       lhs.launchRail == rhs.launchRail
@@ -7892,6 +7897,7 @@ extension TerminalSessionSummary {
     case claudeTag
     case crossMachineHandoff
     case crossMachineBatchApproval
+    case modelHandoffHistory
     case toolUse
     case currentTurnStartedAt
   }
@@ -7957,10 +7963,20 @@ extension TerminalSessionSummary {
     claudeTag = try? container.decodeIfPresent(String.self, forKey: .claudeTag)
     crossMachineHandoff = try? container.decodeIfPresent(AgentChatCrossMachineHandoffRecord.self, forKey: .crossMachineHandoff)
     crossMachineBatchApproval = try? container.decodeIfPresent(AgentChatCrossMachineBatchMoveApproval.self, forKey: .crossMachineBatchApproval)
+    // Tolerant: an entry this build cannot read drops the stack, never the row.
+    modelHandoffHistory = (try? container.decodeIfPresent([AgentChatModelHandoffEntry].self, forKey: .modelHandoffHistory)) ?? nil
     // Tolerant like the decorations above: a mark this build cannot read drops the marks, never the row.
     toolUse = try? container.decodeIfPresent([SessionToolUse].self, forKey: .toolUse)
     currentTurnStartedAt = try? container.decodeIfPresent(String.self, forKey: .currentTurnStartedAt)
   }
+}
+
+/// One completed model/provider move of a chat (desktop `AgentChatModelHandoff`).
+struct AgentChatModelHandoffEntry: Codable, Equatable {
+  var fromProvider: String
+  var toProvider: String
+  var fromModelId: String? = nil
+  var toModelId: String? = nil
 }
 
 struct GitHubPrStackMembership: Codable, Equatable {

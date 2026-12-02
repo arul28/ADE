@@ -898,8 +898,8 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run chat.getChatEventHistory --input-json '{\"sessionId\":\"chat-123\",\"maxEvents\":128}' --json",
     },
     getChatEventHistoryPage: {
-      description: "Page older raw chat events before an event-history byte offset.",
-      input: "object { sessionId: string, beforeOffset: number, maxBytes?: number } or argsList [sessionId, options]",
+      description: "Page older raw chat events before an event-history byte offset; or, with aroundSequence, a window around one event with cursors both ways; or, with afterOffset, the newer page from that offset.",
+      input: "object { sessionId: string, beforeOffset: number, maxBytes?: number, aroundSequence?: number, afterOffset?: number } or argsList [sessionId, options]",
       example: "daex actions run chat.getChatEventHistoryPage --input-json '{\"sessionId\":\"chat-123\",\"beforeOffset\":4096,\"maxBytes\":65536}' --json",
     },
     sendMessage: {

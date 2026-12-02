@@ -12,7 +12,9 @@ import {
   findTranscriptOffsetForSequence,
   omittedHistoryRowMayHoldMessage,
   readTranscriptHistoryPage,
+  readTranscriptHistoryPageAfterOffset,
   readTranscriptHistoryPageBeforeSequence,
+  readTranscriptHistoryWindowAroundSequence,
 } from "./chatTranscriptHistoryPager";
 
 const SESSION_ID = "session-pager";
@@ -579,5 +581,188 @@ describe("readTranscriptHistoryPageBeforeSequence", () => {
     const page = await readTranscriptHistoryPageBeforeSequence({ transcriptPath, sessionId: SESSION_ID, beforeSequence: 3 });
     expect(page.envelopes.every((envelope) => (envelope.sequence ?? 0) < 3)).toBe(true);
     expect(page.envelopeStartOffsets).toHaveLength(page.envelopes.length);
+  });
+});
+
+describe("anchored history window and newer pages", () => {
+  const sequenceOf = (envelope: AgentChatEventEnvelope) => envelope.sequence;
+
+  /** `count` rows of 1 KB with sequences 1..count. */
+  function writeSequencedRows(count: number, lineBytes = 1_024) {
+    const lines = Array.from({ length: count }, (_, index) =>
+      envelopeLine({ text: `row-${index + 1}`, sequence: index + 1, exactLineBytes: lineBytes }));
+    return { lines, ...writeTranscript(lines) };
+  }
+
+  /** Every sequence from the window to both ends, by the window's own cursors. */
+  async function walkBothWays(path: string, window: { startOffset: number; hasMore: boolean; endOffset: number; hasNewer: boolean; envelopes: AgentChatEventEnvelope[] }) {
+    const sequences = window.envelopes.map(sequenceOf);
+    let before = window.startOffset;
+    let more = window.hasMore;
+    while (more) {
+      const page = await readTranscriptHistoryPage({ transcriptPath: path, sessionId: SESSION_ID, beforeOffset: before });
+      expect(page.startOffset).toBeLessThan(before);
+      sequences.unshift(...page.envelopes.map(sequenceOf));
+      before = page.startOffset;
+      more = page.hasMore;
+    }
+    let after = window.endOffset;
+    let newer = window.hasNewer;
+    while (newer) {
+      const page = await readTranscriptHistoryPageAfterOffset({ transcriptPath: path, sessionId: SESSION_ID, afterOffset: after });
+      expect(page.startOffset).toBe(after);
+      expect(page.endOffset).toBeGreaterThan(after);
+      sequences.push(...page.envelopes.map(sequenceOf));
+      after = page.endOffset;
+      newer = page.hasNewer;
+    }
+    return { sequences, after };
+  }
+
+  it.each([
+    { name: "early", target: 3 },
+    { name: "middle", target: 1_000 },
+    { name: "late", target: 1_998 },
+  ])("reads a bounded window around an $name sequence, and its cursors reach both ends with no gap or overlap", async ({ target }) => {
+    const { size, lineOffsets } = writeSequencedRows(2_000);
+    const window = await readTranscriptHistoryWindowAroundSequence({
+      transcriptPath,
+      sessionId: SESSION_ID,
+      aroundSequence: target,
+    });
+    const sequences = window.envelopes.map(sequenceOf);
+    expect(sequences).toContain(target);
+    expect(window.anchorOffset).toBe(lineOffsets[target - 1]);
+    // Bounded: one quarter page back (the 64 KB minimum) and one page forward.
+    expect(window.envelopes.length).toBeLessThanOrEqual(64 + 256);
+    expect(sequences.filter((sequence) => (sequence ?? 0) < target).length).toBeLessThanOrEqual(64);
+    expect(window.startOffset).toBe(window.envelopeStartOffsets[0]);
+    expect(window.hasMore).toBe(window.startOffset > 0);
+    expect(window.hasNewer).toBe(window.endOffset < size);
+    expect(lineOffsets.includes(window.endOffset) || window.endOffset === size).toBe(true);
+
+    const walked = await walkBothWays(transcriptPath, window);
+    expect(walked.sequences).toEqual(Array.from({ length: 2_000 }, (_, index) => index + 1));
+    expect(walked.after).toBe(size);
+  });
+
+  it("answers the first and last sequences at the file's edges", async () => {
+    const { size } = writeSequencedRows(50);
+    const first = await readTranscriptHistoryWindowAroundSequence({ transcriptPath, sessionId: SESSION_ID, aroundSequence: 1 });
+    expect(first.startOffset).toBe(0);
+    expect(first.hasMore).toBe(false);
+    expect(first.envelopes.map(sequenceOf)).toEqual(Array.from({ length: 50 }, (_, index) => index + 1));
+    expect(first.endOffset).toBe(size);
+    expect(first.hasNewer).toBe(false);
+
+    const last = await readTranscriptHistoryWindowAroundSequence({ transcriptPath, sessionId: SESSION_ID, aroundSequence: 50 });
+    expect(last.envelopes.map(sequenceOf)).toContain(50);
+    expect(last.endOffset).toBe(size);
+    expect(last.hasNewer).toBe(false);
+  });
+
+  it("answers a sequence past the end, or a transcript with no sequences, with the newest page", async () => {
+    const { size } = writeSequencedRows(20);
+    const past = await readTranscriptHistoryWindowAroundSequence({ transcriptPath, sessionId: SESSION_ID, aroundSequence: 999 });
+    expect(past.anchorOffset).toBe(size);
+    expect(past.envelopes.map(sequenceOf)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+    expect(past.hasNewer).toBe(false);
+
+    writeTranscript([envelopeLine({ text: "legacy-a" }), envelopeLine({ text: "legacy-b" })]);
+    const legacy = await readTranscriptHistoryWindowAroundSequence({ transcriptPath, sessionId: SESSION_ID, aroundSequence: 1 });
+    expect(legacy.envelopes.map(eventText)).toEqual(["legacy-a", "legacy-b"]);
+    expect(legacy.hasNewer).toBe(false);
+  });
+
+  it("reads the same window from a compressed transcript", async () => {
+    writeSequencedRows(600);
+    const plain = await readTranscriptHistoryWindowAroundSequence({ transcriptPath, sessionId: SESSION_ID, aroundSequence: 300 });
+    const compressedPath = `${transcriptPath}.gz`;
+    fs.writeFileSync(compressedPath, gzipSync(fs.readFileSync(transcriptPath)));
+    fs.unlinkSync(transcriptPath);
+    const compressed = await readTranscriptHistoryWindowAroundSequence({
+      transcriptPath: compressedPath,
+      sessionId: SESSION_ID,
+      aroundSequence: 300,
+    });
+    expect(compressed).toEqual(plain);
+    const walked = await walkBothWays(compressedPath, compressed);
+    expect(walked.sequences).toEqual(Array.from({ length: 600 }, (_, index) => index + 1));
+  });
+
+  it("reaches a match at the head of a transcript larger than the 32 MB client window in one bounded read", async () => {
+    // 34 MB: 340 rows of 100 KB. Paging from the tail would need the whole file.
+    writeSequencedRows(340, 100_000);
+    const window = await readTranscriptHistoryWindowAroundSequence({ transcriptPath, sessionId: SESSION_ID, aroundSequence: 4 });
+    const sequences = window.envelopes.map(sequenceOf);
+    expect(sequences).toContain(4);
+    expect(sequences.length).toBeLessThanOrEqual(5);
+    expect(window.hasNewer).toBe(true);
+  });
+
+  it("keeps a row still being written out of a newer page, and ends there", async () => {
+    const { size, lines } = writeSequencedRows(3, 200);
+    fs.appendFileSync(transcriptPath, lines[0]!.slice(0, 50).replace(/"sequence":1/, "\"sequence\":4"));
+    const page = await readTranscriptHistoryPageAfterOffset({ transcriptPath, sessionId: SESSION_ID, afterOffset: 0 });
+    expect(page.envelopes.map(sequenceOf)).toEqual([1, 2, 3]);
+    expect(page.endOffset).toBe(size);
+    expect(page.hasNewer).toBe(false);
+
+    const atEnd = await readTranscriptHistoryPageAfterOffset({ transcriptPath, sessionId: SESSION_ID, afterOffset: size + 999 });
+    expect(atEnd.envelopes).toEqual([]);
+    expect(atEnd.hasNewer).toBe(false);
+  });
+
+  it("moves a cursor inside a row to the next row start", async () => {
+    const { lineOffsets } = writeSequencedRows(5, 300);
+    const page = await readTranscriptHistoryPageAfterOffset({
+      transcriptPath,
+      sessionId: SESSION_ID,
+      afterOffset: lineOffsets[1]! + 10,
+    });
+    expect(page.startOffset).toBe(lineOffsets[2]);
+    expect(page.envelopes.map(sequenceOf)).toEqual([3, 4, 5]);
+    expect(page.envelopeStartOffsets).toEqual(lineOffsets.slice(2));
+  });
+
+  it("steps over a row too large to page with a stand-in, and never stalls", async () => {
+    const lines = [
+      envelopeLine({ text: "r1", sequence: 1 }),
+      envelopeLine({ text: "big", sequence: 2, eventType: "tool_result", exactLineBytes: 3_000_000 }),
+      envelopeLine({ text: "r3", sequence: 3 }),
+    ];
+    const { lineOffsets, size } = writeTranscript(lines);
+    const page = await readTranscriptHistoryPageAfterOffset({
+      transcriptPath,
+      sessionId: SESSION_ID,
+      afterOffset: lineOffsets[1]!,
+      maxBytes: CHAT_EVENT_HISTORY_PAGE_MIN_BYTES,
+    });
+    expect(page.envelopes).toHaveLength(1);
+    expect(page.envelopes[0]!.event.type).toBe("system_notice");
+    expect(omittedHistoryRowMayHoldMessage(page.envelopes[0]!)).toBe(false);
+    expect(page.endOffset).toBe(lineOffsets[2]);
+    expect(page.hasNewer).toBe(true);
+    const next = await readTranscriptHistoryPageAfterOffset({ transcriptPath, sessionId: SESSION_ID, afterOffset: page.endOffset });
+    expect(next.envelopes.map(sequenceOf)).toEqual([3]);
+    expect(next.endOffset).toBe(size);
+  });
+
+  it("returns identical newer pages for the same cursor while the file is appended", async () => {
+    const { lineOffsets } = writeSequencedRows(400);
+    const first = await readTranscriptHistoryPageAfterOffset({
+      transcriptPath,
+      sessionId: SESSION_ID,
+      afterOffset: lineOffsets[10]!,
+      maxBytes: CHAT_EVENT_HISTORY_PAGE_MIN_BYTES,
+    });
+    fs.appendFileSync(transcriptPath, envelopeLine({ text: "appended-later", sequence: 401 }));
+    const again = await readTranscriptHistoryPageAfterOffset({
+      transcriptPath,
+      sessionId: SESSION_ID,
+      afterOffset: lineOffsets[10]!,
+      maxBytes: CHAT_EVENT_HISTORY_PAGE_MIN_BYTES,
+    });
+    expect(again).toEqual(first);
   });
 });

@@ -13,6 +13,48 @@ import {
   getBrowserCacheEntry,
   trimMap,
 } from "./linearIssueBrowserData";
+import { browserIsOnline } from "../../issues/issueEntryCache";
+
+/**
+ * Detail reads in flight, per browser cache and issue, shared by every
+ * Linear window on that cache: a row rested on and then clicked sends one
+ * read, not two.
+ */
+const detailReadsInFlight = new Map<string, Promise<NormalizedLinearIssue | null>>();
+/** When a detail read last failed; a rested-on row does not retry it soon. */
+const detailReadFailedAt = new Map<string, number>();
+const PREFETCH_RETRY_AFTER_MS = 60_000;
+
+function detailReadKey(cacheKey: string, issueId: string): string {
+  return `${cacheKey}\u0000${issueId}`;
+}
+
+/** Read one issue through `pin` into the browser cache; concurrent reads share one request. */
+function readIssueDetail(cacheKey: string, issueId: string, pin: OpenProjectBinding): Promise<NormalizedLinearIssue | null> {
+  const key = detailReadKey(cacheKey, issueId);
+  const pending = detailReadsInFlight.get(key);
+  if (pending) return pending;
+  const fn = window.ade?.cto?.getLinearIssue;
+  if (!fn) return Promise.resolve(null);
+  const promise = fn({ issueId }, pin)
+    .then((issue) => {
+      detailReadFailedAt.delete(key);
+      if (issue) {
+        const entry = getBrowserCacheEntry(cacheKey);
+        entry.details.set(issue.id, { issue, fetchedAt: Date.now() });
+        trimMap(entry.details, LINEAR_BROWSER_CACHE_MAX_DETAILS);
+      }
+      return issue ?? null;
+    }, (error: unknown) => {
+      detailReadFailedAt.set(key, Date.now());
+      throw error;
+    })
+    .finally(() => {
+      detailReadsInFlight.delete(key);
+    });
+  detailReadsInFlight.set(key, promise);
+  return promise;
+}
 
 type EditSnapshot = {
   list: NormalizedLinearIssue | null;
@@ -53,6 +95,8 @@ export function useLinearIssueDetails({
   const [detailIssues, setDetailIssues] = useState<Map<string, NormalizedLinearIssue>>(() => new Map());
   const [loadingRelationId, setLoadingRelationId] = useState<string | null>(null);
   const [pendingEditIds, setPendingEditIds] = useState<Set<string>>(() => new Set());
+  const pendingEditIdsRef = useRef(pendingEditIds);
+  pendingEditIdsRef.current = pendingEditIds;
   const onOpenedRef = useRef(onOpened);
   onOpenedRef.current = onOpened;
 
@@ -79,13 +123,33 @@ export function useLinearIssueDetails({
       showDetail(cached.issue);
       return cached.issue;
     }
-    const fn = window.ade?.cto?.getLinearIssue;
     const readPin = pinRef.current;
-    if (!fn || !readPin) return null;
-    const issue = await fn({ issueId }, readPin);
-    if (issue) rememberDetail(issue);
+    if (!readPin) return null;
+    const issue = await readIssueDetail(cacheKey, issueId, readPin);
+    if (issue) showDetail(issue);
     return issue;
-  }, [cacheKey, rememberDetail, showDetail]);
+  }, [cacheKey, showDetail]);
+
+  /**
+   * A row rested on: read its detail into the browser cache ahead of the
+   * click, through the reader machine, so the selection finds it there (or
+   * joins the read still in flight). Nothing when it is already held fresh,
+   * no machine is online, the browser is offline, an edit of it is in
+   * flight, or a read of it just failed. Shows nothing and never toasts; a failure is logged and the
+   * click reads again.
+   */
+  const prefetchIssueDetail = useCallback((issueId: string) => {
+    const readPin = pinRef.current;
+    // An edit in flight owns the copy; a read landing after it would be older.
+    if (!readPin || !browserIsOnline() || pendingEditIdsRef.current.has(issueId)) return;
+    const cached = getBrowserCacheEntry(cacheKey).details.get(issueId);
+    if (cached && cacheIsFresh(cached.fetchedAt)) return;
+    const failedAt = detailReadFailedAt.get(detailReadKey(cacheKey, issueId));
+    if (failedAt !== undefined && Date.now() - failedAt < PREFETCH_RETRY_AFTER_MS) return;
+    void readIssueDetail(cacheKey, issueId, readPin).catch((error: unknown) => {
+      console.debug("[linear] issue detail prefetch failed", error);
+    });
+  }, [cacheKey]);
 
   /**
    * Another project or machine: forget what this window shows. The module
@@ -234,6 +298,7 @@ export function useLinearIssueDetails({
     pendingEditIds,
     canEditIssues,
     fetchIssueDetail,
+    prefetchIssueDetail,
     resetDetails,
     refreshDetails,
     openIssueById,

@@ -21,7 +21,7 @@ import { makeJiraIssueContextAttachment } from "../../../shared/chatContextAttac
 import { jiraIssueToLaneIssue } from "../../../shared/laneJiraIssue";
 import { getProjectConfigCached } from "../../lib/projectConfigCache";
 import { useActiveProjectRoot } from "../../state/appStore";
-import { createIssueEntryCache, type IssueEntry } from "./issueEntryCache";
+import { browserIsOnline, createIssueEntryCache, type IssueEntry } from "./issueEntryCache";
 import { cacheScopePin } from "../../lib/tabBindingKey";
 import { BRAND } from "../../../shared/brand";
 
@@ -306,6 +306,22 @@ export function loadJiraIssue(
     { unavailable: `Jira is not available in this ${BRAND.NAME} window.`, failed: "Jira request failed." },
     options,
   );
+}
+
+/**
+ * Read a whole issue ahead of a click (a row rested on), under the same key
+ * and machine the viewer reads. Only when the cache holds nothing or just the
+ * list row, nothing is in flight and the last read did not fail; never with no
+ * machine online or offline. Errors stay in the entry, as a viewer read's do.
+ */
+export function prefetchJiraIssue(
+  projectRoot: string | null,
+  ref: Extract<IssueRef, { provider: "jira" }>,
+  pin: OpenProjectBinding | null,
+): void {
+  if (!pin || !browserIsOnline()) return;
+  if (!issueEntries.needsPrefetch(issueKey(projectRoot, ref.siteUrl, ref.key, pin))) return;
+  void loadJiraIssue(projectRoot, ref, { pin });
 }
 
 export function peekJiraIssue(projectRoot: string | null, ref: Extract<IssueRef, { provider: "jira" }>, pin?: OpenProjectBinding | null): JiraIssueDetail | null {

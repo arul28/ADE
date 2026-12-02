@@ -94,8 +94,19 @@ export const ChatFindLayer = memo(function ChatFindLayer({
   });
   const { open, openRef, surfaceId, openBar, closeBar, schedulePaint } = session;
   const { matches, matchesRef, partial, rowsStillFolding, recountNow } = useChatFindIndex({ source, open, queryRef });
+  /**
+   * Opened for a palette hit that named its message: the chat jumps there on
+   * its own (a window of history around it), so this opening does not page
+   * the whole chat in from the tail. A later ⌘F does.
+   */
+  const anchoredOpenRef = useRef(false);
   useEffect(() => {
-    if (open) source.requestCompleteHistory?.();
+    if (!open) return;
+    if (anchoredOpenRef.current) {
+      anchoredOpenRef.current = false;
+      return;
+    }
+    source.requestCompleteHistory?.();
   }, [open, source]);
 
   const select = useCallback((next: FindSelection | null) => {
@@ -363,16 +374,17 @@ export const ChatFindLayer = memo(function ChatFindLayer({
   useEffect(() => {
     if (!sessionId) return;
     const consume = () => {
-      const pendingQuery = takePendingChatFind(sessionId);
-      if (!pendingQuery) return;
+      const pending = takePendingChatFind(sessionId);
+      if (!pending) return;
       captureFindOpened("chat_palette_hit");
-      openWithQueryRef.current(pendingQuery, null);
+      if (pending.anchorEventSeq != null && !openRef.current) anchoredOpenRef.current = true;
+      openWithQueryRef.current(pending.query, null);
     };
     consume();
     return onPendingChatFind((target) => {
       if (target === sessionId) consume();
     });
-  }, [sessionId]);
+  }, [openRef, sessionId]);
 
   // ── Render ──
   const activeIndex = useMemo(

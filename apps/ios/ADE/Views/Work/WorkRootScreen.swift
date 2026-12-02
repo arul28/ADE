@@ -442,6 +442,12 @@ struct WorkRootListScreen: View, Equatable {
   /// passed down so a fold or unfold needs no navigation-path rewrite.
   @Environment(\.duoLayout) var duoLayout
   @State private var duoRetiringWide = false
+  /// Chats whose alerts are muted, the one copy every row reads. Observed
+  /// here once (`onReceive` below) instead of in each row, so a change to the
+  /// push service's other published state (permission, relay status,
+  /// diagnostics) never invalidates the list's rows; only a change to this
+  /// set does.
+  @State private var mutedSessionIds: Set<String> = PushNotificationService.shared.mutedSessionIdsSnapshot
   /// Deliberately NOT observed: every value the body draws from arrives in
   /// `inputs`. Imperative code (actions, reloads) reads it directly.
   let syncService: SyncService
@@ -1071,6 +1077,12 @@ struct WorkRootListScreen: View, Equatable {
       } else {
         duoCompactBody
       }
+    }
+    // `objectWillChange` fires before the write; reading on the next main
+    // run-loop turn sees the new value.
+    .onReceive(PushNotificationService.shared.objectWillChange.receive(on: RunLoop.main)) { _ in
+      let next = PushNotificationService.shared.mutedSessionIdsSnapshot
+      if next != mutedSessionIds { mutedSessionIds = next }
     }
     .onChange(of: duoLayout.isWide, initial: true) { old, wide in
       guard old, !wide else {
@@ -1910,12 +1922,18 @@ struct WorkRootListScreen: View, Equatable {
     // The chat's ⋯ is the list row's own menu (Select aside), wired to the
     // same actions, so the two can never offer different things.
     .environment(\.workSessionActionsMenu, WorkSessionActionsMenuProvider { session in
-      sessionListRow(
+      var row = sessionListRow(
         mergedSessions.first(where: { $0.id == session.id }) ?? session,
         compact: false,
         showsLaneIdentity: true,
         transitionNamespace: nil
       )
+      // Read live, not from the list's copy: the open chat observes the push
+      // service itself and rebuilds its ⋯ the moment a mute flips, which can
+      // run before the list's copy catches up.
+      row.isMuted = isChatSession(row.session)
+        && PushNotificationService.shared.isSessionMuted(row.session.id)
+      return row
     })
     .environmentObject(syncService)
     .environmentObject(dictationController)
@@ -3103,7 +3121,8 @@ struct WorkRootListScreen: View, Equatable {
       ),
       autoHandoffAvailable: syncService.autoHandoffRulesAvailable(sessionId: session.id),
       autoHandoffRuleCount: autoHandoffRuleIdsBySession[session.id]?.count,
-      onHandoff: handleSessionHandoff
+      onHandoff: handleSessionHandoff,
+      isMuted: isChatSession(session) && mutedSessionIds.contains(session.id)
     )
   }
 

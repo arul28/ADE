@@ -333,6 +333,8 @@
 		E1000000000000000000003A /* WorkReasoningCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000003A /* WorkReasoningCard.swift */; };
 		E10000000000000000CC0001 /* WorkComputerUseActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0001 /* WorkComputerUseActions.swift */; };
 		E10000000000000000CC0005 /* WorkCommandRedaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0005 /* WorkCommandRedaction.swift */; };
+		E10000000000000000F60001 /* WorkApprovalText.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000F60001 /* WorkApprovalText.swift */; };
+		E10000000000000000F60002 /* WorkMarkdownTableFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000F60002 /* WorkMarkdownTableFormatter.swift */; };
 		E10000000000000000CC0002 /* WorkComputerUseSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0002 /* WorkComputerUseSummary.swift */; };
 		E10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift */; };
 		E10000000000000000CC00F1 /* WorkComputerUseOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC00F1 /* WorkComputerUseOutput.swift */; };
@@ -419,6 +421,7 @@
 		D30000000000000000000F71 /* ChatLogStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000F61 /* ChatLogStoreTests.swift */; };
 		D30000000000000000000019 /* WorkComposerTriggerDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000009 /* WorkComposerTriggerDetectorTests.swift */; };
 		D30000000000000000000F32 /* WorkChipDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000F31 /* WorkChipDetectorTests.swift */; };
+		E30000000000000000F60003 /* WorkApprovalTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000F60003 /* WorkApprovalTextTests.swift */; };
 		D31000000000000000000019 /* WorkDraftsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3000000000000000000000A /* WorkDraftsTests.swift */; };
 		DCF01D0000000000000002 /* WorkComposerFoldStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF01D0000000000000001 /* WorkComposerFoldStateTests.swift */; };
 		D31000000000000000000F0D /* WorkToolsContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000F0D /* WorkToolsContractTests.swift */; };
@@ -918,6 +921,8 @@
 		D1000000000000000000003A /* WorkReasoningCard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkReasoningCard.swift"; path = "ADE/Views/Work/WorkReasoningCard.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC0001 /* WorkComputerUseActions.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseActions.swift"; path = "ADE/Views/Work/WorkComputerUseActions.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC0005 /* WorkCommandRedaction.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkCommandRedaction.swift"; path = "ADE/Views/Work/WorkCommandRedaction.swift"; sourceTree = "<group>"; };
+		D10000000000000000F60001 /* WorkApprovalText.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkApprovalText.swift; path = ADE/Views/Work/WorkApprovalText.swift; sourceTree = "<group>"; };
+		D10000000000000000F60002 /* WorkMarkdownTableFormatter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkMarkdownTableFormatter.swift; path = ADE/Views/Work/WorkMarkdownTableFormatter.swift; sourceTree = "<group>"; };
 		D10000000000000000CC0002 /* WorkComputerUseSummary.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseSummary.swift"; path = "ADE/Views/Work/WorkComputerUseSummary.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseSummaryAndroid.swift"; path = "ADE/Views/Work/WorkComputerUseSummaryAndroid.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC00F1 /* WorkComputerUseOutput.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseOutput.swift"; path = "ADE/Views/Work/WorkComputerUseOutput.swift"; sourceTree = "<group>"; };
@@ -1034,6 +1039,7 @@
 		D30000000000000000000F61 /* ChatLogStoreTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLogStoreTests.swift; path = ADETests/ChatLogStoreTests.swift; sourceTree = "<group>"; };
 		D30000000000000000000009 /* WorkComposerTriggerDetectorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkComposerTriggerDetectorTests.swift; path = ADETests/WorkComposerTriggerDetectorTests.swift; sourceTree = "<group>"; };
 		D30000000000000000000F31 /* WorkChipDetectorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChipDetectorTests.swift; path = ADETests/WorkChipDetectorTests.swift; sourceTree = "<group>"; };
+		D30000000000000000F60003 /* WorkApprovalTextTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkApprovalTextTests.swift; path = ADETests/WorkApprovalTextTests.swift; sourceTree = "<group>"; };
 		D3000000000000000000000A /* WorkDraftsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkDraftsTests.swift; path = ADETests/WorkDraftsTests.swift; sourceTree = "<group>"; };
 		DCF01D0000000000000001 /* WorkComposerFoldStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkComposerFoldStateTests.swift; path = ADETests/WorkComposerFoldStateTests.swift; sourceTree = "<group>"; };
 		D30000000000000000000F0D /* WorkToolsContractTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkToolsContractTests.swift; path = ADETests/WorkToolsContractTests.swift; sourceTree = "<group>"; };
@@ -1652,6 +1658,8 @@
 				D1000000000000000000003A /* WorkReasoningCard.swift */,
 				D10000000000000000CC0001 /* WorkComputerUseActions.swift */,
 				D10000000000000000CC0005 /* WorkCommandRedaction.swift */,
+				D10000000000000000F60001 /* WorkApprovalText.swift */,
+				D10000000000000000F60002 /* WorkMarkdownTableFormatter.swift */,
 				D10000000000000000CC0002 /* WorkComputerUseSummary.swift */,
 				D10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift */,
 				D10000000000000000CC00F1 /* WorkComputerUseOutput.swift */,
@@ -2157,6 +2165,7 @@
 				D30000000000000000000F62 /* ChatThreadEngineTests.swift */,
 				D30000000000000000000009 /* WorkComposerTriggerDetectorTests.swift */,
 				D30000000000000000000F31 /* WorkChipDetectorTests.swift */,
+				D30000000000000000F60003 /* WorkApprovalTextTests.swift */,
 				D3000000000000000000000A /* WorkDraftsTests.swift */,
 				DCF01D0000000000000001 /* WorkComposerFoldStateTests.swift */,
 				D30000000000000000000F0D /* WorkToolsContractTests.swift */,
@@ -2820,6 +2829,8 @@
 				E1000000000000000000003A /* WorkReasoningCard.swift in Sources */,
 				E10000000000000000CC0001 /* WorkComputerUseActions.swift in Sources */,
 				E10000000000000000CC0005 /* WorkCommandRedaction.swift in Sources */,
+				E10000000000000000F60001 /* WorkApprovalText.swift in Sources */,
+				E10000000000000000F60002 /* WorkMarkdownTableFormatter.swift in Sources */,
 				E10000000000000000CC0002 /* WorkComputerUseSummary.swift in Sources */,
 				E10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift in Sources */,
 				E10000000000000000CC00F1 /* WorkComputerUseOutput.swift in Sources */,
@@ -3043,6 +3054,7 @@
 				D30000000000000000000F72 /* ChatThreadEngineTests.swift in Sources */,
 				D30000000000000000000019 /* WorkComposerTriggerDetectorTests.swift in Sources */,
 				D30000000000000000000F32 /* WorkChipDetectorTests.swift in Sources */,
+				E30000000000000000F60003 /* WorkApprovalTextTests.swift in Sources */,
 				D31000000000000000000019 /* WorkDraftsTests.swift in Sources */,
 				DCF01D0000000000000002 /* WorkComposerFoldStateTests.swift in Sources */,
 				D31000000000000000000F0D /* WorkToolsContractTests.swift in Sources */,

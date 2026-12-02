@@ -199,6 +199,8 @@ private struct WorkSessionRowRenderSignature: Equatable {
   let title: String
   let provider: String?
   let symbolProvider: String?
+  /// The providers a handed-off chat ran on, current last; empty otherwise.
+  let providerStack: [String]
   let laneName: String
   let laneColor: String?
   /// The lane's glyph, which line 1 actually draws. Without it in the signature
@@ -372,6 +374,10 @@ private struct WorkSessionRowRenderSignature: Equatable {
     self.isProminent = row.status?.prominent ?? false
     self.statusTone = row.status?.tone
     self.model = chatSummary?.model
+    self.providerStack = workModelHandoffProviderSequence(
+      history: session.modelHandoffHistory,
+      currentProvider: chatSummary?.provider ?? session.toolType
+    )
     self.waitingOnSubagent = waitingOnSubagent
     // Same source as `workSpawnKind` in WorkSpawnNesting: the session row
     // carries the host projection, and the chat summary is a fallback when
@@ -519,12 +525,27 @@ struct WorkSessionRow: View, Equatable {
   }
 
   private var compactProviderLogo: some View {
-    WorkProviderBareLogo(
-      provider: chatSummary?.provider ?? session.toolType,
-      fallbackSymbol: sessionSymbol(session, provider: chatSummary?.provider),
-      tint: providerTintColor,
-      size: 20
-    )
+    providerMark(size: 20)
+  }
+
+  /// The row's provider mark: the one logo, or for a chat that handed off
+  /// between providers, the overlapped stack with the current one on top.
+  @ViewBuilder
+  private func providerMark(size: CGFloat) -> some View {
+    if renderSignature.providerStack.count > 1 {
+      WorkProviderLogoStack(
+        providers: renderSignature.providerStack,
+        tint: providerTintColor,
+        size: size
+      )
+    } else {
+      WorkProviderBareLogo(
+        provider: chatSummary?.provider ?? session.toolType,
+        fallbackSymbol: sessionSymbol(session, provider: chatSummary?.provider),
+        tint: providerTintColor,
+        size: size
+      )
+    }
   }
 
   private var compactBody: some View {
@@ -783,12 +804,7 @@ struct WorkSessionRow: View, Equatable {
       // this same line next to it, restating in words what the logo already says
       // — and between them, the model label and the lane chip, they left the
       // preview truncating mid-word.
-      WorkProviderBareLogo(
-        provider: chatSummary?.provider ?? session.toolType,
-        fallbackSymbol: sessionSymbol(session, provider: chatSummary?.provider),
-        tint: providerTintColor,
-        size: 18
-      )
+      providerMark(size: 18)
       .opacity(0.75)
       .fixedSize()
       .adeMatchedGeometry(id: isSelectedTransitionSource ? "work-icon-\(session.id)" : nil, in: transitionNamespace)

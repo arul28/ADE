@@ -2652,7 +2652,10 @@ extension View {
     reaction: WorkAssistantReactionInfo? = nil,
     onReact: (@MainActor (String) -> Void)? = nil
   ) -> some View {
-    adeContextMenu {
+    // A table block's copy items join this menu (`WorkMessageTextMenuItems`),
+    // so the table puts no second menu over the reply's.
+    environment(\.workMarkdownTableCopyInHostMenu, block.map(workMarkdownBlockIsTable) ?? false)
+    .adeContextMenu {
       // The CTO thread: the long press that copies also reacts.
       if let onReact {
         WorkAssistantReactionPicker(current: reaction?.emoji, onPick: onReact)

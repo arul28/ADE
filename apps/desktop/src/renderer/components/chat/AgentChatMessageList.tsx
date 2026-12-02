@@ -6618,6 +6618,8 @@ type PendingFoldAnchor = {
 
 type PendingChatEventAnchor = {
   event: number;
+  /** The owner was asked for a window around the event (`onJumpToHistoryEvent`); asked once. */
+  jumpRequested: boolean;
   loadRequests: number;
   waitingForOlderHistory: boolean;
   sawOlderHistoryLoading: boolean;
@@ -6720,6 +6722,11 @@ function AgentChatMessageListMain({
   autoFillOlderHistory = true,
   onRetryOlderHistory,
   onReturnToLatest,
+  hasNewerHistory = false,
+  loadingNewerHistory = false,
+  newerHistoryError = null,
+  onLoadNewerHistory,
+  onJumpToHistoryEvent,
   scrollToRowKeyRequest,
   unreadSince = null,
   scrollToPromptHistoryRequest,
@@ -6863,6 +6870,29 @@ function AgentChatMessageListMain({
   onRetryOlderHistory?: () => void;
   /** Called when a detached historical window returns to the live transcript tail. */
   onReturnToLatest?: () => void;
+  /**
+   * The rows end before the live tail: the window was detached to show older
+   * history (a jump to an old event), and newer pages lie below it. Reaching
+   * the bottom pages them in (`onLoadNewerHistory`) instead of following the
+   * tail; "Jump to latest" still goes straight to the tail.
+   */
+  hasNewerHistory?: boolean;
+  /** True while a newer page is being fetched. */
+  loadingNewerHistory?: boolean;
+  /** Retryable error from the most recent newer-history request. */
+  newerHistoryError?: string | null;
+  /**
+   * Called when the reader nears the bottom of a window with newer history.
+   * `fill`: find asked for the whole chat; the owner refuses a page that would
+   * drop rows from the window's top to stay under the resident cap.
+   */
+  onLoadNewerHistory?: (options?: { fill?: boolean }) => void;
+  /**
+   * Go to the event with this sequence when the rows lack it: the owner reads
+   * a window around it in one request instead of paging back from the tail.
+   * Without it, an anchored jump pages older history until the event shows.
+   */
+  onJumpToHistoryEvent?: (eventSeq: number) => void;
   /** Imperative jump to a row key: reveals the folds hiding it, then scrolls to it. */
   scrollToRowKeyRequest?: { key: string; requestId: number } | null;
   /**
@@ -7135,6 +7165,37 @@ function AgentChatMessageListMain({
     loadingOlderHistoryRef.current = loadingOlderHistory;
     olderHistoryErrorRef.current = olderHistoryError;
   }, [onLoadOlderHistory, hasOlderHistory, loadingOlderHistory, olderHistoryError]);
+  // The same for newer pages below a detached window. Written during render:
+  // the layout effects below read them in the commit that detached the window.
+  const hasNewerHistoryRef = useRef(hasNewerHistory);
+  hasNewerHistoryRef.current = hasNewerHistory;
+  const newerHistoryBlockedRef = useRef(false);
+  newerHistoryBlockedRef.current = loadingNewerHistory || Boolean(newerHistoryError);
+  const onLoadNewerHistoryRef = useRef(onLoadNewerHistory);
+  onLoadNewerHistoryRef.current = onLoadNewerHistory;
+  // A window that ends before the live tail has no bottom to follow. Let go
+  // before the bottom-pin effects below run in the commit that detached it,
+  // so they do not pull the reader to the window's end.
+  useLayoutEffect(() => {
+    if (!hasNewerHistory || !stickToBottomRef.current) return;
+    stickToBottomRef.current = false;
+    setStickToBottom(false);
+  }, [hasNewerHistory]);
+  /** Find asked for the whole chat while the window was detached: page newer wherever the reader is. */
+  const newerFillArmedRef = useRef(false);
+  if (!hasNewerHistory) newerFillArmedRef.current = false;
+  /**
+   * Page newer history in once the reader is within two viewports of the
+   * window's end, or anywhere while find fills the chat (a fill page never
+   * drops rows from the window's top; the reader's own page may).
+   */
+  const maybeRequestNewerHistory = useCallback((el: HTMLDivElement | null) => {
+    if (!hasNewerHistoryRef.current || newerHistoryBlockedRef.current) return;
+    const nearEnd = el != null
+      && el.scrollHeight - el.scrollTop - el.clientHeight <= resolveOlderHistoryPrefetchTriggerPx(el.clientHeight);
+    if (nearEnd) onLoadNewerHistoryRef.current?.();
+    else if (newerFillArmedRef.current) onLoadNewerHistoryRef.current?.({ fill: true });
+  }, []);
 
   /**
    * Ask for the next older page when the reader is within the prefetch runway.
@@ -7263,6 +7324,13 @@ function AgentChatMessageListMain({
     if (root.scrollTop > resolveOlderHistoryPrefetchTriggerPx(root.clientHeight)) return;
     maybeRequestOlderHistory(root.scrollTop, eventsHeadRef.current === olderLoadStartHeadRef.current ? "walk" : "auto");
   }, [loadingOlderHistory, hasOlderHistory, olderHistoryError, maybeRequestOlderHistory]);
+
+  // Newer pages chain while the reader waits within the runway at the window's
+  // end: when one lands, when the window detaches, or after a retry clears.
+  useEffect(() => {
+    if (!hasNewerHistory || loadingNewerHistory || newerHistoryError) return;
+    maybeRequestNewerHistory(scrollRef.current);
+  }, [hasNewerHistory, loadingNewerHistory, newerHistoryError, maybeRequestNewerHistory, events]);
 
   // Backfill: page the rest of the transcript in during idle time, one page
   // per idle slot, so older turns are already resident before the reader
@@ -8752,24 +8820,33 @@ function AgentChatMessageListMain({
   const revealRowForFind = useCallback((rowKey: string) => scrollToRowKeyRef.current(rowKey), []);
   const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasOlderHistory: false });
   const findListenersRef = useRef(new Set<() => void>());
+  // Find counts what is loaded: the older history above, and below a window
+  // detached from the tail, the newer history down to it.
+  const requestCompleteHistory = useCallback(() => {
+    armOlderHistoryBackfill();
+    if (!hasNewerHistoryRef.current || newerFillArmedRef.current) return;
+    newerFillArmedRef.current = true;
+    maybeRequestNewerHistory(scrollRef.current);
+  }, [armOlderHistoryBackfill, maybeRequestNewerHistory]);
   const findSource = useMemo<ChatFindSource>(() => ({
-    requestCompleteHistory: armOlderHistoryBackfill,
+    requestCompleteHistory,
     get: () => findSnapshotRef.current,
     subscribe: (listener) => {
       findListenersRef.current.add(listener);
       return () => findListenersRef.current.delete(listener);
     },
-  }), [armOlderHistoryBackfill]);
+  }), [requestCompleteHistory]);
   useEffect(() => {
     findSnapshotRef.current = {
       rows: presentedRows,
       excludedKeys: answerKeyByDuplicateKeyRef.current.size
         ? new Set(answerKeyByDuplicateKeyRef.current.keys())
         : EMPTY_FIND_EXCLUDED_KEYS,
-      hasOlderHistory,
+      // Counts can still grow while either side has rows left to load.
+      hasOlderHistory: hasOlderHistory || hasNewerHistory,
     };
     for (const listener of findListenersRef.current) listener();
-  }, [presentedRows, turnFolds, hasOlderHistory]);
+  }, [presentedRows, turnFolds, hasOlderHistory, hasNewerHistory]);
 
   useEffect(() => {
     if (!scrollToRowKeyRequest?.key) return;
@@ -8849,6 +8926,7 @@ function AgentChatMessageListMain({
       if (consumed?.event == null) return;
       pending = {
         event: consumed.event,
+        jumpRequested: false,
         loadRequests: 0,
         waitingForOlderHistory: false,
         sawOlderHistoryLoading: false,
@@ -8874,7 +8952,7 @@ function AgentChatMessageListMain({
       events,
       groupedRows: presentedRows,
       anchorEvent: pending.event,
-      hasFullHistory: !hasOlderHistory,
+      hasFullHistory: !hasOlderHistory && !hasNewerHistory,
     });
     const anchoredKey = presentedIndex >= 0 ? (presentedRows[presentedIndex]?.key ?? null) : null;
     const presentedKey = anchoredKey ? (answerKeyByDuplicateKeyRef.current.get(anchoredKey) ?? anchoredKey) : null;
@@ -8891,6 +8969,19 @@ function AgentChatMessageListMain({
       return;
     }
 
+    // One request for a window around the event, wherever it is: paging back
+    // page by page could never reach a hit past the resident cap. Once that
+    // landed without the row (an older host, a chat with no sequences), page
+    // older as before.
+    if (!pending.jumpRequested && onJumpToHistoryEvent && (hasOlderHistory || hasNewerHistory)) {
+      if (loadingOlderHistory) return;
+      pending.jumpRequested = true;
+      pending.waitingForOlderHistory = true;
+      pending.sawOlderHistoryLoading = false;
+      pending.lastEventsLength = events.length;
+      onJumpToHistoryEvent(pending.event);
+      return;
+    }
     if (!hasOlderHistory) {
       pendingChatEventAnchorRef.current = null;
       return;
@@ -8913,8 +9004,10 @@ function AgentChatMessageListMain({
     presentedRows,
     revealTurnFoldRow,
     hasOlderHistory,
+    hasNewerHistory,
     loadingOlderHistory,
     onLoadOlderHistory,
+    onJumpToHistoryEvent,
     location.key,
     location.search,
     highlightRow,
@@ -9203,7 +9296,7 @@ function AgentChatMessageListMain({
     // folding on its own never re-sticks a reader who scrolled up.
     if (!pending.wasStuck && !pending.fromToggle) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom <= STICK_RESUME_THRESHOLD_PX) {
+    if (distanceFromBottom <= STICK_RESUME_THRESHOLD_PX && !hasNewerHistoryRef.current) {
       stickToBottomRef.current = true;
       setStickToBottom(true);
       if (!pending.wasStuck) {
@@ -9485,12 +9578,14 @@ function AgentChatMessageListMain({
     const scrollUpAt = userScrollUpAtRef.current;
     const repinHeld = scrollUpAt != null && performance.now() - scrollUpAt < USER_SCROLL_UP_REPIN_HOLD_MS;
     const stickToBottomBefore = stickToBottomRef.current;
-    const nextStick = shouldStickToBottomAfterScroll({
+    // The end of a window with newer history below is not the tail: page on.
+    const nextStick = !hasNewerHistoryRef.current && shouldStickToBottomAfterScroll({
       distanceFromBottom,
       wasStuckToBottom: stickToBottomBefore,
       scrolledDown,
       repinHeld,
     });
+    if (hasNewerHistoryRef.current && scrolledDown) maybeRequestNewerHistory(target);
     if (nextStick !== stickToBottomRef.current) {
       stickToBottomRef.current = nextStick;
       setStickToBottom(nextStick);
@@ -9546,7 +9641,7 @@ function AgentChatMessageListMain({
     // A scrollbar drag upward (wheel, keys and touch arm through the scroll direction).
     if (readerPointerHeldRef.current && target.scrollTop < previousScrollTop - 0.5) armOlderHistoryBackfill();
     maybeRequestOlderHistory(target.scrollTop, "reader");
-  }, [armOlderHistoryBackfill, captureScrollMemory, commitPinnedScrollTop, markDetachAnchor, maybeRequestOlderHistory, onReturnToLatest, pinScrollToBottomNow, scrollToBottomSoon, sessionId]);
+  }, [armOlderHistoryBackfill, captureScrollMemory, commitPinnedScrollTop, markDetachAnchor, maybeRequestNewerHistory, maybeRequestOlderHistory, onReturnToLatest, pinScrollToBottomNow, scrollToBottomSoon, sessionId]);
 
   /** The reader scrolled up (true) or down (false): starts or ends the re-pin hold. */
   const noteReaderScrollDirection = useCallback((up: boolean) => {
@@ -10022,7 +10117,39 @@ function AgentChatMessageListMain({
 
   // Jump-to-latest pill is only meaningful during an active turn — if nothing
   // is streaming there's no "latest" to catch up to.
-  const showJumpToLatest = !stickToBottom && !sessionEnded;
+  // The end of a window detached from the tail: newer pages load here as the
+  // reader nears it (quiet unless a load runs long or fails), like the older
+  // history slot at the top. The live rows (stream, proof, turn divider)
+  // belong to the tail, not to this window, so they wait for it.
+  const newerHistorySlot = (
+    <div className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45" role="status" aria-live="polite">
+      {newerHistoryError ? (
+        <button
+          type="button"
+          onClick={() => onLoadNewerHistory?.()}
+          disabled={loadingNewerHistory}
+          className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+          aria-label={loadingNewerHistory ? "Loading newer messages" : "Retry loading newer messages"}
+          aria-busy={loadingNewerHistory}
+          title={newerHistoryError}
+        >
+          {loadingNewerHistory ? "loading newer messages…" : "couldn’t load newer messages · retry"}
+        </button>
+      ) : (
+        <span
+          aria-hidden="true"
+          style={{
+            opacity: loadingNewerHistory ? 1 : 0,
+            transition: `opacity 150ms ease-out ${loadingNewerHistory ? 400 : 300}ms`,
+          }}
+        >
+          {loadingNewerHistory ? "loading newer messages…" : null}
+        </span>
+      )}
+    </div>
+  );
+  // A window detached from the tail always offers the way back to it.
+  const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
     <ChatWorkspacePathProvider value={workspacePaths}>
@@ -10132,19 +10259,27 @@ function AgentChatMessageListMain({
                 {/* Bottom spacer fills remaining scroll area */}
                 <div style={{ height: bottomSpacerHeight }} aria-hidden />
               </div>
-              {trailingProof}
-              {trailing}
-              {streamingIndicator}
-              {turnDivider}
+              {hasNewerHistory ? newerHistorySlot : (
+                <>
+                  {trailingProof}
+                  {trailing}
+                  {streamingIndicator}
+                  {turnDivider}
+                </>
+              )}
             </div>
           ) : (
             /* ── Non-virtualized path: render all rows (small conversation) ── */
             <div className="flex min-w-0 max-w-full flex-col gap-[length:var(--chat-row-gap)]">
               {groupedRows.map((envelope, index) => renderRow(envelope, index, false))}
-              {trailingProof}
-              {trailing}
-              {streamingIndicator}
-              {turnDivider}
+              {hasNewerHistory ? newerHistorySlot : (
+                <>
+                  {trailingProof}
+                  {trailing}
+                  {streamingIndicator}
+                  {turnDivider}
+                </>
+              )}
             </div>
           )}
         </div>

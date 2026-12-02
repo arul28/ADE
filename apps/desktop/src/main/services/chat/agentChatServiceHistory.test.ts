@@ -2050,6 +2050,52 @@ describe("createAgentChatService", () => {
       expect(page.hasMore).toBe(false);
     });
 
+    it("answers a window around a sequence and the newer page after it, with cursors both ways", async () => {
+      const { service } = createService();
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.4" });
+      const lines: string[] = [];
+      for (let sequence = 1; sequence <= 600; sequence += 1) {
+        lines.push(paddedLine({
+          sessionId: session.id,
+          timestamp: new Date(Date.UTC(2026, 5, 10, 10, 0, sequence)).toISOString(),
+          event: { type: "text", text: `row-${sequence}-` },
+          sequence,
+          ...(sequence % 50 === 0 ? { provenance: { targetKind: "codex_subagent" } } : {}),
+        }, 1_000));
+      }
+      const transcriptFile = path.join(tmpRoot, "transcripts", `${session.id}.chat.jsonl`);
+      fs.writeFileSync(transcriptFile, lines.join(""), "utf8");
+      vi.mocked(parseAgentChatTranscript).mockImplementation(jsonLineParse);
+      const sequences = (events: AgentChatEventEnvelope[]) => events.map((entry) => entry.sequence);
+
+      const window = await service.getChatEventHistoryPage(session.id, {
+        beforeOffset: 0,
+        aroundSequence: 120,
+        maxBytes: 64 * 1024,
+      });
+      expect(sequences(window.events)).toContain(120);
+      expect(window.anchorOffset).toBe(119 * 1_000);
+      expect(window.hasMore).toBe(true);
+      expect(window.hasNewer).toBe(true);
+      expect(window.envelopeStartOffsets).toHaveLength(window.events.length);
+      // Codex subagent rows stay hidden in both directions.
+      expect(sequences(window.events)).not.toContain(150);
+
+      const newer = await service.getChatEventHistoryPage(session.id, {
+        beforeOffset: 0,
+        afterOffset: window.endOffset!,
+        maxBytes: 64 * 1024,
+      });
+      expect(newer.startOffset).toBe(window.endOffset);
+      expect(newer.events[0]?.sequence).toBe((window.events.at(-1)!.sequence ?? 0) + 1);
+      expect(typeof newer.endOffset).toBe("number");
+
+      // A plain older request still answers without the newer-direction fields.
+      const older = await service.getChatEventHistoryPage(session.id, { beforeOffset: window.startOffset });
+      expect(older.endOffset).toBeUndefined();
+      expect(older.events.at(-1)?.sequence).toBe((window.events[0]!.sequence ?? 0) - 1);
+    });
+
     it("hands out a tailStartOffset that pages seamlessly into the bytes the tail skipped", async () => {
       const { service } = createService();
       const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.4" });

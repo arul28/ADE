@@ -762,7 +762,8 @@ struct WorkAssistantMarkdownBlockRow: View, Equatable {
   var body: some View {
     WorkMarkdownBlockView(
       block: model.block,
-      isStreamingTail: model.isStreamingTail
+      isStreamingTail: model.isStreamingTail,
+      isMessageStreaming: model.isMessageStreaming
     )
       .environment(\.workSceneMessageId, model.messageId)
       .frame(maxWidth: .infinity, alignment: .leading)

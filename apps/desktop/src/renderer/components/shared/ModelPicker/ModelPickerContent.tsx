@@ -65,6 +65,7 @@ import { freeModelEntry, freeModelSourceLabel, isFreeModel } from "../../../../s
 import { ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../../shared/adeFreeModels";
 import { useSmartBalanceProviders } from "../../settings/providers/accounts/useProviderInstances";
 import { isImeComposing } from "../../../lib/imeComposition";
+import { useLatestCallback } from "../../../lib/stableIdentity";
 
 /**
  * The two picker families that map onto a multi-account CLI provider.
@@ -1123,6 +1124,34 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     }
   }, []);
 
+  // Row handlers that keep their identity across renders, so a focus move or
+  // a parent render does not hand every visible ModelListRow a new closure and
+  // defeat its memo: an arrow key re-renders only the old and new focused rows.
+  const rowSelect = useLatestCallback(handleRowSelect);
+  const rowFastChipChange = useLatestCallback(handleFastChipChange);
+  const rowServiceTierChange = useLatestCallback(handleServiceTierChange);
+  const rowCopilotContextTierChange = useLatestCallback(handleCopilotContextTierChange);
+  const rowFocusHandlersRef = useRef(new Map<number, () => void>());
+  const rowFocusHandler = useCallback((index: number) => {
+    const cache = rowFocusHandlersRef.current;
+    let handler = cache.get(index);
+    if (!handler) {
+      handler = () => setFocusedIndex(index);
+      cache.set(index, handler);
+    }
+    return handler;
+  }, []);
+  const openSignIn = useLatestCallback(onOpenSignIn);
+  const rowSignInHandlersRef = useRef(new Map<string, { model: ModelDescriptor; handler: () => void }>());
+  const rowSignInHandler = useCallback((model: ModelDescriptor) => {
+    const cache = rowSignInHandlersRef.current;
+    const cached = cache.get(model.id);
+    if (cached && cached.model === model) return cached.handler;
+    const handler = () => openSignIn?.(pickerFamilyForModel(model), model.authTypes);
+    cache.set(model.id, { model, handler });
+    return handler;
+  }, [openSignIn]);
+
   // The row the list scrolls to: the selection, else where the list opens.
   const activeModel = useMemo(
     () => expandedModels.find((m) => m.id === (value || openAtValue)) ?? null,
@@ -1511,30 +1540,30 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                         isAvailable={isAvailableForUse(m)}
                         needsSignIn={modelNeedsSignIn(m)}
                         reservesSignInSlot={listReservesSignIn}
-                        onSelect={handleRowSelect}
+                        onSelect={rowSelect}
                         onToggleFavorite={toggleFavorite}
-                        onFocus={() => setFocusedIndex(virtualRow.index)}
+                        onFocus={rowFocusHandler(virtualRow.index)}
                         onCopyId={handleCopyId}
                         fastModeOn={!serviceTierMode && fastMode && isActive}
                         fastTier={isActive ? fastTier : null}
                         ultrafastEnabled={ultrafastEnabled}
                         effectiveFastTier={effectiveFastTier}
-                        {...(!serviceTierMode && (onFastModeChange || onFastModeLocked) ? { onFastModeChange: handleFastChipChange } : {})}
+                        {...(!serviceTierMode && (onFastModeChange || onFastModeLocked) ? { onFastModeChange: rowFastChipChange } : {})}
                         {...(isActive && fastModeUnavailableReason ? { fastUnavailableReason: fastModeUnavailableReason } : {})}
                         {...(serviceTierMode ? {
                           serviceTierMode: true,
                           serviceTier: isActive ? serviceTier : null,
-                          onServiceTierChange: handleServiceTierChange,
+                          onServiceTierChange: rowServiceTierChange,
                         } : {})}
                         {...(onCopilotContextTierChange ? {
                           copilotContextTier: isActive ? copilotContextTier : "default",
-                          onCopilotContextTierChange: handleCopilotContextTierChange,
+                          onCopilotContextTierChange: rowCopilotContextTierChange,
                         } : {})}
                         omitProviderInDetail={providerScopedList && m.family === activeProviderFamily}
                         freeBadge={freeModelEntry(m)?.badge ?? null}
                         {...(adeFreeLock && isAdeFreeModelId(m.id) ? { lockedLine: adeFreeLock.line, lockedDimmed: adeFreeLock.dimmed } : {})}
                         {...(onOpenSignIn && !hideSignInFamilies?.includes(pickerFamilyForModel(m))
-                          ? { onSignIn: () => onOpenSignIn(pickerFamilyForModel(m), m.authTypes) }
+                          ? { onSignIn: rowSignInHandler(m) }
                           : {})}
                       />
                     </div>

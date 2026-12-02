@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { modifierChordLabel } from "../../lib/platform";
+import { peekPendingSessionAnchor } from "../terminals/pendingSessionAnchors";
 import { preferredChatFindTarget, setPendingChatFind } from "./chatFindTargets";
 
 /** The group heading the find row renders under, and the group its command carries. */
@@ -45,7 +46,7 @@ export function useChatFindPaletteCommand({
   command: ChatFindPaletteCommand | null;
   /** Radix would hand focus back to where it was; a find bar opened from the palette keeps it. */
   keepFocusOnCloseRef: MutableRefObject<boolean>;
-  handOffChatFind: (sessionId: string) => void;
+  handOffChatFind: (sessionId: string, anchor?: { eventSeq?: number | null }) => void;
 } {
   // Offered while a chat is on screen. Read when the palette opens — once it
   // has focus, "the chat you were in" is history.
@@ -77,12 +78,18 @@ export function useChatFindPaletteCommand({
    * Leave the palette's words for a chat opened from a message hit, so it
    * opens with its find bar holding them and ↵ walks every match there. The
    * bar shows the count without moving the view.
+   *
+   * The hit's message: `anchor.eventSeq`, else the session anchor the palette
+   * left for the hit just before. The chat opens on that message (reading a
+   * window around it when it is not loaded), and the bar counts what is
+   * loaded instead of paging the whole chat in from the tail.
    */
   const handOffChatFind = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, anchor?: { eventSeq?: number | null }) => {
       if (!words) return;
       keepFocusOnCloseRef.current = true;
-      setPendingChatFind(sessionId, words);
+      const eventSeq = anchor?.eventSeq ?? peekPendingSessionAnchor(sessionId)?.event ?? null;
+      setPendingChatFind(sessionId, words, { eventSeq });
     },
     [words],
   );

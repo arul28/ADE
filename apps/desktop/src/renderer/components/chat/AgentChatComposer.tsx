@@ -264,7 +264,8 @@ import {
   isRedirectablePendingRequest,
   pendingInputRedirectPlaceholder,
 } from "../../../shared/pendingInputAnswers";
-import { approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { approvalDescriptionText, approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { ApprovalText } from "./ApprovalText";
 import { formatCursorModeLabel } from "../../../shared/cursorModes";
 import { ChatProposedPlanCard } from "./ChatProposedPlanCard";
 import { ChatCommandMenu, type ChatCommandMenuItem, type ChatCommandMenuHandle, type ComposerPrSuggestion } from "./ChatCommandMenu";
@@ -866,9 +867,11 @@ function PendingApprovalDetail({
       <div className="border-b border-fg/[0.05] px-2 py-1 font-mono text-[length:calc(var(--chat-font-size)*8/14)] uppercase tracking-widest text-fg/35">
         {detail.kind === "command" ? "Command" : "Path"}
       </div>
-      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words px-2 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/80">
-        {detail.text}
-      </pre>
+      <ApprovalText
+        text={detail.text}
+        label={detail.kind === "command" ? "Command" : "Path"}
+        className="max-h-24 overflow-auto break-words px-2 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/80"
+      />
     </div>
   );
 }
@@ -9529,7 +9532,11 @@ function AgentChatComposerImpl({
             {pendingInput.kind === "approval" || pendingInput.kind === "permissions" ? (
               <>
                 <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  {pendingInput.description ?? pendingInput.questions[0]?.question ?? "The agent is waiting for input."}
+                  <ApprovalText
+                    as="div"
+                    text={approvalDescriptionText(pendingInput.description ?? pendingInput.questions[0]?.question) ?? "The agent is waiting for input."}
+                    className="max-h-40 overflow-auto"
+                  />
                 </div>
                 {/* The card's prose can be a policy's reason ("This command
                     requires approval"), which names no command. You cannot
@@ -9574,7 +9581,11 @@ function AgentChatComposerImpl({
                  button. */
               <>
                 <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  {pendingInput.description ?? pendingInput.questions[0]?.question ?? "The agent is waiting for input."}
+                  <ApprovalText
+                    as="div"
+                    text={approvalDescriptionText(pendingInput.description ?? pendingInput.questions[0]?.question) ?? "The agent is waiting for input."}
+                    className="max-h-40 overflow-auto"
+                  />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button

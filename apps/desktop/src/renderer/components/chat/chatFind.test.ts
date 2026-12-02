@@ -10,6 +10,7 @@ import {
   computeChatFindMatches,
 } from "./chatFind";
 import { onPendingChatFind, setPendingChatFind, takePendingChatFind } from "./chatFindTargets";
+import { peekPendingSessionAnchor, setPendingSessionAnchor, takePendingSessionAnchor } from "../terminals/pendingSessionAnchors";
 import {
   collapseChatTranscriptEvents,
   groupChatTranscriptRows,
@@ -280,9 +281,28 @@ describe("hand-off to a chat's find bar", () => {
     setPendingChatFind("handoff-a", "zebra");
     expect(notified).toEqual(["handoff-a"]);
     expect(takePendingChatFind("handoff-b")).toBeNull();
-    expect(takePendingChatFind("handoff-a")).toBe("zebra");
+    expect(takePendingChatFind("handoff-a")).toEqual({ query: "zebra", anchorEventSeq: null });
     expect(takePendingChatFind("handoff-a")).toBeNull();
     stop();
+  });
+
+  it("carries the hit's message to the chat, as a session anchor the chat jumps to", () => {
+    setPendingChatFind("anchored-a", "zebra", { eventSeq: 4_210 });
+    // The chat opens on the message (a window around it), not on its tail.
+    expect(peekPendingSessionAnchor("anchored-a")).toEqual({ event: 4_210 });
+    expect(takePendingChatFind("anchored-a")).toEqual({ query: "zebra", anchorEventSeq: 4_210 });
+    expect(takePendingSessionAnchor("anchored-a")).toEqual({ event: 4_210 });
+
+    // An anchor the palette already left for the hit is kept as it is.
+    setPendingSessionAnchor("anchored-b", { event: 12, offset: 99 });
+    setPendingChatFind("anchored-b", "zebra", { eventSeq: 12 });
+    expect(takePendingSessionAnchor("anchored-b")).toEqual({ event: 12, offset: 99 });
+    expect(takePendingChatFind("anchored-b")?.anchorEventSeq).toBe(12);
+
+    // A hand-off with no message leaves no anchor.
+    setPendingChatFind("anchored-c", "zebra", { eventSeq: null });
+    expect(peekPendingSessionAnchor("anchored-c")).toBeNull();
+    expect(takePendingChatFind("anchored-c")?.anchorEventSeq).toBeNull();
   });
 
   it.each<{ label: string; ageMs: number; taken: string | null }>([
@@ -295,7 +315,7 @@ describe("hand-off to a chat's find bar", () => {
     setPendingChatFind(session, "zebra");
     vi.advanceTimersByTime(ageMs);
     expect(Date.now() - START_MS).toBe(ageMs);
-    expect(takePendingChatFind(session)).toBe(taken);
+    expect(takePendingChatFind(session)?.query ?? null).toBe(taken);
     expect(takePendingChatFind(session)).toBeNull();
   });
 

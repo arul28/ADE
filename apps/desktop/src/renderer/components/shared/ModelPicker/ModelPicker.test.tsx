@@ -75,27 +75,40 @@ let providerAuthStatusInternal: Record<string, "ok" | "unauthed" | "limited"> = 
 let providerAuthStatusOptions: Array<{ loadStatus?: boolean } | undefined> = [];
 let opencodeBinaryInstalledInternal = true;
 
-vi.mock("./useModelFavorites", () => ({
-  useModelFavorites: () => ({
-    favorites: [...favoriteStore],
-    isFavorite: (id: string) => favoriteStore.has(id),
-    toggleFavorite: (id: string) => {
-      if (favoriteStore.has(id)) favoriteStore.delete(id);
-      else favoriteStore.add(id);
-    },
-  }),
-}));
+// Stable functions, like the real store's, so row memo checks see real churn.
+vi.mock("./useModelFavorites", () => {
+  const isFavorite = (id: string) => favoriteStore.has(id);
+  const toggleFavorite = (id: string) => {
+    if (favoriteStore.has(id)) favoriteStore.delete(id);
+    else favoriteStore.add(id);
+  };
+  return {
+    useModelFavorites: () => ({ favorites: [...favoriteStore], isFavorite, toggleFavorite }),
+  };
+});
 
-vi.mock("./useModelRecents", () => ({
-  useModelRecents: () => ({
-    recents: [...recentStore],
-    recordUsage: (id: string) => {
-      const idx = recentStore.indexOf(id);
-      if (idx !== -1) recentStore.splice(idx, 1);
-      recentStore.unshift(id);
-    },
-  }),
-}));
+// Counts which rows get past ModelListRow's memo (the same props check, one layer out).
+const modelRowRenders: string[] = [];
+vi.mock("./ModelListRow", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ModelListRow")>();
+  const { createElement, memo } = await import("react");
+  return {
+    ...actual,
+    ModelListRow: memo(function CountedModelListRow(props: React.ComponentProps<typeof actual.ModelListRow>) {
+      modelRowRenders.push(props.model.id);
+      return createElement(actual.ModelListRow, props);
+    }),
+  };
+});
+
+vi.mock("./useModelRecents", () => {
+  const recordUsage = (id: string) => {
+    const idx = recentStore.indexOf(id);
+    if (idx !== -1) recentStore.splice(idx, 1);
+    recentStore.unshift(id);
+  };
+  return { useModelRecents: () => ({ recents: [...recentStore], recordUsage }) };
+});
 
 vi.mock("./useAuthOnlyFilter", () => ({
   useAuthOnlyFilter: () => ({
@@ -466,6 +479,25 @@ describe("ModelPicker", () => {
     expect(nextFocused).not.toBe(initialFocused);
     expect(nextFocused?.tabIndex).toBe(0);
     expect(nextFocused?.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("re-renders only the old and new focused rows when focus moves", async () => {
+    const user = userEvent.setup();
+    renderPicker({ onOpenSignIn: vi.fn() });
+
+    await user.click(screen.getByRole("button", { name: /Select model/i }));
+    const content = document.querySelector('[data-model-picker-content="true"]')!;
+    const rows = within(screen.getByRole("listbox", { name: /models/i })).getAllByRole("option");
+    expect(rows.length).toBeGreaterThan(2);
+    const focusedId = () => document.querySelector('[data-focused="true"] [role=option]')?.getAttribute("data-model-id");
+    const before = focusedId();
+
+    modelRowRenders.length = 0;
+    fireEvent.keyDown(content, { key: "ArrowDown" });
+    const after = focusedId();
+
+    expect(after).not.toBe(before);
+    expect([...modelRowRenders].sort()).toEqual([before, after].sort());
   });
 
   it("filters the list by search query", async () => {

@@ -1361,6 +1361,37 @@ describe("permission round trip", () => {
       ],
     });
   });
+
+  it("keeps the edges of the command or file a titleless request asks about", async () => {
+    const descriptions: Array<string | null | undefined> = [];
+    const bridge = createAcpPermissionBridge({
+      callbacks: {
+        onPermissionRequested: (pending) => {
+          descriptions.push(pendingPermissionToInputRequest({ pending, source: "ade", providerLabel: "Devin" }).description);
+          pending.cancel();
+        },
+        onPermissionSettled: () => undefined,
+      },
+    });
+    const ask = (toolCall: Record<string, unknown>) => withDeadline("permission", bridge.handleRequest({
+      sessionId: "s",
+      toolCall: { toolCallId: "t", ...toolCall },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    }));
+    await ask({ _meta: { "cognition.ai/editableCommand": "\rgit status\r" } });
+    await ask({ rawInput: { command: "\u200Dls -la\u200D" } });
+    await ask({ kind: "read", rawInput: { file_path: "\u202E/repo/a.txt\u202E" } });
+    await ask({ kind: "edit", rawInput: { path: " /repo/b.txt\r\n" } });
+    // Only whitespace is still no subject.
+    await ask({ rawInput: { command: "   " } });
+    expect(descriptions).toEqual([
+      "Run `\rgit status\r`",
+      "Run `\u200Dls -la\u200D`",
+      "Read `\u202E/repo/a.txt\u202E`",
+      "Change ` /repo/b.txt\r\n`",
+      "Tool call",
+    ]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
