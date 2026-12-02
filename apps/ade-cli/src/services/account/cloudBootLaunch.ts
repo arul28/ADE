@@ -49,7 +49,6 @@ import type {
   CloudServerLaunchRequest,
 } from "../../../../account-directory/src/cloud/contract";
 import {
-  cloudChatMessageSettingsOf,
   cloudLaneColorOf,
   cloudSignInWaitMsFor,
   CLOUD_AUTOMATION_RUN_STAGE,
@@ -77,6 +76,7 @@ import type { HeadlessApprovalResult } from "./cloudHeadlessApproval";
 import { deliverQueuedMessagesWithRetry, isFinalRefusal } from "./cloudLaunchMessages";
 import { SIGN_IN_STAGE, waitForProviderSignIn, type ProviderReady } from "./cloudLaunchSignInWait";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { applyPickedChatSettings } from "../cloudChats/queuedChatSettings";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 import { isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
@@ -1039,14 +1039,21 @@ async function follow(
         ...(pending.kind === "cli" ? { kind: "cli" as const } : {}),
       });
       if (!restored.promptSent) {
-        // Older servers send no settings; the same checks as the server's. A refused setting never loses the message.
-        // "Compact first" goes with this send only; the rest are the chat's settings.
-        const { compactFirst, ...chatSettings } = (pending.kind === "cli" ? null : cloudChatMessageSettingsOf(pending.settings)) ?? {};
-        if (Object.keys(chatSettings).length > 0 && deps.applyChatSettings) {
-          await deps.applyChatSettings(projectId, restored.sessionId, { ...chatSettings, modelId: pending.modelId }).catch((error: unknown) => {
-            logger.warn("cloud_boot_launch.continue_settings_failed", { launchId, error: errorText(error) });
+        // "Compact first" goes with this send only; the rest are the chat's settings. A refused setting never
+        // loses the message, unless it changed the chat's access level (`applyPickedChatSettings`): then the
+        // continue fails with that sentence and the message is not sent.
+        const { compactFirst } = pending.kind === "cli"
+          ? {}
+          : await applyPickedChatSettings({
+            apply: deps.applyChatSettings,
+            projectId,
+            sessionId: restored.sessionId,
+            settings: pending.settings,
+            modelId: pending.settings ? pending.modelId : null,
+            logger,
+            logEvent: "cloud_boot_launch.continue_settings_failed",
+            logMeta: { launchId },
           });
-        }
         await deps.sendChatMessage?.(projectId, restored.sessionId, {
           text: pending.text,
           clientSendId: pending.clientMessageId,

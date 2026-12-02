@@ -78,3 +78,29 @@ export type CloudChatSendAnswer =
 
 /** The send id pattern the server takes. */
 export const CLOUD_CHAT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * A queued send whose required controls (`settings.controlsRequired`: they
+ * change the chat's access level) the server did not keep: an older server
+ * drops them and names no `controlsKept`. The message is taken back while it
+ * is still queued (its computer is asleep, so it is), so it never runs at the
+ * access level the person changed; the caller answers `unsupported` and the
+ * app wakes the computer and sends it itself. False when nothing was dropped,
+ * or the message was no longer there to take back.
+ */
+export async function tookBackForDroppedControls(
+  api: { cancelChatMessage: (machineKey: string, chatId: string, messageId: string) => Promise<unknown> },
+  sent: { machineKey: string; chatId: string; messageId: string; settings: { controlsRequired?: boolean } | null },
+  answer: { controlsKept?: boolean },
+  warn: (event: string, meta: Record<string, unknown>) => void,
+): Promise<boolean> {
+  if (sent.settings?.controlsRequired !== true || answer.controlsKept === true) return false;
+  try {
+    await api.cancelChatMessage(sent.machineKey, sent.chatId, sent.messageId);
+    warn("cloud.chat_message_controls_dropped", { takenBack: true });
+    return true;
+  } catch (error) {
+    warn("cloud.chat_message_controls_dropped", { takenBack: false, error: error instanceof Error ? error.name : "unknown" });
+    return false;
+  }
+}

@@ -189,6 +189,7 @@ import {
 import { projectRegistryDiagnosticAttachment } from "./services/projects/projectRegistryJournal";
 import { initBrainSentry } from "./sentry/initBrain";
 import { startBrainClientUpdateCheck } from "./services/runtime/brainClientUpdateCheck";
+import { cloudChatControlsUpdate } from "./services/cloudChats/queuedChatSettings";
 import { brainReportsAsRelease } from "./sentry/brainBuild";
 import { setSentryEventMirror, setSentryUserResolver } from "../../desktop/src/shared/sentry/eventFilter";
 import { createExceptionAnalyticsMirror } from "../../desktop/src/main/services/analytics/exceptionProductAnalytics";
@@ -33995,7 +33996,11 @@ async function runServe(
     settings: import("../../account-directory/src/cloud/contract").CloudChatMessageSettings & { modelId?: string | null },
   ): Promise<void> => {
     const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
-    if (!chat) return;
+    if (!chat) {
+      // Picks that change the access level never go unapplied (`applyPickedChatSettings` fails the message).
+      if (settings.controlsRequired) throw new Error("this computer has no chats running");
+      return;
+    }
     const summary = await chat.getSessionSummary(sessionId).catch(() => null);
     const update: Parameters<typeof chat.updateSession>[0] = { sessionId };
     if (settings.presetId !== undefined) update.presetId = settings.presetId;
@@ -34008,6 +34013,9 @@ async function runServe(
       update.fastMode = settings.fastMode;
       if (settings.fastTier !== undefined) update.fastTier = settings.fastTier;
     }
+    // The agent's controls (its access level among them) picked with the model: applied with it in one update,
+    // as the person's own app would (a model switch alone keeps the chat's level).
+    Object.assign(update, cloudChatControlsUpdate(settings.controls));
     if (Object.keys(update).length === 1) return;
     await chat.updateSession(update);
   };

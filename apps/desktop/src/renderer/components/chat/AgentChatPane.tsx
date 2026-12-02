@@ -542,7 +542,7 @@ import {
   useDraftAttachmentTransfer,
 } from "./draftAttachmentTransfer";
 import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } from "./chatNotice";
-import { chatQueueMachineKey, isCloudPin, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
+import { chatQueueMachineKey, isCloudPin, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, savedChatComputerGone, savedChatLocation, type QueuedChatPicks } from "../../state/cloudSavedChats";
 import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
@@ -5460,6 +5460,8 @@ export function AgentChatPane({
   // The last message this pane queued for a chat whose computer is gone or asleep (`sendThroughCloudQueue`).
   const [cloudQueueSend, setCloudQueueSend] = useState<CloudQueueSend | null>(null);
   const cloudQueueSendInFlightRef = useRef(false);
+  // `buildDeferredSessionUpdate`, for the account queue's send (declared before it).
+  const buildDeferredSessionUpdateRef = useRef<((sessionId: string) => { update: QueuedChatPicks }) | null>(null);
   /** The ADE Cloud account from the shared computers read, when the draft has read it. */
   const adeCloudAccountRef = useRef<CloudAccountState | null>(null);
   // The cloud model (`devin_version`) and VM OS for the next Devin Cloud launch.
@@ -15518,12 +15520,20 @@ export function AgentChatPane({
     if (cloudQueueSendInFlightRef.current) return "refused";
     cloudQueueSendInFlightRef.current = true;
     const messageId = newClientSendId();
-    const provider = selectedSession?.provider ?? null;
+    // The box's agent: a model picked on another agent moves the chat to it, so the message shows as that
+    // agent's and a gone computer's launch starts on it.
+    const provider = sessionProvider ?? selectedSession?.provider ?? null;
     setError(null);
     // The size picked in the banner for the new computer; none is ADE's size.
     const sizeId = peekNewComputerSize(chat.machineKey);
+    // The settings picked for the chat go with the message (those kept since its last send, then the box's), the
+    // agent's controls among them, required when they change the access level: the new computer, or the one the
+    // lane moves to, applies them before the message.
+    const picked = buildDeferredSessionUpdateRef.current?.(chat.chatId).update ?? {};
+    const savedRow = savedChatLocation(chatForeignPin, chat.chatId, () => false)?.row ?? { provider };
+    const { settings } = queuedSendSettings(savedRow, { ...peekQueuedChatPicks(chat.chatId), ...picked, ...(modelId ? { modelId } : {}) });
     try {
-      const answer = await send({ ...chat, messageId, text, provider, modelId: modelId || null, ...(sizeId ? { sizeId } : {}) });
+      const answer = await send({ ...chat, messageId, text, provider, modelId: modelId || null, ...(settings ? { settings } : {}), ...(sizeId ? { sizeId } : {}) });
       if (answer.state === "unsupported") return "unsupported";
       if (answer.state === "refused") {
         setError({ message: answer.message, kind: "status" });
@@ -15531,6 +15541,7 @@ export function AgentChatPane({
       }
       // Queued: the chat shows it as its own queued row (`adeCloudChatQueue.ts`),
       // the box clears, and the chat stays selected with the launch's card.
+      noteQueuedChatPicksSent(chat.chatId);
       noteAdeCloudQueuedSend(chat, answer, { text, provider, modelId: modelId || null });
       sentPromptHistory.record(text);
       // A size picked while the send was out stays for the next send.
@@ -15548,7 +15559,7 @@ export function AgentChatPane({
     } finally {
       cloudQueueSendInFlightRef.current = false;
     }
-  }, [attachments.length, contextAttachments.length, draftStore, modelId, selectedSession?.provider, sentPromptHistory]);
+  }, [attachments.length, chatForeignPin, contextAttachments.length, draftStore, modelId, selectedSession?.provider, sentPromptHistory, sessionProvider]);
 
   /**
    * Send in the chat of a lane kept without a computer: ADE makes the lane a
@@ -17348,6 +17359,7 @@ export function AgentChatPane({
       },
     };
   }, [fastMode, fastTier, modelId, reasoningEffort, reasoningTiers, selectedSession, selectedSessionModelId, sessionProvider]);
+  buildDeferredSessionUpdateRef.current = (sessionId) => buildDeferredSessionUpdate(sessionId);
 
   // Apply the pick on a limited chat after its model and controls render.
   const latestComposerPick = useRef(0);

@@ -5580,6 +5580,49 @@ describe("ADE Cloud without a computer", () => {
     expect(queued()).toEqual([{ message_id: "m1", state: "delivered" }]);
   });
 
+  it("a pick that changes a chat's access level goes only to a computer that applies it: an older image is refused before any wake, and a computer that reads without the feature never gets it", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
+    provide(harness, INSTANCE, "sleeping");
+    expect((await savePart(INSTANCE, "key-a", 1, "{}\n")).status).toBe(200);
+    const messages = "/cloud/chats/key-a/c1/messages";
+    const lowered = { controls: { claudePermissionMode: "default", permissionMode: "default" }, controlsRequired: true };
+    const same = { controls: { claudePermissionMode: "bypassPermissions" } };
+    const sendWith = (messageId: string, settings: unknown) => harness.send(OWNER, "POST", messages, { messageId, text: "Go on.", modelId: "anthropic/claude-opus-5-5", settings });
+    const computerList = async (features?: string) => ((await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`, undefined, features ? { "x-ade-computer-features": features } : {})).json()) as {
+      messages: Array<{ messageId: string; settings?: { controls?: unknown; controlsRequired?: boolean } }>;
+    }).messages.map((message) => [message.messageId, message.settings?.controls ?? null, message.settings?.controlsRequired ?? false]);
+
+    // An image that drains the queue but can't apply controls: a lowered level is refused before anything is kept or woken.
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.131", features: ["chat_queue"] })).status).toBe(200);
+    const refused = await sendWith("m1", lowered);
+    expect([refused.status, ((await refused.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "update_needed"]);
+    expect(harness.rows("select message_id from cloud_chat_messages")).toEqual([]);
+    expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(0);
+    // Controls that keep the level go to any computer, and the answer says they were kept.
+    const kept = await sendWith("m2", same);
+    expect([kept.status, ((await kept.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
+
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.140", features: ["chat_queue", "chat_controls"] })).status).toBe(200);
+    const sent = await sendWith("m3", lowered);
+    expect([sent.status, ((await sent.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
+    // The same id again answers the same message, its controls kept.
+    expect(((await (await sendWith("m3", lowered)).json()) as { controlsKept?: boolean }).controlsKept).toBe(true);
+    // A computer that applies controls gets both, checked.
+    expect(await computerList("chat_queue,chat_controls")).toEqual([
+      ["m2", { claudePermissionMode: "bypassPermissions" }, false],
+      ["m3", { claudePermissionMode: "default", permissionMode: "default" }, true],
+    ]);
+    // One that reads without the feature (rolled back to an older image) can't claim the required one, and never lists it:
+    // it fails with a sentence, so it never runs at the level the person changed.
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/messages/m3/claim`, { claimId: "claim-aaaaaaaaaaaaaaaa" })).status).toBe(409);
+    expect(await computerList()).toEqual([["m2", { claudePermissionMode: "bypassPermissions" }, false]]);
+    expect(harness.rows("select message_id, state from cloud_chat_messages order by seq")).toEqual([
+      { message_id: "m2", state: "queued" },
+      { message_id: "m3", state: "failed" },
+    ]);
+  });
+
   it("a fork restore moves a saved chat to the new computer with its full history, settings and lane color: it lists once, old names still read it, nothing is uploaded again", async () => {
     seedAccount(harness, OWNER);
     seedComputer(harness, { machine_key: "key-old" });
@@ -6323,6 +6366,32 @@ describe("ADE Cloud without a computer", () => {
     // A send after it starts a new launch: the failed one no longer holds the chat.
     const third = await send("m3");
     expect([third.status, ((await third.json()) as { wake: { launchId: string } }).wake.launchId]).toEqual([201, expect.not.stringMatching(wake.launchId)]);
+  });
+
+  it("a lowered access level for a chat whose computer is gone waits for a new computer's image that applies it", async () => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-gone", template_version: "ade@3", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    const settings = { controls: { codexApprovalPolicy: "on-request" }, controlsRequired: true };
+    const send = (messageId: string) => harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId, text: "Go on.", settings });
+
+    // No computer on the new computer's image has said it applies controls: refused, nothing made.
+    const refused = await send("m1");
+    expect([refused.status, ((await refused.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
+    expect(providerCalls(harness, /POST .*\/instances$/)).toHaveLength(0);
+    // Once one has, the launch continues the chat with the controls, which its computer applies before the message.
+    harness.exec("update cloud_computers set ade_features = 'chat_queue,chat_controls' where instance_id = ?", INSTANCE);
+    const sent = await send("m2");
+    expect([sent.status, ((await sent.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
+    const request = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { continueChat?: { settings?: unknown } };
+    expect(request.continueChat?.settings).toEqual(settings);
+    // The launch's later messages carry no settings: another lowered level waits for the chat to run.
+    const later = await send("m3");
+    expect([later.status, ((await later.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
   });
 
   // A message to a chat whose computer is gone makes the lane's last size again, for an app that knows Pricing v3.

@@ -1922,6 +1922,7 @@ const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
   "acpPermissionMode",
   "cursorModeId",
   "cursorCloudServiceTier",
+  "devinPermissionMode",
 ] as const;
 
 type CloudChatRowTextSetting = (typeof CLOUD_CHAT_ROW_TEXT_SETTINGS)[number];
@@ -2221,11 +2222,44 @@ export type CloudChatMessageState = "queued" | "sending" | "waiting_for_sign_in"
 /** A file sent with a message: uploaded first to a draft launch (`PUT /cloud/launches/:launch/files/:file`). */
 export type CloudChatMessageAttachment = CloudLaunchAttachment & { launchId: string };
 
+/** The agent controls a queued message can carry: each a short word, as the chat's own settings name them. */
+export const CLOUD_CHAT_MESSAGE_CONTROL_TEXT = [
+  "interactionMode",
+  "permissionMode",
+  "claudePermissionMode",
+  "codexApprovalPolicy",
+  "codexSandbox",
+  "codexConfigSource",
+  "opencodePermissionMode",
+  "droidPermissionMode",
+  "copilotPermissionMode",
+  "copilotContextTier",
+  "copilotAutoTier",
+  "musePermissionMode",
+  "acpPermissionMode",
+  "devinPermissionMode",
+  "cursorModeId",
+] as const;
+
+type CloudChatMessageControlText = (typeof CLOUD_CHAT_MESSAGE_CONTROL_TEXT)[number];
+
+/** Most Cursor config values one message carries. */
+const CONTROL_CURSOR_VALUES_MAX = 32;
+
+/**
+ * The agent's own controls picked with a queued message: its access (the
+ * permission and approval words) and the rest of what the composer sets for
+ * that agent. The same fields as the chat's `updateSession`.
+ */
+export type CloudChatMessageControls = Partial<Record<CloudChatMessageControlText, string | null>> & {
+  cursorConfigValues?: Record<string, string | number | boolean>;
+};
+
 /**
  * A chat's settings the person picked before a queued message: the computer
  * applies them to the chat (its `updateSession`) before it sends the message.
  * Each key is left out when not picked. A CLI ignores them. Older servers and
- * computers ignore the whole field.
+ * computers ignore the whole field, and an older computer ignores `controls`.
  */
 export type CloudChatMessageSettings = {
   /** A saved preset (its harness and its model), or null to leave the preset the chat runs on. */
@@ -2233,6 +2267,17 @@ export type CloudChatMessageSettings = {
   reasoningEffort?: string | null;
   fastMode?: boolean;
   fastTier?: "ultrafast" | null;
+  /** The agent's controls (its access level among them); see `controlsRequired`. */
+  controls?: CloudChatMessageControls;
+  /**
+   * The controls change the chat's access level (a model switch alone would
+   * keep it): a computer that can't apply them (no `chat_controls` in its
+   * boot report, `CLOUD_COMPUTER_FEATURES`) must not send the message. The
+   * server refuses such a send (`update_needed`, so the app sends it
+   * itself), or fails it when such a computer drains it. Left out: the
+   * controls keep the level, and an older computer may send without them.
+   */
+  controlsRequired?: boolean;
   /**
    * This message only: compact the chat first (`AgentChatSendArgs.compactFirst`;
    * false overrides Always). The computer passes it with the send, never
@@ -2242,6 +2287,31 @@ export type CloudChatMessageSettings = {
 };
 
 const SETTING_TEXT = /^[A-Za-z0-9._:/-]{1,120}$/;
+const PRESET_ID_TEXT = /^[A-Za-z0-9._:/-]+$/;
+/** A Cursor config key: a short plain word. */
+const CURSOR_CONFIG_KEY = /^[A-Za-z0-9._:/-]{1,80}$/;
+
+function cloudChatMessageControlsOf(value: unknown): CloudChatMessageControls | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const controls: CloudChatMessageControls = {};
+  for (const key of CLOUD_CHAT_MESSAGE_CONTROL_TEXT) {
+    const entry = record[key];
+    if (entry === null) controls[key] = null;
+    else if (typeof entry === "string" && SETTING_TEXT.test(entry)) controls[key] = entry;
+  }
+  const cursor = record.cursorConfigValues;
+  if (cursor && typeof cursor === "object" && !Array.isArray(cursor)) {
+    const values: Record<string, string | number | boolean> = {};
+    for (const [key, entry] of Object.entries(cursor as Record<string, unknown>).slice(0, CONTROL_CURSOR_VALUES_MAX)) {
+      if (!CURSOR_CONFIG_KEY.test(key)) continue;
+      if (typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry))) values[key] = entry;
+      else if (typeof entry === "string" && entry.length <= 200 && !/\p{C}/u.test(entry)) values[key] = entry;
+    }
+    controls.cursorConfigValues = values;
+  }
+  return Object.keys(controls).length > 0 ? controls : null;
+}
 
 /**
  * The settings of a queued message, checked: known keys only, short plain
@@ -2255,12 +2325,23 @@ export function cloudChatMessageSettingsOf(value: unknown): CloudChatMessageSett
     if (entry === null) return null;
     return typeof entry === "string" && entry.length <= max && SETTING_TEXT.test(entry) ? entry : undefined;
   };
-  const presetId = text(record.presetId, 120);
+  // A preset id is an identifier DAEX made, as long as a row's: a harness route's id is its whole route, base64url.
+  const presetId = record.presetId === null
+    ? null
+    : typeof record.presetId === "string" && record.presetId.length <= ROW_PRESET_ID_MAX_CHARS && PRESET_ID_TEXT.test(record.presetId)
+      ? record.presetId
+      : undefined;
   if (presetId !== undefined) settings.presetId = presetId;
   const reasoningEffort = text(record.reasoningEffort, 40);
   if (reasoningEffort !== undefined) settings.reasoningEffort = reasoningEffort;
   if (typeof record.fastMode === "boolean") settings.fastMode = record.fastMode;
   if (record.fastTier === "ultrafast" || record.fastTier === null) settings.fastTier = record.fastTier;
+  const controls = cloudChatMessageControlsOf(record.controls);
+  if (controls) {
+    settings.controls = controls;
+    // Only with controls: a requirement for nothing is no requirement.
+    if (record.controlsRequired === true) settings.controlsRequired = true;
+  }
   if (typeof record.compactFirst === "boolean") settings.compactFirst = record.compactFirst;
   return Object.keys(settings).length > 0 ? settings : null;
 }
@@ -2309,7 +2390,16 @@ export type CloudChatQueuedMessage = {
   updatedAt: number;
 };
 
-export type CloudChatMessageAddResult = { message: CloudChatQueuedMessage; wake: CloudWakeOutcome };
+export type CloudChatMessageAddResult = {
+  message: CloudChatQueuedMessage;
+  wake: CloudWakeOutcome;
+  /**
+   * The server kept the message's `settings.controls` for its computer.
+   * Older servers leave it out: they drop the controls, so an app that sent
+   * required ones takes the message back and sends it itself.
+   */
+  controlsKept?: boolean;
+};
 
 /** What the computer lists: its own queued messages, oldest first, with what it needs to send them. */
 export type CloudComputerQueuedMessage = CloudChatQueuedMessage & {
@@ -2365,10 +2455,16 @@ export const CLOUD_COMPUTER_COMMANDS = {
 /**
  * What a computer's ADE can do, in its boot report
  * (`POST /cloud/instances/:id/booted` `features`). `chat_queue`: it drains
- * the chat message queue. A computer that reported no list is an older image.
+ * the chat message queue. `chat_controls`: it applies a queued message's
+ * `settings.controls` before sending it, and never sends one whose required
+ * controls it could not apply. A computer that reported no list is an older
+ * image. The computer also names them on each queue read
+ * (`CLOUD_COMPUTER_FEATURES_HEADER`), which is what decides that read.
  */
-export const CLOUD_COMPUTER_FEATURES = ["chat_queue"] as const;
+export const CLOUD_COMPUTER_FEATURES = ["chat_queue", "chat_controls"] as const;
 export type CloudComputerFeature = typeof CLOUD_COMPUTER_FEATURES[number];
+/** The header a computer names its features in on its queue reads (`GET /cloud/instances/:id/messages`): a comma list. */
+export const CLOUD_COMPUTER_FEATURES_HEADER = "x-ade-computer-features";
 
 /** `ade cloud save-for-rest --capsules --json` prints one line of this. */
 export type CloudSaveForRestReport = {
