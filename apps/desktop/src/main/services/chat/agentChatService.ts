@@ -70516,6 +70516,9 @@ export function createAgentChatService(args: {
           const why = eventData.reason === "policy_rejected" ? " (your Copilot plan or policy does not allow it)" : "";
           emitChatEvent(target, { type: "system_notice", noticeKind: "warning", severity: "warning", message: `Copilot could not switch to ${failedName} Auto profile${why}. The previous profile remains active.` });
           emitSessionModeMeta(target);
+          // The CTO keeps the profile that runs, not the refused one, or every
+          // fresh thread would ask for it again.
+          if (target.session.identityKey === "cto") persistCtoModelPreference(target, ctoSessionModelId(target), { keepsChain: false });
         }
         if (eventRecord.type === "session.task_complete" && target.session.claudeGoal) {
           const success = eventData.success === true;
@@ -87570,18 +87573,23 @@ export function createAgentChatService(args: {
 
       // The CTO's fallback chain moves carry its window: a backup runs on the
       // standard one, and the return to the main model gets the main pick's
-      // window back (the chain itself knows nothing of Copilot's windows).
+      // window (and Auto's Fusion profile) back, including a change saved
+      // while it was away. The chain itself knows neither.
       if (
         modelChanged
         && policy.expectedChain !== undefined
-        && copilotContextTier === undefined
         && managed.session.identityKey === "cto"
         && managed.session.provider === "copilot"
         && ctoStateService
       ) {
         const main = ctoStateService.getIdentity().modelPreferences;
         const returnsToMain = Boolean(descriptor && main?.modelId === descriptor.id);
-        managed.session.copilotContextTier = copilotContextTierFor(descriptor, returnsToMain ? main?.copilotContextTier : "default");
+        if (copilotContextTier === undefined) {
+          managed.session.copilotContextTier = copilotContextTierFor(descriptor, returnsToMain ? main?.copilotContextTier : "default");
+        }
+        if (copilotAutoTier === undefined && returnsToMain && main?.copilotAutoTier && descriptor?.providerModelId === "auto") {
+          managed.session.copilotAutoTier = main.copilotAutoTier;
+        }
       }
       if (managed.session.provider === "copilot") {
         if (modelChanged && !copilotModelOffersLongContext(descriptor)) {
