@@ -3,8 +3,9 @@
  *
  *   Look          the avatar (live preview + state strip), name, shape, colour,
  *                 eyes, energy, personality. Saves as you go.
- *   Brain         main model, reasoning and Fast; the CTO chat's fallback
- *                 chain (the shared chain editor); Refresh context; the home
+ *   Brain         main model, reasoning, Fast and (Copilot) the context
+ *                 window and Fusion profile; the CTO chat's fallback chain
+ *                 (the shared chain editor); Refresh context; the home
  *                 machine and cross-machine reach.
  *   Memory        project notes, notes about the person, open work.
  *   Routines      everything the CTO has scheduled on its chat.
@@ -15,7 +16,7 @@
  *                           write on this page goes there. Null = unreachable.
  *   identity                the CTO identity (null until the snapshot lands).
  *   sessionId               the CTO chat, for Routines and Refresh context.
- *   currentModelId / currentReasoningEffort / currentFastMode
+ *   currentModelId / currentReasoningEffort / currentFastMode / currentContextTier
  *                           what the CTO thread runs on now.
  *   availableModelIds / loadingModels   from `useCtoModelOptions(pin)`.
  *   switchingModel          a model switch is in flight.
@@ -25,6 +26,11 @@
  *   onFallbackChainSaved?(view)          the chain editor saved; the page
  *                           patches its copy of the session.
  *   onFastModeChange?(on)   toggle Fast on the thread.
+ *   currentAutoTier         the thread's Copilot Auto (Fusion) profile.
+ *   onAutoTierChange?(tier) Copilot Auto's Fusion profile for the main model
+ *                           (saved on the identity, applied to the thread).
+ *   onContextTierChange?(tier)  Copilot's context window for the main model
+ *                           (saved on the identity, applied to the thread).
  *   onOpenProviderSettings  jump to Settings › AI › Providers.
  *   onIdentityChange(patch) => Promise   `cto.updateIdentity({ patch }, pin)`
  *                           and adopt the returned identity. Must reject on
@@ -45,6 +51,8 @@ import {
   Scroll,
 } from "@phosphor-icons/react";
 import {
+  type AgentChatCopilotAutoTier,
+  type AgentChatCopilotContextTier,
   CTO_AVATAR_EYES,
   CTO_AVATAR_SHAPES,
   CTO_PERSONALITIES,
@@ -92,6 +100,7 @@ import {
   CTO_ELIGIBLE_PROVIDERS_COPY,
   ctoModelSupportsLiveRedirect,
 } from "./useCtoModelOptions";
+import { CtoContextWindowRow, CtoFusionProfileRow } from "./CtoCopilotRows";
 import { BRAND } from "../../../shared/brand";
 
 export type CtoSettingsSection = "look" | "brain" | "memory" | "routines" | "instructions";
@@ -110,6 +119,10 @@ export type CtoSettingsPageProps = {
   currentModelId: string;
   currentReasoningEffort: string | null;
   currentFastMode: boolean;
+  /** The thread's Copilot context window; null when it is not on Copilot. */
+  currentContextTier?: AgentChatCopilotContextTier | null;
+  /** The thread's Copilot Auto (Fusion) profile; null when unset or not on Copilot. */
+  currentAutoTier?: AgentChatCopilotAutoTier | null;
   availableModelIds: string[];
   loadingModels: boolean;
   switchingModel: boolean;
@@ -122,6 +135,10 @@ export type CtoSettingsPageProps = {
   /** Which signed-in account runs the main model; null is the provider's default. */
   onAccountChange?: (instanceId: string | null) => void | Promise<void>;
   onFastModeChange?: (enabled: boolean) => void | Promise<void>;
+  /** Copilot's context window for the main model; absent hides the choice. */
+  onContextTierChange?: (tier: AgentChatCopilotContextTier) => void | Promise<void>;
+  /** Copilot Auto's Fusion profile for the main model; absent hides the choice. */
+  onAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void | Promise<void>;
   onOpenProviderSettings: () => void;
   onIdentityChange: (patch: CtoIdentityPatch) => Promise<void>;
   crossMachineAvailable?: boolean;
@@ -470,12 +487,16 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     currentModelId,
     currentReasoningEffort,
     currentFastMode,
+    currentContextTier = null,
+    currentAutoTier = null,
     availableModelIds,
     loadingModels,
     switchingModel,
     onModelChange,
     onAccountChange,
     onFastModeChange,
+    onContextTierChange,
+    onAutoTierChange,
     onOpenProviderSettings,
     onIdentityChange,
     crossMachineAvailable = false,
@@ -496,6 +517,17 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     ? identity.modelPreferences.reasoningEffort ?? null
     : currentReasoningEffort;
   const runningOnBackup = Boolean(currentModelId && mainModelId && currentModelId !== mainModelId);
+
+  // Copilot's context window for the main model (the row hides itself elsewhere).
+  const mainContextTier: AgentChatCopilotContextTier = identity?.modelPreferences?.copilotContextTier
+    ?? (runningOnBackup ? null : currentContextTier)
+    ?? "default";
+  // Copilot Auto's Fusion profile: the live thread's while it is on the main
+  // model (a refused tier is not kept there, and unset is Copilot's default),
+  // else the saved one.
+  const mainAutoTier: AgentChatCopilotAutoTier | null = sessionId && !runningOnBackup
+    ? currentAutoTier
+    : identity?.modelPreferences?.copilotAutoTier ?? null;
 
   // The backups are the CTO chat's fallback chain, edited in the same editor
   // as any chat's, on the CTO's own machine.
@@ -631,6 +663,30 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
               </span>
             }
           />
+          {onContextTierChange ? (
+            <CtoContextWindowRow
+              pin={pin}
+              modelId={mainModelId}
+              value={mainContextTier}
+              hint={runningOnBackup
+                ? `Applies when ${name} is back on ${modelName(mainModelId)}`
+                : "The long window holds far more and costs more per request"}
+              disabled={switchingModel}
+              onChange={(tier) => void onContextTierChange(tier)}
+            />
+          ) : null}
+          {onAutoTierChange ? (
+            <CtoFusionProfileRow
+              pin={pin}
+              modelId={mainModelId}
+              value={mainAutoTier}
+              hint={runningOnBackup
+                ? `Applies when ${name} is back on ${modelName(mainModelId)}`
+                : "How hard Copilot Auto works on each message"}
+              disabled={switchingModel}
+              onChange={(tier) => void onAutoTierChange(tier)}
+            />
+          ) : null}
         </ModernRows>
       </ModernSection>
 

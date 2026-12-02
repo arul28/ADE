@@ -7606,6 +7606,11 @@ function copilotModelOffersLongContext(descriptor: ModelDescriptor | null | unde
   return saved?.supportedContextTiers?.includes("long_context") === true;
 }
 
+/** The chat runs Copilot's Auto model (Fusion's profiles apply only there). */
+function copilotSessionOnAuto(session: AgentChatSession): boolean {
+  return (resolveSessionModelDescriptor(session)?.providerModelId ?? session.model) === "auto";
+}
+
 /** The tier a Copilot chat runs: the one asked for, when its model offers it. */
 function copilotContextTierFor(descriptor: ModelDescriptor | null | undefined, requested: unknown): AgentChatCopilotContextTier {
   return copilotModelOffersLongContext(descriptor) ? normalizeCopilotContextTier(requested) : "default";
@@ -19747,6 +19752,10 @@ export function createAgentChatService(args: {
   // preferences so the identity file stays the single source of truth. Only
   // writes when something actually changed (avoids version-bump loops). Never
   // throws — a failed persist must not break the model switch.
+  const ctoSessionModelId = (managed: ManagedChatSession): string => managed.session.modelId
+    ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
+    ?? managed.session.model;
+
   const persistCtoModelPreference = (
     managed: ManagedChatSession,
     modelId: string,
@@ -19766,12 +19775,22 @@ export function createAgentChatService(args: {
       const nextProvider = managed.session.provider;
       const nextModel = managed.session.model;
       const nextReasoning = managed.session.reasoningEffort ?? null;
+      // Copilot's context window is part of the pick; on another provider the
+      // preference has none (the identity normalizer drops it).
+      const nextContextTier = nextProvider === "copilot" ? managed.session.copilotContextTier ?? "default" : null;
+      // So is Copilot Auto's Fusion profile, as the thread runs it: a tier
+      // Copilot refused leaves the thread on its old one (or the default), and
+      // that is what is kept, so the refused tier is not retried on every thread.
+      const onAuto = nextProvider === "copilot" && copilotSessionOnAuto(managed.session);
+      const nextAutoTier = onAuto ? managed.session.copilotAutoTier ?? null : null;
       if (
         prefs
         && prefs.provider === nextProvider
         && prefs.model === nextModel
         && prefs.modelId === modelId
         && (prefs.reasoningEffort ?? null) === nextReasoning
+        && (nextContextTier == null || (prefs.copilotContextTier ?? "default") === nextContextTier)
+        && (!onAuto || (prefs.copilotAutoTier ?? null) === nextAutoTier)
       ) {
         return;
       }
@@ -19781,6 +19800,9 @@ export function createAgentChatService(args: {
           model: nextModel,
           modelId,
           reasoningEffort: nextReasoning,
+          ...(nextContextTier ? { copilotContextTier: nextContextTier } : {}),
+          // Undefined clears a saved tier (the merge keeps the key's value).
+          ...(onAuto ? { copilotAutoTier: nextAutoTier ?? undefined } : {}),
         },
       });
     } catch (error) {
@@ -70514,6 +70536,9 @@ export function createAgentChatService(args: {
           const why = eventData.reason === "policy_rejected" ? " (your Copilot plan or policy does not allow it)" : "";
           emitChatEvent(target, { type: "system_notice", noticeKind: "warning", severity: "warning", message: `Copilot could not switch to ${failedName} Auto profile${why}. The previous profile remains active.` });
           emitSessionModeMeta(target);
+          // The CTO keeps the profile that runs, not the refused one, or every
+          // fresh thread would ask for it again.
+          if (target.session.identityKey === "cto") persistCtoModelPreference(target, ctoSessionModelId(target), { keepsChain: false });
         }
         if (eventRecord.type === "session.task_complete" && target.session.claudeGoal) {
           const success = eventData.success === true;
@@ -82395,14 +82420,31 @@ export function createAgentChatService(args: {
         const keepsAdoptedChain = managed.ctoChainAdoptedAwaitingReconcile === true && !explicitModel;
         const modelDiffers = Boolean(desiredModelId && desiredModelId !== managed.session.modelId);
         const reasoningDiffers = desiredReasoning !== (managed.session.reasoningEffort ?? null);
+        // Copilot's context window rides on the same pick. Only an explicit
+        // tier reconciles: a preference written before the setting existed
+        // leaves the thread's own tier alone.
+        const desiredContextTier = prefs?.copilotContextTier;
+        const contextTierDiffers = desiredContextTier !== undefined
+          && (modelDiffers || desiredContextTier !== (managed.session.copilotContextTier ?? "default"));
+        // Copilot Auto's Fusion profile too, the same way.
+        const desiredAutoTier = prefs?.copilotAutoTier;
+        const desiredDescriptor = desiredModelId ? getModelById(desiredModelId) ?? resolveModelAlias(desiredModelId) ?? null : null;
+        const desiredOnAuto = desiredDescriptor
+          ? desiredDescriptor.family === "github-copilot" && desiredDescriptor.providerModelId === "auto"
+          : managed.session.provider === "copilot" && copilotSessionOnAuto(managed.session);
+        const autoTierDiffers = desiredAutoTier !== undefined
+          && desiredOnAuto
+          && desiredAutoTier !== (managed.session.copilotAutoTier ?? null);
         // A failed reconcile keeps the flag (on disk too): the next try still keeps the carried chain.
         let reconciled = true;
-        if (!onFallback && (modelDiffers || reasoningDiffers)) {
+        if (!onFallback && (modelDiffers || reasoningDiffers || contextTierDiffers || autoTierDiffers)) {
           try {
             await applySessionUpdate({
               sessionId: managed.session.id,
               ...(desiredModelId ? { modelId: desiredModelId } : {}),
               reasoningEffort: desiredReasoning,
+              ...(contextTierDiffers ? { copilotContextTier: desiredContextTier } : {}),
+              ...(autoTierDiffers ? { copilotAutoTier: desiredAutoTier } : {}),
             }, { keepsChain: keepsAdoptedChain, releasesLimit: true });
           } catch (error) {
             reconciled = false;
@@ -82477,6 +82519,11 @@ export function createAgentChatService(args: {
       model: preferredModel,
       ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
       reasoningEffort: args.reasoningEffort ?? pref?.reasoningEffort ?? null,
+      // The pick's context window (Copilot); creation drops it to the default
+      // on a model with no long tier.
+      ...(pref?.copilotContextTier && provider === "copilot" ? { copilotContextTier: pref.copilotContextTier } : {}),
+      // Copilot Auto's Fusion profile; creation drops it on any other model.
+      ...(pref?.copilotAutoTier && provider === "copilot" ? { copilotAutoTier: pref.copilotAutoTier } : {}),
       ...(args.permissionMode ? { permissionMode: args.permissionMode } : {}),
       identityKey: args.identityKey
     });
@@ -87544,6 +87591,26 @@ export function createAgentChatService(args: {
         }
       }
 
+      // The CTO's fallback chain moves carry its window: a backup runs on the
+      // standard one, and the return to the main model gets the main pick's
+      // window (and Auto's Fusion profile) back, including a change saved
+      // while it was away. The chain itself knows neither.
+      if (
+        modelChanged
+        && policy.expectedChain !== undefined
+        && managed.session.identityKey === "cto"
+        && managed.session.provider === "copilot"
+        && ctoStateService
+      ) {
+        const main = ctoStateService.getIdentity().modelPreferences;
+        const returnsToMain = Boolean(descriptor && main?.modelId === descriptor.id);
+        if (copilotContextTier === undefined) {
+          managed.session.copilotContextTier = copilotContextTierFor(descriptor, returnsToMain ? main?.copilotContextTier : "default");
+        }
+        if (copilotAutoTier === undefined && returnsToMain && main?.copilotAutoTier && descriptor?.providerModelId === "auto") {
+          managed.session.copilotAutoTier = main.copilotAutoTier;
+        }
+      }
       if (managed.session.provider === "copilot") {
         if (modelChanged && !copilotModelOffersLongContext(descriptor)) {
           managed.session.copilotContextTier = "default";
@@ -87686,10 +87753,7 @@ export function createAgentChatService(args: {
       // A reasoning-only change on the CTO thread must also land in identity
       // modelPreferences, or the next ensured session resurrects the old tier.
       if (managed.session.identityKey === "cto" && prev !== next) {
-        const currentModelId = managed.session.modelId
-          ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
-          ?? managed.session.model;
-        persistCtoModelPreference(managed, currentModelId, policy);
+        persistCtoModelPreference(managed, ctoSessionModelId(managed), policy);
       }
     }
 
@@ -87903,6 +87967,9 @@ export function createAgentChatService(args: {
       if (runtime?.kind === "copilot" && runtime.contextTier !== managed.session.copilotContextTier) {
         await sendCopilotModelSettings(managed, runtime.modelId, "context_tier");
       }
+      // The CTO's window is part of its model pick: a change from anywhere
+      // lands in the identity, or the next fresh thread starts on the old one.
+      if (managed.session.identityKey === "cto") persistCtoModelPreference(managed, ctoSessionModelId(managed), policy);
     }
     if (copilotAutoTier !== undefined && managed.session.provider === "copilot") {
       const tier = normalizeCopilotAutoTier(copilotAutoTier);
@@ -87934,6 +88001,9 @@ export function createAgentChatService(args: {
           }
         }
       }
+      // The CTO's profile is part of its model pick, kept as it now runs (a
+      // tier the plan refused is not saved), so the next fresh thread uses it.
+      if (managed.session.identityKey === "cto") persistCtoModelPreference(managed, ctoSessionModelId(managed), policy);
     }
 
     const requestedMusePermissionMode = normalizePersistedMusePermissionMode(requestedMusePermissionModeArg);
