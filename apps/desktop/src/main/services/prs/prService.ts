@@ -2131,9 +2131,37 @@ export function createPrService({
   /** One shell-created PR is checked once at a time, however many events name it. */
   const shellPrLinksInFlight = new Map<string, Promise<ShellPrLinkResult>>();
 
+  const sameRepoName = (a: GitHubRepoRef, b: GitHubRepoRef): boolean =>
+    a.owner.toLowerCase() === b.owner.toLowerCase()
+    && a.name.toLowerCase() === b.name.toLowerCase();
+
+  /**
+   * Whether two names point at one GitHub repo. A renamed or transferred repo
+   * keeps working through GitHub's redirect, so an old origin URL (arul28/ADE)
+   * names the same repo as GitHub's current name (arul28/DAEX). Names that
+   * differ are looked up on GitHub; a failed lookup keeps the names as given.
+   */
+  const isSameRepoAfterRenames = async (a: GitHubRepoRef, b: GitHubRepoRef): Promise<boolean> => {
+    if (sameRepoName(a, b)) return true;
+    const currentName = async (ref: GitHubRepoRef): Promise<GitHubRepoRef> => {
+      try {
+        const current = await githubService.getRepository(ref.owner, ref.name);
+        return { owner: current.owner, name: current.name };
+      } catch (error) {
+        logger.warn("prs.repo_current_name_lookup_failed", {
+          repo: `${ref.owner}/${ref.name}`,
+          error: getErrorMessage(error),
+        });
+        return ref;
+      }
+    };
+    const [currentA, currentB] = await Promise.all([currentName(a), currentName(b)]);
+    return sameRepoName(currentA, currentB);
+  };
+
   /** The lane chat a shell command ran in and this project's repository, or why there is none. */
   const resolveShellChatLane = async (rawSessionId: string): Promise<
-    | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef; sameRepo: (owner: unknown, name: unknown) => boolean }
+    | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef }
     | { skip: string }
   > => {
     const sessionId = resolveCanonicalChatSessionId(rawSessionId);
@@ -2152,17 +2180,15 @@ export function createPrService({
     } catch {
       return { skip: "no_github_repo" };
     }
-    const sameRepo = (owner: unknown, name: unknown) =>
-      String(owner ?? "").toLowerCase() === repo.owner.toLowerCase()
-      && String(name ?? "").toLowerCase() === repo.name.toLowerCase();
-    return { sessionId, lane, repo, sameRepo };
+    return { sessionId, lane, repo };
   };
 
   /** Why a PR is not the lane's own branch PR in this repository, or null when it is. */
-  const shellPullMismatch = (pull: any, lane: LaneSummary, sameRepo: (owner: unknown, name: unknown) => boolean): string | null => {
+  // `pull` came from `fetchPr(repo, …)`, so its base is `repo` (under its current
+  // name when origin still names a renamed repo).
+  const shellPullMismatch = (pull: any, lane: LaneSummary, repo: GitHubRepoRef): string | null => {
     const headRef = normalizeBranchName(asString(pull?.head?.ref));
-    if (!sameRepo(pull?.base?.repo?.owner?.login, pull?.base?.repo?.name)) return "other_repo";
-    if (!sameRepo(pull?.head?.repo?.owner?.login, pull?.head?.repo?.name)) return "fork_head";
+    if (!rawPullHasSameRepoHead(pull, repo)) return "fork_head";
     if (!headRef || headRef !== normalizeBranchName(branchNameFromRef(lane.branchRef))) return "head_not_lane_branch";
     if (headRef === normalizeBranchName(asString(pull?.base?.ref))) return "head_is_base";
     return null;
@@ -2175,9 +2201,13 @@ export function createPrService({
     };
     const chat = await resolveShellChatLane(args.sessionId);
     if ("skip" in chat) return skip(chat.skip);
-    const { sessionId, lane, repo, sameRepo } = chat;
+    const { sessionId, lane, repo } = chat;
     // A bare number from `gh pr merge 42` means this project's repository.
-    if (args.repoOwner && args.repoName && !sameRepo(args.repoOwner, args.repoName)) return skip("other_repo");
+    if (
+      args.repoOwner
+      && args.repoName
+      && !(await isSameRepoAfterRenames({ owner: args.repoOwner, name: args.repoName }, repo))
+    ) return skip("other_repo");
 
     let pull: any;
     try {
@@ -2187,7 +2217,7 @@ export function createPrService({
       logger.warn("prs.shell_link_github_read_failed", { prNumber: args.prNumber, error: getErrorMessage(error) });
       return { status: "skipped", reason: "github_unreadable" };
     }
-    const mismatch = shellPullMismatch(pull, lane, sameRepo);
+    const mismatch = shellPullMismatch(pull, lane, repo);
     if (mismatch) return skip(mismatch);
     const headRef = normalizeBranchName(asString(pull?.head?.ref));
 
@@ -2251,6 +2281,7 @@ export function createPrService({
     logger,
     projectRoot,
     resolveChatLane: resolveShellChatLane,
+    isSameRepo: isSameRepoAfterRenames,
     pullMismatch: shellPullMismatch,
     lanePrNumber: (lane) => getRowForLaneBranch(lane.id, normalizeBranchName(branchNameFromRef(lane.branchRef)))?.github_pr_number ?? null,
     fetchPull: (repo, prNumber) => fetchPr(repo, prNumber, { fresh: true }),
@@ -3154,7 +3185,16 @@ export function createPrService({
       || "";
     return owner && name ? { owner, name } : null;
   };
+  /**
+   * True when a PR read from `repo` has its head in that repo, not a fork.
+   * GitHub's repo ids survive a rename or transfer and names do not: a clone
+   * whose origin still names the old repo reads PRs whose head and base carry
+   * the new name. Every caller read the PR from `repo`, so its base is `repo`.
+   */
   const rawPullHasSameRepoHead = (rawPr: any, repo: GitHubRepoRef): boolean => {
+    const headRepoId = asNumber(rawPr?.head?.repo?.id);
+    const baseRepoId = asNumber(rawPr?.base?.repo?.id);
+    if (headRepoId && baseRepoId) return headRepoId === baseRepoId;
     const owner = rawPullHeadOwner(rawPr);
     const name = rawPullHeadRepoName(rawPr);
     if (!owner || owner.toLowerCase() !== repo.owner.toLowerCase()) return false;
@@ -5096,27 +5136,7 @@ export function createPrService({
       blockingConflict: block,
       blockingConflicts: [block],
     });
-    const sameRepoName = (a: GitHubRepoRef, b: GitHubRepoRef): boolean =>
-      a.owner.toLowerCase() === b.owner.toLowerCase()
-      && a.name.toLowerCase() === b.name.toLowerCase();
-    let repoMismatch = projectRepo != null && !sameRepoName(projectRepo, repo);
-    if (projectRepo && repoMismatch) {
-      // A renamed or transferred repo keeps working through GitHub's redirect, so
-      // an old origin URL (arul28/ADE) still names the same repo as the PR list's
-      // current name (arul28/DAEX). Ask GitHub for the current name of each side
-      // before calling it a mismatch; only this mismatch path pays for the lookups.
-      const currentName = async (ref: GitHubRepoRef): Promise<GitHubRepoRef> => {
-        try {
-          const current = await githubService.getRepository(ref.owner, ref.name);
-          return { owner: current.owner, name: current.name };
-        } catch {
-          return ref;
-        }
-      };
-      const [projectCurrent, requestCurrent] = await Promise.all([currentName(projectRepo), currentName(repo)]);
-      repoMismatch = !sameRepoName(projectCurrent, requestCurrent);
-    }
-    if (projectRepo && repoMismatch) {
+    if (projectRepo && !(await isSameRepoAfterRenames(projectRepo, repo))) {
       return finishEarly(createLaneFromPrBranchBlock(
         "project_repo_mismatch",
         `This project's GitHub remote is ${projectRepo.owner}/${projectRepo.name}, but the request targets ${repo.owner}/${repo.name}. Open the matching project before creating a lane from this PR.`,
@@ -8377,10 +8397,7 @@ export function createPrService({
     // without this a PR from an unrelated repo whose head is `fix/typo` would
     // force-delete *this* project's `fix/typo`, locally and on the remote.
     const projectRepo = await githubService.getRepoOrThrow();
-    if (
-      target.repo.owner.toLowerCase() !== projectRepo.owner.toLowerCase()
-      || target.repo.name.toLowerCase() !== projectRepo.name.toLowerCase()
-    ) {
+    if (!(await isSameRepoAfterRenames(target.repo, projectRepo))) {
       throw new Error("Branch cleanup only works on pull requests in this project's repository.");
     }
     let state = row?.state ?? "";
