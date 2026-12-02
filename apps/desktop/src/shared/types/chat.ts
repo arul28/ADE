@@ -6272,6 +6272,20 @@ export function cursorSessionRunsInCloud(session: {
   return (session.cursorRuntime ?? (session.cursorCloudAgentId ? "cloud" : "local")) === "cloud";
 }
 
+/**
+ * Whether a session in continuity recovery gets a fresh provider thread in
+ * the same chat instead of a "(recovered)" copy: the CTO, which is one chat
+ * per project. A CTO on Cursor Cloud keeps its cloud agent and gets no refresh.
+ */
+export function ctoRecoversContinuityInPlace(session: {
+  identityKey?: string | null;
+  provider?: string | null;
+  cursorRuntime?: string | null;
+  cursorCloudAgentId?: string | null;
+} | null | undefined): boolean {
+  return session?.identityKey === "cto" && !cursorSessionRunsInCloud(session);
+}
+
 const QUEUE_ONLY_ACTIVE_TURN_MODES: readonly ActiveTurnSendMode[] = ["queue"];
 
 /** Modes `provider` can honor during a live turn, in menu order. */

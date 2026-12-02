@@ -177,7 +177,14 @@ files are listed in the provider docs; renderer chat files in
 - **Continuity recovery:** a resume failure never silently replaces the saved
   thread. DAEX classifies it and emits a `continuity_recovery` notice
   (`ChatContinuityRecoveryCard`); a `thread_missing` thread is rebuilt once from
-  the conversation. Pointer ledger:
+  the conversation. When another process keeps a Codex thread's writer lock,
+  DAEX first tries to continue on a fork of the existing thread. If the fork
+  cannot be used, DAEX rebuilds from the conversation. A project CTO with a
+  recovery notice can start a fresh provider thread in its existing chat. If
+  an earlier recovery moved it to another chat, its next send starts that
+  fresh thread. Schedules paused by an earlier recovery can be resumed from
+  Scheduled Work. Cancelled schedules need to be recreated. Cursor Cloud
+  keeps its existing recovery flow. Pointer ledger:
   `.ade/cache/chat-sessions/thread-pointers.jsonl` (see
   [Storage and recovery](../storage-and-recovery/README.md#durable-metadata-and-chat-continuity)).
 - **An unchanged head sha is not an empty turn:** `collectTurnDiffSummary`

@@ -334,7 +334,7 @@ import {
   type ResumeFailureClassification,
 } from "./providerResumeClassifier";
 import { probeCodexRolloutFile } from "../externalSessions/discoverCodex";
-import { forkCodexThreadInEphemeralAppServer } from "./codexEphemeralFork";
+import { forkCodexThreadInEphemeralAppServer, whenAborted } from "./codexEphemeralFork";
 import {
   presentCodexModelProviderError,
   presentCodexTurnError,
@@ -992,6 +992,7 @@ import {
   type CtoReactionEmoji,
   supportsActiveTurnDispatchMode,
   cursorSessionRunsInCloud,
+  ctoRecoversContinuityInPlace,
   unsupportedActiveTurnDispatchModeMessage,
   waitingOnYouDescription,
   type AcpChatProvider,
@@ -6985,18 +6986,19 @@ async function retryAfterCodexUnarchive<T>(
 /** The fork that works around a writer lock DAEX could not free (as `chatProviderFork.ts`). */
 const CODEX_WRITER_LOCK_FORK_TIMEOUT_MS = 30_000;
 
-/** A Stop ended a send while its thread was being resumed: no turn starts, and the thread is not in question. */
-type CodexResumeStoppedError = Error & { codexResumeStopped: true };
-
-function isCodexResumeStoppedError(error: unknown): error is CodexResumeStoppedError {
-  return error instanceof Error && (error as Partial<CodexResumeStoppedError>).codexResumeStopped === true;
+/**
+ * A Stop ended a send while its thread was being resumed: no turn starts, and
+ * the thread is not in question. Its `name` stays "Error", so the text a
+ * renderer sees is unchanged.
+ */
+class CodexResumeStoppedError extends Error {
+  constructor() {
+    super("Stopped before the turn started. Send again to continue.");
+  }
 }
 
 function codexResumeStoppedError(): CodexResumeStoppedError {
-  return markExpected(Object.assign(
-    new Error("Stopped before the turn started. Send again to continue."),
-    { codexResumeStopped: true as const },
-  ), "user");
+  return markExpected(new CodexResumeStoppedError(), "user");
 }
 
 /**
@@ -49351,7 +49353,7 @@ export function createAgentChatService(args: {
       );
       return { response, threadId: params.threadId };
     } catch (error) {
-      if (isCodexResumeStoppedError(error)) throw error;
+      if (error instanceof CodexResumeStoppedError) throw error;
       if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
       let forkedThreadId = "";
       try {
@@ -49370,7 +49372,7 @@ export function createAgentChatService(args: {
             timeoutMs: CODEX_WRITER_LOCK_FORK_TIMEOUT_MS,
             logger,
             sessionId: managed.session.id,
-            ...(stopSignal ? { signal: stopSignal } : {}),
+            signal: stopSignal,
           });
         }
       } catch (forkError) {
@@ -49563,13 +49565,7 @@ export function createAgentChatService(args: {
       const freeing = freeCodexThreadWriter(managed, runtime, params.threadId);
       // Stop does not wait out a release (up to `CODEX_SHARED_RELEASE_TIMEOUT_MS`).
       const freed = stopSignal
-        ? await Promise.race([
-          freeing,
-          new Promise<false>((resolve) => {
-            if (stopSignal.aborted) resolve(false);
-            else stopSignal.addEventListener("abort", () => resolve(false), { once: true });
-          }),
-        ])
+        ? await Promise.race([freeing, whenAborted(stopSignal).then(() => false)])
         : await freeing;
       if (stopSignal?.aborted) throw codexResumeStoppedError();
       if (!freed) throw error;
@@ -62093,7 +62089,8 @@ export function createAgentChatService(args: {
       // A CTO whose recovery already moved to a new chat (the older "Start a
       // new chat") is still the project's CTO, and its card has no action
       // left. A fresh provider thread is its answer: the message goes there.
-      if (managed.session.identityKey === "cto" && managed.session.continuityRecovery?.supersededBySessionId) {
+      const recovery = managed.session.continuityRecovery;
+      if (recovery?.state === "required" && recovery.supersededBySessionId && ctoRecoversContinuityInPlace(managed.session)) {
         recoverCtoInPlace(managed);
       }
       assertContinuityDispatchAllowed(managed);
@@ -69407,7 +69404,7 @@ export function createAgentChatService(args: {
               threadId: threadIdToResume,
               error: resumeError instanceof Error ? resumeError.message : String(resumeError)
             });
-            if (isCodexResumeStoppedError(resumeError)) throw resumeError;
+            if (resumeError instanceof CodexResumeStoppedError) throw resumeError;
             throw codexResumeFailureError(managed, threadIdToResume, resumeError);
           }
         } else {
@@ -74623,13 +74620,11 @@ export function createAgentChatService(args: {
     // The CTO is one chat per project: a "(recovered)" copy would leave the
     // CTO itself pinned here, still locked. It gets a fresh provider thread
     // in this same chat instead, as its "Refresh context" does.
-    if (args.mode === "start_new_chat" && managed.session.identityKey === "cto") {
+    if (args.mode === "start_new_chat" && ctoRecoversContinuityInPlace(managed.session)) {
       const refresh = recoverCtoInPlace(managed);
       if (refresh.refreshed) return { ok: true, mode: args.mode };
       logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
-      if (!cursorSessionRunsInCloud(managed.session)) {
-        return { ok: false, mode: args.mode, reason: "recovery_failed" };
-      }
+      return { ok: false, mode: args.mode, reason: "recovery_failed" };
     }
     if (args.mode === "start_new_chat" && recovery.supersededBySessionId) {
       return {

@@ -116,6 +116,7 @@ import {
   providerForkReplaysTranscript,
   supportsActiveTurnDispatchMode,
   cursorSessionRunsInCloud,
+  ctoRecoversContinuityInPlace,
   queuedSteersCanReorder,
   AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
@@ -22552,17 +22553,23 @@ export function AgentChatPane({
   const continuityRecovery = composerSessionId ? renderedSession?.continuityRecovery ?? null : null;
   // A CTO an older build moved to a "(recovered)" chat is still the CTO, and
   // its card has no action left: its next message gets a fresh provider
-  // thread in this chat (`prepareSendMessage`), so Send stays on. A CTO on
-  // Cursor Cloud keeps its cloud agent and gets no refresh.
-  const ctoRecoversOnSend = renderedSession?.identityKey === "cto"
-    && Boolean(continuityRecovery?.supersededBySessionId)
-    && !cursorSessionRunsInCloud(renderedSession);
+  // thread in this chat (`prepareSendMessage`), so Send stays on.
+  const ctoRecoversOnSend = continuityRecovery?.state === "required"
+    && Boolean(continuityRecovery.supersededBySessionId)
+    && ctoRecoversContinuityInPlace(renderedSession);
   const continuityRecoverySendBlockReason = continuityRecovery?.state === "required" && !ctoRecoversOnSend
     ? continuityRecovery.supersededBySessionId
       ? "This chat continues in a new chat. Send from there."
       : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
     : null;
-  const continuityRecoveryChip = continuityRecoverySendBlockReason ? (
+  const continuityRecoveryChip = ctoRecoversOnSend ? (
+    <StatusChip
+      tone="info"
+      icon={<ArrowBendUpRight size={10} weight="bold" />}
+      label="Reconnects on send"
+      tooltip="Sending a message reconnects the CTO in this chat."
+    />
+  ) : continuityRecoverySendBlockReason ? (
     <StatusChip
       tone="warning"
       icon={<Warning size={10} weight="bold" />}
