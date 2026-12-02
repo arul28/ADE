@@ -291,7 +291,9 @@ struct LanesTabView: View, Equatable {
       // chip always shows).
       if case .machine(let key) = machineFilter {
         let stillListed = key == ADECloudMachine.id
-          ? syncService.isAccountProjectScope || machines.contains(where: { syncService.isCloudFleetKey($0.machineKey) })
+          ? syncService.isAccountProjectScope
+            || syncService.isCloudFleetKey(syncService.focusedMachineKey)
+            || machines.contains(where: { syncService.isCloudFleetKey($0.machineKey) })
           : machines.contains(where: { $0.machineKey == key })
         if !stillListed { machineFilter = .all }
       }
@@ -391,14 +393,17 @@ struct LanesTabView: View, Equatable {
   /// The machines a new lane can go to: this project's checkout on the
   /// focused machine and on every live machine, least busy first.
   var laneCreateMachines: [LaneCreateMachine] {
-    var machines = [LaneCreateMachine(
-      id: "",
-      name: focusedMachineName,
-      primaryLane: primaryLane,
-      lanes: laneSnapshots.map(\.lane),
-      target: nil,
-      runningCount: laneSnapshots.reduce(0) { $0 + $1.runtime.runningCount }
-    )]
+    var machines: [LaneCreateMachine] = []
+    if !syncService.isAccountProjectScope, !syncService.isCloudFleetKey(syncService.focusedMachineKey) {
+      machines.append(LaneCreateMachine(
+        id: "",
+        name: focusedMachineName,
+        primaryLane: primaryLane,
+        lanes: laneSnapshots.map(\.lane),
+        target: nil,
+        runningCount: laneSnapshots.reduce(0) { $0 + $1.runtime.runningCount }
+      ))
+    }
     // A cloud lane's computer holds that one lane: no place to start another
     // (as `startOnCandidates`). A new cloud lane starts from Work's new chat.
     for machine in remoteLanes.machines where machine.isLive && !syncService.isCloudFleetKey(machine.machineKey) {

@@ -42,16 +42,16 @@ import { sameRepository } from "../../shared/repositoryAliases";
 import { distinctMachineNames, machineIdOfSlot, THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../shared/machineIdentity";
 import { formatMachineVersions } from "../../shared/machineVersions";
 import type { MachineAddress } from "../../shared/repositoryTab";
-import { ADE_CLOUD_MACHINE_ID } from "../../shared/adeCloudMachine";
+import { ADE_CLOUD_MACHINE_ID, ADE_CLOUD_NAME } from "../../shared/adeCloudMachine";
 import { isAdeCloudBinding } from "../../shared/adeCloud/binding";
 import {
   adeCloudLaneComputerForMachine,
   adeCloudCloudComputersNow,
   adeCloudLaneComputersNow,
   isAdeCloudComputer,
-  machineLabelForMachine,
   useAdeCloudLaneComputers,
   type AdeCloudComputerId,
+  type AdeCloudIndexState,
   type AdeCloudLaneComputer,
 } from "./adeCloudLaneIndex";
 import {
@@ -207,6 +207,28 @@ export function personMachineId(machine: Pick<LaneMachine, "machineId" | "isAdeC
 /** How many machines a person sees among these (`personMachineId`): all of ADE Cloud counts once. */
 export function personMachineCount(machines: readonly Pick<LaneMachine, "machineId" | "isAdeCloud">[]): number {
   return new Set(machines.map(personMachineId)).size;
+}
+
+/**
+ * How many other computers are online, as a person counts them: every DAEX
+ * Cloud computer is part of the one DAEX Cloud, so any number of awake cloud
+ * lanes count once.
+ */
+export function connectedPersonRemoteCount(
+  connections: readonly RemoteRuntimeConnectionStatus[] | null | undefined,
+  cloudIndex: Pick<AdeCloudIndexState, "computers" | "cloudComputers">,
+): number {
+  const machines = new Set<string>();
+  for (const connection of connections ?? []) {
+    if (!connectionOnline(connection)) continue;
+    const cloud = isAdeCloudComputer({
+      hostname: connection.target.hostname ?? null,
+      machineKey: connection.target.pairedMachine?.machineKey ?? null,
+      targetId: connection.target.id,
+    }, cloudIndex);
+    machines.add(cloud ? ADE_CLOUD_MACHINE_ID : connection.target.id);
+  }
+  return machines.size;
 }
 
 /** What a machine chip renders. */
@@ -501,22 +523,34 @@ export function buildAllMachineLanes(input: {
   // lane computers passed, else, for a caller outside React, the ones last
   // read); every other machine keeps its own name.
   const laneComputers = input.adeCloud?.computers ?? adeCloudLaneComputersNow();
-  const labelFor = (hostname: string | null, machineId: string, name: string): string =>
-    machineLabelForMachine({ hostname, machineKey: machineId, name }, laneComputers);
-  const shownName = (binding: OpenProjectBinding | null, machineId: string, name: string): string =>
-    labelFor(binding?.kind === "remote" ? binding.hostname ?? null : null, machineId, name);
   const cloudIndex = { computers: laneComputers, cloudComputers: input.adeCloud?.cloudComputers ?? adeCloudCloudComputersNow() };
-  const isCloud = (machineId: string, hostname: string | null, binding: OpenProjectBinding | null): boolean =>
-    isAdeCloudBinding(binding) || isAdeCloudComputer({ hostname, machineKey: machineId, targetId: binding?.kind === "remote" ? binding.targetId : null }, cloudIndex);
+  const isCloud = (
+    machineId: string,
+    hostname: string | null,
+    binding: OpenProjectBinding | null,
+    connection?: RemoteRuntimeConnectionStatus,
+  ): boolean => {
+    if (isAdeCloudBinding(binding)) return true;
+    const pairedKey = connection?.target.pairedMachine?.machineKey?.trim() || null;
+    const targetId = binding?.kind === "remote" ? binding.targetId : connection?.target.id ?? null;
+    if (isAdeCloudComputer({ hostname, machineKey: machineId, targetId }, cloudIndex)) return true;
+    return pairedKey != null && pairedKey !== machineId
+      && isAdeCloudComputer({ hostname, machineKey: pairedKey, targetId }, cloudIndex);
+  };
   const active = activeMachineFor(activeBinding);
   const activeSlice = input.machines[active.machineId];
   const connectionById = new Map((input.connections ?? []).map((connection) => [connection.target.id, connection]));
   const thisDeviceId = input.thisMachineDeviceId ?? null;
   const activeConnection = activeBinding?.kind === "remote" ? connectionById.get(activeBinding.targetId) : undefined;
+  const activeHostname = activeBinding?.kind === "remote"
+    ? activeConnection?.target.hostname ?? activeBinding.hostname ?? null
+    : null;
+  const activeIsCloud = activeBinding?.kind === "remote"
+    && isCloud(active.machineId, activeHostname, activeBinding, activeConnection);
 
   const activeMachine: LaneMachine = {
     machineId: active.machineId,
-    machineName: shownName(activeBinding, active.machineId, active.machineName),
+    machineName: activeIsCloud ? ADE_CLOUD_NAME : active.machineName,
     // A local binding is reachable by definition. A remote one follows its
     // union slice; before the first read, the connection snapshot; before
     // that, reachable (the tab would not be bound to it otherwise).
@@ -531,15 +565,13 @@ export function buildAllMachineLanes(input: {
     routable: true,
     hasRepo: activeBinding != null,
     deviceId: activeBinding?.kind === "remote" ? connectionDeviceId(activeConnection) : thisDeviceId,
-    hostname: activeBinding?.kind === "remote"
-      ? activeConnection?.target.hostname ?? activeBinding.hostname ?? null
-      : null,
+    hostname: activeHostname,
     version: connectionVersionLabel(activeConnection),
     brainVersion: activeConnection?.version?.trim() || null,
     // The tab's remote reports its machine route like every other machine (none for a local tab).
     ...connectionMachineScope(activeConnection),
+    ...(activeIsCloud ? { isAdeCloud: true } : {}),
   };
-  if (activeBinding?.kind === "remote" && isCloud(active.machineId, activeMachine.hostname, activeBinding)) activeMachine.isAdeCloud = true;
   const machines: LaneMachine[] = [activeMachine];
   const lanes: MachineLane[] = [];
   const lanesByMachineId = new Map<string, LaneSummary[]>();
@@ -567,9 +599,12 @@ export function buildAllMachineLanes(input: {
     const connection = connectionById.get(entry.targetId ?? ownMachineId);
     const isThisMachine = ownMachineId === THIS_MACHINE_ID;
     const pin = binding;
+    const hostname = connection?.target.hostname ?? (binding?.kind === "remote" ? binding.hostname ?? null : null);
+    const cloud = !isThisMachine && isCloud(ownMachineId, hostname, binding, connection);
+    const fallbackName = entry.machineName?.trim() || connection?.target.name?.trim() || ownMachineId;
     const machine: LaneMachine = {
       machineId: entry.machineId,
-      machineName: shownName(binding, ownMachineId, entry.machineName?.trim() || connection?.target.name?.trim() || ownMachineId),
+      machineName: cloud ? ADE_CLOUD_NAME : fallbackName,
       online: entry.online,
       isThisMachine,
       isActiveBinding: false,
@@ -580,12 +615,12 @@ export function buildAllMachineLanes(input: {
       // The union only carries machines matched on the repo's origin.
       hasRepo: true,
       deviceId: isThisMachine ? thisDeviceId : connectionDeviceId(connection),
-      hostname: connection?.target.hostname ?? (binding?.kind === "remote" ? binding.hostname ?? null : null),
+      hostname,
       version: connectionVersionLabel(connection),
       brainVersion: connection?.version?.trim() || null,
       ...connectionMachineScope(connection),
+      ...(cloud ? { isAdeCloud: true } : {}),
     };
-    if (!isThisMachine && isCloud(ownMachineId, machine.hostname, binding)) machine.isAdeCloud = true;
     machines.push(machine);
     prsByMachineId.set(entry.machineId, entry.prs);
     sessionsByMachineId.set(entry.machineId, entry.sessions);
@@ -629,15 +664,16 @@ export function buildAllMachineLanes(input: {
       .filter((connection) => !listed.has(connection.target.id))
       .sort((a, b) => Number(connectionOnline(b)) - Number(connectionOnline(a)));
     for (const connection of rest) {
-      const cloud = isCloud(connection.target.id, connection.target.hostname ?? null, null);
+      const hostname = connection.target.hostname ?? null;
+      const cloud = isCloud(connection.target.id, hostname, null, connection);
       machinesWithoutRepo.push(noRepo({
         ...(cloud ? { isAdeCloud: true } : {}),
         machineId: connection.target.id,
-        machineName: labelFor(connection.target.hostname ?? null, connection.target.id, connection.target.name?.trim() || connection.target.hostname || connection.target.id),
+        machineName: cloud ? ADE_CLOUD_NAME : (connection.target.name?.trim() || connection.target.hostname || connection.target.id),
         online: connectionOnline(connection),
         isThisMachine: false,
         deviceId: connectionDeviceId(connection),
-        hostname: connection.target.hostname ?? null,
+        hostname,
         version: connectionVersionLabel(connection),
         brainVersion: connection.version?.trim() || null,
         ...connectionMachineScope(connection),
@@ -728,10 +764,15 @@ export function useAllMachineLanes(active = true): AllMachineLanes {
   const activeBinding = useAppStore((state) => state.projectBinding);
   const activeLanes = useAppStore((state) => state.lanes);
   const machines = useRootAppStore((state) => state.crossMachineLanesByMachineId);
-  const { computers, cloudComputers } = useAdeCloudLaneComputers();
+  const cloudIndex = useAdeCloudLaneComputers();
   return useMemo(
-    () => buildAllMachineLanes({ activeBinding: activeBinding ?? null, activeLanes, machines: machines ?? {}, adeCloud: { computers, cloudComputers } }),
-    [activeBinding, activeLanes, machines, computers, cloudComputers],
+    () => buildAllMachineLanes({
+      activeBinding: activeBinding ?? null,
+      activeLanes,
+      machines: machines ?? {},
+      adeCloud: { computers: cloudIndex.computers, cloudComputers: cloudIndex.cloudComputers },
+    }),
+    [activeBinding, activeLanes, machines, cloudIndex],
   );
 }
 

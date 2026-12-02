@@ -673,25 +673,39 @@ function FilesWorkbenchOnCopy({
   /* ---- Lanes on every machine (routed Files tab) ---- */
 
   const multiMachine = shouldShowMachineChips(personMachineCount(allMachineLanes.machines));
-  const currentMachineChip = useMemo<MachineChipModel | null>(() => {
-    const machine = machinePin
+  const hasOtherUnderlyingMachines = allMachineLanes.machines.length > 1;
+  const currentMachine = useMemo(
+    () => (machinePin
       ? allMachineLanes.machines.find((candidate) => candidate.binding?.key === machinePin.key) ?? null
-      : allMachineLanes.machines[0] ?? null;
-    if (machine) return machineChipFor(machine);
+      : allMachineLanes.machines[0] ?? null),
+    [allMachineLanes.machines, machinePin],
+  );
+  const currentMachineIsCloud = currentMachine?.isAdeCloud === true || isAdeCloudBinding(machinePin ?? projectBinding);
+  const currentMachineChip = useMemo<MachineChipModel | null>(() => {
+    if (currentMachine) {
+      const chip = machineChipFor(currentMachine);
+      return currentMachine.isAdeCloud
+        ? { ...chip, machineId: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME }
+        : chip;
+    }
     if (!machinePin) return null;
+    if (isAdeCloudBinding(machinePin)) {
+      return { machineId: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME, online: true, isThisMachine: false };
+    }
     return {
       machineId: machinePin.kind === "remote" ? machinePin.targetId : machinePin.key,
       machineName: machinePin.kind === "remote" ? machinePin.runtimeName : machinePin.displayName,
       online: true,
       isThisMachine: machinePin.kind === "local",
     };
-  }, [allMachineLanes.machines, machinePin]);
+  }, [currentMachine, machinePin]);
 
   /** Every other machine's lanes, keyed by an opaque option value. */
   const otherMachineLanes = useMemo(() => {
     const targets = new Map<string, { machineId: string; laneId: string }>();
     const groups: WorkspacePickerMachineGroup[] = [];
-    if (embedded || !multiMachine || !currentMachineChip) return { groups, targets };
+    const currentMachineId = currentMachine?.machineId ?? currentMachineChip?.machineId ?? null;
+    if (embedded || !hasOtherUnderlyingMachines || !currentMachineId) return { groups, targets };
     // An ADE Cloud tab lists every ADE Cloud lane in its own workspaces (the
     // account answers them). Its lane computers must not list them again.
     const listedLaneIds = isAdeCloudBinding(projectBinding)
@@ -703,7 +717,7 @@ function FilesWorkbenchOnCopy({
     let cloudGroup: WorkspacePickerMachineGroup | null = null;
     const asleepCloudLanes: WorkspacePickerMachineGroup["lanes"] = [];
     for (const machine of allMachineLanes.machines) {
-      if (machine.machineId === currentMachineChip.machineId) continue;
+      if (machine.machineId === currentMachineId) continue;
       const lanes = allMachineLanes.lanes.filter(
         (row) => row.machineId === machine.machineId && !listedLaneIds?.has(row.lane.id),
       );
@@ -732,16 +746,19 @@ function FilesWorkbenchOnCopy({
       });
     }
     // Only asleep cloud lanes: listed, not openable here (a read must not wake
-    // a computer). Beside an awake one they are left out, as a pick would do nothing.
-    if (!cloudGroup && asleepCloudLanes.length > 0) {
+    // a computer). Beside an awake one (including the current view) they are
+    // left out, as a pick would do nothing.
+    const currentShowsCloudLanes = currentMachineIsCloud
+      && (!isAdeCloudBinding(machinePin ?? projectBinding) || workspaces.length > 0);
+    if (!cloudGroup && !currentShowsCloudLanes && asleepCloudLanes.length > 0) {
       groups.push({
-        machine: { machineId: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME, online: true, isThisMachine: false },
+        machine: { machineId: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME, online: false, isThisMachine: false },
         disabledReason: `${ADE_CLOUD_NAME} lanes are asleep. A message in a lane's chat wakes it.`,
         lanes: asleepCloudLanes,
       });
     }
     return { groups, targets };
-  }, [allMachineLanes, currentMachineChip, embedded, multiMachine, projectBinding, workspaces]);
+  }, [allMachineLanes, currentMachine, currentMachineChip, currentMachineIsCloud, embedded, hasOtherUnderlyingMachines, machinePin, projectBinding, workspaces]);
 
   /**
    * Move Files to the picked lane's machine. The pin comes from the machine
@@ -1782,8 +1799,9 @@ function FilesWorkbenchOnCopy({
           workspaces={workspaces}
           workspaceId={workspaceId}
           onChange={selectWorkspace}
-          // Chip rule shared with every tab: more than one machine → chips.
-          machine={multiMachine ? currentMachineChip : null}
+          // Pass the current machine whenever other machines exist to route to
+          // (including multiple DAEX Cloud lane computers folded into one).
+          machine={multiMachine || otherMachineLanes.groups.length > 0 ? currentMachineChip : null}
           otherMachines={otherMachineLanes.groups}
           onPickOtherMachineLane={pickOtherMachineLane}
         />

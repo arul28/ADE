@@ -39,8 +39,6 @@ import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import type { LaneMachine } from "../../state/laneMachineRouting";
 import { onMachine } from "../../state/projectMachines";
 import { parseMachineScopedId } from "../../state/foreignMachineReads";
-import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
-import { isAdeCloudLaneComputer } from "../lanes/laneMachines";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { useActiveRepositoryTab, useTabCopyPin } from "../../state/repositoryScope";
 import {
@@ -271,12 +269,9 @@ export function AutomationsWorkspace({
    * so an ADE Cloud computer (one lane per computer) is left out,
    * except the machine a saved rule already runs on or the draft holds.
    */
-  const { computers: adeCloudLaneComputers } = useAdeCloudLaneComputers();
   const ruleMachineChoices = useMemo(
-    () => machines.filter((machine) =>
-      machine.machineId === draftTarget?.machineId
-      || (!machine.isAdeCloud && !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId }, adeCloudLaneComputers))),
-    [adeCloudLaneComputers, draftTarget?.machineId, machines],
+    () => machines.filter((machine) => machine.machineId === draftTarget?.machineId || !machine.isAdeCloud),
+    [draftTarget?.machineId, machines],
   );
   /**
    * False while a new draft has no machine yet: the "Runs on" field is empty

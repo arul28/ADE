@@ -176,13 +176,15 @@ extension LanesTabView {
           Text("All computers")
         }
       }
-      Button {
-        machineFilter = .focused
-      } label: {
-        if machineFilter == .focused {
-          Label(focusedMachineName, systemImage: "checkmark")
-        } else {
-          Text(focusedMachineName)
+      if !syncService.isAccountProjectScope, !syncService.isCloudFleetKey(syncService.focusedMachineKey) {
+        Button {
+          machineFilter = .focused
+        } label: {
+          if machineFilter == .focused {
+            Label(focusedMachineName, systemImage: "checkmark")
+          } else {
+            Text(focusedMachineName)
+          }
         }
       }
       ForEach(remoteLanes.machines.filter { !syncService.isCloudFleetKey($0.machineKey) }) { machine in
@@ -197,7 +199,9 @@ extension LanesTabView {
         }
       }
       // ADE Cloud is one machine: every cloud lane's computer is one item, as the chips show it.
-      if syncService.isAccountProjectScope || remoteLanes.machines.contains(where: { syncService.isCloudFleetKey($0.machineKey) }) {
+      if syncService.isAccountProjectScope
+        || syncService.isCloudFleetKey(syncService.focusedMachineKey)
+        || remoteLanes.machines.contains(where: { syncService.isCloudFleetKey($0.machineKey) }) {
         let cloudFilter = LaneMachineFilter.machine(ADECloudMachine.id)
         Button {
           machineFilter = cloudFilter

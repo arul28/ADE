@@ -582,7 +582,7 @@ export function useDraftMachineRouting({
     return option
       ? isAdeCloudLaneComputerMachine({ hostname: option.hostname, machineKey: option.machineKey ?? null, targetId: option.targetId }, cloudIndex.computers, cloudIndex.cloudComputers)
       : false;
-  }, [cloudIndex.computers, cloudIndex.cloudComputers, derivedMachineOptions, machineId]);
+  }, [cloudIndex, derivedMachineOptions, machineId]);
   const selectorLanes = useMemo<RoutedDraftLane[]>(() => {
     if (!enabled) return (availableLanes ?? lanes) as RoutedDraftLane[];
     // Strictly the picked machine's lanes. A lane id from another machine is

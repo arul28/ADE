@@ -284,6 +284,13 @@ export function useAdeCloudLaneForBinding(binding: OpenProjectBinding | null | u
   return adeCloudLaneForBinding(binding, computers);
 }
 
+/** Identifying fields any machine list or binding can pass to match an ADE Cloud computer. */
+export type AdeCloudMachineRef = {
+  hostname?: string | null;
+  machineKey?: string | null;
+  targetId?: string | null;
+};
+
 /**
  * The account keys a machine may go by. Lists name a machine by whatever id
  * they hold: its account key, a `cloud-saved:<key>` slice id, or its
@@ -291,7 +298,7 @@ export function useAdeCloudLaneForBinding(binding: OpenProjectBinding | null | u
  * key, `cloudConnectionMachineKey`). Each is tried, so a caller that passes a
  * target id as `machineKey` still finds the computer.
  */
-function accountKeysOf(machine: { machineKey?: string | null; targetId?: string | null }): string[] {
+function accountKeysOf(machine: Pick<AdeCloudMachineRef, "machineKey" | "targetId">): string[] {
   const keys = new Set<string>();
   for (const [raw, isKey] of [[machine.machineKey, true], [machine.targetId, false]] as const) {
     const id = raw?.trim() ?? "";
@@ -322,7 +329,7 @@ function matchesComputer(
  * name, so the account key its connection maps to decides.
  */
 export function adeCloudLaneComputerForMachine(
-  machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
+  machine: AdeCloudMachineRef,
   computers: readonly AdeCloudLaneComputer[] = state.computers,
 ): AdeCloudLaneComputer | null {
   const host = machine.hostname?.trim().toLowerCase() ?? "";
@@ -339,14 +346,14 @@ export function adeCloudLaneComputerForMachine(
  * lane came from. A computer made without a lane is not one.
  */
 export function isAdeCloudLaneComputerMachine(
-  machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
+  machine: AdeCloudMachineRef,
   computers: readonly AdeCloudLaneComputer[] = state.computers,
   cloudComputers: readonly AdeCloudComputerId[] = state.cloudComputers,
 ): boolean {
-  if (adeCloudLaneComputerForMachine(machine, computers)) return true;
   const host = machine.hostname?.trim().toLowerCase() ?? "";
   const keys = accountKeysOf(machine);
   if (!host && keys.length === 0) return false;
+  if (computers.some((computer) => matchesComputer(computer, host, keys))) return true;
   return cloudComputers.some((computer) => computer.hasLane === true && matchesComputer(computer, host, keys));
 }
 
@@ -364,7 +371,7 @@ export function isAdeCloudLaneComputerMachine(
  * goes by (`accountKeysOf`). A React caller passes the index it subscribes to.
  */
 export function isAdeCloudComputer(
-  machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
+  machine: AdeCloudMachineRef,
   index: Pick<IndexState, "computers" | "cloudComputers"> = state,
 ): boolean {
   for (const raw of [machine.machineKey, machine.targetId]) {
@@ -378,14 +385,14 @@ export function isAdeCloudComputer(
 
 /** The ADE Cloud id of a machine that is one of the account's ADE Cloud computers; else null. */
 export function adeCloudInstanceIdForMachine(
-  machine: { hostname?: string | null; machineKey?: string | null; targetId?: string | null },
+  machine: AdeCloudMachineRef,
   index: Pick<IndexState, "computers" | "cloudComputers"> = state,
 ): string | null {
-  const lane = adeCloudLaneComputerForMachine(machine, index.computers);
-  if (lane) return lane.instanceId;
   const host = machine.hostname?.trim().toLowerCase() ?? "";
   const keys = accountKeysOf(machine);
   if (!host && keys.length === 0) return null;
+  const lane = index.computers.find((computer) => matchesComputer(computer, host, keys));
+  if (lane) return lane.instanceId;
   return index.cloudComputers.find((computer) => matchesComputer(computer, host, keys))?.instanceId ?? null;
 }
 
@@ -425,7 +432,7 @@ export function useMachineLabelForBinding(binding: OpenProjectBinding | null | u
  * computer, else `name`.
  */
 export function machineLabelForMachine(
-  machine: { hostname?: string | null; machineKey?: string | null; name: string },
+  machine: AdeCloudMachineRef & { name: string },
   computers: readonly AdeCloudLaneComputer[] = state.computers,
 ): string {
   return adeCloudMachineLabel(machine, { computers, cloudComputers: state.cloudComputers }) ?? machine.name;
@@ -437,7 +444,7 @@ export function machineLabelForMachine(
  * name). Never the instance id.
  */
 export function adeCloudMachineLabel(
-  machine: { hostname?: string | null; machineKey?: string | null },
+  machine: AdeCloudMachineRef,
   index: Pick<IndexState, "computers" | "cloudComputers"> = state,
 ): string | null {
   return isAdeCloudComputer(machine, index) ? ADE_CLOUD_NAME : null;

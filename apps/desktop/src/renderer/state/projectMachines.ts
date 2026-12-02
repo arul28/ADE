@@ -29,7 +29,7 @@ import { useAppStore, useRootAppStore } from "./appStore";
 import { isAdeCloudComputer, useAdeCloudLaneComputers } from "./adeCloudLaneIndex";
 import { ADE_CLOUD_NAME } from "../../shared/adeCloudMachine";
 import { useCrossMachineLaneSync } from "./crossMachineLanes";
-import { buildAllMachineLanes, connectionOnline, type LaneMachine } from "./laneMachineRouting";
+import { buildAllMachineLanes, connectedPersonRemoteCount, connectionOnline, type LaneMachine } from "./laneMachineRouting";
 
 /** A machine of the active project, with its identity and version filled in. */
 export type ProjectMachine = LaneMachine;
@@ -545,7 +545,7 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
       connections: snapshot?.connections ?? [],
       thisMachineDeviceId: local.deviceId,
       // A cloud lane's computer reads "ADE Cloud".
-      adeCloud: { computers: laneComputers },
+      adeCloud: { computers: laneComputers, cloudComputers: cloudIndex.cloudComputers },
     });
     const withRepo = [...all.machines];
     // This computer leads the list wherever it sits in the union.
@@ -567,8 +567,8 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
   }, [cloudIndex, laneComputers, local.deviceId, ownOnly, projectBinding, snapshot, unionMachines]);
 
   const connectedRemoteCount = useMemo(
-    () => (snapshot?.connections ?? []).filter(connectionOnline).length,
-    [snapshot],
+    () => connectedPersonRemoteCount(snapshot?.connections, cloudIndex),
+    [cloudIndex, snapshot],
   );
 
   return {

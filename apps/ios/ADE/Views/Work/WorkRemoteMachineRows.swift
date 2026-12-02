@@ -104,7 +104,7 @@ func workRemoteLaneMachineName(_ laneId: String, options: [WorkMachineFilterOpti
 func workSessionMachineName(laneId: String, options: [WorkMachineFilterOption]) -> String? {
   if let remote = workRemoteLaneMachineName(laneId, options: options) { return remote }
   guard workParseRemoteLaneId(laneId) == nil else { return nil }
-  return options.first { $0.id == workPrimaryMachineFilterId }?.name
+  return options.first { $0.id == workPrimaryMachineFilterId || $0.machineKeys.contains(workPrimaryMachineFilterId) }?.name
 }
 
 /// The Work row of a chat on another machine: its lane's own name, as desktop
@@ -308,7 +308,12 @@ func workMachineFilterOptions(
   remote: [WorkRemoteMachineRepo],
   isLive: (String) -> Bool,
   /// Whether a machine is an ADE Cloud computer (`SyncService.isCloudFleetKey`).
-  isCloud: (String) -> Bool = { _ in false }
+  isCloud: (String) -> Bool = { _ in false },
+  /// True when the focused machine itself is a DAEX Cloud computer: fold it
+  /// into the single "DAEX Cloud" choice so DAEX Cloud never shows twice.
+  primaryIsCloud: Bool = false,
+  /// False in account-only project scope (no own computer's copy).
+  includePrimary: Bool = true
 ) -> [WorkMachineFilterOption] {
   var seen: Set<String> = [workPrimaryMachineFilterId]
   var others: [WorkMachineFilterOption] = []
@@ -316,6 +321,9 @@ func workMachineFilterOptions(
   // one "ADE Cloud" choice (the Lane filter tells its lanes apart). It is never
   // listed as offline: a sleeping computer wakes on a send.
   var cloudKeys: Set<String> = []
+  if includePrimary && primaryIsCloud {
+    cloudKeys.insert(workPrimaryMachineFilterId)
+  }
   for repo in remote where seen.insert(repo.machineKey).inserted {
     if isCloud(repo.machineKey) {
       cloudKeys.insert(repo.machineKey)
@@ -330,7 +338,10 @@ func workMachineFilterOptions(
     if lhs.isLive != rhs.isLive { return lhs.isLive }
     return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
   }
-  return [WorkMachineFilterOption(id: workPrimaryMachineFilterId, name: primaryName, isLive: primaryIsLive)] + others
+  if includePrimary && !primaryIsCloud {
+    return [WorkMachineFilterOption(id: workPrimaryMachineFilterId, name: primaryName, isLive: primaryIsLive)] + others
+  }
+  return others
 }
 
 /// The Machine filter id of the machine that owns a row in the merged list.
@@ -340,8 +351,6 @@ func workMachineFilterId(laneId: String) -> String {
   workParseRemoteLaneId(laneId)?.machineKey ?? workPrimaryMachineFilterId
 }
 
-/// Newline-separated, because a fleet machine key is not guaranteed free of
-/// commas.
 /// The machine ids a Machine filter selection matches: a choice that stands
 /// for several machines (the one "ADE Cloud") matches each of them.
 func workExpandMachineFilter(_ ids: Set<String>, options: [WorkMachineFilterOption]) -> Set<String> {
@@ -352,6 +361,8 @@ func workExpandMachineFilter(_ ids: Set<String>, options: [WorkMachineFilterOpti
   return expanded
 }
 
+/// Newline-separated, because a fleet machine key is not guaranteed free of
+/// commas.
 func workParseMachineFilter(_ raw: String) -> Set<String> {
   Set(raw.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
 }

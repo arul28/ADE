@@ -2141,7 +2141,7 @@ export const SessionListPane = React.memo(function SessionListPane({
       rows.push(sessions === row.sessions && lane === row.lane ? row : { ...row, lane, sessions });
     }
     return rows.length > 0 ? rows : EMPTY_FOREIGN_ROWS;
-  }, [chipFiltersActive, filingBucketsForForeignSessions, foreignFilingNowMs, foreignRows, laneFilterActive, normalizedFilterLaneId, q, workSessionFilters]);
+  }, [chipFiltersActive, filingBucketsForForeignSessions, filterMachineIdOf, foreignFilingNowMs, foreignRows, laneFilterActive, normalizedFilterLaneId, q, workSessionFilters]);
 
   // Flat organizations use the same loaded roster as the lane view. Keep
   // each foreign row's owner so selection and actions remain machine-scoped.

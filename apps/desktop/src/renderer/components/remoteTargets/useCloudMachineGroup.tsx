@@ -255,16 +255,25 @@ export function useCloudMachineGroup(args: {
   for (const section of ["connected", "available", "unavailable"] as const) {
     for (const row of sections[section]) {
       const box = rowBox(row);
-      if (box && !matchedBoxIds.has(box.instanceId)) {
-        matchedBoxIds.add(box.instanceId);
-        cloudRows.push({ row, section, box });
-      } else if (cloudResult?.state !== "ok" && rowIsCloudComputer(row)) {
-        // ADE Cloud is one machine: with no box list to show it in the group,
-        // a cloud computer still never lists as one of the person's own.
+      if (box) {
+        if (!matchedBoxIds.has(box.instanceId)) {
+          matchedBoxIds.add(box.instanceId);
+          cloudRows.push({ row, section, box });
+        }
         continue;
-      } else {
-        listedSections[section].push(row);
       }
+      const accountMachine = rowAccountMachine(row);
+      const deletedBox = cloudResult?.state === "ok"
+        && accountMachine != null
+        && isDeletedCloudRow(accountMachine, cloudResult.deletedInstanceIds ?? []);
+      if (!deletedBox && rowIsCloudComputer(row)) {
+        // ADE Cloud is one machine: a live cloud computer never lists as one
+        // of the person's own, even before the provider box list answers or
+        // when its saved row has no machineKey for `rowBox`. Provider-deleted
+        // boxes stay listed so the user can forget them.
+        continue;
+      }
+      listedSections[section].push(row);
     }
   }
   // Boxes ADE made that no row stands for: joining, removed from ADE, or

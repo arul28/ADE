@@ -253,9 +253,10 @@ export function TimelineToolbar({
   // bare id on the tab's machine, `machineId:laneId` elsewhere.
   const allMachineLanes = useAllMachineLanes(surface === "commits");
   const multiMachine = shouldShowMachineChips(personMachineCount(allMachineLanes.machines));
+  const hasMultipleUnderlyingMachines = allMachineLanes.machines.length > 1;
   const machineLabelFor = useMachineLabelForMachine();
   const laneGroups = useMemo<HistoryLanePickerGroup[]>(() => {
-    if (!multiMachine) {
+    if (!hasMultipleUnderlyingMachines) {
       return [{
         key: "current",
         machineName: "",
@@ -294,8 +295,12 @@ export function TimelineToolbar({
         cloudGroup.options = [...cloudGroup.options, ...options];
       }
     }
+    // Single person-machine (e.g. only DAEX Cloud lane computers): flat list, no heading.
+    if (!multiMachine && groups.length === 1) {
+      groups[0]!.machineName = "";
+    }
     return groups;
-  }, [allMachineLanes, lanes, machineLabelFor, multiMachine]);
+  }, [allMachineLanes, hasMultipleUnderlyingMachines, lanes, machineLabelFor, multiMachine]);
   const laneSelectValue = focusLaneId
     ? focusLaneMachineId ? foreignLaneKey(focusLaneMachineId, focusLaneId) : focusLaneId
     : "";
