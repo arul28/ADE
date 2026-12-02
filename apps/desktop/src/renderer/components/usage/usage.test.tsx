@@ -599,7 +599,7 @@ describe("usage components", () => {
      * "Use reset" is offered only where there is a credit to spend, and it
      * never claims a reset the host did not perform.
      */
-    it("offers Use reset only with a banked credit, and reports what the host did", async () => {
+    it("spends a reset only after the confirm step, and never one that waits", async () => {
       const snapshot = makeQuotaPanelSnapshot();
       snapshot.accounts = [
         {
@@ -607,13 +607,19 @@ describe("usage components", () => {
           provider: "codex",
           email: "dev@example.com",
           machines: [{ label: "studio", checkedAt: "2026-05-08T07:00:00.000Z" }],
-          resetCredits: { availableCount: 1 },
         },
         {
           id: "claude:dev@example.com",
           provider: "claude",
           email: "dev@example.com",
           machines: [{ label: "studio", checkedAt: "2026-05-08T07:00:00.000Z" }],
+          resetCredits: {
+            availableCount: 3,
+            groups: [
+              { kind: "fable", count: 3, givesBackPercent: 31, next: true },
+              { kind: "session", count: 1, blocked: "needs_limit" },
+            ],
+          },
         },
       ];
       snapshot.windows = snapshot.windows.map((window) => ({
@@ -627,16 +633,32 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
-      const useReset = await screen.findAllByRole("button", { name: /Use reset/ });
-      // Only the account carrying a credit offers it.
-      expect(useReset).toHaveLength(1);
+      // Only the account holding resets has the row; it counts what can be
+      // used now apart from what waits.
+      const rows = await screen.findAllByRole("button", { name: /Resets/, expanded: false });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.textContent).toMatch(/3 available.*1 waiting/);
+      fireEvent.click(rows[0]!);
 
-      fireEvent.click(useReset[0]!);
+      const [useFable, useSession] = screen.getAllByRole("button", { name: "Use one" });
+      // The reset that waits for a limit cannot be spent, and says why.
+      expect((useSession as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByText("Usable once you reach a limit it refills.")).toBeTruthy();
+
+      // The first click asks; "Save for later" keeps the reset.
+      fireEvent.click(useFable!);
+      fireEvent.click(screen.getByRole("button", { name: "Save for later" }));
+      expect(consumeResetCredit).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getAllByRole("button", { name: "Use one" })[0]!);
+      fireEvent.click(screen.getByRole("button", { name: "Use now" }));
       await waitFor(() => {
         // The popover reads the tab's own machine, so the spend goes there (no pin).
-        expect(consumeResetCredit).toHaveBeenCalledWith({ accountId: "codex:dev@example.com" }, null);
+        expect(consumeResetCredit).toHaveBeenCalledWith({ accountId: "claude:dev@example.com" }, null);
       });
-      expect(await screen.findByText("Reset applied. Your windows have cleared.")).toBeTruthy();
+      expect(consumeResetCredit).toHaveBeenCalledTimes(1);
+      // A Fable reset gives back only Fable's share; the line never says the week cleared.
+      expect(await screen.findByText("Fable reset used. What Fable used is back in your weekly limit.")).toBeTruthy();
     });
 
     it("says so, rather than faking a reset, when the host cannot spend credits", async () => {
@@ -664,7 +686,10 @@ describe("usage components", () => {
 
       render(<MountedBand />);
 
-      fireEvent.click(await screen.findByRole("button", { name: /Use reset/ }));
+      // An older host sends only the count: the reset still shows and spends.
+      fireEvent.click(await screen.findByRole("button", { name: /Resets/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Use one" }));
+      fireEvent.click(screen.getByRole("button", { name: "Use now" }));
       expect(
         await screen.findByText("Reset credits are not available on this host yet."),
       ).toBeTruthy();

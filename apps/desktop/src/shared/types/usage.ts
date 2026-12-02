@@ -1002,8 +1002,12 @@ export type UsageAccount = {
    * it, and every client reads that as "no credit to spend", which is what the
    * absence of the field means. `availableCount` is what the clients gate the
    * "Use reset" action on; `nextExpiresAt` is when the soonest credit lapses.
+   *
+   * `groups` says what each banked reset does, one entry per kind ("Fable
+   * reset · 3"), including the ones that cannot be spent right now and why.
+   * Optional: an older host omits it and a client falls back to the count.
    */
-  resetCredits?: { availableCount: number; nextExpiresAt?: string };
+  resetCredits?: UsageResetCredits;
   /**
    * The other machine that holds `resetCredits`, when this machine cannot read
    * the login's credits itself (its login expired, or it is signed in only
@@ -1055,6 +1059,62 @@ export type UsageAccount = {
 };
 
 export type UsageAccountLogin = "ok" | "expired" | "signed_out";
+
+/**
+ * What one banked reset refills, in Claude Code's own four names.
+ *
+ * - `session`: the 5-hour limit.
+ * - `weekly`: the weekly limit.
+ * - `fable`: gives back what Fable used on the weekly limit, and refills
+ *   Fable's own allowance. It does not reset the whole week.
+ * - `full`: every limit (a Codex reset credit is one of these).
+ */
+export type UsageResetCreditKind = "session" | "weekly" | "fable" | "full";
+
+/**
+ * Why a banked reset cannot be spent right now. Claude's reason vocabulary,
+ * with the per-model "blocked" reasons folded into `blocked_model`.
+ */
+export type UsageResetCreditBlock =
+  | "cooldown"
+  | "blocked_five_hour"
+  | "blocked_seven_day"
+  | "blocked_model"
+  | "blocked_other"
+  | "cannot_clear"
+  | "needs_limit"
+  | "paused"
+  | "unavailable";
+
+/** The banked resets of one kind on one account. */
+export type UsageResetCreditGroup = {
+  kind: UsageResetCreditKind;
+  /** Resets of this kind left. */
+  count: number;
+  /** When the soonest of them lapses. */
+  expiresAt?: string;
+  /**
+   * How much one reset gives back right now: the used percent of the limit it
+   * refills (for `fable`, Fable's share of the weekly limit). Absent when the
+   * provider does not say.
+   */
+  givesBackPercent?: number;
+  /** Absent when a reset of this kind can be spent now. */
+  blocked?: UsageResetCreditBlock;
+  /**
+   * The provider spends resets in its own order; this is the kind "Use reset"
+   * spends next. At most one group has it.
+   */
+  next?: boolean;
+};
+
+export type UsageResetCredits = {
+  availableCount: number;
+  nextExpiresAt?: string;
+  groups?: UsageResetCreditGroup[];
+  /** Resets are cooling down until this time. */
+  cooldownUntil?: string;
+};
 
 /** Why a pick was not a quota-based decision (one login, no readings, every login gone, every account blocked). */
 export type AccountBalanceSkipReason =

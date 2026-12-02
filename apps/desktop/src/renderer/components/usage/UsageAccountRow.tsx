@@ -22,17 +22,14 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { ViewportOverlayHost } from "../ui/ViewportOverlayHost";
 import type React from "react";
-import { ArrowClockwise, ArrowSquareOut } from "@phosphor-icons/react";
+import { ArrowSquareOut } from "@phosphor-icons/react";
 import type { UsageProvider } from "../../../shared/types";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { openExternalUrl } from "../../lib/openExternal";
-import {
-  RESET_CREDIT_OUTCOME_TEXT,
-  resetCreditOutcomeText,
-} from "../../../shared/usageResetCredit";
 import { cn } from "../ui/cn";
 import { usageProviderLogo } from "../terminals/ToolLogos";
 import { PacePill } from "./UsagePaceBar";
+import { ResetCreditsPanel, ResetCreditsRow, resetGroupsOf } from "./UsageResetCredits";
 import type { AccountLimitRow, AccountWindowCell } from "./usageLimitModel";
 import { accountNoticeLine } from "./usageLimitModel";
 import { useUsageMachineName } from "./usageMachineNames";
@@ -48,9 +45,8 @@ import {
   paceOutlook,
   paceVisual,
   shortWindowLabel,
+  type PaceVisual,
 } from "./usageWindowFormat";
-import { isAdeAvailable } from "../../lib/adeAvailability";
-import { BRAND } from "../../../shared/brand";
 
 /** The panel's own width, in px. Fixed, so its placement can be computed. */
 const POPOVER_WIDTH = 280;
@@ -103,7 +99,6 @@ function popoverPosition(
   return { top: clampTop(anchor.bottom + POPOVER_DROP), left };
 }
 
-/** What spending a reset credit did, in the user's words. */
 /**
  * The meter's colour, as a custom property.
  *
@@ -113,8 +108,6 @@ function popoverPosition(
  */
 const FILL_VAR = "--usage-fill";
 
-/** How long the outcome sits on the row before the row goes quiet again. */
-const RESET_OUTCOME_MS = 4_000;
 
 export function ProviderMark({
   provider,
@@ -178,46 +171,15 @@ export function UsageAccountRow({
 }) {
   const account = row.account;
   const [openCell, setOpenCell] = useState<string | null>(null);
-  const [spending, setSpending] = useState(false);
+  const [resetsOpen, setResetsOpen] = useState(false);
+  const resetsPanelId = useId();
   const machineName = useUsageMachineName();
-  const [outcome, setOutcome] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (!outcome) return;
-    const timer = window.setTimeout(() => {
-      if (mountedRef.current) setOutcome(null);
-    }, RESET_OUTCOME_MS);
-    return () => window.clearTimeout(timer);
-  }, [outcome]);
-
-  const accountId = account?.id;
-  const spendResetCredit = useCallback(async () => {
-    if (!accountId) return;
-    setSpending(true);
-    setOutcome(null);
-    try {
-      // Read the bridge at click time: the web client and older preloads do not
-      // expose it, and the button is only offered when they do.
-      const consume = window.ade?.usage?.consumeResetCredit;
-      const result = isAdeAvailable(consume) ? await consume({ accountId }, pin) : null;
-      if (mountedRef.current) setOutcome(resetCreditOutcomeText(result));
-    } catch {
-      if (mountedRef.current) setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
-    } finally {
-      if (mountedRef.current) setSpending(false);
-    }
-  }, [accountId, pin]);
 
   const email = account?.email ?? fallbackEmail ?? undefined;
   const identity = email ?? account?.label ?? "This machine";
-  const hasCredit = (account?.resetCredits?.availableCount ?? 0) > 0
-    && isAdeAvailable(window.ade?.usage?.consumeResetCredit);
+  // Every banked reset, the ones that cannot be spent right now included: a
+  // reset the person holds is shown with the reason it waits, never hidden.
+  const resetGroups = resetGroupsOf(account?.resetCredits);
 
   /**
    * The pacing pill, read off the window with the LEAST headroom.
@@ -231,7 +193,13 @@ export function UsageAccountRow({
     (worst, cell) => (!worst || cell.segment.percentLeft < worst.segment.percentLeft ? cell : worst),
     null,
   );
-  const pace = paceVisual(tightest?.segment.window.pacing);
+  // At 0% left the account is already out; "Runs out early" would be a
+  // forecast of something that has happened.
+  const atLimit = tightest != null && tightest.segment.percentLeft <= 0;
+  const pace: PaceVisual | null = atLimit
+    ? { label: "Limit hit", tone: "hot", detail: `${tightest.card.label} limit used up` }
+    : paceVisual(tightest?.segment.window.pacing);
+  const resetReady = atLimit && resetGroups.some((group) => group.next && !group.blocked);
   const signIn = accountSignInState(row);
   const readingFromName = account?.readingFrom
     ? machineName(account.readingFrom.machineKey, account.readingFrom.label)
@@ -258,15 +226,11 @@ export function UsageAccountRow({
           </span>
         )}
         <span className="usage-account-marks">
-        {/* Every row says whether this computer is signed in to the account,
-            in the same three words as Settings. */}
+        {/* Only a login that needs attention gets a tag. "Signed in" is the
+            normal state of nearly every row, and a tag on each one was noise. */}
         {signIn === "not-signed-in" ? (
           <span className="kit-tag" data-tone="warn" title={notSignedInTitle}>
             Not signed in
-          </span>
-        ) : signIn === "signed-in" ? (
-          <span className="kit-tag" title="This computer is signed in to this account.">
-            Signed in
           </span>
         ) : signIn === "unknown" ? (
           <span className="kit-tag" title="This computer has not read this account's login yet.">
@@ -287,27 +251,6 @@ export function UsageAccountRow({
             Last reading
           </span>
         ) : pace ? <PacePill pace={pace} /> : null}
-        {hasCredit ? (
-          <button
-            type="button"
-            onClick={() => void spendResetCredit()}
-            disabled={spending}
-            title={[
-              "Clears this account's windows now.",
-              account?.resetCreditsOn
-                ? `The credit is banked on ${machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)}, so ${BRAND.NAME} spends it there.`
-                : null,
-              account?.resetCredits?.nextExpiresAt
-                ? `Next credit expires ${formatResetClock(account.resetCredits.nextExpiresAt) ?? "later"}.`
-                : null,
-            ].filter(Boolean).join(" ")}
-            className="kit-card-head-action"
-            style={{ marginLeft: 0, marginRight: 0, height: 20, fontSize: 11 }}
-          >
-            <ArrowClockwise size={10} aria-hidden className={spending ? "animate-spin motion-reduce:animate-none" : undefined} />
-            Use reset
-          </button>
-        ) : null}
         </span>
       </div>
 
@@ -342,10 +285,29 @@ export function UsageAccountRow({
         <span className="usage-footnote">No usage yet</span>
       ) : null}
 
-      {outcome ? (
-        <span role="status" className="usage-footnote">
-          {outcome}
-        </span>
+      {/* The account's last row: how many resets it holds, and the way into
+          what each one does. */}
+      {resetGroups.length > 0 ? (
+        <ResetCreditsRow
+          groups={resetGroups}
+          open={resetsOpen}
+          onToggle={() => setResetsOpen((open) => !open)}
+          controls={resetsPanelId}
+          ready={resetReady}
+        />
+      ) : null}
+      {resetsOpen && account && resetGroups.length > 0 ? (
+        <ResetCreditsPanel
+          id={resetsPanelId}
+          account={account}
+          groups={resetGroups}
+          cells={row.cells}
+          pin={pin}
+          nowMs={nowMs}
+          creditsOnName={account.resetCreditsOn
+            ? machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)
+            : null}
+        />
       ) : null}
     </div>
   );

@@ -1,0 +1,338 @@
+/**
+ * An account's banked limit resets: a chip on the account's line that names
+ * them ("Fable reset · 3"), and a panel under the bars that says what each kind
+ * does, when it lapses, why it cannot be used now, and asks before it spends one.
+ *
+ * Spending one is final and resets are scarce, so the button never spends on
+ * the first click: it opens a confirm step that shows the limit before and
+ * after ("Weekly 100% → about 69% used"), the way the provider's own page asks.
+ */
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { ArrowClockwise, CaretDown } from "@phosphor-icons/react";
+import type {
+  UsageAccount,
+  UsageResetCreditGroup,
+  UsageResetCreditKind,
+} from "../../../shared/types";
+import type { OpenProjectBinding } from "../../../shared/types/core";
+import {
+  RESET_BLOCK_TEXT,
+  RESET_CREDIT_OUTCOME_TEXT,
+  RESET_KIND_EFFECT,
+  RESET_KIND_NAME,
+  resetCreditOutcomeText,
+  resetCreditPreview,
+} from "../../../shared/usageResetCredit";
+import { BRAND } from "../../../shared/brand";
+import { isAdeAvailable } from "../../lib/adeAvailability";
+import type { AccountWindowCell } from "./usageLimitModel";
+
+/** How long a result line stays before the panel goes quiet again. */
+const RESET_OUTCOME_MS = 6_000;
+
+/** One kind of reset as the panel shows it. `kind` is null for an older host that sent only a count. */
+type ResetGroupView = Omit<UsageResetCreditGroup, "kind"> & { kind: UsageResetCreditKind | null };
+
+/**
+ * The groups to show, or an empty list. An older host sends only the count;
+ * that becomes one group of unknown kind, spendable, so its credit is not lost.
+ */
+export function resetGroupsOf(credits: UsageAccount["resetCredits"] | undefined): ResetGroupView[] {
+  if (!credits) return [];
+  if (credits.groups && credits.groups.length > 0) return credits.groups;
+  if (credits.availableCount <= 0) return [];
+  return [{
+    kind: null,
+    count: credits.availableCount,
+    ...(credits.nextExpiresAt ? { expiresAt: credits.nextExpiresAt } : {}),
+    next: true,
+  }];
+}
+
+function groupName(group: ResetGroupView): string {
+  return group.kind ? RESET_KIND_NAME[group.kind] : "Limit reset";
+}
+
+function groupEffect(group: ResetGroupView): string {
+  if (!group.kind) return "Clears this account's limits now.";
+  if (group.kind === "fable" && group.givesBackPercent !== undefined && group.givesBackPercent > 0) {
+    return `Gives back what Fable used this week, about ${group.givesBackPercent}% of your weekly limit. It does not reset the whole week.`;
+  }
+  return RESET_KIND_EFFECT[group.kind];
+}
+
+function formatExpiry(iso: string | undefined, nowMs: number): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return null;
+  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
+  return `Expires ${date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  })}`;
+}
+
+/** The used percent of the 5-hour and weekly limits, from the account's bars. */
+function usedNow(cells: readonly AccountWindowCell[]): { fiveHour?: number; weekly?: number } {
+  const used: { fiveHour?: number; weekly?: number } = {};
+  for (const { segment } of cells) {
+    const percent = 100 - segment.percentLeft;
+    if (segment.window.windowType === "five_hour") used.fiveHour = percent;
+    else if (segment.window.windowType === "weekly") used.weekly = percent;
+  }
+  return used;
+}
+
+/**
+ * The account's last row: "Resets · 3 available · 1 waiting", in the same
+ * shape as the limit rows above it. It opens and closes the panel.
+ */
+export function ResetCreditsRow({
+  groups,
+  open,
+  onToggle,
+  controls,
+  ready,
+}: {
+  groups: ResetGroupView[];
+  open: boolean;
+  onToggle: () => void;
+  /** The panel's id, for `aria-controls`. */
+  controls: string;
+  /** A reset can be spent now and the account is at a limit: the row says so. */
+  ready: boolean;
+}) {
+  const available = groups.reduce((sum, group) => sum + (group.blocked ? 0 : group.count), 0);
+  const waiting = groups.reduce((sum, group) => sum + (group.blocked ? group.count : 0), 0);
+  return (
+    <button
+      type="button"
+      className="usage-limit-row usage-reset-row"
+      data-ready={ready ? "true" : undefined}
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+    >
+      <span className="usage-limit-label">
+        <ArrowClockwise size={11} aria-hidden />
+        Resets
+      </span>
+      <span className="usage-limit-value">
+        {available > 0 ? (
+          <>
+            <b>{available}</b> available
+          </>
+        ) : null}
+        {available > 0 && waiting > 0 ? <span className="usage-limit-sep">·</span> : null}
+        {waiting > 0 ? (
+          available > 0 ? <>{waiting} waiting</> : <><b>{waiting}</b> waiting</>
+        ) : null}
+        <CaretDown size={10} aria-hidden className="usage-reset-caret" />
+      </span>
+    </button>
+  );
+}
+
+/** The panel under the bars: one block per kind, with the way to spend one. */
+export function ResetCreditsPanel({
+  id,
+  account,
+  groups,
+  cells,
+  pin,
+  nowMs,
+  creditsOnName,
+}: {
+  id: string;
+  account: Pick<UsageAccount, "id" | "provider">;
+  groups: ResetGroupView[];
+  cells: readonly AccountWindowCell[];
+  /** The machine whose snapshot this row came from; the spend goes there. */
+  pin: OpenProjectBinding | null;
+  nowMs: number;
+  /** The other machine the resets are banked on, when they are not this one's. */
+  creditsOnName: string | null;
+}) {
+  const [confirming, setConfirming] = useState<UsageResetCreditKind | "unknown" | null>(null);
+  const [spending, setSpending] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!outcome) return;
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) setOutcome(null);
+    }, RESET_OUTCOME_MS);
+    return () => window.clearTimeout(timer);
+  }, [outcome]);
+
+  // Read the bridge at render: the web client and older preloads do not have it.
+  const canSpendHere = isAdeAvailable(window.ade?.usage?.consumeResetCredit);
+  const used = usedNow(cells);
+  const nextGroup = groups.find((group) => group.next);
+  const accountId = account.id;
+
+  const spend = useCallback(async (kind: UsageResetCreditKind | null) => {
+    setSpending(true);
+    setOutcome(null);
+    try {
+      const consume = window.ade?.usage?.consumeResetCredit;
+      const result = isAdeAvailable(consume) ? await consume({ accountId }, pin) : null;
+      if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
+    } catch {
+      if (mountedRef.current) setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
+    } finally {
+      if (mountedRef.current) {
+        setSpending(false);
+        setConfirming(null);
+      }
+    }
+  }, [accountId, pin]);
+
+  return (
+    <div id={id} className="usage-resets" role="region" aria-label="Limit resets">
+      {groups.map((group) => {
+        const key = group.kind ?? "unknown";
+        const expiry = formatExpiry(group.expiresAt, nowMs);
+        // Why this kind cannot be spent now, when it cannot. The provider spends
+        // resets in its own order, so a usable kind that is not next waits.
+        const reason = group.blocked
+          ? RESET_BLOCK_TEXT[group.blocked]
+          : !group.next && nextGroup
+            ? `${groupName(nextGroup)} is used first.`
+            : !canSpendHere
+              ? `Use it in ${BRAND.NAME} on a computer.`
+              : null;
+        const isConfirming = confirming === key;
+        const preview = group.kind ? resetCreditPreview(group as UsageResetCreditGroup, used) : null;
+        return (
+          <div key={key} className="usage-reset" data-blocked={reason ? "true" : undefined}>
+            <div className="usage-reset-title">
+              <span className="usage-reset-name">{groupName(group)}</span>
+              <span className="usage-reset-count" aria-label={`${group.count} left`}>× {group.count}</span>
+            </div>
+            {expiry ? <span className="usage-reset-expiry">{expiry}</span> : null}
+            <p className="usage-reset-effect">{groupEffect(group)}</p>
+
+            {isConfirming ? (
+              <ResetConfirm
+                name={groupName(group)}
+                preview={preview}
+                spending={spending}
+                onCancel={() => setConfirming(null)}
+                onConfirm={() => void spend(group.kind)}
+              />
+            ) : (
+              <div className="usage-reset-actions">
+                <span className="usage-reset-reason">
+                  {reason ?? (creditsOnName ? `Banked on ${creditsOnName}. ${BRAND.NAME} uses it there.` : "")}
+                </span>
+                <button
+                  type="button"
+                  className="kit-btn"
+                  data-size="xs"
+                  disabled={Boolean(reason) || spending}
+                  onClick={() => {
+                    setOutcome(null);
+                    setConfirming(key);
+                  }}
+                >
+                  Use one
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {outcome ? (
+        <p role="status" className="usage-reset-outcome">{outcome}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The confirm step, in place of the action row: what the limit is now, what it
+ * becomes, and two plain choices. "Save for later" has the focus, so a stray
+ * Enter keeps the reset.
+ */
+function ResetConfirm({
+  name,
+  preview,
+  spending,
+  onCancel,
+  onConfirm,
+}: {
+  name: string;
+  preview: ReturnType<typeof resetCreditPreview>;
+  spending: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const titleId = useId();
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
+  // "a Fable reset" keeps the model's name; the other kinds read in lower case.
+  const spoken = name.startsWith("Fable") ? name : name.toLowerCase();
+  return (
+    <div
+      className="usage-reset-confirm"
+      role="group"
+      aria-labelledby={titleId}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <p id={titleId} className="usage-reset-confirm-title">
+        Use a {spoken} now?
+      </p>
+      {preview ? <ResetPreview preview={preview} /> : null}
+      <div className="usage-reset-confirm-actions">
+        <button ref={cancelRef} type="button" className="kit-btn kit-btn-ghost" data-size="xs" onClick={onCancel} disabled={spending}>
+          Save for later
+        </button>
+        <button type="button" className="kit-btn kit-btn-primary" data-size="xs" onClick={onConfirm} disabled={spending}>
+          {spending ? "Using…" : "Use now"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The limit before and after, as one bar and one line, in "left" like every
+ * meter above it. The room that comes back is drawn in its own tint, so "what
+ * does this give me" is answered before the words are read.
+ */
+function ResetPreview({ preview }: { preview: NonNullable<ReturnType<typeof resetCreditPreview>> }) {
+  const leftBefore = 100 - preview.before;
+  const leftAfter = 100 - preview.after;
+  const back = Math.max(0, leftAfter - leftBefore);
+  return (
+    <div className="usage-reset-preview">
+      <div className="usage-reset-preview-line">
+        <span>{preview.limit}</span>
+        <span className="usage-reset-preview-nums">
+          {leftBefore}% left <span aria-hidden>→</span>
+          <span className="sr-only"> becomes </span>{" "}
+          <b>{preview.approximate ? "about " : ""}{leftAfter}% left</b>
+        </span>
+      </div>
+      <div className="usage-reset-preview-bar" aria-hidden>
+        <span className="usage-reset-preview-kept" style={{ width: `${leftBefore}%` }} />
+        <span className="usage-reset-preview-back" style={{ width: `${back}%` }} />
+      </div>
+    </div>
+  );
+}

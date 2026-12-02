@@ -17,7 +17,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { UsageResetCreditResult } from "../../../shared/types";
+import type {
+  UsageResetCreditBlock,
+  UsageResetCreditGroup,
+  UsageResetCreditKind,
+  UsageResetCreditResult,
+  UsageResetCredits,
+} from "../../../shared/types";
 import { getErrorMessage, isRecord, safeJsonParse } from "../shared/utils";
 
 const CLAUDE_API_BASE = "https://api.anthropic.com";
@@ -47,9 +53,7 @@ const COMPLETE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[
  * server named as next and it is the only one that may be claimed, so it is
  * carried here rather than re-derived from a re-read at claim time.
  */
-export type ClaudeResetCredits = {
-  availableCount: number;
-  nextExpiresAt?: string;
+export type ClaudeResetCredits = UsageResetCredits & {
   nextCreditId?: string;
 };
 
@@ -106,7 +110,29 @@ type ClaudeResetGrant = {
   endsAt: string | null;
   paused: boolean;
   usableNow: boolean;
+  useRequiresLimit: boolean;
+  clears: string[];
+  blocking: string[];
+  percentUsed: Record<string, number>;
+  type: "session" | "weekly" | "full" | null;
+  givesBackWeekly: boolean;
+  unavailableReason: string | null;
 };
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string").slice(0, 16)
+    : [];
+}
+
+function percentMap(value: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isRecord(value)) return out;
+  for (const [key, raw] of Object.entries(value)) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 100) out[key] = raw;
+  }
+  return out;
+}
 
 function parseGrant(value: unknown): ClaudeResetGrant | null {
   if (!isRecord(value)) return null;
@@ -116,38 +142,157 @@ function parseGrant(value: unknown): ClaudeResetGrant | null {
     ? value.resets_left
     : null;
   if (resetsLeft == null || resetsLeft < 0) return null;
+  const type = value.type === "session" || value.type === "weekly" || value.type === "full" ? value.type : null;
   return {
     id,
     resetsLeft,
     endsAt: typeof value.ends_at === "string" ? value.ends_at : null,
     paused: value.paused === true,
     usableNow: value.usable_now === true,
+    // Claude Code reads a missing flag as "needs a limit", the safe side.
+    useRequiresLimit: value.use_requires_limit !== false,
+    clears: stringList(value.clears),
+    blocking: stringList(value.blocking),
+    percentUsed: percentMap(value.percent_used),
+    type,
+    givesBackWeekly: value.gives_back_weekly === true,
+    unavailableReason: typeof value.unavailable_reason === "string" ? value.unavailable_reason : null,
   };
 }
 
 /**
+ * The kind of a grant, by Claude Code's own rule: a grant that gives back the
+ * weekly share is a Fable reset whatever its `type`; otherwise its `type`;
+ * otherwise what it clears.
+ */
+function grantKind(grant: ClaudeResetGrant): UsageResetCreditKind {
+  if (grant.givesBackWeekly) return "fable";
+  if (grant.type) return grant.type;
+  const session = grant.clears.includes("five_hour");
+  const other = grant.clears.some((window) => window !== "five_hour");
+  if (session && !other) return "session";
+  if (other && !session) return "weekly";
+  return "full";
+}
+
+/** Why a grant cannot be spent now, by Claude Code's own order of checks. */
+function grantBlock(
+  grant: ClaudeResetGrant,
+  block: { atLimit: boolean; exhausted: string[]; cooldownUntil: string | null },
+): UsageResetCreditBlock {
+  if (grant.paused) return "paused";
+  switch (grant.unavailableReason) {
+    case "cooldown":
+    case "blocked_five_hour":
+    case "blocked_seven_day":
+    case "blocked_other":
+    case "cannot_clear":
+    case "needs_limit":
+      return grant.unavailableReason;
+    case "blocked_opus":
+    case "blocked_sonnet":
+      return "blocked_model";
+    case null:
+      break;
+    default:
+      return "unavailable";
+  }
+  if (block.cooldownUntil) return "cooldown";
+  for (const window of grant.blocking) {
+    if (window === "five_hour") return "blocked_five_hour";
+    if (window === "seven_day") return "blocked_seven_day";
+    if (window === "seven_day_opus" || window === "seven_day_sonnet") return "blocked_model";
+  }
+  if (grant.blocking.length > 0) return "blocked_other";
+  const refills = (window: string) =>
+    grant.clears.includes(window) || (window === "seven_day" && grant.givesBackWeekly);
+  if (block.atLimit && !block.exhausted.some(refills)) return "cannot_clear";
+  return grant.useRequiresLimit ? "needs_limit" : "unavailable";
+}
+
+/** The used percent of the limit a grant refills: what spending it gives back. */
+function grantGivesBack(grant: ClaudeResetGrant): number | undefined {
+  let most: number | undefined;
+  for (const window of grant.clears) {
+    const used = grant.percentUsed[window];
+    if (used !== undefined && (most === undefined || used > most)) most = used;
+  }
+  return most === undefined ? undefined : Math.round(most);
+}
+
+const KIND_ORDER: UsageResetCreditKind[] = ["fable", "session", "weekly", "full"];
+
+/**
  * Map the usage response's `cedar_ember` block to the reset-credit contract.
  *
- * Paused grants, grants that are not usable now, and grants past `ends_at` are
- * not counted. `availableCount` is the sum of the live grants' `resets_left`
- * only when the server named a next grant among them — with nothing redeemable
- * the count is zero, which is what hides the control.
+ * Spent, expired and malformed grants are dropped. `availableCount` counts the
+ * resets that can be spent now, and only when the server named a next grant
+ * among them — that is what gates "Use reset". `groups` lists every kind still
+ * banked, the ones that cannot be spent now included, with the reason.
  */
 export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeResetCredits | null {
   if (!isRecord(block) || block.eligible !== true) return null;
   const rawGrants = Array.isArray(block.grants) ? block.grants : [];
-  const live = rawGrants
+  const banked = rawGrants
     .map(parseGrant)
     .filter((grant): grant is ClaudeResetGrant => grant != null)
-    .filter((grant) => !grant.paused && grant.usableNow
+    .filter((grant) => grant.resetsLeft > 0
       && (grant.endsAt == null || isFutureTimestamp(grant.endsAt, nowMs)));
+  const usable = banked.filter((grant) => !grant.paused && grant.usableNow);
   const nextGrantId = typeof block.next_grant_id === "string" ? block.next_grant_id : null;
-  const next = nextGrantId ? live.find((grant) => grant.id === nextGrantId) ?? null : null;
-  if (!next) return { availableCount: 0 };
+  const next = nextGrantId ? usable.find((grant) => grant.id === nextGrantId) ?? null : null;
+  const cooldownUntil = typeof block.cooldown_until === "string" && isFutureTimestamp(block.cooldown_until, nowMs)
+    ? block.cooldown_until
+    : null;
+  const blockState = {
+    atLimit: block.at_limit === true,
+    exhausted: stringList(block.exhausted),
+    cooldownUntil,
+  };
+
+  const byKind = new Map<UsageResetCreditKind, UsageResetCreditGroup>();
+  for (const grant of banked) {
+    const kind = grantKind(grant);
+    const expiresAt = grant.endsAt ? new Date(grant.endsAt).toISOString() : undefined;
+    // Spendable only when the server also named a grant to claim: without a
+    // next grant there is nothing "Use reset" may send.
+    const usableNow = !grant.paused && grant.usableNow;
+    const spendable = usableNow && next !== null;
+    const blocked = usableNow ? "unavailable" : grantBlock(grant, blockState);
+    const givesBack = grantGivesBack(grant);
+    const group = byKind.get(kind);
+    if (!group) {
+      byKind.set(kind, {
+        kind,
+        count: grant.resetsLeft,
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(givesBack !== undefined ? { givesBackPercent: givesBack } : {}),
+        ...(spendable ? {} : { blocked }),
+        ...(grant === next ? { next: true } : {}),
+      });
+      continue;
+    }
+    group.count += grant.resetsLeft;
+    if (expiresAt && (!group.expiresAt || expiresAt < group.expiresAt)) group.expiresAt = expiresAt;
+    if (givesBack !== undefined && group.givesBackPercent === undefined) group.givesBackPercent = givesBack;
+    // One spendable grant makes the kind spendable.
+    if (spendable) delete group.blocked;
+    if (grant === next) group.next = true;
+  }
+  const groups = [...byKind.values()].sort((a, b) =>
+    Number(b.next === true) - Number(a.next === true)
+    || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+
+  const shared = {
+    ...(groups.length > 0 ? { groups } : {}),
+    ...(cooldownUntil ? { cooldownUntil: new Date(cooldownUntil).toISOString() } : {}),
+  };
+  if (!next) return { availableCount: 0, ...shared };
   return {
-    availableCount: live.reduce((sum, grant) => sum + grant.resetsLeft, 0),
+    availableCount: usable.reduce((sum, grant) => sum + grant.resetsLeft, 0),
     ...(next.endsAt ? { nextExpiresAt: new Date(next.endsAt).toISOString() } : {}),
     nextCreditId: next.id,
+    ...shared,
   };
 }
 

@@ -35,7 +35,7 @@ export type UsageAccountView = {
   machines: UsageAccountMachine[];
   url?: string;
   /** Banked reset credits, when the host tracks them. */
-  resetCredits?: { availableCount: number; nextExpiresAt?: string };
+  resetCredits?: UsageAccount["resetCredits"];
   /** The other machine the credits are banked on, when they are not this machine's. */
   resetCreditsOn?: UsageAccount["resetCreditsOn"];
   /** Why this account has no fresh numbers, when the host knows. */

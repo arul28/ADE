@@ -22,6 +22,7 @@
  * brain's agent connections) carries the call.
  */
 
+import { boundResetCooldown, boundResetCreditGroups } from "../../../shared/usageResetCredit";
 import type {
   AdeAccountMachine,
   AdeAccountMachinesResult,
@@ -275,9 +276,13 @@ function boundPeerResetCredits(value: unknown): UsageAccount["resetCredits"] | n
   const count = record.availableCount;
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return null;
   const nextExpiresAt = boundedString(record.nextExpiresAt, MAX_PEER_ID_LENGTH);
+  const groups = boundResetCreditGroups(record.groups);
+  const cooldownUntil = boundResetCooldown(record.cooldownUntil);
   return {
     availableCount: Math.min(count, MAX_PEER_RESET_CREDITS),
     ...(nextExpiresAt && Number.isFinite(Date.parse(nextExpiresAt)) ? { nextExpiresAt } : {}),
+    ...(groups.length > 0 ? { groups } : {}),
+    ...(cooldownUntil ? { cooldownUntil } : {}),
   };
 }
 

@@ -1541,6 +1541,9 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The New Chat page with fixture lanes and Claude/Codex limits. See
   /// `WorkNewChatPreviewHost` in `WorkNewChatScreen.swift`.
   case newChat = "new-chat"
+  /// Banked limit resets: a usable Fable reset and a blocked weekly reset.
+  /// See `ADEResetCreditRowsPreviewHost` in `ADEResetCreditRows.swift`.
+  case limitResets = "limit-resets"
   /// The New Chat page started on a gateway-routed model
   /// (`opencode/opencode-go/deepseek-v4.1-flash`) and the long-branch lane, so
   /// the model chip's name/mark and the lane-selector layout are screenshotable
@@ -2061,6 +2064,8 @@ struct ADEPreviewScreenHost: View {
       MachineVersionGatePreviewHost(variant: .tooOld)
     case .updateGateCloud:
       MachineVersionGatePreviewHost(variant: .cloud)
+    case .limitResets:
+      ADEResetCreditRowsPreviewHost()
     }
   }
 }

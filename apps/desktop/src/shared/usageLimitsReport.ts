@@ -12,6 +12,7 @@
  * action, and the CLI builds the same report from a full snapshot when an
  * older host has no such action.
  */
+import { RESET_BLOCK_TEXT, RESET_KIND_NAME } from "./usageResetCredit";
 import type {
   UsageAccount,
   UsagePacingStatus,
@@ -85,6 +86,11 @@ export type UsageLimitsAccount = {
   notSignedInHere?: boolean;
   /** Banked resets the provider granted, when it grants them. */
   resetCredits?: number;
+  /**
+   * Each kind of banked reset and whether it can be used now, e.g.
+   * "Fable reset ×3: usable now". Absent on hosts that send only the count.
+   */
+  resets?: string[];
   windows: UsageLimitsWindow[];
 };
 
@@ -305,6 +311,9 @@ export function buildUsageLimitsReport(
     };
     const credits = account.resetCredits?.availableCount;
     if (typeof credits === "number" && credits > 0) row.resetCredits = credits;
+    const resets = (account.resetCredits?.groups ?? []).map((group) =>
+      `${RESET_KIND_NAME[group.kind]} ×${group.count}: ${group.blocked ? RESET_BLOCK_TEXT[group.blocked].replace(/\.$/, "").toLowerCase() : "usable now"}`);
+    if (resets.length > 0) row.resets = resets;
     rows.push(row);
   }
 

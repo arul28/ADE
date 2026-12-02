@@ -2228,17 +2228,15 @@ function readCachedClaudeResetCredits(configHome: string | undefined): ClaudeRes
 
 /**
  * The client-facing shape. `nextCreditId` is a redemption handle, not a fact a
- * client needs, so it stays in the main process — the same `availableCount` /
- * `nextExpiresAt` contract the generic "Use reset" control already reads.
+ * client needs, so it stays in the main process; the rest (the count, the
+ * kinds and why one cannot be spent) is what the reset controls read.
  */
 function claudeResetCreditsContract(
   credits: ClaudeResetCredits | null,
 ): UsageAccount["resetCredits"] | null {
   if (!credits) return null;
-  return {
-    availableCount: credits.availableCount,
-    ...(credits.nextExpiresAt ? { nextExpiresAt: credits.nextExpiresAt } : {}),
-  };
+  const { nextCreditId: _handle, ...contract } = credits;
+  return contract;
 }
 
 /**

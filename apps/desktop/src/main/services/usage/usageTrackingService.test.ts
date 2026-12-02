@@ -7669,9 +7669,11 @@ describe("per-account quota attribution", () => {
 
       const snapshot = await service.poll({ reason: "user" });
       const account = (snapshot.accounts ?? []).find((entry) => entry.id === "claude:work");
+      // The claim handle stays in the main process; the kinds reach the client.
       expect(account?.resetCredits).toEqual({
         availableCount: 2,
         nextExpiresAt: "2099-03-14T02:00:00.000Z",
+        groups: [{ kind: "full", count: 2, expiresAt: "2099-03-14T02:00:00.000Z", next: true }],
       });
 
       // A peer that showed another login for this id: nothing is spent.

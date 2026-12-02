@@ -286,8 +286,26 @@ renew.
 ## Banked resets
 
 Codex and Claude report banked reset credits (`parseCodexResetCredits`,
-`parseClaudeResetCredits`) onto `UsageAccount.resetCredits`, which gates **Use
-reset** (`ade.usage.consumeResetCredit`).
+`parseClaudeResetCredits`) onto `UsageAccount.resetCredits`. `availableCount`
+gates the spend (`ade.usage.consumeResetCredit`); `groups` says what each kind
+does.
+
+- **Kinds**: `fable` (gives back Fable's share of the week, not the whole
+  week), `session` (5-hour), `weekly`, `full`. Claude's rule decides the kind:
+  `gives_back_weekly` first, then `type`, then `clears`. A Codex credit is
+  `full`. `givesBackPercent` is the used percent of the limit it refills.
+- **Blocked**: a reset that cannot be spent now stays listed with `blocked`
+  (`needs_limit`, `cooldown`, `blocked_five_hour` and so on). The client shows
+  it greyed with the reason. Spent (`resets_left: 0`) and expired grants drop.
+- **UI**: each account's last row is **Resets** ("3 available · 1 waiting",
+  green when the account is at a limit and one can be spent). It opens a panel
+  per kind with what it does, the expiry and **Use one**. **Use one** opens a
+  confirm step with the limit before and after, in "% left" like the meters;
+  nothing spends before **Use now** (an alert on iOS, so **Save for later**
+  always shows). An account at 0% left shows **Limit hit**, not a pace. A
+  signed-in account has no badge; only "Not signed in", "Unknown" and "Last
+  reading" show one. Names and lines live in `shared/usageResetCredit.ts`
+  (`ResetCreditKindText` on iOS).
 
 - The spend goes to the machine that produced the row. When this machine cannot
   read a login's credits, the freshest peer's count is shown

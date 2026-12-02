@@ -36799,7 +36799,8 @@ export function formatUsageLimits(value: unknown): string {
     if (account.state === "ok" && account.ageMinutes != null && account.ageMinutes >= 10) {
       notes.push(`read ${formatLimitsDuration(account.ageMinutes)} ago`);
     }
-    if (account.resetCredits) notes.push(`${account.resetCredits} reset credit${account.resetCredits === 1 ? "" : "s"} banked`);
+    if (account.resets?.length) notes.push(account.resets.join("; "));
+    else if (account.resetCredits) notes.push(`${account.resetCredits} reset credit${account.resetCredits === 1 ? "" : "s"} banked`);
     const windows = Array.isArray(account.windows) ? account.windows : [];
     const lead = [...machineCells, usageProviderTextLabel(account.provider), accountCell, account.plan ?? ""];
     if (windows.length === 0) {

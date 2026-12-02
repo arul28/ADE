@@ -1,4 +1,4 @@
-import type { ExtraUsage, UsageProvider, UsageWindow, UsageWindowType } from "../../../shared/types";
+import type { ExtraUsage, UsageProvider, UsageResetCredits, UsageWindow, UsageWindowType } from "../../../shared/types";
 import { asRecord, finiteNumberFromNumeric, finiteNumberOrNull, isRecord, toOptionalString } from "../shared/utils";
 import { usageAccountId } from "./usageAccountId";
 
@@ -682,10 +682,7 @@ export function codexFiveHourUsedPercent(payload: unknown): number | null {
  * is visible in the same array, and counting those makes the button offer a
  * reset that comes back `alreadyRedeemed`.
  */
-export type CodexResetCredits = {
-  availableCount: number;
-  nextExpiresAt?: string;
-};
+export type CodexResetCredits = UsageResetCredits;
 
 export function parseCodexResetCredits(payload: unknown): CodexResetCredits | null {
   if (!isRecord(payload)) return null;
@@ -718,6 +715,10 @@ export function parseCodexResetCredits(payload: unknown): CodexResetCredits | nu
   return {
     availableCount: resolvedCount,
     ...(nextExpiresAt ? { nextExpiresAt } : {}),
+    // A Codex credit clears every window of the account: one full reset.
+    ...(resolvedCount > 0
+      ? { groups: [{ kind: "full" as const, count: resolvedCount, ...(nextExpiresAt ? { expiresAt: nextExpiresAt } : {}), next: true }] }
+      : {}),
   };
 }
 

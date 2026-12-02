@@ -9017,8 +9017,106 @@ extension MobileUsageAccount {
 }
 
 struct MobileUsageResetCredits: Codable, Equatable {
+  /// More than zero means a reset can be spent now.
   var availableCount: Int
   var nextExpiresAt: String? = nil
+  /// What each kind of banked reset does and whether it can be spent now.
+  /// Older hosts omit it; the rows then show one "Limit reset".
+  var groups: [MobileUsageResetCreditGroup]? = nil
+  /// Resets are cooling down until this time.
+  var cooldownUntil: String? = nil
+}
+
+extension MobileUsageResetCredits {
+  /// Lenient like `boundResetCreditGroups` in
+  /// `apps/desktop/src/shared/usageResetCredit.ts`: a group this build cannot
+  /// read (an unknown kind from a newer host) drops alone, a repeated kind
+  /// keeps its first, and at most one usable group stays `next`. In an
+  /// extension so the memberwise init stays.
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    availableCount = try c.decode(Int.self, forKey: .availableCount)
+    nextExpiresAt = (try? c.decodeIfPresent(String.self, forKey: .nextExpiresAt)) ?? nil
+    cooldownUntil = (try? c.decodeIfPresent(String.self, forKey: .cooldownUntil)) ?? nil
+    let raw = ((try? c.decodeIfPresent(ADELossyArray<MobileUsageResetCreditGroup>.self, forKey: .groups)) ?? nil)?
+      .wrappedValue
+    guard let raw else {
+      groups = nil
+      return
+    }
+    var seen = Set<MobileUsageResetCreditGroup.Kind>()
+    var nextTaken = false
+    var kept: [MobileUsageResetCreditGroup] = []
+    for var group in raw where group.count > 0 && !seen.contains(group.kind) {
+      seen.insert(group.kind)
+      let isNext = group.next == true && !nextTaken && group.blocked == nil
+      if isNext { nextTaken = true }
+      group.next = isNext ? true : nil
+      kept.append(group)
+    }
+    groups = kept
+  }
+}
+
+/// One kind of banked reset on an account. Mirrors `UsageResetCreditGroup` in
+/// `apps/desktop/src/shared/types/usage.ts`.
+struct MobileUsageResetCreditGroup: Codable, Equatable, Identifiable {
+  enum Kind: String, Codable, Equatable, Hashable {
+    case session, weekly, fable, full
+  }
+
+  /// Why a banked reset cannot be spent now. A reason this build has never
+  /// heard of reads as `unavailable`, never as "usable".
+  enum Block: String, Codable, Equatable {
+    case cooldown
+    case blockedFiveHour = "blocked_five_hour"
+    case blockedSevenDay = "blocked_seven_day"
+    case blockedModel = "blocked_model"
+    case blockedOther = "blocked_other"
+    case cannotClear = "cannot_clear"
+    case needsLimit = "needs_limit"
+    case paused
+    case unavailable
+  }
+
+  var id: String { kind.rawValue }
+  var kind: Kind
+  /// Resets of this kind left.
+  var count: Int
+  /// When the soonest of them lapses.
+  var expiresAt: String? = nil
+  /// For a Fable reset: about how much of the weekly limit it gives back.
+  var givesBackPercent: Double? = nil
+  var blocked: Block? = nil
+  /// The kind a spend uses next. The server picks the order.
+  var next: Bool? = nil
+}
+
+extension MobileUsageResetCreditGroup {
+  /// An unknown `kind` throws, so the lossy array drops the group; every other
+  /// odd field drops alone.
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    kind = try c.decode(Kind.self, forKey: .kind)
+    if let whole = try? c.decode(Int.self, forKey: .count) {
+      count = min(whole, 99)
+    } else {
+      count = 0
+    }
+    expiresAt = (try? c.decodeIfPresent(String.self, forKey: .expiresAt)) ?? nil
+    if let percent = (try? c.decodeIfPresent(Double.self, forKey: .givesBackPercent)) ?? nil, percent.isFinite {
+      givesBackPercent = max(0, min(100, percent.rounded()))
+    } else {
+      givesBackPercent = nil
+    }
+    if c.contains(.blocked), (try? c.decodeNil(forKey: .blocked)) != true {
+      let rawBlock = (try? c.decode(String.self, forKey: .blocked)) ?? ""
+      blocked = Block(rawValue: rawBlock) ?? .unavailable
+    } else {
+      blocked = nil
+    }
+    next = (try? c.decodeIfPresent(Bool.self, forKey: .next)) ?? nil
+  }
 }
 
 struct MobileUsageProviderStatus: Codable, Equatable {
