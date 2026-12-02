@@ -234,6 +234,40 @@
   DetailPrint "Step 2 of 2 done."
 !macroend
 
+; The uninstall's own page, after Welcome: whether DAEX's data goes too.
+; Unticked by default, and a silent uninstall (an update runs the old
+; uninstaller with /S --updated) never shows it, so nothing is deleted unless
+; the person ticks it. Inserted by electron-builder only in the uninstaller
+; build, after MUI2, so the variable and functions exist only there (-WX
+; would fail the installer build on an unreferenced one).
+!macro customUnWelcomePage
+  !insertmacro MUI_UNPAGE_WELCOME
+  Var AdeDeleteDataCheckbox
+  Var AdeDeleteData
+  UninstPage custom un.adeDeleteDataPage un.adeDeleteDataPageLeave
+
+  Function un.adeDeleteDataPage
+    !insertmacro MUI_HEADER_TEXT "Your ${PRODUCT_NAME} data" "Keep it, or delete it with the app."
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == error
+      Abort
+    ${EndIf}
+    ${NSD_CreateLabel} 0 0 100% 30u "${PRODUCT_NAME} keeps your chats, settings and saved secrets on this computer. Uninstalling leaves them, so reinstalling picks up where you left off."
+    Pop $0
+    ${NSD_CreateCheckbox} 0 38u 100% 12u "Also delete my ${PRODUCT_NAME} data (chats, secrets, settings)"
+    Pop $AdeDeleteDataCheckbox
+    ${NSD_SetState} $AdeDeleteDataCheckbox $AdeDeleteData
+    ${NSD_CreateLabel} 0 58u 100% 30u "Your code and repositories stay. Unsaved work in a lane is committed to that lane's own branch first."
+    Pop $0
+    nsDialogs::Show
+  FunctionEnd
+
+  Function un.adeDeleteDataPageLeave
+    ${NSD_GetState} $AdeDeleteDataCheckbox $AdeDeleteData
+  FunctionEnd
+!macroend
+
 !macro customUnInstall
   StrCpy $2 "stable"
   ${If} "${PRODUCT_NAME}" == "ADE Alpha"
@@ -280,5 +314,23 @@
     Abort
   ${EndIf}
   DetailPrint "Step 2 of 2 done."
+
+  ; Only when the person ticked "Also delete my DAEX data". The same hard
+  ; reset as Settings > General > Reset DAEX (`daex reset --all`): it commits
+  ; unsaved lane work to each lane's branch first and never touches code or
+  ; repositories. It runs from this install's own CLI, before the files go,
+  ; and the reset never stops its own parents, so this uninstaller survives it.
+  ; A failure is reported and the uninstall goes on: the app is already gone.
+  ${If} $AdeDeleteData == ${BST_CHECKED}
+    DetailPrint "Deleting your DAEX data..."
+    nsExec::ExecToLog '"$SYSDIR\cmd.exe" /d /s /c ""$INSTDIR\resources\ade-cli\bin\ade.cmd" reset --all --yes"'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "Deleting your DAEX data exited with code $0."
+      MessageBox MB_ICONEXCLAMATION|MB_OK "DAEX was uninstalled, but some of its data could not be deleted.$\r$\n$\r$\nReinstall DAEX and use Settings > General > Reset DAEX to finish." /SD IDOK
+    ${Else}
+      DetailPrint "Your DAEX data was deleted."
+    ${EndIf}
+  ${EndIf}
   adeUninstallCleanupDone:
 !macroend

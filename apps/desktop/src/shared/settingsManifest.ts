@@ -605,7 +605,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   },
   {
     id: "general.reset",
-    label: `Reset ${BRAND.NAME}`,
+    label: `Reset or uninstall ${BRAND.NAME}`,
     keywords: ["reset", "uninstall", "remove", "wipe", "start over", "fresh install", "broken"],
     tab: "advanced",
     anchor: "reset-ade",

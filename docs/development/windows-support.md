@@ -310,6 +310,15 @@ value, supervisor/runtime tree, launcher, PID record, legacy task names, shim an
 PATH entry are gone, and that other channels and project data remain. Never
 delete whole homes as a support shortcut.
 
+DAEX's data (chats, settings, saved secrets) stays unless the person ticks
+**Also delete my DAEX data** on the uninstaller's own page (`customUnWelcomePage`
+in `apps/desktop/build/installer.nsh`; unticked by default, never shown on a
+silent uninstall or an update). Ticked, the uninstaller runs this install's
+`ade.cmd reset --all --yes` after removing the service and before deleting its
+files: the same hard reset as Settings > General > Reset or uninstall DAEX, which
+commits unsaved lane work to its branch first and leaves code and repositories.
+A failed reset is reported and the uninstall still finishes.
+
 ## Support bundle boundary
 
 A safe bundle may contain the proof manifest, the relevant scenario entries,
