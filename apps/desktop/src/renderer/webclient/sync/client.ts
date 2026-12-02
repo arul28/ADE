@@ -29,6 +29,8 @@ import type {
   SyncTerminalSnapshotPayload,
 } from "../../../shared/types/sync";
 import { hostStallFromHello, hostStorageWaitFromHealth } from "../../../shared/connectionDiagnosis";
+import { hostUpdatingChangeKey, hostUpdatingFromHealth } from "../../../shared/machineUpdating";
+import type { RemoteRuntimeHostUpdating } from "../../../shared/types/remoteRuntime";
 import { announceHostStall, announceHostStorageWait } from "../../lib/hostStallToast";
 import type { AdeAccountMachine } from "../../../shared/types/account";
 import type { ChatLaunchEvent } from "../../../shared/types/chatLaunch";
@@ -342,6 +344,13 @@ export class AdeSyncClient {
   private lastTransportState: SyncConnectionStatus["state"] = "idle";
   /** The host this connection reached, for naming it in a live `host_health` notice. */
   private hostIdentity: { deviceId?: string; deviceName?: string } | null = null;
+  /**
+   * The install the machine announced (the hello's `hostHealth.updating` or a
+   * live `host_health`), kept through the drop it causes so the restart reads
+   * "Updating…". Replaced by every hello; read through
+   * `resolveMachineUpdatingState`, which bounds it by time.
+   */
+  private hostUpdating: RemoteRuntimeHostUpdating | null = null;
   private relayAccess: WebRelayAccess = SIGNED_OUT_RELAY_ACCESS;
   private readonly pendingCommands = new Map<string, PendingCommand>();
   private readonly pendingFiles = new Map<string, PendingRequest<unknown>>();
@@ -421,6 +430,8 @@ export class AdeSyncClient {
     this.connection.on("envelope", (envelope) => this.handleEnvelope(envelope));
     this.connection.on("helloOk", (payload) => {
       this.hostIdentity = { deviceId: payload.brain?.deviceId, deviceName: payload.brain?.deviceName };
+      // A brain that answers a hello is back: only an install it still reports stays.
+      this.setHostUpdating(hostUpdatingFromHealth(payload.hostHealth, Date.now()));
       applyProjectHostHello(payload.projectHost ?? null, this);
       // The host froze just before this reconnect: say so, or the drop reads
       // as this browser's network.
@@ -454,6 +465,11 @@ export class AdeSyncClient {
     });
     // Live: a folder there stops answering while this browser stays connected.
     this.connection.on("hostHealth", (payload) => {
+      // The machine announces an install in the last push before it stops; a
+      // push from an older host, without the key, says nothing about it.
+      if (payload && typeof payload === "object" && "updating" in payload) {
+        this.setHostUpdating(hostUpdatingFromHealth(payload, Date.now()));
+      }
       announceHostStorageWait({
         wait: hostStorageWaitFromHealth(payload, Date.now()),
         machineKey: this.hostIdentity?.deviceId,
@@ -1240,6 +1256,18 @@ export class AdeSyncClient {
       }
     }
     return result;
+  }
+
+  /** The install the machine last announced, or null (see `hostUpdating`). */
+  getHostUpdating(): RemoteRuntimeHostUpdating | null {
+    return this.hostUpdating;
+  }
+
+  /** Records a change of announcement (`hostUpdatingChangeKey`). */
+  private setHostUpdating(next: RemoteRuntimeHostUpdating | null): void {
+    if (hostUpdatingChangeKey(next) === hostUpdatingChangeKey(this.hostUpdating)) return;
+    this.hostUpdating = next;
+    this.emitStatus();
   }
 
   /** The ADE version the connected machine's brain reported in its hello; null before one. */

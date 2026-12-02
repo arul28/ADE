@@ -247,30 +247,38 @@ export async function uploadDiagnosticReport(
   const send = request.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS);
-  let response: Response;
+  // Held through the body read too: an answer whose body stalls ends at the
+  // same deadline instead of holding the caller's one upload slot forever.
   try {
-    response = await send(
-      diagnosticsUploadUrl(request.baseUrl),
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(request.token ? { authorization: `Bearer ${request.token}` } : {}),
+    let response: Response;
+    try {
+      response = await send(
+        diagnosticsUploadUrl(request.baseUrl),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(request.token ? { authorization: `Bearer ${request.token}` } : {}),
+          },
+          body,
+          signal: controller.signal,
         },
-        body,
-        signal: controller.signal,
-      },
-    );
-  } catch (error) {
-    const errorDetail = error instanceof Error && error.name === "AbortError"
-      ? "timeout"
-      : boundedErrorDetail((error as { code?: unknown } | null)?.code)
-        ?? boundedErrorDetail((error as { message?: unknown } | null)?.message);
-    return { ok: false, reason: "network", ...(errorDetail ? { errorDetail } : {}) };
+      );
+    } catch (error) {
+      const errorDetail = error instanceof Error && error.name === "AbortError"
+        ? "timeout"
+        : boundedErrorDetail((error as { code?: unknown } | null)?.code)
+          ?? boundedErrorDetail((error as { message?: unknown } | null)?.message);
+      return { ok: false, reason: "network", ...(errorDetail ? { errorDetail } : {}) };
+    }
+    return await uploadOutcome(response);
   } finally {
     clearTimeout(timer);
   }
+}
 
+/** What the Worker's answer means, read within the upload's deadline. */
+async function uploadOutcome(response: Response): Promise<DiagnosticUploadResult> {
   if (response.status === 413) return { ok: false, reason: "too_large", httpStatus: 413 };
   if (response.status === 429) {
     // Which 429 is it? A body we cannot read falls back to the caller-scoped

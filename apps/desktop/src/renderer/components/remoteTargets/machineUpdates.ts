@@ -26,8 +26,8 @@ import { isAdeAvailable } from "../../lib/adeAvailability";
 import { adeCloudEnabled } from "../../state/cloudAccess";
 import { selfUpdatingCloudMachineKeys } from "../../../shared/adeCloud";
 import { BRAND } from "../../../shared/brand";
-import { isWebClientMode } from "../../lib/webClientMode";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
+import { accountScopedCopy } from "../../state/accountScopedStorage";
 import { machineUpdateDisconnectMaskMs, machineUpdateSlowThresholdMs } from "../../../shared/machineUpdating";
 
 /**
@@ -63,22 +63,14 @@ export function machineUpdateIsManual(
 //
 // An update this computer sent is still landing when this app restarts (or the
 // window reloads); without the attempt, the machine it restarted reads as
-// "Can't reach" until it is back. Only attempts still in flight are kept, and
-// only on desktop: the hosted web client never saves another machine's state.
+// "Can't reach" until it is back. Only attempts still in flight are kept,
+// under the signed-in account (`accountScopedCopy`): they come back only for
+// that account, and never on the hosted web client.
 
 const ATTEMPTS_STORAGE_KEY = "ade.machineUpdates.inFlightAttempts.v1";
 
 function attemptStillInFlight(attempt: MachineUpdateAttempt, nowMs: number): boolean {
   return attempt.pendingVersion != null && nowMs - attempt.startedAtMs < machineUpdateGraceMs(attempt);
-}
-
-function attemptsStorage(): Storage | null {
-  if (isWebClientMode()) return null;
-  try {
-    return typeof window !== "undefined" ? window.localStorage ?? null : null;
-  } catch {
-    return null;
-  }
 }
 
 /** A stored attempt, checked field by field; anything malformed is dropped. */
@@ -100,27 +92,22 @@ function parseStoredAttempt(value: unknown, nowMs: number): MachineUpdateAttempt
   return attemptStillInFlight(attempt, nowMs) ? attempt : null;
 }
 
-function readStoredAttempts(): Record<string, MachineUpdateAttempt> {
-  const storage = attemptsStorage();
-  if (!storage) return {};
-  try {
-    const parsed: unknown = JSON.parse(storage.getItem(ATTEMPTS_STORAGE_KEY) ?? "null");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const nowMs = Date.now();
-    const attempts: Record<string, MachineUpdateAttempt> = {};
-    for (const [targetId, value] of Object.entries(parsed as Record<string, unknown>)) {
-      const attempt = targetId ? parseStoredAttempt(value, nowMs) : null;
-      if (attempt) attempts[targetId] = attempt;
-    }
-    return attempts;
-  } catch {
-    return {};
+/** The saved attempts still in flight; anything malformed is dropped. */
+function parseStoredAttempts(saved: unknown): Record<string, MachineUpdateAttempt> {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+  const nowMs = Date.now();
+  const attempts: Record<string, MachineUpdateAttempt> = {};
+  for (const [targetId, value] of Object.entries(saved as Record<string, unknown>)) {
+    const attempt = targetId ? parseStoredAttempt(value, nowMs) : null;
+    if (attempt) attempts[targetId] = attempt;
   }
+  return attempts;
 }
 
+let attemptsCopy: ReturnType<typeof accountScopedCopy> | null = null;
+
 function writeStoredAttempts(attempts: Readonly<Record<string, MachineUpdateAttempt>>): void {
-  const storage = attemptsStorage();
-  if (!storage) return;
+  if (!attemptsCopy) return;
   const nowMs = Date.now();
   const kept: Record<string, Pick<MachineUpdateAttempt, "message" | "pendingVersion" | "downloading" | "startedAtMs">> = {};
   for (const [targetId, attempt] of Object.entries(attempts)) {
@@ -133,8 +120,8 @@ function writeStoredAttempts(attempts: Readonly<Record<string, MachineUpdateAtte
     };
   }
   try {
-    if (Object.keys(kept).length === 0) storage.removeItem(ATTEMPTS_STORAGE_KEY);
-    else storage.setItem(ATTEMPTS_STORAGE_KEY, JSON.stringify(kept));
+    if (Object.keys(kept).length === 0) attemptsCopy.clear();
+    else attemptsCopy.save(kept);
   } catch {
     // Storage full or blocked: the attempt still lives in memory.
   }
@@ -143,7 +130,7 @@ function writeStoredAttempts(attempts: Readonly<Record<string, MachineUpdateAtte
 let state: MachineUpdatesState = {
   updatingIds: new Set(),
   checkingIds: new Set(),
-  attempts: readStoredAttempts(),
+  attempts: {},
 };
 const listeners = new Set<() => void>();
 
@@ -167,15 +154,33 @@ export function machineUpdatesNow(): MachineUpdatesState {
 
 const subscribe = subscribeMachineUpdates;
 
+function dropAttempts(): void {
+  if (Object.keys(state.attempts).length > 0) setState({ attempts: {} });
+}
+
+if (typeof window !== "undefined") {
+  try {
+    attemptsCopy = accountScopedCopy({
+      key: ATTEMPTS_STORAGE_KEY,
+      // Once the account they were saved for is known: an attempt this session
+      // already holds for the same machine wins.
+      restore: (saved) => {
+        const restored = parseStoredAttempts(saved);
+        if (Object.keys(restored).every((targetId) => targetId in state.attempts)) return;
+        setState({ attempts: { ...restored, ...state.attempts } });
+      },
+      forget: dropAttempts,
+    });
+  } catch {
+    // Storage unavailable: attempts last for this session.
+  }
+}
+
 // An update this account sent is the account's: a sign-out or another account
 // drops it, in memory and on disk.
 registerAccountOwnedCache("machine updates: in-flight update attempts", () => {
-  try {
-    attemptsStorage()?.removeItem(ATTEMPTS_STORAGE_KEY);
-  } catch {
-    // Nothing stored to drop.
-  }
-  if (Object.keys(state.attempts).length > 0) setState({ attempts: {} });
+  attemptsCopy?.clear();
+  dropAttempts();
 });
 
 /**

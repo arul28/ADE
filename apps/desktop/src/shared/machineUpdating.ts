@@ -270,6 +270,14 @@ export function hostUpdatingFromHealth(
   };
 }
 
+/**
+ * What makes two announcements different news. Not the start time: it is
+ * recomputed from an age on every push, so it moves without anything changing.
+ */
+export function hostUpdatingChangeKey(updating: RemoteRuntimeHostUpdating | null | undefined): string | null {
+  return updating ? `${updating.targetVersion ?? ""}|${updating.platform ?? ""}` : null;
+}
+
 type UpdatingVerdict = Extract<MachineUpdatingVerdict, { updating: true }>;
 
 /** "Updating to 1.2.3…", for a machine row's second line (the row names the machine). */

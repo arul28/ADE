@@ -28,7 +28,7 @@ import {
 import type { AdeActionRegistryEntry } from "../../../shared/types/automations";
 import type { SyncHostHealth } from "../../../shared/types/sync";
 import { hostStorageWaitFromHealth } from "../../../shared/connectionDiagnosis";
-import { hostUpdatingFromHealth } from "../../../shared/machineUpdating";
+import { hostUpdatingChangeKey, hostUpdatingFromHealth } from "../../../shared/machineUpdating";
 import {
   isRemoteRuntimeConnectionError,
   isRuntimeTransportTimeoutError,
@@ -2100,17 +2100,14 @@ export class RemoteConnectionPool {
       const waitKey = (wait: RemoteRuntimeHostStorageWait | null | undefined): string | null =>
         wait ? `${wait.reason}:${wait.path}` : null;
       let lastWaitKey = waitKey(entry.result.hostStorageWait);
-      // Same for an update install. The start time is recomputed from an age
-      // on every push, so it is not part of the "changed" key.
-      const updatingKey = (updating: RemoteRuntimeHostUpdating | null | undefined): string | null =>
-        updating ? `${updating.targetVersion ?? ""}|${updating.platform ?? ""}` : null;
-      let lastUpdatingKey = updatingKey(entry.result.hostUpdating);
+      // Same for an update install (`hostUpdatingChangeKey`).
+      let lastUpdatingKey = hostUpdatingChangeKey(entry.result.hostUpdating);
       entry.pairedTransport.connection.onEnvelope((envelope) => {
         if (cleanedUp || envelope.type !== "host_health") return;
         const health = envelope.payload as SyncHostHealth | null;
         if (health && typeof health === "object" && "updating" in health) {
           const updating = hostUpdatingFromHealth(health, Date.now());
-          const key = updatingKey(updating);
+          const key = hostUpdatingChangeKey(updating);
           if (key !== lastUpdatingKey) {
             lastUpdatingKey = key;
             for (const listener of [...this.hostUpdatingListeners]) {

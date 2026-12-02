@@ -2014,7 +2014,10 @@ export function createAccountMachinePublisherService(options: {
    * not reuse an in-flight attempt — that request was built before the suspend
    * and still says the machine is awake.
    */
-  const publishFreshWithinBudget = async (budgetMs: number): Promise<void> => {
+  const publishFreshWithinBudget = async (
+    budgetMs: number,
+    options: { sendWhenLate?: boolean } = {},
+  ): Promise<void> => {
     if (!started || disposed) return;
     const deadline = now() + Math.max(250, Math.floor(budgetMs));
     const bounded = (promise: Promise<unknown>): Promise<void> => new Promise((resolve) => {
@@ -2029,8 +2032,22 @@ export function createAccountMachinePublisherService(options: {
       timer.unref?.();
       void promise.then(finish, finish);
     });
-    if (inFlight) await bounded(inFlight);
-    if (disposed || now() >= deadline) return;
+    const stale = inFlight;
+    if (stale) await bounded(stale);
+    if (disposed) return;
+    if (now() >= deadline) {
+      // The caller can wait no longer. A beat that carries news the stale one
+      // lacks (an update install) still goes out once that one ends, unwaited.
+      if (options.sendWhenLate) {
+        void (stale ?? Promise.resolve()).then(async () => {
+          if (disposed) return;
+          clearHeartbeatTimer();
+          await publishNow();
+          schedule();
+        });
+      }
+      return;
+    }
     clearHeartbeatTimer();
     await bounded(publishNow());
     schedule();
@@ -2170,7 +2187,7 @@ export function createAccountMachinePublisherService(options: {
      */
     async publishUpdateTransition(budgetMs: number = UPDATE_TRANSITION_PUBLISH_BUDGET_MS): Promise<void> {
       try {
-        await publishFreshWithinBudget(budgetMs);
+        await publishFreshWithinBudget(budgetMs, { sendWhenLate: true });
       } catch {
         // Best effort by contract.
       }
