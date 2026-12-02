@@ -1,9 +1,18 @@
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   isOpenCodeImageGenerationToolName,
   mapOpenCodeImageAttachment,
   mapOpenCodeImagePart,
 } from "./openCodeStructuredActivity";
+
+/** A local file and its `file://` URL on this OS (`/tmp/…` is no absolute path on Windows). */
+function localFile(name: string): { filePath: string; url: string } {
+  const filePath = path.join(os.tmpdir(), name);
+  return { filePath, url: pathToFileURL(filePath).href };
+}
 
 describe("mapOpenCodeImagePart", () => {
   it("maps remote image file parts to the shared image output card", () => {
@@ -29,18 +38,19 @@ describe("mapOpenCodeImagePart", () => {
   });
 
   it("retains a local path for desktop open and TUI image targeting", () => {
+    const image = localFile("generated image.webp");
     expect(mapOpenCodeImagePart({
       part: {
         id: "image-2",
         type: "file",
         mime: "image/webp",
-        url: "file:///tmp/generated%20image.webp",
+        url: image.url,
       },
       turnId: "turn-1",
       emittedPartIds: new Set(),
     })).toEqual(expect.objectContaining({
-      result: "file:///tmp/generated%20image.webp",
-      savedPath: "/tmp/generated image.webp",
+      result: image.url,
+      savedPath: image.filePath,
       status: "completed",
     }));
   });
@@ -84,17 +94,18 @@ describe("mapOpenCodeImageAttachment", () => {
   });
 
   it("carries a file:// attachment as a local path for open", () => {
+    const photo = localFile("pasted photo.jpg");
     expect(mapOpenCodeImageAttachment({
       part: {
         id: "attach-2",
         type: "file",
         mime: "image/jpeg",
-        url: "file:///tmp/pasted%20photo.jpg",
+        url: photo.url,
       },
       turnId: "turn-1",
       emittedPartIds: new Set(),
     })).toEqual(expect.objectContaining({
-      path: "/tmp/pasted photo.jpg",
+      path: photo.filePath,
       title: "pasted photo.jpg",
       status: "completed",
     }));

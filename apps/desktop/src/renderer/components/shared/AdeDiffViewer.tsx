@@ -55,6 +55,23 @@ const DIFF_UNSAFE_CSS = `
   [data-file] {
     border-radius: 0;
   }
+  /* Git's "\\ No newline at end of file" marker, not a line of the file: no
+     added/removed tint and no +/- sign, so it does not read as a line the
+     change added (live pass 19, the Undo dialog). */
+  [data-no-newline],
+  [data-gutter-buffer="metadata"] {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+  [data-no-newline]::before {
+    content: none !important;
+  }
+  [data-no-newline] span {
+    font-style: italic;
+  }
+  [data-no-newline] span::before {
+    content: "\\\\ ";
+  }
   /* Find (⌘F) matches. The colours are index.css's variables, which inherit
      into this shadow root. */
   ::highlight(ade-find) {

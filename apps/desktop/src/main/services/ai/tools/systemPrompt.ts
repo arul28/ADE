@@ -66,7 +66,7 @@ const nativeSubagentGuidanceByFamily: Record<NativeSubagentFamily, string> = {
   codex: "Prefer your native subagent tool.",
   cursor: "Prefer Cursor's native task tool.",
   droid: "Prefer Droid's native subagent tool.",
-  copilot: "Copilot has no native subagent tool here. Delegate with a DAEX subagent chat.",
+  copilot: "Prefer Copilot's native subagent tool.",
   opencode: "Prefer OpenCode's native `subagent` tool.",
   pi: "Pi has no native subagent tool here. Delegate with `daex new chat --mode chat --provider <p> --model <m> --prompt \"<task>\"`: it runs as your subagent and reports back. Give it a self-contained brief.",
 };

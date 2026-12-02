@@ -2760,14 +2760,18 @@ func workChatEventMergeKey(_ event: WorkChatEvent) -> String {
     ].joined(separator: "|")
   case .claudeGoalCleared(let turnId):
     return ["claude_goal_cleared", turnId ?? ""].joined(separator: "|")
+  case .chatGoalUpdated(let goal, let turnId):
+    return ["goal_updated", turnId ?? "", goal.objective, goal.status, String(goal.updatedAt)].joined(separator: "|")
+  case .chatGoalCleared(let turnId):
+    return ["goal_cleared", turnId ?? ""].joined(separator: "|")
   case .tokens(let usage, let turnId, let itemId):
     return ["tokens", turnId, itemId ?? "", workUsageSummaryMergeKey(usage)].joined(separator: "|")
   case .promptSuggestion(let text, let turnId):
     return ["prompt_suggestion", turnId ?? "", text].joined(separator: "|")
   case .contextCompact(let summary, let isInProgress, let postTokens, let turnId, let compactionId):
     return ["context_compact", compactionId ?? turnId ?? "", isInProgress ? "started" : "completed", postTokens.map(String.init) ?? "", summary].joined(separator: "|")
-  case .autoApprovalReview(let summary, let turnId):
-    return ["auto_approval_review", turnId ?? "", summary].joined(separator: "|")
+  case .autoApprovalReview(let review, let turnId):
+    return ["auto_approval_review", turnId ?? "", review.reviewId ?? "", review.summary].joined(separator: "|")
   case .webSearch(let query, let action, let actions, _, let status, let itemId, let turnId):
     let actionKey = actions?.compactMap { $0.url ?? $0.title ?? $0.query ?? $0.queries?.first }.joined(separator: ",") ?? action ?? ""
     return ["web_search", turnId ?? "", itemId, query, actionKey, status.rawValue].joined(separator: "|")

@@ -355,13 +355,16 @@ export const CLI_RESTART_RESUME_PROMPT =
   `${BRAND.NAME} restarted while you were working, so your last turn ended early and any background agents or tasks you started were stopped before they reported back. Continue the task from where it stopped: re-run the stopped work you still need, and do not redo work that already completed.`;
 
 /**
- * What a reopened agent CLI that ADE did not see at work is told. ADE's
- * signal for "this CLI was working" is weak (a CLI that waits on background
- * agents looks idle), so every reopened CLI hears why it came back; one that
- * was idle answers in one short line and stops.
+ * What a reopened agent CLI that waited on the person, or whose turn was only
+ * guessed from its output, is told (`cliRestartMessage`). The wording also
+ * covers one that was idle after all: it answers in one short line and stops.
  */
 const CLI_REOPENED_IDLE_INSTRUCTION =
   "If you were in the middle of work or waiting on background agents or tasks, they were stopped: tell the user in one line what happened and continue. If you were not doing anything, reply in one short line and stop; do not start new work.";
+
+/** The end of every `cliRestartResumePrompt` with a cause (`isCliRestartMessage`). */
+const CLI_RESTART_RESUME_TAIL =
+  "Tell the user in one line what happened, then continue the task from where it stopped: re-run the stopped work you still need, and do not redo work that already completed.";
 
 /** The machine name in double quotes ("Mac Studio" with its quotes), or the kind of client, or null when the asker is unknown. */
 function requesterLabel(requestedBy: UpdateRequestedBy | null | undefined): string | null {
@@ -480,12 +483,57 @@ export function cliRestartResumePrompt(cause: RestartCause | null | undefined): 
   const lead = restartCauseLead(cause);
   if (!lead) return CLI_RESTART_RESUME_PROMPT;
   const memory = memoryWords(cause);
-  return `${lead} while you were working${memory.clause}, so your last turn ended early and any background agents or tasks you started were stopped before they reported back.${memory.note} Tell the user in one line what happened, then continue the task from where it stopped: re-run the stopped work you still need, and do not redo work that already completed.`;
+  return `${lead} while you were working${memory.clause}, so your last turn ended early and any background agents or tasks you started were stopped before they reported back.${memory.note} ${CLI_RESTART_RESUME_TAIL}`;
 }
 
 /**
- * The message of a reopened agent CLI that ADE did not see at work. It says
- * why the session came back and lets an idle agent answer in one line and stop.
+ * Which message a reopened agent CLI gets, from its last known state before
+ * the restart. Each message spends one turn, so an idle CLI reopens silently.
+ * - `continue` (`cliRestartResumePrompt`): its turn was running, or it waited
+ *   on background agents it started (Claude and Copilot hooks), by the CLI's
+ *   own signal (or, at a planned stop, its screen).
+ * - `inform` (`cliReopenedIdlePrompt`): it waited on the person (an approval
+ *   or a question in a turn), whose prompt the restart took away, or its
+ *   output looked like a turn someone started but no exact signal said so.
+ * - null: idle, its runtime was stopped for good, or it never got a prompt
+ *   (`neverPrompted`: nothing to continue or explain, whatever its row said).
+ *
+ * `vendorPrompt`: what it waited on was the vendor's own screen (a first-run
+ * or consent question, a device sign-in, a launch dialog), not a turn's
+ * question. That is no wait on the person for this rule: the reopened CLI
+ * shows it again, and DAEX never types into it.
+ */
+export function cliRestartMessage(state: {
+  stoppedForGood: boolean;
+  midTurn: boolean;
+  awaitingUser: boolean;
+  guessedTurn: boolean;
+  neverPrompted?: boolean;
+  vendorPrompt?: boolean;
+}): "continue" | "inform" | null {
+  if (state.stoppedForGood || state.neverPrompted) return null;
+  if (state.midTurn) return "continue";
+  if ((state.awaitingUser && !state.vendorPrompt) || state.guessedTurn) return "inform";
+  return null;
+}
+
+/**
+ * Whether `text` is one of DAEX's own restart messages to a reopened CLI
+ * (`cliRestartResumePrompt`, `cliReopenedIdlePrompt`). DAEX types them, so
+ * they never name the session or become its goal.
+ */
+export function isCliRestartMessage(text: string | null | undefined): boolean {
+  if (typeof text !== "string" || !text) return false;
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat === CLI_RESTART_RESUME_PROMPT
+    || flat.endsWith(CLI_REOPENED_IDLE_INSTRUCTION)
+    || flat.endsWith(CLI_RESTART_RESUME_TAIL);
+}
+
+/**
+ * The message of a reopened agent CLI that waited on the person, or that
+ * looked at work without saying so (`cliRestartMessage`). It says why the
+ * session came back and lets an idle agent answer in one line and stop.
  */
 export function cliReopenedIdlePrompt(cause: RestartCause | null | undefined): string {
   const memory = memoryWords(cause);

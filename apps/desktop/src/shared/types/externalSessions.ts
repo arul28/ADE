@@ -12,7 +12,12 @@ export type ExternalSessionProvider =
   | "kimi"
   | "grok"
   | "copilot"
-  | "antigravity";
+  | "antigravity"
+  // Local Devin chats, for Recently deleted only (`DELETED_CHAT_PROVIDERS`):
+  // DAEX has no reader for Devin's own store, so the import dialog does not
+  // list it, and a deleted Devin chat reopens from DAEX's kept transcript.
+  // Devin Cloud sessions live on Cognition's servers and are left out.
+  | "devin";
 
 /** Every provider the importer knows, in display order. */
 export const EXTERNAL_SESSION_PROVIDERS: readonly ExternalSessionProvider[] = [
@@ -29,6 +34,12 @@ export const EXTERNAL_SESSION_PROVIDERS: readonly ExternalSessionProvider[] = [
   "copilot",
   "antigravity",
 ];
+
+/**
+ * Every provider whose deleted chats Recently deleted keeps: the importer's,
+ * and Devin, whose chats reopen from DAEX's kept transcript.
+ */
+export const DELETED_CHAT_PROVIDERS: readonly ExternalSessionProvider[] = [...EXTERNAL_SESSION_PROVIDERS, "devin"];
 
 /**
  * Providers that keep a second, ADE-managed store beside the user's own. The
@@ -50,6 +61,7 @@ export const EXTERNAL_SESSION_PROVIDER_LABELS: Record<ExternalSessionProvider, s
   grok: "Grok",
   copilot: "Copilot",
   antigravity: "Antigravity",
+  devin: "Devin",
 };
 
 export function isExternalSessionProvider(value: unknown): value is ExternalSessionProvider {
@@ -174,6 +186,15 @@ export const EXTERNAL_SESSION_PROVIDER_CAPABILITIES: Record<ExternalSessionProvi
   // has no fork.
   antigravity: {
     resumeInPlace: true,
+    resumeInDifferentCwd: false,
+    fork: false,
+    forkIntoDifferentCwd: false,
+    importToChat: false,
+  },
+  // Not listed by the importer (no reader for Devin's store); Recently deleted
+  // reopens a Devin chat from DAEX's kept transcript.
+  devin: {
+    resumeInPlace: false,
     resumeInDifferentCwd: false,
     fork: false,
     forkIntoDifferentCwd: false,

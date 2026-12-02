@@ -202,8 +202,7 @@ if (thread.mcpCapability?.strictRequested && thread.mcpCapability.level !== "enf
 Supplying `mcpServers` turns on strict mode unless you set
 `loadUserMcpServers: true`. **False is not a uniform guarantee.** Only Claude
 can enforce it. Everywhere else DAEX applies the strongest mechanism that
-provider exposes, and Pi has no MCP surface at all (injected servers are
-refused rather than opening a tool-less thread):
+provider exposes:
 
 | Provider | Strict mode | What still loads under strict |
 |---|---|---|
@@ -212,10 +211,16 @@ refused rather than opening a tool-less thread):
 | cursor | best-effort | user-layer servers (`~/.cursor`; DAEX's own preToolUse hook lives there) |
 | droid | best-effort | tools that appear only after the first disable pass |
 | opencode | best-effort | the global OpenCode config directory (for auth) |
-| pi | unsupported | n/a — create refuses injected servers |
+| muse | best-effort | servers in `~/.config/muse` and a trusted workspace's `.mcp.json` |
+| copilot | best-effort | Copilot's built-in servers (GitHub's MCP server), and a server added after the thread opened |
+| kimi | best-effort | servers in Kimi's own `mcp.json` |
+| antigravity | best-effort | servers in its own `mcp_config.json`; a web server that needs a header or a key in its URL is left out |
+| pi | best-effort | servers a person's own Pi extension registers |
+| qwen, grok, devin | best-effort | servers in the agent's own MCP config; a Devin Cloud thread gets no servers |
 
-The server shape is checked against the selected provider before launch. Codex
-does not support `sse`, so a Codex request containing an SSE entry is rejected.
+The server shape is checked against the selected provider before launch.
+Codex, Pi, Muse and Antigravity do not support `sse`, so a request to one of
+them containing an SSE entry is rejected rather than opening a thread without it.
 Server names `computer_use` and `daex-cto` are reserved (so is `ade-cto`, its
 name before the DAEX rename), and a request may contain at most 32 servers.
 

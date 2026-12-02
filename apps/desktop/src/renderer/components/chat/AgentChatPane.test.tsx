@@ -497,9 +497,14 @@ function installAdeMocks(options?: {
   const archive = vi.fn().mockResolvedValue(undefined);
   const unarchive = vi.fn().mockResolvedValue(undefined);
   const getSubagentTranscript = vi.fn().mockResolvedValue([]);
-  const setCodexGoal = vi.fn().mockResolvedValue(null);
-  const clearCodexGoal = vi.fn().mockResolvedValue(null);
   const setCodexGoalStatus = vi.fn().mockResolvedValue(null);
+  const goalActions = {
+    set: vi.fn().mockResolvedValue(null),
+    edit: vi.fn().mockResolvedValue(null),
+    pause: vi.fn().mockResolvedValue(null),
+    resume: vi.fn().mockResolvedValue(null),
+    clear: vi.fn().mockResolvedValue(null),
+  };
   const setScheduledWorkPaused = vi.fn().mockImplementation(async (
     args: { paused: boolean },
   ) => ({
@@ -637,10 +642,9 @@ function installAdeMocks(options?: {
       warmupModel: vi.fn().mockResolvedValue(undefined),
       setScheduledWorkPaused,
       cancelScheduledWork,
+      goal: goalActions,
       codex: {
         getGoal: vi.fn().mockResolvedValue(null),
-        setGoal: setCodexGoal,
-        clearGoal: clearCodexGoal,
         setGoalStatus: setCodexGoalStatus,
         resetMemory: vi.fn().mockResolvedValue(undefined),
         terminateBackgroundTerminal: vi.fn().mockResolvedValue(undefined),
@@ -765,9 +769,8 @@ function installAdeMocks(options?: {
     archive,
     unarchive,
     getSubagentTranscript,
-    setCodexGoal,
-    clearCodexGoal,
     setCodexGoalStatus,
+    goalActions,
     setScheduledWorkPaused,
     cancelScheduledWork,
     updateSession,
@@ -2371,21 +2374,20 @@ describe("AgentChatPane submit recovery", () => {
   });
 
   it("restores the backend summary and composer after steer dispatch fails", async () => {
-    // Queue-only provider, so the single "Send steer message" affordance is the
-    // one on screen. Codex, Cursor and OpenCode all have an inline channel now
-    // and render the split button instead.
+    // Kimi has no inline channel (queue or interrupt), so its split button
+    // starts on "Send after turn": the staged-steer path this test covers.
     const activeSession = buildSession("session-1", {
       status: "active",
-      provider: "droid",
-      model: "claude-sonnet-4-5",
-      modelId: "droid/claude-sonnet-4-5",
+      provider: "kimi",
+      model: "kimi-k2",
+      modelId: "kimi/kimi-k2",
     });
     const idleSession = buildSession("session-1", {
       status: "idle",
       currentTurnStartedAt: null,
-      provider: "droid",
-      model: "claude-sonnet-4-5",
-      modelId: "droid/claude-sonnet-4-5",
+      provider: "kimi",
+      model: "kimi-k2",
+      modelId: "kimi/kimi-k2",
     });
     const { list, steer } = installAdeMocks({
       sessions: [activeSession],
@@ -2400,7 +2402,7 @@ describe("AgentChatPane submit recovery", () => {
     list.mockClear();
     list.mockResolvedValue([idleSession]);
     fireEvent.change(textbox, { target: { value: "Retry this active turn." } });
-    fireEvent.click(await screen.findByRole("button", { name: "Send steer message" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send after turn" }));
 
     await waitFor(() => {
       expect(steer).toHaveBeenCalled();
@@ -2963,11 +2965,12 @@ describe("AgentChatPane submit recovery", () => {
   });
 
   it("falls back to a normal send when the active-turn marker is stale", async () => {
-    // Queue-only provider: the plain steer button, not Codex's split send.
+    // Kimi's split button starts on "Send after turn" (no inline channel), the
+    // staged-steer path whose stale marker this covers.
     const session = buildSession("session-1", {
-      provider: "droid",
-      model: "claude-sonnet-4-5",
-      modelId: "droid/claude-sonnet-4-5",
+      provider: "kimi",
+      model: "kimi-k2",
+      modelId: "kimi/kimi-k2",
     });
     const { send, steer } = installAdeMocks({
       sessions: [session],
@@ -2977,9 +2980,9 @@ describe("AgentChatPane submit recovery", () => {
 
     renderPane(session);
 
-    const textbox = await screen.findByPlaceholderText("Steer the active turn...");
+    const textbox = await screen.findByPlaceholderText("Queue a message for the next turn...");
     fireEvent.change(textbox, { target: { value: "Recover by starting a new turn." } });
-    fireEvent.click(screen.getByLabelText("Send steer message"));
+    fireEvent.click(screen.getByLabelText("Send after turn"));
 
     await waitFor(() => {
       expect(steer).toHaveBeenCalledWith({
@@ -8486,21 +8489,26 @@ describe("AgentChatPane per-chat runtime routing", () => {
     await screen.findByText("Ship clean");
 
     fireEvent.click(screen.getByRole("button", { name: "Edit goal" }));
-    const goalInput = screen.getByRole("textbox", { name: "Edit goal objective" });
+    const goalInput = screen.getByRole("textbox", { name: "Edit goal" });
     fireEvent.change(goalInput, { target: { value: "Ship cleaner" } });
     fireEvent.blur(goalInput);
-    await waitFor(() => expect(mocks.setCodexGoal).toHaveBeenCalledWith(
+    await waitFor(() => expect(mocks.goalActions.edit).toHaveBeenCalledWith(
       { sessionId: "chat-on-b", objective: "Ship cleaner" },
       machineB,
     ));
 
     fireEvent.click(screen.getByRole("button", { name: "Pause goal" }));
+    await waitFor(() => expect(mocks.goalActions.pause).toHaveBeenCalledWith(
+      { sessionId: "chat-on-b" },
+      machineB,
+    ));
+    fireEvent.click(screen.getByRole("button", { name: "Mark goal blocked" }));
     await waitFor(() => expect(mocks.setCodexGoalStatus).toHaveBeenCalledWith(
-      { sessionId: "chat-on-b", status: "paused" },
+      { sessionId: "chat-on-b", status: "blocked" },
       machineB,
     ));
     fireEvent.click(screen.getByRole("button", { name: "Clear goal" }));
-    await waitFor(() => expect(mocks.clearCodexGoal).toHaveBeenCalledWith(
+    await waitFor(() => expect(mocks.goalActions.clear).toHaveBeenCalledWith(
       { sessionId: "chat-on-b" },
       machineB,
     ));

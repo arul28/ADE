@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   decideChatRuntimeOwnership,
@@ -147,8 +148,9 @@ describe("normalizeChatRuntimeOwner", () => {
 
 describe("resolveAdeHomeForOwnership", () => {
   it("prefers ADE_HOME and returns an absolute path", () => {
+    // Absolute for this OS (`C:\tmp\ade-home` on Windows).
     expect(resolveAdeHomeForOwnership({ ADE_HOME: "/tmp/ade-home" } as NodeJS.ProcessEnv))
-      .toBe("/tmp/ade-home");
+      .toBe(path.resolve("/tmp/ade-home"));
     expect(resolveAdeHomeForOwnership({} as NodeJS.ProcessEnv)).toMatch(/[\\/]\.(?:daex|ade)$/);
   });
 });

@@ -17,6 +17,7 @@
 // the `ade chat create` / `ade chat handoff` flags accept.
 
 import { CURSOR_AVAILABLE_MODE_IDS, formatCursorModeLabel } from "./cursorModes";
+import { isProfileProvider, offersConfigFilePermissionMode } from "./providerCapabilities";
 import {
   AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS,
@@ -58,6 +59,7 @@ const OPENCODE_OPTIONS: ModelPermissionOption[] = [
   { value: "full-auto", label: "Full auto" },
   { value: "config-toml", label: "Config" },
 ];
+const OPENCODE_OPTIONS_WITHOUT_CONFIG = OPENCODE_OPTIONS.filter((option) => option.value !== "config-toml");
 
 /**
  * Pi's four tiers, as the generic words its backend reads from `permissionMode`
@@ -278,7 +280,10 @@ export function modelPermissionOptions(provider: string | null | undefined): Mod
   if (p === "muse") return MUSE_OPTIONS;
   if (p === "devin") return DEVIN_OPTIONS;
   if (p === "pi") return PI_OPTIONS;
-  return OPENCODE_OPTIONS;
+  // "Config" only where the profile records a config-files mode.
+  return !p || offersConfigFilePermissionMode(p) || !isProfileProvider(p)
+    ? OPENCODE_OPTIONS
+    : OPENCODE_OPTIONS_WITHOUT_CONFIG;
 }
 
 /** The mode a fresh chip starts on, matching the footer's default for the provider. */

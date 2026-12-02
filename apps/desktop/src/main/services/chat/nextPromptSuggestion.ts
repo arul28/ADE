@@ -19,6 +19,14 @@ import { buildCodexSamplePrompt, type CodexSampleOutcome } from "./codexThreadSa
  * (`sampleThread`, Codex's `thread/sample`). That runs on the chat's own
  * model with its whole context, which costs far more than the helper, so it
  * is only the fallback.
+ *
+ * Codex 0.172 lists a native `thread/prediction/request` (and its
+ * `thread/prediction/updated` notification), but its app-server answers it
+ * with -32601 "not implemented yet" (asked on a live thread). Its
+ * `thread/fork` `experimentalPredictionMode` is an ephemeral fork that runs a
+ * full turn on the chat's model, the same cost as `thread/sample`. Copilot SDK
+ * 2.0.4, Cursor SDK 1.5.2, Droid SDK 0.11.0, OpenCode 2.4.3 and Pi 1.7.0 have
+ * no next-prompt suggestion in their typings.
  */
 
 /** A suggestion is a convenience: past this, the user is already typing. */

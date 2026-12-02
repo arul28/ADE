@@ -109,7 +109,7 @@ function MuseDownload({ ctx }: { ctx: ProvidersViewContext }) {
         <button
           type="button"
           onClick={() => void start()}
-          style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12 })}
+          style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start" })}
         >
           <DownloadSimple size={13} /> {status?.state === "failed" ? "Retry download" : "Download Muse"}
         </button>
@@ -131,7 +131,7 @@ export function MuseAuthActions({ ctx }: { ctx: ProvidersViewContext }) {
       <button
         type="button"
         onClick={() => ctx.actions.openSignIn("muse")}
-        style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12 })}
+        style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start" })}
       >
         <SignIn size={13} /> Sign in to Muse
       </button>

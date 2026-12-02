@@ -15,7 +15,7 @@ export type AcpToolKind =
   | "switch_mode"
   | "other";
 
-import type { CodexAccessProgram } from "../codexDaybreak";
+import type { CodexAccessProgram, CodexDaybreakAvailability } from "../codexDaybreak";
 import type { HarnessPreset } from "../harnessPresets";
 import type { CodexVoicePreferences } from "../codexVoice";
 import type { ModelManifest } from "../modelManifest";
@@ -25,6 +25,7 @@ import type { ChatErrorPresentation } from "../chatErrorPresentation";
 import type { ChatThreadComment, ChatThreadCommentSelection } from "../threadComments";
 import type { ClaudePromptCache } from "../claudePromptCache";
 import type { ClaudePluginUiSnapshot } from "../claudePluginUi";
+import type { CopilotShellAuthPrompt } from "../copilotShellAuth";
 import type { SessionActivePrWatch } from "../prWatch";
 import type { AgentChatFallbackChain, AgentChatFallbackChainState, AgentChatPortableFallbackPlace } from "../chatFallbackChain";
 import type { ModelId, UpdateChatContinueHold } from "./core";
@@ -36,7 +37,17 @@ import type { AdeRecoveryErrorCode } from "./recovery";
 import type { SessionBackgroundWork } from "../sessionCanonicalState";
 import type { RuntimeProcessSummary, SessionActivityReport } from "./sessions";
 import type { SubagentCapability } from "../subagentCapabilities";
+import type { ChatGoal } from "../chatGoals";
 import { providerDisplayLabel } from "../pendingInputLabels";
+import {
+  PROFILE_PROVIDER_IDS,
+  PROVIDER_PROFILES,
+  chatProfileFor,
+  isProfileProvider,
+  isSupported,
+  mapProviderProfiles,
+  type ProviderId,
+} from "../providerCapabilities";
 import type { AgentChatStopMode as CanonicalAgentChatStopMode } from "../chatStopModes";
 import type { ClaudeContextCategoryKind } from "../claudeContextUsage";
 export type { AgentChatClaudeUsageArgs, ClaudeUsageReport } from "../claudeUsageReport";
@@ -397,6 +408,25 @@ export type AgentChatCodexPluginsArgs = {
   sessionId?: string;
   laneId?: string;
 };
+/**
+ * One hook Codex loaded (app-server `hooks/list`, 0.172), read-only: what it
+ * runs on, where it came from, and whether Codex trusts and runs it.
+ */
+export type AgentChatCodexHook = {
+  key: string;
+  eventName: string;
+  /** `command`, `mcpTool`, `prompt` or `agent`. */
+  handlerType: string;
+  /** The command, or `server/tool`, when the handler names one. */
+  detail: string | null;
+  matcher: string | null;
+  /** `user`, `project`, `plugin`, `mdm`, … */
+  source: string;
+  sourcePath: string;
+  enabled: boolean;
+  /** `managed`, `trusted`, `untrusted` or `modified`. */
+  trustStatus: string;
+};
 export type AgentChatReloadClaudePluginsArgs = {
   sessionId: string;
 };
@@ -424,11 +454,26 @@ export type AgentChatCopilotContextTier = "default" | "long_context";
 export const AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES = [
   "default", "long_context",
 ] as const satisfies readonly AgentChatCopilotContextTier[];
-/** `balance` is Copilot's "Standard". `efficiency` is retired: kept only so saved values parse, then moved to `balance`. */
-export type AgentChatCopilotAutoTier = "efficiency" | "balance" | "intelligence";
-export const AGENT_CHAT_COPILOT_AUTO_TIER_VALUES = [
-  "efficiency", "balance", "intelligence",
-] as const satisfies readonly AgentChatCopilotAutoTier[];
+/** Copilot Fusion's quality tiers (`github.capi.fusionTier`). High and Max depend on the Copilot plan. */
+export type AgentChatCopilotFusionTier = "standard" | "high" | "max";
+/**
+ * Copilot's Auto profile: a Fusion tier, or Intelligence (an Auto preference
+ * that is not a Fusion tier). Saved `balance`/`efficiency` and the runtime's
+ * `hydrafusion`/`hydrafusion-max` normalize here (`shared/copilotAutoTier.ts`).
+ */
+export type AgentChatCopilotAutoTier = AgentChatCopilotFusionTier | "intelligence";
+/** One Auto profile as the account's Copilot reports it (`auto.tiers[]`). */
+export type AgentChatCopilotAutoTierOption = {
+  tier: AgentChatCopilotAutoTier;
+  label: string;
+  description?: string;
+  /** False when Copilot lists the tier but refuses it for this account. */
+  enabled: boolean;
+  /** Copilot's reason when `enabled` is false. */
+  reason?: string;
+  /** High and Max run several passes, each a billed model request. */
+  multiPass: boolean;
+};
 /**
  * Muse Code's own approval modes (MSP `ApprovalMode`), most cautious first. The
  * value is sent verbatim as `approvalMode` on `session/start` and
@@ -451,7 +496,7 @@ export const AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS: Record<
   denyUnmatched: { label: "Read-only", detail: "Muse refuses any tool call its rules do not already allow." },
   promptUnmatched: { label: "Ask", detail: "Muse asks before any tool call its rules do not already allow." },
   onRequest: { label: "Auto", detail: "Muse's default: sandboxed work runs, and Muse asks when it needs more." },
-  allowAll: { label: "Full access", detail: "Muse runs every tool call without asking." },
+  allowAll: { label: "Full access", detail: "No sandbox and no prompts: Muse runs every tool call without asking, and its commands run outside the sandbox." },
 };
 
 /**
@@ -532,7 +577,7 @@ export const AGENT_CHAT_DROID_PERMISSION_MODE_DETAILS: Record<
   "read-only": { label: "Plan", detail: "Droid's spec mode: it reads and plans, then builds once you approve the plan." },
   "auto-low": { label: "Auto low", detail: "Passes --auto low for safe file edits and low-risk operations." },
   "auto-medium": { label: "Auto medium", detail: "Passes --auto medium for local development operations such as builds, tests, and package installs." },
-  "auto-high": { label: "Auto high", detail: "Passes --auto high for broad automation. Use only in trusted workspaces." },
+  "auto-high": { label: "Auto high", detail: "Full access: --auto high, Droid's top autonomy. In a chat nothing prompts; in a terminal Droid still asks before commands on its own denylist." },
   agi: { label: "AGI (orchestrator)", detail: "Droid decomposes the task into a mission and spawns worker subagents." },
 };
 
@@ -1763,7 +1808,15 @@ export type AgentChatUserMessageDeliveryState =
   | "failed";
 
 /** Why a `context_compact` event ended in `state: "failed"`. */
-export type ContextCompactFailReason = "interrupted" | "timed_out" | "teardown" | "provider_error" | "quota";
+/**
+ * Why a compaction did not happen. `nothing_to_compact`: the agent had no
+ * conversation to compact yet (OpenCode's `compaction.unavailable`). It reads
+ * as a note, not a failure: no warning, no Retry, the row never says failed.
+ */
+export type ContextCompactFailReason = "interrupted" | "timed_out" | "teardown" | "provider_error" | "quota" | "nothing_to_compact";
+
+/** What a `generated_media` event made. `model` is a 3D model (GLB, glTF, FBX, USDZ). */
+export type GeneratedMediaKind = "image" | "video" | "model";
 
 export type AgentChatEvent =
   | {
@@ -2570,6 +2623,24 @@ export type AgentChatEvent =
   | {
       type: "claude_goal_cleared";
       turnId?: string;
+      /** A `goal_reached` / `goal_blocked` notice says how the goal ended, so no chip is drawn for this. */
+      announced?: boolean;
+    }
+  | {
+      /**
+       * The chat's goal, for every provider that has one (`shared/chatGoals.ts`).
+       * Codex, Claude and Copilot still write their own `codex_goal_*` /
+       * `claude_goal_*` events; readers go through `reduceChatGoalEvent`.
+       */
+      type: "goal_updated";
+      goal: ChatGoal;
+      turnId?: string;
+      /** A `goal_reached` / `goal_blocked` notice says this goal ended, so no chip is drawn for this. */
+      announced?: boolean;
+    }
+  | {
+      type: "goal_cleared";
+      turnId?: string;
     }
   | {
       type: "api_retry";
@@ -2654,8 +2725,18 @@ export type AgentChatEvent =
       type: "auto_approval_review";
       targetItemId: string;
       reviewStatus: "started" | "completed";
+      /** One line naming what was reviewed (`codexAutoReviewActionSummary`). */
       action?: string;
+      /** The reviewer's rationale. */
       review?: string;
+      /** Codex's review id; with a denied `verdict`, `codexAutoReviewItemId(reviewId)` approves it anyway. */
+      reviewId?: string;
+      verdict?: "approved" | "denied" | "timedOut" | "aborted";
+      riskLevel?: "low" | "medium" | "high" | "critical";
+      /** The person may approve this denied action through Codex (`thread/approveGuardianDeniedAction`). */
+      overridable?: boolean;
+      /** The core assessment event an "Approve anyway" sends back to Codex; read by the brain only. */
+      codexOverride?: { threadId: string; event: Record<string, unknown> };
       turnId?: string;
     }
   | {
@@ -2692,6 +2773,35 @@ export type AgentChatEvent =
       urlOriginalBytes?: number;
       urlOmittedBytes?: number;
       status: "running" | "completed" | "failed";
+    }
+  | {
+      /**
+       * Media an agent generated: an image, a video or a 3D model, from any
+       * provider (`shared/generatedMedia.ts`). One card renders it whatever
+       * the provider. A later event with the same `itemId` updates it in
+       * place, so a background job (OpenCode `generate_video`) settles the
+       * card it started even when the result arrives turns later.
+       */
+      type: "generated_media";
+      itemId: string;
+      turnId?: string;
+      mediaKind: GeneratedMediaKind;
+      status: "running" | "completed" | "failed";
+      prompt?: string | null;
+      /** Files saved on the chat's machine, absolute paths; the first is the media itself. */
+      paths?: string[];
+      /** An http(s) or data URL the provider gave instead of (or beside) a file. */
+      url?: string | null;
+      /** An image to show for a video or a model (the provider's preview render). */
+      posterPath?: string | null;
+      /** The provider's job id for a background generation. */
+      jobId?: string | null;
+      /** The tool that made it (`generate_video`, `image_generation`), for the label only. */
+      tool?: string | null;
+      error?: string | null;
+      /** Metadata when a large inline data URI was omitted from durable history or mobile sync. */
+      urlOriginalBytes?: number;
+      urlOmittedBytes?: number;
     }
   | {
       type: "codex_token_usage";
@@ -2768,6 +2878,8 @@ export type AgentChatEvent =
       goal: CodexThreadGoal | null;
       updateKind?: CodexThreadGoalUpdateKind;
       turnId?: string;
+      /** A `goal_reached` / `goal_blocked` notice says this goal ended, so no chip is drawn for this. */
+      announced?: boolean;
     }
   | {
       type: "codex_goal_cleared";
@@ -2806,6 +2918,11 @@ export type AgentChatEvent =
       claudeTag?: string | null;
       /** What Claude mods draw for this chat right now, whole. Never stored. */
       claudePluginUi?: ClaudePluginUiSnapshot;
+      /**
+       * The shell password prompts open on this chat right now (what asked,
+       * never an answer), whole. Never stored or sent to sync clients.
+       */
+      copilotShellAuth?: CopilotShellAuthPrompt[];
       /** Signals that persisted envelope history changed and open views must refetch. */
       historyInvalidated?: boolean;
       /**
@@ -3201,6 +3318,13 @@ export type SpawnLineageSessionFields = {
    * wake the launcher, or change permissions. Absent when unknown or parented.
    */
   launchedBySessionId?: string;
+  /**
+   * An agent started this chat as a separate top-level chat (`--no-parent`):
+   * it records no launcher (`launchedBySessionId`), so nothing links it to the
+   * agent's chat, but it keeps the permission rules of a chat an agent
+   * started (no Codex full-access promotion on a cloud computer).
+   */
+  agentLaunched?: boolean;
   spawnKind?: AgentChatSpawnKind;
   /** Original machine/session/lane address, retained across later moves. */
   crossMachineOrigin?: AgentChatCrossMachineHandoffOrigin | null;
@@ -3584,6 +3708,8 @@ export type AgentChatSession = PersonalAttachmentRootsField & {
   completion?: AgentChatCompletionReport | null;
   codexGoal?: CodexThreadGoal | null;
   claudeGoal?: ClaudeActiveGoal | null;
+  /** The goal of a provider with no goal record of its own (Muse, OpenCode, the ACP agents); see `chatGoalFromSnapshot`. */
+  chatGoal?: ChatGoal | null;
   codexTokenUsage?: CodexThreadTokenUsage | null;
   protocolCapabilities?: string[];
   runtimeMode?: AgentChatRuntimeMode;
@@ -3844,6 +3970,8 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   completion?: AgentChatCompletionReport | null;
   codexGoal?: CodexThreadGoal | null;
   claudeGoal?: ClaudeActiveGoal | null;
+  /** The goal of a provider with no goal record of its own (Muse, OpenCode, the ACP agents); see `chatGoalFromSnapshot`. */
+  chatGoal?: ChatGoal | null;
   codexTokenUsage?: CodexThreadTokenUsage | null;
   protocolCapabilities?: string[];
   status: AgentChatSessionStatus;
@@ -3861,6 +3989,8 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
    */
   turnAcceptedAt?: string | null;
   idleSinceAt?: string | null;
+  /** The resting chat's last turn was stopped (ended `interrupted`); kept across a restart. Absent otherwise. */
+  lastTurnInterrupted?: boolean;
   /** Claude only. The chat's prompt cache after its last turn; absent until a turn writes one. */
   promptCache?: ClaudePromptCache | null;
   startedAt: string;
@@ -4225,6 +4355,45 @@ export type AgentChatRewindFilesResult = {
    * restoring them could erase work the turn did not make.
    */
   skippedFiles?: AgentChatRewindSkippedFile[];
+  /**
+   * When DAEX restores the files from Git (Codex, Grok): each file it will
+   * restore, with its net change from the state it goes back to (`beforeSha`,
+   * the start of the first turn that changed it) to the working tree now.
+   * `insertions` and `deletions` are their sums. Absent from an older brain.
+   */
+  fileStats?: AgentChatRewindFileStat[];
+  /**
+   * The agent's own snapshots decide the files and it names no paths before
+   * the rewind (Qwen, Grok): `fileChanges` is the count of file changes it
+   * recorded from this point on (null when it does not say), `restoresFiles`
+   * whether the rewind puts them back. Grok's rewind is conversation only:
+   * DAEX restores its files from Git and lists them in `filesChanged` with no
+   * `agentFiles`; this is set for Grok only when DAEX has no record of them,
+   * and then those files stay as they are.
+   */
+  agentFiles?: AgentChatRewindAgentFiles;
+  /**
+   * A files-only rewind (Cursor, Kimi, Antigravity): the agent cannot forget
+   * messages, so DAEX restores the files only and the agent still remembers
+   * what came after. `conversationRollback` is false. Absent from an older brain.
+   */
+  filesOnly?: AgentChatRewindFilesOnly;
+};
+
+export type AgentChatRewindFilesOnly = {
+  /** The agent's name as the chat shows it ("Cursor", "Kimi"). */
+  agentName: string;
+};
+
+export type AgentChatRewindFileStat = TurnDiffFile & {
+  /** The commit the restore reads the file from; a diff of it against the working tree is what the restore undoes. */
+  beforeSha: string;
+};
+
+export type AgentChatRewindAgentFiles = {
+  agentName: string;
+  fileChanges: number | null;
+  restoresFiles: boolean;
 };
 
 export type AgentChatRewindSkippedFile = {
@@ -4376,6 +4545,8 @@ export type AgentChatModelInfo = {
    * account (camelCase program names). Absent: the catalog said nothing.
    */
   cyberAccessPrograms?: CodexAccessProgram[];
+  /** Codex 0.172 `availableAccessPrograms.daybreakAvailability` for the signed-in account. */
+  daybreakAvailability?: CodexDaybreakAvailability;
   aliases?: string[];
   maxThinkingTokens?: number | null;
   // OpenCode-backed model metadata
@@ -4394,6 +4565,8 @@ export type AgentChatModelInfo = {
   contextWindow?: number;
   /** Copilot long-context window in tokens, when advertised. */
   longContextWindow?: number;
+  /** Copilot Auto only: the profiles this machine's Copilot account may pick. */
+  copilotAutoTiers?: AgentChatCopilotAutoTierOption[];
   cursorCliVariants?: Array<{
     modelId: string;
     reasoningEffort?: string;
@@ -4818,6 +4991,12 @@ export type AgentChatCreateArgs = PersonalAttachmentRootsField & {
   // Spawn lineage — set when one chat spawns another.
   orchestrationParentSessionId?: string;
   spawnKind?: AgentChatSpawnKind;
+  /**
+   * `--no-parent`: the calling agent asked for a separate top-level chat, so
+   * its chat is not recorded as the launcher. Only removes a link; the link
+   * itself still comes only from the RPC-stamped `runtimeActor`.
+   */
+  noParent?: boolean;
   /**
    * MCP servers injected by the caller for this chat only. Merged with (never
    * replacing) the ADE-managed servers a session already receives — the CTO
@@ -6210,54 +6389,34 @@ export type ActiveTurnSendMode = "queue" | AgentChatDispatchSteerMode;
  * dispatch wiring, the main service's steer/dispatch guards.
  * iOS mirrors it by hand (it cannot import TS) — keep the two in step.
  *
- * Claude folds a message into the live query, so it has all three. Codex takes
- * the app-server's `turn/steer` request into the running turn, so it has
- * "inline" — but no interrupt-and-resend, so it stops there. Cursor has all
- * three since `@cursor/sdk` 1.0.31 added `Run.steer()`, which injects a message
- * into the live local run; its interrupt still means something different from
- * Claude's — it cancels the run and resends on the same agent thread — which is
- * why `activeTurnInterruptContinues` keeps saying so. OpenCode 2.0 admits a
- * mid-turn message to its session inbox: "inline" is `delivery: "steer"`,
- * delivered at the next step boundary, and "queue" is delivered after the
- * current reply, both inside the running execution. It has no
- * interrupt-and-resend. Everything else is queue-only.
+ * A view of the provider profiles' `steer.inline` / `steer.interrupt` rows
+ * (`shared/providerCapabilities.ts`, where each provider's mechanism and each
+ * "no" with its reason are written down): "inline" first when the provider
+ * has it, then "queue" (every provider can stage the next turn), then
+ * "interrupt". All 13 providers have a row, Droid and Devin included.
  *
  * Cursor's inline mode is effectively local-only. A cloud run implements
  * `Run.steer` but refuses every call, so a cloud turn degrades to a follow-up
  * message. This table stays per-provider; the renderer withholds the inline
  * handler for a cloud Cursor session so the default never lands on a mode that
  * always degrades.
- *
- * The ACP providers are stated rather than left to the fallback. ACP has no
- * mid-turn message method at all — `session/prompt` is one request per turn —
- * so inline is a protocol fact, not a gap waiting to be filled. Kimi adds
- * "interrupt", which ADE runs itself: `session/cancel`, then the message as
- * the next turn (the same redirect Cursor and Muse take).
  */
-export const ACTIVE_TURN_DISPATCH_MODES: Partial<Record<AgentChatProvider, readonly ActiveTurnSendMode[]>> = {
-  claude: ["inline", "queue", "interrupt"],
-  codex: ["inline", "queue"],
-  // Muse: `turn/steer` joins the live turn, `turn/start` with `ifBusy: queue`
-  // stages it, and interrupt is `turn/interrupt` then a fresh turn.
-  muse: ["inline", "queue", "interrupt"],
-  cursor: ["inline", "queue", "interrupt"],
-  opencode: ["inline", "queue"],
-  qwen: ["queue"],
-  kimi: ["queue", "interrupt"],
-  grok: ["queue"],
-  antigravity: ["queue"],
-  copilot: ["inline", "queue"],
-  // Pi: the SDK's `steer` joins the running turn; queue stages the next one.
-  pi: ["inline", "queue"],
-};
+export const ACTIVE_TURN_DISPATCH_MODES: Readonly<Record<ProviderId, readonly ActiveTurnSendMode[]>> =
+  mapProviderProfiles(({ chat: { steer } }): readonly ActiveTurnSendMode[] => [
+    ...(isSupported(steer.inline) ? ["inline" as const] : []),
+    "queue",
+    ...(isSupported(steer.interrupt) ? ["interrupt" as const] : []),
+  ]);
 
 /**
  * True when a Cursor session's turns run in cloud rather than on the local agent.
  *
- * Lives beside the dispatch table because it is the one exception to it:
- * `Run.steer()` is a local-run API, and a cloud run refuses every inline steer.
- * The table stays per-provider — a session-shaped rule cannot live in a
- * provider-keyed record — so each surface that knows the session reads this.
+ * Lives beside the dispatch table because a cloud run differs from a local one:
+ * it is steered through the cloud API (SDK 1.5.2 `steerRun`), which an account
+ * without cloud steering refuses, so programmatic callers that need an atomic
+ * redirect (the CTO, `messageSession`) still pick interrupt there. The table
+ * stays per-provider — a session-shaped rule cannot live in a provider-keyed
+ * record — so each surface that knows the session reads this.
  *
  * Both fields are checked because `cursorRuntime` is only ever written as
  * "cloud": a session promoted before that field existed carries only
@@ -6278,18 +6437,19 @@ const QUEUE_ONLY_ACTIVE_TURN_MODES: readonly ActiveTurnSendMode[] = ["queue"];
 export function activeTurnDispatchModes(
   provider: AgentChatProvider | null | undefined,
 ): readonly ActiveTurnSendMode[] {
-  return ACTIVE_TURN_DISPATCH_MODES[provider ?? ""] ?? QUEUE_ONLY_ACTIVE_TURN_MODES;
+  const key = String(provider ?? "").trim().toLowerCase();
+  return isProfileProvider(key) ? ACTIVE_TURN_DISPATCH_MODES[key] : QUEUE_ONLY_ACTIVE_TURN_MODES;
 }
 
 /**
  * True when ADE itself holds `provider`'s staged queue and can change its
- * order. Codex keeps follow-ups in its app-server queue keyed by message id,
- * OpenCode in its own inbox, and Muse in its host queue (`turn/unqueue`);
- * none has a move operation. iOS mirrors
+ * order (the profile's `steer.queueReorder`). Codex keeps follow-ups in its
+ * app-server queue keyed by message id, OpenCode in its own inbox, and Muse in
+ * its host queue (`turn/unqueue`); none has a move operation. iOS mirrors
  * this by hand beside `ACTIVE_TURN_DISPATCH_MODES`.
  */
 export function queuedSteersCanReorder(provider: AgentChatProvider | null | undefined): boolean {
-  return provider !== "codex" && provider !== "opencode" && provider !== "muse";
+  return isSupported(chatProfileFor(provider).steer.queueReorder);
 }
 
 /** Pre-selected mode for a fresh session on `provider`. */
@@ -6316,9 +6476,11 @@ export function supportsActiveTurnDispatchMode(
  * or sent through interrupt-and-continue, which starts a real turn that carries
  * the attachments. Surfaces offering "inline" read this so they never offer a
  * steer that is certain to be refused. iOS mirrors it by hand beside the table.
+ * A provider with no inline mode reads true: there is no inline to refuse.
  */
 export function activeTurnInlineCarriesAttachments(provider: AgentChatProvider | null | undefined): boolean {
-  return provider !== "cursor";
+  const { inline } = chatProfileFor(provider).steer;
+  return inline.level === "none" || inline.attachments;
 }
 
 /**
@@ -6347,7 +6509,8 @@ export function activeTurnInlineAttachmentBlock(
  * needs it. iOS mirrors it by hand alongside the table.
  */
 export function activeTurnInterruptContinues(provider: AgentChatProvider | null | undefined): boolean {
-  return provider === "cursor" || provider === "muse" || provider === "kimi";
+  const { interrupt } = chatProfileFor(provider).steer;
+  return interrupt.level !== "none" && interrupt.continuesTurn;
 }
 
 /**
@@ -6383,10 +6546,13 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * scheduled wakes and peer notes — and a provider that can only stage the next
  * turn would hold every one of them until the current turn ends.
  *
- * Deliberately NOT derived from `ACTIVE_TURN_DISPATCH_MODES`. That table
- * governs the composer's staged-message promotion menu; this is the CTO's own
- * eligibility contract. Reading one off the other would let a composer-menu
- * change silently decide who is allowed to be the CTO.
+ * A view of the provider profiles: the CTO's own eligibility contract is the
+ * profile's `steer.liveRedirect` row, which says per provider why it is in or
+ * out (Pi, Muse and Kimi redirect in a plain chat but have not passed the live
+ * check below). A provider is listed only when that row is supported AND it
+ * has a non-queue mode in `ACTIVE_TURN_DISPATCH_MODES`, because the CTO's send
+ * falls back to the first non-queue mode. So the composer menu can only take a
+ * provider off this list, never put one on it.
  *
  * Cursor qualifies through interrupt-and-resend: the live run is cancelled and
  * the message continues on the same agent thread, which is still a redirect of
@@ -6401,14 +6567,17 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * `mode: "immediate"` (it interjects during an in-progress turn), and Pi
  * through its SDK's `steer`.
  *
- * In user copy the list reads "Claude, Codex, Cursor, OpenCode, Copilot, Pi or
- * Muse".
+ * In user copy the list reads "Claude, Codex, Cursor, OpenCode or Copilot"
+ * (`CTO_ELIGIBLE_PROVIDERS_COPY`).
  */
 // Verified live as the CTO on 2026-11-14: a message sent mid-turn joins the
 // same turn, the CTO's tools load, its notes reach the model, and `replyNow`
 // answers within seconds. Pi and Muse steer in a plain chat but are left out
 // until they pass the same check; neither could be signed in to test.
-export const CTO_LIVE_REDIRECT_PROVIDERS = ["claude", "codex", "cursor", "opencode", "copilot"] as const;
+export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVIDER_IDS.filter((provider) => (
+  isSupported(PROVIDER_PROFILES[provider].chat.steer.liveRedirect)
+  && ACTIVE_TURN_DISPATCH_MODES[provider].some((mode) => mode !== "queue")
+));
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
@@ -7347,6 +7516,18 @@ export type AgentChatCodexClearGoalArgs = {
   runtimeActor?: AgentChatRuntimeActor;
 };
 
+/**
+ * `chat.setGoal` / `editGoal` / `pauseGoal` / `resumeGoal` / `clearGoal`: one
+ * action per goal concept, for every provider whose profile has goals. The
+ * brain picks the engine; `objective` is required by set and edit only.
+ */
+export type AgentChatGoalArgs = {
+  sessionId: string;
+  objective?: string;
+  /** Who made the call; see `AgentChatRuntimeActor`. Absent means a person. */
+  runtimeActor?: AgentChatRuntimeActor;
+};
+
 export type AgentChatCodexResetMemoryArgs = {
   sessionId: string;
 };
@@ -7686,6 +7867,13 @@ export type DraftEntry = {
   lastError?: string | null;
   /** When this send first paused because its target chat continued on another machine. */
   moveAwayHeldAt?: string | null;
+  /**
+   * Set only by the host: the person wrote this draft on a person's surface
+   * (the desktop, a paired phone or web client) and nothing else has edited
+   * it since, so its delivery counts as sent by the person (`sentByUser`).
+   * Never read from a caller.
+   */
+  createdByPerson?: boolean;
 };
 
 /** Plain drafts keep the original 20-row ceiling. */

@@ -45,6 +45,7 @@ const TRANSCRIPT_CONTENT_EVENT_TYPES: ReadonlySet<string> = new Set<AgentChatEve
   "approval_request",
   "codex_image_generation",
   "codex_image_view",
+  "generated_media",
   "codex_context_compaction",
   "codex_turn_recovery",
   "codex_turn_stalled",

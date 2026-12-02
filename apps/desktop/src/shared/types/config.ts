@@ -1835,8 +1835,11 @@ export interface OpenCodeProviderAuthMethod {
   /**
    * `cloud` signs in with a login the machine already has (gcloud, an AWS
    * profile, the Azure CLI): OpenCode stores which one, never a token.
+   * `hidden` is a sign-in OpenCode offers that DAEX never starts (a Google
+   * login through an add-on, `isHiddenGoogleAddonOAuth`); it keeps its place
+   * so the method indexes stay the same, and the settings say why it is gone.
    */
-  type: "oauth" | "api" | "cloud";
+  type: "oauth" | "api" | "cloud" | "hidden";
   label: string;
   /** OpenCode's id for a cloud method (`google-adc`, `aws-profile`). */
   methodId?: string;

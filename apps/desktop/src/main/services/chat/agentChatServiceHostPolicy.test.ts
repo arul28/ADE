@@ -21,6 +21,12 @@ import {
 } from "./agentChatService.testHarness";
 import { describe, expect, it, test, vi } from "vitest";
 import { PERSONAL_CHAT_SYSTEM_PROMPT } from "./personalSession";
+import { CLAUDE_WORKTREE_TOOLS } from "./claudeMachineLaunch";
+
+/** The host policy's own tool list, apart from the machine setting that keeps Claude out of its own worktrees. */
+function withoutWorktreeTools(tools: string[] | undefined): string[] {
+  return (tools ?? []).filter((tool) => !(CLAUDE_WORKTREE_TOOLS as readonly string[]).includes(tool));
+}
 
 
 // ---------------------------------------------------------------------------
@@ -478,7 +484,7 @@ describe("host permission policy", () => {
     const { opts } = await openPersonalClaudeSession(undefined, "sdk-policy-absent");
     expect(opts.canUseTool).toBeUndefined();
     expect(opts.allowedTools).toBeUndefined();
-    expect(opts.disallowedTools).toBeUndefined();
+    expect(withoutWorktreeTools(opts.disallowedTools)).toEqual([]);
   });
 
   it("translates the policy into Claude's tool lists and wires the gate", async () => {
@@ -488,7 +494,7 @@ describe("host permission policy", () => {
       fallback: "ask",
     }, "sdk-policy-lists");
     expect(opts.allowedTools).toEqual(["mcp__srv", "Read"]);
-    expect(opts.disallowedTools).toEqual(["Bash"]);
+    expect(withoutWorktreeTools(opts.disallowedTools)).toEqual(["Bash"]);
     expect(typeof opts.canUseTool).toBe("function");
   });
 
@@ -541,7 +547,7 @@ describe("host permission policy", () => {
       fallback: "ask",
     }, "sdk-policy-ask-no-additions");
 
-    expect(opts.disallowedTools).toBeUndefined();
+    expect(withoutWorktreeTools(opts.disallowedTools)).toEqual([]);
     expect(opts.managedSettings?.allowManagedMcpServersOnly).toBeUndefined();
     expect(typeof opts.canUseTool).toBe("function");
   });

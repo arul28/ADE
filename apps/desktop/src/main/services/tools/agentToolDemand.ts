@@ -127,7 +127,7 @@ function providerSignals(tool: string, env: NodeJS.ProcessEnv, home: string, pla
     case "qwen": {
       const qwenHome = qwenConfigHome(homeArgs);
       return onPath("qwen", env)
-        || hasEnv(env, ["QWEN_API_KEY", "DASHSCOPE_API_KEY"])
+        || hasEnv(env, ["QWEN_API_KEY", "DASHSCOPE_API_KEY", "BAILIAN_CODING_PLAN_API_KEY", "BAILIAN_TOKEN_PLAN_API_KEY", "QWENCLOUD_API_KEY", "QWENCLOUD_TOKEN_PLAN_API_KEY"])
         || ["oauth_creds.json", ".env", "settings.json"].some((file) => exists(path.join(qwenHome, file)));
     }
     case "kimi": {

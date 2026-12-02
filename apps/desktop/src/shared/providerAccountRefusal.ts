@@ -65,6 +65,8 @@ const AUTH_REFUSAL = new RegExp([
   String.raw`\bplease (?:log|sign) in\b`,
   // Pi: "No API key found for <provider>" (2026-11-23).
   String.raw`\bno api key (?:found|set|configured)\b`,
+  // Droid 1.23.0 with no usable sign-in: "No access token available".
+  String.raw`\bno (?:access|auth(?:entication)?) token (?:available|found)\b`,
   String.raw`\binvalid (?:api[ _-]?key|authori[sz]ation token|auth(?:entication)? token|access token|bearer token|credentials?)\b`,
   String.raw`\b(?:token|credentials?|session token|api key) (?:has |have |is )?(?:expired|revoked)\b`,
   String.raw`\b(?:status(?:\s+code)?|http(?:\s+status)?|error|failed)\s*[:=]?\s*\(?401\b`,

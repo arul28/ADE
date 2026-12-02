@@ -210,6 +210,22 @@ export type UserMessageChatEvent = Extract<AgentChatEvent, { type: "user_message
  */
 type CanonicalSteerRow = { event: UserMessageChatEvent; timestamp: string };
 
+type SteerDeliveringNotice = Extract<AgentChatEvent, { type: "system_notice" }> & { steerId: string };
+
+/**
+ * "Delivering your queued message...": a staged message, named by its steer
+ * id, left DAEX's queue for the provider. The one test every reader uses.
+ * The notice carries no marker of its own (and saved transcripts have none),
+ * so it is told apart by its word. Takes any chat event, the renderer's row
+ * events too.
+ */
+export function isSteerDeliveringNotice(
+  event: { type: string; steerId?: string; message?: unknown } | null | undefined,
+): event is SteerDeliveringNotice {
+  if (event?.type !== "system_notice") return false;
+  return Boolean(event.steerId?.trim()) && typeof event.message === "string" && /\bdelivering\b/i.test(event.message);
+}
+
 /**
  * One steer is one message, but the host writes its row once per lifecycle
  * state on the same steerId (`queued` then `delivered`, `accepted` then
@@ -235,11 +251,17 @@ export function canonicalSteerRows(
   options?: { sessionId?: string },
 ): Map<number, CanonicalSteerRow | null> {
   const rowsBySteerId = new Map<string, Array<{ index: number; event: UserMessageChatEvent }>>();
+  /** Where each steer was last announced as on its way ("Delivering your queued message..."). */
+  const deliveringAtBySteerId = new Map<string, number>();
   for (let index = 0; index < envelopes.length; index += 1) {
     const envelope = envelopes[index]!;
     const event = envelope.event;
-    if (event?.type !== "user_message") continue;
     if (options?.sessionId != null && envelope.sessionId !== options.sessionId) continue;
+    if (isSteerDeliveringNotice(event)) {
+      deliveringAtBySteerId.set(event.steerId.trim(), index);
+      continue;
+    }
+    if (event?.type !== "user_message") continue;
     const steerId = event.steerId?.trim();
     if (!steerId) continue;
     const rows = rowsBySteerId.get(steerId);
@@ -247,7 +269,7 @@ export function canonicalSteerRows(
     else rowsBySteerId.set(steerId, [{ index, event }]);
   }
   const plan = new Map<number, CanonicalSteerRow | null>();
-  for (const rows of rowsBySteerId.values()) {
+  for (const [steerId, rows] of rowsBySteerId) {
     let canonical = rows[rows.length - 1]!;
     for (let k = rows.length - 1; k >= 0; k -= 1) {
       if (isSettledSteerDeliveryState(rows[k]!.event.deliveryState)) {
@@ -256,6 +278,13 @@ export function canonicalSteerRows(
       }
     }
     const stillQueued = canonical.event.deliveryState === "queued";
+    // Left the queue as a turn of its own after its last queued row: that
+    // turn writes the message as a plain row (Codex, Droid, Copilot, ...), so
+    // the staged row would be the same message twice.
+    if (stillQueued && (deliveringAtBySteerId.get(steerId) ?? -1) > rows[rows.length - 1]!.index) {
+      for (const row of rows) plan.set(row.index, null);
+      continue;
+    }
     const turnId = canonical.event.turnId?.trim() ?? "";
     const position = rows.find((row) => {
       if (!stillQueued && row.event.deliveryState === "queued") return false;

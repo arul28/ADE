@@ -2,7 +2,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRemoteOrDataUri } from "../../../shared/chatImageUrls";
 import { basenameCrossPlatform } from "../../../shared/pathDisplay";
-import type { AgentChatEvent } from "../../../shared/types";
+import type { AgentChatEvent, GeneratedMediaKind } from "../../../shared/types";
+import { generatedMediaKindOfPath, mediaPathsInValue, type GeneratedMediaEvent } from "../../../shared/generatedMedia";
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -122,5 +123,80 @@ export function mapOpenCodeImageAttachment(args: {
     ...(localPath ? { path: localPath } : {}),
     ...(remoteUrl ? { url: remoteUrl } : {}),
     status: "completed",
+  };
+}
+
+// ── Background media jobs (OpenCode 2.4 `generate_image`, `generate_video`) ──
+//
+// Both tools start a job and return at once with `metadata: { path, jobID }`;
+// the files land later, and OpenCode wakes the session with a
+// `session.synthetic` notice (`metadata: { source, jobID, state, path }`, the
+// saved paths in its text). A restarted server takes the job over and still
+// sends the notice. The card's id is the job's, so the notice settles the
+// card the call started without any state on DAEX's side.
+
+const OPENCODE_MEDIA_JOB_TOOLS: Readonly<Record<string, GeneratedMediaKind>> = {
+  generate_image: "image",
+  generate_video: "video",
+};
+
+function openCodeMediaJobItemId(jobId: string): string {
+  return `opencode-media:${jobId}`;
+}
+
+/** The running card for a media job a successful tool call started, or null. */
+export function openCodeMediaJobStarted(args: {
+  tool: string;
+  metadata: unknown;
+  toolInput: unknown;
+  turnId?: string;
+}): GeneratedMediaEvent | null {
+  const kind = OPENCODE_MEDIA_JOB_TOOLS[args.tool];
+  const metadata = readRecord(args.metadata);
+  const jobId = readString(metadata?.jobID);
+  if (!kind || !jobId) return null;
+  const prompt = readString(readRecord(args.toolInput)?.prompt);
+  // A video's path is its file; an image's is a stem that gets its real extension later.
+  const target = kind === "video" ? readString(metadata?.path) : null;
+  return {
+    type: "generated_media",
+    itemId: openCodeMediaJobItemId(jobId),
+    ...(args.turnId ? { turnId: args.turnId } : {}),
+    mediaKind: kind,
+    status: "running",
+    prompt,
+    paths: target ? [target] : [],
+    jobId,
+    tool: args.tool,
+  };
+}
+
+/** The settled card for a media job's completion notice, or null for any other notice. */
+export function openCodeMediaJobSettled(event: { type: string; data?: unknown }): GeneratedMediaEvent | null {
+  if (event.type !== "session.synthetic") return null;
+  const data = readRecord(event.data);
+  const metadata = readRecord(data?.metadata);
+  const tool = readString(metadata?.source);
+  const kind = tool ? OPENCODE_MEDIA_JOB_TOOLS[tool] : undefined;
+  const jobId = readString(metadata?.jobID);
+  if (!tool || !kind || !jobId) return null;
+  const state = readString(metadata?.state);
+  const text = typeof data?.text === "string" ? data.text : "";
+  const completed = state === "completed";
+  const saved = completed ? mediaPathsInValue(text).filter((file) => generatedMediaKindOfPath(file) === kind) : [];
+  const fallback = completed && kind === "video" ? readString(metadata?.path) : null;
+  const paths = saved.length ? saved : fallback ? [fallback] : [];
+  const body = text.replace(/<\/?background-result[^>]*>/g, "").trim();
+  return {
+    type: "generated_media",
+    itemId: openCodeMediaJobItemId(jobId),
+    mediaKind: kind,
+    status: completed && paths.length ? "completed" : "failed",
+    paths,
+    jobId,
+    tool,
+    ...(!completed || !paths.length
+      ? { error: (state === "cancelled" ? `The ${kind} request was cancelled.` : body || `The ${kind} request failed.`).slice(0, 600) }
+      : {}),
   };
 }

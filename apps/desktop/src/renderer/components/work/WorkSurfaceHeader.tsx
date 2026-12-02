@@ -26,6 +26,11 @@ const PROVIDER_DEFAULT_TITLES = new Set([
   "AI Chat",
   "OpenCode Chat",
   "Open Code Chat",
+  // Today's "<Provider> chat" placeholders.
+  ...[
+    "Claude", "Codex", "Cursor", "Droid", "OpenCode", "Pi", "Muse",
+    "Qwen", "Kimi", "Grok", "Copilot", "Devin", "Antigravity",
+  ].map((provider) => `${provider} chat`),
 ]);
 
 /**

@@ -5,11 +5,10 @@ import type {
   AgentChatEvent,
   ContextCompactFailReason,
 } from "./types";
+import { chatProfileFor } from "./providerCapabilities";
 
 export type { ContextCompactFailReason };
 
-/** Providers whose `/compact` slash is a real compact action, not a normal prompt. */
-type ManualCompactProvider = "claude" | "codex" | "pi" | "opencode" | "copilot" | "cursor";
 
 /** Matches the host `/compact` slash, including optional trailing instructions. */
 export function isManualCompactCommand(text: string | null | undefined): boolean {
@@ -22,29 +21,24 @@ export function manualCompactInstructions(text: string): string {
   return text.trim().replace(/^\/compact(?:\s+|$)/i, "").trim();
 }
 
-export function providerSupportsManualCompact(
-  provider: string | null | undefined,
-): provider is ManualCompactProvider {
-  switch (provider) {
-    case "claude":
-    case "codex":
-    case "pi":
-    case "opencode":
-    case "copilot":
-    case "cursor":
-      return true;
-    default:
-      return false;
-  }
+/**
+ * Providers whose `/compact` slash is a real compact action the context meter
+ * offers, not a normal prompt: the profile's `compaction` row at `native` or
+ * `daex`. A `partial` row reads false here.
+ */
+export function providerSupportsManualCompact(provider: string | null | undefined): boolean {
+  const { compaction } = chatProfileFor(provider);
+  return compaction.level === "native" || compaction.level === "daex";
 }
 
 /**
  * Providers whose `/compact` exists only on some chats, so each chat reports
- * whether it has one: OpenCode's server may not list it, and Cursor runs it on
- * local chats but not Cursor Cloud.
+ * whether it has one: Cursor runs it on local chats but not Cursor Cloud.
+ * OpenCode is not one: its compaction is a server call every chat has.
  */
 export function manualCompactDependsOnChat(provider: string | null | undefined): boolean {
-  return provider === "opencode" || provider === "cursor";
+  const { compaction } = chatProfileFor(provider);
+  return compaction.level !== "none" && compaction.dependsOnChat;
 }
 
 export const COMPACT_BLOCKED_PENDING_INPUT =
@@ -302,6 +296,15 @@ export function detectCompactionSignalText(text: string | null | undefined): boo
   return /\b(compact(ing|ed|ion)?|summariz(e|ing|ed|ation)?|trim(ming|med)?\s+context|context\s+(window\s+)?(trim|compact|summar))\b/.test(lower);
 }
 
+/**
+ * A compaction that did not happen for a reason that asks nothing of anyone:
+ * the person's Stop, or nothing to compact yet. Not a failure on the row, and
+ * no Retry.
+ */
+export function isQuietCompactionEnd(reason?: ContextCompactFailReason): boolean {
+  return reason === "interrupted" || reason === "nothing_to_compact";
+}
+
 export function compactionFailLabel(reason?: ContextCompactFailReason): string {
   switch (reason) {
     case "timed_out":
@@ -312,6 +315,8 @@ export function compactionFailLabel(reason?: ContextCompactFailReason): string {
     // spent the alarm on an outcome the model (or the person's Stop) chose.
     case "interrupted":
       return "Compaction cancelled";
+    case "nothing_to_compact":
+      return "Nothing to compact yet";
     case "teardown":
     case "provider_error":
     case "quota":

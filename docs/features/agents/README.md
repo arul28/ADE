@@ -106,7 +106,27 @@ the provider's own channel where one exists:
 | Qwen | `skills.directories` in a DAEX-owned system-defaults file under `.ade/cache/qwen-skill-defaults/`, named by `QWEN_CODE_SYSTEM_DEFAULTS_PATH` (`qwen-skill-directories`). Lowest tier, union merge, layered over any existing system defaults. |
 | Cursor | Per-lane shim at `<ADE_HOME>/agent-skill-shims/cursor/<lane-key>` passed as an extra `LocalAgentOptions.dirs` root (`cursor-workspace-dirs`); content-hashed; the one read-only path outside the lane the Cursor guard allows. Skipped for personal chats and orchestration leads. A failure falls back to env + catalog. |
 | Copilot | SDK session `skillDirectories` (not personal chats). |
-| Droid, Kimi, Grok, Muse, Devin, Antigravity | No session-scoped root option without writing a provider home: catalog + `daex skill list --text` / `daex skill show <name> [references/<file>] --text`. |
+| Grok | ACP `_meta.pluginDirs` on `session/new` and `session/load` with the bundled plugin root (`grok-plugin-dirs`); Grok trusts a caller's plugin dir for that session only. Not yet checked live. |
+| Antigravity | ACP `session/new` `additionalDirectories` with the lane's Cursor shim (`antigravity-additional-directories`); agy loads `.agents/skills` from every workspace folder and its parents up to the repository root, and lists the skills in its ACP `/` menu, so `/daex-*` runs as agy's own skill. Only a session DAEX creates gets it. Not yet checked live. |
+| Devin | ACP `session/new` `additionalDirectories` with the lane's Cursor shim (`devin-additional-directories`); Devin 3000.15.14 (which advertises `additionalDirectories` and `cognition.ai/multiRootWorkspace`) loads the folder's `.agents/skills` and lists each skill as its own `/<name>` command. Only a session DAEX creates gets it, and not Devin Cloud. Checked with a probe skill and no login. |
+| Droid, Muse, Kimi | No session-scoped root option without writing a provider home: catalog + `daex skill list --text` / `daex skill show <name> [references/<file>] --text`. Kimi 2.8.1's ACP `additionalDirectories` stay the session's own folders, which its skill catalog does not scan (it scans the saved workspace folders), and `kimi acp` takes no `--skills-dir`. |
+
+A `/daex-*` command runs the provider's own skill when it loaded the skill
+natively: the menu keeps one row per skill (`dedupeBundledAgentSkillRows`),
+and `nativeBundledSkillInvocation` sends the row in the provider's spelling
+(`/daex:daex-browser` for Claude's and Grok's plugin, `/skill:daex-browser`
+for Pi). Otherwise DAEX sends the skill's text.
+
+**CLI terminals.** The PTY boundary adds the same roots through each CLI's own
+flag or env, on the lane's machine (`pty/cliNativeSkills.ts`, logged as
+`pty.cli_skill_delivery`): Claude `--plugin-dir`, Cursor and Antigravity
+`--add-dir <shim>`, Pi `--skill <root>`, Qwen `QWEN_CODE_SYSTEM_DEFAULTS_PATH`,
+Copilot `COPILOT_SKILLS_DIRS` (after the person's own value), and Kimi
+`--skills-dir` (it replaces Kimi's discovery, so Kimi's own project and user
+folders are passed first). OpenCode's terminal attaches to DAEX's server, whose
+config carries `skills` even when the terminal starts it. Codex, Droid, Muse,
+Grok and Devin have no per-run mechanism and keep the env and guidance line;
+each profile's `skills` row (`shared/providerCapabilities.ts`) says why.
 
 The CLI path works for every provider and is the fallback for older runtimes.
 A large skill keeps rare detail in `references/<topic>.md` listed in a "Detail

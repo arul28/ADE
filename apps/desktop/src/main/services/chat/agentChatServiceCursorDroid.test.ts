@@ -1109,6 +1109,33 @@ describe("createAgentChatService", () => {
     expect(updated?.modelId).toBe("droid/custom:claude-sonnet-5-thinking-32000");
   });
 
+  it("moves a Droid chat to the session its compaction returns", async () => {
+    // droid-sdk 0.11 `compact()` retires the session it compacts. A chat that
+    // kept the old id would resume a retired session after a restart.
+    const events: AgentChatEventEnvelope[] = [];
+    const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+    const session = await service.createSession({
+      laneId: "lane-1",
+      provider: "droid",
+      model: "custom:claude-sonnet-5-thinking-32000",
+      modelId: "droid/custom:claude-sonnet-5-thinking-32000",
+    });
+    await service.warmupModel({ sessionId: session.id, modelId: "droid/custom:claude-sonnet-5-thinking-32000" });
+    const firstSessionId = mockState.droidPooled.sdkSessionId;
+    mockState.droidPooled.request.mockImplementation(async (type: string) =>
+      type === "compact" ? { newSessionId: "droid-compacted-1", removedCount: 4 } : null);
+
+    await service.sendMessage({ sessionId: session.id, text: "/compact" }, { awaitDispatch: true });
+
+    expect(mockState.droidPooled.request).toHaveBeenCalledWith("compact", {});
+    expect(readPersistedChatState(session.id).droidSdkSessionId).toBe("droid-compacted-1");
+    expect(readPersistedChatState(session.id).droidSdkSessionId).not.toBe(firstSessionId);
+    // The pooled worker's record follows too, so a reused worker is not
+    // judged to be on the wrong session.
+    expect(mockState.droidPooled.sdkSessionId).toBe("droid-compacted-1");
+    expect(events.some((event) => event.event.type === "context_compact" && event.event.state === "completed")).toBe(true);
+  });
+
   it("surfaces structured Droid SDK failures without collapsing them to [object Object]", async () => {
     const events: AgentChatEventEnvelope[] = [];
     mockState.droidPromptError = {

@@ -23,6 +23,9 @@ vi.mock("./WorkToolReadOnlyView", () => ({
 }));
 
 const { WORK_TOOL_COMPONENTS } = await import("./workToolPanels");
+// The Mac Desktop panel's code loads on first use. Loaded here, before any
+// timed wait, so a cold import on a busy runner is not counted against one.
+await import("../chat/ChatMacDesktopPanel");
 const {
   appleStreamLeaseKey,
   acquireAppleStreamLease,

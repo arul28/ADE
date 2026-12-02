@@ -18296,6 +18296,17 @@ final class SyncService: ObservableObject {
     _ = try await sendCodexGoalCommand("chat.clearCodexGoal", sessionId: sessionId, extra: [:])
   }
 
+  /// The shared goal actions (`chat.setGoal` / `editGoal` / `pauseGoal` /
+  /// `resumeGoal` / `clearGoal`, desktop `AgentChatGoalArgs`): one per concept,
+  /// for every provider whose profile has goals; the chat's brain picks the
+  /// engine. Routed to the chat's machine like every chat command. The goal in
+  /// force comes back on the summary and as a `goal_updated` event.
+  func sendChatGoalCommand(_ projectAction: String, sessionId: String, objective: String? = nil) async throws {
+    var extra: [String: Any] = [:]
+    if let objective { extra["objective"] = objective }
+    _ = try await sendCodexGoalCommand(projectAction, sessionId: sessionId, extra: extra)
+  }
+
   private func sendCodexGoalCommand(
     _ projectAction: String,
     sessionId: String,

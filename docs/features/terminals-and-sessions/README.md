@@ -42,6 +42,14 @@ changing it.
 | `pty/terminalWatchService.ts`, `pty/terminalWatchOutput.ts` | `daex terminal watch`. |
 | `pty/terminalShells.ts` | Default shell discovery and setting. |
 | `pty/resourceUsageSampling.ts` | CPU and memory sampling for Service status and animation decisions ([attribution](./pty-and-sessions.md#resource-pressure-attribution)). |
+| `pty/cliTurnSignals.ts`, `pty/turnSignals/*` | Exact turn status for agent CLIs: a barrel over one module per source (`claudeHooks`, `copilotHooks`, `codexSignals`, `osc7501`, `openCodeEvents`, `firstRunPrompts`, `text`), all feeding the one tracker in `turnState.ts` ([doc](./pty-and-sessions.md#exact-turn-status-for-agent-clis)). |
+| `pty/cliHookHttpServer.ts`, `apps/ade-cli/src/cliTurnHook.ts` | The loopback listener for Copilot's HTTP hooks; the `__ade-cli-turn-hook` command Claude's and Codex's hooks run. |
+| `pty/cliGoalTracker.ts` | A Claude terminal's `/goal`, from its hooks and the typed line. |
+| `pty/agentCliKeys.ts` | Each agent CLI's stop keys (Esc, Esc twice, Ctrl-C). |
+| `pty/cliLaunchArgs.ts`, `pty/cliFolderTrust.ts`, `pty/launchDialogAnswerer.ts`, `pty/cliNativeSkills.ts` | Launch-line rewrites at spawn; folder trust flags and entries; answers to known launch dialogs; native skill delivery. |
+| `pty/cliSignInGate.ts`, `renderer/components/terminals/CliSignInSlot.tsx` | The signed-out hold and the sign-in card in a CLI's prompt-box place ([doc](./pty-and-sessions.md)). |
+| `pty/copilotSessionState.ts`, `pty/devinSessionCapture.ts` | Copilot's own event log (replies, approvals); Devin's session id after launch. |
+| `apps/ade-cli/src/terminalInputEscapes.ts` | The escapes `daex terminal write --data` decodes (`\r`, `\xNN`); `--raw` skips them, `--submit` presses Enter as its own key. |
 | `main/utils/terminalPreview.ts` | The one-line preview: a column-cursor model over cells, not an ANSI stripper. |
 | `sessions/sessionService.ts` | `terminal_sessions` CRUD, resume metadata, reconcile, stranded-row close, settle/snooze/attention/failure marks, `reopen` and stale-detach repair. |
 | `sessions/chatSessionProjection.ts` | Projects chat summaries onto session rows for every list/detail read; hydration failure reads quiet. |
@@ -135,6 +143,17 @@ declared settle at rest → stopped / failure / clean exit → stale / running /
 resting. Live background work promotes a resting row to `running` with
 liveness `turn`, `background` or `monitoring`; a live foreground turn outranks
 stored failure marks.
+
+- A resting chat whose last turn the person stopped reads **Stopped**
+  (`lastTurnInterrupted`, neutral), never the green Done, also after a restart
+  ended its row.
+- A live agent CLI whose own turn signal ended on an error (Pi's or agy's OSC
+  7501 `error`, OpenCode's `session.execution.failed`, Claude's `StopFailure`)
+  is failed at its prompt (`lastTurnFailedAt`, cleared when the next turn
+  starts).
+- A chat or CLI at its prompt between turns keeps a `running` process row, but
+  only a turn in flight counts as work, so an idle open chat does not make its
+  lane spin in the Lanes list.
 
 ### Provider signal boundaries
 

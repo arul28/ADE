@@ -2391,7 +2391,12 @@ describe("createAgentChatService", () => {
         fs.writeFileSync(String(sessionService.get(id)?.transcriptPath), "{}\n", "utf8");
       }
       vi.mocked(parseAgentChatTranscript).mockReturnValue(envelopes);
-      vi.mocked(runGit).mockImplementation(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+      // The turn's change is still on disk: Git measures it against before-sha.
+      vi.mocked(runGit).mockImplementation(async (args) => ({
+        stdout: args[0] === "diff" && args.includes("--numstat") ? "1\t0\tsrc/a.ts\0" : "",
+        stderr: "",
+        exitCode: 0,
+      }));
 
       const preview = await service.rewindFiles({ sessionId: source.id, userMessageId: "user-1", dryRun: true });
       expect(preview.filesChanged).toEqual(restored);

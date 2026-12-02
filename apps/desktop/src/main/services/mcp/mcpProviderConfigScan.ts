@@ -24,6 +24,7 @@ import { mcpServerDefinitionFromConfig, type McpServerDefinition } from "../../.
 import { parseJsonc } from "../../../shared/theme/jsonc";
 import type { McpConfigProvider, McpFoundServer, McpRegistryScan } from "../../../shared/types/mcpRegistry";
 import { pathsEqual } from "../shared/pathCompare";
+import { daexOwnedLaneMcpNames } from "./laneMcpConfigFile";
 import {
   codexConfigHome,
   copilotConfigHome,
@@ -660,10 +661,15 @@ export function providerLoadedMcpServers(
       tables.push(jsonServerTable(path.join(piAgentDir(homesFor(env)), "mcp.json"), "mcpServers"));
       tables.push(jsonServerTable(path.join(args.cwd, ".pi", "mcp.json"), "mcpServers"));
       break;
-    default:
+    default: {
+      const daexOwned = daexWrittenProjectServers(provider, args.cwd);
       for (const source of providerMcpConfigSources(provider, { cwd: args.cwd, env, homeDir })) {
-        tables.push(source.format === "toml" ? tomlServerTable(source.file) : jsonServerTable(source.file, source.key));
+        const table = source.format === "toml" ? tomlServerTable(source.file) : jsonServerTable(source.file, source.key);
+        tables.push(table && source.scope === "project" && daexOwned.size
+          ? Object.fromEntries(Object.entries(table).filter(([name]) => !daexOwned.has(name)))
+          : table);
       }
+    }
   }
   const servers: McpServerDefinition[] = [];
   for (const table of tables) {
@@ -694,6 +700,7 @@ export function providerOwnMcpServerNames(
   args: { cwd: string; env?: NodeJS.ProcessEnv; homeDir?: string },
 ): Set<string> {
   const names = new Set<string>();
+  const daexOwned = daexWrittenProjectServers(provider, args.cwd);
   for (const source of providerMcpConfigSources(provider, args)) {
     let table: unknown;
     if (source.format === "toml") {
@@ -702,7 +709,24 @@ export function providerOwnMcpServerNames(
     } else {
       table = readJson(source.file)?.[source.key];
     }
-    if (isRecord(table)) for (const name of Object.keys(table)) names.add(name.trim());
+    if (!isRecord(table)) continue;
+    for (const name of Object.keys(table)) {
+      if (source.scope === "project" && daexOwned.has(name)) continue;
+      names.add(name.trim());
+    }
   }
   return names;
+}
+
+/**
+ * The servers DAEX itself wrote into a provider's project config, which are
+ * not the person's own: Antigravity's web servers in the lane's
+ * `.agents/mcp_config.json`, and a Kimi, Grok or Devin terminal's registry
+ * servers in its project MCP file (`laneMcpConfigFile.ts`).
+ */
+function daexWrittenProjectServers(provider: string, cwd: string): ReadonlySet<string> {
+  if (provider === "antigravity" || provider === "kimi" || provider === "grok" || provider === "devin") {
+    return daexOwnedLaneMcpNames(provider, cwd);
+  }
+  return new Set();
 }

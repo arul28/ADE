@@ -2,14 +2,17 @@
  * One provider's page, in the provider's own colors.
  *
  * A banner on top carries the logo, the name, the state and this machine's
- * 30-day usage, then the accounts when the provider has several. Below them,
- * the left column holds the state details, the models and troubleshooting;
- * the right column holds the initial context window, then whatever else that
- * provider has (a bespoke body, compaction, API keys). The page scrolls as one column; the model list
- * scrolls inside its card, so a provider with 83 models stays short.
+ * 30-day usage (and a "Sign in" while the provider is not signed in). Every
+ * provider's own sign-in comes next, full width, then its accounts: Claude's
+ * and Codex's on this computer, or the sign-ins the person's account keeps for
+ * their computers. Below them, the left column holds the state details, the
+ * models and troubleshooting; the right column holds whatever else that
+ * provider has (a bespoke body, compaction, API keys), then the initial
+ * context window. The page scrolls as one column; the model list scrolls
+ * inside its card, so a provider with 83 models stays short.
  */
-import React, { useCallback, useMemo, useState } from "react";
-import { ArrowsClockwise, Cube, MagnifyingGlass, Power, Pulse, Star, Wrench } from "@phosphor-icons/react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { ArrowsClockwise, Cube, MagnifyingGlass, Power, Pulse, SignIn, Star, Wrench } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import {
   COLORS,
@@ -22,7 +25,6 @@ import {
   CopyReportButton,
   PathLine,
   ProviderErrorRow,
-  SubsectionTitle,
   normalizeProviderVersion,
   providerStatusColor,
 } from "./providerUi";
@@ -35,6 +37,7 @@ import "./providerPage.css";
 import { providerStatusFor } from "./descriptors";
 import { ProviderAccountsPanel } from "./accounts/ProviderAccountsPanel";
 import { CompactionSettings } from "./CompactionSettings";
+import { ProviderMachineSettingsPanel } from "./ProviderMachineSettingsPanel";
 import { ProjectConfigNote } from "./ProjectConfigNote";
 import { ProviderApiKeysPanel } from "./keys/ProviderApiKeysPanel";
 import { extraKeyProviders } from "./keys/providerKeySpecs";
@@ -218,20 +221,75 @@ export function ProviderDetailPage({
   const modelLabel = useCallback((id: string) => modelLabels.get(id) ?? id, [modelLabels]);
   // Cursor also owns its OAuth sign-out action after connection.
   const showAuthActions = Boolean(AuthActions) && (!connected || descriptor.id === "cursor");
+  const SignInExtra = descriptor.SignInExtra;
+  const SignInList = descriptor.SignIn;
   const signInCheck = ctx.signInChecks[descriptor.id] ?? null;
   const checkingSignIn = ctx.signInCheckBusy === descriptor.id;
-  const hasStatusDetails = showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0 || showAuthActions;
+  const hasStatusDetails = showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0;
+
+  // The provider's own sign-in leads the page, so a short window still shows
+  // it. Not signed in also covers OpenCode's "Ready": it runs, with no sign-in.
+  // "Unknown" is no sign-in either: the read could not tell, so the button
+  // says both things it may turn out to be.
+  const hasSignIn = Boolean(SignInList) || showAuthActions || Boolean(SignInExtra);
+  const signInUnknown = status.state === "unknown";
+  const needsSignIn = status.state === "sign-in"
+    || signInUnknown
+    || (status.state === "connected" && status.label !== SIGNED_IN_LABEL);
+  const signInRef = useRef<HTMLElement | null>(null);
+  const goToSignIn = useCallback(() => {
+    const section = signInRef.current;
+    if (!section) return;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    section.scrollIntoView?.({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+    // The section, not its first control: that can be a refresh or a search.
+    section.focus({ preventScroll: true });
+  }, []);
 
   return (
     <div className="ade-pv-provider" style={providerThemeVars(brand)}>
-      <ProviderHero descriptor={descriptor} status={status} version={version} pin={pin} modelLabel={modelLabel} />
+      <ProviderHero
+        descriptor={descriptor}
+        status={status}
+        version={version}
+        pin={pin}
+        modelLabel={modelLabel}
+        action={hasSignIn && needsSignIn ? (
+          <button type="button" className="ade-pv-hero-signin" onClick={goToSignIn}>
+            <SignIn size={14} weight="bold" />
+            {signInUnknown ? "Sign in or re-check" : "Sign in"}
+          </button>
+        ) : null}
+      />
 
-      {/* Right under the banner, full width: which account a chat runs as
-          decides what quota it spends, and the cards sit side by side. */}
+      {/* First under the banner, full width: the provider's own sign-in.
+          Hidden while what it holds renders nothing (the first status read). */}
+      {hasSignIn ? (
+        <section
+          ref={signInRef}
+          tabIndex={-1}
+          className="kit-card ade-pv-signin"
+          aria-label={descriptor.signInTitle ?? `Sign in to ${descriptor.label}`}
+          data-testid="provider-sign-in"
+        >
+          <header className="kit-card-head">
+            <SignIn size={14} />
+            {descriptor.signInTitle ?? (connected ? `${descriptor.label} account` : `Sign in to ${descriptor.label}`)}
+          </header>
+          <div className="kit-card-body ade-pv-signin-body">
+            {SignInList ? <SignInList ctx={ctx} /> : null}
+            {AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
+            {SignInExtra ? <SignInExtra ctx={ctx} /> : null}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Then, full width: Claude's and Codex's accounts on this computer (which
+          one a chat runs as decides what quota it spends), or a one-account
+          provider's sign-ins kept in the person's account for their computers. */}
       {multiAccountProvider ? (
         <ProviderAccountsPanel provider={multiAccountProvider} providerLabel={descriptor.label} />
       ) : signInsProvider ? (
-        // One-account providers: their sign-ins in the ADE account, and which one this computer uses.
         <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} />
       ) : null}
 
@@ -270,13 +328,6 @@ export function ProviderDetailPage({
                     </div>
                   </div>
                 ))}
-
-                {AuthActions && showAuthActions ? (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: `1px solid ${COLORS.borderMuted}`, paddingTop: 10 }}>
-                    <SubsectionTitle>{connected ? "Cursor account" : "Sign in"}</SubsectionTitle>
-                    <AuthActions ctx={ctx} />
-                  </div>
-                ) : null}
               </div>
             </section>
           ) : null}
@@ -364,21 +415,18 @@ export function ProviderDetailPage({
           </section>
         </div>
 
-        {/* ── Right: the starting context, then this provider's own settings ── */}
+        {/* ── Right: this provider's own settings, then the starting context ── */}
         <div className="ade-pv-provider-col">
-          {/* The starting context lists the project's files, so it is read
-              from this repository's copy there when there is one (bounded:
-              its drive can stop answering), else from the machine. Its paths
-              open on This computer only. */}
-          <ProviderContextPanel providerId={descriptor.id} providerLabel={descriptor.label} providerLogo={descriptor.logo(14)} pin={ctx.projectPin ?? pin}
-            canReveal={isThisMachine && (!pin || pin.kind === "local") && !isWebClientMode()} />
           {/* The provider's bespoke extra (e.g. Devin Cloud) sits above the API
-              keys: it is what makes this provider different, keys are generic. */}
+              keys: it is what makes this provider different, keys are generic.
+              Hidden when it renders nothing. */}
           {Body ? (
-            <section style={panel({ padding: 14 })}>
+            <section className="ade-pv-provider-extra" style={panel({ padding: 14 })}>
               <Body ctx={ctx} />
             </section>
           ) : null}
+          {/* How this provider behaves on the page's machine (Claude, Pi). */}
+          <ProviderMachineSettingsPanel providerId={descriptor.id} />
           {/* Compaction is saved per project copy; the machine route has none. */}
           {ctx.projectConfigEditable ? (
             <CompactionSettings provider={descriptor.id} value={ctx.projectConfigSnapshot?.effective.ai?.compaction?.[descriptor.id]}
@@ -413,6 +461,13 @@ export function ProviderDetailPage({
                 : undefined
             }
           />
+          {/* Last: the starting context is long and read-only, so it never
+              pushes a control down. It lists the project's files, so it is
+              read from this repository's copy there when there is one
+              (bounded: its drive can stop answering), else from the machine.
+              Its paths open on This computer only. */}
+          <ProviderContextPanel providerId={descriptor.id} providerLabel={descriptor.label} providerLogo={descriptor.logo(14)} pin={ctx.projectPin ?? pin}
+            canReveal={isThisMachine && (!pin || pin.kind === "local") && !isWebClientMode()} />
         </div>
       </div>
     </div>

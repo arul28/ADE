@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AiProviderConnectionStatus, AiProviderConnections, AiProviderSignInState } from "../../../shared/types";
-import type { CliAuthStatus } from "./authDetector";
+import { droidSavedLoginVerdict, type CliAuthStatus } from "./authDetector";
 import { checkKimiWindowsPrerequisites, type CopilotSdkRuntimeResolution } from "./acpExecutables";
 import {
   isCodexTokenStale,
@@ -24,6 +24,7 @@ import {
   isCursorProviderSupported,
 } from "../../../shared/providerPlatformSupport";
 import type { PiInstallation, PiProfileInventory } from "./piInstallation";
+import { decodePiRegistryId } from "../../../shared/modelRegistry";
 import { nowIso } from "../shared/utils";
 import {
   ACP_PROVIDER_IDS,
@@ -173,7 +174,7 @@ function createUnavailableStatus(
 }
 
 /** Environment settings Claude Code signs in with, without a saved login. */
-const CLAUDE_AUTH_ENV_KEYS = [
+export const CLAUDE_AUTH_ENV_KEYS = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN",
@@ -239,7 +240,7 @@ function claudeSettingsFiles(env: NodeJS.ProcessEnv, projectRoot: string | null 
  * the key works is known only when the command runs. This reads the files;
  * it never runs the command. Only the key's presence is kept.
  */
-async function claudeApiKeyHelperConfigured(
+export async function claudeApiKeyHelperConfigured(
   env: NodeJS.ProcessEnv,
   projectRoot: string | null | undefined,
 ): Promise<boolean> {
@@ -575,14 +576,26 @@ export async function buildProviderConnections(
   const droidRuntimeDetected = Boolean(droidCli?.installed);
   const droidCliOk = Boolean(droidCli?.installed && droidCli.authenticated);
   const droidExplicitlyBad = Boolean(droidCli?.installed && droidCli.verified && !droidCli.authenticated);
-  const droidAuthAvailable = Boolean(droidCliOk || factoryEnvAuth);
+  const droidHealth = getProviderRuntimeHealth("droid");
+  // Droid's saved login is encrypted, so the files only say one is there, not
+  // that Factory still takes it (a copy from another computer can be long
+  // dead). Until a chat or Droid's own check says so, it is not a sign-in:
+  // `droid doctor` answers in the background (`droidSavedLoginVerdict`).
+  const droidLoginUnproven = droidCliOk && !droidCli?.verified && !factoryEnvAuth;
+  const droidSavedLogin = droidLoginUnproven && !droidHealth ? droidSavedLoginVerdict() : null;
+  const droidLoginDead = droidLoginUnproven && droidSavedLogin?.state === "signed-out";
+  const droidLoginProven = !droidLoginUnproven || droidSavedLogin?.state === "signed-in";
+  const droidAuthAvailable = Boolean((droidCliOk && !droidLoginDead) || factoryEnvAuth);
   const droidRuntimeAvailable = Boolean(
-    droidAuthAvailable && droidRuntimeDetected && !(droidExplicitlyBad && !factoryEnvAuth),
+    droidAuthAvailable && droidLoginProven && droidRuntimeDetected && !(droidExplicitlyBad && !factoryEnvAuth),
   );
   const droidFlags = {
     runtimeDetected: droidRuntimeDetected,
     cliAuthenticated: droidCliOk,
-    cliExplicitlyUnauthenticated: droidExplicitlyBad,
+    // FACTORY_API_KEY outranks the CLI's own login, as it does for the
+    // runtime above, so the sign-in word cannot say "signed out" while
+    // chats run on the key.
+    cliExplicitlyUnauthenticated: droidExplicitlyBad && !factoryEnvAuth,
     localCredsDetected: factoryEnvAuth,
     authAvailable: droidAuthAvailable,
     runtimeAvailable: droidRuntimeAvailable,
@@ -591,8 +604,14 @@ export async function buildProviderConnections(
   let droidBlocker: string | null = null;
   if (!droidFlags.runtimeDetected) {
     droidBlocker = runtimeMissingBlocker("droid", droidCli);
+  } else if (droidLoginDead) {
+    droidBlocker = "Droid's saved sign-in no longer works. Sign in to Droid again.";
   } else if (!droidFlags.authAvailable) {
     droidBlocker = "No Droid credentials were detected. Set FACTORY_API_KEY or sign in with Droid (`droid`).";
+  } else if (!droidLoginProven) {
+    droidBlocker = droidSavedLogin?.state === "unknown"
+      ? `Droid could not check its saved sign-in${droidSavedLogin.reason ? `: ${droidSavedLogin.reason.replace(/\.$/, "")}` : ""}. Re-check, or sign in to Droid again.`
+      : `${BRAND.NAME} is checking Droid's saved sign-in.`;
   }
 
   const droid: AiProviderConnectionStatus = {
@@ -617,19 +636,39 @@ export async function buildProviderConnections(
       },
     ],
     blocker: droidBlocker,
-    signInState: signInStateFromFlags(droidFlags),
+    // An unproven saved login is "unknown" until a chat, the sign-in check or
+    // `droid doctor` (applied above, or as health below) says either way. A
+    // key is a real answer.
+    signInState: droidLoginDead
+      ? "signed-out"
+      : droidLoginUnproven && !droidLoginProven
+        ? "unknown"
+        : signInStateFromFlags(droidFlags),
   };
-  // Droid's saved login is encrypted, so the files only say one is there; a
-  // chat or the sign-in check says whether it still works.
-  applyRuntimeHealth(droid, getProviderRuntimeHealth("droid"));
+  applyRuntimeHealth(droid, droidHealth);
 
   const piInstallation = options?.piInstallation ?? null;
   const piInventory = options?.piInventory ?? null;
   const piConfiguredProviderCount = piInventory?.providers.filter((provider) => provider.configured).length ?? 0;
-  const piAvailableModelCount = piInventory?.availableModelIds.length ?? 0;
+  // Only a model whose provider inside Pi has a usable login counts. A dead
+  // one (refused, or expired with nothing to renew it) is marked not
+  // configured, and its models are no reason to call Pi ready: Settings said
+  // "Signed in" over a signed-out sign-in state while the CLI said otherwise.
+  const piProviderUsable = new Map(piInventory?.providers.map((provider) => [provider.id, provider.configured]) ?? []);
+  const piAvailableModelCount = piInventory?.availableModelIds.filter((id) => {
+    const providerId = decodePiRegistryId(id)?.providerId;
+    return !providerId || piProviderUsable.get(providerId) !== false;
+  }).length ?? 0;
   const piAuthAvailable = piConfiguredProviderCount > 0;
   const piRuntimeDetected = Boolean(piInstallation?.sdkAvailable || piInstallation?.cliAvailable);
-  const piRuntimeAvailable = Boolean(piInstallation?.sdkAvailable && piAvailableModelCount > 0);
+  // Pi's worker is still listing the models: a configured provider is usable,
+  // and its count is not known yet (the files hold only models.json's). Read
+  // as "none", the Providers list said "no Pi models" while the page, read a
+  // moment later, listed four.
+  const piModelsPending = piInventory?.modelsPending === true && piAuthAvailable;
+  const piRuntimeAvailable = Boolean(
+    piInstallation?.sdkAvailable && piAuthAvailable && (piAvailableModelCount > 0 || piModelsPending),
+  );
   let piBlocker = piInstallation?.blocker ?? null;
   if (!piBlocker) {
     if (!piRuntimeDetected) {

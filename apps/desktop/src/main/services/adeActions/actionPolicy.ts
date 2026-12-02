@@ -6,6 +6,7 @@ import {
 } from "../../../../../ade-cli/src/services/builtInBrowser/desktopBridgeMethods";
 import { THREAD_COMMENT_ACTION_NAMES } from "../../../shared/threadComments";
 import { CLAUDE_PLUGIN_UI_ACTION_NAMES } from "../../../shared/claudePluginUi";
+import { COPILOT_SHELL_AUTH_ACTION_NAMES } from "../../../shared/copilotShellAuth";
 import { APPLE_AGENT_ACTIONS, APPLE_USER_ONLY_ACTIONS } from "../../../shared/types/iosSimulator";
 import { CLOUD_PHONE_AGENT_ACTIONS, CLOUD_PHONE_USER_ONLY_ACTIONS } from "../../../shared/cloudPhone";
 import { ANDROID_AGENT_ACTIONS, ANDROID_PERSON_ONLY_ACTIONS, ANDROID_USER_ONLY_ACTIONS } from "../../../shared/types/androidEmulator";
@@ -190,7 +191,7 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
   // Both are operator work, like `project_secret.get`. `museSettings`
   // opens a Muse host on the user's credential to read or change Muse's own
   // settings, the same tier.
-  ai: { only: ["setContinueAfterRestart", "harnessLaunchEnv", "testHarnessRoute", "acpProviderDiagnostics", "runAcpProviderDoctor", "verifyProviderSignIn", "museSettings", "museSettingsClose", "storeApiCredential", "removeApiCredential", "updateConfig", "storeApiKey", "deleteApiKey", "opencodeOAuthStart", "opencodeOAuthCancel", "setOpencodeProviderKey", "clearOpencodeProviderKey", "opencodeAccountActivate", "opencodeAccountRename", "opencodeAccountRemove", "opencodeCloudConnect", "refreshModelsDev", "piLoginStart", "piLoginSubmit", "piLoginCancel", "cursorAuthLogin", "cursorAuthLogout", "cursorAuthCancel", "antigravitySignInStart", "antigravitySignInComplete", "antigravitySignInCancel", ...USER_SETTING_WRITES.ai.actions] },
+  ai: { only: ["setContinueAfterRestart", "setProviderMachineSettings", "harnessLaunchEnv", "testHarnessRoute", "acpProviderDiagnostics", "runAcpProviderDoctor", "verifyProviderSignIn", "museSettings", "museSettingsClose", "storeApiCredential", "removeApiCredential", "updateConfig", "storeApiKey", "deleteApiKey", "opencodeOAuthStart", "opencodeOAuthCancel", "setOpencodeProviderKey", "clearOpencodeProviderKey", "opencodeAccountActivate", "opencodeAccountRename", "opencodeAccountRemove", "opencodeCloudConnect", "refreshModelsDev", "piLoginStart", "piLoginSubmit", "piLoginCancel", "cursorAuthLogin", "cursorAuthLogout", "cursorAuthCancel", "antigravitySignInStart", "antigravitySignInComplete", "antigravitySignInCancel", ...USER_SETTING_WRITES.ai.actions] },
   budget: { only: USER_SETTING_WRITES.budget.actions },
   // `applyAccountRollups` writes another machine's history into a
   // CRR-replicated table. The desktop app pushes it over the local socket
@@ -298,6 +299,9 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
       // What a mod draws is for the person at the chat. A press runs plugin
       // code on the host; an agent must not press a control on its own chat.
       ...CLAUDE_PLUGIN_UI_ACTION_NAMES,
+      // A shell password prompt is answered by the person at the chat; an
+      // agent must neither read what asked nor answer it.
+      ...COPILOT_SHELL_AUTH_ACTION_NAMES,
       "startCodexRealtime",
       "stopCodexRealtime",
       "getCodexRealtimeState",
@@ -960,6 +964,13 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "setCodexGoal",
     "setCodexGoalStatus",
     "clearCodexGoal",
+    // One goal action per concept, for every provider with goals (the chat's
+    // profile row gates each one in the service).
+    "setGoal",
+    "editGoal",
+    "pauseGoal",
+    "resumeGoal",
+    "clearGoal",
     "startCodexRealtime",
     "stopCodexRealtime",
     "getCodexRealtimeState",
@@ -1019,6 +1030,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "releaseChatRuntime",
     "listClaudePlugins",
     "listCodexPlugins",
+    "listCodexHooks",
     "listClaudeSessions",
     "listSessions",
     // Tracked `--mode cli` children with their parent lineage: `ade chat list`
@@ -1034,6 +1046,8 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "sendDraftNow",
     ...THREAD_COMMENT_ACTION_NAMES,
     ...CLAUDE_PLUGIN_UI_ACTION_NAMES,
+    // The chat's machine holds the prompt; a window on another machine answers it by the chat's pin.
+    ...COPILOT_SHELL_AUTH_ACTION_NAMES,
     "messageSession",
     // The Work input box's text for a running agent CLI, typed only at a free prompt.
     "typeIntoCli",
@@ -1137,6 +1151,9 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     // to the machine the page shows).
     "getContinueAfterRestart",
     "setContinueAfterRestart",
+    // This machine's provider behavior (Settings › Providers, per machine).
+    "getProviderMachineSettings",
+    "setProviderMachineSettings",
     "getMachineUpdateTrack",
     "getOpenCodeRuntimeDiagnostics",
     "isOpenCodeInstalled",
@@ -1514,6 +1531,8 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "dispose",
     "getShellSettings",
     "list",
+    // A CLI waiting on its sign-in starts once the person signs in on its machine.
+    "releaseSignInHold",
     "resize",
     "resumeSession",
     "sendToSession",

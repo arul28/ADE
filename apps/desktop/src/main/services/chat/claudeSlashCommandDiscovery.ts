@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   adeWithheldAgentSkills,
+  canonicalBundledAgentSkillName,
   filterAdeAgentSkillRoots,
   getAdeAgentSkillRootCandidates,
   getAgentSkillRootCandidates,
@@ -366,8 +367,10 @@ export function planClaudeSlashCommandInjection(
   // skill that shares a name with an ADE skill is a different skill and stays.
   // The plugin's copy is the one to keep, because it matches the installed
   // `ade` CLI the agent runs; a repo copy can describe unreleased commands.
+  // By the skill's DAEX name, so a plugin or copy an older build left under
+  // the old name (`ade-browser`) still matches the other's `daex-browser`.
   const isCopy = (entry: DiscoveredClaudeSlashCommand) =>
-    bundledNames.has(path.basename(path.dirname(entry.filePath)))
+    bundledNames.has(canonicalBundledAgentSkillName(path.basename(path.dirname(entry.filePath))))
     && copyRoots.some((root) => isPathInside(entry.filePath, root));
   const skills = plan.skills.filter((entry) => !isCopy(entry));
   return { ...plan, skills, nativeCount: plan.nativeCount + plan.skills.length - skills.length };
@@ -389,7 +392,7 @@ function bundledSkillNames(pluginRoots: readonly string[]): Set<string> {
       }
       for (const entry of entries.slice(0, MAX_SKILL_DIRS_PER_ROOT)) {
         if (entry.name.startsWith(".")) continue;
-        if (fs.existsSync(path.join(root, entry.name, "SKILL.md"))) names.add(entry.name);
+        if (fs.existsSync(path.join(root, entry.name, "SKILL.md"))) names.add(canonicalBundledAgentSkillName(entry.name));
       }
     }
     return names;

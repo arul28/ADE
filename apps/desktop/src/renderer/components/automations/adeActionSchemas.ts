@@ -996,6 +996,16 @@ export const ADE_ACTION_SCHEMAS: readonly AdeActionSchema[] = [
       { name: "laneId", type: "string", placeholder: "{{trigger.lane.id}}" },
     ],
 	  },
+	  {
+	    domain: "chat",
+	    action: "listCodexHooks",
+	    label: "List Codex hooks",
+	    description: "Return the hooks a live Codex chat loaded (read-only).",
+    params: [
+      { name: "sessionId", type: "string" },
+      { name: "laneId", type: "string", placeholder: "{{trigger.lane.id}}" },
+    ],
+	  },
 		  {
 		    domain: "chat",
 		    action: "reloadClaudePlugins",

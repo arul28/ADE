@@ -14,7 +14,9 @@
  *   - installs it as its own version directory through the tools cache, which
  *     refuses a host other than Devin's and checks the sha256 and size before
  *     it unpacks a single file;
- *   - checks `devin --version` names that build, and records the override
+ *   - checks `devin --version` names that build and that `devin --help` and
+ *     `devin acp --help` still list `--process-model in-process`, which every
+ *     ADE launch passes, and records the override
  *     (reason `vendor_pin_deleted`) that stands in for the pin until an ADE
  *     update moves it (`tools/overrides.ts`).
  *
@@ -36,9 +38,10 @@ import {
   writeToolVersionOverride,
 } from "../../../../../ade-cli/src/services/tools/overrides";
 import { detectToolTarget, type ToolTarget } from "../../../../../ade-cli/src/services/tools/paths";
+import { DEVIN_IN_PROCESS_ARGS } from "../../../shared/cliLaunch";
 import { captureProblem } from "../../../shared/sentry/capture";
 import { getMachineMainLogger } from "../logging/machineLogger";
-import { fetchVendorJson, runProbeProcess, type FallForwardLogger } from "./providerFallForward";
+import { fetchVendorJson, runProbeProcess, type FallForwardLogger, type ProbeRun } from "./providerFallForward";
 
 const DEVIN_TOOL = "devin";
 const CURRENT_MANIFEST_URL = "https://static.devin.ai/cli/current/manifest.json";
@@ -48,6 +51,22 @@ const HEAD_TIMEOUT_MS = 15_000;
 const MAX_ARCHIVE_BYTES = 1_000_000_000;
 const VERSION_TIMEOUT_MS = 20_000;
 const DEVIN_VERSION_OUTPUT = /^devin (\S+)/m;
+/**
+ * ADE launches every Devin chat (`devin acp ...`) and CLI (`devin ...`) with
+ * {@link DEVIN_IN_PROCESS_ARGS}; a build whose help does not list that flag and
+ * value would fail each of them, so it is never taken. Both help pages list it
+ * on 3000.15.14 (`--process-model <PROCESS_MODEL>`, possible value
+ * `in-process`); 3000.11.3 lists neither. Help runs no session and needs no login.
+ */
+const IN_PROCESS_HELP_ARGS: readonly (readonly string[])[] = [["--help"], ["acp", "--help"]];
+
+function listsInProcessModel(help: ProbeRun): boolean {
+  if (help.exitCode !== 0) return false;
+  const [flag, value] = DEVIN_IN_PROCESS_ARGS;
+  const text = `${help.stdout}\n${help.stderr}`;
+  return new RegExp(`(^|\\s)${flag}(\\s|=|$)`, "m").test(text) && new RegExp(`(^|[\\s\`'"])${value}([\\s:,\`'"]|$)`, "m").test(text);
+}
+
 /**
  * The reason of the record written before the build installs. A recorded
  * override's version is never taken as a previous pin (`tryResolvePreviousTool`),
@@ -164,12 +183,20 @@ async function fallForward(pin: { package: string; version: string }, target: To
   } catch (error) {
     return failed("download-failed", isToolError(error) ? error.kind : String(error));
   }
-  const probe = await runProbeProcess(entryPath, ["--version"], { env: process.env, timeoutMs: VERSION_TIMEOUT_MS });
+  const probeOptions = { env: process.env, timeoutMs: VERSION_TIMEOUT_MS };
+  const [probe, ...helpProbes] = await Promise.all([
+    runProbeProcess(entryPath, ["--version"], probeOptions),
+    ...IN_PROCESS_HELP_ARGS.map((args) => runProbeProcess(entryPath, [...args], probeOptions)),
+  ]);
   const reported = probe.exitCode === 0 ? DEVIN_VERSION_OUTPUT.exec(probe.stdout)?.[1] ?? null : null;
-  if (reported !== build.version) {
+  const missingFlagAt = helpProbes.findIndex((help) => !listsInProcessModel(help));
+  if (reported !== build.version || missingFlagAt !== -1) {
     // A build that failed its check must never run; its unchecked record kept every other caller off it.
     fs.rmSync(installedDir, { recursive: true, force: true });
-    return failed("probe-failed", reported ? `it reported ${reported}` : "it did not report its version");
+    const detail = reported !== build.version
+      ? (reported ? `it reported ${reported}` : "it did not report its version")
+      : `\`devin ${IN_PROCESS_HELP_ARGS[missingFlagAt]!.join(" ")}\` does not list ${DEVIN_IN_PROCESS_ARGS.join(" ")}`;
+    return failed("probe-failed", detail);
   }
   try {
     await record(VENDOR_PIN_DELETED);

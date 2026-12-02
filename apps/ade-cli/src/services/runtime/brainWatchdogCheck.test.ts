@@ -44,6 +44,13 @@ function tempRuntimeDir(): string {
 
 const NOW = 10_000_000;
 
+/**
+ * The kill path is POSIX's: on win32 the checker never kills (the supervisor
+ * stops its own child), which the win32 case below covers. Named, so the POSIX
+ * cases run the same on a Windows machine.
+ */
+const POSIX = "linux" as const;
+
 /** The live pid really is the process that wrote the beat. */
 const MATCHING_IDENTITY = (): number => 1;
 
@@ -153,6 +160,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
       readCheckRecord: CONFIRMED_STALE(NOW - 600_000),
     });
 
@@ -193,6 +201,7 @@ describe("runBrainWatchdogCheck", () => {
       restartService,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
       readCheckRecord: CONFIRMED_STALE(NOW - 600_000),
     });
 
@@ -216,6 +225,7 @@ describe("runBrainWatchdogCheck", () => {
       selfPid: 1,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
       readCheckRecord: CONFIRMED_STALE(NOW - 600_000),
       kill: () => {
         throw new Error("EPERM");
@@ -243,6 +253,7 @@ describe("runBrainWatchdogCheck", () => {
       readCheckRecord: CONFIRMED_STALE(NOW - 600_000),
       // Same pid, but it started long after the brain wrote its first beat.
       processIdentity: () => NOW - 30_000,
+      platform: POSIX,
     });
 
     expect(result.action).toBe("already_exited");
@@ -266,6 +277,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: () => null,
+      platform: POSIX,
       readCheckRecord: CONFIRMED_STALE(NOW - 600_000),
     });
 
@@ -313,6 +325,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
       // This check is 12.7 minutes late itself: it was asleep too.
       readCheckRecord: () => ({ ts: NOW - gapMs, staleBeat: { pid: 4242, ts: NOW - gapMs } }),
     });
@@ -335,6 +348,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
     });
 
     expect(result.action).toBe("stale_unconfirmed");
@@ -359,6 +373,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
     });
     const second = runBrainWatchdogCheck({
       runtimeDir,
@@ -367,6 +382,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
     });
 
     expect(first.action).toBe("stale_unconfirmed");
@@ -386,6 +402,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
     });
     // The brain was napping, not wedged: it beats again before the next check.
     writeBrainHeartbeat(runtimeDir, { pid: 4242, ts: NOW + 1_000, seq: 4, startedAt: 1 });
@@ -396,6 +413,7 @@ describe("runBrainWatchdogCheck", () => {
       kill,
       pidAlive: () => true,
       processIdentity: MATCHING_IDENTITY,
+      platform: POSIX,
     });
 
     expect(result.action).toBe("healthy");

@@ -136,6 +136,7 @@ const USAGE_PROVIDER_LOGOS = {
   opencode: OpenCodeLogo,
   kimi: KimiLogo,
   muse: MuseToolLogo,
+  antigravity: AntigravityToolLogo,
 } as const;
 
 export function usageProviderLogo(

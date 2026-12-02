@@ -98,9 +98,15 @@ export const ProviderSignInStrip = memo(function ProviderSignInStrip({
   adeCloudPass = false,
   onSignIn,
   onUseFreeModel,
+  secondaryAction,
 }: {
   provider: string;
   machineName: string;
+  /**
+   * A CLI terminal's other way past the sign-in ("Open anyway"): the strip
+   * is the same one chats show, with this one extra button before Sign in.
+   */
+  secondaryAction?: { label: string; onClick: () => void; disabled?: boolean };
   /** The chat runs on the computer in front of the person. */
   runsHere: boolean;
   /** Claude on ADE Cloud: what it needs there is a pass, not a sign-in. */
@@ -139,6 +145,18 @@ export const ProviderSignInStrip = memo(function ProviderSignInStrip({
           <Gift size={11} weight="fill" aria-hidden className="ade-psi-free-mark" />
           <span className="ade-psi-long">Use a free model</span>
           <span className="ade-psi-short">Free model</span>
+        </button>
+      ) : null}
+      {secondaryAction ? (
+        <button
+          type="button"
+          className="kit-btn ade-psi-button"
+          data-size="sm"
+          data-testid="provider-sign-in-secondary"
+          disabled={secondaryAction.disabled}
+          onClick={secondaryAction.onClick}
+        >
+          {secondaryAction.label}
         </button>
       ) : null}
       <button type="button" className="kit-btn ade-psi-button" data-size="sm" onClick={onSignIn}>

@@ -36,10 +36,12 @@ export const SIDE_CHAT_PROVIDERS: readonly AgentChatProvider[] =
  * Providers whose fork can be cut at the last finished turn while the main
  * chat is still working: Claude (`forkSession` up to a message), Codex
  * (`thread/fork` before the running turn), Muse (`session/sideChat`) and Pi
- * (`createBranchedSession` at the last settled entry). The rest open a side
- * chat only between turns.
+ * (`createBranchedSession` at the last settled entry). Copilot cannot fork a
+ * working session, so a side chat opened mid-turn asks Copilot's own quick
+ * questions of the main session instead (`ui.ephemeralQuery`: no tools, and
+ * nothing added to its history). The rest open a side chat only between turns.
  */
-export const SIDE_CHAT_WHILE_BUSY_PROVIDERS = ["claude", "codex", "muse", "pi"] as const;
+export const SIDE_CHAT_WHILE_BUSY_PROVIDERS = ["claude", "codex", "muse", "pi", "copilot"] as const;
 
 export function providerSupportsSideChat(provider: AgentChatProvider | string | null | undefined): boolean {
   return provider != null && (SIDE_CHAT_PROVIDERS as readonly string[]).includes(provider);

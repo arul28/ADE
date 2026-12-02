@@ -305,6 +305,8 @@ describe("authDetector", () => {
   });
 
   it("skips deep Droid auth probes during default detection without stored credentials", async () => {
+    // The home is a real temp folder, so paths must be read the way this OS writes them.
+    setPlatform(originalPlatform);
     tempHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-droid-auth-shallow-"));
     process.env.HOME = tempHomeDir;
     process.env.FACTORY_HOME_OVERRIDE = tempHomeDir;

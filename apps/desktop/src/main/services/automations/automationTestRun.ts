@@ -498,6 +498,7 @@ export function createAutomationTestRuns({
       description: `Throwaway lane for a safe test of "${rule.name}" (${trigger.test?.event ?? "no event"}). Clean up the test run in History to remove it.`,
       branchName,
       ...(startPoint ? { startPoint } : {}),
+      createdBy: { kind: "automation", label: rule.name },
     }, { origin: "automation" });
     trigger.test?.lanes.push({ id: lane.id, name: lane.name });
     // A plain `git push` from the lane goes to a remote that does not exist.

@@ -2,6 +2,7 @@ import type {
   AgentChatClaudePermissionMode,
   AgentChatCodexApprovalPolicy,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatMusePermissionMode,
   AgentChatPermissionMode,
@@ -21,7 +22,10 @@ import {
   sanitizeTrackedCliResumeTargetId,
 } from "../../shared/cliLaunch";
 import { parseCommandLine } from "../../shared/shell";
-import { legacyPermissionModeFromMusePermissionMode } from "../../shared/modelPermissions";
+import {
+  legacyPermissionModeFromDevinPermissionMode,
+  legacyPermissionModeFromMusePermissionMode,
+} from "../../shared/modelPermissions";
 
 const OSC_133_REGEX = /\u001b\]133;([ABCD])(?:;[^\u0007\u001b]*)?(?:\u0007|\u001b\\)/g;
 const RESUME_BACKTICK_REGEX = /`([^`\r\n]*(?:claude|codex|cursor-agent|droid|opencode|pi|qwen|kimi|grok|copilot)\s+[^`\r\n]*(?:--resume|-r|resume|--continue|-c|--session|-s)[^`\r\n]*)`/gi;
@@ -48,6 +52,18 @@ const MUSE_RESUMED_SESSION_REGEX = /\bresumed session ([0-9a-f]{8}-[0-9a-f]{4}-[
  * The status bar is drawn onto the same line after it, so it is not anchored.
  */
 const CURSOR_EXIT_RESUME_HINT_REGEX = /\bTo resume this session:\s+(?:\S*[\\/])?(?:cursor-)?agent(?:-local)?(?:\.(?:exe|cmd|ps1))?\s+--resume(?:=|\s+)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+
+/**
+ * Devin's exit hint (3000.15.14; `devin` off Windows): "devin.exe -r <id>",
+ * the id in bold, then a line break and "resumes this session · devin.exe -r
+ * lists recent sessions". Older builds put it on one line after an em dash.
+ * It is the only place Devin names the session a terminal ran: it takes no id
+ * at launch, and on Windows its lock file is held open while it runs and then
+ * names the child `devin.exe acp` process, not the terminal's. Matched on the
+ * hint's words, at most two line breaks after the id, so the "lists recent
+ * sessions" half is never read as an id. Run on text with ANSI stripped.
+ */
+const DEVIN_EXIT_RESUME_HINT_REGEX = /(?:^|[\s"'`(])(?:\S*[\\/])?devin(?:\.exe)?[^\S\r\n]+(?:-r|--resume)[^\S\r\n]+["']?([A-Za-z0-9][A-Za-z0-9_.:@%+=,/-]*?)["']?[^\S\r\n]*(?:(?:[—–]|-{1,2}(?=\s))[^\S\r\n]*)?(?:(?:\r*\n|\r)[^\S\r\n]*){0,2}(?:(?:[—–]|-{1,2}(?=\s))[^\S\r\n]*)?resumes this session\b/gi;
 
 const RESUME_NATIVE_ACP_COMMAND_LINE_REGEX = /^((?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*(?:qwen|kimi|grok|copilot|agy)\s.+)$/i;
 
@@ -90,10 +106,22 @@ function extractFastMode(command: string): boolean | undefined {
   return undefined;
 }
 
+/**
+ * A launch line as stored is ADE's canonical POSIX rendering on every OS
+ * (`resolveCanonicalCommandLineLaunch`), so its `--settings '{…}'` is read
+ * with POSIX quoting first; a line in this OS's own quoting is read after.
+ */
 function extractClaudeFastMode(command: string): boolean | undefined {
+  const line = stripLeadingEnvAssignments(command);
+  const posix = extractClaudeFastModeFromLine(line, "linux");
+  if (posix !== undefined || process.platform !== "win32") return posix;
+  return extractClaudeFastModeFromLine(line, "win32");
+}
+
+function extractClaudeFastModeFromLine(line: string, platform: "linux" | "win32"): boolean | undefined {
   let parts: string[];
   try {
-    parts = parseCommandLine(stripLeadingEnvAssignments(command));
+    parts = parseCommandLine(line, { platform });
   } catch {
     return undefined;
   }
@@ -183,6 +211,7 @@ function toolFromCommand(raw: string): TerminalToolType | null {
   if (/^grok(?:\s|$)/.test(normalized)) return "grok";
   if (/^copilot(?:\s|$)/.test(normalized)) return "copilot";
   if (/^pi(?:\s|$)/.test(normalized)) return "pi";
+  if (/^devin(?:\s|$)/.test(normalized)) return "devin";
   if (/^agy(?:\s|$)/.test(normalized)) return "antigravity";
   // Muse usually runs as ADE's pinned binary, so its first word is a path.
   const firstWord = normalized.match(/^(?:"[^"]*"|'[^']*'|\S+)/)?.[0] ?? "";
@@ -202,6 +231,7 @@ export function providerFromTool(toolType: TerminalToolType | null | undefined):
   if (toolType === "kimi" || toolType === "kimi-chat") return "kimi";
   if (toolType === "grok" || toolType === "grok-chat") return "grok";
   if (toolType === "copilot" || toolType === "copilot-chat") return "copilot";
+  if (toolType === "devin" || toolType === "devin-chat") return "devin";
   if (toolType === "antigravity" || toolType === "antigravity-chat") return "antigravity";
   return null;
 }
@@ -241,7 +271,8 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
   if (provider === "cursor") {
     if (normalized.includes("--force") || normalized.includes("--yolo")) return "full-auto";
     if (normalized.includes("--mode plan") || normalized.includes("--plan")) return "plan";
-    if (normalized.includes("--mode ask")) return "plan";
+    // Edit launches as `--mode ask` (`permissionModeToCursorFlags`).
+    if (normalized.includes("--mode ask")) return "edit";
     return "default";
   }
 
@@ -258,7 +289,9 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
     if (tools.includes("bash")) return "full-auto";
     if (tools.includes("edit") || tools.includes("write")) return "edit";
     if (tools.length > 0) return "plan";
-    return "default";
+    // No `--tools` allowlist: Pi's own settings decide (`piToolFlags`). Reading
+    // it as `default` would resume the terminal read-only.
+    return "config-toml";
   }
 
   if (provider === "qwen") {
@@ -272,9 +305,12 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
   }
 
   if (provider === "kimi") {
-    if (normalized.includes("--yolo")) return "full-auto";
-    if (normalized.includes("--auto")) return "edit";
-    if (normalized.includes("--plan")) return "plan";
+    // Kimi's `--auto` is its broadest mode (Never Ask) and `--yolo` asks
+    // before dangerous commands (`permissionModeToKimiFlags`). A command line
+    // from before that mapping reads as the mode it really ran.
+    if (/(?:^|\s)--auto(?:\s|$)/.test(normalized)) return "full-auto";
+    if (/(?:^|\s)(?:--yolo|-y|--yes|--auto-approve)(?:\s|$)/.test(normalized)) return "auto";
+    if (/(?:^|\s)--plan(?:\s|$)/.test(normalized)) return "plan";
     return "default";
   }
 
@@ -297,8 +333,15 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
     return "default";
   }
 
+  if (provider === "devin") {
+    return legacyPermissionModeFromDevinPermissionMode(extractDevinPermissionMode(command));
+  }
+
   if (provider === "copilot") {
-    if (normalized.includes("--allow-all-tools")) return "full-auto";
+    // Full access launches as `--allow-all` (alias `--yolo`); lines from
+    // before 1.0.117 carry `--allow-all-tools`. `--allow-all-paths` and
+    // `--allow-all-urls` alone are not full access.
+    if (/(?:^|\s)(?:--allow-all|--allow-all-tools|--yolo)(?:\s|=|$)/.test(normalized)) return "full-auto";
     if (normalized.includes("--deny-tool=write") && normalized.includes("--deny-tool=shell")) return "plan";
     if (normalized.includes("--allow-tool=write")) return "edit";
     return "default";
@@ -332,6 +375,21 @@ function extractMusePermissionMode(command: string): AgentChatMusePermissionMode
   return undefined;
 }
 
+/**
+ * The Devin mode a launch line sets: Ask and Plan are an `/ask` or `/plan`
+ * first message after `--` (`devinFirstMessageForMode`), the rest Devin's own
+ * `--permission-mode` value (`dangerous` is Bypass).
+ */
+function extractDevinPermissionMode(command: string): AgentChatDevinPermissionMode | undefined {
+  const normalized = command.toLowerCase();
+  const firstMessageMode = normalized.match(/(?:^|\s)--\s+(?:\$?['"])?\/(ask|plan)(?=\\n|\n|['"\s]|$)/)?.[1];
+  if (firstMessageMode === "ask" || firstMessageMode === "plan") return firstMessageMode;
+  const flag = extractCliFlagValue(normalized, "--permission-mode");
+  if (flag === "dangerous" || flag === "bypass") return "bypass";
+  if (flag === "normal" || flag === "accept-edits" || flag === "smart") return flag;
+  return undefined;
+}
+
 export function parseTrackedCliLaunchConfig(
   startupCommand: string,
   toolType: TerminalToolType | null | undefined,
@@ -346,6 +404,7 @@ export function parseTrackedCliLaunchConfig(
     ? droidNativePermissionModeFromSettings(droidSettings)
     : null;
   const musePermissionMode = provider === "muse" ? extractMusePermissionMode(normalized) ?? null : null;
+  const devinPermissionMode = provider === "devin" ? extractDevinPermissionMode(normalized) ?? null : null;
   const permissionMode = droidPermissionModeFromSettings(droidSettings)
     ?? extractTrackedCliPermissionMode(normalized, provider);
   const openCodeIntent = provider === "opencode" ? readOpenCodeLaunchIntent(normalized) : null;
@@ -353,7 +412,9 @@ export function parseTrackedCliLaunchConfig(
     ?? droidSpecStringSetting(droidSettings, "specModeModel")
     ?? openCodeIntent?.model
     ?? extractCliFlagValue(normalized, "--model")
-    ?? (provider === "qwen" || provider === "kimi" || provider === "grok"
+    // `-m` is the short `--model` for these CLIs (Codex and OpenCode too), so
+    // a launch that used it records its model as well.
+    ?? (provider === "qwen" || provider === "kimi" || provider === "grok" || provider === "codex" || provider === "opencode"
       ? extractCliFlagValue(normalized, "-m")
       : null);
   const reasoningEffort = droidStringSetting(droidSettings, "reasoningEffort")
@@ -414,6 +475,7 @@ export function parseTrackedCliLaunchConfig(
     ...(permissionMode ? { permissionMode } : {}),
     ...(droidPermissionMode ? { droidPermissionMode } : {}),
     ...(musePermissionMode ? { musePermissionMode } : {}),
+    ...(devinPermissionMode ? { devinPermissionMode } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
@@ -593,6 +655,28 @@ function parseProviderResumeTarget(provider: TerminalResumeProvider, command: st
     return parts.some((part, index) => index > 0 && (part === "-c" || part === "--continue")) ? null : undefined;
   }
 
+  if (provider === "devin") {
+    let parts: string[];
+    try {
+      parts = parseCommandLine(command);
+    } catch {
+      return undefined;
+    }
+    if (!isProviderBinaryCommand(parts[0], "devin")) return undefined;
+    // `--resume <id>` / `-r <id>` names one session; `--continue` / `-c` is
+    // the latest one here. Nothing after `--` is a flag (the first message).
+    const separator = parts.indexOf("--");
+    const flags = separator > 0 ? parts.slice(1, separator) : parts.slice(1);
+    const resumeIndex = flags.findIndex((part) => part === "--resume" || part === "-r" || part.startsWith("--resume="));
+    if (resumeIndex >= 0) {
+      const selector = flags[resumeIndex]!;
+      const raw = selector.startsWith("--resume=") ? selector.slice("--resume=".length) : flags[resumeIndex + 1];
+      if (!raw || raw.startsWith("-")) return null;
+      return sanitizeResumeTargetId(raw) ?? undefined;
+    }
+    return flags.some((part) => part === "-c" || part === "--continue") ? null : undefined;
+  }
+
   if (provider === "kimi") {
     let parts: string[];
     try {
@@ -732,6 +816,10 @@ export function extractResumeCommandFromOutput(
   const cleaned = stripAnsiCodes(text);
   const candidates = [
     ...Array.from(cleaned.matchAll(RESUME_BACKTICK_REGEX)).map((m) => m[1] ?? ""),
+    // Devin's hint spans two lines, so it is read before the per-line split.
+    ...(cleaned.includes("resumes this session")
+      ? Array.from(cleaned.matchAll(DEVIN_EXIT_RESUME_HINT_REGEX)).map((m) => `devin --resume ${m[1] ?? ""}`)
+      : []),
     ...cleaned
       .split(/\r?\n/)
       .flatMap((line) => {
@@ -764,10 +852,17 @@ export function extractResumeCommandFromOutput(
 }
 
 // The agent-state OSC that agent CLIs emit on every change, e.g. Codex 0.167:
-// `ESC ] 7501 ; state=idle:app=codex ST`. Values seen: working, idle, done.
-const OSC_7501_STATE_REGEX = /\x1b\]7501;state=([A-Za-z_-]+)[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// `ESC ] 7501 ; state=idle:app=codex ST`. Values seen: working, idle, done,
+// blocked, error, clear. Pairs after `state` are `key=value` joined by `:`
+// (`kind=permission`, `app=muse`, `id=<child>`, `msg=…`).
+const OSC_7501_STATE_REGEX = /\x1b\]7501;state=([A-Za-z_-]+)([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+// The support probe a CLI sends before it reports (`ESC ] 7501 ; ? ST`).
+const OSC_7501_QUERY_REGEX = /\x1b\]7501;\?[^\x07\x1b]*(?:\x07|\x1b\\)/;
 const OSC_7501_PREFIX = "\x1b]7501;";
 const OSC_7501_CARRY_CHARS = 160;
+
+/** One main-agent OSC 7501 report: its state and, for `blocked`, what it waits on. */
+export type AgentCliStateReport = { state: string; kind: string | null };
 
 /**
  * The agent-state reports in `carry + chunk`, oldest first (`state` is the
@@ -776,29 +871,43 @@ const OSC_7501_CARRY_CHARS = 160;
  * still read and a finished one is not. Every report is returned because one
  * chunk can hold a whole turn (`working` then `done`), and reading only the
  * last would lose the turn.
+ *
+ * A report with an `id` pair is a child agent's (Kimi, Muse and Grok report
+ * each subagent beside the main agent), so it is left out: a subagent that
+ * finishes does not end the main turn. `queried` is true when the chunk holds
+ * the CLI's support probe.
  */
 export function agentCliStateFromChunk(
   carry: string,
   chunk: string,
-): { state: string | null; states: string[]; carry: string } {
+): { state: string | null; states: string[]; reports: AgentCliStateReport[]; queried: boolean; carry: string } {
   const text = carry + chunk;
   const states: string[] = [];
+  const reports: AgentCliStateReport[] = [];
   let consumedTo = 0;
   for (const match of text.matchAll(OSC_7501_STATE_REGEX)) {
-    const reported = (match[1] ?? "").toLowerCase();
-    if (reported) states.push(reported);
     consumedTo = (match.index ?? 0) + match[0].length;
+    const reported = (match[1] ?? "").toLowerCase();
+    const pairs = new Map<string, string>();
+    for (const pair of (match[2] ?? "").split(":")) {
+      const eq = pair.indexOf("=");
+      if (eq > 0) pairs.set(pair.slice(0, eq).toLowerCase(), pair.slice(eq + 1));
+    }
+    if (!reported || pairs.has("id")) continue;
+    states.push(reported);
+    reports.push({ state: reported, kind: pairs.get("kind")?.toLowerCase() || null });
   }
   const state = states[states.length - 1] ?? null;
+  const queried = OSC_7501_QUERY_REGEX.test(text);
   const open = text.lastIndexOf(OSC_7501_PREFIX);
   if (open >= consumedTo && open >= 0) {
     const rest = text.slice(open);
-    return { state, states, carry: rest.length <= OSC_7501_CARRY_CHARS && !/[\x07]|\x1b\\/.test(rest) ? rest : "" };
+    return { state, states, reports, queried, carry: rest.length <= OSC_7501_CARRY_CHARS && !/[\x07]|\x1b\\/.test(rest) ? rest : "" };
   }
   for (let len = Math.min(OSC_7501_PREFIX.length - 1, text.length); len > 0; len -= 1) {
-    if (text.endsWith(OSC_7501_PREFIX.slice(0, len))) return { state, states, carry: text.slice(-len) };
+    if (text.endsWith(OSC_7501_PREFIX.slice(0, len))) return { state, states, reports, queried, carry: text.slice(-len) };
   }
-  return { state, states, carry: "" };
+  return { state, states, reports, queried, carry: "" };
 }
 
 export function runtimeStateFromOsc133Chunk(

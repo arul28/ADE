@@ -5,15 +5,17 @@ import type {
   ProjectConfigFile,
 } from "../../../shared/types";
 import { ADE_OPENCODE_LAUNCH_ENV, readOpenCodeLaunchIntent } from "../../../shared/cliLaunch";
+import type { OpenCodeMcpServerConfig } from "../../../shared/callerMcpServers";
 import { decodeOpenCodeRegistryId, getModelById, resolveOpenCodeFastEffortSelection } from "../../../shared/modelRegistry";
 import { commandArrayToLine, parseCommandLine } from "../../../shared/shell";
 import type { Logger } from "../logging/logger";
 import { buildCodingAgentSystemPrompt } from "../ai/tools/systemPrompt";
-import { adePromptAgentSkillRoots } from "../skills/agentSkillRuntimeService";
+import { adePromptAgentSkillRoots, existingAgentSkillRoots } from "../skills/agentSkillRuntimeService";
 import {
   adeOpenCodeMode,
   buildOpenCodeConfig,
   openCodeAgentFor,
+  openCodeProfileFor,
   openCodeSessionRulesFor,
   resolveOpenCodeModelRef,
   sharedOpenCodeProfileFor,
@@ -201,12 +203,22 @@ function parseOpenCodeCommandLine(startupCommand: string): { command: string; ar
  * The terminal's model and effort as an OpenCode model reference. A registry
  * model resolves its effort variant exactly as a chat does; a bare
  * `provider/model` the registry does not know sends the effort as its variant.
+ * A `provider/model` the registry knows as an alias of another model is
+ * OpenCode's own name and is sent as typed: the registry's alias table moves
+ * retired ids to their successors (Haiku 4.5 to Haiku 5.5), which this
+ * OpenCode's catalog may not list, and the person asked for that model.
  */
 function modelRefFor(model: string | null | undefined, reasoningEffort: string | null | undefined): OpenCodeModelRef | null {
   const trimmed = model?.trim();
   if (!trimmed) return null;
   const effort = reasoningEffort?.trim() || null;
-  const descriptor = getModelById(trimmed);
+  const found = getModelById(trimmed);
+  const aliasOfAnotherModel = found != null
+    && trimmed.includes("/")
+    && !decodeOpenCodeRegistryId(trimmed)
+    // `<id>-api` is ADE's own name for the same model, not OpenCode's.
+    && found.id.toLowerCase() !== trimmed.toLowerCase().replace(/-api$/, "");
+  const descriptor = aliasOfAnotherModel ? undefined : found;
   if (descriptor) {
     const base = resolveOpenCodeModelRef(descriptor);
     const selection = resolveOpenCodeFastEffortSelection(descriptor, { fastMode: false, reasoningEffort: effort });
@@ -254,6 +266,13 @@ export async function attachOpenCodeTerminal(args: {
   reasoningEffort: string | null;
   sessionActivityGuidance: string | null;
   projectConfig: ProjectConfigFile | EffectiveProjectConfig;
+  /**
+   * The MCP registry's servers for this terminal (`openCodeTerminalMcpServers`).
+   * OpenCode's MCP set is per server, so a terminal with servers attaches to
+   * the server profile keyed by exactly this set, as a chat with its own
+   * servers does (`openCodeProfileFor`); the shared server keeps its tools.
+   */
+  mcpServers?: Record<string, OpenCodeMcpServerConfig> | null;
   ownerId: string;
   logger: Logger;
 }): Promise<OpenCodeTerminalAttachment | null> {
@@ -285,11 +304,18 @@ export async function attachOpenCodeTerminal(args: {
   const { selector, rest } = splitOpenCodeArgs(direct?.args ?? line!.args);
   const lineRest = direct && line ? splitOpenCodeArgs(line.args).rest : rest;
 
+  const mcpServers = args.mcpServers && Object.keys(args.mcpServers).length ? args.mcpServers : undefined;
   const lease = await acquireOpenCodeServer({
-    profile: sharedOpenCodeProfileFor(args.projectConfig),
+    profile: mcpServers
+      ? openCodeProfileFor({ projectConfig: args.projectConfig, mcpServers })
+      : sharedOpenCodeProfileFor(args.projectConfig),
     config: buildOpenCodeConfig({
       projectConfig: args.projectConfig,
       discoveredLocalModels: lastOpenCodeDiscoveredLocalModels(),
+      // OpenCode's own `skills` key, as a lane chat's config has it: a server
+      // a terminal starts first still loads DAEX's skills natively.
+      agentSkillRoots: existingAgentSkillRoots(args.env),
+      ...(mcpServers ? { mcpServers } : {}),
     }),
     // A running server keeps the chats' config; this one only seeds a new server.
     configMode: "if-starting",

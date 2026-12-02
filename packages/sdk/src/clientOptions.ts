@@ -226,8 +226,9 @@ export type ThreadOpenOptions = {
   /**
    * MCP servers to attach to this thread.
    *
-   * Refused outright by providers with no MCP surface (Pi), so a thread never
-   * opens silently tool-less. Read {@link DaexThread.mcpCapability} afterwards
+   * A server whose transport the provider has no client for (SSE on Codex,
+   * Pi, Muse and Antigravity) is refused outright, so a thread never opens
+   * silently without it. Read {@link DaexThread.mcpCapability} afterwards
    * for what the provider actually delivered.
    *
    * Supplying servers also turns on strict mode unless you set
@@ -263,10 +264,16 @@ export type ThreadOpenOptions = {
    * | cursor   | best-effort | user-layer servers                             |
    * | droid    | best-effort | tools appearing only after the first sweep     |
    * | opencode | best-effort | the global OpenCode config dir (for auth)      |
-   * | pi       | unsupported | n/a — no MCP surface at all                    |
+   * | muse     | best-effort | ~/.config/muse and a trusted `.mcp.json`       |
+   * | copilot  | best-effort | its built-in servers (GitHub's), and a server added after the thread opened |
+   * | kimi     | best-effort | servers in Kimi's own mcp.json                 |
+   * | antigravity | best-effort | its mcp_config.json; no SSE, and a web server that needs a header or a key in its URL is left out |
+   * | pi       | best-effort | servers a person's own Pi extension registers (no SSE transport) |
+   * | qwen, grok, devin | best-effort | servers in the agent's own MCP config; Devin Cloud gets none |
    *
    * That table is a summary of DAEX's own `CALLER_MCP_SUPPORT` table in
-   * `apps/desktop/src/shared/callerMcpServers.ts`, which is where each level,
+   * `apps/desktop/src/shared/callerMcpServers.ts` (a view of each provider
+   * profile's `chat.mcp` row in `shared/providerCapabilities.ts`), which is where each level,
    * mechanism and residual is decided; this doc comment restates it and must be
    * updated when a row there changes.
    *

@@ -133,6 +133,21 @@ export function formatClaudePlan(value: unknown): string | undefined {
 }
 
 /**
+ * The plan name Claude Code itself shows. Claude Code reads the account's
+ * `planDisplayName` (from Anthropic's profile, saved in `.claude.json`'s
+ * `oauthAccount`) and shows it as `Claude <name>`, so a tier Anthropic renames
+ * ("Ultra") reads the same here as in Claude Code. Only the slug mapping
+ * (`formatClaudePlan`) is used when no name was saved.
+ */
+export function claudePlanDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  // A display name, not a sentence: Claude Code also validates it before use.
+  if (!trimmed || trimmed.length > 40 || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  return /^claude\b/i.test(trimmed) ? trimmed : `Claude ${trimmed}`;
+}
+
+/**
  * A provider config that EXISTS but could not be read or parsed.
  *
  * The distinction matters downstream: an absent config is the authoritative
@@ -237,9 +252,8 @@ export async function readClaudeAccount(
       ?? normalizeEmail(parsed.oauthAccountEmail);
     // Only subscription *tier* fields: `billingType` says "stripe_subscription",
     // which is a payment rail, not a plan the user would recognise.
-    const plan = formatClaudePlan(
-      account?.subscriptionType ?? account?.subscription_type ?? account?.rateLimitTier,
-    );
+    const plan = claudePlanDisplayName(account?.planDisplayName)
+      ?? formatClaudePlan(account?.subscriptionType ?? account?.subscription_type ?? account?.rateLimitTier);
     if (email || plan) {
       return {
         ...(email ? { email } : {}),

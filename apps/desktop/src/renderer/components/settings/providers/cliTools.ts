@@ -70,6 +70,10 @@ export function buildCliMessage(
   connection: AiProviderConnectionStatus | null | undefined,
 ): string {
   // The status read sees the saved sign-in; it does not ask the provider.
+  // A read that could not tell says so, as the pill does ("Unknown").
+  if (connection?.runtimeAvailable && connection.signInState === "unknown") {
+    return "Can't tell from this machine's files whether you're signed in. Re-check asks the provider itself.";
+  }
   if (connection?.runtimeAvailable) {
     return "Signed in.";
   }
