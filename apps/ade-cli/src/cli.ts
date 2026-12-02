@@ -12037,15 +12037,14 @@ function buildTerminalPlan(args: string[]): CliPlan {
       label: "terminal actions",
       steps: [listActionsStep("actions", "terminal")],
     };
-  const chatSessionId = () =>
+  const explicitChatSessionId = () =>
     readValue(args, [
       "--chat-session",
       "--chat-session-id",
       "--session",
       "--session-id",
-    ]) ??
-    process.env.ADE_CHAT_SESSION_ID ??
-    null;
+    ]);
+  const chatSessionId = () => explicitChatSessionId() ?? process.env.ADE_CHAT_SESSION_ID ?? null;
   if (sub === "list" || sub === "ls") {
     return {
       kind: "execute",
@@ -12135,10 +12134,15 @@ function buildTerminalPlan(args: string[]): CliPlan {
   if (sub === "write" || sub === "send" || sub === "input") {
     const terminal = readValue(args, ["--terminal", "--terminal-id"]);
     const ptyId = readValue(args, ["--pty", "--pty-id"]);
-    const chat = chatSessionId();
-    // A positional id names the terminal even from an agent's shell, where
-    // the chat comes from ADE_CHAT_SESSION_ID: a named terminal wins on the server.
-    const { data, submit, target: positionalTarget } = readTerminalWriteData(args, { takeTarget: !terminal && !ptyId });
+    const explicitChat = explicitChatSessionId();
+    const chat = explicitChat ?? process.env.ADE_CHAT_SESSION_ID ?? null;
+    // A positional word is the terminal id unless a flag already names the
+    // target: --terminal, --pty, or an explicit --chat-session (its words are
+    // the text). The chat an agent's shell inherits (ADE_CHAT_SESSION_ID) is
+    // only a fallback, so a positional id still wins there.
+    const { data, submit, target: positionalTarget } = readTerminalWriteData(args, {
+      takeTarget: !terminal && !ptyId && !explicitChat,
+    });
     const target = terminal ?? positionalTarget;
     return {
       kind: "execute",
