@@ -57,6 +57,7 @@ import { getMuseBinaryStatus, startMuseBinaryFetch } from "../ai/museExecutable"
 import { MUSE_CREDENTIAL_PROVIDER } from "../ai/museAuth";
 import { ANTIGRAVITY_AGENT_PLATFORM_KEY_CREDENTIAL, ANTIGRAVITY_GEMINI_KEY_CREDENTIAL } from "../ai/antigravityAuth";
 import { pinnedToolsForLaunch } from "../ai/pinnedProviderTools";
+import { listStoredProviders } from "../ai/apiKeyStore";
 import { noteProviderModelsChanged, onProviderLoginChanged } from "../ai/providerLoginChanged";
 import { prefetchPolicy, selectDemandedAgentTools, type AgentToolDemand } from "./agentToolDemand";
 import { MODEL_CATALOG_REFRESH_PROVIDERS } from "../../../shared/types/chat";
@@ -101,7 +102,20 @@ export type AgentToolSignInFetchDeps = {
   needsFetch?: (tool: string, retryFailed: boolean) => boolean;
   /** Start (or join) the download; never awaited. */
   start?: (tool: string) => void;
+  /** True when a key saved in DAEX is a sign-in to `provider`'s own agent (`SAVED_KEY_AGENT_PROVIDERS`). */
+  hasSavedAgentKey?: (provider: string) => boolean;
 };
+
+/** A key saved in DAEX that `provider`'s own agent reads (Muse, Devin, Antigravity). */
+function defaultHasSavedAgentKey(provider: string): boolean {
+  try {
+    const stored = new Set(listStoredProviders().map((name) => name.trim().toLowerCase()));
+    return Object.entries(SAVED_KEY_AGENT_PROVIDERS).some(([key, agent]) => agent === provider && stored.has(key));
+  } catch {
+    // No key store in this process (or not open yet): no saved key to count.
+    return false;
+  }
+}
 
 export type AgentToolSignInFetch = {
   request(request: SignInFetchRequest): void;
@@ -163,6 +177,7 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
   const toolsForProvider = (provider: string) => pinnedToolsForLaunch("chat", provider);
   const needsFetch = deps.needsFetch ?? defaultNeedsFetch;
   const start = deps.start ?? defaultStart;
+  const hasSavedAgentKey = deps.hasSavedAgentKey ?? defaultHasSavedAgentKey;
   const selectDemand = (tools: readonly string[], env: NodeJS.ProcessEnv, options?: { signals?: boolean }): AgentToolDemand =>
     deps.selectDemand
       ? deps.selectDemand(tools, options)
@@ -292,9 +307,12 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
       // Only the asked provider's tools: OpenCode alone reads as wanted
       // (its free models need no sign-in), the rest by their own signs.
       const demanded = new Set(selectDemand(candidates, env, { signals: true }).fetch);
+      // A key saved in DAEX is a sign the disk and PATH scan cannot see: the
+      // agent reads it from DAEX when it starts (a Devin key with no Devin login).
+      const keyed = hasSavedAgentKey(MODELS_TOOL_PROVIDER[id] ?? id);
       const started: string[] = [];
       for (const tool of candidates) {
-        if (!demanded.has(tool)) {
+        if (!keyed && !demanded.has(tool)) {
           noSignAt.set(tool, { at: now, provider: id, kind: options?.kind ?? "chat" });
           continue;
         }
