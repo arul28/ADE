@@ -23488,6 +23488,12 @@ final class ADETests: XCTestCase {
     let presentation = WorkActivityIndicator.derivePresentation(from: transcript)
     XCTAssertEqual(presentation?.label, "Grepping")
     XCTAssertEqual(presentation?.detail, "apps/ios")
+    XCTAssertEqual(presentation?.kind, .searching)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "search_replace"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "ApplyPatch"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "Create"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "SpawnAgent"), .subagent)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "spawn_worker"), .subagent)
   }
 
   func testWorkActivityIndicatorFallsBackToWorkingForActiveStatus() {

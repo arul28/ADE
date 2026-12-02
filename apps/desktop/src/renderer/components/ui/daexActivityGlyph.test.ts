@@ -82,6 +82,21 @@ describe("resolveWorkingIndicatorKind", () => {
     expect(
       resolveWorkingIndicatorKind("tool_calling", [makeToolEntry({ toolName: "invoke_subagent" })]),
     ).toBe("subagent");
+    expect(
+      resolveWorkingIndicatorKind("tool_calling", [makeToolEntry({ toolName: "SpawnAgent" })]),
+    ).toBe("subagent");
+    expect(
+      resolveWorkingIndicatorKind("tool_calling", [makeToolEntry({ toolName: "spawn_worker" })]),
+    ).toBe("subagent");
+    expect(
+      resolveWorkingIndicatorKind("tool_calling", [makeToolEntry({ toolName: "ApplyPatch" })]),
+    ).toBe("editing");
+    expect(
+      resolveWorkingIndicatorKind("tool_calling", [makeToolEntry({ toolName: "search_replace" })]),
+    ).toBe("editing");
+    expect(
+      resolveWorkingIndicatorKind("tool_calling", [makeToolEntry({ toolName: "Create" })]),
+    ).toBe("editing");
     // Completed entries do not override the fallback.
     expect(
       resolveWorkingIndicatorKind("working", [makeToolEntry({ toolName: "grep_search", status: "completed" })]),
