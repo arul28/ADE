@@ -12,6 +12,7 @@ pinned CLI when a pin moves.
 |---|---|
 | `apps/desktop/src/main/services/chat/acpHost/acpConnection.ts` | Spawn, process-tree kill, NDJSON JSON-RPC over stdio (stdout decoded across chunks; last unterminated line handled on exit). |
 | `…/acpHost/acpSession.ts`, `acpSessionPool.ts` | Session lifecycle; pooling keyed `{provider, cwd, env}` with idle TTL and a generation counter. |
+| `…/acpHost/acpMidTurn.ts` | A message sent into a running turn, in the dialect's style (`prompt`, `ext`, `drain`); a `prompt`-style steer holds the turn open until it answers. |
 | `…/acpHost/acpEventTranslator.ts` | `session/update` → `AgentChatEvent`. |
 | `…/acpHost/acpPermissionBridge.ts` | `session/request_permission` → DAEX approval cards. |
 | `…/acpHost/acpRuntimeCoordinator.ts` | Mode/model/effort after every session entry. |
