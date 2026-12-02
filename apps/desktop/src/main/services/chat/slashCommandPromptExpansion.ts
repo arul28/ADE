@@ -3,6 +3,7 @@ import { BUNDLED_AGENT_SKILL_PLUGIN, bundledAgentSkillNamed } from "../../../sha
 import { resolveClaudeSlashCommandInvocation } from "./claudeSlashCommandDiscovery";
 import { resolveCodexSlashCommandInvocation } from "./codexSlashCommandDiscovery";
 import { resolveCursorSlashCommandInvocation } from "./cursorSlashCommandDiscovery";
+import { resolveOpenCodeSlashCommandInvocation } from "./opencodeSlashCommandDiscovery";
 
 export type SlashCommandExpansionContext = {
   provider: AgentChatProvider;
@@ -87,6 +88,12 @@ export function resolveProviderSlashCommandPrompt(
         ?? null;
     case "cursor":
       return resolveCursorSlashCommandInvocation(context.cwd, context.trimmedInput)?.promptText
+        ?? adePrompt();
+    case "opencode":
+      // OpenCode's own `.opencode` command and skill files, before OpenCode
+      // has listed them (a first turn) or where the text reaches the model as
+      // text (a steer). A command or skill it lists goes natively instead.
+      return resolveOpenCodeSlashCommandInvocation(context.cwd, context.trimmedInput, { env: context.env })?.promptText
         ?? adePrompt();
     default:
       return adePrompt();

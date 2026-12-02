@@ -51,14 +51,14 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/draftService.ts`, `draftDelivery.ts`, `draftScheduler.ts` | Drafts and scheduled sends ([doc](drafts-and-scheduled-send.md)). |
 | `main/services/chat/sessionNaming.ts`, `sessionMetadataService.ts`, `selfHostedModel.ts` | Titles, lane names, status lines; no automatic call on a self-hosted model. |
 | `main/services/chat/chatMentionService.ts`, `shared/chatMentions.ts`, `shared/chips.ts` | `@` mentions and chips. |
-| `main/services/chat/slashCommandPromptExpansion.ts`, `markdownSlashCommandDiscovery.ts`, `claudeSlashCommandDiscovery.ts`, `cursorSlashCommandDiscovery.ts` | Slash command discovery and the one pre-expansion path. |
+| `main/services/chat/slashCommandPromptExpansion.ts`, `markdownSlashCommandDiscovery.ts`, `claudeSlashCommandDiscovery.ts`, `cursorSlashCommandDiscovery.ts`, `opencodeSlashCommandDiscovery.ts` | Slash command discovery and the one pre-expansion path. |
 | `shared/mcpRegistry.ts`, `main/services/chat/mcpRegistryLaunch.ts`, `shared/callerMcpServers.ts` | The MCP registry; caller-injected MCP and per-provider support. |
 | `shared/mcpApp.ts`, `main/services/chat/mcpAppHost.ts`, `mcpAppGrants.ts`, `mcpAppStore.ts`, `renderer/components/chat/McpAppFrame.tsx` | MCP Apps. |
 | `shared/chatScene*.ts`, `shared/scene*.ts`, `renderer/components/chat/SceneFrame.tsx`, `main/services/scenes/*` | Scenes (agent-drawn UI) and their stills and previews. |
 | `shared/claudePluginUi.ts`, `main/services/chat/claudePluginUiService.ts` | Claude mod UI for plugins. |
 | `main/services/chat/piSdkUiBridge.ts`, `piSdkEventMapper.ts` | Pi UI bridge (`ask_user`, extensions). |
 | `main/services/chat/externalChatHistoryImport.ts` | Import of external Claude and Codex chats. |
-| `main/services/chat/chatTranscriptEntries.ts`, `chatTranscriptHistoryPager.ts`, `chatTextBatching.ts`, `shared/chatEventCompaction.ts` | Transcript text, paging, batching, compaction ([transcript doc](transcript-and-turns.md)). |
+| `main/services/chat/chatTranscriptEntries.ts`, `chatTranscriptHistoryPager.ts`, `chatTextBatching.ts`, `shared/chatEventCompaction.ts`, `shared/markdownUnclosedCode.ts` | Transcript text, paging, batching, compaction, mid-code-span boundary detection ([transcript doc](transcript-and-turns.md)). |
 | `main/services/chat/runtimeEvents.ts`, `contextCompactionEmitter.ts`, `turnDiffSummary.ts`, `turnFileDiff.ts` | Canonical events, compaction events, turn diffs. |
 | `main/services/chat/pendingInputRecovery.ts`, `shared/pendingInputRequest.ts`, `sessionApprovalGrants.ts`, `codexMcpElicitation.ts` | Pending input after restart, untyped reader, session grants, MCP elicitations. |
 | `main/services/chat/turnEndQuestionCheck.ts`, `turnEndAsk.ts`, `awaitingOwnWorkTracker.ts`, `statusLineStaleCheck.ts`, `settleNudgeSweep.ts` | Jev checks on chats. |

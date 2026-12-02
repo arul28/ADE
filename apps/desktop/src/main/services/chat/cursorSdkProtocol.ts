@@ -1,5 +1,5 @@
-import { BRAND } from "../../../shared/brand";
 import { isSandboxUnsupportedFailureText, type ChatErrorPresentation } from "../../../shared/chatErrorPresentation";
+import { isCursorSdkInlineMcpBlockedText } from "./cursorSdkInlineMcpPolicy";
 
 export type CursorSdkChatMode = "agent" | "ask" | "plan";
 export type CursorSdkApprovalPolicy = "on-request" | "read-only" | "never";
@@ -147,6 +147,12 @@ export type CursorSdkWorkerInit = {
   agentId?: string | null;
   agentName?: string | null;
   policy: CursorSdkPermissionPolicy;
+  /**
+   * Inline MCP servers (the CTO lease, caller-injected servers). The worker
+   * sends them with each local send, never on the agent: Cursor checks an
+   * agent's own servers against the team MCP policy on every run, even when a
+   * send replaces them, so a server left on the agent could never be dropped.
+   */
   mcpServers?: Record<string, unknown>;
   /**
    * Extra Cursor workspace roots (`LocalAgentOptions.dirs`) that carry ADE's
@@ -357,6 +363,12 @@ export type CursorSdkSendPrompt = {
    * closes the previous agent before it creates the replacement.
    */
   resetConversation?: boolean;
+  /**
+   * Inline MCP servers this chat already learned its Cursor team policy
+   * blocks. The worker leaves them out up front, so a new worker for the same
+   * chat does not fail a start on them again.
+   */
+  skipInlineMcpServers?: string[];
 };
 
 export type CursorSdkCloudRepoOverride = {
@@ -816,35 +828,17 @@ export function isCursorSdkBusyErrorText(text: string | null | undefined): boole
     || lower.includes("already running another task");
 }
 
-/**
- * `@cursor/sdk` 1.5+ fails the local agent with `InlineMcpServersBlockedError`
- * when the Cursor team's MCP policy refuses a server passed in `mcpServers`,
- * which is how ADE hands Cursor its own tools. The text is
- * "Inline mcpServers were rejected by team MCP policy and were not started:
- * <name> (<reason>): <message>".
- */
-export function isCursorSdkInlineMcpBlockedText(...texts: Array<string | null | undefined>): boolean {
-  const joined = texts.filter(Boolean).join("\n").toLowerCase();
-  return joined.includes("inlinemcpserversblockederror")
-    || joined.includes("inline mcpservers were rejected by team mcp policy");
-}
-
-/** Card for a chat Cursor refused to start because team policy blocked ADE's tools. */
-export function presentCursorSdkInlineMcpBlocked(args: {
-  message?: string | null;
-  detail?: string | null;
-}): ChatErrorPresentation {
-  const technical = [args.message, args.detail]
-    .map((line) => line?.trim())
-    .filter((line, index, all): line is string => Boolean(line) && all.indexOf(line) === index)
-    .join("\n");
-  return {
-    title: `Cursor blocked ${BRAND.NAME}'s tools`,
-    body: `Your Cursor team's MCP policy blocked the tools ${BRAND.NAME} gives this chat, so Cursor did not start it.`,
-    nextAction: "Ask a Cursor team admin to allow these MCP servers, or use another provider for this chat.",
-    ...(technical ? { technicalDetail: technical } : {}),
-  };
-}
+export {
+  CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
+  type CursorSdkInlineMcpOmittedWireEvent,
+  cursorInlineMcpOmittedNotice,
+  cursorSdkOmittedInlineMcpPromptNote,
+  isCursorSdkInlineMcpBlockedText,
+  presentCursorSdkInlineMcpBlocked,
+  readCursorSdkBlockedInlineMcpServers,
+  sendCursorSdkSkippingBlockedInlineMcp,
+  withoutCursorSdkInlineMcpServers,
+} from "./cursorSdkInlineMcpPolicy";
 
 export function classifyCursorSdkErrorText(
   ...texts: Array<string | null | undefined>

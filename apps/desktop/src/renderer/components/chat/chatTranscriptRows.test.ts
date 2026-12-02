@@ -4239,6 +4239,36 @@ describe("subagent one-card rendering", () => {
     });
   });
 
+  it("turns a Codex opening bubble into the unprocessed message a Stop gave back, and nothing older", () => {
+    const userRows = (events: Parameters<typeof env>[1][]) => collapseChatTranscriptEvents(
+      events.map((event, index) => env(`2026-06-01T09:00:0${index}.000Z`, event)),
+    ).flatMap((row) => row.event.type === "user_message" ? [row.event] : []);
+    const restored = { type: "user_message", text: "Open the turn.", turnId: "turn-1", steerId: "turn-1", deliveryState: "unprocessed" } as const;
+
+    // Codex wrote the bubble before the turn had an id; a steer sent during
+    // the turn sits between it and the message the Stop gave back.
+    expect(userRows([
+      { type: "user_message", text: "Open the turn." },
+      { type: "status", turnStatus: "started", turnId: "turn-1" },
+      { type: "user_message", text: "And this.", steerId: "steer-1", turnId: "turn-1", deliveryState: "unprocessed" },
+      restored,
+      { type: "done", turnId: "turn-1", status: "interrupted", model: "gpt-5.5" },
+    ])).toEqual([
+      expect.objectContaining({ text: "Open the turn.", steerId: "turn-1", turnId: "turn-1", deliveryState: "unprocessed" }),
+      expect.objectContaining({ text: "And this.", steerId: "steer-1" }),
+    ]);
+
+    // Other words, or a bubble from a turn that already ended, stay as they were.
+    for (const before of [
+      [{ type: "user_message", text: "Something else." }],
+      [{ type: "user_message", text: "Open the turn." }, { type: "done", turnId: "turn-0", status: "completed", model: "gpt-5.5" }],
+    ] as Parameters<typeof env>[1][][]) {
+      const rows = userRows([...before, restored]);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.steerId).toBeUndefined();
+    }
+  });
+
   it("preserves the actual provider-neutral recovery action", () => {
     const rows = collapseChatTranscriptEvents([
       env("2026-06-01T09:00:00.000Z", {
@@ -4889,6 +4919,72 @@ describe("text adjacency across an older-history prepend", () => {
     const types = rows.map((row) => row.event.type);
     expect(types.indexOf("text")).toBeLessThan(types.lastIndexOf("text"));
     expect(types.filter((type) => type === "text")).toHaveLength(2);
+  });
+
+  it.each<{ label: string; stream: Array<string | "tool">; texts: string[]; order: string[] }>([
+    {
+      label: "a reply that ended cleanly before the tool splits around it",
+      stream: ["Let me check that.", "tool", "Done."],
+      texts: ["Let me check that.", "Done."],
+      order: ["text", "work_log_entry", "text"],
+    },
+    {
+      label: "a tool row inside an open inline code span keeps the reply whole",
+      stream: ["keyring `0", "tool", "640` and", " the rest."],
+      texts: ["keyring `0640` and the rest."],
+      order: ["text", "work_log_entry"],
+    },
+    {
+      label: "a tool row after one newline inside an open inline code span keeps the reply whole",
+      stream: ["Use `first\n", "tool", "second` done."],
+      texts: ["Use `first\nsecond` done."],
+      order: ["text", "work_log_entry"],
+    },
+    {
+      label: "a tool row inside an open fence keeps the reply whole",
+      stream: ["Run:\n```bash\necho hi\n", "tool", "ls\n```\n", "Done."],
+      texts: ["Run:\n```bash\necho hi\nls\n```\nDone."],
+      order: ["text", "work_log_entry"],
+    },
+    {
+      label: "a later tool row after the code closed starts a new row below it",
+      stream: ["keyring `0", "tool", "640` and", " the rest.", "tool", "After."],
+      texts: ["keyring `0640` and the rest.", "After."],
+      order: ["text", "work_log_entry", "work_log_entry", "text"],
+    },
+  ])("$label", ({ stream, texts, order }) => {
+    // One ACP message streams on both sides of tool rows that opened
+    // mid-reply (background commands).
+    const second = (index: number) => `2026-03-17T10:00:${String(index).padStart(2, "0")}.000Z`;
+    const events: AgentChatEventEnvelope[] = stream.map((item, index) => item === "tool"
+      ? env(second(index), {
+        type: "command",
+        command: `echo ${index}`,
+        cwd: "",
+        output: "",
+        itemId: `tool-${index}`,
+        status: "running",
+        turnId: "turn-1",
+      })
+      : env(second(index), { type: "text", text: item, messageId: "m1", itemId: "m1", turnId: "turn-1" }));
+
+    const { rows } = collapseChatTranscriptEventsWithContext(events);
+    const textRows = rows.filter((row) => row.event.type === "text");
+    expect(textRows.map((row) => (row.event as { text: string }).text)).toEqual(texts);
+    expect(rows.map((row) => row.event.type)).toEqual(order);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+
+    // Streaming one event at a time lands on the same rows as a full pass.
+    let previous = collapseChatTranscriptEventsWithContext([]);
+    for (let count = 1; count <= events.length; count += 1) {
+      previous = collapseChatTranscriptEventsIncrementalWithContext(
+        events.slice(0, count),
+        events.slice(0, count - 1),
+        previous.rows,
+        previous.context,
+      );
+    }
+    expect(previous.rows).toEqual(rows);
   });
 });
 

@@ -1,5 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
+import { StringDecoder } from "node:string_decoder";
+import { tailTextAtCodePoint } from "../../../shared/codePointText";
 
 /**
  * One `codex app-server` process serving many Codex chats.
@@ -288,13 +290,19 @@ export function createCodexAppServerPool(args: {
       });
     });
 
+    // One decoder for the stream: a multi-byte character split across two
+    // chunks decodes whole instead of as two U+FFFD, and the tail is cut on a
+    // code point so it never starts with half an emoji.
     let stderrTail = "";
-    proc.stderr.on("data", (chunk: Buffer) => {
-      const raw = chunk.toString("utf8");
-      stderrTail = `${stderrTail}${raw}`.slice(-CODEX_STDERR_TAIL_CHARS);
+    const stderrDecoder = new StringDecoder("utf8");
+    const takeStderr = (raw: string) => {
+      if (!raw) return;
+      stderrTail = tailTextAtCodePoint(`${stderrTail}${raw}`, CODEX_STDERR_TAIL_CHARS);
       const text = raw.trim();
       if (text.length) args.onStderr(text, clients);
-    });
+    };
+    proc.stderr.on("data", (chunk: Buffer) => takeStderr(stderrDecoder.write(chunk)));
+    proc.stderr.on("end", () => takeStderr(stderrDecoder.end()));
 
     const settleHostRequests = (message: string) => {
       for (const [id, route] of [...responseRoutes]) {

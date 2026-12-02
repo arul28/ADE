@@ -180,6 +180,47 @@ describe("summarizeAcpStderrTail", () => {
     expect(headline.endsWith("…")).toBe(true);
   });
 
+  it("never cuts an emoji in half at the headline's or the tail's edge", () => {
+    // The headline line keeps 400 code units, so the emoji's two halves sit
+    // either side of the cut.
+    const headline = summarizeAcpStderrTail(`${"a".repeat(399)}😀 tail`).headline ?? "";
+    expect(headline).toBe(`${"a".repeat(399)}…`);
+    // The tail keeps the last 4,000 code units, so it would start on the
+    // emoji's second half.
+    const tail = sanitizeAgentFailureText(`😀${"b".repeat(ACP_STDERR_TAIL_LIMIT - 1)}`);
+    expect(tail).toBe("b".repeat(ACP_STDERR_TAIL_LIMIT - 1));
+  });
+
+  // A Rust process (Codex's app-server) that panics or aborts ends with a
+  // RUST_BACKTRACE hint; the line that says why it died is above it.
+  it.each([
+    {
+      name: "a stack overflow and an allocation failure",
+      tail: [
+        "thread 'tokio-rt-worker' (51304) has overflowed its stack",
+        "memory allocation of 45408 bytes failed",
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+      ],
+      headline: "thread 'tokio-rt-worker' (51304) has overflowed its stack memory allocation of 45408 bytes failed",
+    },
+    {
+      name: "a panic",
+      tail: [
+        "thread 'main' panicked at codex-rs/core/src/codex.rs:120:5:",
+        "called `Option::unwrap()` on a `None` value",
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+      ],
+      headline: "thread 'main' panicked at codex-rs/core/src/codex.rs:120:5: called `Option::unwrap()` on a `None` value",
+    },
+    {
+      name: "nothing but the hint",
+      tail: ["note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"],
+      headline: "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+    },
+  ])("headlines the Rust failure, not the backtrace hint, for $name", ({ tail, headline }) => {
+    expect(summarizeAcpStderrTail(tail.join("\n")).headline).toBe(headline);
+  });
+
   it("redacts a lowercase opaque token but keeps a formatted UUID", () => {
     // A lowercase 64-hex secret is a real credential shape. The earlier rule
     // required an uppercase letter, so this value survived into the persisted,

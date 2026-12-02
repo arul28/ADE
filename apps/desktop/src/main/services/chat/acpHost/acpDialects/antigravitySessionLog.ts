@@ -44,6 +44,7 @@ import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 
 import { hasTable, openReadOnlyDatabase } from "../../../projects/readOnlySqlite";
 import { antigravityCliDir } from "../../../ai/antigravityAuth";
+import { getMachineMainLogger } from "../../../logging/machineLogger";
 import { pathKey } from "../../../shared/pathCompare";
 
 const CONVERSATION_ID = /^[\w-]+$/;
@@ -57,7 +58,16 @@ export type AntigravityToolCall = { id: string; name: string; args: string };
 
 export type AntigravityStep =
   | { kind: "user"; idx: number; text: string }
-  | { kind: "reply"; idx: number; text: string; thinking: string; toolCalls: AntigravityToolCall[]; atMs: number | null }
+  | {
+    kind: "reply";
+    idx: number;
+    text: string;
+    thinking: string;
+    toolCalls: AntigravityToolCall[];
+    atMs: number | null;
+    /** "running" while agy still writes it (generating). */
+    status: AntigravityStepStatus;
+  }
   | { kind: "message"; idx: number; senderId: string | null; title: string; content: string }
   | { kind: "tool"; idx: number; toolCall: AntigravityToolCall; text: string; atMs: number | null; status: AntigravityStepStatus }
   | { kind: "error"; idx: number; text: string }
@@ -196,7 +206,15 @@ export function parseAntigravityStep(
   if (type === 15) {
     const reply = sub(payload, 20);
     const toolCalls = all(reply, 7).map(toolCall).filter((call): call is AntigravityToolCall => call !== null);
-    return { kind: "reply", idx, text: text(reply, 1), thinking: text(reply, 3), toolCalls, atMs: stepTime(payload) };
+    return {
+      kind: "reply",
+      idx,
+      text: text(reply, 1),
+      thinking: text(reply, 3),
+      toolCalls,
+      atMs: stepTime(payload),
+      status: stepStatus(status),
+    };
   }
   if (type === 17) return { kind: "error", idx, text: decoder.decode(payload).slice(0, 4_000) };
   if (type === STEP_TYPE_MESSAGE) {
@@ -229,11 +247,35 @@ function stepFromRow(row: StepRow): AntigravityStep[] {
   return [parseAntigravityStep(row.idx, row.type, row.payload instanceof Uint8Array ? row.payload : null, row.status)];
 }
 
+/** Log files and error codes already warned about, so a poll of a locked log warns once. */
+const warnedUnreadable = new Set<string>();
+const WARNED_UNREADABLE_LIMIT = 200;
+
+/**
+ * A log that exists but cannot be read (locked, corrupt, no permission) reads
+ * as empty to the caller; the machine log says why. A missing log is normal.
+ */
+function warnUnreadable(file: string, error: unknown): void {
+  const record = error && typeof error === "object" ? error as { code?: unknown; errcode?: unknown } : null;
+  if (record?.code === "ENOENT") return;
+  const code = String(record?.errcode ?? record?.code ?? "unknown");
+  const key = `${code} ${file}`;
+  if (warnedUnreadable.has(key)) return;
+  if (warnedUnreadable.size >= WARNED_UNREADABLE_LIMIT) warnedUnreadable.clear();
+  warnedUnreadable.add(key);
+  getMachineMainLogger().warn("agent_chat.antigravity_log_unreadable", {
+    file,
+    code,
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
 function withLog<T>(file: string, read: (db: DatabaseSyncType) => T): T | undefined {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(file);
-  } catch {
+  } catch (error) {
+    warnUnreadable(file, error);
     return undefined;
   }
   if (!stat.isFile()) return undefined;
@@ -242,7 +284,8 @@ function withLog<T>(file: string, read: (db: DatabaseSyncType) => T): T | undefi
     db = openReadOnlyDatabase(file);
     db.exec("PRAGMA busy_timeout = 50");
     return hasTable(db, "steps") ? read(db) : undefined;
-  } catch {
+  } catch (error) {
+    warnUnreadable(file, error);
     return undefined;
   } finally {
     try {
@@ -308,6 +351,49 @@ export function readAntigravityStepsBefore(
     }
     return { rows, more: seen >= limit };
   });
+}
+
+/** Steps one page of `readAntigravityStepsBeforeAsync` reads. */
+const ASYNC_PAGE_STEPS = 200;
+/** Payload bytes one page of `readAntigravityStepsBeforeAsync` holds. */
+const ASYNC_PAGE_BYTES = 512 * 1024;
+
+/**
+ * `readAntigravityStepsBefore` in pages, giving the event loop back between
+ * them. `node:sqlite` reads synchronously, so one read of a few megabytes
+ * would hold the process for its whole length; a page holds it for at most
+ * about `ASYNC_PAGE_BYTES`. Steps agy writes meanwhile come after the first
+ * page and are not read. Stops early, with what it has, when `signal` aborts.
+ */
+export async function readAntigravityStepsBeforeAsync(
+  file: string,
+  beforeIdx: number | null,
+  limit: number,
+  maxBytes = Number.POSITIVE_INFINITY,
+  signal?: AbortSignal,
+): Promise<{ rows: Array<{ step: AntigravityStep; bytes: number; clipped: boolean }>; more: boolean } | undefined> {
+  const rows: Array<{ step: AntigravityStep; bytes: number; clipped: boolean }> = [];
+  let held = 0;
+  let cursor = beforeIdx;
+  for (;;) {
+    const page = readAntigravityStepsBefore(
+      file,
+      cursor,
+      Math.min(ASYNC_PAGE_STEPS, limit - rows.length),
+      Math.min(ASYNC_PAGE_BYTES, maxBytes - held),
+    );
+    if (!page) return rows.length ? { rows, more: true } : undefined;
+    for (const entry of page.rows) {
+      rows.push(entry);
+      held += entry.bytes;
+    }
+    const last = page.rows[page.rows.length - 1];
+    if (!page.more || !last) return { rows, more: page.more };
+    if (held >= maxBytes || rows.length >= limit) return { rows, more: true };
+    cursor = last.step.idx;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (signal?.aborted) return { rows, more: true };
+  }
 }
 
 /** Whether a step's text reached the text limit, so its end was cut. */

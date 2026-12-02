@@ -7403,7 +7403,10 @@ export function AgentChatPane({
           setSubagentTranscript(null);
           setSubagentMetadata(null);
         } else {
-          const signature = `${result.length}:${result[result.length - 1]?.uuid ?? ""}`;
+          // The last row's length too: a reply that streams in place (an
+          // Antigravity child's) keeps its uuid while it grows.
+          const last = result[result.length - 1];
+          const signature = `${result.length}:${last?.uuid ?? ""}:${last?.text?.length ?? 0}`;
           unchangedReads = signature === lastSignature ? unchangedReads + 1 : 0;
           lastSignature = signature;
           setSubagentTranscriptUnsupported(false);

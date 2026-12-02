@@ -717,7 +717,7 @@ struct WorkChatMessageBubble: View, Equatable {
         // The CTO answers mid-task input on its own, so its thread shows no
         // delivery receipts; only a send that actually failed is worth a word.
         if isLastPiece, let deliveryBadge,
-           accentHexOverride == nil || deliveryBadge == .sendFailed || deliveryBadge == .steerFailed {
+           accentHexOverride == nil || deliveryBadge == .sendFailed || deliveryBadge == .steerFailed || deliveryBadge == .stoppedUnread {
           WorkDeliveryBadge(state: deliveryBadge)
             .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
         }
@@ -2429,7 +2429,7 @@ private struct WorkChatAccentHexOverrideKey: EnvironmentKey {
 
 struct WorkDeliveryBadge: View {
   enum State: Equatable {
-    case sending, steering, steered, sentAfterTurn, notSteered, steerFailed, sendFailed
+    case sending, steering, steered, sentAfterTurn, notSteered, stoppedUnread, steerFailed, sendFailed
 
     var label: String {
       switch self {
@@ -2438,6 +2438,7 @@ struct WorkDeliveryBadge: View {
       case .steered: return "Steered"
       case .sentAfterTurn: return "Sent after turn"
       case .notSteered: return "Not steered — turn ended first"
+      case .stoppedUnread: return "Stopped before the agent read it"
       case .steerFailed: return "Steer failed"
       case .sendFailed: return "Couldn't send"
       }
@@ -2448,7 +2449,7 @@ struct WorkDeliveryBadge: View {
       case .sending: return "arrow.up.circle"
       case .steering, .steered, .notSteered, .steerFailed: return "steeringwheel"
       case .sentAfterTurn: return "clock"
-      case .sendFailed: return "exclamationmark.triangle"
+      case .stoppedUnread, .sendFailed: return "exclamationmark.triangle"
       }
     }
 
@@ -2458,7 +2459,7 @@ struct WorkDeliveryBadge: View {
       case .steering: return ADEColor.accent
       case .steered: return ADEColor.textMuted
       case .sentAfterTurn: return ADEColor.textMuted
-      case .notSteered: return ADEColor.warning
+      case .notSteered, .stoppedUnread: return ADEColor.warning
       case .steerFailed, .sendFailed: return ADEColor.warning
       }
     }
@@ -2621,7 +2622,8 @@ func workDeliveryBadgeState(
   case "queued": return nil
   case "accepted": return .steering
   case "processed": return .steered
-  case "unprocessed": return .notSteered
+  case "unprocessed":
+    return steerId?.isEmpty == false ? .notSteered : .stoppedUnread
   case "delivered":
     return steerId?.isEmpty == false ? .sentAfterTurn : nil
   case "inline":
