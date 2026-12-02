@@ -2098,16 +2098,17 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   same run removes every folder of this session's DerivedData (each project's
   folder and the module caches beside them; the next build is a full one),
   with the same checks (Xcode's programs not running, path rules). The
-  report's `stage` is then `B`, and each chat on the Mac used in the last 2
-  hours (at most 5 per project) gets a notice with the freed space and what
+  report's `stage` is then `B`. When the build data went, each chat on the
+  Mac used in the last 2 hours (at most 5 per project, and not one with no
+  use since its last drive note) gets a notice with the freed space and what
   went (`cloudMacDriveCareNotice`) and a note its agent reads on its next
-  turn. A run that stays in stage A tells no chat. Agent CLI sessions in a
+  turn. Any other run tells no chat. Agent CLI sessions in a
   terminal get no notice.
   Before anything goes, the agents of those chats hear the drive fill: one
   note ahead of the next turn as the free share falls under 20%, 12% and 7%
   (what goes at the next step), never again for a step until the share is 2
-  points back above it. The steps live in memory: a restart may repeat the
-  deepest one, once.
+  points back above it. A step no chat got is tried again 10 minutes later.
+  The steps live in memory: a restart may repeat the deepest one, once.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).

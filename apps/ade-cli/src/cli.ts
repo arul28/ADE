@@ -31939,8 +31939,10 @@ async function runServe(
     : null;
   // A DAEX Cloud Mac's fixed drive: its caches and build data go when it runs low (`cloudMacDriveCare.ts`), on the keep-awake's checks.
   // The chats on this Mac used in the last 2 hours (at most 5 a project, newest first), for the drive's notes.
+  // A drive note moves a chat's activity time too: a chat with nothing since the last note it got is not in use.
   type MacDriveChatService = NonNullable<ReturnType<typeof scopeRegistry.getIfReady>>["runtime"]["agentChatService"];
-  const forRecentMacChats = async (event: string, tell: (chatService: NonNullable<MacDriveChatService>, sessionId: string) => void): Promise<void> => {
+  const macDriveNoteAt = new Map<string, number>();
+  const forRecentMacChats = async (event: string, tell: (chatService: NonNullable<MacDriveChatService>, sessionId: string) => void): Promise<number> => {
     const since = Date.now() - 2 * 60 * 60_000;
     let told = 0;
     for (const record of projectRegistry.list()) {
@@ -31948,11 +31950,15 @@ async function runServe(
         const chatService = scopeRegistry.getIfReady(record.projectId)?.runtime.agentChatService;
         if (!chatService) continue;
         const recent = (await chatService.listSessions(undefined, { openOnly: true }))
-          .filter((chat) => !chat.archivedAt && Date.parse(chat.lastActivityAt) >= since)
+          .filter((chat) => {
+            const at = Date.parse(chat.lastActivityAt);
+            return !chat.archivedAt && at >= since && at > (macDriveNoteAt.get(chat.sessionId) ?? 0) + 10_000;
+          })
           .sort((left, right) => Date.parse(right.lastActivityAt) - Date.parse(left.lastActivityAt))
           .slice(0, 5);
         for (const chat of recent) {
           tell(chatService, chat.sessionId);
+          macDriveNoteAt.set(chat.sessionId, Date.now());
           told += 1;
         }
       } catch (error) {
@@ -31960,6 +31966,7 @@ async function runServe(
       }
     }
     headlessProjectLogger.info(event, { chats: told });
+    return told;
   };
   const cloudMacDriveCareModule = cloudKeepAwakeModule && isAdeCloudMac() ? await import("./services/power/cloudMacDriveCare") : null;
   const cloudMacDriveCare = cloudMacDriveCareModule

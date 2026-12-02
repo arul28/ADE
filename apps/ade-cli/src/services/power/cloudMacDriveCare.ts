@@ -68,6 +68,8 @@ const WARN_STEPS: ReadonlyArray<{ below: number; note: (free: string) => string 
   },
 ];
 const WARN_STEP_MARGIN = 0.02;
+/** A warning no chat got is tried again this much later. */
+const WARN_RETRY_MS = 10 * 60_000;
 /** At most one run an hour: rebuilt caches refill, and a run that freed little must not churn. */
 export const STAGE_A_EVERY_MS = 60 * 60_000;
 /** Xcode build data of a project unused this long goes in stage A. */
@@ -129,7 +131,7 @@ function familyProgram(family: Family, line: string): string | null {
   return null;
 }
 
-/** What a run did with one cache: the space it freed, or why it was left. */
+/** What a run did with one cache: the space it freed (0 when a tool wrote as much meanwhile), or why it was left. */
 export type CloudMacDriveCareItem =
   | { id: string; label: string; freedBytes: number }
   /** `by`: the program that held it (its name only: a command line can hold a secret). */
@@ -262,8 +264,12 @@ export function createCloudMacDriveCare(options: {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   logger?: { info(event: string, data?: unknown): void; warn(event: string, data?: unknown): void };
-  /** A note for the agents of the chats in use, ahead of their next turn: the drive passed a warning step. Never awaited. */
-  warnAgents?: (note: string) => unknown;
+  /**
+   * A note for the agents of the chats in use, ahead of their next turn: the
+   * drive passed a warning step. Returns how many chats got it; none (no chat
+   * in use, a project still opening) tries the step again later.
+   */
+  warnAgents?: (note: string) => Promise<number> | number;
 }): CloudMacDriveCare {
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
@@ -275,17 +281,30 @@ export function createCloudMacDriveCare(options: {
   let lastRunAt: number | null = null;
   /** How many warning steps the agents heard (in memory: a restart may say the deepest one again, once). */
   let warned = 0;
+  let warning = false;
+  /** After a note no chat got: the next try, so an idle Mac doesn't list its chats every minute. */
+  let warnRetryAt = 0;
 
   const warnIfLower = (space: Space): void => {
+    if (!options.warnAgents || warning) return;
     const share = space.freeBytes / space.totalBytes;
     while (warned > 0 && share >= WARN_STEPS[warned - 1]!.below + WARN_STEP_MARGIN) warned -= 1;
     const deepest = WARN_STEPS.filter((step) => share < step.below).length;
-    if (deepest <= warned) return;
-    warned = deepest;
+    if (deepest <= warned || now() < warnRetryAt) return;
     const free = `${Math.round(share * 100)}% (${sizeText(space.freeBytes)})`;
-    void Promise.resolve(options.warnAgents?.(WARN_STEPS[deepest - 1]!.note(free))).catch((error: unknown) => {
-      options.logger?.warn("cloud.mac_drive_warn_failed", { error: error instanceof Error ? error.message : String(error) });
-    });
+    warning = true;
+    void Promise.resolve()
+      .then(() => options.warnAgents!(WARN_STEPS[deepest - 1]!.note(free)))
+      .then((told) => {
+        if (told > 0) warned = deepest;
+        else warnRetryAt = now() + WARN_RETRY_MS;
+      }, (error: unknown) => {
+        warnRetryAt = now() + WARN_RETRY_MS;
+        options.logger?.warn("cloud.mac_drive_warn_failed", { error: error instanceof Error ? error.message : String(error) });
+      })
+      .finally(() => {
+        warning = false;
+      });
   };
 
   /**
@@ -522,6 +541,7 @@ export function createCloudMacDriveCare(options: {
       }
       const freeBefore = readSpace(drive)?.freeBytes ?? 0;
       let ok = true;
+      let removed = 0;
       let heldBy: string | null = null;
       if (targets) {
         for (const [index, target] of targets.entries()) {
@@ -534,7 +554,9 @@ export function createCloudMacDriveCare(options: {
           }
           const real = safeTarget(target.path);
           if (!real) continue;
-          ok = (await empty(real, target.recreate)) && ok;
+          const emptied = await empty(real, target.recreate);
+          if (emptied) removed += 1;
+          ok = emptied && ok;
         }
       } else if ("command" in item) {
         ok = await item.command().then(() => true, (error: unknown) => {
@@ -543,7 +565,8 @@ export function createCloudMacDriveCare(options: {
         });
       }
       const freedBytes = Math.max(0, (readSpace(drive)?.freeBytes ?? 0) - freeBefore);
-      if (freedBytes > 0) report.items.push({ id: item.id, label: item.label, freedBytes });
+      // A folder that went counts even when the free space didn't move (a tool wrote as much meanwhile).
+      if (freedBytes > 0 || removed > 0) report.items.push({ id: item.id, label: item.label, freedBytes });
       if (heldBy) report.items.push({ id: item.id, label: item.label, skipped: "in_use", by: heldBy });
       else if (!ok && freedBytes === 0) report.items.push({ id: item.id, label: item.label, skipped: "failed" });
     }
@@ -605,35 +628,37 @@ function sizeText(bytes: number): string {
 }
 
 /**
- * What a run that reached stage B tells the chats on the Mac: the person's
- * notice (`message`, with the items in `detail`) and the agent's note for its
- * next turn. Null for a run that stayed in stage A: download caches come back
- * by themselves, so no one needs to hear of them.
+ * What a run that removed the Xcode build data in use (stage B) tells the
+ * chats on the Mac: the person's notice (`message`, with the items in
+ * `detail`) and the agent's note for its next turn. Null for any other run:
+ * download caches come back by themselves, and the agents already heard each
+ * warning step.
  */
 export function cloudMacDriveCareNotice(report: CloudMacDriveCareReport): { message: string; detail: string; agentNote: string } | null {
-  if (report.stage !== "B" || !(report.totalBytes > 0)) return null;
+  // Only when the build data in use went: a very low drive with nothing left to remove runs every hour,
+  // and its agents already heard each warning step.
+  if (report.stage !== "B" || !(report.totalBytes > 0) || !report.items.some((item) => item.id === "xcode_build_data" && "freedBytes" in item)) return null;
   const share = (bytes: number) => `${Math.round((bytes / report.totalBytes) * 100)}%`;
   const freed = report.items.flatMap((item) => ("freedBytes" in item ? [item] : []));
   const total = freed.reduce((sum, item) => sum + item.freedBytes, 0);
-  const buildDataGone = freed.some((item) => item.id === "xcode_build_data");
   const held = report.items.flatMap((item) => ("skipped" in item && item.skipped === "in_use" ? [`${item.label} (${item.by} was running)`] : []));
   const stillLow = report.freeAfter / report.totalBytes < STAGE_B_START_FREE;
   const before = `This Mac's drive had only ${sizeText(report.freeBefore)} free (${share(report.freeBefore)}).`;
   const after = `It has ${sizeText(report.freeAfter)} free now (${share(report.freeAfter)}).`;
   const message = [
     before,
-    total > 0 ? `DAEX removed ${sizeText(total)} of caches and build data by itself.` : "DAEX found no caches or build data it could remove.",
+    total > 0 ? `DAEX removed ${sizeText(total)} of caches and build data by itself.` : "DAEX removed caches and build data by itself.",
     after,
-    buildDataGone ? "The next Xcode build is a full build and takes longer." : null,
+    "The next Xcode build is a full build and takes longer.",
     stillLow ? "That is still very little. Remove files the lane does not need, or new agent work pauses when only 5% is free." : null,
   ].filter(Boolean).join(" ");
   const detail = [
-    ...freed.map((item) => `Removed: ${item.label}, ${sizeText(item.freedBytes)}`),
+    ...freed.map((item) => (item.freedBytes > 0 ? `Removed: ${item.label}, ${sizeText(item.freedBytes)}` : `Removed: ${item.label}`)),
     ...held.map((line) => `Left: ${line}`),
   ].join("\n");
   const agentNote = [
     `DAEX's drive care ran on this Mac: its drive (~/drive) had ${share(report.freeBefore)} free, and has ${share(report.freeAfter)} free now.`,
-    buildDataGone ? "It removed the Xcode build data (DerivedData) of the projects here, so the next xcodebuild is a full build. Do not treat that as a project problem." : null,
+    "It removed the Xcode build data (DerivedData) of the projects here, so the next xcodebuild is a full build. Do not treat that as a project problem.",
     stillLow ? "The drive is still almost full: keep new files, clones and build output small, and remove what the task does not need. New agent work pauses at 5% free." : null,
   ].filter(Boolean).join(" ");
   return { message, detail, agentNote };
