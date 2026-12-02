@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostStallFromHello, hostStorageWaitFromHealth } from "../../../shared/connectionDiagnosis";
+import { hostUpdatingFromHealth } from "../../../shared/machineUpdating";
 import type {
   DesktopPairedMachineCredentials,
 } from "../../../shared/types/pairedRuntime";
@@ -425,6 +426,7 @@ export async function bootstrapPairedRuntime(args: {
           projects,
           hostStall: hostStallFromHello(transport.connection.hello, Date.now()),
           hostStorageWait: hostStorageWaitFromHealth(transport.connection.hello.hostHealth, Date.now()),
+          hostUpdating: hostUpdatingFromHealth(transport.connection.hello.hostHealth, Date.now()),
         },
       };
     } catch (error) {

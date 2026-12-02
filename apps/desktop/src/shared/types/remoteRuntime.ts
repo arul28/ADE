@@ -163,6 +163,8 @@ export type RemoteRuntimeConnectResult = {
   hostStall?: RemoteRuntimeHostStall | null;
   /** A project folder on the machine was not answering at connect (from its handshake). */
   hostStorageWait?: RemoteRuntimeHostStorageWait | null;
+  /** The machine was installing an update at connect (from its handshake). */
+  hostUpdating?: RemoteRuntimeHostUpdating | null;
 };
 
 /**
@@ -186,6 +188,17 @@ export type RemoteRuntimeHostStorageWait = {
   reason: "not_answering" | "denied";
   since: number;
   platform?: string;
+};
+
+/**
+ * An update install the machine announced before it stopped. `startedAt` is
+ * this computer's clock (the machine sends only an age). Read it through
+ * `resolveMachineUpdatingState` (`shared/machineUpdating.ts`), never directly.
+ */
+export type RemoteRuntimeHostUpdating = {
+  targetVersion: string | null;
+  startedAt: number;
+  platform?: string | null;
 };
 
 /**
@@ -408,6 +421,8 @@ export type RemoteRuntimeConnectionStatus = {
   slowLink?: SlowLinkStatus;
   /** Live: set and cleared by the machine's status pushes while connected. */
   hostStorageWait?: RemoteRuntimeHostStorageWait | null;
+  /** Live: the machine said it is stopping to install an update. */
+  hostUpdating?: RemoteRuntimeHostUpdating | null;
   /**
    * `disconnected` when the person disconnected this machine, or another ADE
    * on this computer took the connection. Calls to it are refused until

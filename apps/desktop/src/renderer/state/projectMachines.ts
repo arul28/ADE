@@ -184,6 +184,17 @@ function subscribeSharedSnapshot(listener: () => void): () => void {
 }
 
 /**
+ * The shared feed for a hook that selects its own slice and keeps it stable
+ * (`useMachineUpdatingVerdict`): subscribe, then read the snapshot now.
+ */
+export const subscribeRemoteConnectionSnapshot = subscribeSharedSnapshot;
+
+/** The window's last connection snapshot, or null before the first read. */
+export function remoteConnectionSnapshotNow(): RemoteRuntimeConnectionSnapshot | null {
+  return sharedSnapshot;
+}
+
+/**
  * "offline" when the connection snapshot lists the target and it is not
  * connected; "online" when it is connected; "unknown" before the first
  * snapshot, and for a target the snapshot does not list (the hosted web

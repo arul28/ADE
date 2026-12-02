@@ -159,6 +159,13 @@ const publishMock = vi.hoisted(() => vi.fn());
 const bonjourDestroyMock = vi.hoisted(() => vi.fn());
 const bonjourConstructorMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
+/**
+ * `execFile` stand-in for the Tailscale CLI. Without an implementation every
+ * call goes to the real `execFile`, promisified the real way.
+ */
+const execFileMock = vi.hoisted(() =>
+  vi.fn<[string, readonly string[]], Promise<{ stdout: string; stderr: string }>>()
+);
 
 vi.mock("bonjour-service", () => ({
   Bonjour: bonjourConstructorMock,
@@ -166,8 +173,20 @@ vi.mock("bonjour-service", () => ({
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  const actualAsync = promisify(actual.execFile);
+  const execFile = Object.assign(
+    (...callArgs: unknown[]) => (actual.execFile as (...a: unknown[]) => unknown)(...callArgs),
+    {
+      [promisify.custom]: (file: string, fileArgs: readonly string[], options?: unknown) =>
+        execFileMock.getMockImplementation()
+          ? execFileMock(file, fileArgs)
+          : actualAsync(file, fileArgs as string[], options as never),
+    },
+  );
   return {
     ...actual,
+    execFile,
     spawn: spawnMock,
   };
 });
@@ -8328,6 +8347,72 @@ describe("createSyncHostService LAN discovery", () => {
     } finally {
       await host.dispose();
       cleanup();
+    }
+  });
+
+  it.each([
+    { failure: "stopped", retriedAfterBackoff: true },
+    { failure: "cli_missing", retriedAfterBackoff: false },
+  ])("retries a failed tailscale serve after the backoff unless the CLI is missing ($failure)", async ({ failure, retriedAfterBackoff }) => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const savedEnv = { NODE_ENV: process.env.NODE_ENV, VITEST: process.env.VITEST };
+    // Tailscale Serve is withheld under Vitest; this test is about that path.
+    delete process.env.NODE_ENV;
+    delete process.env.VITEST;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let tailscaleUp = false;
+    const serveCalls = () => execFileMock.mock.calls.filter(([, fileArgs]) => fileArgs.includes("--bg")).length;
+    execFileMock.mockImplementation(async (_file, fileArgs) => {
+      if (fileArgs.includes("--bg") && !tailscaleUp) {
+        throw failure === "cli_missing"
+          ? Object.assign(new Error("spawn tailscale ENOENT"), { code: "ENOENT" })
+          : Object.assign(new Error("Command failed: tailscale serve"), { code: 1, stderr: "Tailscale is stopped." });
+      }
+      return { stdout: "{}", stderr: "" };
+    });
+    const host = createSyncHostService({
+      ...createHostArgs(projectRoot, [createDiscoveryProject({ id: "project-1" })]),
+      port: 0,
+      loopbackProbe: async (port: number, expectedNonce: string): Promise<SyncLoopbackProbeResult> => (
+        { ok: true, port, statusCode: 426, statusMessage: "Upgrade Required", markerValue: expectedNonce, checkedAt: new Date().toISOString(), reason: null }
+      ),
+    } as unknown as Parameters<typeof createSyncHostService>[0]);
+
+    try {
+      await host.waitUntilListening();
+      await vi.waitFor(() =>
+        expect(host.getTailnetDiscoveryStatus().state).toBe(failure === "cli_missing" ? "unavailable" : "failed"));
+      expect(serveCalls()).toBe(1);
+
+      // Tailscale starts. Inside the backoff an ordinary refresh does not rerun serve.
+      tailscaleUp = true;
+      host.refreshLanDiscovery();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(serveCalls()).toBe(1);
+
+      // After the backoff the same refresh retries, except for a missing CLI.
+      vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+      host.refreshLanDiscovery();
+      if (retriedAfterBackoff) {
+        await vi.waitFor(() => expect(host.getTailnetDiscoveryStatus().state).toBe("published"));
+        expect(serveCalls()).toBe(2);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(serveCalls()).toBe(1);
+        // An explicit retry (the reachability check) still runs it and heals.
+        await host.retryTailnetDiscovery();
+        expect(serveCalls()).toBe(2);
+        expect(host.getTailnetDiscoveryStatus().state).toBe("published");
+      }
+    } finally {
+      await host.dispose();
+      cleanup();
+      vi.useRealTimers();
+      execFileMock.mockReset();
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 

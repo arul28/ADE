@@ -2138,7 +2138,7 @@ describe("RemoteTargetList", () => {
     // update is and no longer offers a second Update over it.
     const progress = await screen.findByRole("progressbar", { name: "Update progress" });
     expect(progress.textContent).toContain("Back on 1.3.0");
-    expect(screen.getByText("Restarting on 1.3.0…")).toBeTruthy();
+    expect(screen.getByText("Updating to 1.3.0…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
   });
 
@@ -2207,5 +2207,71 @@ describe("RemoteTargetList", () => {
         "Could not install the update — the machine is out of disk space.",
       ),
     ).toBeTruthy();
+  });
+
+  // Each signal the list holds reaches the updating verdict: a machine
+  // installing an update reads "Updating", never "Can't reach", and fails
+  // closed on this computer's own doubt. Which signal wins, the time limits
+  // and the failure kinds are the resolver's (`shared/machineUpdating.test.ts`).
+  it.each([
+    { name: "the machine's own announcement", hostAgoMs: 10_000, directoryAgoMs: null, offline: false, asleep: false, updating: true },
+    { name: "the account directory's announcement", hostAgoMs: null, directoryAgoMs: 10_000, offline: false, asleep: false, updating: true },
+    { name: "this computer offline", hostAgoMs: 10_000, directoryAgoMs: null, offline: true, asleep: false, updating: false },
+    { name: "the directory's sleep after the install", hostAgoMs: null, directoryAgoMs: 10_000, offline: false, asleep: true, updating: false },
+  ])("an unreachable machine with $name reads updating: $updating", async ({ hostAgoMs, directoryAgoMs, offline, asleep, updating }) => {
+    const now = Date.now();
+    const target = {
+      id: "target-updating",
+      name: "Studio Mac",
+      hostname: "studio.local",
+      sshUser: null,
+      port: 22,
+      sshKeyPath: null,
+      lastSeenArch: "darwin-arm64",
+      runtimeBinaryVersion: "1.2.0",
+      lastConnectedAt: now - 60_000,
+      transport: "paired" as const,
+      pairedMachine: { machineKey: "mk-studio", hostIdentity: "mk-studio-device" },
+    };
+    Object.defineProperty(remoteRuntimeMock, "getConnectionSnapshot", {
+      configurable: true,
+      value: vi.fn().mockResolvedValue({
+        connections: [{
+          target,
+          state: "error",
+          arch: "darwin-arm64",
+          version: "1.2.0",
+          projects: [],
+          lastError: "Could not reach the machine.",
+          lastErrorInfo: { kind: "unreachable", failure: "unreachable", message: "Could not reach the machine." },
+          lastAttemptedAt: now,
+          connectedAt: null,
+          hostUpdating: hostAgoMs == null ? null : { targetVersion: "1.3.0", startedAt: now - hostAgoMs, platform: "darwin" },
+        }],
+        connectedCount: 0,
+        updatedAt: now,
+      }),
+    });
+    remoteRuntimeMock.listDiscoveredMachines.mockResolvedValue({ machines: [], diagnostics: [] });
+    installAdeMock();
+    const directory = accountMachine({
+      machineKey: "mk-studio",
+      name: "Studio Mac",
+      online: false,
+      lastSeenAt: now - 30_000,
+      ...(directoryAgoMs == null ? {} : { updateState: "installing" as const, updateTargetVersion: "1.3.0", updateStateAt: now - directoryAgoMs }),
+      ...(asleep ? { sleepState: "asleep" as const, sleepStateAt: now - 1_000 } : {}),
+    });
+
+    render(<RemoteTargetList accountMachines={[directory]} accountMachinesState="ok" thisComputerOffline={offline} />);
+
+    await screen.findByRole("button", { name: "Actions for Studio Mac" });
+    if (updating) {
+      expect(await screen.findByText(/Updating to 1\.3\.0/)).toBeTruthy();
+      expect(screen.queryByText(/Can't reach/)).toBeNull();
+      expect(screen.queryByText(/Offline/)).toBeNull();
+    } else {
+      await waitFor(() => expect(screen.queryByText(/Updating/)).toBeNull());
+    }
   });
 });
