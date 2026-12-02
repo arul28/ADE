@@ -53,6 +53,7 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
     // worth a pull: the bus republishes the same status on every cached read.
     // The first read may answer from the cache without publishing (a restart
     // within its lifetime: the pop-up shown again), so its answer counts too.
+    let heardFromBus = false;
     const applyStatus = (status: { signedIn: boolean; userId?: string | null }) => {
       if (disposed) return;
       const nextUserId = status.signedIn ? status.userId?.trim() || null : null;
@@ -82,7 +83,10 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
       getAccountUserId: () => accountUserId,
       subscribeSignedIn: (listener) => {
         notifySignedIn = listener;
-        const unsubscribe = subscribeAccountStatus(applyStatus);
+        const unsubscribe = subscribeAccountStatus((status) => {
+          heardFromBus = true;
+          applyStatus(status);
+        });
         return () => {
           notifySignedIn = null;
           unsubscribe();
@@ -97,8 +101,14 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
         };
       },
     });
-    // Seeds `signedIn` through the same handler a later sign-in arrives on.
-    void fetchAccountStatus().then(applyStatus).catch(() => undefined);
+    // Seeds `signedIn` through the same handler a later sign-in arrives on. An
+    // answer that lands after the status bus already spoke is older than what
+    // the bus said (a sign-in or out during this read), so it is dropped.
+    void fetchAccountStatus()
+      .then((status) => {
+        if (!heardFromBus) applyStatus(status);
+      })
+      .catch(() => undefined);
     // Published so a save or a launch can await the brain's own answer instead
     // of racing the 30-second tick; see `accountSettingsFlush`.
     registerAccountSettingsSync(stop);
