@@ -13810,6 +13810,24 @@ export function createAgentChatService(args: {
     }
   };
 
+  /**
+   * The account a NEW chat records for a requested one. An id that names no
+   * account here records the default straight away: a new chat has no
+   * conversation in that account's home to carry over, so there is nothing
+   * for `moveChatOffRemovedAccount` to do later. An email this computer does
+   * not hold still throws (`requestedAccountId`).
+   */
+  const newChatAccountId = (provider: string, requested: string): string | undefined => {
+    const id = requestedAccountId(provider, requested);
+    if (!id) return currentDefaultInstanceId(provider);
+    if (!isProviderInstanceProvider(provider)) return id;
+    try {
+      return getMachineProviderInstanceStore().resolve(provider, id).fellBack ? currentDefaultInstanceId(provider) : id;
+    } catch {
+      return id;
+    }
+  };
+
   /** The account a new Claude or Codex chat starts on when nothing picked one. */
   const currentDefaultInstanceId = (provider: string): string | undefined => {
     if (!isProviderInstanceProvider(provider)) return undefined;
@@ -25804,6 +25822,24 @@ export function createAgentChatService(args: {
    * home). A thread found in no home keeps its pointer: the resume fails and
    * the chat rebuilds the thread from its history, as before.
    */
+  /**
+   * Whether `moveChatOffRemovedAccount` has anything to do: synchronous, so
+   * a caller awaits only for a chat whose account really is gone. A turn
+   * that registers itself before its first await (a background turn the
+   * shutdown must find) stays synchronous for every other chat.
+   */
+  const removedAccountMoveDue = (managed: ManagedChatSession): boolean => {
+    const provider = managed.session.provider;
+    const requestedId = managed.session.instanceId?.trim();
+    if (!isProviderInstanceProvider(provider) || !requestedId) return false;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return false;
+    try {
+      return getMachineProviderInstanceStore().resolve(provider, requestedId).fellBack;
+    } catch {
+      return false;
+    }
+  };
+
   const moveChatOffRemovedAccount = async (managed: ManagedChatSession): Promise<void> => {
     const provider = managed.session.provider;
     if (!isProviderInstanceProvider(provider)) return;
@@ -55718,7 +55754,7 @@ export function createAgentChatService(args: {
       ? draftWarmups.get(requestedSessionIdTrimmed)?.managed.session
       : undefined;
     const selectedInstanceId = requestedInstanceId?.trim()
-      ? requestedAccountId(effectiveProvider, requestedInstanceId) || currentDefaultInstanceId(effectiveProvider)
+      ? newChatAccountId(effectiveProvider, requestedInstanceId)
       : draftWarmupAccount?.provider === effectiveProvider && draftWarmupAccount.instanceId
         ? draftWarmupAccount.instanceId
         : pickNewSessionAccount(effectiveProvider, normalizedModel, "chat.account_balance_pick");
@@ -70251,7 +70287,7 @@ export function createAgentChatService(args: {
     // A send during an account switch runs on the account the chat lands on.
     await accountSwitchesInFlight.get(args.sessionId)?.catch(() => undefined);
     // A removed account: the chat moves to the default with its conversation first.
-    await moveChatOffRemovedAccount(managed);
+    if (removedAccountMoveDue(managed)) await moveChatOffRemovedAccount(managed);
     await prepareSessionLaunch(managed);
     assertUsageLimitReleased(managed, options?.releasingHeldSteer);
     // Empty sends fall through to prepareSendMessage's no-op path instead of
@@ -86897,9 +86933,16 @@ export function createAgentChatService(args: {
         ...(managed.runtime?.kind === "claude" ? { sdkSessionId: managed.runtime.sdkSessionId ?? null } : {}),
       };
     }
-    // As a send does: a removed account's chat moves with its conversation first.
-    await accountSwitchesInFlight.get(sessionId)?.catch(() => undefined);
-    await moveChatOffRemovedAccount(managed);
+    // As a send does: a removed account's chat moves with its conversation
+    // first. Awaited only when there is something to wait for, so every other
+    // turn registers before it yields and a shutdown still finds it.
+    const switching = accountSwitchesInFlight.get(sessionId);
+    const moveDue = removedAccountMoveDue(managed);
+    if (switching || moveDue) {
+      await switching?.catch(() => undefined);
+      if (moveDue) await moveChatOffRemovedAccount(managed);
+      if (serviceDisposed) throw new Error(`Chat session '${sessionId}' was closed during shutdown.`);
+    }
     if (sessionTurnCollectors.has(sessionId)) {
       throw turnInFlightError(`Session '${sessionId}' already has an active background turn.`);
     }
