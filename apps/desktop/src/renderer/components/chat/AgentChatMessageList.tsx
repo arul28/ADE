@@ -3090,8 +3090,8 @@ function isCompactCommandMessage(
   provider: string | null | undefined,
 ): boolean {
   return event.type === "user_message"
-    && !event.steerId
-    && (event.deliveryState == null || event.deliveryState === "delivered")
+    // A plain send, or a queued one delivered as its own turn.
+    && (event.deliveryState === "delivered" || (!event.steerId && event.deliveryState == null))
     && !event.attachments?.length
     && !event.contextAttachments?.length
     && providerSupportsManualCompact(provider)

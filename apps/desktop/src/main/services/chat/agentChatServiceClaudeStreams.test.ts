@@ -273,6 +273,40 @@ describe("createAgentChatService", () => {
       });
     });
 
+    it.each([
+      // An access token that ran out: Claude refreshes it and the request goes through.
+      { authRetries: 1, expectedStatus: "completed", signedOut: false },
+      // The refresh did not help: a real sign-out.
+      { authRetries: 2, expectedStatus: "failed", signedOut: true },
+    ])("a turn with $authRetries Claude 401 retries ends $expectedStatus", async ({
+      authRetries,
+      expectedStatus,
+      signedOut,
+    }) => {
+      const retry401 = (attempt: number) => ({
+        type: "system",
+        subtype: "api_retry",
+        attempt,
+        max_retries: 10,
+        retry_delay_ms: 500,
+        error_status: 401,
+        error: "authentication_failed",
+      });
+      const events = await runClaudeStreamFixture({
+        sdkSessionId: `sdk-auth-retry-${authRetries}`,
+        messages: [
+          ...Array.from({ length: authRetries }, (_, index) => retry401(index + 1)),
+          { type: "assistant", message: { id: "m-after-refresh", content: [{ type: "text", text: "Done." }] } },
+          { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 } },
+        ],
+      });
+
+      await waitForCondition(() => events.some((entry) => entry.event.type === "done"), "the turn to end");
+      expect(events.find((entry) => entry.event.type === "done")?.event).toMatchObject({ status: expectedStatus });
+      expect(events.some((entry) =>
+        entry.event.type === "error" && entry.event.message === "Claude authentication failed")).toBe(signedOut);
+    });
+
     it("flushes buffered assistant text before a live-only Claude retry", async () => {
       const { events } = await createClaudeStreamFixture({
         sdkSessionId: "sdk-retry-flush-buffer",

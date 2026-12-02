@@ -2,6 +2,7 @@ import type { LaneSummary, PrState, PrSummary } from "../../shared/types";
 import {
   laneIsOnBaseBranch,
   normalizeLanePrBranch,
+  selectChatPrs,
   selectLanePrs,
 } from "../components/lanes/lanePageModel";
 import { buildPrsRouteSearch } from "../components/prs/prsRouteState";
@@ -44,6 +45,22 @@ export function selectPrimaryLanePr(
     && (!laneBranch || !normalizeLanePrBranch(pr.headBranch))
   ));
   return pickPrimaryPr(candidates);
+}
+
+/**
+ * A chat's PRs in its lane, from PR rows already scoped to the chat
+ * (`selectPrsForChatInLane`): the current-branch rows and the ones linked to
+ * the chat, and the one PR its header shows. A compact row with no branch
+ * fields still counts as the single PR. Null when there is none.
+ */
+export function pickChatLanePrs(
+  lane: Pick<LaneSummary, "id" | "laneType" | "branchRef" | "baseRef"> & { branchDrift?: LaneSummary["branchDrift"] },
+  lanePrs: PrSummary[],
+  sessionId?: string | null,
+): { pr: PrSummary; prs: PrSummary[] } | null {
+  const visible = selectChatPrs(lane, lanePrs, sessionId);
+  const pr = pickPrimaryPr(visible) ?? selectPrimaryLanePr(lane, lanePrs);
+  return pr ? { pr, prs: visible.length > 0 ? visible : [pr] } : null;
 }
 
 export type LanePrAttention = "danger" | "warning" | "active" | "success" | "muted";

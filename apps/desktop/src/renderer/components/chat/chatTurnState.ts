@@ -1,4 +1,5 @@
 import { sessionTurnLive } from "../../../shared/sessionStatusPresentation";
+import { userMessageOpensOwnTurn } from "../../../shared/chatTranscript";
 import type {
   AgentChatEvent,
   AgentChatEventEnvelope,
@@ -10,11 +11,13 @@ function chatEventEndsTurn(event: AgentChatEventEnvelope["event"]): boolean {
   return event.type === "done" || (event.type === "status" && event.turnStatus !== "started");
 }
 
-export function isParentUserMessage(
-  event: AgentChatEventEnvelope["event"],
-): event is Extract<AgentChatEvent, { type: "user_message" }> {
-  return event.type === "user_message"
-    && (!event.steerId || Boolean(event.messageId?.trim()));
+/** The user message at `index` when it opened a turn of its own (`userMessageOpensOwnTurn`), else null. */
+export function parentUserMessageAt(
+  events: readonly AgentChatEventEnvelope[],
+  index: number,
+): Extract<AgentChatEvent, { type: "user_message" }> | null {
+  const event = events[index]?.event;
+  return event?.type === "user_message" && userMessageOpensOwnTurn(events, index) ? event : null;
 }
 
 export function findUserMessageForTurn(
@@ -33,13 +36,14 @@ export function findUserMessageForTurn(
 
   for (let index = turnAnchor; index >= 0; index -= 1) {
     const event = events[index]!.event;
+    const parent = parentUserMessageAt(events, index);
     if (
-      isParentUserMessage(event)
-      && typeof event.text === "string"
-      && event.text.trim().length > 0
-      && (!event.turnId || event.turnId === turnId)
+      parent
+      && typeof parent.text === "string"
+      && parent.text.trim().length > 0
+      && (!parent.turnId || parent.turnId === turnId)
     ) {
-      return event;
+      return parent;
     }
     if (
       index < turnAnchor

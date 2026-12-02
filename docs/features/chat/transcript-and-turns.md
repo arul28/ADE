@@ -98,7 +98,7 @@ Read `AgentChatEvent` in `shared/types/chat.ts` for fields. Notes per type:
 
 | Type | Notes |
 |---|---|
-| `user_message` | Text, attachments, `turnId`, optional `steerId` and `deliveryState`: `queued`, `delivered`, `inline` (folded into the live turn), `accepted` ("Steering…", written first by Cursor/OpenCode/Pi before the provider takes it), `failed`. A refused steer never stays `accepted`. `sentAt` shows a held send's real send time. `metadata.boardMove` renders as a divider. Messages a person did not type (`agentRelay`, `automationRun`, `scheduledWake`) fold into one compact row (`resolveUserMessageBody`). |
+| `user_message` | Text, attachments, `turnId`, optional `steerId` and `deliveryState`: `queued`, `delivered` (sent as its own turn after a queue, or a mid-turn command carrying the open turn's id), `inline` (folded into the live turn), `accepted` ("Steering…", written first by Cursor/OpenCode/Pi before the provider takes it), `failed`. A refused steer never stays `accepted`. `sentAt` shows a held send's real send time. `metadata.boardMove` renders as a divider. Messages a person did not type (`agentRelay`, `automationRun`, `scheduledWake`) fold into one compact row (`resolveUserMessageBody`). |
 | `text` | Streaming assistant text; optional Codex `phase` (below). |
 | `transcript_retraction` | Removes earlier text rows by provider `messageId` (Claude refusal fallback, `supersedes`). JSONL stays append-only. |
 | `reasoning` | Thought rows. |

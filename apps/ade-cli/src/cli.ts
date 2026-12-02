@@ -1195,6 +1195,7 @@ export type FormatterId =
   | "cloud-invite"
   | "cloud-result"
   | "cloud-phone-provider"
+  | "cloud-phone-provider-read"
   | "cloud-lanes"
   | "cloud-lane"
   | "cloud-lane-git"
@@ -5402,8 +5403,10 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Computers
 
     $ daex cloud hours --text                     Plan, credits left, reset date, earned ones
-    $ daex cloud phone-provider <auto|nomac|revyl> Testers only: who runs your ${BRAND.CLOUD_NAME} iPhones (the next one
-                                                    starts there). Anyone else is refused by ${BRAND.CLOUD_NAME}.
+    $ daex cloud phone-provider                   Testers only: who runs your ${BRAND.CLOUD_NAME} iPhones now, and
+                                                    auto's usual order
+    $ daex cloud phone-provider <auto|nomac|revyl> Testers only: pick who runs them (the next one starts there).
+                                                    Anyone else is refused by ${BRAND.CLOUD_NAME}.
     $ daex cloud work-state --text                On a cloud computer: which lanes have work not on GitHub yet
     $ daex cloud invite --text                    Your invite link: friends joined, rewards left, credits earned
                                                     (enter a friend's invite in Settings › Account)
@@ -22646,6 +22649,8 @@ function buildCloudPlan(args: string[]): CliPlan {
     // A tester's pick of who runs their ADE Cloud iPhones: the account's, from any folder.
     case "phone-provider": {
       const provider = firstPositional(args)?.toLowerCase();
+      // Bare (or `status`): the account's choice, read from the account like `hours`. Never a change.
+      if (!provider || provider === "status" || provider === "show") return cloudStep("phone provider", "hours", {}, "cloud-phone-provider-read");
       if (provider !== "auto" && provider !== "nomac" && provider !== "revyl") throw new CliUsageError("daex cloud phone-provider <auto|nomac|revyl>");
       return cloudStep("phone provider", "phone_provider", { provider }, "cloud-phone-provider");
     }
@@ -22929,6 +22934,33 @@ function formatCloudPhoneProvider(value: unknown): string {
   if (!provider) return JSON.stringify(raw, null, 2);
   const name = provider === "nomac" ? "NoMac" : provider === "revyl" ? "Revyl" : "Auto (the usual order)";
   return `Cloud iPhone provider: ${name}. The next cloud iPhone starts there; a running one keeps its own.`;
+}
+
+/**
+ * `ade cloud phone-provider` with no pick: the tester's choice, from the
+ * account read (`phone.providerChoice`, sent only to accounts on the beta
+ * list), and for `auto` the usual order (the server decides each start).
+ * Anyone else is told it has no choice, with no provider named.
+ */
+function formatCloudPhoneProviderRead(value: unknown): string {
+  const raw = isRecord(value) && isRecord(value.result) ? value.result : value;
+  const account = isRecord(raw) ? raw : {};
+  const phone = isRecord(account.phone) ? account.phone : {};
+  const choice = phone.providerChoice;
+  if (phone.access !== "on") return `The ${BRAND.CLOUD_NAME} iPhone isn't on this account.`;
+  if (choice !== "auto" && choice !== "nomac" && choice !== "revyl") {
+    return `This account isn't on the ${BRAND.CLOUD_NAME} iPhone's beta list, so it has no provider to pick: every cloud iPhone starts by ${BRAND.CLOUD_NAME}'s usual order.`;
+  }
+  const change = `Change it with ${BRAND.CLI} cloud phone-provider <auto|nomac|revyl> (the next cloud iPhone follows; a running one keeps its own).`;
+  if (choice !== "auto") {
+    const name = choice === "nomac" ? "NoMac" : "Revyl";
+    return `Cloud iPhone provider: ${name}. Every new cloud iPhone starts on ${name} alone, never on another.
+${change}`;
+  }
+  // The usual order, never a promise: the server decides each start (an overdue plan gets Free's rules, and Revyl
+  // can be off or past the plan's allowance), so the plan read here can't say where the next phone lands.
+  return `Cloud iPhone provider: Auto. A new cloud iPhone usually starts on NoMac; paid plans can fall back to Revyl when NoMac is busy. ${BRAND.CLI} apple status names the provider of each phone this period.
+${change}`;
 }
 
 function formatCloudResult(value: unknown): string {
@@ -43114,6 +43146,8 @@ function formatTextOutput(
       return formatCloudResult(value);
     case "cloud-phone-provider":
       return formatCloudPhoneProvider(value);
+    case "cloud-phone-provider-read":
+      return formatCloudPhoneProviderRead(value);
     case "cloud-lanes":
       return formatCloudLanes(value);
     case "cloud-lane":
