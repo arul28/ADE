@@ -47,13 +47,11 @@ export type ShellPrBodyRepairDeps = {
   projectRoot: string;
   /** The lane chat the command ran in, the repository, and the session's canonical id; or why not. */
   resolveChatLane: (sessionId: string) => Promise<
-    | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef }
+    | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef; sameRepo: (owner: unknown, name: unknown) => boolean }
     | { skip: string }
   >;
-  /** Whether two names point at one GitHub repo, counting a rename or transfer. */
-  isSameRepo: (a: GitHubRepoRef, b: GitHubRepoRef) => Promise<boolean>;
-  /** Why this PR (read from `repo`) is not the lane's own branch PR, or null when it is. */
-  pullMismatch: (pull: any, lane: LaneSummary, repo: GitHubRepoRef) => string | null;
+  /** Why this PR is not the lane's own branch PR in the repository, or null when it is. */
+  pullMismatch: (pull: any, lane: LaneSummary, sameRepo: (owner: unknown, name: unknown) => boolean) => string | null;
   lanePrNumber: (lane: LaneSummary) => number | null;
   fetchPull: (repo: GitHubRepoRef, prNumber: number) => Promise<any>;
   /** The text with ADE's footer and Linear reference for this lane's PR. */
@@ -123,7 +121,7 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
 
   const repairOnce = async (
     args: ShellPrBodyRepairArgs,
-    target: { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef; prNumber: number },
+    target: { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef; prNumber: number; sameRepo: (owner: unknown, name: unknown) => boolean },
   ): Promise<ShellPrBodyRepairResult> => {
     const { lane, repo, prNumber, sessionId } = target;
     let pull: any;
@@ -133,7 +131,7 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
       logger.warn("prs.shell_body_repair_github_read_failed", { prNumber, error: getErrorMessage(error) });
       return skip(args, "github_unreadable");
     }
-    const mismatch = deps.pullMismatch(pull, lane, repo);
+    const mismatch = deps.pullMismatch(pull, lane, target.sameRepo);
     if (mismatch) return skip(args, mismatch);
     if (pull?.state !== "open") return skip(args, "not_open");
 
@@ -197,11 +195,7 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
     async repair(args: ShellPrBodyRepairArgs): Promise<ShellPrBodyRepairResult> {
       const chat = await deps.resolveChatLane(args.sessionId);
       if ("skip" in chat) return skip(args, chat.skip);
-      if (
-        args.repoOwner
-        && args.repoName
-        && !(await deps.isSameRepo({ owner: args.repoOwner, name: args.repoName }, chat.repo))
-      ) return skip(args, "other_repo");
+      if (args.repoOwner && args.repoName && !chat.sameRepo(args.repoOwner, args.repoName)) return skip(args, "other_repo");
       const prNumber = args.prNumber ?? deps.lanePrNumber(chat.lane);
       if (!prNumber) return skip(args, "no_lane_pr");
       const target = { ...chat, prNumber };

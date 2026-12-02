@@ -40,8 +40,7 @@ describe("createShellPrBodyRepair", () => {
     const deps: ShellPrBodyRepairDeps = {
       logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never,
       projectRoot,
-      resolveChatLane: async () => ({ sessionId: "chat-1", lane, repo }),
-      isSameRepo: async () => true,
+      resolveChatLane: async () => ({ sessionId: "chat-1", lane, repo, sameRepo: () => true }),
       pullMismatch: () => null,
       lanePrNumber: () => 12,
       fetchPull: async () => pullWith(""),

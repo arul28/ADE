@@ -2161,7 +2161,7 @@ export function createPrService({
 
   /** The lane chat a shell command ran in and this project's repository, or why there is none. */
   const resolveShellChatLane = async (rawSessionId: string): Promise<
-    | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef }
+    | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef; sameRepo: (owner: unknown, name: unknown) => boolean }
     | { skip: string }
   > => {
     const sessionId = resolveCanonicalChatSessionId(rawSessionId);
@@ -2180,15 +2180,17 @@ export function createPrService({
     } catch {
       return { skip: "no_github_repo" };
     }
-    return { sessionId, lane, repo };
+    const sameRepo = (owner: unknown, name: unknown) =>
+      String(owner ?? "").toLowerCase() === repo.owner.toLowerCase()
+      && String(name ?? "").toLowerCase() === repo.name.toLowerCase();
+    return { sessionId, lane, repo, sameRepo };
   };
 
   /** Why a PR is not the lane's own branch PR in this repository, or null when it is. */
-  // `pull` came from `fetchPr(repo, …)`, so its base is `repo` (under its current
-  // name when origin still names a renamed repo).
-  const shellPullMismatch = (pull: any, lane: LaneSummary, repo: GitHubRepoRef): string | null => {
+  const shellPullMismatch = (pull: any, lane: LaneSummary, sameRepo: (owner: unknown, name: unknown) => boolean): string | null => {
     const headRef = normalizeBranchName(asString(pull?.head?.ref));
-    if (!rawPullHasSameRepoHead(pull, repo)) return "fork_head";
+    if (!sameRepo(pull?.base?.repo?.owner?.login, pull?.base?.repo?.name)) return "other_repo";
+    if (!sameRepo(pull?.head?.repo?.owner?.login, pull?.head?.repo?.name)) return "fork_head";
     if (!headRef || headRef !== normalizeBranchName(branchNameFromRef(lane.branchRef))) return "head_not_lane_branch";
     if (headRef === normalizeBranchName(asString(pull?.base?.ref))) return "head_is_base";
     return null;
@@ -2201,13 +2203,9 @@ export function createPrService({
     };
     const chat = await resolveShellChatLane(args.sessionId);
     if ("skip" in chat) return skip(chat.skip);
-    const { sessionId, lane, repo } = chat;
+    const { sessionId, lane, repo, sameRepo } = chat;
     // A bare number from `gh pr merge 42` means this project's repository.
-    if (
-      args.repoOwner
-      && args.repoName
-      && !(await isSameRepoAfterRenames({ owner: args.repoOwner, name: args.repoName }, repo))
-    ) return skip("other_repo");
+    if (args.repoOwner && args.repoName && !sameRepo(args.repoOwner, args.repoName)) return skip("other_repo");
 
     let pull: any;
     try {
@@ -2217,7 +2215,7 @@ export function createPrService({
       logger.warn("prs.shell_link_github_read_failed", { prNumber: args.prNumber, error: getErrorMessage(error) });
       return { status: "skipped", reason: "github_unreadable" };
     }
-    const mismatch = shellPullMismatch(pull, lane, repo);
+    const mismatch = shellPullMismatch(pull, lane, sameRepo);
     if (mismatch) return skip(mismatch);
     const headRef = normalizeBranchName(asString(pull?.head?.ref));
 
@@ -2281,7 +2279,6 @@ export function createPrService({
     logger,
     projectRoot,
     resolveChatLane: resolveShellChatLane,
-    isSameRepo: isSameRepoAfterRenames,
     pullMismatch: shellPullMismatch,
     lanePrNumber: (lane) => getRowForLaneBranch(lane.id, normalizeBranchName(branchNameFromRef(lane.branchRef)))?.github_pr_number ?? null,
     fetchPull: (repo, prNumber) => fetchPr(repo, prNumber, { fresh: true }),
@@ -3185,16 +3182,10 @@ export function createPrService({
       || "";
     return owner && name ? { owner, name } : null;
   };
-  /**
-   * True when a PR read from `repo` has its head in that repo, not a fork.
-   * GitHub's repo ids survive a rename or transfer and names do not: a clone
-   * whose origin still names the old repo reads PRs whose head and base carry
-   * the new name. Every caller read the PR from `repo`, so its base is `repo`.
-   */
+  // Compares names on purpose. With an origin that still names a renamed repo,
+  // this refuses the PRs read through it, which keeps the auto-link and backfill
+  // from saving a second row beside one saved under the repo's current name.
   const rawPullHasSameRepoHead = (rawPr: any, repo: GitHubRepoRef): boolean => {
-    const headRepoId = asNumber(rawPr?.head?.repo?.id);
-    const baseRepoId = asNumber(rawPr?.base?.repo?.id);
-    if (headRepoId && baseRepoId) return headRepoId === baseRepoId;
     const owner = rawPullHeadOwner(rawPr);
     const name = rawPullHeadRepoName(rawPr);
     if (!owner || owner.toLowerCase() !== repo.owner.toLowerCase()) return false;

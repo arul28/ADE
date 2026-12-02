@@ -6473,10 +6473,39 @@ describe("prService.createLaneFromPrBranch", () => {
     expect(laneService.importBranch).not.toHaveBeenCalled();
   });
 
-  it("blocks when the deeplink repo does not match the active project origin", async () => {
+  const OLD_REPO_NAME = { owner: REPO.owner, name: "old-name" };
+  const currentRepoName = (renames: Record<string, typeof REPO>) =>
+    vi.fn(async (owner: string, name: string) => {
+      const current = renames[`${owner}/${name}`] ?? { owner, name };
+      return { ...current, fullName: `${current.owner}/${current.name}` };
+    });
+
+  it.each([
+    {
+      label: "a different repo",
+      origin: REPO,
+      request: { owner: "other-owner", name: "other-repo" },
+      getRepository: currentRepoName({}),
+      blocked: true,
+    },
+    {
+      label: "names GitHub cannot resolve",
+      origin: REPO,
+      request: { owner: "other-owner", name: "other-repo" },
+      getRepository: vi.fn(async () => { throw new Error("GitHub API 404"); }),
+      blocked: true,
+    },
+    {
+      label: "an origin that still names the repo before its rename",
+      origin: OLD_REPO_NAME,
+      request: REPO,
+      getRepository: currentRepoName({ [`${OLD_REPO_NAME.owner}/${OLD_REPO_NAME.name}`]: REPO }),
+      blocked: false,
+    },
+  ])("checks the PR's repo against the project origin: $label", async ({ origin, request, getRepository, blocked }) => {
     const githubService = makeBranchPrGithubService({
-      getRepoOrThrow: vi.fn(async () => REPO),
-      apiRequest: vi.fn(),
+      getRepoOrThrow: vi.fn(async () => origin),
+      getRepository,
     });
     const laneService = {
       ...makeLaneService([primaryLane]),
@@ -6487,15 +6516,21 @@ describe("prService.createLaneFromPrBranch", () => {
     const { service } = buildService({ db, githubService, laneService });
 
     const result = await serviceWithPrBranchActions(service).preflightCreateLaneFromPrBranch({
-      repoOwner: "other-owner",
-      repoName: "other-repo",
+      repoOwner: request.owner,
+      repoName: request.name,
       githubPrNumber: 404,
     });
 
-    expect(preflightDisposition(result.preflight)).toBe("blocked");
-    expect(result.preflight.blockingConflict?.code).toBe("project_repo_mismatch");
-    expect(githubService.apiRequest).not.toHaveBeenCalled();
     expect(laneService.importBranch).not.toHaveBeenCalled();
+    if (blocked) {
+      expect(preflightDisposition(result.preflight)).toBe("blocked");
+      expect(result.preflight.blockingConflict?.code).toBe("project_repo_mismatch");
+      expect(githubService.apiRequest).not.toHaveBeenCalled();
+    } else {
+      expect(preflightDisposition(result.preflight)).toBe("ready");
+      expect(result.preflight.headBranch).toBe("feature/unmapped");
+      expect(result.preflight.repoName).toBe(REPO.name);
+    }
   });
 
   it("blocks when another ADE lane already owns the PR head branch", async () => {
