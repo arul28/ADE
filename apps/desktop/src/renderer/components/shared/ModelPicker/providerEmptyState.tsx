@@ -156,6 +156,11 @@ const PROVIDER_COPY: Partial<Record<ProviderFamily, ProviderCopy>> = {
   },
 };
 
+/** A Settings action with no handler (the picker hides sign-in there) would be a dead button. */
+function actionAvailable(action: ProviderEmptyStateAction, onOpenSignIn: unknown): boolean {
+  return action.kind !== "open-settings" || typeof onOpenSignIn === "function";
+}
+
 function dispatchAction(action: ProviderEmptyStateAction, onOpenSignIn?: () => void): void {
   if (action.kind === "open-settings") {
     onOpenSignIn?.();
@@ -300,10 +305,10 @@ export function ProviderEmptyState(props: ProviderEmptyStateProps) {
       }}
       title={copy.title}
       body={copy.body}
-      {...(copy.primary
+      {...(copy.primary && actionAvailable(copy.primary.action, onOpenSignIn)
         ? { primary: { label: copy.primary.label, onClick: () => dispatchAction(copy.primary!.action, () => onOpenSignIn?.(family)) } }
         : {})}
-      {...(copy.secondary
+      {...(copy.secondary && actionAvailable(copy.secondary.action, onOpenSignIn)
         ? { secondary: { label: copy.secondary.label, onClick: () => dispatchAction(copy.secondary!.action, onOpenSignIn) } }
         : {})}
     />

@@ -16,6 +16,11 @@
  *   queues the stream message that follows it, so that order holds. A call's
  *   own running `tool_call` is the exception: its chunks were printed after
  *   it, so they wait for the next flush and land after it.
+ *
+ * Output of a call whose running `tool_call` the worker has not posted yet
+ * waits through the timer and the size flush: the main process keeps a
+ * chunk only for a call it knows is running, so a chunk posted first would
+ * be lost. It goes out once that event is posted, or before any other event.
  */
 
 /** Same clock as the main process's Codex command-output buffer. */
@@ -45,37 +50,56 @@ export function createCursorSdkShellOutputBuffer(
   postChunk: (callId: string, text: string) => void,
 ): CursorSdkShellOutputBuffer {
   const pending = new Map<string, string>();
-  let pendingChars = 0;
+  /** Calls whose running `tool_call` was posted: their output may go out on its own. */
+  const announced = new Set<string>();
+  /** What waits for announced calls; the size flush counts only this. */
+  let readyChars = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
-  const flush = (): void => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (!pending.size) return;
-    const chunks = [...pending];
-    pending.clear();
-    pendingChars = 0;
+  const clearTimer = (): void => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = null;
+  };
+
+  const post = (chunks: Array<[string, string]>): void => {
     for (const [callId, text] of chunks) postChunk(callId, text);
   };
 
-  const flushBefore = (streamEvent: unknown): void => {
+  const flush = (): void => {
+    clearTimer();
     if (!pending.size) return;
+    const chunks = [...pending];
+    pending.clear();
+    readyChars = 0;
+    post(chunks);
+  };
+
+  /** The timer's and the size flush: announced calls only. */
+  const flushReady = (): void => {
+    clearTimer();
+    readyChars = 0;
+    const chunks = [...pending].filter(([callId]) => announced.has(callId));
+    for (const [callId] of chunks) pending.delete(callId);
+    post(chunks);
+  };
+
+  const flushBefore = (streamEvent: unknown): void => {
     const startingCallId = runningToolCallId(streamEvent);
-    const held = startingCallId ? pending.get(startingCallId) : undefined;
-    if (startingCallId === null || held === undefined) {
+    if (startingCallId === null) {
       flush();
       return;
     }
-    // Only the starting call's output waits: the armed timer still covers it.
-    if (pending.size === 1) return;
+    // Everything else goes out before this event; the starting call's own
+    // output was printed after it, so it waits for the next flush.
+    const held = pending.get(startingCallId);
     pending.delete(startingCallId);
-    const chunks = [...pending];
-    pending.clear();
+    flush();
+    announced.add(startingCallId);
+    if (held === undefined) return;
     pending.set(startingCallId, held);
-    pendingChars = held.length;
-    for (const [callId, text] of chunks) postChunk(callId, text);
+    readyChars = held.length;
+    timer = setTimeout(flushReady, CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
   };
 
   const onDelta = (update: unknown): void => {
@@ -85,12 +109,14 @@ export function createCursorSdkShellOutputBuffer(
     if (typeof record.callId !== "string" || !record.callId) return;
     if (typeof record.content !== "string" || !record.content) return;
     pending.set(record.callId, `${pending.get(record.callId) ?? ""}${record.content}`);
-    pendingChars += record.content.length;
-    if (pendingChars >= CURSOR_SDK_SHELL_OUTPUT_FLUSH_CHARS) {
-      flush();
+    // Not announced yet: held until its running event (`flushBefore`).
+    if (!announced.has(record.callId)) return;
+    readyChars += record.content.length;
+    if (readyChars >= CURSOR_SDK_SHELL_OUTPUT_FLUSH_CHARS) {
+      flushReady();
       return;
     }
-    timer ??= setTimeout(flush, CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
+    timer ??= setTimeout(flushReady, CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
   };
 
   return { onDelta, flush, flushBefore };

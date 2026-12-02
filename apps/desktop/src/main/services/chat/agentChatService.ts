@@ -2382,6 +2382,21 @@ function claudeUsageLimitAssistantText(assistantMsg: Record<string, unknown>): s
   return isClaudeUsageLimitResultError(text) ? text : null;
 }
 
+/**
+ * The quota snapshot for such a message, or null. A `billing_error` whose
+ * text is no window limit is a billing refusal by its type, whatever its
+ * wording: read again as text, a sentence outside the known phrases would
+ * become a session limit and keep an earlier window's reset.
+ */
+function claudeUsageLimitAssistantSnapshot(assistantMsg: Record<string, unknown>): ClaudeSessionQuotaSnapshot | null {
+  const text = claudeUsageLimitAssistantText(assistantMsg);
+  if (!text) return null;
+  if (assistantMsg.error === "billing_error" && !isClaudeUsageLimitResultError(text)) {
+    return { utilizationPct: null, resetsAtMs: null, limitKind: "billing" };
+  }
+  return snapshotFromClaudeSessionQuotaText(text);
+}
+
 /** Claude Code refused an attached image and ended the turn. */
 function isClaudeImageErrorResult(result: Record<string, unknown>): boolean {
   return stringOrNull(result.terminal_reason) === "image_error";
@@ -25323,6 +25338,9 @@ export function createAgentChatService(args: {
    * returns null, which keeps today's manual-recovery-only behaviour.
    */
   const usageLimitResetAtMs = (managed: ManagedChatSession): number | null => {
+    // A billing refusal has no reset; an earlier timed limit's recorded reset
+    // would arm a resume into the same refusal.
+    if (managed.claudeSessionQuotaSnapshot?.limitKind === "billing") return null;
     const claudeReset = managed.claudeSessionQuotaSnapshot?.resetsAtMs;
     if (typeof claudeReset === "number" && Number.isFinite(claudeReset)) return claudeReset;
     const runtime = managed.runtime;
@@ -25821,6 +25839,11 @@ export function createAgentChatService(args: {
    * and a chat on a saved key or custom provider (its thread is in that
    * home). A thread found in no home keeps its pointer: the resume fails and
    * the chat rebuilds the thread from its history, as before.
+   *
+   * A copy that fails for any other reason keeps the chat on its removed
+   * account and returns the refusal: the turn must not start, because the
+   * fallback account's home can hold an older copy of the same thread, and
+   * resuming that would drop every turn since. The next send tries again.
    */
   /**
    * Whether `moveChatOffRemovedAccount` has anything to do: synchronous, so
@@ -25840,12 +25863,12 @@ export function createAgentChatService(args: {
     }
   };
 
-  const moveChatOffRemovedAccount = async (managed: ManagedChatSession): Promise<void> => {
+  const moveChatOffRemovedAccount = async (managed: ManagedChatSession): Promise<string | null> => {
     const provider = managed.session.provider;
-    if (!isProviderInstanceProvider(provider)) return;
+    if (!isProviderInstanceProvider(provider)) return null;
     const requestedId = managed.session.instanceId?.trim();
-    if (!requestedId) return;
-    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return;
+    if (!requestedId) return null;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return null;
     const sessionId = managed.session.id;
     let resolved: { instance: ProviderInstance; fellBack: boolean };
     let removed: { label: string } | null = null;
@@ -25853,21 +25876,21 @@ export function createAgentChatService(args: {
     try {
       const store = getMachineProviderInstanceStore();
       resolved = store.resolve(provider, requestedId);
-      if (!resolved.fellBack) return;
+      if (!resolved.fellBack) return null;
       removed = store.removedAccount(provider, requestedId);
       instances = store.list(provider);
     } catch (error) {
       logger.warn("agent_chat.removed_account_move_skipped", { sessionId, provider, error: getErrorMessage(error) });
-      return;
+      return null;
     }
-    if (liveForeignChatRuntimeOwner(sessionId) || accountUnknownFromOtherHome(readPersistedState(sessionId))) return;
-    if (resolveHandoffBlockedReason(managed)) return;
+    if (liveForeignChatRuntimeOwner(sessionId) || accountUnknownFromOtherHome(readPersistedState(sessionId))) return null;
+    if (resolveHandoffBlockedReason(managed)) return null;
     if (
       accountSwitchesInFlight.has(sessionId)
       || usageLimitMoveInFlight.has(sessionId)
       || pendingUsageLimitMoves.has(sessionId)
       || usageLimitHandoffInFlight.has(sessionId)
-    ) return;
+    ) return null;
     const fallback = resolved.instance;
     const target = providerAccountCanTakeChats(fallback)
       ? fallback
@@ -25900,18 +25923,24 @@ export function createAgentChatService(args: {
         });
         return { ok: true, instanceId: target.id };
       }
-      // Tried again on the next send; a Claude resume meanwhile pulls the newest copy itself.
+      // The chat stays on the removed account; the next send tries again.
       logger.warn("agent_chat.removed_account_move_failed", { sessionId, provider, fromInstanceId: requestedId, toInstanceId: target.id, error: moved.message });
       return { ok: false, reason: "failed", message: moved.message };
     })();
     accountSwitchesInFlight.set(sessionId, moving);
+    let failure: string | null = null;
     try {
-      await moving;
+      const result = await moving;
+      if (!result.ok) failure = result.message;
     } catch (error) {
-      logger.warn("agent_chat.removed_account_move_failed", { sessionId, provider, error: getErrorMessage(error) });
+      failure = getErrorMessage(error);
+      logger.warn("agent_chat.removed_account_move_failed", { sessionId, provider, error: failure });
     } finally {
       accountSwitchesInFlight.delete(sessionId);
     }
+    if (failure === null) return null;
+    const providerName = provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "this provider";
+    return `${BRAND.NAME} did not send this message: ${oldLabel} was removed, and its ${providerName} conversation could not be copied to ${providerAccountDisplayName(target)} (${failure}). Send it again to retry.`;
   };
 
   /**
@@ -35531,11 +35560,11 @@ export function createAgentChatService(args: {
       if (isClaudeSyntheticImageErrorMessage(assistantMsg)) return;
       // A plan limit Claude Code wrote as a reply: pause, no bubble. The result
       // frame settles the turn (see `settleClaudeQuotaRejectedIdleTurn`).
-      const limitText = claudeUsageLimitAssistantText(assistantMsg);
-      if (limitText) {
+      const limitSnapshot = claudeUsageLimitAssistantSnapshot(assistantMsg);
+      if (limitSnapshot) {
         if (!state.usageLimitNoted) {
           state.usageLimitNoted = true;
-          noteClaudeSessionQuota(managed, snapshotFromClaudeSessionQuotaText(limitText), turnId);
+          noteClaudeSessionQuota(managed, limitSnapshot, turnId);
         }
         return;
       }
@@ -37948,15 +37977,15 @@ export function createAgentChatService(args: {
           if (isClaudeSyntheticImageErrorMessage(assistantMsg)) continue;
           // A limit is the provider's notice, not a reply: it pauses the chat
           // (`noteClaudeSessionQuota`) and never becomes a reply bubble.
-          const limitText = claudeUsageLimitAssistantText(assistantMsg);
-          if (limitText && !quotaTrippedThisTurn) {
+          const limitSnapshot = claudeUsageLimitAssistantSnapshot(assistantMsg);
+          if (limitSnapshot && !quotaTrippedThisTurn) {
             quotaTrippedThisTurn = true;
-            noteClaudeSessionQuota(managed, snapshotFromClaudeSessionQuotaText(limitText), turnId);
+            noteClaudeSessionQuota(managed, limitSnapshot, turnId);
           }
           if (assistantMsg.error && onBackendDispatched) {
             throw new Error(`Claude rejected the prompt before starting the turn (${assistantMsg.error}).`);
           }
-          if (limitText) continue;
+          if (limitSnapshot) continue;
           markBackendDispatched();
           const betaMessage = assistantMsg.message;
           const assistantMessageId = typeof betaMessage?.id === "string" ? betaMessage.id : null;
@@ -70286,8 +70315,15 @@ export function createAgentChatService(args: {
     if (freeModelDispatchRefusal) throw new AdeExpectedError(freeModelDispatchRefusal, "user");
     // A send during an account switch runs on the account the chat lands on.
     await accountSwitchesInFlight.get(args.sessionId)?.catch(() => undefined);
-    // A removed account: the chat moves to the default with its conversation first.
-    if (removedAccountMoveDue(managed)) await moveChatOffRemovedAccount(managed);
+    // A removed account: the chat moves to the default with its conversation
+    // first. A failed copy refuses the send rather than resume an older copy.
+    if (removedAccountMoveDue(managed)) {
+      const moveRefusal = await moveChatOffRemovedAccount(managed);
+      if (moveRefusal) {
+        throwForScheduledWakeRefusal(moveRefusal, true);
+        throw new AdeExpectedError(moveRefusal, "user");
+      }
+    }
     await prepareSessionLaunch(managed);
     assertUsageLimitReleased(managed, options?.releasingHeldSteer);
     // Empty sends fall through to prepareSendMessage's no-op path instead of
@@ -86940,8 +86976,9 @@ export function createAgentChatService(args: {
     const moveDue = removedAccountMoveDue(managed);
     if (switching || moveDue) {
       await switching?.catch(() => undefined);
-      if (moveDue) await moveChatOffRemovedAccount(managed);
+      const moveRefusal = moveDue ? await moveChatOffRemovedAccount(managed) : null;
       if (serviceDisposed) throw new Error(`Chat session '${sessionId}' was closed during shutdown.`);
+      if (moveRefusal) throw new AdeExpectedError(moveRefusal, "user");
     }
     if (sessionTurnCollectors.has(sessionId)) {
       throw turnInFlightError(`Session '${sessionId}' already has an active background turn.`);

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { findCodexRolloutPathBySessionId, findCodexRolloutPathBySessionIdAsync } from "../externalSessions/discoverCodex";
-import { findCodexThreadRolloutPath, uuidV7TimestampMs } from "./codexSubagentUsage";
+import { findCodexThreadRolloutPath, findCodexThreadRolloutPaths, uuidV7TimestampMs } from "./codexSubagentUsage";
 import { isPathInside, pathsEqual } from "../shared/pathCompare";
 
 /**
@@ -239,12 +239,20 @@ export async function moveNewestProviderThread<T extends { configHome: string }>
 /**
  * A Codex rollout by thread id in one home. A v7 id names its creation day,
  * so only that day folder (and its neighbours) is listed; an older id needs
- * the full history walk.
+ * the full history walk. When one home holds more than one copy (a `.jsonl`
+ * beside a `.jsonl.zst`), the newest one: a move must not copy the older.
  */
 async function findCodexRollout(configHome: string, threadId: string): Promise<string | null> {
   const id = threadId.trim();
-  if (uuidV7TimestampMs(id) != null) return findCodexThreadRolloutPath(configHome, id);
-  return await findCodexRolloutPathBySessionIdAsync(id, { env: { CODEX_HOME: configHome } });
+  if (uuidV7TimestampMs(id) == null) return await findCodexRolloutPathBySessionIdAsync(id, { env: { CODEX_HOME: configHome } });
+  const candidates = findCodexThreadRolloutPaths(configHome, id);
+  if (candidates.length <= 1) return candidates[0] ?? null;
+  let newest: { filePath: string; mtimeMs: number } | null = null;
+  for (const filePath of candidates) {
+    const stat = await fs.promises.stat(filePath).catch(() => null);
+    if (stat && (!newest || stat.mtimeMs > newest.mtimeMs)) newest = { filePath, mtimeMs: stat.mtimeMs };
+  }
+  return newest?.filePath ?? null;
 }
 
 async function moveClaudeThread(args: ProviderThreadMoveArgs): Promise<ProviderThreadMoveResult> {

@@ -222,6 +222,8 @@ describe("Cursor SDK event mapper", () => {
       cwd: "/repo",
       itemId: "call-1",
       turnId: "turn-1",
+      // A finished call's result replaces whatever the row streamed.
+      outputMode: "whole",
       ...expected,
     }]);
   });

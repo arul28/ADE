@@ -718,8 +718,10 @@ export function mapCursorSdkMessageToChatEvents(
           ...(outcome?.durationMs != null ? { durationMs: outcome.durationMs } : {}),
           // Cursor's result is stdout, then stderr, each without its trailing
           // whitespace: not what streamed, and a client may have seen only
-          // part of the stream. The whole output replaces whatever the row holds.
-          ...(outcome && call?.live ? { outputMode: "whole" as const } : {}),
+          // part of the stream. The whole output replaces whatever the row
+          // holds, on every finish: a call evicted from `runningShellCalls`
+          // may still have streamed some output into the row.
+          ...(outcome ? { outputMode: "whole" as const } : {}),
         }, runtime);
         out.push(event);
         return out;

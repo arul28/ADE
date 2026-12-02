@@ -82,27 +82,42 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * A non-v7 id has no creation time to go on and is not searched.
  */
 export function findCodexThreadRolloutPath(codexHome: string, threadId: string): string | null {
+  for (const filePath of codexThreadRolloutPaths(codexHome, threadId)) return filePath;
+  return null;
+}
+
+/**
+ * Every rollout file for one thread in its day folder and the neighbours: a
+ * `.jsonl` and a `.jsonl.zst` copy can sit side by side (a compaction, or a
+ * replaced copy Windows would not delete). A caller that copies the thread
+ * picks the newest of them.
+ */
+export function findCodexThreadRolloutPaths(codexHome: string, threadId: string): string[] {
+  return [...codexThreadRolloutPaths(codexHome, threadId)];
+}
+
+function* codexThreadRolloutPaths(codexHome: string, threadId: string): Generator<string> {
   const createdAt = uuidV7TimestampMs(threadId);
-  if (createdAt == null) return null;
+  if (createdAt == null) return;
   const sessionsDir = path.join(codexHome, "sessions");
   const suffix = `-${threadId.trim().toLowerCase()}.jsonl`;
   for (const ms of [createdAt, createdAt - DAY_MS, createdAt + DAY_MS]) {
+    const dayDir = localDayDir(sessionsDir, ms);
     let names: string[];
     try {
-      names = fs.readdirSync(localDayDir(sessionsDir, ms));
+      names = fs.readdirSync(dayDir);
     } catch {
       continue;
     }
     // Codex compacts older rollouts to `.jsonl.zst`; the same thread is still
     // there and callers (holding-thread checks, a chat's account) must see it.
-    const match = names.find((name) => {
+    for (const name of names) {
       const lower = name.toLowerCase();
-      return name.startsWith("rollout-")
-        && (lower.endsWith(suffix) || lower.endsWith(`${suffix}.zst`));
-    });
-    if (match) return path.join(localDayDir(sessionsDir, ms), match);
+      if (name.startsWith("rollout-") && (lower.endsWith(suffix) || lower.endsWith(`${suffix}.zst`))) {
+        yield path.join(dayDir, name);
+      }
+    }
   }
-  return null;
 }
 
 /**

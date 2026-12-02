@@ -30,6 +30,9 @@
  * of a provider that is not set up downloads nothing; never retries a failed
  * download (the page shows the failure and its Retry); and a sign-in that
  * lands alone on such a computer still waits for the ask or the first use.
+ * An ask turned away for no sign of use is answered again when that
+ * provider's sign-in or key lands within `ASK_ANSWERED_ON_SIGN_MS` (the
+ * person opened the page, then signed in from it), under every policy.
  *
  * A check fetches only a tool that is missing here and that the machine shows
  * signs of using (`selectDemandedAgentTools`, the launch rule), or whose key
@@ -120,6 +123,8 @@ const MODELS_TOOL_PROVIDER: Readonly<Record<string, string>> = {
 
 /** An ask that found no sign of use is not checked again for this long (a picker re-reads often). */
 const NO_SIGN_RECHECK_MS = 30_000;
+/** A sign-in or key that lands this soon after an ask it would have answered starts that ask's download. */
+const ASK_ANSWERED_ON_SIGN_MS = 15 * 60_000;
 
 function defaultNeedsFetch(tool: string, retryFailed: boolean): boolean {
   // Already downloading: nothing to start (a second start would only join it).
@@ -162,8 +167,8 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
     deps.selectDemand
       ? deps.selectDemand(tools, options)
       : selectDemandedAgentTools(tools, { env: options?.signals ? { ...env, ADE_TOOLS_PREFETCH: "signals" } : env });
-  /** When an ask last found no sign of use, by tool. */
-  const noSignAt = new Map<string, number>();
+  /** When an ask last found no sign of use, by tool, and the ask it was. */
+  const noSignAt = new Map<string, { at: number; provider: string; kind: "chat" | "cli" }>();
 
   let scheduled = false;
   let scanAll = false;
@@ -219,42 +224,7 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
   }
 
   return {
-    askForModels(provider, options) {
-      const env = deps.env ?? process.env;
-      if (env.ADE_DISABLE_TOOLS_FETCH === "1") return [];
-      const id = provider.trim().toLowerCase();
-      if (!id) return [];
-      try {
-        const pinnedSet = new Set(listPinned());
-        const now = Date.now();
-        const candidates = pinnedToolsForLaunch(options?.kind ?? "chat", MODELS_TOOL_PROVIDER[id] ?? id).filter((tool) => {
-          if (!pinnedSet.has(tool)) return false;
-          const quietSince = noSignAt.get(tool);
-          if (quietSince !== undefined && now - quietSince < NO_SIGN_RECHECK_MS) return false;
-          // `false`: a failed download is the page's to show and the person's to retry.
-          return needsFetch(tool, false);
-        });
-        if (candidates.length === 0) return [];
-        // Only the asked provider's tools: OpenCode alone reads as wanted
-        // (its free models need no sign-in), the rest by their own signs.
-        const demanded = new Set(selectDemand(candidates, env, { signals: true }).fetch);
-        const started: string[] = [];
-        for (const tool of candidates) {
-          if (!demanded.has(tool)) {
-            noSignAt.set(tool, now);
-            continue;
-          }
-          noSignAt.delete(tool);
-          infoTools("tools.sign_in_fetch_started", { tool, reason: "models-asked" });
-          start(tool);
-          started.push(tool);
-        }
-        return started;
-      } catch (error) {
-        warnTools("tools.sign_in_fetch_failed", { message: error instanceof Error ? error.message : String(error) });
-        return [];
-      }
-    },
+    askForModels,
     request(request) {
       if (request.reason === "status-read") {
         const at = Date.now();
@@ -265,10 +235,80 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
         const provider = request.provider.trim().toLowerCase();
         if (!provider) return;
         (request.reason === "saved-key" ? keyed : changed).add(provider);
+        answerAsksTurnedAway(provider);
       }
       ensureScheduled();
     },
   };
+
+  /**
+   * A sign-in or key for `provider` landed: an ask it turned away for no
+   * sign of use (the page the person signed in from) asks again now. On an
+   * ADE Cloud computer (`used`) a login change alone fetches nothing, and
+   * the page asked only once, so nothing else would.
+   */
+  function answerAsksTurnedAway(provider: string): void {
+    if (!noSignAt.size) return;
+    let providerTools: Set<string>;
+    try {
+      providerTools = new Set(toolsForProvider(provider));
+    } catch {
+      providerTools = new Set();
+    }
+    const now = Date.now();
+    const asks = new Map<string, Set<"chat" | "cli">>();
+    for (const [tool, ask] of noSignAt) {
+      if (now - ask.at > ASK_ANSWERED_ON_SIGN_MS) {
+        noSignAt.delete(tool);
+        continue;
+      }
+      if (ask.provider !== provider && !providerTools.has(tool)) continue;
+      noSignAt.delete(tool);
+      const kinds = asks.get(ask.provider) ?? new Set<"chat" | "cli">();
+      kinds.add(ask.kind);
+      asks.set(ask.provider, kinds);
+    }
+    for (const [asked, kinds] of asks) {
+      for (const kind of kinds) askForModels(asked, { kind });
+    }
+  }
+
+  function askForModels(provider: string, options?: { kind?: "chat" | "cli" }): string[] {
+    const env = deps.env ?? process.env;
+    if (env.ADE_DISABLE_TOOLS_FETCH === "1") return [];
+    const id = provider.trim().toLowerCase();
+    if (!id) return [];
+    try {
+      const pinnedSet = new Set(listPinned());
+      const now = Date.now();
+      const candidates = pinnedToolsForLaunch(options?.kind ?? "chat", MODELS_TOOL_PROVIDER[id] ?? id).filter((tool) => {
+        if (!pinnedSet.has(tool)) return false;
+        const quietSince = noSignAt.get(tool)?.at;
+        if (quietSince !== undefined && now - quietSince < NO_SIGN_RECHECK_MS) return false;
+        // `false`: a failed download is the page's to show and the person's to retry.
+        return needsFetch(tool, false);
+      });
+      if (candidates.length === 0) return [];
+      // Only the asked provider's tools: OpenCode alone reads as wanted
+      // (its free models need no sign-in), the rest by their own signs.
+      const demanded = new Set(selectDemand(candidates, env, { signals: true }).fetch);
+      const started: string[] = [];
+      for (const tool of candidates) {
+        if (!demanded.has(tool)) {
+          noSignAt.set(tool, { at: now, provider: id, kind: options?.kind ?? "chat" });
+          continue;
+        }
+        noSignAt.delete(tool);
+        infoTools("tools.sign_in_fetch_started", { tool, reason: "models-asked" });
+        start(tool);
+        started.push(tool);
+      }
+      return started;
+    } catch (error) {
+      warnTools("tools.sign_in_fetch_failed", { message: error instanceof Error ? error.message : String(error) });
+      return [];
+    }
+  }
 }
 
 let shared: AgentToolSignInFetch | null = null;
