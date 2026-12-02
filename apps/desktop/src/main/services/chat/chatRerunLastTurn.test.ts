@@ -76,6 +76,16 @@ describe("chat rerun history", () => {
       envelope(3, { type: "user_message", text: "!ls", steerId: "s1", turnId: "turn-a", deliveryState: "delivered", messageId: "cto-msg" }),
     ]);
     expect(ctoShell?.event.text).toBe("first");
+
+    // Codex's own queue writes the delivered row after its turn started, on
+    // that turn's id; it waited in the queue, so it opened that turn.
+    const nativeQueue = findLastTurnUserMessage([
+      ...queuedThenDelivered.slice(0, 4),
+      envelope(5, { type: "status", turnStatus: "started", turnId: "turn-b" }),
+      envelope(6, { type: "user_message", text: "queued one", steerId: "q1", turnId: "turn-b", deliveryState: "delivered" }),
+    ]);
+    expect(nativeQueue?.event.text).toBe("queued one");
+    expect(nativeQueue?.envelope.sequence).toBe(6);
   });
 
   it("cuts a transcript line spanning the reverse-read chunk boundary", () => {

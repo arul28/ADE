@@ -184,12 +184,16 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
   const [dirtyCount, setDirtyCount] = useState(0);
   const [liveLinkedPrs, setLiveLinkedPrs] = useState<PrSummary[]>([]);
   const [liveLinkedPr, setLiveLinkedPr] = useState<PrSummary | null>(null);
+  // The last live read failed (no answer from the machine), as opposed to an
+  // answer with no PR, which a fresh unlink also gives.
+  const [liveReadFailed, setLiveReadFailed] = useState(false);
   // Another machine's PR rows, as the last read of its lanes carried them (what
   // the Work row shows). A sleeping DAEX Cloud computer answers no read, and a
-  // read never wakes it, so while the live read finds nothing the header shows
-  // these; no network.
+  // read never wakes it, so while that machine is offline or its live read
+  // fails the header shows these; no network.
   const pinMachine = useMachineEntryForBinding(foreignPin);
-  const savedPinPrs = pinMachine?.prs ?? null;
+  const pinMachineOnline = pinMachine?.online ?? null;
+  const savedPinPrs = liveReadFailed || pinMachineOnline === false ? pinMachine?.prs ?? null : null;
   const savedPr = useMemo(
     () => (savedPinPrs ? pickChatLanePrs(laneForPr, selectPrsForChatInLane(savedPinPrs, laneId, sessionId), sessionId) : null),
     [laneForPr, laneId, savedPinPrs, sessionId],
@@ -197,7 +201,6 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
   const shownPrs = liveLinkedPr ? { pr: liveLinkedPr, prs: liveLinkedPrs } : savedPr;
   const linkedPr = shownPrs?.pr ?? null;
   const linkedPrs = shownPrs?.prs ?? [];
-  const pinMachineOnline = pinMachine?.online ?? null;
   const [prLoaded, setPrLoaded] = useState(false);
   const [prActionBusy, setPrActionBusy] = useState(false);
   const [prMenuOpen, setPrMenuOpen] = useState(false);
@@ -262,6 +265,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       if (!requestIsCurrent()) return null;
       setLiveLinkedPrs(picked?.prs ?? []);
       setLiveLinkedPr(pr);
+      setLiveReadFailed(false);
       setPrLoaded(true);
       if (options.live && pr && !pr.unmapped) {
         try {
@@ -287,6 +291,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       if (requestIsCurrent()) {
         setLiveLinkedPrs([]);
         setLiveLinkedPr(null);
+        setLiveReadFailed(true);
         setPrLoaded(true);
       }
       return null;
@@ -301,6 +306,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
     setDirtyCount(0);
     setLiveLinkedPrs([]);
     setLiveLinkedPr(null);
+    setLiveReadFailed(false);
     setPrLoaded(false);
     setPrMenuOpen(false);
     setPrChecks(null);

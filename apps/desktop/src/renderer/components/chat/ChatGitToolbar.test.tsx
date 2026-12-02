@@ -298,6 +298,17 @@ describe("ChatGitToolbar", () => {
       });
       await waitFor(() => expect(vi.mocked(window.ade.prs.getForLane).mock.calls.length).toBeGreaterThan(readsWhileAsleep));
       expect(screen.getByRole("button", { name: /#77/ })).toBeTruthy();
+
+      // Awake, the machine answers with no PR (just unlinked): its answer wins
+      // over the older saved rows.
+      vi.mocked(window.ade.prs.getForLane).mockResolvedValue(null);
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(false) } as any });
+      });
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(true) } as any });
+      });
+      await waitFor(() => expect(screen.queryByRole("button", { name: /#77/ })).toBeNull());
     } finally {
       useAppStore.setState({ crossMachineLanesByMachineId: {} as any });
     }

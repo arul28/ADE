@@ -193,13 +193,15 @@ export function userMessageStartsTurn(
 
 /**
  * Whether the user message at `index` opened a turn of its own. A plain send
- * does. A steer does only when it was queued and then delivered as its own
- * turn (`delivered`, or a durable `messageId` as Claude's and Copilot's
- * delivered turns carry) and is the first row of its turn, or has no turn id
- * (Codex writes the person's message before its turn has one). A steer row
- * inside a turn opened earlier rode in that turn: a mid-turn command (Codex's
- * `!` shell, which a CTO chat also gives a `messageId`) or one the live turn
- * took in. One still queued never does.
+ * does. A steer does only when it was delivered as its own turn (`delivered`,
+ * or a durable `messageId` as Claude's and Copilot's delivered turns carry)
+ * and one of these holds: it has no turn id (Codex writes the person's message
+ * before its turn has one); it waited in a queue first (an earlier `queued`
+ * row on its steer id; Codex's own queue writes it after its turn started);
+ * or nothing earlier carries its turn id. A steer row inside a turn opened
+ * earlier rode in that turn: a mid-turn command (Codex's `!` shell, which a
+ * CTO chat also gives a `messageId`) or one the live turn took in. One still
+ * queued never does.
  */
 export function userMessageOpensOwnTurn(
   envelopes: readonly AgentChatEventEnvelope[],
@@ -207,15 +209,19 @@ export function userMessageOpensOwnTurn(
 ): boolean {
   const event = envelopes[index]?.event;
   if (event?.type !== "user_message") return false;
-  if (!event.steerId) return true;
+  const steerId = event.steerId?.trim();
+  if (!steerId) return true;
   if (event.deliveryState !== "delivered" && !event.messageId?.trim()) return false;
   const turnId = event.turnId?.trim();
   if (!turnId) return true;
+  let turnSeenEarlier = false;
   for (let earlier = 0; earlier < index; earlier += 1) {
-    const other = envelopes[earlier]!.event as { turnId?: unknown };
-    if (typeof other.turnId === "string" && other.turnId.trim() === turnId) return false;
+    const other = envelopes[earlier]!.event;
+    if (other.type === "user_message" && other.steerId?.trim() === steerId && other.deliveryState === "queued") return true;
+    const otherTurnId = (other as { turnId?: unknown }).turnId;
+    if (typeof otherTurnId === "string" && otherTurnId.trim() === turnId) turnSeenEarlier = true;
   }
-  return true;
+  return !turnSeenEarlier;
 }
 
 /**
