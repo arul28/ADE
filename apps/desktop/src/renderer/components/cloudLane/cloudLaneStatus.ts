@@ -20,6 +20,7 @@ import {
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import {
   CLOUD_COMPUTER_UNAVAILABLE_LABEL,
+  CLOUD_MAC_DRIVE_FILLING_NEXT,
   CLOUD_MAC_PHASE_LABEL,
   CLOUD_MAC_START_WORDS,
   cloudMacDriveText,
@@ -205,6 +206,8 @@ export function cloudLaneStatusModel(input: {
   setup?: string | null;
   /** Words a time of day ("3:40 PM"). */
   timeText: (ms: number) => string;
+  /** The menu sits in a chat (not a CLI session): a next message there can bring the price with ads. */
+  inChat?: boolean;
 }): CloudLaneStatusModel {
   const { power, box, status, account, now } = input;
   const mac = isCloudMacMachine(box) ? box : null;
@@ -259,20 +262,26 @@ export function cloudLaneStatusModel(input: {
     }
   }
 
-  // Its disk (a Mac's drive, as its last stop saved it), behind Details unless it runs low.
-  const limitGb = box?.resources?.diskGb ?? (status?.disk?.limitBytes != null ? status.disk.limitBytes / GB : null);
-  const usedGb = status?.disk ? status.disk.usedBytes / GB : box?.diskUsage?.totalGb ?? null;
-  const macDrive = mac ? cloudMacDriveText(mac.mac) : null;
-  const disk: CloudLaneStatusLine | null = mac
-    ? (macDrive ? { key: "disk", text: `Drive ${macDrive}`, tone: null } : null)
-    : usedGb != null && limitGb != null && limitGb > 0
+  // Its disk, behind Details unless it runs low. A running Mac's drive as this run's brain reported it (the
+  // server sends it only from this run: the status read's, else the list's); otherwise as its last stop saved it.
+  const macLive = mac && power === "awake"
+    ? (status?.disk?.limitBytes ? { usedBytes: status.disk.usedBytes, totalBytes: status.disk.limitBytes } : mac.mac?.drive.live ?? null)
+    : null;
+  const limitGb = macLive ? macLive.totalBytes / GB : box?.resources?.diskGb ?? (status?.disk?.limitBytes != null ? status.disk.limitBytes / GB : null);
+  const usedGb = macLive ? macLive.usedBytes / GB : status?.disk ? status.disk.usedBytes / GB : box?.diskUsage?.totalGb ?? null;
+  const macDrive = mac && !macLive ? cloudMacDriveText(mac.mac) : null;
+  const disk: CloudLaneStatusLine | null = macDrive
+    ? { key: "disk", text: `Drive ${macDrive}`, tone: null }
+    : (!mac || macLive) && usedGb != null && limitGb != null && limitGb > 0
     ? {
         key: "disk",
-        text: `Disk ${gbText(Math.min(usedGb, limitGb))} of ${gbText(limitGb)} GB used`,
+        text: `${mac ? "Drive" : "Disk"} ${gbText(Math.min(usedGb, limitGb))} of ${gbText(limitGb)} GB used`,
         tone: usageLeftLevel(Math.max(0, 100 - (usedGb / limitGb) * 100)) ?? null,
       }
     : null;
   if (disk) (disk.tone === "warn" || disk.tone === "crit" ? alerts : details).push(disk);
+  // A filling Mac drive can't grow: one line on what happens next.
+  if (mac && disk && disk.tone) alerts.push({ key: "drive-next", text: CLOUD_MAC_DRIVE_FILLING_NEXT, tone: null });
 
   // Its work on GitHub: not there yet is always shown; all there goes behind Details.
   const work = box?.laneWork ?? null;
@@ -342,7 +351,7 @@ export function cloudLaneStatusModel(input: {
         other: two
           ? `${now.otherRateMilli <= 0 ? "Free" : now.rateMilli <= 0 ? cloudPriceNowRate({ rateMilli: now.otherRateMilli }, words, unit) : cloudRateNumber(now.otherRateMilli, words)} ${now.now === "ad" ? "with no ads" : "with ads"}`
           : null,
-        why: cloudPriceWhyLine(now, view, input.timeText),
+        why: cloudPriceWhyLine(now, view, input.timeText, input.inChat ? { words, unit } : null),
         reduced: two ? now.now === "ad" : null,
       };
     } else if (!priced && rateWhenOn) {
@@ -351,7 +360,8 @@ export function cloudLaneStatusModel(input: {
   } else if (isMac) {
     // A Mac costs something only while it is on: waiting, starting, stopping or a failed start say so.
     const idlePhase = power === "waking" ? (macPhase === "queued" ? "queued" : "starting") : macPhase === "running" ? "stopping" : macPhase;
-    const idle = cloudMacIdlePriceText(idlePhase);
+    // A start says what is happening, then the price: nothing is charged before it is on.
+    const idle = idlePhase === "starting" ? "Starting. No credits until it is on." : cloudMacIdlePriceText(idlePhase);
     if (idle) price = { text: idle, other: null, why: rateWhenOn ? whenOnText(rateWhenOn) : null, reduced: null };
   }
 
@@ -359,9 +369,10 @@ export function cloudLaneStatusModel(input: {
   const activity = power === "awake" ? status?.activity ?? null : null;
   if (power === "awake") {
     const awakeSince = status?.awakeSince ?? box?.awakeSinceMs ?? null;
+    // Busy with no agent: someone used it in the last minutes, setup, a command or a timer due soon (`decideCloudBusy`); the report names none.
     const run = [
       awakeSince != null && awakeSince <= now ? `On for ${formatUptime(now - awakeSince)}` : null,
-      activity?.busy ? (activity.runningAgents > 0 ? (activity.runningAgents === 1 ? "1 agent running" : `${activity.runningAgents} agents running`) : "Working") : null,
+      activity?.busy ? (activity.runningAgents > 0 ? (activity.runningAgents === 1 ? "1 agent running" : `${activity.runningAgents} agents running`) : "In use") : null,
     ].filter(Boolean).join(" · ");
     if (run) facts.push({ key: "run", label: "This run", text: run, tone: null });
     if (credits) facts.push(credits);

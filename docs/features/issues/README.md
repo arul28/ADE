@@ -58,8 +58,11 @@ Renderer (`apps/desktop/src/renderer/components/issues/`):
   `JiraIssueViewer.tsx` / `JiraIssueView.tsx`; shared parts in
   `issueViewerParts.tsx`, `issueEditing.tsx`, `issueMarkdown.tsx`,
   `IssuePickerMenu.tsx`, `issuePickerChip.tsx`, `issueViewer.css`.
-- Caches: `issueEntryCache.ts` (one read in flight, freshness, LRU, newest edit
-  wins), `linearIssueStore.ts`, `githubIssueStore.ts`, `jiraIssueStore.ts`.
+- Caches and intent prefetch: `issueEntryCache.ts` (one read in flight,
+  freshness, LRU, newest edit wins), `linearIssueStore.ts`,
+  `githubIssueStore.ts`, `jiraIssueStore.ts`, `renderer/hooks/useIntentTarget.ts`
+  (250 ms hover/focus dwell prefetch on GitHub, Jira, and Linear rows, skipped
+  offline via `renderer/lib/browserOnline.ts` and on already-full entries).
 - `IssuesToolPanel.tsx` + `issueTabsStore.ts` — the Work Issues tool;
   `IssueSheetHost.tsx` — the sheet (mounted once in `AppShell`).
 - Panes and buttons: `GitHubIssuesPane.tsx`, `JiraIssuesPane.tsx` and their
@@ -219,7 +222,10 @@ issue (model, effort, fast, kickoff prompt, branch); "Lane only" makes lanes
 without agents. Up to three run at once (`BATCH_LAUNCH_CONCURRENCY`): lane, then
 chat or CLI, then kickoff. A failure before the session exists deletes the new
 lane; a failed kickoff keeps it ("Needs attention"). The batch goes to one machine
-with the project open, every call pinned there.
+with the project open, every call pinned there. A CLI row sends the provider's
+own mode beside the word, as the Work CLI launch does (Droid AGI, Devin Ask),
+only when the CLI that starts is the provider whose controls the dialog showed;
+a Custom provider that runs another harness gets the word alone.
 
 Lane names: Linear keeps its own; GitHub `#123 Title` on `gh-123-short-title`;
 Jira `PROJ-123 Title` on `proj-123-short-title`. Each lane records its issue:

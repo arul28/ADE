@@ -196,22 +196,23 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "getSessionCapabilities", "getSessionSummary", "getTurnStatus", "listPendingInputs", "getSlashCommands",
       "getTurnFileDiff", "getParallelLaunchState", "waitFor", "listWaits", "getLaunch", "getChatEvents",
       "listLaunches", "listScheduledWork", "getScheduledWorkState", "listInterruptedChats",
-      "listClaudePlugins", "listCodexPlugins", "listClaudeSessions", "listSessions",
+      "listClaudePlugins", "listCodexPlugins", "listCodexHooks", "listClaudeSessions", "listSessions",
       "listCliChildSessions", "listSubagents", "listDrafts", "getDraft", "listThreadComments",
-      "getClaudePluginUi", "getMcpApp", "listMcpAppGrants",
+      "getClaudePluginUi", "getCopilotShellAuthPrompts", "getMcpApp", "listMcpAppGrants",
       "modelCatalog", "codexFuzzyFileSearch", "fileSearch", "listMentionSuggestions",
       "preflightCrossMachineDestination", "getCrossMachineHandoffOptions",
       "getCrossMachineBatchMove", "crossMachineBatchSourceChanged",
       "previewCrossMachineHandoff", "resolveSmartLinkPreview", "resolveSmartLinkImage", "resolveSourceFavicons",
       "readTranscript", "readTranscriptPage", "suggestLaneNameFromPrompt",
       "generateAutoLaneIdentity", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
-      "getRootFullAccess",
+      "getRootFullAccess", "getFallbackChain",
     ],
     write: [
       "archiveSession", "cancelDispatchedSteer", "cancelSteer", "createSession", "deleteSession",
       "reopenDeletedChat", "removeDeletedChats", "setRootFullAccess",
       "dispatchSteer", "editSteer", "ensureCtoSession", "moveSteer", "setCodexGoal",
-      "setCodexGoalStatus", "clearCodexGoal", "startCodexRealtime", "stopCodexRealtime",
+      "setCodexGoalStatus", "clearCodexGoal", "setGoal", "editGoal", "pauseGoal", "resumeGoal", "clearGoal",
+      "startCodexRealtime", "stopCodexRealtime",
       "resetCodexMemory", "terminateCodexBackgroundTerminal", "interrupt",
       "interruptWithQueueMode", "stopTask", "messageSubagent", "controlSubagent", "restartSession", "armWait", "cancelWait", "armWebhook", "listWebhooks", "cancelWebhook",
       "holdBackgroundWork", "recoverTurn", "recoverCodexTurn", "resolveUnprocessedMessage", "reactToMessage",
@@ -220,7 +221,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "queueLaunchMessage", "completeLaunchClient", "createScheduledWork", "armUpdateResume", "releaseChatRuntime",
       "createDraft", "updateDraft", "deleteDraft", "claimDraft", "sendDraftNow",
       "createThreadComment", "updateThreadComment", "deleteThreadComment", "messageSession",
-      "typeIntoCli", "actOnClaudePluginUi",
+      "typeIntoCli", "actOnClaudePluginUi", "answerCopilotShellAuthPrompt",
       "approveToolUse", "handoffSession", "startSideChat", "endSideChat", "prepareCrossMachineHandoff",
       "validateCrossMachineSource", "fastForwardCrossMachineHandoffLane",
       "acceptCrossMachineHandoff", "markCrossMachineHandoff", "startCrossMachineHandoff",
@@ -232,7 +233,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "dismissPendingInput", "reloadClaudePlugins", "rewindFiles", "saveTempAttachment",
       "saveTempAttachmentPart", "copyTempAttachment", "createAttachmentUpload", "sendMessage", "createSessionAndSend", "setClaudeOutputStyle",
       "setParallelLaunchState", "cancelScheduledWork", "resumeUsageLimitNow",
-      "continueUsageLimitOnAlternate", "switchAccount", "setScheduledWorkPaused",
+      "continueUsageLimitOnAlternate", "switchAccount", "setFallbackChain", "setScheduledWorkPaused",
       "setScheduledWorkItemPaused", "runScheduledWorkNow", "steer",
       "unarchiveSession", "updateSession", "regenerateSessionMetadata", "setSpawnKind", "setParent",
       "dismissSubagentTakeoverPrompt", "warmupModel", "prewarmDraft", "mcpAppRequest", "revokeMcpAppGrant",
@@ -248,7 +249,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   },
   ai: {
     read: [
-      "getStatus", "jevDecide", "jevStatus", "getContinueAfterRestart", "getMachineUpdateTrack", "getOpenCodeRuntimeDiagnostics", "isOpenCodeInstalled", "museBinaryStatus", "pinnedToolStatus", "getProviderContextInventory", "antigravitySignInStatus", "cliLoginStatus", "listApiCredentials",
+      "getStatus", "jevDecide", "jevStatus", "getContinueAfterRestart", "getProviderMachineSettings", "getMachineUpdateTrack", "getOpenCodeRuntimeDiagnostics", "isOpenCodeInstalled", "museBinaryStatus", "pinnedToolStatus", "getProviderContextInventory", "antigravitySignInStatus", "cliLoginStatus", "listApiCredentials",
       "getApiCredential", "listApiKeys", "opencodeAuthMethods", "opencodeAccounts", "listHarnessRoutes",
       "piLoginProviders", "cursorAuthStatus", "listCursorCloudRepositories",
       "listCursorCloudAgents", "listCursorCloudRuns", "getCursorCloudLaneSecretNames",
@@ -260,7 +261,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "antigravitySignInCancel", "cliLoginStart", "cliLoginSubmitCode", "cliLoginCancel",
       "museSettings", "museSettingsClose",
       "acpProviderDiagnostics", "runAcpProviderDoctor", "storeApiCredential", "removeApiCredential",
-      "verifyApiKeyConnection", "verifyProviderSignIn", "storeApiKey", "deleteApiKey", "updateConfig", "setContinueAfterRestart",
+      "verifyApiKeyConnection", "verifyProviderSignIn", "storeApiKey", "deleteApiKey", "updateConfig", "setContinueAfterRestart", "setProviderMachineSettings",
       "opencodeOAuthStart", "opencodeOAuthCancel", "setOpencodeProviderKey",
       "clearOpencodeProviderKey", "opencodeAccountActivate", "opencodeAccountRename",
       "opencodeAccountRemove", "opencodeCloudConnect", "refreshModelsDev", "testHarnessRoute", "harnessLaunchEnv",
@@ -443,9 +444,12 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "getStatus", "getWorkflowCatalog", "listCustomViews", "listLabels", "listIssues",
       "listNotifications", "listProjects", "listWorkflowStates", "listUsers", "searchIssues",
       "getViewPreferences", "getRailData", "getDocument",
+      // Saves the issue's pictures into this project's cache; changes nothing in Linear.
+      "fetchIssueImages",
     ],
     write: [
-      "addIssueLabel", "addLabel", "cancelIssue", "createComment", "createFollowUpIssue",
+      "addIssueLabel", "addLabel", "archiveIssue", "cancelIssue", "createComment", "createFollowUpIssue",
+      "deleteComment", "deleteIssue", "markIssueDuplicate", "reopenIssue", "restoreIssue",
       "createIssue", "createIssueRelation", "createProjectUpdate", "uploadFile",
       "fetchIssuesByIds", "graphql", "markNotification", "removeIssueLabel", "updateComment",
       "updateIssue", "updateIssueAssignee", "updateIssuePriority", "updateIssueState",
@@ -528,7 +532,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "checkBudget", "getConfig", "getCumulativeUsage",
     ],
     write: [
-      "recordUsage", "updateConfig",
+      "updateConfig",
     ],
   },
   update: {
@@ -555,7 +559,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "list", "getShellSettings",
     ],
     write: [
-      "create", "dispose", "resize", "resumeSession", "sendToSession", "write", "setDefaultShell",
+      "create", "dispose", "resize", "resumeSession", "sendToSession", "write", "setDefaultShell", "releaseSignInHold",
     ],
   },
   terminal: {
@@ -594,8 +598,8 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   },
   machine_stats: {
     live: "all",
-    read: ["get"],
-    write: [],
+    read: ["get", "getMemoryPressure", "listMemoryHogs"],
+    write: ["stopProcessGroup"],
   },
   work_tools: {
     live: "all",
@@ -929,6 +933,10 @@ const BACKGROUND_WRITES = new Set<string>([
   // Opening a provider's page in Settings loads its CLI facts on its own.
   // "Run doctor" is the person's (`ai.runAcpProviderDoctor`, a normal write).
   "ai.acpProviderDiagnostics",
+  // Answers to a browser request the other machine sent: the window replies on
+  // its own, and a machine that asked is awake already.
+  "built_in_browser.acknowledgeRemoteRequest",
+  "built_in_browser.replyRemoteCall",
   // Warm-ups a composer sends while a person types: the send loads what it needs.
   "chat.prewarmDraft",
   "chat.warmupModel",

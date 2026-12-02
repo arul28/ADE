@@ -24,18 +24,20 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `ProviderSignInCard.tsx`, `ProviderSignInSlot.tsx`, `useProviderStatusRefresh.ts`, `renderer/lib/aiDiscoveryCache.ts` | Sign-in card and provider status for the chat's machine. |
 | `ComposerDrafts.tsx`, `DraftSchedulePopover.tsx` | Drafts and scheduled send ([drafts doc](drafts-and-scheduled-send.md)). |
 | `TurnFailureLine.tsx`, `UsageLimitChip.tsx`, `usageLimitResumePresentation.ts`, `chatTurnState.ts` | Failed turns, usage limits, turn state. |
+| `chatSendStarts.ts`, `useComposerSendStart.ts` | A send this window made that the transcript does not show started yet (a slow machine, a DAEX Cloud computer waking for it): the composer and transcript show it starting until its first turn mark, its own failure, a Stop or its time limit. |
+| `fallbackChain/` (`FallbackChainEditor.tsx`, `FallbackChainMark.tsx`, `fallbackChainPresentation.ts`) | A chat's fallback chain: the editor (session menu, usage-limit chip) and the composer mark ([chain doc](README.md#fallback-chain-per-chat)). |
 | `ChatCommandMenu.tsx`, `shared/composerTriggers.ts` | `/`, `@`, `#` menus and trigger detection (iOS mirrors). |
-| `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |
+| `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `chipStyles.css`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |
 | `shared/smartLinks.ts`, `main/services/chat/smartLinkPreviewService.ts` | Smart links and previews (SSRF-checked, cached). |
 | `ChatAttachmentTray.tsx`, `chatAttachmentStaging.ts`, `heldChatAttachments.ts`, `deviceHeldSend.ts`, `renderer/lib/attachmentImage.ts`, `shared/attachmentLabels.ts`, `shared/chatAttachmentLimits.ts`, `shared/chatAttachmentStagingFs.ts`, `shared/pastedTextAttachment.ts` | Attachments end to end. |
 | `components/shared/ModelPicker/`, `components/shared/PermissionModePicker.tsx`, `components/shared/BlockedAction.tsx` | Model picker, permission pill, blocked-action reasons. |
-| `AskQuestionComposer.tsx`, `QuestionReceipts.tsx`, `PendingInputStack.tsx`, `shared/pendingInputAnswers.ts`, `pendingInput.ts` | Pending input. `pendingInput.ts` is the **only** pending-input derivation. |
+| `AskQuestionComposer.tsx`, `QuestionReceipts.tsx`, `PendingInputStack.tsx`, `ApprovalText.tsx`, `shared/approvalText.ts`, `shared/pendingInputAnswers.ts`, `pendingInput.ts` | Pending input and visible hidden-Unicode rendering on approval cards. `pendingInput.ts` is the **only** pending-input derivation. |
 | `ChatSubagentsPanel.tsx`, `ChatActionsDrawerPanel.tsx`, `ChatSourcesPanel.tsx`, `ChatTaskListCard.tsx`, `shared/chatScheduledWork.ts` | Chat Info, actions drawer, sources, task list, schedules. |
 | `ChatFileChangesPanel.tsx`, `RewindFilesConfirmDialog.tsx`, `rewindFilesPreview.ts` | File changes and rewind. |
 | `ChatTerminalDrawer.tsx`, `ChatCodeBlockRun.tsx`, `ChatGitToolbar.tsx`, `ChatPrPane.tsx`, `ChatPrInlineCreator.tsx` | Terminal drawer, run-code-block, git strip, PR tool. |
 | `ChatComputerUsePanel.tsx`, `ChatAppControlPanel.tsx`, `ChatIosSimulatorPanel.tsx`, `ChatBuiltInBrowserPanel.tsx` | Proof drawer and Work tool panels; every call uses the chat's `runtimePin`. |
 | `chatSessionRetention.ts`, `chatCompanionUiState.ts`, `chatPromptHistory.ts`, `ChatUserMinimap.tsx` | Retained subscriptions, per-chat pane state, prompt history, minimap. |
-| `chatMarkdownBlock.tsx`, `chatMarkdown.tsx`, `threadEntities.tsx`, `AssistantTextBody.tsx`, `textReveal.ts`, `useRevealedText.ts`, `chatWorkspacePaths.tsx` | Markdown rendering, thread entities, paced reveal, workspace paths. |
+| `chatMarkdownBlock.tsx`, `chatMarkdown.tsx`, `MarkdownTable.tsx`, `tableClipboard.ts`, `tablePng.ts`, `threadEntities.tsx`, `AssistantTextBody.tsx`, `textReveal.ts`, `useRevealedText.ts`, `chatWorkspacePaths.tsx` | Markdown rendering (including settled `markdown`/`md` fence Code/Preview toggle, depth-1 cap), hover/focus table copy (GFM Markdown, aligned text, PNG), thread entities, paced reveal, workspace paths. |
 | `CodexVoice.tsx`, `VoiceSessionCard.tsx`, `main/services/chat/codexVoice*.ts`, `shared/codexVoice.ts` | Voice conversations. |
 | `VoiceDictationButton.tsx`, `renderer/services/globalVoiceRecorder.ts`, `main/services/transcription/*` | Dictation (local Parakeet model). |
 | `chatSurfaceTheme.ts` | `chatAccentForRenderedChat`. |
@@ -80,6 +82,17 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 - **Native permission updates serialize** (`pendingNativeControlUpdateRef`);
   `submit()` awaits it.
 - **Inbound mode changes re-seed the composer** on `session_meta_updated`.
+- **A model change made somewhere else reaches every open copy.** Each save of
+  the chat state compares the model, the preset and the effort with what it
+  last sent (`announceSessionModelIfChanged` in `agentChatService.ts`) and
+  sends `session_meta_updated` with `provider`, `model`, `modelId`, `presetId`
+  and `reasoningEffort` together (null = cleared), so every change path
+  (the CLI, an agent, a fallback, the provider itself) sends it. The desktop
+  and web pane patch the summary; the iPhone keeps the change with a stamp
+  (`chatLiveModelChanges`) and reads the summary again, also for a chat on a
+  computer that is not the focused one. An unsent model pick in the prompt
+  box stays. The notice refreshes the Work list and does not move the chat
+  up.
 
 **Menus and chips**
 
@@ -91,6 +104,15 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
   and `MutationObserver` (`childList` + `subtree`, never `characterData`) exist
   only while the editor is focused and holds a chip; DOM writes coalesce into one
   rAF.
+- **The rich caret has its own offset space.** `composerCursorOffsetAt` reads
+  it and `composerPointAtCursorOffset` resolves it: raw text lengths, each chip
+  as its token, one for a line break or a block edge, and nothing for a context
+  card. That pair is the inverse of itself, so a caret read and put back lands
+  in the same place. The serialized draft is the other space
+  (`serializeComposerDom`, `serializedComposerOffsetAt`), where runs of spaces
+  collapse and a context card counts as a space; comparing one space against the
+  other pulls the caret short and can leave a just-pasted link's caret inside its
+  chip.
 - **Smart-link presentation is not prompt storage.** The full URL stays in
   `data-composer-chip-text` and the draft.
 
@@ -314,6 +336,13 @@ form). See [drafts-and-scheduled-send.md](drafts-and-scheduled-send.md).
 - **Reasoning effort:** `ReasoningEffortPicker` (one bar per tier); last effort
   per family (`useReasoningByFamily`). A chat's saved level always shows, read
   only, when the visible ladder lacks it.
+- **Codex Daybreak** sits under the levels when `model/list` offers a cyber
+  program for the account (`shared/codexDaybreak.ts`). Codex 0.172's
+  `daybreakAvailability` also shows it off and locked: `enrollmentRequired`
+  adds **Enroll in Daybreak** (`https://chatgpt.com/cyber`, the link Codex's
+  own TUI gives), `unavailableForModel` says the model has none. A chat with
+  Daybreak already on can always turn it off. The catalog is read over the
+  chat's pin, as that machine's OpenAI account.
 - **Fast** lives on the model row. With `fastModeAllowed === false` there is no
   Fast control and a chip press points to Settings → Chat → Fast mode. The chip
   reads "on" only on the selected row. Codex Ultrafast cycles Off → Fast →
@@ -411,16 +440,21 @@ Per provider (`ACTIVE_TURN_DISPATCH_MODES`, `queuedSteersCanReorder`,
 | Claude | inline, queue, interrupt | yes | yes | yes |
 | Codex | inline, queue | no (app-server queue) | yes | yes |
 | Muse | inline, queue, interrupt | no | yes | yes |
-| Cursor | inline, queue, interrupt | yes | no | yes |
+| Cursor (local and Cloud) | inline, queue, interrupt | yes | no | yes |
 | OpenCode | inline, queue | no | yes | yes |
 | Pi | inline, queue | yes | no | no |
 | Copilot | inline, queue | yes | no | no |
 | Kimi | queue, interrupt | yes | no | no |
 | Droid | queue | yes | no | yes |
-| Qwen, Grok, Antigravity, Devin | queue | yes | no | no |
+| Grok, Devin | inline (partial), queue | yes | no | no |
+| Qwen, Antigravity | queue | yes | no | no |
 
 - A refused inline dispatch returns `{ dispatchedAt: null }` without throwing;
-  the row stays staged with one notice.
+  the row stays staged with one notice. A refused inline send (Cursor Cloud on
+  an account without cloud steering, Grok's interject failing, a Devin build
+  without mid-turn prompts or a Devin Cloud chat) is staged with the same notice.
+- Grok and Devin inline is partial (not yet live-checked) and desktop-only; the
+  iOS composer still offers them queue only.
 - `stagedSteerHint` names what this pane can really dispatch (from
   `capability.modes`).
 - Reordering (drag or keys) calls `ade.agentChat.moveSteer`; only DAEX-held
@@ -572,7 +606,11 @@ it.
   none, and DAEX Free Models rows come only while their switch reaches the
   account. The picker gets
   `openCodeAssumed`, so the tab's machine is never probed, and the sign-in
-  check never asks for a key for a free model.
+  check never asks for a key for a free model. With nothing on the account
+  to run a chat there, a fresh draft starts on a free model chosen from the
+  account, not a machine; a DAEX Free Model with no yes yet, while they run
+  for the person, asks for it with the consent sheet at Send, and a no sends the same message on Zen
+  ([DAEX Cloud › A new chat with nothing signed in](../ade-cloud/README.md#a-new-chat-with-nothing-signed-in)).
 - **A held free plan on DAEX Cloud.** When `freePlan.github` holds a free
   account (why its hours are 0), the label above the box and a resting lane
   computer's Work tool (`cloudToolGate.tsx`) show `CloudFreeGithubHold` with
@@ -619,6 +657,19 @@ web chips. A `Chip` carries a canonical `token` and a display `label`.
 - Folders are chips (pointers), never attachments.
 - iOS ports the model and is held to `shared/__fixtures__/chipCases.json` (the
   `test-ios` CI gate watches that folder).
+
+### How a chip looks
+
+`chipStyles.css` is the one look for the transcript and the composer, keyed on
+`data-chip-kind` (the composer's DOM-built chips set it too). A chip is its
+coloured text and icon at rest; the tint and border show on hover and focus.
+Its negative block margin keeps a line of chips as tall as a line of text. The
+colour names the kind: GitHub blue for PRs, issues and runs, violet monospace
+for skills, teal for chats, machines and MCP servers, plain monospace for repo
+things (files, commits, branches), the lane's own colour for a lane. On the
+user's bubble every chip is white. The rules sit in Tailwind's `components`
+layer, so a utility on a chip still wins. iOS mirrors it in `workChipInk`
+(`WorkChatHeaderAndMessageViews.swift`).
 
 ### Model chips
 
@@ -724,6 +775,14 @@ Claude and Codex user messages offer undo when the provider can prove a target:
 SHAs, the dialog shows per-file diffs, then `rewindFiles`. Codex also moves the
 thread ([Codex rewind](agent-routing.md#codex-rewind-and-0145-readiness)). Diffs
 and restores use the chat's `runtimePin`.
+
+Where the agent cannot go back in its own conversation (Cursor's SDK, Kimi's
+and Antigravity's ACP servers), the rewind is files only (`rewindFilesOnly`):
+DAEX restores the files from each turn's starting commit, the result carries
+`filesOnly` and `conversationRollback: false`, and the dialog and the chat
+notice both say the agent still remembers the later messages. Pi goes back in
+its own session tree (`navigateTree`, the worker's `rewind`) and DAEX restores
+the files. A Cursor Cloud chat has no Undo: it works on Cursor's computer.
 
 ## Chat Info and subagents panel
 

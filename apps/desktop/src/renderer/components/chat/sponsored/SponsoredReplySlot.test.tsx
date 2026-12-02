@@ -303,4 +303,37 @@ describe("SponsoredReplySlot: a running turn's timed card", () => {
     await advance(MINUTE);
     expect(timedCalls()).toBe(2);
   });
+
+  it("keeps above_prompt cards docked while tailDetached, and hides below_reply cards until reattached", async () => {
+    const dockedAccount = {
+      ...account,
+      sponsored: { ...account.sponsored, format: "above_prompt" },
+    } as unknown as CloudAccountState;
+    const dockedListed = { ...listed, account: dockedAccount } as unknown as CloudMachinesResult;
+    window.ade.cloud!.listMachines = async () => dockedListed;
+    noteCloudAccountRead(dockedListed);
+    sponsoredAd.mockResolvedValue({ ad: AD });
+
+    const { rerender, queryByText } = render(
+      <Pane instanceId="inst-1" sessionId="chat-detached-dock" events={events("chat-detached-dock")} turnActive={false} paneVisible tailDetached />,
+    );
+    await waitFor(() => expect(queryByText("Serverless Postgres")).toBeTruthy());
+
+    // A below_reply card waits until the reader returns to the live tail.
+    const belowAccount = {
+      ...account,
+      sponsored: { ...account.sponsored, format: "below_reply" },
+    } as unknown as CloudAccountState;
+    const belowListed = { ...listed, account: belowAccount } as unknown as CloudMachinesResult;
+    window.ade.cloud!.listMachines = async () => belowListed;
+    noteCloudAccountRead(belowListed);
+    sponsoredAd.mockClear();
+
+    rerender(
+      <Pane instanceId="inst-1" sessionId="chat-detached-below" events={events("chat-detached-below")} turnActive={false} paneVisible tailDetached />,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(sponsoredAd).not.toHaveBeenCalled();
+    expect(queryByText("Serverless Postgres")).toBeNull();
+  });
 });

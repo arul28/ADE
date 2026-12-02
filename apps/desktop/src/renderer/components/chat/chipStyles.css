@@ -1,0 +1,119 @@
+/*
+ * Inline chips: the pills for a PR, a skill, a model, a file, a lane inside a
+ * sentence. One look for the transcript (`TranscriptChip`) and the composer
+ * (its DOM-built chips), keyed on `data-chip-kind`.
+ *
+ * Two rules hold the layout:
+ * 1. A chip never makes its line taller. Its negative block margin takes the
+ *    padding and border back out of the line box, so a line with three PR
+ *    chips sits exactly as far from its neighbours as a line with none.
+ * 2. The colour means the kind. Each kind has one hue (`--chip-hue`); the
+ *    chip draws its text, its tint and its border from it, so light and dark
+ *    themes both work from the same value.
+ *
+ * At rest a chip is its coloured text and icon only, so a sentence full of
+ * them still reads as a sentence; the tint and border appear on hover and
+ * focus, which is what says "this is clickable".
+ *
+ * Everything sits in Tailwind's `components` layer, so a utility on the chip
+ * (`max-w-[10.5rem]`, `cursor-default`, `opacity-60`) still wins. The layer
+ * order is declared first: this file can load before `index.css`, and a layer
+ * named here first would otherwise land below Tailwind's `base` reset.
+ */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .ade-chip {
+    --chip-hue: var(--color-accent);
+    --chip-ink: color-mix(in srgb, var(--chip-hue) 58%, var(--color-fg));
+    --chip-rest-bg: transparent;
+    --chip-rest-border: transparent;
+    --chip-hover-bg: color-mix(in srgb, var(--chip-hue) 17%, transparent);
+    --chip-hover-border: color-mix(in srgb, var(--chip-hue) 34%, transparent);
+
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    max-width: 280px;
+    margin: -2px 0.125rem;
+    padding: 1px 0.22em;
+    border: 1px solid var(--chip-rest-border);
+    border-radius: 5px;
+    background-color: var(--chip-rest-bg);
+    color: var(--chip-ink);
+    font-family: var(--font-sans);
+    font-size: calc(var(--chat-font-size, 14px) * 11.5 / 14);
+    font-style: normal;
+    font-weight: 500;
+    letter-spacing: normal;
+    line-height: 1.35;
+    vertical-align: baseline;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .ade-chip[role="button"] {
+    cursor: pointer;
+  }
+
+  .ade-chip[role="button"]:hover,
+  .ade-chip[role="button"]:focus-visible {
+    border-color: var(--chip-hover-border);
+    background-color: var(--chip-hover-bg);
+    outline: none;
+  }
+
+  /* ── Kinds ──────────────────────────────────────────────────────────────── */
+
+  /* Things in the repo read as code: monospace, no colour of their own. */
+  .ade-chip:is([data-chip-kind="file"], [data-chip-kind="folder"], [data-chip-kind="commit"], [data-chip-kind="branch"], [data-chip-kind="terminal"]) {
+    --chip-hue: var(--color-fg);
+    --chip-ink: color-mix(in srgb, var(--color-fg) 86%, transparent);
+    --chip-hover-bg: color-mix(in srgb, var(--color-fg) 12%, transparent);
+    --chip-hover-border: color-mix(in srgb, var(--color-fg) 22%, transparent);
+    font-family: var(--font-mono);
+    font-size: calc(var(--chat-font-size, 14px) * 11 / 14);
+    font-weight: 400;
+  }
+
+  /* A skill or slash command looks like something you type. */
+  .ade-chip[data-chip-kind="skill"] {
+    --chip-hue: #a78bfa;
+    font-family: var(--font-mono);
+    font-size: calc(var(--chat-font-size, 14px) * 11 / 14);
+  }
+
+  /* GitHub and the web. */
+  .ade-chip:is([data-chip-kind="pr"], [data-chip-kind="issue"], [data-chip-kind="repo"], [data-chip-kind="actions_run"]) {
+    --chip-hue: #58a6ff;
+  }
+  .ade-chip:is([data-chip-kind="web_page"], [data-chip-kind="browser_tab"]) {
+    --chip-hue: #38bdf8;
+  }
+  .ade-chip[data-chip-kind="linear_issue"] {
+    --chip-hue: #7c85f2;
+  }
+
+  /* DAEX's own things: a chat, a machine, an MCP server. */
+  .ade-chip:is([data-chip-kind="chat"], [data-chip-kind="machine"], [data-chip-kind="mcp"]) {
+    --chip-hue: #2dd4bf;
+  }
+
+  /* A model's maker logo carries its colour; the name stays neutral. */
+  .ade-chip:is([data-chip-kind="model"], [data-chip-kind="permission"], [data-chip-kind="attachment"]) {
+    --chip-hue: var(--color-fg);
+    --chip-ink: color-mix(in srgb, var(--color-fg) 90%, transparent);
+    --chip-hover-bg: color-mix(in srgb, var(--color-fg) 13%, transparent);
+    --chip-hover-border: color-mix(in srgb, var(--color-fg) 24%, transparent);
+  }
+
+  /* A lane wears its own colour (`--chip-hue` set inline from the lane). */
+
+  /* On the user's accent-coloured bubble every hue is lost: white text, set
+     apart by weight and its icon, and white glass on hover. */
+  .ade-chat-message-card-user .ade-chip {
+    --chip-ink: #ffffff;
+    --chip-hover-bg: rgba(255, 255, 255, 0.22);
+    --chip-hover-border: rgba(255, 255, 255, 0.42);
+    font-weight: 600;
+  }
+}

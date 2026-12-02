@@ -857,9 +857,13 @@ export function createAdeCliService(args: CreateAdeCliServiceArgs) {
       } else {
         // `ADE_SKIP_USER_PATH_UPDATE=1` is install-path.cmd's switch for leaving
         // the user PATH alone; install-path.sh never edits PATH.
+        // install-path.cmd with no target writes the Stable names (`ade.cmd`,
+        // `daex.cmd`), so a channel build names its own target, as
+        // windows-install-setup.ps1 does; the script derives `daex-<channel>`
+        // from it. install-path.sh reads the channel itself.
         const result = await spawnAsync(
           resolved.installerPath!,
-          [],
+          process.platform === "win32" ? [installTargetPath(commandName, envSnapshot)] : [],
           options.keepPath ? { env: { ...process.env, ADE_SKIP_USER_PATH_UPDATE: "1" } } : undefined,
         );
         if (result.status !== 0) {

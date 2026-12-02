@@ -1,7 +1,13 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
+import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { AccountCloudLaunchesBridge, CloudLaunchFreeModelResult, CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
@@ -14,7 +20,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../shared/projectRemoval";
-import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
+import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudAdStartedRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
@@ -52,7 +58,13 @@ import type {
   PasswordsProject,
   PasswordsStatus,
 } from "../shared/types/passwords";
-import type { MachineStats } from "../shared/types/machineStats";
+import type {
+  MachineMemoryHogs,
+  MachineMemoryPressure,
+  MachineStats,
+  StopProcessGroupArgs,
+  StopProcessGroupResult,
+} from "../shared/types/machineStats";
 import type { NewLaneDefaults } from "../shared/laneStart";
 import type { UpdateTrack } from "../shared/updateTrack";
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
@@ -111,6 +123,12 @@ import type {
   ClaudePluginUiGetArgs,
   ClaudePluginUiSnapshot,
 } from "../shared/claudePluginUi";
+import type {
+  CopilotShellAuthAnswerArgs,
+  CopilotShellAuthAnswerResult,
+  CopilotShellAuthGetArgs,
+  CopilotShellAuthPrompt,
+} from "../shared/copilotShellAuth";
 import type {
   AppleDeviceAttachArgs,
   AppleDeviceStartArgs,
@@ -217,7 +235,12 @@ import type {
 import type { EditorTarget, OpenPathInEditorRemote, OpenPathTarget } from "../shared/editorTargets";
 import type { InstalledBrowser } from "../shared/browserTargets";
 import type { MachineInventoryDetail } from "../shared/types/machineInventory";
-import type { MachineConnectionRoutes } from "../shared/types/account";
+import type {
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
+  MachineConnectionRoutes,
+} from "../shared/types/account";
 import type {
   AdeCleanupResult,
   AdeProjectEvent,
@@ -371,7 +394,7 @@ import type {
   AgentToolsCacheSnapshot,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
   AgentChatCodexRealtimeStopArgs,
@@ -380,7 +403,6 @@ import type {
   AgentChatCodexResetMemoryArgs,
   AgentChatCodexTerminateBackgroundTerminalArgs,
   AgentChatCodexGetGoalArgs,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   AgentChatCreateArgs,
   AgentChatCreateAndSendArgs,
@@ -393,6 +415,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -484,6 +507,7 @@ import type {
   AgentChatCancelScheduledWorkResult,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -899,6 +923,8 @@ import type {
   PtyCreateArgs,
   PtyCreateResult,
   PtyDisposeArgs,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
   PtyDisposeResult,
   PtyResumeSessionArgs,
   PtyResumeSessionResult,
@@ -1249,6 +1275,8 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
+  RemoteProjectCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -1599,6 +1627,8 @@ declare global {
         switchToPath: (rootPath: string) => Promise<ProjectInfo>;
         /** The state of this computer's copy, for the remove dialog. */
         inspectRemoval?: (rootPath: string) => Promise<ProjectRemovalReport>;
+        /** This computer's copy: its checkout folder and its DAEX folder, measured with no project open. */
+        getCopySize?: (rootPath: string) => Promise<StorageCopySize>;
         /** Removes this computer's entry for a project and, when asked, moves its folder to the Trash. */
         removeCopy?: (rootPath: string, request: ProjectRemovalRequest) => Promise<ProjectRemovalOutcome>;
         forgetRecent: (keyOrRootPath: string) => Promise<RecentProjectSummary[]>;
@@ -1815,6 +1845,8 @@ declare global {
           id: string,
           projectId: string,
         ) => Promise<RemoteProjectRemovalInspection>;
+        /** The host's copy of a project, measured there with no project open. Only for a connected machine; never wakes one. */
+        getProjectCopySize?: (id: string, projectId: string) => Promise<RemoteProjectCopySize>;
         /** Removes the host's entry for a project and, when asked, deletes its folder there for good. */
         removeProjectCopy?: (
           id: string,
@@ -1907,6 +1939,9 @@ declare global {
          */
         getContinueAfterRestart: (pin?: OpenProjectBinding | null) => Promise<{ enabled: boolean }>;
         setContinueAfterRestart: (enabled: boolean, pin?: OpenProjectBinding | null) => Promise<{ enabled: boolean }>;
+        /** Provider behavior on one machine (`shared/providerMachineSettings.ts`); null pin is This computer. */
+        getProviderMachineSettings: (pin?: OpenProjectBinding | null) => Promise<ProviderMachineSettingsSnapshot>;
+        setProviderMachineSettings: (update: ProviderMachineSettingsUpdate, pin?: OpenProjectBinding | null) => Promise<ProviderMachineSettingsUpdateResult>;
         /**
          * The update track a machine saved (`~/.ade/update-track.json`), or
          * null when it follows its build. Unpinned: This computer.
@@ -1922,9 +1957,11 @@ declare global {
         ensureMuseBinary: (pin?: OpenProjectBinding | null) => Promise<MuseBinaryStatus>;
         /**
          * ADE's pinned copy of a provider's tool on the machine `pin` names.
+         * `open`: a model surface opened the provider's page, so that machine
+         * starts a missing copy it shows signs of using (an older host ignores it).
          * Optional: an older preload predates it, so callers guard.
          */
-        pinnedToolStatus?: (args: { provider: string }, pin?: OpenProjectBinding | null) => Promise<PinnedProviderToolStatus>;
+        pinnedToolStatus?: (args: { provider: string; open?: boolean }, pin?: OpenProjectBinding | null) => Promise<PinnedProviderToolStatus>;
         /**
          * What a provider's agent receives when a lane chat starts on the
          * machine `pin` names. Optional: an older preload predates it.
@@ -2393,6 +2430,16 @@ declare global {
           preferences: AttentionScopePatch,
         ) => Promise<void>;
         /**
+         * Name one phone on the account (`preferences.devices[deviceId].customName`),
+         * or clear its name with `null`. Account data on the relay, so no pin.
+         * Resolves to the name the relay stored. Absent on an older host.
+         */
+        renameDevice?: (
+          accountOwnerId: string,
+          deviceId: string,
+          customName: string | null,
+        ) => Promise<{ customName: string | null }>;
+        /**
          * One project's override (`preferences.projects[projectId]`, keyed by
          * the machine-independent project id). Account-scoped, no pin. Absent
          * on an older host; an older account service answers 404.
@@ -2470,6 +2517,7 @@ declare global {
          */
         consumeResetCredit?: (args: {
           accountId: string;
+          kind?: import("../shared/types").UsageResetCreditKind;
         }, pin?: OpenProjectBinding | null) => Promise<import("../shared/types").UsageResetCreditResult>;
         /**
          * Spend by chat, lane, or account, and one model's detail and price.
@@ -3131,6 +3179,16 @@ declare global {
           args: AgentChatSwitchAccountArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatSwitchAccountResult>;
+        /** The chat's fallback chain and live state. `pin` is the chat's machine copy. */
+        getFallbackChain: (
+          args: AgentChatGetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
+        /** Sets or (`chain: null`) clears the chat's fallback chain on its own machine. */
+        setFallbackChain: (
+          args: AgentChatSetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
         setScheduledWorkPaused: (
           args: AgentChatSetScheduledWorkPausedArgs,
           pin: OpenProjectBinding,
@@ -3173,6 +3231,10 @@ declare global {
           args: AgentChatCodexPluginsArgs | undefined,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatCodexPlugin[]>;
+        listCodexHooks: (
+          args: AgentChatCodexPluginsArgs | undefined,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatCodexHook[]>;
         reloadClaudePlugins: (
           args: AgentChatReloadClaudePluginsArgs,
           pin: OpenProjectBinding,
@@ -3258,6 +3320,11 @@ declare global {
           get: (args: ClaudePluginUiGetArgs, pin: OpenProjectBinding) => Promise<ClaudePluginUiSnapshot>;
           act: (args: ClaudePluginUiActArgs, pin: OpenProjectBinding) => Promise<ClaudePluginUiActResult>;
         };
+        /** Copilot shell password prompts, on the chat's machine. Absent in a client that shows none. */
+        copilotShellAuth?: {
+          get: (args: CopilotShellAuthGetArgs, pin: OpenProjectBinding) => Promise<CopilotShellAuthPrompt[]>;
+          answer: (args: CopilotShellAuthAnswerArgs, pin: OpenProjectBinding) => Promise<CopilotShellAuthAnswerResult>;
+        };
         threadComments: {
           list: (args: ChatThreadCommentListArgs, pin: OpenProjectBinding) => Promise<ChatThreadComment[]>;
           create: (args: ChatThreadCommentCreateArgs, pin: OpenProjectBinding) => Promise<ChatThreadComment>;
@@ -3337,28 +3404,27 @@ declare global {
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistorySnapshot>;
         getEventHistoryPage: (
-          args: {
-            sessionId: string;
-            beforeOffset: number;
-            maxBytes?: number;
-          },
+          args: AgentChatEventHistoryPageArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistoryPage>;
+        /**
+         * The chat's goal, every provider whose profile has goals. Each call
+         * goes to the chat's machine by `pin`; answers with the goal on record.
+         */
+        goal: {
+          set: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          edit: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          pause: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          resume: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          clear: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+        };
         codex: {
           getGoal: (
             args: AgentChatCodexGetGoalArgs,
             pin: OpenProjectBinding,
           ) => Promise<CodexThreadGoal | null>;
-          setGoal: (
-            args: AgentChatCodexSetGoalArgs,
-            pin: OpenProjectBinding,
-          ) => Promise<CodexThreadGoal | null>;
           setGoalStatus: (
             args: AgentChatCodexSetGoalStatusArgs,
-            pin: OpenProjectBinding,
-          ) => Promise<CodexThreadGoal | null>;
-          clearGoal: (
-            args: AgentChatCodexClearGoalArgs,
             pin: OpenProjectBinding,
           ) => Promise<CodexThreadGoal | null>;
           /** Experimental: relay a WebRTC offer for Codex voice; returns the SDP answer. */
@@ -4450,6 +4516,12 @@ declare global {
       /** A machine's load and capabilities, read by its own brain (Settings › Machines, "Least loaded"). */
       machineStats?: {
         get: (pin?: OpenProjectBinding | null) => Promise<MachineStats | null>;
+        /** How short of memory the machine is; null without a runtime. */
+        getMemoryPressure: (pin?: OpenProjectBinding | null) => Promise<MachineMemoryPressure | null>;
+        /** The biggest memory users by app. Process names stay between the machine and its owner. */
+        listMemoryHogs: (args?: { limit?: number }, pin?: OpenProjectBinding | null) => Promise<MachineMemoryHogs>;
+        /** Closes one app (person-only; confirm first). The brain re-checks the group. */
+        stopProcessGroup: (args: StopProcessGroupArgs, pin?: OpenProjectBinding | null) => Promise<StopProcessGroupResult>;
       };
       terminal: {
         list: (
@@ -4694,6 +4766,11 @@ declare global {
           args: SetDefaultTerminalShellArgs,
           pin?: OpenProjectBinding | null,
         ) => Promise<TerminalShellSettings>;
+        /** End a tracked CLI's wait on its sign-in, on the CLI's machine (`signInNeeded`). */
+        releaseSignInHold: (
+          args: PtyReleaseSignInHoldArgs,
+          pin?: OpenProjectBinding | null,
+        ) => Promise<PtyReleaseSignInHoldResult>;
         setDataSubscriptions: (
           args: { ptyIds: string[] },
           pin: OpenProjectBinding,
@@ -5208,8 +5285,21 @@ declare global {
         onPairMachineProgress: (
           cb: (progress: AdeAccountPairMachineProgress) => void,
         ) => () => void;
+        /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
         wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        /**
+         * "Forget": hide a machine from the account's list on every device; it
+         * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.
+         */
+        forgetMachine?: (machineKey: string) => Promise<AdeAccountMachineForgetResult>;
+        /** "Show again": list a forgotten machine again. Optional: older preloads lack it. */
+        unforgetMachine?: (machineKey: string) => Promise<AdeAccountMachineUnforgetResult>;
+        /**
+         * "Sign out and remove" on THIS computer: it leaves the account, then
+         * signs out here (even when offline). Optional: older preloads lack it.
+         */
+        removeThisComputer?: () => Promise<AdeAccountThisComputerRemovalResult>;
         /** Re-pairs THIS machine after an account-side removal. */
         repairMachinePairing: () => Promise<AdeAccountMachinePairingRepairResult>;
         /** Starts (or re-hosts) mobile sync on THIS machine. Optional: older preloads lack it. */
@@ -5328,6 +5418,11 @@ declare global {
          * holding the cloud iPhone (account level, no pin). Never throws.
          */
         sponsoredSent?: (input: CloudAdSentRequest) => Promise<CloudAdProofAnswer>;
+        /**
+         * Pricing v3: a person pressed Start, Wake or Try again on a cloud
+         * computer, before the start (account level, no pin). Never throws.
+         */
+        sponsoredStarted?: (input: CloudAdStartedRequest) => Promise<CloudAdProofAnswer>;
         sponsoredSeen?: (input: CloudSponsoredSeenRequest) => Promise<void>;
         /** The account's cloud iPhone through the account server (no pin), for a pane whose chat's computer can't answer. */
         phoneAccountState?: () => Promise<CloudPhoneState | null>;
@@ -5343,7 +5438,8 @@ declare global {
          * sheet, and a person's look at a chat that uses them (true once the
          * server has it). A missing method means the feature is off here.
          */
-        setFreeModelsConsent?: (consent: CloudSponsoredConsent) => Promise<CloudFreeModelsState | null>;
+        /** `termsVersion`: the version of the sheet's text shown with this answer; left out when none was shown. */
+        setFreeModelsConsent?: (consent: CloudSponsoredConsent, termsVersion?: number) => Promise<CloudFreeModelsState | null>;
         freeModelsSeen?: (input: CloudFreeModelsSeenRequest) => Promise<boolean>;
         /**
          * A tester's pick of who runs their ADE Cloud iPhones (account level,

@@ -1,0 +1,70 @@
+---
+title: "Factory Droid"
+description: "Run Factory's Droid in DAEX as a chat (Droid SDK) or as the Droid CLI, with your Factory login or API key, including AGI mode."
+icon: "robot"
+---
+
+Droid is Factory's coding agent. DAEX runs chats through the Droid SDK and terminals through its own pinned copy of the Droid CLI, downloaded for each machine the first time it is needed.
+
+<Frame caption="Droid in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-droid.jpg" alt="The Droid page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+<Steps>
+  <Step title="Open Settings › Providers › Droid">
+    Pick the machine at the top. A Factory login you already have on that machine is reused.
+  </Step>
+  <Step title="Sign in or add a key">
+    Choose **Sign in** (DAEX runs Droid's own login with its copy), or add a Factory API key (`FACTORY_API_KEY`) in the **API keys** panel.
+  </Step>
+</Steps>
+
+- **DAEX Cloud.** Sign-ins from your computers reach your cloud computers. You can also save a Factory API key for DAEX Cloud (make one in your Factory settings).
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | The Droid SDK in a worker, in the lane's worktree. | Typed events: turns, tool calls, spec plans, mission workers, approvals, usage. |
+| **CLI** | The `droid` program in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Plan** | Droid's spec mode: it reads and plans, then builds once you approve. | Yes | Yes |
+| **Auto low** | Safe file edits and low-risk operations (`--auto low`). | Yes | Yes |
+| **Auto medium** | Local development: builds, tests, package installs (`--auto medium`). | Yes | Yes |
+| **Auto high** | Broad automation (`--auto high`). Trusted lanes only. | Yes | Yes |
+| **AGI (orchestrator)** | Droid splits the task into a mission and starts worker subagents. | Yes | No |
+
+When a chat sets no mode, Droid's own `settings.json` decides. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker lists the models Factory offers your account, including Factory's fast variants where available. Droid can also run on another source through a [custom provider](/configuration/ai-providers#custom-providers).
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Droid shows as not signed in">
+    Choose **Sign in** again, or check that `FACTORY_API_KEY` is set where DAEX can read it. Then choose **Refresh**.
+  </Accordion>
+  <Accordion title="Droid stays in planning">
+    Plan is Droid's spec mode. Approve the plan to let it build, or switch to an Auto mode.
+  </Accordion>
+  <Accordion title="Droid shows as downloading or not downloaded">
+    DAEX downloads Droid the first time the machine uses it. If the download failed, choose **Retry download** on the provider page.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

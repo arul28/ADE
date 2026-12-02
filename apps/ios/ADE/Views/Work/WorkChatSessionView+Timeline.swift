@@ -527,6 +527,16 @@ extension WorkChatSessionView {
       WorkResolvedPlanCard(card: card, fallbackProvider: chatSummaryContext.provider)
     } else if card.kind == "approval" {
       WorkResolvedApprovalChip(card: card, fallbackProvider: chatSummaryContext.provider)
+    } else if card.kind == "autoApproval", let review = card.autoReview {
+      WorkAutoReviewRow(
+        review: review,
+        approveEnabled: isLive,
+        onApproveAnyway: { itemId in
+          await runSessionAction {
+            await onApproveRequest(itemId, .accept, nil)
+          }
+        }
+      )
     } else if card.kind == "codexRecovery" {
       WorkCodexRecoveryCardView(
         card: card,
@@ -752,7 +762,8 @@ struct WorkAssistantMarkdownBlockRow: View, Equatable {
   var body: some View {
     WorkMarkdownBlockView(
       block: model.block,
-      isStreamingTail: model.isStreamingTail
+      isStreamingTail: model.isStreamingTail,
+      isMessageStreaming: model.isMessageStreaming
     )
       .environment(\.workSceneMessageId, model.messageId)
       .frame(maxWidth: .infinity, alignment: .leading)

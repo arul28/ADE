@@ -10,6 +10,12 @@ import { readSpawnCompletedNotice, type AgentChatEventEnvelope, type SpawnComple
  * moved to another machine all come with no wake. So a report counts only
  * when the same ring holds both the `cto_child_report` wake for that child
  * turn and its notice, and the notice says a `subagent` turn that completed.
+ *
+ * One quiet notice counts with no wake: a chat relinked to the CTO because
+ * the chat that started it is gone, whose turn neither failed nor carried a
+ * PR event (`ctoQuiet: "orphan"`, `ctoOrphanReports.ts`). That line is all
+ * the CTO is meant to get for such a turn, so its idle chat is not nudged for
+ * it either. Its PR, card and hung-turn stalls are still nudged.
  */
 
 type ChildReportIndex = {
@@ -56,9 +62,9 @@ function indexRing(ring: readonly AgentChatEventEnvelope[]): ChildReportIndex {
  * True when the CTO's ring shows the child's report for `childTurnId` reached
  * the CTO: the child's newest notice there is for that turn, of a `subagent`,
  * with status `completed`, written no earlier than `movedAt` (an older one is
- * about an earlier state), and the ring also holds the wake that carried it.
- * False whenever that cannot be shown (no ring, no turn id, a ring trimmed
- * past the report, a brain restart).
+ * about an earlier state), and the ring also holds the wake that carried it,
+ * or the notice is a quiet orphan line. False whenever that cannot be shown
+ * (no ring, no turn id, a ring trimmed past the report, a brain restart).
  */
 export function ctoChildReportDelivered(args: {
   ring: readonly AgentChatEventEnvelope[] | null | undefined;
@@ -76,6 +82,6 @@ export function ctoChildReportDelivered(args: {
       && report.notice.spawnKind === "subagent"
       && report.notice.status === "completed"
       && report.atMs >= Date.parse(args.movedAt)
-      && index.wakes.has(wakeKey(args.childSessionId, turnId)),
+      && (report.notice.ctoQuiet === "orphan" || index.wakes.has(wakeKey(args.childSessionId, turnId))),
   );
 }

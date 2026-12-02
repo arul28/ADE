@@ -21,7 +21,7 @@ import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { Z_LAYERS } from "../ui/zLayers";
 import { subscribeProjectIcon } from "../../lib/projectIconCache";
 import { deriveIconAccentColor } from "../../lib/iconAccent";
-import { abbreviateHome } from "../../lib/pathUtils";
+import { MiddleTruncatedPath, welcomeDisplayPath, welcomeRelativeTime } from "./projectPathText";
 import type {
   ProjectIcon,
   RecentProjectSummary,
@@ -149,62 +149,6 @@ export type WebRowChrome = {
 };
 
 // ---------------------------------------------------------------------------
-// Formatting
-// ---------------------------------------------------------------------------
-
-/**
- * A path as a person reads it: home folders become `~`, on this machine and on
- * others. `abbreviateHome` only knows this process's HOME (and the renderer
- * often has none), and a remote machine's home is never ours, so a user-home
- * prefix is recognised by shape as a fallback. Display only — the full path
- * stays in the tooltip.
- */
-function welcomeDisplayPath(rootPath: string): string {
-  const abbreviated = abbreviateHome(rootPath);
-  if (abbreviated !== rootPath) return abbreviated;
-  const normalized = rootPath.replace(/\\/g, "/");
-  const home = normalized.match(/^(?:\/Users|\/home)\/[^/]+(\/.*)?$/)
-    ?? normalized.match(/^[A-Za-z]:\/Users\/[^/]+(\/.*)?$/);
-  if (home) return `~${home[1] ?? ""}`;
-  return rootPath;
-}
-
-/** Middle truncation: the folder name survives, the parent path gives way. */
-function MiddleTruncatedPath({ path, title }: { path: string; title: string }) {
-  const trimmed = path.replace(/[\\/]+$/, "");
-  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  // The separator leads the tail, so a clipped head reads "~/Projects/…/ADE".
-  const head = cut > 0 ? trimmed.slice(0, cut) : "";
-  const tail = cut > 0 ? trimmed.slice(cut) : trimmed;
-  return (
-    <span className="ade-welcome-path" title={title}>
-      <span>{head}</span>
-      <span>{tail}</span>
-    </span>
-  );
-}
-
-/** "just now", "12m ago", "3h ago", "5d ago", then a calendar date. */
-export function welcomeRelativeTime(iso: string | null, nowMs = Date.now()): string | null {
-  if (!iso) return null;
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return null;
-  const delta = Math.max(0, nowMs - ts);
-  const minutes = Math.floor(delta / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  const date = new Date(ts);
-  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
-  return date.toLocaleDateString(undefined, sameYear
-    ? { month: "short", day: "numeric" }
-    : { month: "short", day: "numeric", year: "numeric" });
-}
-
-// ---------------------------------------------------------------------------
 // Machines
 // ---------------------------------------------------------------------------
 
@@ -314,7 +258,7 @@ function ProjectMachineStack({
         }}
       >
         <span className="kit-dot" data-state={reachable ? "ok" : undefined} aria-hidden />
-        {computerCountLabel(count)}
+        {`On ${computerCountLabel(count)}`}
       </button>
       {/* Portalled so the recents list's scroll area cannot clip it; closes on
           an outside press or Escape. */}

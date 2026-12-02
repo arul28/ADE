@@ -119,11 +119,13 @@ async function recordMachineWipe(
 ): Promise<MachineWipeStatus | null> {
   await db.batch([
     db.prepare(`
-      insert into revoked_machines(user_id, machine_key, device_id, revoked_at)
-      values (?, ?, ?, ?)
+      insert into revoked_machines(user_id, machine_key, device_id, revoked_at, reason, sign_out)
+      values (?, ?, ?, ?, 'removed', 1)
       on conflict(user_id, machine_key) do update set
         device_id = coalesce(excluded.device_id, revoked_machines.device_id),
-        revoked_at = excluded.revoked_at
+        revoked_at = excluded.revoked_at,
+        reason = excluded.reason,
+        sign_out = 1
     `).bind(args.userId, args.machineKey, args.deviceId, args.nowMs),
     db.prepare(`
       insert into machine_wipes(user_id, machine_key, device_id, name, pubkey, nonce, requested_at, requested_by)
@@ -167,6 +169,8 @@ async function recordMachineWipe(
       args.requestedBy,
     ),
     db.prepare("delete from machines where user_id = ? and machine_key = ?").bind(args.userId, args.machineKey),
+    // Removing wins over hiding, as on a plain Remove.
+    db.prepare("delete from forgotten_machines where user_id = ? and machine_key = ?").bind(args.userId, args.machineKey),
   ]);
   const row = await db.prepare(`
     select machine_key, device_id, name, requested_at, delivered_at, confirmed_at, gaps

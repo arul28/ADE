@@ -14,6 +14,21 @@ On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
 `'https://…?a=1'`), or zsh stops with "no matches found". `timeout` and
 `gtimeout` are on the PATH, and `daex screen` drives the Mac's own screen.
 
+A DAEX Cloud Mac keeps only `~/drive`, a fixed 20 GB that can't grow:
+`daex cloud resize --free` is for Linux computers and is refused on a Mac. The
+repository, its dependencies, build output, caches and DAEX's data all share
+the drive. Check it with `df -h ~/drive` (`du -hd1 ~/drive` shows what uses it)
+before a big install or build, and clean up before it fills: package download
+caches, Xcode's DerivedData and build output that git ignores are safe to
+delete. Never delete `.git`, `~/drive/.ade` or `~/drive/.daex`. When only 15%
+of the drive is free, DAEX removes package download caches, Xcode index data
+and Xcode build data unused for 3 days by itself (at most once an hour; it
+skips the caches of a tool that is running when it checks). When only 10% is free
+after that, it also removes the Xcode build data of the projects in use when
+no Xcode tool runs (the next build is a full one), and a chat in use hears
+when it does. The agent gets a note as the drive passes 20%, 12% and 7% free. When the drive is nearly full, DAEX
+pauses new agent work; a shell on the lane still works.
+
 What a plan includes (read the numbers from `plans` in the status, never from
 here or memory):
 - Unlimited Small computers. They never use the plan's credits.
@@ -58,6 +73,7 @@ Over DAEX MCP: the `daex` tool takes exactly `--machine cloud` (and `--size`) on
 - From a terminal with no DAEX chat, it is refused: DAEX can't tell a person there from an agent. Tell the person to start it in the DAEX app (Run on: DAEX Cloud) or in a DAEX chat.
 - A CLI session (Claude Code, Codex and others in a terminal) can be the first thing in a new cloud lane, but only from the DAEX app: the person picks CLI and Run on: DAEX Cloud. From the command line, start a chat or the lane alone.
 - One computer holds one lane. On a cloud computer, never plain `daex lanes create`: start a new lane on DAEX Cloud.
+- Right after a new cloud lane starts, old-history commands (`git blame`, `git log -p`, diffs of old commits) can be slow for the first minutes while its history downloads in the background.
 - A Linear issue: pass the whole issue with `--linear-issue-json`; the new lane is bound to it there. A bare issue id is refused.
 - The CTO: `createLane` or `spawnChat` with `machine: "cloud"` (and `size`). An automation: "Run on DAEX Cloud" in the rule; each run counts as an agent.
 
@@ -179,7 +195,7 @@ its card. The account's lanes, saved chats, CLI copies, lane backups and
 server jobs too: `daex cloud lanes|chats|sessions|backups|jobs|project`, where
 each delete has its card. Each asks the person like a new lane when it uses credits or deletes.
 `create`, `copy` and `move` are the person's (see Never).
-On a lane's cloud computer that needs more disk (a build, an emulator, a
+On a lane's Linux cloud computer that needs more disk (a build, an emulator, a
 big install), grow it yourself: `daex cloud resize --free <GB> --reason "<why>"`
 (or `--disk <GB>` for a size). It grows with no card, unattended chats too, up
 to its size's disk maximum; no plan limits disk and it costs nothing more. At

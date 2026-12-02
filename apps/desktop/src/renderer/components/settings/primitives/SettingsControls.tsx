@@ -89,6 +89,7 @@ export function SettingsTextField({
   /** Fills its container instead of sizing to the default width. */
   fullWidth = true,
   autoFocus = false,
+  maxLength,
   spellCheck,
   autoComplete,
   autoCapitalize,
@@ -108,6 +109,7 @@ export function SettingsTextField({
   mono?: boolean;
   fullWidth?: boolean;
   autoFocus?: boolean;
+  maxLength?: number;
   spellCheck?: boolean;
   autoComplete?: string;
   autoCapitalize?: string;
@@ -127,6 +129,7 @@ export function SettingsTextField({
       readOnly={readOnly}
       aria-label={ariaLabel}
       autoFocus={autoFocus}
+      maxLength={maxLength}
       spellCheck={spellCheck}
       autoComplete={autoComplete}
       autoCapitalize={autoCapitalize}

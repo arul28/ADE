@@ -59,8 +59,8 @@ OpenAI sends the browser back to `http://127.0.0.1:…` after a ChatGPT sign-in.
 | `effort` | `reasoning.effort` | The model's effort parameter |
 | `responseFormat` | JSON schema, enforced by OpenAI | JSON schema, given as an instruction |
 | `rawEvents` | Every OpenAI event | Every Cursor SDK message |
-| `codex` | Any Responses API field, merged last | — |
-| `cursor` | — | `params` (model parameters), `agent`, `send` |
+| `codex` | Any Responses API field, merged last | None |
+| `cursor` | None | `params` (model parameters), `agent`, `send` |
 
 On the server, `createConnectAI({ vault }).respond(userId, request)` does the same without HTTP. From a browser, the handler takes the model, instructions, messages, effort, format and Cursor `params`. Raw `codex` fields and Cursor `agent` / `send` options act with your server's authority (Cursor's MCP servers are processes on your server), so a page can't set them. Pass them on in `prepareRequest` when you want to.
 

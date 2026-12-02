@@ -19,13 +19,13 @@ DAEX agents edit files and run commands, so permissions matter. The goal is simp
     Shared config that can spawn processes requires a trust confirmation before DAEX will run it.
   </Card>
   <Card title="Secrets" icon="key">
-    Provider keys and credentials stay in local encrypted stores or gitignored files — never in shared config.
+    Provider keys and credentials stay in local encrypted stores or gitignored files, never in shared config.
   </Card>
 </CardGroup>
 
 ## Lane scope
 
-A lane is a git worktree. Chats, terminals, CLI sessions, and the processes they start are scoped to that worktree, so an agent working a task can't reach into your main checkout or another lane's files. Do agent edits in lanes and keep the main checkout for inspection — it's your real working tree and the safer default to leave alone.
+A lane is a git worktree. Chats, terminals, CLI sessions, and the processes they start are scoped to that worktree, so an agent working a task can't reach into your main checkout or another lane's files. Do agent edits in lanes and keep the main checkout for inspection: it's your real working tree and the safer default to leave alone.
 
 ## Per-agent tool control
 
@@ -48,9 +48,9 @@ Each agent runs with a permission mode that governs how freely it can edit files
 
 ## The trust model for shared config
 
-DAEX splits project configuration into shared, version-controlled `.ade/ade.yaml` and a per-user, gitignored `.ade/local.yaml`. Shared config can introduce new commands — processes, stacks, test suites — that you haven't approved. DAEX treats that as sensitive: when the shared config changes, it must be **trusted** again before DAEX will return an executable config that spawns processes. Cloning a repo and opening it requires confirming trust on its shared config the first time.
+DAEX splits project configuration into shared, version-controlled `.ade/ade.yaml` and a per-user, gitignored `.ade/local.yaml`. Shared config can introduce new commands (processes, stacks, test suites) that you haven't approved. DAEX treats that as sensitive: when the shared config changes, it must be **trusted** again before DAEX will return an executable config that spawns processes. Cloning a repo and opening it requires confirming trust on its shared config the first time.
 
-Local config isn't trust-gated — you only need to trust your own overrides. Treat a shared-config change the same way you'd review a CI script or Dockerfile.
+Local config isn't trust-gated: you only need to trust your own overrides. Treat a shared-config change the same way you'd review a CI script or Dockerfile.
 
 ## Practical defaults
 

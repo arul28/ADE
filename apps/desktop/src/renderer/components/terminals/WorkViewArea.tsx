@@ -1,4 +1,4 @@
-import { PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
+import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { SponsoredTerminalViewer } from "../chat/sponsored/SponsoredTerminalViewer";
 import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { RemoteMachineUpdateGate } from "../remoteTargets/RemoteMachineUpdateGate";
@@ -56,6 +56,7 @@ import { useBackgroundContextMenu } from "../../scene/BackgroundContextMenu";
 import { CliSessionWorkSurfaceHeader } from "./CliSessionWorkSurfaceHeader";
 import { SessionCloudLaneButton } from "../cloudLane/CloudLaneHeaderButton";
 import { CliActionsScope, CliActionsSidePane, CliActionsToggle, CliPromptSlot } from "./CliAgentPane";
+import { CliSignInSlot } from "./CliSignInSlot";
 import { CliInputModeToggle, WorkCliInputBox } from "./WorkCliInputBox";
 import { isTrackedAgentCliToolType } from "../../../shared/types";
 import {
@@ -69,6 +70,7 @@ import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
 import {
   launchProfileForTerminalSession,
+  terminalSessionCanResume,
   mergeContinuationLaunch,
   recoverImportedContinuationLaunch,
   type WorkPtyLaunchArgs,
@@ -356,17 +358,18 @@ function continuationProviderForSession(session: TerminalSessionSummary): Termin
 }
 
 function canContinueAgentCliSession(session: TerminalSessionSummary): boolean {
-  return Boolean(session.tracked && continuationProviderForSession(session) && (session.resumeMetadata || session.resumeCommand));
+  return Boolean(
+    session.tracked
+    && continuationProviderForSession(session)
+    && (session.resumeMetadata || session.resumeCommand)
+    && terminalSessionCanResume(session),
+  );
 }
 
 function continuationProviderLabel(provider: TerminalResumeProvider | null): string {
   if (provider === "claude") return "Claude Code";
-  if (provider === "codex") return "Codex";
   if (provider === "cursor") return "Cursor Agent";
-  if (provider === "droid") return "Droid";
-  if (provider === "muse") return PROVIDER_DISPLAY_NAME.muse;
-  if (provider === "opencode") return "OpenCode";
-  return "agent CLI";
+  return providerDisplayLabel(provider, "agent CLI");
 }
 
 // The continue box's unsent text, per session, so switching tabs or tiles does
@@ -421,6 +424,10 @@ function WorkCliContinuationComposer({
     storedLaunch?.codexApprovalPolicy ?? null,
     storedLaunch?.codexSandbox ?? null,
     storedLaunch?.codexConfigSource ?? null,
+    storedLaunch?.claudePermissionMode ?? null,
+    storedLaunch?.droidPermissionMode ?? null,
+    storedLaunch?.musePermissionMode ?? null,
+    storedLaunch?.devinPermissionMode ?? null,
   ]);
   const storedLaunchRef = useRef(storedLaunch);
   storedLaunchRef.current = storedLaunch;
@@ -871,6 +878,7 @@ function CliSessionSurface({
           prPaneOpen={workSidebar.tool === "pr"}
           runtimePin={runtimePin}
           prBadgeOnly
+          onOpenTool={(tab) => workSidebar.setTool(tab)}
           leadingTrailingAction={inputBoxAvailable ? (
             <>
               <CliActionsToggle />
@@ -894,6 +902,8 @@ function CliSessionSurface({
         {showSidePane ? <CliActionsSidePane /> : null}
         {inputBoxAvailable ? <SponsoredTerminalViewer pin={runtimePin ?? boundBinding} visible={pageActive && terminalVisible} /> : null}
       </div>
+      {/* Signed out on the CLI's machine: the chat's sign-in strip and card. */}
+      {inputBoxAvailable && session.signInNeeded ? <CliSignInSlot session={session} runtimePin={runtimePin} /> : null}
       <CliPromptSlot>
       {showInputBox ? (
         <WorkCliInputBox

@@ -126,6 +126,11 @@ import {
 } from "./syncHelloProtocol";
 import { evaluateRemoteCommandPolicy } from "./syncRemoteCommandService";
 import {
+  isMachineStatsRemoteCommandAction,
+  machineStatsRemoteCommandDescriptors,
+  runMachineStatsRemoteCommand,
+} from "./machineStatsRemoteCommands";
+import {
   isMachineUpdateRemoteCommandAction,
   MACHINE_UPDATE_AND_RESTART_ACTION,
   machineUpdateRemoteCommandDescriptors,
@@ -941,6 +946,9 @@ export function createBrainProjectActionsSyncHandler(
     router: args.projectCommandRouter,
     send,
     onRosterDirty: () => rosterFanout.markDirty(),
+    // Beside the brain's other sync stores (pairings, pin).
+    ledgerPath: path.join(args.secretsDir, "sync-brain-command-ledger.json"),
+    logger: args.logger,
   });
 
   const handleAuthenticatedEnvelope = async (
@@ -1365,6 +1373,37 @@ export function createBrainProjectActionsSyncHandler(
             });
             failCommand(error);
           }
+          break;
+        }
+        // Machine-wide memory pressure, top memory users, and confirmed Close
+        // (`machine_stats.*`), served with or without an attached project host.
+        if (isMachineStatsRemoteCommandAction(action)) {
+          const descriptor = machineStatsRemoteCommandDescriptors().find((entry) => entry.action === action) ?? null;
+          const rejection = evaluateRemoteCommandPolicy({
+            action,
+            descriptor,
+            peer: { pairingRecord: peer.authKind === "paired" ? peer.pairingRecord : null },
+            requestedProjectId: null,
+            hostProjectId: null,
+          });
+          if (rejection) {
+            args.logger.warn("sync_brain.machine_stats_refused", {
+              action,
+              code: rejection.code,
+              peerDeviceId: peer.metadata?.deviceId ?? null,
+              peerDeviceType: peer.pairingRecord?.peerDeviceType ?? null,
+            });
+            rejectCommand(rejection.code, rejection.message);
+            break;
+          }
+          if (action === "machine_stats.stopProcessGroup") {
+            args.onRemoteUse?.({ action, args: commandArgs });
+          }
+          await runAcceptedCommand(() => runMachineStatsRemoteCommand(
+            action,
+            commandArgs as Record<string, unknown>,
+            args.logger,
+          ));
           break;
         }
         // This machine's "Update & restart", from a paired phone or browser:
@@ -2202,6 +2241,14 @@ export function createBrainProjectActionsSyncHandler(
               requestedProjectId: null,
               hostProjectId: null,
             }));
+          const machineStatsDescriptors = machineStatsRemoteCommandDescriptors().filter((descriptor) =>
+            !evaluateRemoteCommandPolicy({
+              action: descriptor.action,
+              descriptor,
+              peer: { pairingRecord: peer.authKind === "paired" ? peer.pairingRecord : null },
+              requestedProjectId: null,
+              hostProjectId: null,
+            }));
           const negotiatedCompression = negotiateSyncApplicationCompression(hello.compression);
           const chunkedEnvelopes = hello.peer.capabilities?.includes(SYNC_CHUNKED_ENVELOPES_CAPABILITY) === true;
           const helloOkPayload = buildSyncHostHelloOkPayload({
@@ -2224,8 +2271,14 @@ export function createBrainProjectActionsSyncHandler(
               SYNC_HOST_DIAGNOSE_ACTION,
               ...(syncHostRecoveryAuthorized ? [SYNC_HOST_RECOVER_ACTION] : []),
               ...machineUpdateDescriptors.map((entry) => entry.action),
+              ...machineStatsDescriptors.map((entry) => entry.action),
             ],
-            remoteCommandDescriptors: [...personalDescriptors, ...routedDescriptors, ...machineUpdateDescriptors],
+            remoteCommandDescriptors: [
+              ...personalDescriptors,
+              ...routedDescriptors,
+              ...machineUpdateDescriptors,
+              ...machineStatsDescriptors,
+            ],
             localCommandDescriptors: [],
             compressionThresholdBytes: DEFAULT_SYNC_COMPRESSION_THRESHOLD_BYTES,
             cloudRelayWssUrl: accountAuthService.getStatus().signedIn

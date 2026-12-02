@@ -22,7 +22,10 @@ import {
   createAccountRefreshBroker,
   unwrapAccountActionResult,
 } from "../../../../../ade-cli/src/services/account/accountRefreshBroker";
-import { AccountMachineDirectoryService } from "../../../../../ade-cli/src/services/account/accountMachineDirectoryService";
+import {
+  AccountMachineActivityPurgeError,
+  AccountMachineDirectoryService,
+} from "../../../../../ade-cli/src/services/account/accountMachineDirectoryService";
 import { EncryptedFileCredentialStore } from "../../../../../ade-cli/src/services/credentials/credentialStore";
 import {
   accountMachineDisplayName,
@@ -48,6 +51,9 @@ import type {
   AdeAccountMachinePairingRepairResult,
   AdeAccountSyncHostStartResult,
   AdeAccountMachineRemovalResult,
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
   AdeAccountMachinesResult,
   AdeAccountPairMachineProgress,
   AdeAccountLoginPoll,
@@ -79,6 +85,7 @@ import {
   sendLaneShareDirectoryRequest,
 } from "../../../../../ade-cli/src/services/sync/laneShareGrantService";
 import { BRAND } from "../../../shared/brand";
+import { withWebSignInSurface } from "../../../shared/webClientUrl";
 
 type AccountBridgeOptions = {
   /** Resolves the active project root so CLERK_* project secrets win config. */
@@ -93,8 +100,6 @@ type AccountBridgeOptions = {
    * dependency on the attention stack.
    */
   purgeMachineActivity?: (machineKey: string) => Promise<void>;
-  /** This computer's account machine key, so a wipe can never name the caller itself. */
-  localMachineKey?: () => string | null;
   /** Remove account-origin local credentials on sign-out or account switch. */
   purgeAccountCredentials?: () => void;
   /**
@@ -125,6 +130,20 @@ type AccountBridgeOptions = {
    * dependency.
    */
   recordMachineRemoved?: (outcome: "completed" | "failed") => void;
+  /**
+   * The same kind of coarse fact for "Forget", "Show again" and "Sign out and
+   * remove" on this computer. Nothing about the machine travels.
+   */
+  recordMachineAccountAction?: (
+    action: "machine_forgotten" | "machine_unforgotten" | "this_computer_removed",
+    outcome: "completed" | "failed",
+  ) => void;
+  /**
+   * This computer's account machine key (the directory's key for it), for
+   * "Sign out and remove", and so a wipe can never name the caller itself.
+   * Optional: without it both actions are unavailable.
+   */
+  getLocalMachineKey?: () => string | null;
   logger?: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
@@ -465,6 +484,7 @@ function toAccountStatus(
     configured,
     ...(sessionReadState ? { sessionReadState } : {}),
     ...(sessionState ? { sessionState } : {}),
+    ...(!status.signedIn && status.signedOutNotice ? { signedOutNotice: status.signedOutNotice } : {}),
   };
 }
 
@@ -514,6 +534,16 @@ export type AccountBridge = {
    * the server is the one place that decides.
    */
   wipeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
+  /** "Forget": hide a machine from the account's list on every device; it stays signed in. */
+  forgetMachine(machineKey: string): Promise<AdeAccountMachineForgetResult>;
+  /** "Show again" for a forgotten machine. */
+  unforgetMachine(machineKey: string): Promise<AdeAccountMachineUnforgetResult>;
+  /**
+   * "Sign out and remove" on THIS computer: the account removal (which also
+   * ends the sign-in grants the server kept for it), then a local sign-out
+   * with the reason, even when the server could not be reached.
+   */
+  removeThisComputer(): Promise<AdeAccountThisComputerRemovalResult>;
   repairMachinePairing(): Promise<AdeAccountMachinePairingRepairResult>;
   /** Start (or re-host) mobile sync on THIS machine, so the account publisher can run. */
   startSyncHost(): Promise<AdeAccountSyncHostStartResult>;
@@ -772,6 +802,17 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
   // without the flag resetting on every call.
   let autoRepairAttempted = false;
 
+  const recordMachineAccountAction = (
+    action: "machine_forgotten" | "machine_unforgotten" | "this_computer_removed",
+    outcome: "completed" | "failed",
+  ): void => {
+    try {
+      options.recordMachineAccountAction?.(action, outcome);
+    } catch {
+      // A telemetry sink never changes what the action did.
+    }
+  };
+
   const bridge: AccountBridge = {
     getMigrationGeneration: () => migrationGeneration,
     status: () => {
@@ -833,7 +874,11 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       // Prioritize the active project's CLERK_* secrets for config resolution.
       const root = options.getProjectRoot();
       if (root) registerAccountConfigProjectRoot(root, secretsDir, { prioritize: true });
-      return service().startLogin();
+      // A sign-up on that page records this app as where it came from.
+      return service().startLogin().then((started) => ({
+        ...started,
+        authorizeUrl: withWebSignInSurface(started.authorizeUrl, "desktop"),
+      }));
     },
 
     pollLogin: async (sessionId: string) => {
@@ -1158,7 +1203,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       // than risk wiping the computer the person is using.
       let localKey: string | null = null;
       try {
-        localKey = options.localMachineKey?.()?.trim() || null;
+        localKey = options.getLocalMachineKey?.()?.trim() || null;
       } catch (error) {
         options.logger?.warn("account.machine_wipe_local_key_unreadable", {
           error: error instanceof Error ? error.message : String(error),
@@ -1191,6 +1236,66 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
         );
       }
       return result;
+    },
+
+    forgetMachine: async (machineKey: string): Promise<AdeAccountMachineForgetResult> => {
+      // Server only: the server drops the row, its project copies and its
+      // Activity (without blocking it). No revocation; it stays signed in.
+      let result: AdeAccountMachineForgetResult;
+      try {
+        result = await directoryService().forgetMachine(machineKey);
+      } catch (error) {
+        recordMachineAccountAction("machine_forgotten", "failed");
+        throw error;
+      }
+      recordMachineAccountAction("machine_forgotten", "completed");
+      return result;
+    },
+
+    unforgetMachine: async (machineKey: string): Promise<AdeAccountMachineUnforgetResult> => {
+      let result: AdeAccountMachineUnforgetResult;
+      try {
+        result = await directoryService().unforgetMachine(machineKey);
+      } catch (error) {
+        recordMachineAccountAction("machine_unforgotten", "failed");
+        throw error;
+      }
+      recordMachineAccountAction("machine_unforgotten", "completed");
+      return result;
+    },
+
+    removeThisComputer: async (): Promise<AdeAccountThisComputerRemovalResult> => {
+      let machineKey: string | null = null;
+      try {
+        machineKey = options.getLocalMachineKey?.()?.trim() || null;
+      } catch {
+        machineKey = null;
+      }
+      if (!machineKey) {
+        recordMachineAccountAction("this_computer_removed", "failed");
+        throw new Error(`${BRAND.NAME} couldn't read this computer's identity, so nothing was changed. Try again in a moment.`);
+      }
+      // The removal first: it needs this computer's sign-in. Offline or
+      // refused, this computer still signs out here, as the person asked;
+      // the row then ages offline and its next sign-in ends the old grant.
+      let serverRemoved = false;
+      try {
+        await directoryService().deleteMachine(machineKey, { timeoutMs: 8_000 });
+        serverRemoved = true;
+      } catch (error) {
+        // The roster row is gone even when its Activity could not be cleared.
+        serverRemoved = error instanceof AccountMachineActivityPurgeError;
+        options.logger?.warn("account.remove_this_computer_server_failed", {
+          error: error instanceof Error ? error.message : String(error ?? ""),
+        });
+      }
+      // Unconditional: the brain may have signed out first on hearing the
+      // removal, and this notice ("you did this here") is the right one.
+      service().signOut({ reason: "removed_here", removedAt: new Date().toISOString() });
+      accountMachineNames.clear();
+      reconcileLocalMachines(null);
+      recordMachineAccountAction("this_computer_removed", "completed");
+      return { ok: true, machineKey, serverRemoved };
     },
 
     /**

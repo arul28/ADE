@@ -37,9 +37,9 @@ export function familyToolProvider(
   return { provider, label: options.cli ? spec.terminal?.label ?? spec.label : spec.label };
 }
 
-/** "this machine", or the other machine's name when the picker is for one. */
+/** "this computer", or the other machine's name when the picker is for one. */
 function toolMachineName(pin: OpenProjectBinding | null | undefined): string {
-  return pin?.kind === "remote" && pin.runtimeName.trim() ? pin.runtimeName.trim() : "this machine";
+  return pin?.kind === "remote" && pin.runtimeName.trim() ? pin.runtimeName.trim() : "this computer";
 }
 
 /** A thin bar for a download that reports its size. */
@@ -65,7 +65,11 @@ export function ToolDownloadProgress({ percent }: { percent: number }) {
  * watched lands, `onReady` re-reads the machine's models.
  *
  * Mount only for a provider that is not ready: it reads the tool's status
- * once on mount, and every second only while a download runs.
+ * once on mount, and every second only while a download runs. That first
+ * read is an ask (`open`): the machine starts a missing agent it shows signs
+ * of using (its sign-in landed there), so a signed-in provider's page says
+ * "Getting <agent> on <machine>…" and lists its models when it lands, with no
+ * button to press. A signed-out provider still offers the Download.
  */
 export function ProviderToolGate({
   family,
@@ -92,6 +96,7 @@ export function ProviderToolGate({
   const handle = usePinnedToolStatus(target?.provider ?? null, runtimePin, {
     ...(onReady ? { onReady } : {}),
     enabled: Boolean(target),
+    open: true,
   });
   // The CTO's card is mounted only for a provider signed in whose agent was
   // missing. When its first read finds the agent there (the download landed

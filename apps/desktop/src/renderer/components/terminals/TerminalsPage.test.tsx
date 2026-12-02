@@ -1127,6 +1127,7 @@ describe("TerminalsPage chat session activation", () => {
       configurable: true,
       value: {
         iosSimulator: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         builtInBrowser: {
           onEvent: vi.fn(() => vi.fn()),
           onRemoteRequest,
@@ -1629,6 +1630,7 @@ describe("TerminalsPage chat session activation", () => {
         configurable: true,
         value: {
           builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
           iosSimulator: {
             onEvent: vi.fn((listener: (event: unknown) => void) => {
               iosListener = listener;
@@ -1772,6 +1774,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         workTools: { onShowRequest: vi.fn(() => vi.fn()), acknowledgeShow: vi.fn() },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         iosSimulator: { onEvent: vi.fn(() => vi.fn()) },
       },
     });
@@ -1985,6 +1988,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2044,7 +2048,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
-        lanes: { delete: laneDelete },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()), delete: laneDelete },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2073,6 +2077,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2131,6 +2136,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2191,6 +2197,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
       },
     });
     workMocks.currentWork = {
@@ -2238,6 +2245,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: vi.fn() },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2284,6 +2292,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2339,6 +2348,7 @@ describe("TerminalsPage chat session activation", () => {
       configurable: true,
       value: {
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { settle, delete: vi.fn() },
         agentChat: { delete: vi.fn() },
       },
@@ -2504,6 +2514,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: vi.fn() },
       },
     });
@@ -2541,6 +2552,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: vi.fn() },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: vi.fn(), clearWokeMarker },
       },
     });
@@ -2578,6 +2590,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: vi.fn() },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: sessionDelete },
       },
     });
@@ -2623,6 +2636,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         sessions: { delete: vi.fn() },
       },
     });
@@ -2772,6 +2786,7 @@ describe("TerminalsPage chat session activation", () => {
       configurable: true,
       value: {
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
         // A Studio-pinned chat listens for `ade ui show` and Apple drawer
         // requests on its own pin.
         iosSimulator: { onEvent: vi.fn(() => vi.fn()) },

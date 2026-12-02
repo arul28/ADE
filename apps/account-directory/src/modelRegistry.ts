@@ -1,4 +1,5 @@
 import { authenticate, type CallerTokenEnv } from "./callerToken";
+import { refuseSignedOutMachine } from "./machineGrants";
 import { logModelRegistryRefresh, logModelRegistryRequest } from "./logging";
 import {
   MODEL_REGISTRY_AA_ATTRIBUTION,
@@ -1100,6 +1101,9 @@ export async function handleModelRegistryRequest(request: Request, env: ModelReg
     const status = authentication.reason === "authentication unavailable" ? 503 : 401;
     return finish(json({ error: authentication.reason }, status), authentication.reason);
   }
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
+  const signedOut = env.DB ? await refuseSignedOutMachine(request, authentication.userId, { DB: env.DB }) : null;
+  if (signedOut) return finish(signedOut, "machine_signed_out");
   const db = env.DB;
   if (!db) return finish(json({ error: MODEL_REGISTRY_ERRORS.unavailable }, 503), "no_database");
   try {

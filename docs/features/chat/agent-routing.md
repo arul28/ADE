@@ -14,6 +14,7 @@ Paths are under `apps/desktop/src/`.
 | `shared/chatModelSwitching.ts` | Mid-session model list rules. |
 | `shared/permissionLadder.ts` | The four autonomy levels mapped onto every family. |
 | `main/services/chat/permissionMapping.ts` | Abstract `AgentChatPermissionMode` → native fields (one way only). |
+| `main/services/chat/sessionPermissionControls.ts` | When a provider's own mode and the word disagree: plan wins at create, Droid and Muse plan reads, the word rebuilt after a native-only update. |
 | `shared/codexApprovalPolicy.ts` | Which approval policies each Codex interface accepts. |
 | `main/services/chat/identitySessionPolicy.ts` | CTO permission pin and lane resolution. |
 | `main/services/chat/crossProviderReplayFork.ts`, `claudeReplayOverflowRecovery.ts` | Replay budget for cross-provider forks; Claude overflow retry. |
@@ -62,9 +63,14 @@ Paths are under `apps/desktop/src/`.
 string branch for discovered runtimes. Each has two surfaces: **chat** (DAEX
 drives an SDK or protocol and gets typed events) and **CLI** (the provider's own
 program in a DAEX terminal; profile in `LAUNCH_PROFILE_TOOL_TYPE`). CLI turn
-status comes from `main/services/pty/cliTurnSignals.ts`: Claude Code hooks
-(`claude-hooks`) and Codex OSC 7501 (`codex-osc`) are exact; every other CLI is
-`heuristic` (output and quiet time).
+status comes from `main/services/pty/cliTurnSignals.ts` (a barrel over
+`pty/turnSignals/*`). Exact sources: Claude Code hooks (`claude-hooks`),
+Copilot's HTTP hooks (`copilot-hooks`), Codex OSC 7501 (`codex-osc`),
+Antigravity OSC 7501 (`antigravity-osc`, with `AGY_CLI_OSC7501=on`), the
+vendor OSC 7501 reports of Droid, Pi, Muse, Qwen, Kimi, Grok and Devin
+(`vendor-osc`), and OpenCode's server events (`opencode-events`). Cursor is
+`heuristic` (output and quiet time). See
+[Exact turn status](../terminals-and-sessions/pty-and-sessions.md#exact-turn-status-for-agent-clis).
 
 | Provider | Chat runtime | Adapter |
 |---|---|---|
@@ -330,11 +336,14 @@ bypassPermissions`; `auto` uses the SDK's automatic gate. Changes mid-session vi
 
 #### Codex rewind and 0.145 readiness
 
-- Servers ≥ 0.145.0 with a turn id: `thread/fork { threadId, beforeTurnId }`
-  (`codexServerSupportsForkBeforeTurn`).
-- Older servers or no turn id: `thread/rollback { numTurns: 1 }` (latest only);
-  from 0.156 `codexServerSupportsThreadRollback` is false and such a target fails
-  clearly.
+- Servers ≥ 0.148.0 with a turn id: `thread/revert { threadId, beforeTurnId }`
+  (`codexServerSupportsThreadRevert`), else ≥ 0.145.0
+  `thread/fork { threadId, beforeTurnId }` (`codexServerSupportsForkBeforeTurn`).
+  Either reaches any earlier user message, not only the latest; the files of
+  every later turn are restored with it.
+- Older servers or no turn id: `thread/rollback { numTurns: 1 }`, so only the
+  latest message; from 0.156 `codexServerSupportsThreadRollback` is false and
+  such a target fails clearly.
 - File restore uses `git restore --source=<beforeSha> --staged --worktree`;
   created files are removed. Unsafe files go to `skippedFiles` ("Left as they
   are"): `dirty_before_turn`, `other_chat`, `unknown_start_state`. Refused while
@@ -436,8 +445,9 @@ With `mcp` on, the worker adds `createMcpExtension()`,
   (`agent_chat.cursor_permission_hook_abandoned`).
 - **Fork is a replay** (no SDK fork); `providerForkReplaysTranscript` marks it
   and cross-machine fork excludes it.
-- **Sending during a turn:** inline via `Run.steer`, local only (Cursor Cloud
-  refuses steers; `cursorSessionRunsInCloud`). Interrupt stops, settles and
+- **Sending during a turn:** inline via `Run.steer`, local or Cursor Cloud
+  (SDK 1.5.2 `steerRun` by the run's id; an account without cloud steering
+  refuses and the message is staged with a notice). Interrupt stops, settles and
   sends the message as the next turn ("Interrupt & continue"). Refused steers
   never throw (`tryCursorInlineSteer`): the row moves to queued or is sent as
   its own turn.
@@ -463,6 +473,39 @@ With `mcp` on, the worker adds `createMcpExtension()`,
 Muse approval modes map from the ladder (`MUSE_BY_LEVEL`): plan →
 `denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit →
 `onRequest`, full-auto → `allowAll`.
+
+Plan mode for Droid and Muse is read from the provider's own fields, not from
+the generic `permissionMode` beside them (`droidSessionInPlanMode`,
+`museSessionInPlanMode`). Droid plans exactly when its level is `read-only`;
+`agi` never plans (its word is `full-auto`). Muse plans when `interactionMode`
+is `plan`; Read-only travels as `interactionMode: default` +
+`denyUnmatched` + `plan` (the desktop) or `default` (newer phones), and both
+stay Read-only. The `default` form needs a brain whose create parser keeps
+`musePermissionMode` (`chatLaunchArgs.ts`); an older brain drops it and runs
+`default` as `onRequest`. When the fields disagree, the narrower mode wins. An update
+that sends only the native field rebuilds the stored word first
+(`syncPermissionWordAfterNativeUpdate`), so a stale `plan` never comes back.
+Copilot, the ACP providers and Devin let their own mode win over the word, so
+`createSession` keeps one beside a generic `plan` only when it also reads as
+plan (`nativeModeBesideWord`; Devin's Ask does), and the chat starts in plan.
+These rules live in `sessionPermissionControls.ts` and run on every create
+path: a launch, the phone, a DAEX Cloud computer and the renderer's direct
+create.
+
+#### Muse rewind (1.4.25)
+
+- Muse's rewind is MSP-experimental, so the chat host's `initialize` sends
+  `experimentalApi: true`; without it every `session/rewind*` call answers
+  `experimentalRequired`.
+- `rewindMuseChat`: `session/rewindPoints` (newest first, no turn id or time;
+  a message matches a point by its `displayText` and its place from the
+  newest), then `session/rewind` with `backgroundTasks: "keep"` and a
+  DAEX-minted `childSessionId`, a `session/rewindRead` poll to phase `ready`,
+  then `session/rewindAttach`. The chat moves to the child session on the same
+  host; a failure after admission restarts the host on the old session.
+- Muse rewinds the conversation only; files go back through DAEX's Git restore,
+  as for Codex. Muse's experimental `skillProvider` needs its internal
+  `MUSE_EXPERIMENTAL_SKILL_PROVIDER` gate, so DAEX does not offer it.
 
 ### The permission ladder
 
@@ -491,6 +534,37 @@ switch keeps the user's level.
   There `edit` is the cautious tier (Droid `auto-low`). Do not "fix" it; the
   ceiling (`clampGenericPermissionMode`) reads `edit` as `auto-edit`.
 
+### Full access has no limits
+
+The owner's rule: Full access (`full-auto`) means no sandbox, no approval
+prompts and no DAEX guard that refuses an action, for every provider, in chat
+and in its terminal. Lower levels keep their limits. The level is read on the
+lane's machine from the session's own fields (no new IPC); a pin still routes
+every call.
+
+| Provider | Chat at Full access | Terminal at Full access |
+|---|---|---|
+| Claude | `bypassPermissions` + `allowDangerouslySkipPermissions`; flag setting `sandbox.enabled: false` | `--dangerously-skip-permissions`; `--settings` with `sandbox.enabled: false` |
+| Codex | `approvalPolicy: never`, `danger-full-access` (thread and turn) | `--dangerously-bypass-approvals-and-sandbox` |
+| Cursor | approval `never`, no lane path guard or `.ade/secrets` fence (`hardGuards: false`) | `--force --sandbox disabled --approve-mcps` |
+| Droid | `autonomyLevel: high`; DAEX allows each request Droid still raises, once (not plan or mission reviews) | `--auto high` through `--settings` |
+| OpenCode | `ade-full-auto` = `* allow`, no lane guard | same agent and session rules |
+| Pi | every tool, MCP allowed, nothing gated | `--tools read,bash,edit,write,grep,find,ls` |
+| Muse | `allowAll` on a host started with `--disable-sandbox` | `--approval-mode never --disable-sandbox` |
+| Qwen | `mode` = `yolo`, `--sandbox false`; DAEX allows any request | `--approval-mode yolo --sandbox false` |
+| Kimi | `mode` = `auto` (Kimi's Never Ask: no dangerous-command guard, no questions); DAEX allows any request | `--auto` |
+| Grok | `--permission-mode bypassPermissions --sandbox off`; DAEX allows any request | same flags |
+| Copilot | `allow-all`; DAEX approves every request but an organization-required one | `--allow-all` (tools, paths, URLs) |
+| Devin | `bypass` mode; DAEX allows any request | `--permission-mode dangerous` |
+| Antigravity | DAEX allows every request (`default` mode underneath) | `--dangerously-skip-permissions` |
+
+What still holds at Full access: an organization's managed policy (Claude
+managed settings, Copilot `managedApprovalRequired`, Devin or Grok
+requirements); Claude's refusal to bypass as root until the person allows it
+for the machine (`claudeRootFullAccess.ts`); vendor sign-in, consent and
+first-run questions, which DAEX never answers; secrets are not logged. Droid's
+terminal has no switch past `--auto high`, so its own denylist still asks there.
+
 ### Permission ceiling for agents and spawned chats
 
 An agent never gives a chat more freedom than its own, and a spawned chat
@@ -505,7 +579,11 @@ child (Codex `config-toml`) = above any ceiling.
   dropped first.
 - Create clamps with one info notice; updates that would exceed the ceiling are
   refused; CLI children (`start_cli_session`, `spawn_agent`, `chat.launchCli`)
-  clamp with `clampGenericPermissionMode`.
+  clamp the word with `clampGenericPermissionMode` and the provider's own mode
+  (`droidPermissionMode`, `musePermissionMode`, `devinPermissionMode`) with
+  `clampCliNativePermissionModes`. A tracked CLI launch lets that own mode win
+  over the word, so clamping only the word is not enough. An agent's own mode
+  that is not one of the provider's values is dropped.
 - Not capped: the CTO (`callerIsTrustedCto`), a person, a caller with no
   `runtimeActor`. A tracked CLI caller takes its terminal's launch permission.
   Callers from another project or machine use `externalChatContext`
@@ -596,10 +674,39 @@ through `forkFromSdkSessionId`) or **brief** (any other pair:
 `generateHandoffBrief()` over the last 12 messages, fallback
 `buildDeterministicHandoffBrief()`).
 
+### Switching a chat's model in place
+
+`updateSession` with a model of another provider keeps the same chat (the
+picker, `daex chat update --model`, a fallback chain move):
+
+- Every native thread pointer goes, in memory and on disk (Claude SDK session,
+  Codex thread, Cursor agent, ACP session and its config options). The next
+  send carries the transcript replay once, so a round trip
+  (Claude → Codex → Claude) starts a fresh thread instead of resuming the old
+  one and replaying on top of it.
+- A first turn that fails before the provider got the message keeps the replay
+  for the next send (every provider).
+- A switch that names no permission level never raises the chat's level
+  (`capPermissionsForProviderSwitch`, `shared/permissionLadder.ts`); Kimi has
+  no auto-edit, so it lands on its ask mode. The reasoning effort is checked
+  against the new model, else the model's default.
+- Codex → Codex with no live thread keeps its thread (the next `turn/start`
+  names the new model); a preset with its own endpoint starts a new thread
+  with the replay.
+- A Cursor run still going on a switch to another provider is stopped (a
+  Cursor Cloud run is cancelled); every other teardown only releases the
+  worker, so a Cloud run lives on and a shutdown leaves a local turn for
+  restart recovery.
+- The CTO may only move to a provider that can steer a live turn; any other
+  switch is refused.
+
 ### Replay budget and the handoff notice
 
 `crossProviderReplayFork.ts`: 3 chars per token, hold back max(32k tokens, 15%
-of window), cap at 60%. Dropped turns produce a notice. Claude-only overflow
+of window), cap at 60%. Dropped turns produce a notice; the first user message
+always stays ahead of the newest turns. A streamed answer replays as one entry,
+a command as its settled row, and tool calls, file changes and attachments as
+one line each. Claude-only overflow
 recovery (`claudeReplayOverflowRecovery.ts`): "prompt is too long" halves the
 budget (floor 2,000 chars) and re-sends once on a fresh provider session.
 

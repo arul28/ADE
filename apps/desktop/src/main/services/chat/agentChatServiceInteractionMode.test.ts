@@ -974,6 +974,54 @@ describe("createAgentChatService", () => {
       expect(completeEvent.event.streamingText).toBe("");
     });
 
+    // A plan still streaming when its turn stops would read "live" forever:
+    // nothing finishes it once the turn's buffers are cleared.
+    it.each([
+      { name: "Stop", end: { method: "turn/completed", params: { turn: { id: "turn-1", status: "interrupted" } } } },
+      { name: "a failure", end: { method: "turn/completed", params: { turn: { id: "turn-1", status: "failed" } } } },
+      { name: "an abort", end: { method: "turn/aborted", params: { turnId: "turn-1" } } },
+    ])("ends a partial streamed Codex plan as interrupted, with no approval, after $name", async ({ end }) => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "codex",
+        model: "gpt-5.4",
+        codexApprovalPolicy: "untrusted",
+        codexSandbox: "read-only",
+        codexConfigSource: "flags",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "Plan, then get stopped." }, { awaitDispatch: true });
+
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "item/plan/delta",
+        params: { turnId: "turn-1", itemId: "codex-plan-partial", delta: "1. Inspect the service" },
+      });
+      await vi.waitFor(() => {
+        expect(events.some((event) =>
+          event.event.type === "plan" && event.event.itemId === "codex-plan-partial" && event.event.state === "delta")).toBe(true);
+      });
+      mockState.emitCodexPayload({ jsonrpc: "2.0", ...end });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-1")).toBe(true);
+      });
+
+      const planStates = events.flatMap((event) =>
+        event.event.type === "plan" && event.event.itemId === "codex-plan-partial" ? [event.event] : []);
+      expect(planStates.at(-1)).toEqual(expect.objectContaining({
+        state: "interrupted",
+        streamingText: "1. Inspect the service",
+        turnId: "turn-1",
+      }));
+      expect(planStates.some((event) => event.state === "complete")).toBe(false);
+      expect(events.some((event) =>
+        event.event.type === "approval_request"
+        && (event.event.detail as { request?: { kind?: string } } | undefined)?.request?.kind === "plan_approval")).toBe(false);
+    });
+
     it("keeps native Codex plan deltas under a stable fallback item id", async () => {
       const events: AgentChatEventEnvelope[] = [];
       const { service } = createService({

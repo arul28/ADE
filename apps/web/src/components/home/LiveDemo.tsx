@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MousePointer2 } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { watchMarketingFrameForHuman } from "../../lib/marketingAnalyticsBrowser";
 
 /**
  * The real ADE app, running in the page. `/demo/` is the desktop renderer
@@ -40,6 +41,7 @@ export function LiveDemo({
   // The app runs on the same origin, so its own document reports the first
   // click; the hint leaves for good after it.
   const onFrameLoad = () => {
+    watchMarketingFrameForHuman(iframeRef.current?.contentWindow);
     window.setTimeout(() => {
       setReady(true);
       const app = iframeRef.current?.contentWindow;

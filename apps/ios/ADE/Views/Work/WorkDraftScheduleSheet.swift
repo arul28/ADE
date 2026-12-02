@@ -14,13 +14,13 @@ struct WorkDraftLaneOption: Identifiable, Equatable {
 @MainActor
 func workDraftLaneOptions(syncService: SyncService, machineKey: String?) async throws -> [WorkDraftLaneOption] {
   guard let machineKey else {
-    return try await syncService.fetchLanes().map { WorkDraftLaneOption(id: $0.id, name: $0.name) }
+    return try await syncService.fetchLanes().map { WorkDraftLaneOption(id: $0.id, name: $0.displayName) }
   }
   let repo = try syncService.requireRemoteLaneRepo(machineKey: machineKey)
   let snapshots = try await syncService.fetchRemoteLaneSnapshots(repo: repo, timeoutNanoseconds: 8_000_000_000)
   return snapshots.map { snapshot in
     let rawId = workParseRemoteLaneId(snapshot.lane.id)?.laneId ?? snapshot.lane.id
-    return WorkDraftLaneOption(id: rawId, name: snapshot.lane.name)
+    return WorkDraftLaneOption(id: rawId, name: snapshot.lane.displayName)
   }
 }
 
@@ -149,6 +149,12 @@ struct WorkDraftScheduleSheet: View {
     return value.isEmpty ? nil : value
   }
 
+  /// The draft carries one generic word, which the machine applies as the
+  /// new chat's `permissionMode` when the send fires (`createChatAndSend`);
+  /// it has no field for a provider's own mode, and a mode name there (AGI)
+  /// reads as no word at all. So a scheduled Droid AGI start sends the word
+  /// a start from the word alone has always kept (`default`, as desktop's
+  /// `cliPermissionModeForProvider` does), not Droid's auto-high.
   private var permissionMode: String? {
     guard let provider = normalizedProvider else { return nil }
     let value = workCliPermissionMode(provider: provider, runtimeMode: runtimeMode)

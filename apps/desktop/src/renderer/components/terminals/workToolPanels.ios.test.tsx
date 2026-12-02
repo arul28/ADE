@@ -23,6 +23,9 @@ vi.mock("./WorkToolReadOnlyView", () => ({
 }));
 
 const { WORK_TOOL_COMPONENTS } = await import("./workToolPanels");
+// The Mac Desktop panel's code loads on first use. Loaded here, before any
+// timed wait, so a cold import on a busy runner is not counted against one.
+await import("../chat/ChatMacDesktopPanel");
 const {
   appleStreamLeaseKey,
   acquireAppleStreamLease,
@@ -226,14 +229,15 @@ describe("the Mac Desktop tool panel on a read-only surface", () => {
     const WorkMacDesktopTool = WORK_TOOL_COMPONENTS["mac-desktop"];
     const key = workSurfaceKey("mac-desktop", TAB.key, LANE);
     expect(isWorkSurfaceElementMounted(key)).toBe(false);
+    // The panel's code loads on first use; a cold import on a busy runner can pass the wait below, so it loads first.
+    await import("../chat/ChatMacDesktopPanel");
     const view = render(
       <WorkMacDesktopTool
         {...props()}
         toolContext={{ isWebClient: true } as WorkToolPanelProps["toolContext"]}
       />,
     );
-    // The panel's code loads on first use, so the read-only view appears once
-    // it is in.
+    // The gate still resolves its loaded code on a later tick.
     expect(await view.findByTestId("read-only-mac-desktop", {}, { timeout: 5_000 })).toBeTruthy();
     expect(isWorkSurfaceElementMounted(key)).toBe(true);
     view.unmount();

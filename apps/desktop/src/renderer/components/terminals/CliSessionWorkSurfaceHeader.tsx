@@ -1,10 +1,10 @@
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
-import { DotsThreeVertical, Info, Square } from "@phosphor-icons/react";
+import { DotsThreeVertical, Info, Square, Target } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import type { LaneSummary, OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 import { openLaneInLanesTabPath } from "../../lib/laneNavigation";
 import { shouldShowClaudeCacheTtl } from "../../lib/claudeCacheTtl";
-import { formatToolTypeLabel, primarySessionLabel, truncateSessionLabel } from "../../lib/sessions";
+import { formatToolTypeLabel, primarySessionLabel, sessionGoalTitle, truncateSessionLabel } from "../../lib/sessions";
 import { SessionCloudLaneButton } from "../cloudLane/CloudLaneHeaderButton";
 import { getLaneAccent } from "../lanes/laneColorPalette";
 import { SmartTooltip } from "../ui/SmartTooltip";
@@ -17,6 +17,10 @@ import {
 import { ClaudeLoginPromptButton } from "../work/ClaudeLoginPromptButton";
 import { shouldShowClaudeCliLoginPrompt } from "../../lib/claudeAuthPrompt";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
+import type { WorkSidebarTab } from "../../state/appStore";
+import { THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
+import { SessionToolUseMarks } from "./SessionToolUseMarks";
+import { sessionToolUseOf } from "../../../shared/chatRemoteWork";
 
 type SessionMouseHandler = (
   session: TerminalSessionSummary,
@@ -126,6 +130,28 @@ function SessionActionsButton({
   );
 }
 
+/**
+ * The terminal's goal beside its title (a Claude terminal's, from its hooks):
+ * display only, the same words as its Work row.
+ */
+function CliGoalChip({ goal, compact }: { goal: NonNullable<TerminalSessionSummary["activeGoal"]>; compact: boolean }) {
+  const title = sessionGoalTitle(goal);
+  const reached = goal.status === "reached";
+  return (
+    <span
+      data-testid="cli-session-goal"
+      title={title}
+      className={cn(
+        "ml-1.5 inline-flex min-w-0 shrink items-center gap-1 text-[11px]",
+        reached ? "text-emerald-300/80" : "text-amber-300/80",
+      )}
+    >
+      <Target size={11} weight="duotone" className="shrink-0" />
+      <span className="truncate">{reached ? "Goal reached" : truncateSessionLabel(title, compact ? 28 : 56)}</span>
+    </span>
+  );
+}
+
 function ClaudeLoginHeaderAction({
   session,
   runtimePin,
@@ -195,6 +221,7 @@ export function CliSessionWorkSurfaceHeader({
   runtimePin = null,
   prBadgeOnly = false,
   leadingTrailingAction,
+  onOpenTool,
 }: {
   session: TerminalSessionSummary;
   lanes: LaneSummary[];
@@ -216,7 +243,10 @@ export function CliSessionWorkSurfaceHeader({
   prBadgeOnly?: boolean;
   /** Drawn first among the trailing actions (a running CLI's input-box toggle). */
   leadingTrailingAction?: ReactNode;
+  /** A tool mark's click: opens that tool in the tools pane. */
+  onOpenTool?: (tab: WorkSidebarTab) => void;
 }) {
+  const cliToolUse = sessionToolUseOf(session, "row");
   const navigate = useNavigate();
   const lane = lanes.find((entry) => entry.id === session.laneId) ?? null;
   const laneAccent = getLaneAccent(lane, 0);
@@ -241,6 +271,7 @@ export function CliSessionWorkSurfaceHeader({
       laneChipName={lane ? laneDisplayName(lane) : sessionLaneDisplayName(session)}
       laneChipColor={laneAccent}
       showLaneChip
+      titleAccessory={session.activeGoal ? <CliGoalChip goal={session.activeGoal} compact={compact} /> : undefined}
       onLaneChipClick={
         session.laneId
           ? () => navigate(openLaneInLanesTabPath(session.laneId!))
@@ -268,6 +299,13 @@ export function CliSessionWorkSurfaceHeader({
       toolsPaneOpen={toolsPaneOpen}
       trailingActions={
         <>
+          {/* The tools this CLI session's agent uses now, from its own record. */}
+          <SessionToolUseMarks
+            session={cliToolUse?.length ? { ...session, toolUse: [...cliToolUse], title: primarySessionLabel(session) } : null}
+            variant="header"
+            machineName={runtimePin?.kind === "remote" ? runtimePin.runtimeName : THIS_MACHINE_NAME}
+            onOpenTool={onOpenTool}
+          />
           {leadingTrailingAction}
           <ClaudeLoginHeaderAction session={session} runtimePin={runtimePin} />
           <SessionCloudLaneButton session={session} runtimePin={runtimePin} />

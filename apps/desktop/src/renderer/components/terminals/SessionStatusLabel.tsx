@@ -91,7 +91,10 @@ function useElapsedLabel(sinceIso: string | null | undefined, enabled: boolean):
   const nowMs = useTicker(1_000, active);
 
   if (!active || sinceMs == null) return "";
-  return formatWorkingDuration(nowMs - sinceMs);
+  // An anchor newer than the last tick (a turn that just started, a report
+  // that just landed, another machine's clock a little ahead) reads 0s, not
+  // a blank that makes "Working" lose its time until the next tick.
+  return formatWorkingDuration(Math.max(0, nowMs - sinceMs));
 }
 
 function useFutureLabel(atIso: string | null | undefined, enabled: boolean): string {

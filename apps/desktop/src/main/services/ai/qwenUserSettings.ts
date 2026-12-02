@@ -119,7 +119,16 @@ function openaiProviders(settings: Record<string, unknown>): Array<Record<string
  * already-parsed object. Ignores unknown keys so a newer CLI schema cannot
  * crash ADE; text that does not parse reads as empty settings.
  */
-export function parseQwenUserSettings(raw: unknown): QwenUserSettings {
+export function parseQwenUserSettings(
+  raw: unknown,
+  /**
+   * The environment Qwen starts in. A provider entry's `envKey` (a Coding
+   * Plan's `BAILIAN_CODING_PLAN_API_KEY`, `BAILIAN_TOKEN_PLAN_API_KEY`,
+   * `QWENCLOUD_API_KEY`, ...) counts when the key is exported there, not only
+   * when it sits in the file's own `env` block.
+   */
+  processEnv?: NodeJS.ProcessEnv,
+): QwenUserSettings {
   const settings = asRecord(typeof raw === "string" ? parseSettingsText(raw) : raw);
   if (!settings) return EMPTY;
 
@@ -132,7 +141,7 @@ export function parseQwenUserSettings(raw: unknown): QwenUserSettings {
   const hasInlineApiKey = Boolean(trimmedString(auth?.apiKey));
   const hasProviderKey = providers.some((entry) => {
     const envKey = trimmedString(entry.envKey);
-    return Boolean(envKey && trimmedString(env[envKey]));
+    return Boolean(envKey && (trimmedString(env[envKey]) || processEnv?.[envKey]?.trim()));
   });
   const models: QwenSettingsModel[] = [];
   const seen = new Set<string>();
@@ -166,7 +175,7 @@ export async function loadQwenUserSettings(args: {
 } = {}): Promise<QwenUserSettings> {
   const root = qwenConfigHome(args);
   try {
-    return parseQwenUserSettings(await readFile(path.join(root, "settings.json"), "utf8"));
+    return parseQwenUserSettings(await readFile(path.join(root, "settings.json"), "utf8"), args.env ?? process.env);
   } catch {
     return EMPTY;
   }

@@ -74,7 +74,14 @@ export async function callActivityRelay(
   request: Request,
   env: ActivityRelayEnv,
   args: {
-    operation: "purge" | "restore";
+    /**
+     * `purge`: Activity out, and the relay blocks the key when this account
+     * had it. `remove`: the same, and the key is signed out, so the relay's
+     * vault, settings and passwords refuse a request that names it.
+     * `forget`: Activity out, nothing blocked (the machine stays signed in).
+     * `restore`: the deliberate re-pair clears the block.
+     */
+    operation: "purge" | "remove" | "forget" | "restore";
     machineKey: string;
     correlationId: string;
     options: ActivityRelayOptions;
@@ -89,14 +96,20 @@ export async function callActivityRelay(
   const authorization = request.headers.get("authorization");
   if (!authorization) return { ok: false, reason: "missing caller authorization" };
   const path = `/attention/account/machines/${encodeURIComponent(args.machineKey)}`;
-  const url = args.operation === "purge" ? `${baseUrl}${path}` : `${baseUrl}${path}/pairing`;
+  const url = args.operation === "restore"
+    ? `${baseUrl}${path}/pairing`
+    : args.operation === "remove"
+      ? `${baseUrl}${path}?signOut=1`
+      : args.operation === "forget"
+        ? `${baseUrl}${path}?revoke=0`
+        : `${baseUrl}${path}`;
   // Typed required and checked by the deploy preflight, but a Worker without
   // the binding must fail closed here, not throw.
   const fetchImpl = args.options.fetchImpl
     ?? ("ACTIVITY_RELAY" in env ? env.ACTIVITY_RELAY.fetch.bind(env.ACTIVITY_RELAY) : undefined);
   if (!fetchImpl) return { ok: false, reason: "activity relay binding is not configured" };
   const outcome = await sendToRelay(fetchImpl, url, {
-    method: args.operation === "purge" ? "DELETE" : "POST",
+    method: args.operation === "restore" ? "POST" : "DELETE",
     headers: {
       accept: "application/json",
       authorization,

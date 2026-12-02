@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveTrustedWindowsTool } from "../../../../../ade-cli/src/lib/trustedWindowsTools";
 import { lookupCachedTool } from "../../../../../ade-cli/src/services/tools/cacheLookup";
 import type { ToolDownloader } from "../../../../../ade-cli/src/services/tools/download";
 import { ToolError } from "../../../../../ade-cli/src/services/tools/errors";
@@ -13,11 +14,18 @@ import { parseToolsManifest } from "../../../../../ade-cli/src/services/tools/ma
 import { registerDeletedPinFallback, trackPinnedToolFetch } from "../../../../../ade-cli/src/services/tools/onDemand";
 import { devinDeletedPinFallback } from "./devinFallForward";
 
-// The child process (`devin --version`) and Sentry are the boundaries mocked
-// here; the network is the stub downloader and a fake `fetch`.
+// The child process (`devin --version`, `devin [acp] --help`) and Sentry are
+// the boundaries mocked here; the network is the stub downloader and a fake `fetch`.
 vi.mock("./providerFallForward", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./providerFallForward")>()),
-  runProbeProcess: vi.fn(async () => ({ exitCode: 0, stdout: "devin 3000.20.0 (abc123)\n", stderr: "", timedOut: false })),
+  runProbeProcess: vi.fn(async (_executable: string, args: string[]) => ({
+    exitCode: 0,
+    stdout: args.includes("--help")
+      ? "      --process-model <PROCESS_MODEL>\n          Possible values:\n          - daemon:     In the background daemon\n          - in-process: Inside this command\n"
+      : "devin 3000.20.0 (abc123)\n",
+    stderr: "",
+    timedOut: false,
+  })),
 }));
 vi.mock("../../../shared/sentry/capture", () => ({ captureProblem: vi.fn() }));
 
@@ -36,7 +44,10 @@ beforeEach(async () => {
   await fsp.mkdir(path.join(source, "bin"), { recursive: true });
   await fsp.writeFile(path.join(source, "bin", "devin"), "#!/bin/sh\necho devin\n", { mode: 0o755 });
   const archivePath = path.join(tmpRoot, "current.tar.gz");
-  await execFileAsync("tar", ["-czf", archivePath, "-C", source, "bin"]);
+  // System32 bsdtar on Windows, as the extractor runs: a PATH tar (Git for
+  // Windows' GNU tar) reads "C:\..." as a remote host.
+  const tar = process.platform === "win32" ? resolveTrustedWindowsTool("tar") : "tar";
+  await execFileAsync(tar, ["-czf", archivePath, "-C", source, "bin"]);
   const bytes = await fsp.readFile(archivePath);
   archive = { path: archivePath, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
   registerDeletedPinFallback("devin", (failure, context) => devinDeletedPinFallback(failure, context, logger));

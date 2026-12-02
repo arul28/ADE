@@ -2,6 +2,7 @@ import React from "react";
 import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
+import { sessionToolUseOf } from "../../../shared/chatRemoteWork";
 import { memoWithLatestHandlers } from "../../lib/stableIdentity";
 import {
   Alarm,
@@ -49,6 +50,7 @@ import {
   preferredSessionLabel,
   providerFromChatToolType,
   sessionActivityInstant,
+  sessionGoalTitle,
 } from "../../lib/sessions";
 import { relativeTimeCompact } from "../../lib/format";
 import { CHAT_MENTION_DND_MIME } from "../../../shared/chatMentions";
@@ -69,14 +71,6 @@ import { cn } from "../ui/cn";
 import { MONO_FONT, toneText } from "../lanes/laneDesignTokens";
 import { BranchIcon, LaneIcon } from "../ui/vcsIcons";
 import { LanePrBadge } from "./LanePrBadge";
-import { LaneAppleDeviceMarker } from "../apple/LaneAppleDeviceMarker";
-import { LaneAndroidDeviceMarker } from "../android/LaneAndroidDeviceMarker";
-import type { LaneAndroidDevice } from "../android/useLaneAndroidDevices";
-import { LaneMacDesktopMarker } from "./LaneMacDesktopMarker";
-import type { DesktopSeatKind } from "../../../shared/types/macDesktop";
-import { LaneWorkToolMarker } from "./LaneWorkToolMarker";
-import { LANE_APP_CONTROL_LABEL, laneBrowserLabel } from "./useLaneWorkToolUse";
-import type { LaneAppleDevice } from "../apple/useLaneAppleDevices";
 import { branchNameFromRef } from "../prs/shared/laneBranchTargets";
 import { lanePrStateColor, lanePrStateLabel, openLanePr } from "../../lib/lanePrBadge";
 import {
@@ -109,12 +103,10 @@ import { SessionStatusSlot } from "./SessionStatusSlot";
 import { useChatLaunchQueuedState, useChatLaunchRowState, useChatLaunchStatusLine } from "../../state/chatLaunchStore";
 import { useComposerDraftPresence } from "../../state/composerDraftPresenceStore";
 import { deriveSessionRowIndicators } from "../../../shared/sessionDraftIndicators";
-import { AgentBrowserPresenceBadge } from "./AgentBrowserPresenceBadge";
+import { SessionToolUseMarks } from "./SessionToolUseMarks";
 import { SessionDevServerBadge } from "./SessionDevServerBadge";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
 import { SideChatBadge } from "../chat/SideChatBadge";
-import { RemoteWorkBadge } from "../chat/RemoteWorkMarks";
-import { activeRemoteWorkOnRow } from "../../../shared/chatRemoteWork";
 import { SessionStatusLabel } from "./SessionStatusLabel";
 import { GitHubStackBadge } from "../prs/shared/GitHubStackBadge";
 import {
@@ -241,20 +233,41 @@ export function shouldShowCursorCloudRowBadge(connected: boolean, agentHref: str
  *      as the question while it blocks,
  *   2. the agent-authored statusNote (prefixed "done:" once settled — the
  *      outcome line),
- *   3. the sanitized terminal output tail,
- *   4. the AI session summary,
- *   5. the session goal.
+ *   3. for an agent CLI, its live goal (Claude's `/goal`),
+ *   4. the output line: a shell's last screen line; for an agent CLI, its
+ *      reply's line or the prompt it was last sent, which the brain takes
+ *      only from structured sources (hooks, server events, what was typed),
+ *      never from the screen,
+ *   5. the AI session summary (not for an agent CLI: it is read off the
+ *      transcript),
+ *   6. the session goal.
+ * An agent CLI whose only line is its title (a short prompt such as "ok"
+ * names the row and is its preview too) shows its status word instead, but
+ * not during a turn: the status slot already says so, and the prompt shows.
  */
 type SessionPreviewLine = {
   text: string;
   linkify: boolean;
-  source: "ask" | "note" | "output" | "summary" | "goal";
+  source: "ask" | "note" | "output" | "summary" | "goal" | "status";
 };
+
+/**
+ * Whether a preview says what the title already says. A title made from the
+ * first prompt is sentence-cased with its end punctuation cut ("ok" names the
+ * row "Ok"), so the prompt under it repeated the title in other letters.
+ */
+function sameLineText(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const normalize = (text: string) => text.replace(/\s+/gu, " ").replace(/[\s.?!,:;]+$/u, "").trim().toLowerCase();
+  return normalize(a) === normalize(b);
+}
 
 function getPreviewLine(
   session: TerminalSessionSummary,
   primaryText: string,
   settled: boolean,
+  statusWord: string | null,
+  running = false,
 ): SessionPreviewLine | null {
   if (session.attentionRequestedAt) {
     const ask = sanitizeTerminalInlineText(session.attentionMessage, 120);
@@ -268,17 +281,30 @@ function getPreviewLine(
       source: "note",
     };
   }
+  const agentCli = isTrackedAgentCliToolType(session.toolType);
+  if (agentCli && session.activeGoal?.objective) {
+    const goalLine = sanitizeTerminalInlineText(sessionGoalTitle(session.activeGoal), 120);
+    if (goalLine) return { text: goalLine, linkify: false, source: "goal" };
+  }
+  // During an agent CLI's turn the status slot already says "Working", so
+  // the line under the title is the prompt even when the title repeats it
+  // (a CLI that sets its window title to the prompt, as Antigravity does).
+  const turnRunning = agentCli && running;
   const output = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
-  if (output && output !== primaryText) {
+  if (output && (turnRunning || !sameLineText(output, primaryText))) {
     return { text: output, linkify: false, source: "output" };
   }
-  const summary = preferredSessionLabel(session.summary);
-  if (summary && summary !== primaryText) {
+  const summary = agentCli ? null : preferredSessionLabel(session.summary);
+  if (summary && !sameLineText(summary, primaryText)) {
     return { text: summary, linkify: false, source: "summary" };
   }
   const goal = preferredSessionLabel(session.goal);
-  if (goal && goal !== primaryText) {
+  if (goal && (turnRunning || !sameLineText(goal, primaryText))) {
     return { text: goal, linkify: false, source: "goal" };
+  }
+  const titleOnly = sameLineText(output, primaryText) || sameLineText(goal, primaryText);
+  if (agentCli && !turnRunning && titleOnly && statusWord) {
+    return { text: statusWord, linkify: false, source: "status" };
   }
   return null;
 }
@@ -339,12 +365,6 @@ function LinkifiedPreviewLine({
  */
 function branchDisplayLabel(branchName: string): string {
   return stripDefaultLaneBranchPrefix(branchName);
-}
-
-/** "Goal: <objective>", with the status when it is not plain active. */
-function sessionGoalTitle(goal: NonNullable<TerminalSessionSummary["activeGoal"]>): string {
-  const status = goal.status !== "active" ? ` (${goal.status.replace(/_/g, " ")})` : "";
-  return `Goal${status}: ${goal.objective}`;
 }
 
 /** `·` between the adaptive "where" line's parts. Decoration, never read out. */
@@ -526,12 +546,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   onOpenLanePrInChat,
   lanePrForeign = false,
   machineMarker = null,
-  laneAppleDevice = null,
-  laneAndroidDevice = null,
-  laneDesktop = null,
   laneCloud = null,
-  laneAppControl = false,
-  laneBrowserTabs = 0,
   suppressStatusLabel = false,
   subagentMark = null,
   subagentBusy = false,
@@ -615,24 +630,8 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
    * row itself shows no machine: only its hover card names it.
    */
   machineMarker?: CrossMachineLaneMarker | null;
-  /**
-   * The Apple device this card's lane holds. Shown beside the lane name only
-   * with `showLaneIdentity`; elsewhere the lane header shows it.
-   */
-  laneAppleDevice?: LaneAppleDevice | null;
-  /** The Android emulator this card's lane holds. Shown like `laneAppleDevice`. */
-  laneAndroidDevice?: LaneAndroidDevice | null;
-  /**
-   * The screen the card's lane holds — the Mac Desktop, or a private or shared
-   * Windows seat — or null when it holds none. Shown like `laneAppleDevice`.
-   */
-  laneDesktop?: DesktopSeatKind | null;
   /** A headerless lane that lives on a cloud: its card carries the cloud mark. */
   laneCloud?: "devin" | "cursor" | null;
-  /** The card's lane has a live App Control app. Shown like `laneAppleDevice`. */
-  laneAppControl?: boolean;
-  /** Browser tabs an agent of the card's lane owns. Shown like `laneAppleDevice`. */
-  laneBrowserTabs?: number;
   /**
    * Drop the status WORD from the row face, keeping the slot's hover actions.
    *
@@ -747,8 +746,10 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
     runtimePin,
   );
   const primaryText = primarySessionLabel(session);
+  // The marks name the session as its row does ("In use by …" on the cloud iPhone).
+  const rowToolUse = sessionToolUseOf(session, "row");
+  const toolUseSession = rowToolUse?.length ? { ...session, toolUse: [...rowToolUse], title: primaryText } : null;
   const settled = canonicalPhase === "settled";
-  const previewLine = getPreviewLine(session, primaryText, settled);
 
   // Snooze/woke never touch the canonical phase — they are read straight off
   // their own columns and handed to the presentation module as an overlay, so
@@ -768,6 +769,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
     woke: !snoozed && Boolean(wokeMarker),
     snoozeWakeLabel: snoozed ? snoozeWakeLabel(session.snoozedUntil) : null,
   }, { subagentBusy });
+  const previewLine = getPreviewLine(session, primaryText, settled, presentation?.label ?? null, canonicalPhase === "running");
 
   // Pulse once when an already-mounted row transitions into the loud Needs-you
   // state. First render stays calm, and motion-safe suppresses it for users who
@@ -824,6 +826,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   const staleAgeHours = getStaleRunningCliSessionAgeHours(session);
   const importedFrom = readImportedFrom(session);
   const isHighlighted = Boolean(isSelected || isMultiSelected);
+  const [pointerOnRow, setPointerOnRow] = React.useState(false);
   // Lane accent survives the surface purge for exactly one job: the warm flash
   // when an AI-generated title lands. That is an event, not a state.
   const laneAccent = lane?.color ?? null;
@@ -973,15 +976,6 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         <span className={cn("min-w-0 truncate", laneAccent ? "" : "text-fg/85")}>
           <LaneNamingLabel laneName={inlineLaneName} naming={namingLane} />
         </span>
-        {laneAppleDevice ? <LaneAppleDeviceMarker device={laneAppleDevice} /> : null}
-        {laneAndroidDevice ? <LaneAndroidDeviceMarker device={laneAndroidDevice} /> : null}
-        {laneDesktop ? <LaneMacDesktopMarker laneId={session.laneId} kind={laneDesktop} /> : null}
-        {laneAppControl ? (
-          <LaneWorkToolMarker tool="app-control" laneId={session.laneId} label={LANE_APP_CONTROL_LABEL} />
-        ) : null}
-        {laneBrowserTabs > 0 ? (
-          <LaneWorkToolMarker tool="browser" laneId={session.laneId} label={laneBrowserLabel(laneBrowserTabs)} />
-        ) : null}
       </span>,
     );
     if (laneNote) {
@@ -1387,13 +1381,14 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
       clockMs={statusClockMs}
     />
   );
-  /* Live activity, not a property of the session: the agent is driving the
-     browser right now. Sits with `machineGlyph`/`gridIndicator` because it
-     answers the same question they do — where is this work happening — and it
-     renders nothing at all when the chat is not browsing. */
-  const browserPresenceGlyph = (
+  /* Live activity, not a property of the session: the tools this session
+     uses right now (a simulator, the browser, another machine…), from its own
+     record, never its lane's. Sits with `gridIndicator` because it answers the
+     same question — where is this work happening — and it renders nothing at
+     all while the session uses no tool. */
+  const toolUseGlyph = (
     <>
-      <AgentBrowserPresenceBadge chatSessionId={session.id} size={11} />
+      <SessionToolUseMarks session={toolUseSession} variant="row" machineName={machineName} />
       {/* The dev servers this chat (or terminal) started; nothing until it has one. */}
       <SessionDevServerBadge
         sessionId={session.id}
@@ -1403,7 +1398,6 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         size={11}
       />
       <SideChatBadge mainSessionId={session.id} rowSideChatSessionId={session.sideChatSessionId ?? null} size={11} />
-      <RemoteWorkBadge uses={activeRemoteWorkOnRow(session)} size={11} />
     </>
   );
   const gridIndicator = gridBadge ? (
@@ -1437,7 +1431,9 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
           aria-label={goalTitle}
           className={cn(
             "inline-flex shrink-0 items-center justify-center",
-            activeGoal.status === "active" ? "text-amber-300/80" : "text-muted-fg/55",
+            activeGoal.status === "active"
+              ? "text-amber-300/80"
+              : activeGoal.status === "reached" ? "text-emerald-300/80" : "text-muted-fg/55",
           )}
         >
           <Target size={11} weight="duotone" />
@@ -1619,12 +1615,18 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         "group/v2-row relative w-full select-none overflow-hidden rounded-md text-left outline-none transition-[background-color,opacity] duration-100",
         launchRowJustAppeared && "ade-launch-row-enter",
         disabledReason ? "cursor-default" : "cursor-pointer",
-        isHighlighted ? "bg-fg/[0.06]" : "hover:bg-fg/[0.05]",
+        // The hover fill follows the pointer's own moves, not CSS `:hover`: a
+        // selected row that moves to another group (Ready to Working) slides
+        // another row under a still cursor, and that row's hover fill, a shade
+        // off the selected one, read as the selection jumping (live pass 15).
+        isHighlighted ? "bg-fg/[0.06]" : pointerOnRow && "bg-fg/[0.05]",
         isMultiSelected && "ring-1 ring-accent/35",
       )}
       {...(disabledReason
         ? { "aria-label": `${primaryText}: ${disabledReason}` }
         : { "aria-label": primaryText })}
+      onPointerMove={pointerOnRow ? undefined : () => setPointerOnRow(true)}
+      onPointerLeave={pointerOnRow ? () => setPointerOnRow(false) : undefined}
       {...pressActivation((event) => {
         // Selecting loads this session into the very area the card floats over,
         // so the card gets out of the way the moment the row is acted on.
@@ -1664,7 +1666,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
           {compactLineageGlyph}
           {cursorCloudLink}
           <SessionProviderLogoStack session={session} size={14} />
-          {browserPresenceGlyph}
+          {toolUseGlyph}
           {/* Compact rows have no line 1, so this is their only seat for it —
               same precedent as `compactLineageGlyph` directly above. */}
           {cloudGlyph}
@@ -1685,7 +1687,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
                 {part}
               </React.Fragment>
             ))}
-            {browserPresenceGlyph}
+            {toolUseGlyph}
             {cloudGlyph}
             {gridIndicator}
             {indicatorGlyph}

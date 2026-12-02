@@ -172,6 +172,8 @@ struct ContentView: View {
       .modifier(DuoWindowPresentations(syncService: syncService, appUpdateAdvisor: appUpdateAdvisor))
       // A cloud lane's delete and its computer's page, asked from any tab.
       .cloudLaneActionsHost()
+      // A lane's share sheet, asked from a lane menu, a lane page or a chat header.
+      .laneShareSheetHost()
       .sheet(isPresented: syncService.bindings.cursorCloudPanePresented) {
         CursorCloudPaneSheet(syncService: syncService)
           .environmentObject(syncService)
@@ -519,11 +521,11 @@ struct AccountConnectStatusToast: View {
 }
 
 /// The privacy policy version this phone last told the person about, and the
-/// link to the policy's list of changes. `version` is the policy's "Last updated" date; change it with
+/// link to the policy's list of changes. `version` is the policy's "Last updated" date (with `.2`, `.3` for a later change on the same date); change it with
 /// `PRIVACY_POLICY_VERSION` (`apps/desktop/src/shared/legalLinks.ts`) so the
 /// notice shows once again. Per device: a notice, not a consent.
 enum PrivacyPolicyNotice {
-  static let version = "2026-11-28"
+  static let version = "2026-12-01.2"
   static let changesURL = URL(string: "https://ade-app.dev/privacy#changes")!
   static let seenVersionKey = "ade.privacyPolicyNotice.seenVersion"
 

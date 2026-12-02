@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { Logger } from "../logging/logger";
+import { pathsEqual } from "../shared/pathCompare";
 import type { AdeCliAutoInstall, GlobalState } from "../state/globalState";
 import { runningAppImagePath } from "../native/runningAppImage";
 import type { createAdeCliService } from "./adeCliService";
@@ -80,6 +82,40 @@ function appImageShimNamesAnotherFile(shimPath: string, appImage: string): boole
   return shim.includes("ADE_APPIMAGE_CLI=1") && !shim.includes(`'${appImage.replace(/'/g, "'\\''")}'`);
 }
 
+function readPackagedChannel(binDir: string): string {
+  try {
+    return fs.readFileSync(path.join(binDir, "..", "channel"), "utf8").trim().toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Before the fix, a Windows Alpha build ran `install-path.cmd` with no target,
+ * which wrote the Stable `ade.cmd` and `daex.cmd` running the Alpha wrapper, so
+ * a person's `ade` reached the Alpha brain. Stable repairs its own names: true
+ * when the shim at `shimPath` runs another install's `ade-cli\bin` wrapper
+ * whose packaged channel differs from this install's. A shim that runs a moved
+ * or removed install of the same channel, or a file another tool wrote, is left
+ * as it is.
+ */
+function windowsShimRunsAnotherChannel(shimPath: string, ownBinDir: string | null): boolean {
+  if (process.platform !== "win32" || !ownBinDir) return false;
+  let shim: string;
+  try {
+    if (fs.statSync(shimPath).size > 64 * 1024) return false;
+    shim = fs.readFileSync(shimPath, "utf8");
+  } catch {
+    return false;
+  }
+  const target = /"([^"\r\n]*[\\/]ade-cli[\\/]bin[\\/][^"\\/\r\n]+)"/i.exec(shim)?.[1];
+  if (!target) return false;
+  const targetBinDir = path.dirname(target);
+  if (pathsEqual(path.resolve(targetBinDir), path.resolve(ownBinDir))) return false;
+  if (!fs.existsSync(targetBinDir)) return false;
+  return readPackagedChannel(targetBinDir) !== readPackagedChannel(ownBinDir);
+}
+
 function isSameFile(first: string, second: string): boolean {
   try {
     return fs.realpathSync(first) === fs.realpathSync(second);
@@ -113,13 +149,20 @@ async function attemptAdeCliAutoInstall(
   const repairRequested = args.repairRequestPath != null && fs.existsSync(args.repairRequestPath);
   const appImage = runningAppImagePath(env);
   let staleAppImageShim = false;
-  if (appImage != null) {
-    const { terminalCommandPath, installTargetPath } = await args.adeCli.getStatus();
-    // Another `ade` first on PATH is the user's choice; installing would reorder it.
-    staleAppImageShim = (terminalCommandPath == null || isSameFile(terminalCommandPath, installTargetPath))
-      && appImageShimNamesAnotherFile(installTargetPath, appImage);
+  let foreignChannelShim = false;
+  if (appImage != null || process.platform === "win32") {
+    const { terminalCommandPath, installTargetPath, bundledBinDir, installAvailable } = await args.adeCli.getStatus();
+    if (appImage != null) {
+      // Another `ade` first on PATH is the user's choice; installing would reorder it.
+      staleAppImageShim = (terminalCommandPath == null || isSameFile(terminalCommandPath, installTargetPath))
+        && appImageShimNamesAnotherFile(installTargetPath, appImage);
+    }
+    foreignChannelShim = installAvailable && windowsShimRunsAnotherChannel(installTargetPath, bundledBinDir);
+    if (foreignChannelShim) {
+      args.logger.info("ade_cli.foreign_channel_shim_repair", { installTargetPath });
+    }
   }
-  const repair = repairRequested || staleAppImageShim;
+  const repair = repairRequested || staleAppImageShim || foreignChannelShim;
   const state = args.readState();
   if (state.adeCliAutoInstall && !repair) {
     await ensureDaexAlias(args, state.adeCliAutoInstall);
@@ -236,18 +279,6 @@ async function ensureDaexAlias(args: AdeCliAutoInstallArgs, marker: AdeCliAutoIn
   // or the `ade` there is not ours (Homebrew and install.sh add `daex` themselves).
   if (pathEntryExists(aliasPath) || !isDaexOwnCommand(status.installTargetPath)) {
     markChecked();
-    return;
-  }
-  // `install-path.cmd` run with no target writes `ade.cmd` and `daex.cmd`, the
-  // Stable names, pointing at this install: on a channel build it would take
-  // over Stable's commands and still not write this channel's `daex`.
-  if (process.platform === "win32" && status.command !== "ade") {
-    markChecked();
-    args.logger.info("ade_cli.daex_alias_skipped", {
-      command: status.aliasCommand,
-      aliasInstallTargetPath: aliasPath,
-      reason: "the Windows installer writes only the Stable command names, so a channel build adds no daex here",
-    });
     return;
   }
   // This build cannot install: an update retries.

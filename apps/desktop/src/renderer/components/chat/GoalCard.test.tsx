@@ -2,26 +2,33 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ClaudeActiveGoal } from "../../../shared/types";
+import type { ChatGoal } from "../../../shared/chatGoals";
+import type { GoalControls } from "../../../shared/providerCapabilities";
 import { GoalCard } from "./GoalCard";
 
 afterEach(cleanup);
 
-const claudeGoal = (overrides: Partial<ClaudeActiveGoal> = {}): ClaudeActiveGoal => ({
-  condition: "all tests pass",
-  iterations: 4,
-  setAt: 1_700_000_000_000,
-  tokensAtStart: 12_000,
-  lastReason: "2 tests still failing",
+const goal = (overrides: Partial<ChatGoal> = {}): ChatGoal => ({
+  objective: "all tests pass",
+  status: "active",
   updatedAt: 1_700_000_400_000,
+  statusReported: true,
   ...overrides,
 });
 
-describe("GoalCard (claude variant)", () => {
+const betweenTurns: GoalControls = {
+  edit: true,
+  pauseResume: false,
+  clear: true,
+  markOutcome: false,
+  betweenTurns: true,
+  status: "reported",
+};
 
+describe("GoalCard", () => {
   it("saves an edit normalized to one line, and Escape discards it", () => {
     const onEdit = vi.fn();
-    render(<GoalCard variant="claude" goal={claudeGoal()} onEdit={onEdit} onClear={vi.fn()} />);
+    render(<GoalCard goal={goal()} controls={betweenTurns} providerLabel="Claude" onEdit={onEdit} onClear={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Edit goal" }));
     const editor = screen.getByRole("textbox", { name: "Edit goal" });
@@ -38,15 +45,15 @@ describe("GoalCard (claude variant)", () => {
     expect(screen.queryByRole("textbox", { name: "Edit goal" })).toBeNull();
   });
 
-  it("clears on request, and holds both controls while a turn is running", () => {
+  it("clears on request, and holds the controls while a turn is running", () => {
     const onClear = vi.fn();
     const { rerender } = render(
-      <GoalCard variant="claude" goal={claudeGoal()} onEdit={vi.fn()} onClear={onClear} />,
+      <GoalCard goal={goal()} controls={betweenTurns} providerLabel="Claude" onEdit={vi.fn()} onClear={onClear} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Clear goal" }));
     expect(onClear).toHaveBeenCalledTimes(1);
 
-    rerender(<GoalCard variant="claude" goal={claudeGoal()} onEdit={vi.fn()} onClear={onClear} locked />);
+    rerender(<GoalCard goal={goal()} controls={betweenTurns} providerLabel="Claude" onEdit={vi.fn()} onClear={onClear} locked />);
     const edit = screen.getByRole("button", { name: "Edit goal" }) as HTMLButtonElement;
     const clear = screen.getByRole("button", { name: "Clear goal" }) as HTMLButtonElement;
     expect(edit.disabled).toBe(true);
@@ -55,8 +62,18 @@ describe("GoalCard (claude variant)", () => {
     expect(onClear).toHaveBeenCalledTimes(1);
   });
 
-  it("renders nothing when the condition is blank", () => {
-    const { container } = render(<GoalCard variant="claude" goal={claudeGoal({ condition: "   " })} />);
+  it("renders nothing for a blank goal, and no setter without a profile row", () => {
+    const { container, rerender } = render(
+      <GoalCard goal={goal({ objective: "   " })} controls={null} providerLabel="Claude" onSet={vi.fn()} />,
+    );
     expect(container.firstChild).toBeNull();
+
+    const onSet = vi.fn();
+    rerender(<GoalCard goal={null} controls={betweenTurns} providerLabel="Claude" onSet={onSet} />);
+    fireEvent.click(screen.getByRole("button", { name: "Set a goal" }));
+    const editor = screen.getByRole("textbox", { name: "New goal" });
+    fireEvent.change(editor, { target: { value: "ship it" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSet).toHaveBeenCalledWith("ship it");
   });
 });

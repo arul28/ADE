@@ -188,6 +188,21 @@ describe("createAgentChatService", () => {
       vi.useFakeTimers();
       try {
         const events: AgentChatEventEnvelope[] = [];
+        // The app-server's own record of the turn: the same call the live
+        // stream showed. A stall probe reading it back is not progress.
+        let serverCallStatus = "inProgress";
+        mockState.codexResponseOverrides.set("thread/turns/list", () => ({
+          data: [{
+            id: "turn-1",
+            status: "inProgress",
+            items: [
+              { id: "msg-1", type: "agentMessage", text: "Starting a subagent." },
+              { id: "ask-1", type: "agentMessage", delivery: "async", questions: [{ title: "Keep going?", options: ["Yes"] }] },
+              { id: "collab-1", type: "collabAgentToolCall", tool: "spawn_agent", prompt: "Inspect one bounded area.", status: serverCallStatus },
+            ],
+          }],
+          nextCursor: null,
+        }));
         const { service } = createService({
           onEvent: (event: AgentChatEventEnvelope) => events.push(event),
         });
@@ -198,6 +213,14 @@ describe("createAgentChatService", () => {
         });
         await service.sendMessage({ sessionId: session.id, text: "Run the task." }, { awaitDispatch: true });
 
+        // An answer the live stream showed in full: a read-back must not show it twice.
+        mockState.emitCodexPayload({ method: "item/agentMessage/delta", params: { turnId: "turn-1", itemId: "msg-1", delta: "Starting a subagent." } });
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage", text: "Starting a subagent." } } });
+        // An async question has no text deltas: its live completion shows its
+        // card. A read-back must not raise it again once the user dismissed it.
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: { id: "ask-1", type: "agentMessage", delivery: "async", questions: [{ title: "Keep going?", options: ["Yes"] }] } } });
+        await Promise.resolve();
+        await service.dismissPendingInput({ sessionId: session.id, itemId: "ask-1" });
         mockState.emitCodexPayload({
           method: "item/started",
           params: {
@@ -219,6 +242,7 @@ describe("createAgentChatService", () => {
 
         // Once the work ends (here the spawn fails, which ends the subagent),
         // a turn that stays silent is still caught.
+        serverCallStatus = "failed";
         mockState.emitCodexPayload({
           method: "item/completed",
           params: {
@@ -243,6 +267,10 @@ describe("createAgentChatService", () => {
           )).toBe(true);
         });
         expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/interrupt")).toBe(false);
+        expect(events.filter((event) =>
+          event.event.type === "text" && event.event.text.includes("Starting a subagent.")).length).toBe(1);
+        expect(events.filter((event) =>
+          event.event.type === "approval_request" && event.event.itemId === "ask-1")).toHaveLength(1);
       } finally {
         vi.useRealTimers();
       }
@@ -333,6 +361,155 @@ describe("createAgentChatService", () => {
           && event.event.processed === false
         )).toBe(true);
       });
+    });
+
+    // Stop can end a Codex turn before Codex records the message that opened
+    // it. Only an item, output or request of the turn proves it was read;
+    // without one the bubble comes back unprocessed, on the turn's own id.
+    it.each([
+      { name: "a Stop before Codex read the message", stop: true, frames: [], end: "interrupted", restored: true },
+      { name: "an abort before Codex read the message", stop: true, frames: [], end: "aborted", restored: true },
+      {
+        name: "a Stop after Codex read the message (its item lands after the Stop)",
+        stop: true,
+        frames: [{ method: "item/started", params: { item: { id: "opening-user", type: "userMessage", content: [{ type: "text", text: "Open the turn." }] } } }],
+        end: "interrupted",
+        restored: false,
+      },
+      {
+        name: "a Stop after output",
+        stop: false,
+        frames: [{ method: "item/agentMessage/delta", params: { itemId: "reply-1", delta: "Looking" } }],
+        end: "interrupted",
+        restored: false,
+      },
+      { name: "a completed turn with no items", stop: false, frames: [], end: "completed", restored: false },
+      { name: "a failed turn with no items", stop: false, frames: [], end: "failed", restored: false },
+    ])("gives the opening message back only after $name", async ({ stop, frames, end, restored }) => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Open the turn." }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "status" && event.event.turnId === "turn-1")).toBe(true);
+      });
+
+      if (stop) await service.interrupt({ sessionId: session.id });
+      for (const frame of frames) {
+        mockState.emitCodexPayload({ method: frame.method, params: { ...frame.params, turnId: "turn-1" } });
+      }
+      mockState.emitCodexPayload(end === "aborted"
+        ? { method: "turn/aborted", params: { turnId: "turn-1" } }
+        : { method: "turn/completed", params: { turn: { id: "turn-1", status: end } } });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-1")).toBe(true);
+      });
+
+      const restoredMessages = events.filter((event) =>
+        event.event.type === "user_message" && event.event.deliveryState === "unprocessed");
+      if (!restored) {
+        expect(restoredMessages).toEqual([]);
+        return;
+      }
+      expect(restoredMessages.map((event) => event.event)).toEqual([expect.objectContaining({
+        type: "user_message",
+        text: "Open the turn.",
+        turnId: "turn-1",
+        steerId: "turn-1",
+        deliveryState: "unprocessed",
+      })]);
+      // It comes back before the turn's end, so it shows with that turn.
+      const restoredIndex = events.indexOf(restoredMessages[0]!);
+      const doneIndex = events.findIndex((event) => event.event.type === "done" && event.event.turnId === "turn-1");
+      expect(restoredIndex).toBeLessThan(doneIndex);
+    });
+
+    // While the next `turn/start` is in flight its turn has no id yet. A late
+    // event of the turn before, or one with no turn, is not proof Codex read
+    // the new message, so a Stop before the new turn's own items gives it back.
+    it("gives the next opening message back when only the turn before's late events arrived", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "First." }, { awaitDispatch: true });
+      mockState.emitCodexPayload({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-1")).toBe(true);
+      });
+
+      mockState.delayedCodexMethods.add("turn/start");
+      const sent = service.sendMessage({ sessionId: session.id, text: "Second." }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "turn/start")).toHaveLength(2);
+      });
+      mockState.emitCodexPayload({
+        method: "item/completed",
+        params: { turnId: "turn-1", item: { id: "late-reply", type: "agentMessage", text: "Done." } },
+      });
+      mockState.emitCodexPayload({
+        method: "thread/tokenUsage/updated",
+        params: { threadId: session.threadId ?? "thread-1", turnId: "turn-1", tokenUsage: {} },
+      });
+      mockState.emitCodexPayload({ method: "thread/tokenUsage/updated", params: { tokenUsage: {} } });
+      mockState.delayedCodexMethods.delete("turn/start");
+      for (const respond of mockState.pendingCodexResponses.splice(0)) respond();
+      await sent;
+
+      await service.interrupt({ sessionId: session.id });
+      mockState.emitCodexPayload({ method: "turn/completed", params: { turn: { id: "turn-2", status: "interrupted" } } });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-2")).toBe(true);
+      });
+
+      expect(events
+        .filter((event) => event.event.type === "user_message" && event.event.deliveryState === "unprocessed")
+        .map((event) => event.event)).toEqual([expect.objectContaining({ text: "Second.", turnId: "turn-2" })]);
+    });
+
+    // A queued message opens its own turn under the id its bubble already
+    // has. Given back on that id, desktop and iOS update the bubble in place
+    // instead of showing the message twice.
+    it("gives a queued message that opened a turn back on its own steer id", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Start." }, { awaitDispatch: true });
+      // A scheduled wake waits for the turn boundary instead of steering in.
+      await service.messageSession({
+        sessionId: session.id,
+        text: "Queued next.",
+        kind: "wake",
+        metadata: {
+          scheduledWake: { scheduleId: "wake-1", kind: "wakeup", firedAt: "2026-07-09T09:00:00.000Z", reason: "Next" },
+        },
+      });
+      const queuedSteerId = events.find((event) =>
+        event.event.type === "user_message" && event.event.deliveryState === "queued")?.event;
+      expect(queuedSteerId).toMatchObject({ steerId: expect.any(String) });
+      mockState.emitCodexPayload({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+      await vi.waitFor(() => {
+        expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "turn/start")).toHaveLength(2);
+      });
+
+      await service.interrupt({ sessionId: session.id });
+      mockState.emitCodexPayload({ method: "turn/completed", params: { turn: { id: "turn-2", status: "interrupted" } } });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-2")).toBe(true);
+      });
+
+      expect(events
+        .filter((event) => event.event.type === "user_message" && event.event.deliveryState === "unprocessed")
+        .map((event) => event.event)).toEqual([expect.objectContaining({
+        text: "Queued next.",
+        turnId: "turn-2",
+        steerId: (queuedSteerId as { steerId: string }).steerId,
+      })]);
     });
 
     // The bug: a message a PERSON sent through `chat.messageSession` (the CLI's
@@ -1324,8 +1501,15 @@ describe("createAgentChatService", () => {
           sessionId: session.id,
           text: "Keep working.",
         }, { awaitDispatch: true });
+        // The answer's completion arrives live but its text deltas were lost:
+        // the read-back must still restore the text.
+        mockState.emitCodexPayload({
+          method: "item/completed",
+          params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage", text: "Recovered assistant output." } },
+        });
 
-        await vi.advanceTimersByTimeAsync(120_000);
+        // A turn that showed progress gets the ten-minute quiet budget.
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
         await waitForFakeTimers(() => {
           expect(events.some((event) =>
             event.event.type === "done"
@@ -1341,6 +1525,121 @@ describe("createAgentChatService", () => {
           && event.event.text.includes("Recovered assistant output.")
         )).toBe(true);
         expect(events.some((event) => event.event.type === "codex_turn_stalled")).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not replay what it already showed live when it reconciles a quiet turn, and posts the restart card on the first pass", async () => {
+      vi.useFakeTimers();
+      try {
+        const events: AgentChatEventEnvelope[] = [];
+        const commands = ["npm test", "npm run lint", "npm run build"];
+        const commandItem = (index: number, status: string) => ({
+          id: `cmd-${index}`,
+          type: "commandExecution",
+          command: commands[index],
+          cwd: "/tmp",
+          status,
+          exitCode: status === "completed" ? 0 : null,
+          aggregatedOutput: "ok",
+        });
+        mockState.codexResponseOverrides.set("thread/turns/list", () => ({
+          data: [{
+            id: "turn-1",
+            status: "inProgress",
+            items: [
+              { id: "msg-1", type: "agentMessage", text: "Already streamed." },
+              ...commands.map((_, index) => commandItem(index, "completed")),
+            ],
+          }],
+          nextCursor: null,
+        }));
+        const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+        const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+        await service.sendMessage({ sessionId: session.id, text: "Run the task." }, { awaitDispatch: true });
+
+        mockState.emitCodexPayload({ method: "item/started", params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage" } } });
+        mockState.emitCodexPayload({ method: "item/agentMessage/delta", params: { turnId: "turn-1", itemId: "msg-1", delta: "Already streamed." } });
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage", text: "Already streamed." } } });
+        commands.forEach((_, index) => {
+          mockState.emitCodexPayload({ method: "item/started", params: { turnId: "turn-1", item: commandItem(index, "inProgress") } });
+          mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: commandItem(index, "completed") } });
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        // A finished command leaves the bar on the turn's own activity.
+        const activities = events.filter((event) => event.event.type === "activity");
+        expect(activities.at(-1)?.event).not.toMatchObject({ activity: "running_command" });
+        const before = {
+          commands: events.filter((event) => event.event.type === "command").length,
+          terminalLists: mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/backgroundTerminals/list").length,
+        };
+
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        await waitForFakeTimers(() => {
+          expect(events.some((event) => event.event.type === "codex_turn_stalled" && event.event.reason === "no_progress")).toBe(true);
+        });
+
+        const texts = events.filter((event) => event.event.type === "text").map((event) => event.event.type === "text" ? event.event.text : "");
+        expect(texts.filter((text) => text.includes("Already streamed."))).toHaveLength(1);
+        expect(events.filter((event) => event.event.type === "command")).toHaveLength(before.commands);
+        expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/backgroundTerminals/list")).toHaveLength(before.terminalLists);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not replay the items saved before a restart when a live item arrives before the first reconcile", async () => {
+      installRealTranscriptParser();
+      vi.useFakeTimers();
+      try {
+        const events: AgentChatEventEnvelope[] = [];
+        const commandItem = (id: string, command: string, status: string) => ({
+          id,
+          type: "commandExecution",
+          command,
+          cwd: "/tmp",
+          status,
+          exitCode: status === "completed" ? 0 : null,
+          aggregatedOutput: "ok",
+        });
+        mockState.codexResponseOverrides.set("thread/turns/list", () => ({
+          data: [{
+            id: "turn-1",
+            status: "inProgress",
+            items: [
+              { id: "msg-0", type: "agentMessage", text: "Shown before the restart." },
+              commandItem("cmd-0", "npm test", "completed"),
+              commandItem("cmd-1", "npm run lint", "completed"),
+            ],
+          }],
+          nextCursor: null,
+        }));
+        const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+        const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+        await service.sendMessage({ sessionId: session.id, text: "Run the task." }, { awaitDispatch: true });
+
+        // The transcript a brain restart leaves: items this runtime never saw live.
+        writeTestTranscriptEnvelopes(session.id, [
+          { sessionId: session.id, timestamp: "2026-12-02T10:00:00.000Z", sequence: 1, event: { type: "text", text: "Shown before ", itemId: "msg-0", turnId: "turn-1" } },
+          { sessionId: session.id, timestamp: "2026-12-02T10:00:00.001Z", sequence: 2, event: { type: "text", text: "the restart.", itemId: "msg-0", turnId: "turn-1" } },
+          { sessionId: session.id, timestamp: "2026-12-02T10:00:01.000Z", sequence: 3, event: { type: "command", command: "npm test", cwd: "/tmp", output: "ok", itemId: "cmd-0", turnId: "turn-1", status: "completed", exitCode: 0, durationMs: null } },
+        ] as AgentChatEventEnvelope[]);
+        // One live item after the resume, before the first reconcile pass.
+        mockState.emitCodexPayload({ method: "item/started", params: { turnId: "turn-1", item: commandItem("cmd-1", "npm run lint", "inProgress") } });
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: commandItem("cmd-1", "npm run lint", "completed") } });
+        await vi.advanceTimersByTimeAsync(1_000);
+        const commandsBefore = events.filter((event) => event.event.type === "command").length;
+
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        await waitForFakeTimers(() => {
+          expect(events.some((event) => event.event.type === "codex_turn_stalled" && event.event.reason === "no_progress")).toBe(true);
+        });
+
+        expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/turns/list")).toBe(true);
+        expect(events.filter((event) => event.event.type === "text")).toHaveLength(0);
+        expect(events.filter((event) => event.event.type === "command")).toHaveLength(commandsBefore);
       } finally {
         vi.useRealTimers();
       }

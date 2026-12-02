@@ -228,3 +228,298 @@ func syncWakeRetryFailureMessage(
 /// Bounded so a navigation can never park forever behind a card that nothing
 /// is on screen to answer.
 let syncMachineWakePromptTimeout: TimeInterval = 90
+
+// ---------------------------------------------------------------------------
+// "This machine is updating", one answer for every surface.
+//
+// Mirrors `apps/desktop/src/shared/machineUpdating.ts`; change both together.
+// A machine that stops to install an update drops every link for a while and
+// then comes back on a new version. The phone shows that as "Updating…"
+// instead of "Can't reach" or "Offline", and it fails closed: any doubt (a
+// manual disconnect, a refused sign-in, sleep after the install, a download
+// that never stopped the machine, an old or future timestamp, the platform's
+// time limit) reads as a normal disconnect.
+// ---------------------------------------------------------------------------
+
+/// Windows installs replace the whole app folder and can take minutes.
+let syncWindowsMachineUpdateDisconnectMaskWindow: TimeInterval = 180
+let syncWindowsMachineUpdateSlowThreshold: TimeInterval = 120
+/// macOS and Linux swap the app and restart in well under a minute.
+let syncPosixMachineUpdateDisconnectMaskWindow: TimeInterval = 90
+let syncPosixMachineUpdateSlowThreshold: TimeInterval = 45
+/// No platform known: between the two.
+let syncUnknownPlatformMachineUpdateDisconnectMaskWindow: TimeInterval = 150
+let syncUnknownPlatformMachineUpdateSlowThreshold: TimeInterval = 90
+/// The longest any platform may read as updating; a bound for untrusted ages.
+let syncMaxMachineUpdateDisconnectMaskWindow: TimeInterval = syncWindowsMachineUpdateDisconnectMaskWindow
+/// How far ahead of this clock a start time may be before it is refused.
+private let syncMachineUpdateClockSlack: TimeInterval = 30
+/// A directory heartbeat this long after the install beat means the brain is back.
+private let syncMachineUpdateDirectoryStaleHeartbeat: TimeInterval = 5
+private let syncMachineUpdateMaxTargetVersionChars = 64
+private let syncMachineUpdateMaxPlatformChars = 32
+
+private enum SyncMachineUpdatePlatformFamily { case windows, posix, unknown }
+
+/// `win32`, `windows`, `win32-x64` -> windows; `darwin`, `linux`, `darwin-arm64` -> posix.
+private func syncMachineUpdatePlatformFamily(_ platformOrArch: String?) -> SyncMachineUpdatePlatformFamily {
+  let value = (platformOrArch ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  if value.isEmpty { return .unknown }
+  if value == "win32" || value == "windows" || value.hasPrefix("win32-") { return .windows }
+  if value == "darwin" || value == "linux" || value == "macos"
+    || value.hasPrefix("darwin-") || value.hasPrefix("linux-") {
+    return .posix
+  }
+  return .unknown
+}
+
+/// How long after an install starts a lost link still reads as "updating".
+func syncMachineUpdateDisconnectMaskWindow(platform: String?) -> TimeInterval {
+  switch syncMachineUpdatePlatformFamily(platform) {
+  case .windows: return syncWindowsMachineUpdateDisconnectMaskWindow
+  case .posix: return syncPosixMachineUpdateDisconnectMaskWindow
+  case .unknown: return syncUnknownPlatformMachineUpdateDisconnectMaskWindow
+  }
+}
+
+/// After this long the text adds "taking longer than usual".
+func syncMachineUpdateSlowThreshold(platform: String?) -> TimeInterval {
+  switch syncMachineUpdatePlatformFamily(platform) {
+  case .windows: return syncWindowsMachineUpdateSlowThreshold
+  case .posix: return syncPosixMachineUpdateSlowThreshold
+  case .unknown: return syncUnknownPlatformMachineUpdateSlowThreshold
+  }
+}
+
+private func syncMachineUpdateCleanText(_ value: String?, maxChars: Int) -> String? {
+  guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !trimmed.isEmpty, trimmed.count <= maxChars else { return nil }
+  return trimmed
+}
+
+enum SyncMachineUpdatingSource: Equatable {
+  case hostLive
+  case directory
+  case callerInstall
+}
+
+/// The install a host announced over a live link (`host_health.updating` or
+/// the hello's `hostHealth.updating`), pinned to this phone's clock.
+struct SyncHostLiveUpdating: Equatable {
+  let targetVersion: String?
+  let startedAt: Date
+  let platform: String?
+}
+
+/// Reads `hostHealth.updating` (`SyncHostUpdating` on the desktop). Tolerates
+/// older hosts (no field) and malformed values; mirrors `hostUpdatingFromHealth`.
+func parseSyncHostLiveUpdating(_ hostHealth: Any?, now: Date = Date()) -> SyncHostLiveUpdating? {
+  guard let health = hostHealth as? [String: Any],
+        let updating = health["updating"] as? [String: Any],
+        let startedAgoMs = (updating["startedAgoMs"] as? NSNumber)?.doubleValue,
+        startedAgoMs.isFinite, startedAgoMs >= 0,
+        startedAgoMs < syncMaxMachineUpdateDisconnectMaskWindow * 1000 else { return nil }
+  return SyncHostLiveUpdating(
+    targetVersion: syncMachineUpdateCleanText(updating["targetVersion"] as? String, maxChars: syncMachineUpdateMaxTargetVersionChars),
+    startedAt: now.addingTimeInterval(-startedAgoMs / 1000),
+    platform: syncMachineUpdateCleanText(updating["platform"] as? String, maxChars: syncMachineUpdateMaxPlatformChars)
+  )
+}
+
+/// A machine that reads as "updating" right now.
+struct SyncMachineUpdatingVerdict: Equatable {
+  let targetVersion: String?
+  let startedAt: Date
+  let takingLonger: Bool
+  let source: SyncMachineUpdatingSource
+
+  /// "Updating…" or "Updating to 1.2.3…", plus the slow clause after the
+  /// platform's threshold. For a row's second line.
+  var statusLine: String {
+    let base = targetVersion.map { "Updating to \($0)" } ?? "Updating"
+    return takingLonger ? "\(base) (taking longer than usual)\u{2026}" : "\(base)\u{2026}"
+  }
+
+  /// "Updating Studio…", for a status chip or card title. Mirrors
+  /// `describeMachineUpdatingShort`.
+  func shortLine(machineName: String) -> String {
+    takingLonger
+      ? "Updating \(machineName) (taking longer than usual)\u{2026}"
+      : "Updating \(machineName)\u{2026}"
+  }
+
+  /// "Studio is updating to 1.2.3 — try again in a moment." Mirrors
+  /// `describeMachineUpdatingDetail`.
+  func detailLine(machineName: String) -> String {
+    let target = targetVersion.map { " to \($0)" } ?? ""
+    return takingLonger
+      ? "\(machineName) is updating\(target), and it is taking longer than usual \u{2014} try again in a moment."
+      : "\(machineName) is updating\(target) \u{2014} try again in a moment."
+  }
+}
+
+/// The account directory's view of an install, from the machine's row.
+struct SyncMachineDirectoryUpdating: Equatable {
+  var updateState: AccountMachineUpdateState?
+  var updateTargetVersion: String?
+  var updateStateAt: Date?
+  var platform: String?
+  var lastSeenAt: Date?
+}
+
+/// An install this phone started on the machine (`MachineUpdateAttempt`).
+struct SyncMachineCallerInstall: Equatable {
+  var pendingVersion: String?
+  var startedAt: Date
+  var downloading: Bool
+}
+
+/// Everything the verdict reads. Mirrors `MachineUpdatingInput`.
+struct SyncMachineUpdatingInput {
+  var now: Date = Date()
+  /// The machine's platform or runtime arch (`darwin`, `win32-x64`), when known.
+  var platform: String?
+  /// Whether this phone holds a live link to the machine right now.
+  var connected: Bool = false
+  /// The version the machine reports while connected.
+  var currentVersion: String?
+  /// When the machine's current process started (this phone's clock).
+  var hostStartedAt: Date?
+  /// This phone has no network; nothing it cannot reach is "updating".
+  var thisComputerOffline: Bool = false
+  /// The person disconnected the machine; a lost link is theirs, not the update's.
+  var manuallyDisconnected: Bool = false
+  /// The last attempt failed for a reason other than reachability (a refused
+  /// sign-in, a revoked pairing). `nil`, `unreachable`, `timeout` and
+  /// `unknown` are reachability failures, which an install restart produces.
+  var errorFailure: String?
+  var sleepState: AccountMachineSleepState?
+  var sleepStateAt: Date?
+  var hostLive: SyncHostLiveUpdating?
+  var directory: SyncMachineDirectoryUpdating?
+  var callerInstall: SyncMachineCallerInstall?
+}
+
+private struct SyncMachineUpdatingSignal {
+  let targetVersion: String?
+  let startedAt: Date
+  let platform: String?
+  let source: SyncMachineUpdatingSource
+}
+
+private func syncMachineUpdateIsReachabilityFailure(_ failure: String?) -> Bool {
+  guard let failure else { return true }
+  return failure == "unreachable" || failure == "timeout" || failure == "unknown"
+}
+
+/// The candidate signals, strongest first. Each is still unvalidated.
+private func syncMachineUpdatingCandidates(_ input: SyncMachineUpdatingInput) -> [SyncMachineUpdatingSignal] {
+  var signals: [SyncMachineUpdatingSignal] = []
+  if let hostLive = input.hostLive {
+    signals.append(SyncMachineUpdatingSignal(
+      targetVersion: syncMachineUpdateCleanText(hostLive.targetVersion, maxChars: syncMachineUpdateMaxTargetVersionChars),
+      startedAt: hostLive.startedAt,
+      platform: hostLive.platform,
+      source: .hostLive
+    ))
+  }
+  if let directory = input.directory,
+     directory.updateState == .installing,
+     let updateStateAt = directory.updateStateAt {
+    let heartbeatAfterInstall = directory.lastSeenAt.map {
+      $0.timeIntervalSince(updateStateAt) > syncMachineUpdateDirectoryStaleHeartbeat
+    } ?? false
+    if !heartbeatAfterInstall {
+      signals.append(SyncMachineUpdatingSignal(
+        targetVersion: syncMachineUpdateCleanText(directory.updateTargetVersion, maxChars: syncMachineUpdateMaxTargetVersionChars),
+        startedAt: updateStateAt,
+        platform: directory.platform,
+        source: .directory
+      ))
+    }
+  }
+  // A download never stops the machine, so it never explains a lost link.
+  if let callerInstall = input.callerInstall, !callerInstall.downloading {
+    signals.append(SyncMachineUpdatingSignal(
+      targetVersion: syncMachineUpdateCleanText(callerInstall.pendingVersion, maxChars: syncMachineUpdateMaxTargetVersionChars),
+      startedAt: callerInstall.startedAt,
+      platform: nil,
+      source: .callerInstall
+    ))
+  }
+  return signals
+}
+
+/// Whether the machine should read as "updating" rather than disconnected.
+/// Fails closed: anything that says otherwise, or any doubt, is nil. Mirrors
+/// `resolveMachineUpdatingState`.
+func resolveSyncMachineUpdatingState(_ input: SyncMachineUpdatingInput) -> SyncMachineUpdatingVerdict? {
+  let now = input.now
+  guard now.timeIntervalSince1970.isFinite else { return nil }
+  if input.thisComputerOffline || input.manuallyDisconnected { return nil }
+  guard syncMachineUpdateIsReachabilityFailure(input.errorFailure) else { return nil }
+
+  for signal in syncMachineUpdatingCandidates(input) {
+    let startedAt = signal.startedAt
+    guard startedAt.timeIntervalSince1970.isFinite else { continue }
+    if startedAt.timeIntervalSince(now) > syncMachineUpdateClockSlack { continue }
+    let platform = nonEmptyTrimmed(signal.platform) ?? nonEmptyTrimmed(input.platform)
+    let elapsed = max(0, now.timeIntervalSince(startedAt))
+    if elapsed >= syncMachineUpdateDisconnectMaskWindow(platform: platform) { continue }
+
+    // Sleep announced after the install started: the machine went to sleep,
+    // whatever the install did.
+    if input.sleepState == .asleep, let sleepStateAt = input.sleepStateAt, sleepStateAt > startedAt {
+      return nil
+    }
+
+    if input.connected {
+      let current = syncMachineUpdateCleanText(input.currentVersion, maxChars: syncMachineUpdateMaxTargetVersionChars)
+      // Back on the new version (on the target's track): the update is done.
+      // A Beta -> Stable switch targets a lower semver on Stable, so comparing
+      // versions alone would falsely treat the old Beta build as "done".
+      if let current,
+         let target = signal.targetVersion,
+         adeVersionIsBetaTrack(current) == adeVersionIsBetaTrack(target),
+         compareAdeVersions(current, target) >= 0 {
+        return nil
+      }
+      // A process that started after the install, still on the old version:
+      // the install aborted and the old app came back.
+      if let hostStartedAt = input.hostStartedAt, hostStartedAt > startedAt { return nil }
+    }
+
+    return SyncMachineUpdatingVerdict(
+      targetVersion: signal.targetVersion,
+      startedAt: startedAt,
+      takingLonger: elapsed >= syncMachineUpdateSlowThreshold(platform: platform),
+      source: signal.source
+    )
+  }
+  return nil
+}
+
+extension AccountMachine {
+  /// The directory's install announcement for this row.
+  var directoryUpdating: SyncMachineDirectoryUpdating {
+    SyncMachineDirectoryUpdating(
+      updateState: updateState,
+      updateTargetVersion: updateTargetVersion,
+      updateStateAt: machineLastSeenDate(epochMilliseconds: updateStateAt),
+      platform: platform,
+      lastSeenAt: machineLastSeenDate(epochMilliseconds: lastSeenAt)
+    )
+  }
+
+  /// The verdict from the directory row alone, for a row this phone holds no
+  /// link to (the account machine lists, a machine chip).
+  func directoryUpdatingVerdict(now: Date = Date()) -> SyncMachineUpdatingVerdict? {
+    resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+      now: now,
+      platform: platform,
+      sleepState: sleepState,
+      sleepStateAt: machineLastSeenDate(epochMilliseconds: sleepStateAt),
+      directory: directoryUpdating
+    ))
+  }
+}

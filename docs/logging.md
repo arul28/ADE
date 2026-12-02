@@ -203,8 +203,13 @@ The service is
 by desktop main and the brain with one machine-scoped state file
 (`<home>/secrets/product-analytics.json`, plus a `.disabled` marker for a
 fail-closed opt-out). It is not project state and never replicates. The hosted
-web client sends allowlisted events through the brain's action registry; it has
-no PostHog transport of its own.
+web client sends allowlisted events through the brain's action registry. Its
+one transport of its own covers the way in, before any computer connects
+(`renderer/webclient/preConnectAnalytics.ts`): the open, the sign-in card, the
+sign-in, no computer yet, the first computer picked, a DAEX Cloud chat started.
+It goes through `app.ade-app.dev/_t/batch/` (the Pages worker forwards that one
+path to PostHog), production only, under the same opt-out plus Do Not Track,
+20 events per browser a day, anonymous with no person profile until sign-in.
 
 The contract is `apps/desktop/src/shared/types/productAnalytics.ts`. Every
 event carries one `surface`: `desktop`, `mobile`, `cli`, `web` or `api` (older
@@ -274,6 +279,16 @@ is `ade_feature_used` with `feature: "issues"`, `action:
 `renderer/components/app/linear/linearDisplayPreferences.ts`. No value, view,
 team, project or issue crosses; a per-control one-hour dedupe key bounds it.
 
+**Fallback chains.** A chat's fallback chain saved or cleared is
+`ade_feature_used` with `feature: "chat"`, `action: "fallback_chain_set"` and
+`outcome` `enabled` or `disabled`; a usage limit moving a chat down its chain is
+`action: "fallback_chain_moved"` with `completed` or `failed` and
+`mode: "automatic"`. Both are captured in the chat service's chain engine
+(`chatFallbackChainEngine.ts`, through `onFallbackChainOutcome`) with the coarse
+provider family only, never the models, accounts, steps or chat. A one-hour
+dedupe key per action, outcome and provider allows at most one of each an
+hour, under the existing `ade_feature_used` daily budget.
+
 **Budgets.** Capture is lazy and batched, with a hard installation-wide budget
 of 200 events per UTC day (`DEFAULT_DAILY_BUDGET`), tighter per-event budgets
 (`EVENT_DAILY_BUDGETS`) and per-minute caps, deduplication windows and bounded
@@ -289,10 +304,17 @@ account (so retries dedupe):
 - `ade_signed_up` and `ade_account_deleted` from Clerk's `user.created` /
   `user.deleted` webhook (`apps/account-directory/src/signupAnalytics.ts`,
   `POST /webhooks/clerk`, needs `CLERK_WEBHOOK_SIGNING_SECRET` and
-  `POSTHOG_PROJECT_TOKEN`). Carries `signup_method`, never the email or name.
+  `POSTHOG_PROJECT_TOKEN`). Carries `signup_method`, never the email or name,
+  and `signup_surface`, `signup_source` and `signup_entry`: the client's
+  suggestion in the sign-up's Clerk `unsafe_metadata`, kept only as values of
+  closed lists in `signupAnalytics.ts` (`unknown` otherwise).
   Accounts with `ade_internal: true` in Clerk metadata are marked internal.
 - `ade_welcome_email_sent` for the day-2 getting-started email
   (`src/welcomeEmail.ts`), at most one per account.
+- `ade_lifecycle_email_sent` for a lifecycle email campaign
+  (`src/lifecycleEmail/engine.ts`), at most one per account, campaign and
+  occurrence: `campaign_id`, `category` and `variant` (`sent`, or `held_out`
+  for the campaign's ~10% holdout that gets no email). Never the address.
 - DAEX Cloud product facts (creates, grows, refusals, plan changes) from
   `src/cloud/analytics.ts`, because the server decides them for every client.
 
@@ -439,6 +461,9 @@ Build validation rejects a personal `phx_` key.
 - iOS: `ADE_POSTHOG_PROJECT_TOKEN`, `ADE_POSTHOG_HOST`, validated by
   `apps/ios/Scripts/validate-posthog-project-token.sh` and passed through a
   temporary mode-0600 xcconfig deleted after the archive.
+- Hosted web client build (deploy-web.yml): `VITE_POSTHOG_PROJECT_TOKEN` from
+  the `ADE_POSTHOG_PROJECT_TOKEN` secret (`vite.webclient.config.ts` rejects
+  non-`phc_` tokens).
 - Vercel Production: `VITE_POSTHOG_PROJECT_TOKEN`, `VITE_POSTHOG_HOST`
   (`apps/web/vite.config.ts` rejects non-`phc_` tokens).
 - Capture origin `https://us.i.posthog.com`; management API

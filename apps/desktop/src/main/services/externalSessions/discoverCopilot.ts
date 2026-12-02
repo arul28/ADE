@@ -160,7 +160,12 @@ function listCopilotCandidates(args: ExternalSessionDiscoveryArgs, lookupId: str
     const stat = safeStat(eventsPath);
     if (!stat?.isFile() || stat.size === 0) continue;
     const workspace = parseFlatYaml(readFilePrefix(path.join(sessionDir, "workspace.yaml"), 64 * 1024) ?? "");
-    if (workspace.client_name?.toLowerCase().startsWith("ade")) continue;
+    // DAEX's own sessions stay out of listings, but a DAEX chat's own session
+    // (`client_name: ade`) is found by id when DAEX asks for its own (a
+    // reopen from Recently deleted). Its probes never are.
+    const clientName = workspace.client_name?.toLowerCase();
+    const ownChatLookup = Boolean(lookupId) && args.includeAdeOwned === true && clientName === "ade";
+    if (clientName?.startsWith("ade") && !ownChatLookup) continue;
     // `workspace.yaml` names the cwd, so an out-of-scope session is dropped
     // before its (often multi-megabyte) event log is opened.
     const yamlCwd = normalizeProviderCwd(workspace.cwd);

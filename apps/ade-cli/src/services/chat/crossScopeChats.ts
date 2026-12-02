@@ -227,8 +227,9 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
    * Take over reports nobody else will deliver: the shared file older builds
    * wrote (only the machine's own brain, the one those builds were), and the
    * file of a brain that has not written for the give-up age (it never came
-   * back: a dev brain on its own socket, a renamed endpoint). Taken entries
-   * are tried once more and then given up with the usual note. Returns the
+   * back: a dev brain on its own socket, a renamed endpoint). A taken entry
+   * still inside the give-up age is tried once more; one past it is given up
+   * with the usual note, never delivered late (`pumpOnce`). Returns the
    * files taken from; they are deleted only once this brain's file holds
    * their entries, so a restart in between loses nothing.
    */
@@ -582,6 +583,20 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     for (const entry of due) {
       // Being tried right now (a fresh local report), or settled meanwhile.
       if (inFlight.has(entry.key) || !outbox.includes(entry)) continue;
+      // Past the give-up age the report is given up, never delivered: an
+      // outbox taken over from a brain silent that long (a stopped dev brain)
+      // would otherwise post day-old reports, often about chats deleted since,
+      // into the parent as if they had just finished. No delivery was tried,
+      // so its machine is not marked dark for the reports behind it.
+      if (now() - entry.firstQueuedAt >= GIVE_UP_AFTER_MS) {
+        inFlight.add(entry.key);
+        try {
+          await settle(entry, "failed");
+        } finally {
+          inFlight.delete(entry.key);
+        }
+        continue;
+      }
       const targetKey = entry.target.kind === "remote" ? entry.target.machineKey : "local";
       if (unreachable.has(targetKey)) {
         await settle(entry, "failed");

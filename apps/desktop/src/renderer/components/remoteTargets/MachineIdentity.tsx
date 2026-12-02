@@ -1,6 +1,7 @@
 import "./machines.css";
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
-import { AppleLogo as PhosphorAppleLogo, Desktop, LinuxLogo, WindowsLogo } from "@phosphor-icons/react";
+import { AppleLogo as PhosphorAppleLogo, Desktop, WindowsLogo } from "@phosphor-icons/react";
+import { BrandMark } from "../terminals/workToolBrandMarks";
 import { COLORS, SANS_FONT } from "../lanes/laneDesignTokens";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { Z_LAYERS } from "../ui/zLayers";
@@ -134,24 +135,28 @@ function tint(color: string, alpha: number): string {
 /**
  * A machine's platform logo. `platform` is a `MachinePlatform` or any raw hint
  * `machinePlatform` reads ("darwin", "win32-x64"…). An unknown platform draws
- * `fallback` (a plain desktop when `true`), else nothing.
+ * `fallback` (a plain desktop when `true`), else nothing. `title` names the
+ * logo for a screen reader where no text beside it says the platform.
  */
 export function MachinePlatformLogo({
   platform,
   size,
   weight = "fill",
   fallback = false,
+  title,
 }: {
   platform: string | null | undefined;
   size: number;
   weight?: "fill" | "bold";
   fallback?: boolean;
+  title?: string;
 }) {
-  const props = { size, weight };
+  const props = { size, weight, className: "shrink-0", ...(title ? { role: "img", "aria-label": title } : {}) };
   const kind = machinePlatform(platform);
   if (kind === "mac") return <PhosphorAppleLogo {...props} />;
   if (kind === "windows") return <WindowsLogo {...props} />;
-  if (kind === "linux") return <LinuxLogo {...props} />;
+  // Tux, the real Linux mark (Phosphor's LinuxLogo is not it).
+  if (kind === "linux") return <BrandMark brand="linux" size={size} {...(title ? { title } : {})} />;
   return fallback ? <Desktop {...props} /> : null;
 }
 

@@ -59,6 +59,7 @@ import {
   cloudShape,
   cloudShapeById,
   cloudShapeWithin,
+  cloudSizeName,
   cloudUnattendedHoursBlock,
   cloudLimitsPresetOf,
   CLOUD_DEFAULT_AGENT_LIMITS,
@@ -759,10 +760,12 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const account = await newComputerCheck(cloudTierOfShape({ type: cloudInstanceType(kind), cpu: shape.cpu, memoryGb: shape.memoryGb }, cloudTiers(cloudCatalogOf(null)))?.id ?? null);
       await outsideAgentCheck(approval, account);
       if (cannotMake()) throw new Error(NO_DESKTOP);
+      // The size's name for this kind ("an X-Large full computer"), else a plain new one.
+      const sizeName = cloudSizeName(kind, shape, cloudCatalogOf(account)) ?? "new";
       const yes = await approve(approval, {
         action: "spend",
         title: `Make "${name}" on ${BRAND.CLOUD_NAME}`,
-        body: `A ${shape.label}${kind === "vm" ? " full computer" : " computer"} (${shape.cpu} CPU, ${shape.memoryGb} GB). ${describeCloudHoursUse(kind, shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
+        body: `${/^(?:[aeiou]|x-)/i.test(sizeName) ? "An" : "A"} ${sizeName}${kind === "vm" ? " full computer" : " computer"} (${shape.cpu} CPU, ${shape.memoryGb} GB). ${describeCloudHoursUse(kind, shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
         confirm: "Make it",
         newMachine: true,
         makesComputer: true,
@@ -803,7 +806,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const approval = readApproval(args);
       await approve(approval, {
         action: "spend",
-        title: `Resize "${box.name ?? box.instanceId}" to ${shape.label}`,
+        title: `Resize "${box.name ?? box.instanceId}" to ${cloudSizeName(cloudMachineKindOf(box.type), shape, cloudCatalogOf(account)) ?? `${shape.cpu} CPU, ${shape.memoryGb} GB`}`,
         body: `It restarts to change size: files stay, running chats, terminals and processes stop. ${describeCloudHoursUse(cloudMachineKindOf(box.type), shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
         confirm: "Resize",
         shape: shapeId,
@@ -920,14 +923,21 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       if (mac && !sizeDefaulted) throw new Error(`A ${CLOUD_MAC_NAME} has one size: leave out the size.`);
       const sizeId = sizeDefaulted ? readDefaultTier() ?? "small" : askedSize;
       if (!isCloudTierId(sizeId)) throw new Error(`Pick a size: ${CLOUD_TIER_IDS.join(", ")}.`);
+      const approval = readApproval(args);
       const launch: ChatLaunchArgs = {
         ...asked,
         cloud: { sizeId, sizeChoice: sizeDefaulted ? "default" : "picked", ...(mac ? { os: "mac" as const } : {}) },
+        // Who makes the lane, from the runtime's word on the caller, never the
+        // caller's own; the cloud computer's brain records it on the lane.
+        createdBy: approval.by === "person"
+          ? { kind: "person" }
+          : approval.automation
+            ? { kind: "automation" }
+            : approval.chatSessionId ? { kind: "agent", chatSessionId: approval.chatSessionId } : { kind: "cli" },
       };
       const laneOnly = launch.kind === "lane";
       const host = deps.laneLaunch?.() ?? null;
       if (!host) throw new Error(`This ${BRAND.NAME} can't start a lane on ${BRAND.CLOUD_NAME}. Use the ${BRAND.NAME} app, or the daex command where ${BRAND.NAME} runs in the background.`);
-      const approval = readApproval(args);
       const chatSessionId = approval.by === "agent" ? approval.chatSessionId : null;
       const launchId = typeof launch.launchId === "string" ? launch.launchId.trim().toLowerCase() : "";
       const existing = launchId ? await host.status(launchId) : null;

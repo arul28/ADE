@@ -74,6 +74,10 @@ final class MachineConnection {
   private(set) var hostAppVersion: String?
   /// See `HostUpdateFacts`; replaced by every hello like `hostAppVersion`.
   private(set) var hostUpdateFacts: HostUpdateFacts?
+  /// The install the machine announced over this link (`hostHealth.updating`),
+  /// kept after the link drops so the restart reads "Updating…". Replaced by
+  /// every hello and `host_health` frame.
+  private(set) var hostLiveUpdating: SyncHostLiveUpdating?
 
   /// Called after any change the fleet publishes (phase, roster, name).
   var onChange: (() -> Void)?
@@ -388,6 +392,7 @@ final class MachineConnection {
     // version in the hello) must not keep the last one.
     hostAppVersion = nonEmptyTrimmed((payload["brain"] as? [String: Any])?["appVersion"] as? String)
     hostUpdateFacts = HostUpdateFacts.fromHello(payload["brain"] as? [String: Any], now: Date())
+    hostLiveUpdating = parseSyncHostLiveUpdating(payload["hostHealth"])
     chunkAssembler = SyncEnvelopeChunkAssembler()
     socket = result.task
     liveRouteKind = syncConnectionRouteKind(result.address)
@@ -609,6 +614,13 @@ final class MachineConnection {
     case "provider_logins_changed":
       // The account's sign-ins are account-wide: a change seen on any machine reads them again.
       syncService?.noteProviderLoginsChanged()
+    case "host_health":
+      // The machine announces an install in the last frame before its app stops.
+      let updating = parseSyncHostLiveUpdating(payload)
+      if updating != hostLiveUpdating {
+        hostLiveUpdating = updating
+        onChange?()
+      }
     default:
       // Changesets, catalogs and anything else are not for a roster peer.
       // Hosts that know `syncRole: "roster"` never send them.
@@ -758,9 +770,12 @@ final class MachineConnection {
     args: [String: Any],
     projectId: String?,
     projectRootPath: String?,
-    timeoutNanoseconds: UInt64? = nil
+    timeoutNanoseconds: UInt64? = nil,
+    /// A start's own id for a create (`SyncService.sendCommand`): the host's
+    /// ledger answers a repeat with the first call's result.
+    commandId: String? = nil
   ) async throws -> Any {
-    let commandId = UUID().uuidString
+    let commandId = commandId ?? UUID().uuidString
     let raw = try await request(
       type: "command",
       payload: syncCommandEnvelopePayload(
@@ -1291,8 +1306,10 @@ final class MachineConnection {
     chatStreamTraces[sessionId, default: ChatStreamTrace()].noteLiveEvent()
     if let seq { chatLastSeq[sessionId] = seq }
     registry.routeLive(decoded, key: key)
-    // A move's state notices also update the chat's cached summary (its card
-    // and send gate), as they do for chats on the focused machine.
+    // A change made somewhere else (model, effort, access mode, title) and a
+    // move's state notices also update the chat's cached summary, as they do
+    // for chats on the focused machine.
+    syncService?.applyChatSessionMetaModeUpdateIfNeeded(envelope: decoded.envelope, rawPayload: dict)
     syncService?.applyCrossMachineHandoffNoticeIfNeeded(sessionId: sessionId, rawPayload: dict)
   }
 

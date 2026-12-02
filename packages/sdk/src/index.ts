@@ -16,11 +16,11 @@
  * same conversation.
  *
  * ONE CAVEAT WORTH READING BEFORE YOU SHIP. `loadUserMcpServers: false` (the
- * default) is a real guarantee only on Claude. On Codex, Cursor, Droid and
- * OpenCode it is best-effort — the gap is in those providers' own SDKs, not in
- * DAEX — and Pi has no MCP surface at all, so it refuses injected servers rather
- * than opening a tool-less thread. Every thread that requested MCP reports what
- * it actually got:
+ * default) is a real guarantee only on Claude. On every other provider it is
+ * best-effort — the gap is in those providers' own SDKs, not in DAEX — and a
+ * server whose transport the provider has no client for is refused rather than
+ * dropped from the thread. Every thread that requested MCP reports what it
+ * actually got:
  *
  *   const thread = await daex.threads.open("k", { provider, model, mcpServers });
  *   if (thread.mcpCapability?.level !== "enforced") {

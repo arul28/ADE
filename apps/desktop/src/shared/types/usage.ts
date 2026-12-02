@@ -1,4 +1,5 @@
 import type { ProviderInstanceProvider } from "./providerInstances";
+import type { SpendCapSettings } from "../spendCap";
 
 // ---------------------------------------------------------------------------
 // Usage dashboard types
@@ -755,9 +756,13 @@ export type AdeUsageRollupActivity = {
 // Live quota tracking types (Claude/Codex API windows plus local runtime cost scans)
 // ---------------------------------------------------------------------------
 
-export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse";
+export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse" | "antigravity";
 
-/** Providers the live-quota poller can publish. History-only providers stay off this list. */
+/**
+ * Providers the live-quota poller can publish. History-only providers stay off
+ * this list. Antigravity's reading is agy's own headless `/usage`, read only
+ * while a usage surface is on screen (`antigravityLiveQuota.ts`).
+ */
 export const LIVE_QUOTA_PROVIDERS = [
   "claude",
   "codex",
@@ -767,7 +772,35 @@ export const LIVE_QUOTA_PROVIDERS = [
   "opencode",
   "kimi",
   "muse",
+  "antigravity",
 ] as const satisfies readonly UsageProvider[];
+
+/**
+ * Providers whose limits DAEX reads only some of the time, and where the
+ * person reads them otherwise.
+ *
+ * Antigravity: its ACP server reports no usage, so DAEX runs agy's own
+ * `/usage` and `/credits` headless (Google's terms, section 6, permit the CLI
+ * in headless mode and from another harness). When that read fails, or agy is
+ * not downloaded or has no account quota (a key sign-in), the limits popover
+ * shows `where` and `links` instead of an error. With a reading it shows
+ * `more` under the bars. The heading's link is the provider's
+ * `USAGE_PROVIDER_ACCOUNT_URLS` entry.
+ */
+export const USAGE_READ_ELSEWHERE: Partial<Record<UsageProvider, {
+  where: string;
+  links: ReadonlyArray<{ label: string; url: string }>;
+  more: { label: string; url: string };
+}>> = {
+  antigravity: {
+    where: "See your limits in Antigravity under Settings › Models, or run /usage in agy.",
+    links: [
+      { label: "Plans and limits", url: "https://antigravity.google/docs/plans" },
+      { label: "The /usage command", url: "https://antigravity.google/docs/cli/commands/usage" },
+    ],
+    more: { label: "More on Google's page", url: "https://antigravity.google/docs/plans" },
+  },
+};
 
 export type UsageWindowType = "five_hour" | "weekly" | "monthly" | "weekly_oauth_apps" | "weekly_cowork";
 
@@ -1000,13 +1033,17 @@ export type UsageAccount = {
    * Optional and additive: a host that does not know about reset credits omits
    * it, and every client reads that as "no credit to spend", which is what the
    * absence of the field means. `availableCount` is what the clients gate the
-   * "Use reset" action on; `nextExpiresAt` is when the soonest credit lapses.
+   * spend action on; `nextExpiresAt` is when the soonest credit lapses.
+   *
+   * `groups` says what each banked reset does, one entry per kind ("Fable
+   * reset · 3"), including the ones that cannot be spent right now and why.
+   * Optional: an older host omits it and a client falls back to the count.
    */
-  resetCredits?: { availableCount: number; nextExpiresAt?: string };
+  resetCredits?: UsageResetCredits;
   /**
    * The other machine that holds `resetCredits`, when this machine cannot read
    * the login's credits itself (its login expired, or it is signed in only
-   * there). "Use reset" spends the credit on that machine, with that machine's
+   * there). A spend uses the credit on that machine, with that machine's
    * id for the account. Absent when the credits are this machine's own.
    */
   resetCreditsOn?: { machineKey: string; label: string; accountId: string };
@@ -1054,6 +1091,65 @@ export type UsageAccount = {
 };
 
 export type UsageAccountLogin = "ok" | "expired" | "signed_out";
+
+/**
+ * What one banked reset refills, in Claude Code's own four names.
+ *
+ * - `session`: the 5-hour limit.
+ * - `weekly`: the weekly limit.
+ * - `fable`: gives back what Fable used on the weekly limit, and refills
+ *   Fable's own allowance. It does not reset the whole week.
+ * - `full`: every limit (a Codex reset credit is one of these).
+ */
+export type UsageResetCreditKind = "session" | "weekly" | "fable" | "full";
+
+/**
+ * Why a banked reset cannot be spent right now. Claude's reason vocabulary,
+ * with the per-model "blocked" reasons folded into `blocked_model`.
+ */
+export type UsageResetCreditBlock =
+  | "cooldown"
+  | "blocked_five_hour"
+  | "blocked_seven_day"
+  | "blocked_model"
+  | "blocked_other"
+  | "cannot_clear"
+  | "needs_limit"
+  | "paused"
+  | "unavailable";
+
+/** The banked resets of one kind on one account. */
+export type UsageResetCreditGroup = {
+  kind: UsageResetCreditKind;
+  /** Resets of this kind left. */
+  count: number;
+  /** When the soonest of them lapses. */
+  expiresAt?: string;
+  /**
+   * How much one reset gives back right now: the used percent of the limit it
+   * refills (for `fable`, Fable's share of the weekly limit). Absent when the
+   * provider does not say.
+   */
+  givesBackPercent?: number;
+  /** Absent when a reset of this kind can be spent now. */
+  blocked?: UsageResetCreditBlock;
+  /**
+   * For a kind that can be spent now: how many of `count` cannot (paused, or
+   * not usable yet). Absent when none wait. A blocked kind waits whole.
+   */
+  waiting?: number;
+  /**
+   * The provider spends resets in its own order; this is the kind a spend
+   * uses next. At most one group has it.
+   */
+  next?: boolean;
+};
+
+export type UsageResetCredits = {
+  availableCount: number;
+  nextExpiresAt?: string;
+  groups?: UsageResetCreditGroup[];
+};
 
 /** Why a pick was not a quota-based decision (one login, no readings, every login gone, every account blocked). */
 export type AccountBalanceSkipReason =
@@ -1217,6 +1313,12 @@ export type BudgetCapConfig = {
   }>;
   alertAtWeeklyPercent?: number;
   preset?: BudgetPreset;
+  /**
+   * This computer's own cap in the new shape (`shared/spendCap.ts`), for a
+   * folder with no GitHub repository or while signed out. The fields above
+   * are the old cap, kept as written for older versions.
+   */
+  spendCap?: SpendCapSettings;
 };
 
 // ---------------------------------------------------------------------------
@@ -1237,6 +1339,7 @@ export const USAGE_PROVIDER_ACCOUNT_URLS: Partial<Record<UsageProvider, string>>
   copilot: "https://github.com/settings/copilot",
   grok: "https://grok.com",
   opencode: "https://opencode.ai",
+  antigravity: "https://antigravity.google/docs/plans",
 };
 
 export function usageProviderAccountUrl(provider: UsageProvider): string | undefined {

@@ -37,6 +37,9 @@ struct WorkModelOption: Identifiable, Hashable {
   /// The catalog's window size for the default tier and, when given, the long tier.
   var contextWindow: Int? = nil
   var longContextWindow: Int? = nil
+  /// Copilot Auto only: the profiles the machine's Copilot account may pick
+  /// (`copilotAutoTiers`). Empty when the brain did not report them.
+  var copilotAutoTiers: [AgentChatCopilotAutoTierOption] = []
 
   init(
     id: String,
@@ -216,9 +219,23 @@ func workPrioritizeGPT56ChatModels(
   }.map(\.element)
 }
 
+/// A CLI start for a model whose provider has no CLI: refused, never sent as another provider's.
+struct WorkCliUnsupportedError: LocalizedError {
+  var errorDescription: String? { "This model has no CLI. Start a chat with it instead." }
+}
+
+/// The CLI provider of a picked model, or a refusal: `workResolveCliProvider`
+/// for a start, which must never run a model under another provider's CLI.
+func workCliProviderForStart(modelId: String, provider: String) throws -> String {
+  guard let cliProvider = workResolveCliProvider(for: modelId, provider: provider) else { throw WorkCliUnsupportedError() }
+  return cliProvider
+}
+
 /// Maps a picked model to the tracked CLI runtime provider, mirroring desktop
-/// `resolveCliProviderForModel` + `resolveProviderGroupForModel`.
-func workResolveCliProvider(for modelId: String, provider: String) -> String {
+/// `resolveCliProviderForModel` + `resolveProviderGroupForModel` (OpenCode and
+/// the local models it routes run on the OpenCode CLI). Nil for a group with
+/// no CLI: the picker's CLI list never shows one, and a start refuses it.
+func workResolveCliProvider(for modelId: String, provider: String) -> String? {
   switch workModelCatalogGroupKey(for: modelId, currentProvider: provider) {
   case "claude": return "claude"
   case "codex": return "codex"
@@ -232,7 +249,8 @@ func workResolveCliProvider(for modelId: String, provider: String) -> String {
   case "copilot": return "copilot"
   case "devin": return "devin"
   case "antigravity": return "antigravity"
-  default: return "opencode"
+  case "opencode", "lmstudio", "ollama": return "opencode"
+  default: return nil
   }
 }
 
@@ -1185,6 +1203,7 @@ private func workCatalogModelOption(
   option.contextTiers = model.supportedContextTiers ?? []
   option.contextWindow = model.contextWindow
   option.longContextWindow = model.longContextWindow
+  option.copilotAutoTiers = model.copilotAutoTiers ?? []
   return option
 }
 
@@ -1597,6 +1616,17 @@ private func workProviderDisplayName(
     .providers
     .first(where: { $0.key == providerKey }) {
     return curated.displayName
+  }
+
+  // OpenCode's own services read as desktop names them, and the DAEX Free
+  // Models by their Free page name (`subProviderLabel` in modelFacts.ts).
+  if groupKey == "opencode" {
+    switch providerKey {
+    case workAdeFreeOpenCodeProviderId: return workFreeModelSourceLabel(workAdeFreeModelsSource)
+    case "opencode": return "OpenCode Zen"
+    case "opencode-go": return "OpenCode Go"
+    default: break
+    }
   }
 
   switch providerKey {
@@ -2021,6 +2051,7 @@ private func workDynamicModelOption(
   option.contextTiers = model.supportedContextTiers ?? []
   option.contextWindow = model.contextWindow
   option.longContextWindow = model.longContextWindow
+  option.copilotAutoTiers = model.copilotAutoTiers ?? []
   return option
 }
 

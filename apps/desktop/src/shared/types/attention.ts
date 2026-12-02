@@ -415,12 +415,38 @@ export type AttentionPreferenceScope = {
  */
 export type AttentionAccountDevice = {
   deviceId: string;
-  /** The name iOS reports; `null` when the phone sent none. */
+  /**
+   * The name to show: the account's custom name for the phone, else the name
+   * iOS reports; `null` when there is neither. The relay decides it.
+   */
   name: string | null;
+  /** The name iOS reports; `null` when the phone sent none. */
+  reportedName: string | null;
+  /** The name someone on the account gave the phone; `null` when none. */
+  customName: string | null;
   kind: "phone" | "tablet";
   /** When the phone last renewed its registration (ISO). */
   lastSeenAt: string;
 };
+
+/** A phone's custom name, as long as a computer's. */
+export const ATTENTION_DEVICE_CUSTOM_NAME_MAX = 80;
+
+/**
+ * A typed name the way the relay cleans it (`boundedDisplayText`): control and
+ * format characters out except the joiners, whitespace folded, trimmed; `null`
+ * when nothing readable is left. The rename field uses it to tell whether a
+ * save changes anything, the browser mock to store what the relay would; the
+ * relay still cleans what it stores.
+ */
+export function cleanAttentionDeviceCustomName(value: string): string | null {
+  const cleaned = value.replace(/(?![\u200C\u200D])[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
+  return cleaned.replace(/[\u200C\u200D\s]/gu, "") ? cleaned : null;
+}
+
+function trimmedText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
 
 /** Reads the relay's device list; drops any row without an id. */
 export function parseAttentionAccountDevices(value: unknown): AttentionAccountDevice[] {
@@ -434,14 +460,43 @@ export function parseAttentionAccountDevices(value: unknown): AttentionAccountDe
     const row = entry as Record<string, unknown>;
     const deviceId = typeof row.deviceId === "string" ? row.deviceId.trim() : "";
     if (!deviceId) continue;
+    const name = trimmedText(row.name);
+    // An older relay sends only `name`, which is then the reported one.
+    const customName = trimmedText(row.customName);
     devices.push({
       deviceId,
-      name: typeof row.name === "string" && row.name.trim() ? row.name.trim() : null,
+      name,
+      reportedName: Object.prototype.hasOwnProperty.call(row, "reportedName") ? trimmedText(row.reportedName) : name,
+      customName,
       kind: row.kind === "tablet" ? "tablet" : "phone",
       lastSeenAt: typeof row.lastSeenAt === "string" ? row.lastSeenAt : "",
     });
   }
   return devices;
+}
+
+/**
+ * The custom name the relay stored for a phone, read from the preferences
+ * document it answers a rename with; `null` when the phone has none.
+ */
+export function storedAttentionDeviceCustomName(preferences: unknown, deviceId: string): string | null {
+  if (!preferences || typeof preferences !== "object" || Array.isArray(preferences)) return null;
+  const devices = (preferences as { devices?: unknown }).devices;
+  if (!devices || typeof devices !== "object" || Array.isArray(devices)) return null;
+  if (!Object.prototype.hasOwnProperty.call(devices, deviceId)) return null;
+  const scope = (devices as Record<string, unknown>)[deviceId];
+  if (!scope || typeof scope !== "object" || Array.isArray(scope)) return null;
+  return trimmedText((scope as { customName?: unknown }).customName);
+}
+
+/** What a phone or tablet is called on every screen: the relay's name, else its kind. */
+export function attentionDeviceDisplayName(device: Pick<AttentionAccountDevice, "name" | "kind">): string {
+  return device.name ?? attentionDeviceKindName(device);
+}
+
+/** "iPad" or "iPhone". */
+export function attentionDeviceKindName(device: Pick<AttentionAccountDevice, "kind">): string {
+  return device.kind === "tablet" ? "iPad" : "iPhone";
 }
 
 export type AttentionPreferences = {
@@ -461,6 +516,9 @@ export type AttentionPreferences = {
 
 /** The account service merges scoped event policies per event and has the projects route. */
 export const ATTENTION_SCOPE_EVENT_POLICIES_FEATURE = "scope-event-policies";
+
+/** The account service lists and takes a phone's custom name (`devices[deviceId].customName`). */
+export const ATTENTION_DEVICE_NAMES_FEATURE = "device-names";
 
 /**
  * The most item ids ONE acknowledgment request may carry.

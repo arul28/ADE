@@ -12,8 +12,8 @@ Under `apps/desktop/src/main/services/usage/` unless noted.
 - `usageTrackingService.ts`: the live quota snapshot (poll, cadence, backoff,
   carry-forward, cache) and `getAdeUsageStats`. `usageProviderStrategies.ts`:
   per-provider quota polls. `providerQuotaParsers.ts`: payload normalization.
-  `extraProviderQuota.ts`, `museLiveQuota.ts`: Cursor, Copilot, Grok, OpenCode,
-  Kimi and Muse.
+  `extraProviderQuota.ts`, `museLiveQuota.ts`, `antigravityLiveQuota.ts`:
+  Cursor, Copilot, Grok, OpenCode, Kimi, Muse and Antigravity.
 - `sharedUsageTracking.ts`: one tracker per DAEX home. `bootedUsageScope.ts`:
   unbound windows borrow a booted brain scope.
 - `accountBalance.ts`: smart balance. `windowAutoStart.ts`: auto-start windows.
@@ -92,6 +92,14 @@ login per machine.
 | OpenCode | `OPENCODE_API_KEY` or an OpenCode/Zen key in `auth.json`, else the Go console login in `opencode.db` | `opencode.ai/zen/go/v1/usage`, or the console status with `x-org-id` |
 | Kimi | Kimi Code's own token file, found as Kimi does (`shared/kimiCodeLogin.ts`); keyring logins not read | `{base}/usages` and `{base}/me` |
 | Muse | none; readings arrive over MSP from a running Muse chat (`usage/read`, `usage/changed`) | none (in-process only) |
+| Antigravity | none read by DAEX; agy uses its own sign-in (`antigravityLiveQuota.ts`) | `agy -p /usage` then `agy -p /credits` (`--output-format json`), headless from the pinned copy, 20 s each with a tree kill |
+
+Antigravity is read on demand only: a read starts agy twice, so it runs while
+a usage surface is on screen (the poll context's `onScreen`, from the demand
+lease) or on a Refresh, at most once per 5 min (1 min for a Refresh), one at a
+time, and never on the timer or at launch. Other polls keep the snapshot's
+reading and its age. With no reading the popover shows a line and links to
+Google's page (`USAGE_READ_ELSEWHERE`), never an error.
 
 Gemini, Droid, Pi and Qwen have no remaining-quota source; their spend comes
 from history. Droid session credits come from the Factory API only with an
@@ -252,7 +260,7 @@ Every screen shows each login's freshest reading from any machine.
 `peerLiveQuota.ts` holds peers' readings in memory (pulled at most once a minute
 while limits show, held up to six hours), and `poolPeerQuota` builds two views:
 
-- **For picking** (smart balance, budget caps): this machine's logins, each
+- **For picking** (smart balance, spend caps): this machine's logins, each
   with its freshest reading. A working token's reading beats one from an
   expired login.
 - **For display**: that plus logins signed in only elsewhere, marked
@@ -286,13 +294,47 @@ renew.
 ## Banked resets
 
 Codex and Claude report banked reset credits (`parseCodexResetCredits`,
-`parseClaudeResetCredits`) onto `UsageAccount.resetCredits`, which gates **Use
-reset** (`ade.usage.consumeResetCredit`).
+`parseClaudeResetCredits`) onto `UsageAccount.resetCredits`. `availableCount`
+gates the spend (`ade.usage.consumeResetCredit`); `groups` says what each kind
+does.
+
+- **Kinds**: `fable` (gives back Fable's share of the week, not the whole
+  week), `session` (5-hour), `weekly`, `full`. Claude's rule decides the kind:
+  `gives_back_weekly` first, then `type`, then `clears`. A Codex credit is
+  `full`. `givesBackPercent` is the used percent of the limit it refills.
+- **Blocked**: a reset that cannot be spent now stays listed with `blocked`
+  (`needs_limit`, `cooldown`, `blocked_five_hour` and so on). The client shows
+  it greyed with the reason. Spent (`resets_left: 0`) and expired grants drop.
+  A spendable kind carries `waiting`: how many of its `count` cannot be spent
+  now (paused or not usable yet). `resetGroupCounts` turns the groups into
+  "N available · M waiting" for the row, the CLI and the phone.
+- **Checked on every client**: groups from a snapshot this code did not build
+  (a peer, a pinned host) go through `boundResetCreditGroups`. With
+  `availableCount` 0 no group stays spendable, and an unknown or null reason
+  reads as blocked, so a client never offers a spend the host would refuse.
+- **UI**: each account's last row is **Resets** ("3 available · 1 waiting",
+  green when the account is at a limit and one can be spent). It opens a panel
+  per kind with what it does, the expiry and **Use one**. **Use one** opens a
+  confirm step with the limit before and after, in "% left" like the meters;
+  nothing spends before **Use now** (an alert on iOS, so **Save for later**
+  always shows). An account at 0% left shows **Limit hit**, not a pace. A
+  signed-in account has no badge; only "Not signed in", "Unknown" and "Last
+  reading" show one. Names and lines live in `shared/usageResetCredit.ts`
+  (`ResetCreditKindText` on iOS). The spend and its result line belong to the
+  account row (`useResetSpend`), so the result still shows after the last
+  reset is used and the panel closes. The chat's "a reset credit is banked"
+  notice asks first too.
+- **The spend names the kind** the person confirmed (`kind` on
+  `consumeResetCredit`, through IPC, the runtime action, the peer call and the
+  phone). Claude spends the grant it named as next; when a newer reading moved
+  that to another kind, the host spends nothing and says so. An older host
+  ignores `kind`.
 
 - The spend goes to the machine that produced the row. When this machine cannot
   read a login's credits, the freshest peer's count is shown
   (`UsageAccount.resetCreditsOn`) and the spend runs on that peer
   (`consumeOwnResetCredit`), carrying the email so a re-signed folder refuses.
+  A peer that holds only waiting resets lends them too, so the person sees them.
 - A Claude spend holds its pending claim (grant id and request id) until Claude
   answers, so a retry repeats the exact request.
 - A failed read is not a confirmed zero; last known credits stay.
@@ -326,6 +368,72 @@ reset** (`ade.usage.consumeResetCredit`).
   not count. Other clients on the login also move the percent, so it is a lower
   bound.
 - Read with `daex usage turns --days 14 --text` (`usage.getTurnUsageSummary`).
+
+## Spend cap
+
+Settings › Project › Agents › Spend cap (`settings/BudgetCapEditor.tsx`) sets
+caps that follow the account (ADE-233). Contract: `shared/spendCap.ts`; check:
+`budgetCapService.checkSpendCap`; counted dollars: `spendCapAccount.ts` and the
+account server's `/account/spend`
+([README](../../../apps/account-directory/README.md#spend-cap-totals)).
+
+- **Where the rules live.** Account settings row `usage.spendCap` under the
+  repository's scope (`repo:<origin>`, read from every proved address) for
+  "This project", and under `all` for "All projects". Any computer, the web and
+  the phone read and change them; a brain picks a change up on its next
+  settings pull (the 30-second heartbeat). A folder with no GitHub repository,
+  a signed-out computer, or a brain without the account store (`--no-sync`)
+  uses this computer's cap in `.ade/local.yaml` (`usage.spendCap`), which
+  counts this computer's own turns of the folder.
+- **Kinds.** Dollars a day or a week (pay-per-use turns: `account.kind ===
+  "api_key"` or `routedAway`; a list-price figure counts and shows
+  "estimated"), and percent of a plan window (5-hour, weekly, monthly: the
+  provider's own reading, so it is the same on every machine; a percent cap
+  with no login named takes the highest window of the provider about to run).
+  Days start at midnight and weeks on Monday in the zone saved with the cap.
+  Local models are free and never capped. DAEX Free Models are a separate meter.
+- **Choices.** Each cap says, separately, what your chats and what
+  automations do at the cap: block or warn. A CLI is only warned, in its
+  terminal, when it starts (`ptyService` `launchSpendNotice`).
+- **Checks.** A chat send that starts a turn on an idle chat asks the cap
+  (`agentChatService` `refusedBySpendCap`; a steer into a running turn never
+  does, so a running turn always finishes). Block: the message is refused
+  with "Spend cap reached" and Change spend cap; warn: a notice once per cap
+  and period. A rerun asks too. An automation run asks before it starts and
+  says why in its history; the next run asks again.
+- **Counting.** Each finished pay-per-use turn of a GitHub project goes to
+  the account server (kept in `<adeHome>/usage/spend-cap-turns.json` until
+  accepted; retried 30 s to 15 min after a failure; a ledger amendment that
+  changes the cost goes again and replaces it). A check reads the server's
+  totals at most once a minute per project (waiting at most 1.5 s), then adds
+  this machine's turns the answer could not include. An unreachable server
+  never blocks: the last totals plus own turns stand, else own turns alone.
+  Two computers spending at once can pass a cap by the turns already running.
+- **The old cap** (`usage` in `.ade/local.yaml`, which earlier versions read
+  but never saved) moves to the account once per account and repository, after
+  the account settings synced. A second computer's different old cap joins a
+  moved one, the stricter rule winning, and the cap says so; a cap a person
+  saved is never replaced. The file keeps the old cap for older versions.
+
+| Provider | Chat: dollars | Chat: plan % | CLI |
+|---|---|---|---|
+| Claude | estimate (SDK list price) | 5-hour, weekly | plan % only |
+| Codex | estimate (tokens × list price) | 5-hour, weekly | plan % only |
+| Cursor | no (always the Cursor plan) | monthly | plan % only |
+| Droid | estimate (BYOK custom models) | no | nothing |
+| OpenCode | provider bill | 5-hour, weekly, monthly (Go) | plan % only |
+| Pi | provider bill or estimate | no | nothing |
+| Muse | no (plan only) | 5-hour, weekly (from a running chat) | nothing |
+| Qwen | estimate | no | nothing |
+| Kimi | estimate | 5-hour, weekly | plan % only |
+| Grok | provider bill (xAI ticks) | weekly or monthly | plan % only |
+| Copilot | no (premium requests) | monthly | plan % only |
+| Devin | no (Windsurf credits) | no | nothing |
+| Antigravity | estimate (Gemini key) | no | nothing |
+
+"Estimate" needs the turn's tokens and a models.dev price; a turn with
+neither counts nothing. No CLI reports a turn's cost, so CLI dollars are never
+counted; a plan window moves with CLI turns because it is the login's.
 
 ## Model router (shadow)
 

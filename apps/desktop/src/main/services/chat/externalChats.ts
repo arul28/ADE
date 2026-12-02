@@ -325,6 +325,7 @@ export function readExternalParentWake(
       ...(typeof completion.childTurnId === "string" ? { childTurnId: completion.childTurnId.slice(0, 200) } : {}),
       ...(typeof completion.summary === "string" ? { summary: cutTextAtCodePoint(completion.summary, 4_000) } : {}),
       ...(typeof completion.humanMessageCount === "number" ? { humanMessageCount: completion.humanMessageCount } : {}),
+      ...(completion.ctoQuiet === "orphan" ? { ctoQuiet: "orphan" as const } : {}),
     },
     ...(record.notice === "awaiting_user" ? { notice: "awaiting_user" as const } : {}),
     ...(record.routeQuietly === true ? { routeQuietly: true } : {}),

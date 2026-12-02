@@ -162,15 +162,17 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
 /**
  * Saves the account's answer to the ADE Free Models sheet on the server, then
  * every surface here sees it. Throws when it couldn't save. Account level: the
- * answer holds on every machine, the phone and the web.
+ * answer holds on every machine, the phone and the web. `termsVersion`: the
+ * version of the sheet's text shown with this answer
+ * (`ADE_FREE_MODELS_SHEET_TERMS_VERSION`); left out when no sheet was shown.
  */
-export async function setCloudFreeModelsConsent(consent: CloudSponsoredConsent): Promise<CloudFreeModelsState> {
+export async function setCloudFreeModelsConsent(consent: CloudSponsoredConsent, termsVersion?: number): Promise<CloudFreeModelsState> {
   const set = window.ade?.cloud?.setFreeModelsConsent;
   if (!set) throw new Error(`${BRAND.NAME} can't save that here.`);
   const current = generation;
   let next: CloudFreeModelsState | null;
   try {
-    next = await set(consent);
+    next = await set(consent, termsVersion);
   } catch (error) {
     if (current === generation) refreshCloudAccount();
     throw error;

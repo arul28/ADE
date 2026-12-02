@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { YAML } from "../shared/lazyPackages";
 import {
   CTO_IDENTITY_SCHEMA_VERSION,
-  CTO_MAX_FALLBACK_MODELS,
   CTO_PERSONALITIES,
   DEFAULT_CTO_AVATAR_LOOK,
   type CtoAvatarLook,
@@ -20,6 +19,12 @@ import type {
   CtoSystemPromptPreview,
 } from "../../../shared/types";
 import { ADE_CLI_INLINE_GUIDANCE } from "../../../shared/adeCliGuidance";
+import {
+  FALLBACK_CHAIN_TRIGGERS,
+  parseFallbackChainInput,
+  type AgentChatFallbackChainInput,
+  type AgentChatFallbackStepInput,
+} from "../../../shared/chatFallbackChain";
 import { normalizeCtoAvatarLook } from "../../../shared/ctoAvatarLook";
 import {
   getDefaultModelDescriptor,
@@ -35,7 +40,8 @@ import { isProviderInstanceProvider } from "../../../shared/types/providerInstan
 import type { AdeDb } from "../state/kvDb";
 import { nowIso, parseIsoToEpoch, safeJsonParse, uniqueStrings, writeTextAtomic } from "../shared/utils";
 import { buildCtoCapabilityManifest } from "./ctoPromptContent";
-import { isKnownTimeZone } from "../../../shared/chatScheduledWork";
+import { isKnownTimeZone } from "../../../shared/timeZones";
+import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
 import type { CtoMemoryService } from "./ctoMemoryService";
 import type { CtoOperatorToolDeps } from "../ai/tools/ctoOperatorTools";
 import type { CtoRemoteMachineWork } from "../ai/tools/ctoCrossMachine";
@@ -152,6 +158,10 @@ const IMMUTABLE_CTO_DOCTRINE = [
   "- Answer its question when what the person already said settles it (readHistory if you are unsure).",
   "- Otherwise it needs the person: setNeed it with one line saying what they must do. That line is their \"Waiting on you\" card; it clears when the chat moves. Do not also repeat it in a reply.",
   "- A nudge is never news on its own: after acting on it, end with noReply unless something failed or the person must act now.",
+  "",
+  "When the person asks you to keep an eye on a chat you did not start (\"tell me when it's done\", \"watch this lane\"):",
+  "- followChat it: one chat, a lane, or the whole project. DAEX wakes you with a short list (\"Followed chats\"); stop it with followChat stop once it no longer matters. It covers this machine's chats only.",
+  "- Treat that list like a child's report: pass on only what the person asked to hear, else end with noReply.",
   "",
   "How you speak:",
   "- Default reply: one to three short sentences, the answer first. Add detail only when the person asks for it or a decision needs it.",
@@ -341,9 +351,10 @@ function buildCtoEnvironmentKnowledge(): string {
   "",
   "## Linear Integration",
   "",
-  "  DAEX integrates with Linear for issue reading and lightweight issue updates (no workflow engine).",
-  "  - List and inspect Linear issues: listLinearIssues, getLinearIssue.",
+  "  DAEX integrates with Linear for issue reading and the whole issue lifecycle (no workflow engine).",
+  "  - List and inspect Linear issues: listLinearIssues, getLinearIssue (images: true saves its pictures here and returns their paths).",
   "  - Update issues: updateLinearIssueAssignee, addLinearIssueLabel, updateLinearIssueState, commentOnLinearIssue.",
+  "  - Lifecycle: archiveLinearIssue, restoreLinearIssue, deleteLinearIssue (Linear's trash, 30 days), cancelLinearIssue, reopenLinearIssue, markLinearIssueDuplicate, editLinearComment, deleteLinearComment. Each result says how to undo it.",
   "",
   "## Automation System",
   "",
@@ -477,7 +488,22 @@ function normalizeModelPreferences(raw: Record<string, unknown>): CtoIdentity["m
       && isProviderInstanceProvider(resolvePreferredChatProvider(raw))
       ? { instanceId: raw.instanceId.trim() }
       : {}),
+    // A context window choice only exists on Copilot; the runtime still drops
+    // it to the default on a Copilot model with no long tier.
+    ...(raw.copilotContextTier === "long_context" || raw.copilotContextTier === "default"
+      ? isCopilotPreferenceProvider(resolvePreferredChatProvider(raw))
+        ? { copilotContextTier: raw.copilotContextTier }
+        : {}
+      : {}),
+    // Copilot Auto's profile; only Auto reads it, and only on Copilot.
+    ...(isCopilotPreferenceProvider(resolvePreferredChatProvider(raw)) && normalizeCopilotAutoTier(raw.copilotAutoTier)
+      ? { copilotAutoTier: normalizeCopilotAutoTier(raw.copilotAutoTier)! }
+      : {}),
   };
+}
+
+function isCopilotPreferenceProvider(provider: string): boolean {
+  return provider === "copilot" || provider === "github-copilot";
 }
 
 /**
@@ -527,7 +553,7 @@ function mergeModelPreferencesPatch(
 const CTO_PREFERENCE_PROVIDER_GROUPS = new Set<string>(["claude", "codex", "muse", "opencode", "cursor", "droid"]);
 
 /** The registry id a provider + model pair names, when there is exactly one reading of it. */
-function resolvePatchModelId(provider: string | undefined, model: string | undefined): string | null {
+export function resolvePatchModelId(provider: string | undefined, model: string | undefined): string | null {
   const ref = model?.trim();
   if (!ref) return null;
   const family = resolvePreferredChatProvider({ provider: provider ?? "" });
@@ -548,30 +574,51 @@ function normalizePersonality(value: unknown): CtoPersonality | null {
 }
 
 /**
- * Backup models, in order. Each passes the same live-redirect check as the
- * main pick; an entry that fails it, repeats an earlier one, or repeats the
- * main model is dropped rather than kept.
+ * The CTO's backup list from before it used the fallback chain
+ * (`fallbackModels`: `{ provider, model, modelId?, reasoningEffort?,
+ * instanceId? }` in order), as the chain it becomes: the same order, each
+ * entry's effort and account, waiting for the reset at the end and going
+ * back to the main model once its limit resets (what the backups did). An
+ * entry with no model this build can name is left out and reported with its
+ * index in the list (an older build's place on the list is that index); the
+ * chain's own checks drop the rest (`adoptCtoFallbackChain`).
  */
-function normalizeFallbackModels(value: unknown, main: CtoModelPreferences | null): CtoModelPreferences[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  // The same model on another account is a real backup: its own quota.
-  const keyOf = (prefs: CtoModelPreferences): string =>
-    `${(prefs.modelId ?? `${prefs.provider}/${prefs.model}`).toLowerCase()}@${prefs.instanceId ?? ""}`;
-  if (main) seen.add(keyOf(main));
-  const out: CtoModelPreferences[] = [];
-  for (const entry of value) {
-    if (!entry || typeof entry !== "object") continue;
-    const normalized = normalizeModelPreferences(entry as Record<string, unknown>);
-    if (!normalized) continue;
-    const key = keyOf(normalized);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(normalized);
-    if (out.length >= CTO_MAX_FALLBACK_MODELS) break;
-  }
-  return out;
+export function ctoLegacyFallbackChainInput(value: unknown): {
+  chain: AgentChatFallbackChainInput;
+  dropped: CtoDroppedBackup[];
+} {
+  const steps: AgentChatFallbackStepInput[] = [];
+  const dropped: CtoDroppedBackup[] = [];
+  (Array.isArray(value) ? value : []).forEach((entry: unknown, index) => {
+    const raw = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+    const stored = typeof raw.modelId === "string" ? raw.modelId.trim() : "";
+    const modelId = stored || resolvePatchModelId(
+      typeof raw.provider === "string" ? raw.provider : undefined,
+      typeof raw.model === "string" ? raw.model : undefined,
+    );
+    if (!modelId) {
+      dropped.push({ index, model: `${String(raw.provider ?? "")}/${String(raw.model ?? "")}` });
+      return;
+    }
+    const effort = typeof raw.reasoningEffort === "string" ? raw.reasoningEffort.trim() : "";
+    const account = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
+    steps.push({ modelId, ...(effort ? { reasoningEffort: effort } : {}), ...(account ? { account } : {}) });
+  });
+  // The backup list moved on every failure another model would not hit, so
+  // the chain it becomes keeps every trigger on.
+  return { chain: { steps, end: "wait", returnWhenReset: true, triggers: [...FALLBACK_CHAIN_TRIGGERS] }, dropped };
 }
+
+/** An entry of the old backup list no model of this build names: its place in the list, and what it named. */
+export type CtoDroppedBackup = { index: number; model: string };
+
+/** A chain waiting for the CTO chat (`readPendingFallbackChain`). */
+export type CtoPendingFallbackChain = {
+  source: "home_move" | "backup_list";
+  chain: AgentChatFallbackChainInput;
+  /** Old backup-list entries left out before the chain's own checks (none for a home move). */
+  dropped: CtoDroppedBackup[];
+};
 
 /** Every `CtoIdentity` key this build normalizes itself. */
 const CTO_IDENTITY_KNOWN_KEYS = new Set<string>([
@@ -592,35 +639,45 @@ const CTO_IDENTITY_KNOWN_KEYS = new Set<string>([
 
 /**
  * The identity keys kept in `.ade/cto/preferences.json` instead of the
- * identity record: `avatar`, `personality`, `fallbackModels`. Builds from
- * before these fields existed rebuild identity.yaml and the synced
- * `cto_identity_state` row from the keys they know, with the same version and
- * updatedAt, which silently deleted them; a sidecar those builds never read or
- * write cannot be stripped that way.
+ * identity record: `avatar`, `personality`. Builds from before these fields
+ * existed rebuild identity.yaml and the synced `cto_identity_state` row from
+ * the keys they know, with the same version and updatedAt, which silently
+ * deleted them; a sidecar those builds never read or write cannot be
+ * stripped that way.
+ *
+ * Two keys wait there for the CTO chat's fallback chain and leave once it
+ * takes them (`readPendingFallbackChain`, `clearPendingFallbackChain`): `fallbackModels`, the backup list
+ * of a build from before the CTO used the chain, and `pendingFallbackChain`,
+ * the chain a home move brought (`ctoAccountCopyService.ts`).
  */
 type CtoPreferencesDoc = {
   version: 1;
   avatar?: CtoAvatarLook;
   personality?: CtoPersonality;
-  fallbackModels?: CtoModelPreferences[];
+  fallbackModels?: unknown;
+  pendingFallbackChain?: AgentChatFallbackChainInput;
   updatedAt: string;
 };
 
 /** The identity without the sidecar keys: what the record (file and row) stores. */
 function stripPreferenceKeys(identity: CtoIdentity): CtoIdentity {
-  const { avatar: _avatar, personality: _personality, fallbackModels: _fallbackModels, ...record } = identity;
+  const {
+    avatar: _avatar,
+    personality: _personality,
+    // A record from before the sidecar may still carry the old backup list; it is never read back.
+    fallbackModels: _fallbackModels,
+    ...record
+  } = identity as CtoIdentity & { fallbackModels?: unknown };
   return record;
 }
 
-/** The sidecar keys an identity carries, normalized; empty values are left out. */
-function pickPreferences(identity: Partial<CtoIdentity>, main: CtoModelPreferences | null): Omit<CtoPreferencesDoc, "version" | "updatedAt"> {
+/** The identity's own sidecar keys, normalized; empty values are left out. */
+function pickPreferences(identity: Partial<CtoIdentity>): Pick<CtoPreferencesDoc, "avatar" | "personality"> {
   const avatar = normalizeCtoAvatarLook(identity.avatar);
   const personality = normalizePersonality(identity.personality);
-  const fallbackModels = normalizeFallbackModels(identity.fallbackModels, main);
   return {
     ...(avatar ? { avatar } : {}),
     ...(personality ? { personality } : {}),
-    ...(fallbackModels.length ? { fallbackModels } : {}),
   };
 }
 
@@ -651,14 +708,13 @@ function normalizeIdentity(input: unknown): CtoIdentity | null {
     ? source.crossMachineEnabled
     : undefined;
   const modelPreferences = normalizeModelPreferences(modelPreferencesRaw);
-  const fallbackModels = normalizeFallbackModels(source.fallbackModels, modelPreferences);
   const avatar = normalizeCtoAvatarLook(source.avatar);
   const personality = normalizePersonality(source.personality);
   const timeZone = isKnownTimeZone(source.timeZone) ? source.timeZone : null;
 
   // Keys this build does not know ride along untouched, so a field a newer
   // build added is not stripped when this one rewrites the record (the bug an
-  // older build caused for `avatar`, `personality` and `fallbackModels`).
+  // older build caused for `avatar` and `personality`).
   const passthrough: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined || CTO_IDENTITY_KNOWN_KEYS.has(key)) continue;
@@ -674,7 +730,6 @@ function normalizeIdentity(input: unknown): CtoIdentity | null {
     persona,
     ...(systemPromptExtension ? { systemPromptExtension } : {}),
     modelPreferences,
-    ...(fallbackModels.length ? { fallbackModels } : {}),
     ...(avatar ? { avatar } : {}),
     ...(personality ? { personality } : {}),
     ...(onboardingState ? { onboardingState } : {}),
@@ -1083,35 +1138,94 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
 
   /* ── v2 preferences sidecar (.ade/cto/preferences.json) ── */
 
-  /** The stored sidecar, or null when it is missing or unreadable. */
-  const readPreferences = (): CtoPreferencesDoc | null => {
+  /**
+   * The stored sidecar, or null when it is missing or unreadable.
+   * `throwOnReadError`: a read that failed (not a missing file) throws instead.
+   */
+  const readPreferences = (options: { throwOnReadError?: boolean } = {}): CtoPreferencesDoc | null => {
     let raw: string;
     try {
       raw = fs.readFileSync(preferencesPath, "utf8");
-    } catch {
+    } catch (error) {
+      if (options.throwOnReadError && (error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
       return null;
     }
     const parsed = safeJsonParse<unknown>(raw, null);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const source = parsed as Record<string, unknown>;
+    const pendingFallbackChain = parseFallbackChainInput(source.pendingFallbackChain);
     return {
       version: 1,
       ...(source.avatar !== undefined ? { avatar: source.avatar as CtoAvatarLook } : {}),
       ...(source.personality !== undefined ? { personality: source.personality as CtoPersonality } : {}),
-      ...(source.fallbackModels !== undefined ? { fallbackModels: source.fallbackModels as CtoModelPreferences[] } : {}),
+      ...(source.fallbackModels !== undefined ? { fallbackModels: source.fallbackModels } : {}),
+      ...(pendingFallbackChain ? { pendingFallbackChain } : {}),
       updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : "",
     };
   };
 
-  const writePreferences = (prefs: Omit<CtoPreferencesDoc, "version" | "updatedAt">): void => {
-    const doc: CtoPreferencesDoc = { version: 1, ...prefs, updatedAt: nowIso() };
+  /**
+   * Writes the sidecar. A key this call does not name keeps its stored value,
+   * so an identity change never drops a chain still waiting for the CTO chat;
+   * `undefined` removes one.
+   */
+  const writePreferences = (prefs: Partial<Omit<CtoPreferencesDoc, "version" | "updatedAt">>): void => {
+    // A sidecar that could not be read is never written over: it may hold a waiting chain.
+    const merged = { ...readPreferences({ throwOnReadError: true }), ...prefs };
+    const doc: CtoPreferencesDoc = {
+      version: 1,
+      ...(merged.avatar !== undefined ? { avatar: merged.avatar } : {}),
+      ...(merged.personality !== undefined ? { personality: merged.personality } : {}),
+      ...(merged.fallbackModels !== undefined ? { fallbackModels: merged.fallbackModels } : {}),
+      ...(merged.pendingFallbackChain !== undefined ? { pendingFallbackChain: merged.pendingFallbackChain } : {}),
+      updatedAt: nowIso(),
+    };
     writeTextAtomic(preferencesPath, `${JSON.stringify(doc, null, 2)}\n`);
+  };
+
+  /** Some chain waiting for the CTO chat, as `readPendingFallbackChain` hands it over; false skips the file read. */
+  let mayHavePendingFallbackChain = true;
+
+  /**
+   * The chain waiting for the CTO chat, or null: one a home move brought
+   * (`pendingFallbackChain`, which wins), else the backup list of a build from
+   * before the CTO used the chain (`fallbackModels`). It stays until
+   * `clearPendingFallbackChain`, so a failed hand-over loses nothing.
+   */
+  const readPendingFallbackChain = (): CtoPendingFallbackChain | null => {
+    if (!mayHavePendingFallbackChain) return null;
+    // A missing (or unparseable) sidecar holds nothing; one that could not be
+    // read throws to the caller, so the next load tries again.
+    const prefs = readPreferences({ throwOnReadError: true });
+    if (prefs?.pendingFallbackChain) return { source: "home_move", chain: prefs.pendingFallbackChain, dropped: [] };
+    if (prefs?.fallbackModels !== undefined) return { source: "backup_list", ...ctoLegacyFallbackChainInput(prefs.fallbackModels) };
+    mayHavePendingFallbackChain = false;
+    return null;
+  };
+
+  /** The chain was handed over (or could not be, for good): it leaves the sidecar. */
+  const clearPendingFallbackChain = (): void => {
+    const prefs = readPreferences();
+    if (prefs && (prefs.fallbackModels !== undefined || prefs.pendingFallbackChain)) {
+      writePreferences({ fallbackModels: undefined, pendingFallbackChain: undefined });
+    }
+    mayHavePendingFallbackChain = false;
+  };
+
+  /**
+   * A home move brought the CTO's chain (no steps: it had none). It waits in
+   * the sidecar until this machine's CTO chat takes it, replacing any older
+   * backup list.
+   */
+  const setPendingFallbackChain = (chain: AgentChatFallbackChainInput): void => {
+    writePreferences({ fallbackModels: undefined, pendingFallbackChain: chain });
+    mayHavePendingFallbackChain = true;
   };
 
   /** The record with the sidecar's keys laid over it: the identity every API sees. */
   const overlayPreferences = (record: CtoIdentity, prefs: CtoPreferencesDoc | null): CtoIdentity => {
     const stripped = stripPreferenceKeys(record);
-    return prefs ? { ...stripped, ...pickPreferences(prefs, stripped.modelPreferences) } : stripped;
+    return prefs ? { ...stripped, ...pickPreferences(prefs) } : stripped;
   };
 
   const reconcileIdentity = (): CtoIdentity => {
@@ -1428,6 +1542,10 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
       Object.entries(rawPatch ?? {}).filter(([key]) => CTO_IDENTITY_KNOWN_KEYS.has(key)),
     ) as Partial<Omit<CtoIdentity, "version" | "updatedAt">>;
     const rawKeys = Object.keys(rawPatch ?? {});
+    // An older client (the phone before the chain) still sends its backup list.
+    if (rawKeys.includes("fallbackModels")) {
+      throw new Error("The CTO's backup models are now its fallback chain. Edit them in the CTO's settings, under Fallback chain.");
+    }
     if (rawKeys.length && !Object.keys(patch).length) {
       throw new Error(`updateIdentity: no known identity field in the patch (got ${rawKeys.join(", ")}). Pass the fields themselves, e.g. { "modelPreferences": { … } }.`);
     }
@@ -1453,22 +1571,16 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
       updatedAt: timestamp,
     };
     const next = normalizeIdentity(candidate) ?? candidate;
-    // The look, voice and backups go to the sidecar (written first, and only
-    // when they changed, so a cleared set still leaves a sidecar behind and is
-    // never migrated back from an old record); the rest goes to the record.
-    const nextPrefs = pickPreferences(next, next.modelPreferences);
+    // The look and voice go to the sidecar (written first, and only when they
+    // changed, so a cleared set still leaves a sidecar behind and is never
+    // migrated back from an old record); the rest goes to the record.
+    const nextPrefs = pickPreferences(next);
     const stored = readPreferences();
-    const storedPrefs = stored
-      ? { avatar: stored.avatar, personality: stored.personality, fallbackModels: stored.fallbackModels }
-      : null;
+    const storedPrefs = stored ? { avatar: stored.avatar, personality: stored.personality } : null;
     const sameAsStored = storedPrefs != null
-      && JSON.stringify(storedPrefs) === JSON.stringify({
-        avatar: nextPrefs.avatar,
-        personality: nextPrefs.personality,
-        fallbackModels: nextPrefs.fallbackModels,
-      });
+      && JSON.stringify(storedPrefs) === JSON.stringify({ avatar: nextPrefs.avatar, personality: nextPrefs.personality });
     if (!sameAsStored) {
-      writePreferences(nextPrefs);
+      writePreferences({ avatar: nextPrefs.avatar, personality: nextPrefs.personality });
     }
     writeIdentityToFile(next);
     writeIdentityToDb(next);
@@ -1562,6 +1674,9 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     getIdentity,
     getSnapshot,
     updateIdentity,
+    readPendingFallbackChain,
+    clearPendingFallbackChain,
+    setPendingFallbackChain,
     buildReconstructionContext,
     buildStaticContextSection,
     refreshLiveState,

@@ -334,7 +334,7 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
             proof={saved.proof}
             label={label}
             compact={compact}
-            onWake={reach === "asleep" || reach === "waking" ? () => void machine.wakeThen(retry) : null}
+            onWake={reach === "asleep" || reach === "waking" ? () => void machine.wakeThen(retry, { pressed: true }) : null}
           />
           {caption?.trim() ? (
             <span className="mt-1.5 block min-w-0 font-sans text-[length:calc(var(--chat-font-size)*11.5/14)] not-italic leading-5 text-fg/70">
@@ -357,7 +357,7 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
       : `Couldn't load this proof from ${scope.isRemote ? scope.machineName : "this computer"}.${cited}`;
     // The person's click wakes the chat's own machine; once it is online, read again.
     const action = reach === "asleep"
-      ? { label: machine.mac ? "Start" : "Wake", run: () => void machine.wakeThen(retry) }
+      ? { label: machine.mac ? "Start" : "Wake", run: () => void machine.wakeThen(retry, { pressed: true }) }
       : reach == null ? { label: "Retry", run: retry } : null;
     return (
       <CitationPlaceholder tone="warning">

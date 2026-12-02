@@ -8,7 +8,7 @@
  */
 
 import type { CloudInstance } from "../../../account-directory/src/cloud/contract";
-import { cloudShape, readCloudComputerLimitDetail, type CloudMachineActionArgs, type CloudMachineActionResult } from "./adeCloud";
+import { cloudMachineKindOf, cloudMachineType, cloudShape, cloudSizeName, readCloudComputerLimitDetail, type CloudMachineActionArgs, type CloudMachineActionResult } from "./adeCloud";
 import { cloudResourcesOfInstance } from "./cloudMachineOfInstance";
 import { BRAND } from "./brand";
 
@@ -53,6 +53,11 @@ export function cloudMachineRefusal(
   }
   // A wait the server names (a Mac still saving its drive): nothing broke, so no failure.
   if (code === "try_again") return { ok: false, blocker: null, message, retryLater: true };
+  // A delete whose work check read the saved copy, refused because the computer was used since: nothing broke,
+  // and the person checks again.
+  if (action === "delete" && (code === "work_changed" || code === "computer_awake" || code === "backup_not_current" || code === "backup_never_saved")) {
+    return { ok: false, blocker: null, message, retryLater: true };
+  }
   // A disk refusal keeps its reason, so a notice can offer the way out (a bigger size).
   const reason = code === "disk_limit" || code === "needs_paid_plan"
     ? refused.reason ?? (code === "needs_paid_plan" ? "plan_disk" : null)
@@ -95,7 +100,8 @@ export async function runCloudMachineLifecycleAction(
       const shape = args.shape === undefined ? null : cloudShape(args.shape);
       const disk = typeof args.disk === "number" && Number.isInteger(args.disk) && args.disk > 0 ? args.disk : null;
       if ((args.shape !== undefined && !shape) || (!shape && disk == null)) return { ok: false, blocker: null, message: "Pick a size." };
-      const current = cloudResourcesOfInstance(await ops.computer(instanceId));
+      const instance = await ops.computer(instanceId);
+      const current = cloudResourcesOfInstance(instance);
       if (!current) return { ok: false, blocker: null, message: `${BRAND.CLOUD_NAME} didn't say how big this computer is, so ${BRAND.NAME} can't resize it.` };
       const growDisk = disk != null && disk > current.diskGb;
       // The server refuses to grow the disk of a running computer unless the person confirmed the restart.
@@ -122,12 +128,14 @@ export async function runCloudMachineLifecycleAction(
         computerIdle,
         origin,
       );
+      // The size's name for this kind of computer (a full 4 CPU / 8 GB one is Large), else its CPU and memory.
+      const sizeName = cloudSizeName(cloudMachineKindOf(cloudMachineType(instance.type)), shape) ?? `${shape.cpu} CPU, ${shape.memoryGb} GB`;
       return {
         ok: true,
         blocker: null,
         message: status === "running"
-          ? `Resized to ${shape.label}. ${BRAND.NAME} on it is starting again.`
-          : `Resizing to ${shape.label}. It is back in a few minutes.`,
+          ? `Resized to ${sizeName}. ${BRAND.NAME} on it is starting again.`
+          : `Resizing to ${sizeName}. It is back in a few minutes.`,
       };
     }
     default:

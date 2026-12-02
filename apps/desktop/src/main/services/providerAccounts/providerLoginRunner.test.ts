@@ -159,17 +159,28 @@ describe("providerLoginRunner", () => {
     expect(runner.status(login.loginId).message).toContain("no working login was saved");
   });
 
-  it("succeeds and reports the email when the saved login verifies after exit", async () => {
+  // Signing in again over a login the provider refused: that old login still
+  // reads back, so only the CLI's clean exit proves a new one. Calling a
+  // failed exit "signed in" sent the chat back to fail on the old login.
+  it.each([
+    [false, 0, "succeeded"],
+    [false, 1, "succeeded"],
+    [true, 0, "succeeded"],
+    [true, 1, "failed"],
+  ] as const)("signed in at start %s, CLI exits %i, a saved login reads back: %s", async (signedInAtStart, exitCode, state) => {
     const signedIn: ProviderInstance = { ...WORK, signedIn: true, account: { email: "arul@acme.com" } };
-    const { runner, ptys } = makeRunner({ verify: async () => signedIn });
+    const { runner, ptys } = makeRunner({
+      getInstance: (id) => (id === "work" ? { ...WORK, signedIn: signedInAtStart } : null),
+      verify: async () => signedIn,
+    });
     const login = runner.start("work");
 
-    ptys[0]?.emitExit(0);
+    ptys[0]?.emitExit(exitCode);
 
     await vi.waitFor(() => {
-      expect(runner.status(login.loginId).state).toBe("succeeded");
+      expect(runner.status(login.loginId).state).toBe(state);
     });
-    expect(runner.status(login.loginId).email).toBe("arul@acme.com");
+    if (state === "succeeded") expect(runner.status(login.loginId).email).toBe("arul@acme.com");
   });
 
   it("keeps a cancelled sign-in cancelled when its verification lands later", async () => {

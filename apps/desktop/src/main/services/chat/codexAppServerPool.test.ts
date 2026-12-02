@@ -183,4 +183,20 @@ describe("codexAppServerPool", () => {
     expect(nextTerminate).toHaveBeenCalledWith(nextProc, null);
     expect(terminate).not.toHaveBeenCalled();
   });
+
+  it("keeps the stderr tail whole when a character is split across chunks or at the tail's edge", async () => {
+    const { proc, host } = setup();
+    const stderr = proc.stderr as PassThrough;
+    const emoji = Buffer.from("😀", "utf8");
+    // A four-byte character arrives in two chunks.
+    stderr.write(Buffer.concat([Buffer.from("crash "), emoji.subarray(0, 2)]));
+    stderr.write(emoji.subarray(2));
+    await settle();
+    expect(host.stderrTail()).toBe("crash 😀");
+
+    // The tail keeps 4,000 code units; a cut there would leave half the emoji.
+    stderr.write(Buffer.from(`😀${"a".repeat(3_999)}`, "utf8"));
+    await settle();
+    expect(host.stderrTail()).toBe("a".repeat(3_999));
+  });
 });

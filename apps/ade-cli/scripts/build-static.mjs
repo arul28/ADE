@@ -296,12 +296,34 @@ async function assertStaticRuntimeVersion(binaryPath, expectedVersion, target) {
   }
 }
 
+/**
+ * The external package whose version marks a runtime folder as this build's,
+ * and that version from the lockfile. The home folder `~/.ade/runtime/<target>`
+ * is a last-resort runtime root: an old install can leave one there (with an
+ * older Claude, Cursor, Droid or Codex SDK), and a root wins every bare
+ * `require`, so a stale one would shadow the SDKs this build was made with.
+ * Null when the lockfile does not name it (the check is then skipped).
+ */
+const RUNTIME_SENTINEL_PACKAGE = "@anthropic-ai/claude-agent-sdk";
+
+async function readRuntimeSentinel() {
+  try {
+    const lock = JSON.parse(await fs.readFile(path.join(packageRoot, "package-lock.json"), "utf8"));
+    const version = lock?.packages?.[`node_modules/${RUNTIME_SENTINEL_PACKAGE}`]?.version;
+    return typeof version === "string" && version ? { name: RUNTIME_SENTINEL_PACKAGE, version } : null;
+  } catch {
+    return null;
+  }
+}
+
 async function writeSeaEntry(workDir, sentryDir) {
   const cliPath = path.join(packageRoot, "dist", "cli.cjs");
   const seaEntryPath = path.join(workDir, "cli-sea.cjs");
   const cliSource = await fs.readFile(cliPath, "utf8");
+  const sentinel = await readRuntimeSentinel();
   const banner = `\
 var __adeSeaOriginalRequire = require;
+var __adeSeaRuntimeSentinel = ${JSON.stringify(sentinel)};
 var __adeSeaModule = __adeSeaOriginalRequire("module");
 var __adeSeaPath = __adeSeaOriginalRequire("path");
 var __adeSeaOs = __adeSeaOriginalRequire("os");
@@ -336,10 +358,24 @@ function __adeSeaCandidateRuntimeRoots() {
       roots.push(__adeSeaRuntimeRootFromNodeModules(entry));
     });
   }
-  roots.push(__adeSeaPath.join(__adeSeaOs.homedir(), ".ade", "runtime", target));
   return roots.filter(function (entry, index) {
     return Boolean(entry) && roots.indexOf(entry) === index;
   });
+}
+// The last-resort root: only when it was installed with this build's SDKs.
+function __adeSeaHomeRuntimeRoot() {
+  var root = __adeSeaPath.join(__adeSeaOs.homedir(), ".ade", "runtime", __adeSeaTargetLabel());
+  if (!__adeSeaDirectoryExists(__adeSeaPath.join(root, "node_modules"))) return null;
+  if (!__adeSeaRuntimeSentinel) return root;
+  try {
+    var manifest = JSON.parse(__adeSeaFs.readFileSync(
+      __adeSeaPath.join(root, "node_modules", __adeSeaRuntimeSentinel.name, "package.json"),
+      "utf8"
+    ));
+    return manifest && manifest.version === __adeSeaRuntimeSentinel.version ? root : null;
+  } catch {
+    return null;
+  }
 }
 function __adeSeaResolveRuntimeRoot() {
   var roots = __adeSeaCandidateRuntimeRoots();
@@ -347,7 +383,7 @@ function __adeSeaResolveRuntimeRoot() {
     var root = roots[index];
     if (__adeSeaDirectoryExists(__adeSeaPath.join(root, "node_modules"))) return root;
   }
-  return null;
+  return __adeSeaHomeRuntimeRoot();
 }
 var __adeSeaRuntimeRoot = __adeSeaResolveRuntimeRoot();
 if (__adeSeaRuntimeRoot) {

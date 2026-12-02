@@ -22,6 +22,11 @@ func chatLaunchStageLabel(
     return chatLaunchHasTemplate(templateName) ? "Apply lane template" : "Set up environment"
   case .agent:
     return kind == .cli ? "Start CLI session" : "Start agent"
+  case .connect: return "Wake computer"
+  case .lane: return "Create lane"
+  case .files: return "Upload files"
+  case .issues: return "Link issues"
+  case .send: return "Send message"
   default:
     return chatLaunchUnknownStageLabel(id)
   }
@@ -42,6 +47,11 @@ func chatLaunchStageActiveLabel(
     return chatLaunchHasTemplate(templateName) ? "Applying lane template" : "Setting up environment"
   case .agent:
     return kind == .cli ? "Starting CLI session" : "Starting agent"
+  case .connect: return "Waking computer"
+  case .lane: return "Creating lane"
+  case .files: return "Uploading files"
+  case .issues: return "Linking issues"
+  case .send: return "Sending message"
   default:
     return chatLaunchUnknownStageLabel(id)
   }
@@ -195,6 +205,15 @@ func chatLaunchCardTitle(
   _ launch: ChatLaunchSnapshot,
   nowMs: Double = Date().timeIntervalSince1970 * 1000
 ) -> String {
+  // A start this phone runs may set up no lane at all (an existing lane).
+  if launch.runByPhone {
+    switch launch.phase {
+    case .failed: return "Couldn't start"
+    case .cancelled: return "Discarded"
+    case .completed: return "Started"
+    case .running, .awaitingClient: return launch.kind == .cli ? "Starting CLI…" : "Starting chat…"
+    }
+  }
   switch launch.phase {
   case .failed: return "Lane setup failed"
   case .cancelled: return "Lane setup cancelled"
@@ -226,8 +245,10 @@ func chatLaunchLaneIsReady(_ launch: ChatLaunchSnapshot) -> Bool {
   case .failed, .cancelled: return false
   case .running, .awaitingClient:
     if launch.agentStarted { return true }
+    // The agent's own steps (its issue links and first message, on a start
+    // this phone runs) come after it, so they never hold the lane back.
     let finished = launch.stages.allSatisfy {
-      $0.id == .agent || $0.status == .done || $0.status == .skipped || $0.status == .warning
+      [.agent, .issues, .send].contains($0.id) || $0.status == .done || $0.status == .skipped || $0.status == .warning
     }
     return finished && launch.laneCreated
   }
@@ -296,6 +317,11 @@ func chatLaunchStageSymbol(_ id: ChatLaunchStageId, kind: ChatLaunchKind, templa
   case .checkout: return "doc.on.doc"
   case .environment: return chatLaunchHasTemplate(templateName) ? "square.stack.3d.up" : "wrench.and.screwdriver"
   case .agent: return kind == .cli ? "terminal" : "sparkles"
+  case .connect: return "power"
+  case .lane: return "arrow.triangle.branch"
+  case .files: return "paperclip"
+  case .issues: return "link"
+  case .send: return "paperplane"
   default: return "circle.dashed"
   }
 }

@@ -585,6 +585,43 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     }
   });
 
+  // A copy that has expired and that the computer getting it can't renew
+  // would only make the provider look signed in there: it is never written,
+  // and a cloud computer's status says "expired". A cloud computer that can
+  // take a renewing copy's renewal over (Codex, step 3b) still gets it.
+  it.each([
+    { name: "a live Codex copy to a computer with none", provider: "codex", expiresInMs: 240 * HOUR, cloud: false, written: true, state: null },
+    { name: "an expired Codex copy to a computer with none", provider: "codex", expiresInMs: -HOUR, cloud: false, written: false, state: null },
+    { name: "an expired Cursor key to a computer with none", provider: "cursor", expiresInMs: -HOUR, cloud: false, written: false, state: null },
+    { name: "an expired Codex copy to a cloud computer, which can take its renewal over", provider: "codex", expiresInMs: -HOUR, cloud: true, written: true, state: "applied" },
+    { name: "an expired Cursor key to a cloud computer", provider: "cursor", expiresInMs: -HOUR, cloud: true, written: false, state: "expired" },
+  ] as const)("writes $name: $written", async ({ provider, expiresInMs, cloud, written, state }) => {
+    const relay = makeRelay();
+    const owner = await makeComputer("owner", { relay, device: "device-owner", machineKey: "machine-owner", cloud: false });
+    const expiresAt = Date.now() + expiresInMs;
+    const cursorPath = (home: string) => path.join(home, ".cursor", "sdk", "auth.json");
+    if (provider === "codex") {
+      owner.writeCodex(codexLogin("first", expiresAt, "refresh-1"));
+    } else {
+      const file = cursorPath(owner.home);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ apiKey: "key-1", apiKeyExpiresAtMs: expiresAt, email: "a@example.test" }));
+      const seconds = (Date.now() - 10_000) / 1000;
+      fs.utimesSync(file, seconds, seconds);
+    }
+    await owner.sync.pass();
+    await owner.vault.sync();
+    expect([...relay.rows.values()].some((row) => row.key.startsWith(`${provider}/`))).toBe(true);
+
+    const other = await makeComputer("other", { relay, device: "device-other", machineKey: "machine-other", cloud });
+    await other.sync.pass();
+    expect(fs.existsSync(provider === "codex" ? other.codexPath : cursorPath(other.home))).toBe(written);
+    if (state) {
+      const applied = (await other.sync.status(provider)).applied ?? [];
+      expect(applied.find((entry) => entry.place === provider)?.state).toBe(state);
+    }
+  });
+
   it("gives one renewal for passes that run at the same moment on the owner", async () => {
     const relay = makeRelay();
     let release!: () => void;

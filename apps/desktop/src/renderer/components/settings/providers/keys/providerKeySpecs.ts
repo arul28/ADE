@@ -184,11 +184,11 @@ const SPECS: Record<SettingsProviderId, ProviderKeySpec> = {
     provider: "qwen",
     credentialProvider: HARNESS_CREDENTIAL_STORE_PROVIDER.qwen,
     keyEnvVar: "OPENAI_API_KEY",
-    keyHelp: "Qwen Code signs in with this key when its own auth is not configured.",
+    keyHelp: "Qwen Code signs in with this key when its own auth is not configured. A DashScope key, a Coding Plan or Token Plan key (sk-sp-…), or a QwenCloud key all work with their endpoint below.",
     endpoint: {
       envVar: "OPENAI_BASE_URL",
       placeholder: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      help: "Leave empty to use Qwen's default OpenAI-compatible endpoint.",
+      help: "Leave empty to use Qwen's default OpenAI-compatible endpoint. A Coding Plan key uses https://coding-intl.dashscope.aliyuncs.com/v1 (https://coding.dashscope.aliyuncs.com/v1 in China); a Token Plan or QwenCloud key uses the endpoint its console shows.",
     },
     protocol: false,
     models: false,

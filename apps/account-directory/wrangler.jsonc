@@ -141,6 +141,18 @@
   // `https://inference.trygravity.ai/v1`). Left unset in every environment
   // until the owner adds the key and turns it on.
   //
+  // SECRET — OPENROUTER_FREE_MODELS_KEY (DAEX Free Models' paid fallback,
+  // src/cloud/freeModelsFallback.ts)
+  // OpenRouter's key: a call Gravity's capacity refused goes there instead,
+  // under two dollar limits a UTC day. Only this Worker holds it. Set out of
+  // band, here and with `--env production`; apply
+  // migrations/0090_free_models_fallback.sql first. Var: the instant
+  // `free_models_fallback` setting (off | on | only, starts off; `only` sends
+  // every call the fallback serves there first) is held under
+  // FREE_MODELS_FALLBACK (unset or `off`: a hard off). Without the key the
+  // fallback is off whatever both say. The limits are instant settings
+  // (`free_models_fallback_daily_usd`, `free_models_fallback_account_daily_usd`).
+  //
   // VAR — PRICING_V3 (the ad price, src/cloud/adPrice.ts)
   // The highest the instant `pricing_v3` setting (off | testers | all, starts
   // off) may go. Unset or `off`: a hard off, every answer is today's. `all` in
@@ -180,6 +192,19 @@
   // makes every stored grant unreadable (each account connects GitHub again).
   // Unset or malformed, every `/github/app/*` bearer route answers 503
   // `github_app_not_configured` and nothing else changes.
+  //
+  // SECRETS — MACHINE_GRANT_SEAL_KEY, CLERK_OAUTH_APPLICATION_ID (Remove from account)
+  // "Remove from account" signs the computer out (src/machineGrants.ts): the
+  // server keeps the first refresh token of each computer's Clerk OAuth grant,
+  // sealed with MACHINE_GRANT_SEAL_KEY (32 random bytes, base64,
+  // `openssl rand -base64 32`), and ends it with Clerk's
+  // `POST /v1/oauth_applications/<CLERK_OAUTH_APPLICATION_ID>/revoke_token`
+  // (CLERK_SECRET_KEY). CLERK_OAUTH_APPLICATION_ID is the id (`oa_…`) of the
+  // OAuth application whose client id is CLERK_OAUTH_CLIENT_ID. Set both out of
+  // band, here and with `--env production`. Without the seal key no grant is
+  // kept; without the application id kept grants wait in the queue. Rotating
+  // the seal key makes the kept grants unreadable (each is reported once and
+  // no longer retried).
   "vars": {
     // Which ADE Cloud server this is. Every computer it makes is tagged
     // `ade_env` with it, and it adopts only computers tagged as its own, so
@@ -410,6 +435,11 @@
         // the models (also the default).
         "GRAVITY_INFERENCE": "all",
         "GRAVITY_INFERENCE_COUNTRIES": "US,CA",
+        // DAEX Free Models' paid fallback (src/cloud/freeModelsFallback.ts): the
+        // ceiling of the instant `free_models_fallback` setting, which starts
+        // off (no row reads off); the owner flips that setting.
+        // OPENROUTER_FREE_MODELS_KEY is a secret; without it the fallback is off.
+        "FREE_MODELS_FALLBACK": "only",
         // Pricing v3 (src/cloud/adPrice.ts): the ceiling of the instant
         // `pricing_v3` setting, which starts off (no row reads off). The owner
         // flips that setting; `off` here (or unset) is the hard off.

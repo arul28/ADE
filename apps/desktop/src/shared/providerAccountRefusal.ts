@@ -34,6 +34,15 @@ const PLAN_REFUSAL = new RegExp([
   String.raw`\bupgrade (?:your |to (?:an? )?)?(?:\w+ )?(?:plan|subscription|tier)\b`,
   String.raw`\bnot included in your (?:plan|subscription)\b`,
   String.raw`\brequires? an? (?:paid|pro|higher|premium) (?:plan|subscription|tier|account)\b`,
+  // No credits left on the account (Grok's "status 402 Payment Required: …
+  // You have run out of credits or need a Grok subscription"). Signing in
+  // again does not help; paying does.
+  String.raw`\b402\b[^\n]{0,40}payment required`,
+  String.raw`\b(?:run|ran) out of credits\b`,
+  String.raw`\badd credits\b`,
+  // Antigravity: Google refused the account's Code Assist access
+  // ("<HttpError 403 when requesting https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist").
+  String.raw`HttpError 403 when requesting https://cloudcode-pa\.googleapis\.com`,
 ].join("|"), "i");
 
 /** A model the provider does not serve to this account. */
@@ -56,6 +65,8 @@ const AUTH_REFUSAL = new RegExp([
   String.raw`\bplease (?:log|sign) in\b`,
   // Pi: "No API key found for <provider>" (2026-11-23).
   String.raw`\bno api key (?:found|set|configured)\b`,
+  // Droid 1.23.0 with no usable sign-in: "No access token available".
+  String.raw`\bno (?:access|auth(?:entication)?) token (?:available|found)\b`,
   String.raw`\binvalid (?:api[ _-]?key|authori[sz]ation token|auth(?:entication)? token|access token|bearer token|credentials?)\b`,
   String.raw`\b(?:token|credentials?|session token|api key) (?:has |have |is )?(?:expired|revoked)\b`,
   String.raw`\b(?:status(?:\s+code)?|http(?:\s+status)?|error|failed)\s*[:=]?\s*\(?401\b`,

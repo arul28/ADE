@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
-import { lastFinishedTurn, sentTurn } from "./sponsoredTurn";
+import {
+  compactSponsoredTailEvents,
+  lastFinishedTurn,
+  lastUserMessage,
+  runningTurnMessages,
+  sentTurn,
+  turnStartedAt,
+} from "./sponsoredTurn";
 
 const at = "2026-11-28T10:00:00.000Z";
 const env = (event: Record<string, unknown>): AgentChatEventEnvelope =>
@@ -57,5 +64,47 @@ describe("sentTurn", () => {
     ["a turn that went on with no start named", [message(), activity], { turnId: null, index: 0 }],
   ])("%s", (_name, events, expected) => {
     expect(sentTurn(events as AgentChatEventEnvelope[], now)).toEqual(expected);
+  });
+});
+
+describe("compactSponsoredTailEvents", () => {
+  it("preserves turn start, timed-card messages, and finished turn across a long tool-heavy turn", () => {
+    const startAt = Date.parse(at);
+    const turnUser = env({ type: "user_message", text: "Refactor the parser", turnId: "t-long" });
+    const turnStart = env({ type: "status", turnStatus: "started", turnId: "t-long" });
+    const tools = Array.from({ length: 260 }, (_, index) => env({
+      type: "tool_call",
+      itemId: `tool-${index}`,
+      toolName: "read_file",
+      turnId: "t-long",
+    }));
+    const textReply = env({ type: "text", text: "Parser refactored cleanly.", turnId: "t-long" });
+    const running = [turnUser, turnStart, ...tools, textReply];
+
+    const compactedRunning = compactSponsoredTailEvents(running);
+    expect(compactedRunning.length).toBeLessThan(20);
+    const sent = sentTurn(compactedRunning, startAt);
+    expect(sent?.turnId).toBe("t-long");
+    expect(turnStartedAt(compactedRunning, sent!)).toBe(startAt);
+    expect(runningTurnMessages(compactedRunning, sent!)).toEqual([
+      { role: "user", content: "Refactor the parser" },
+      { role: "assistant", content: "Parser refactored cleanly." },
+    ]);
+    expect(lastUserMessage(compactedRunning, startAt)).toEqual([
+      { role: "user", content: "Refactor the parser" },
+    ]);
+
+    const finished = compactSponsoredTailEvents([
+      ...compactedRunning,
+      env({ type: "done", turnId: "t-long", status: "completed" }),
+    ]);
+    expect(lastFinishedTurn(finished)).toEqual({
+      turnId: "t-long",
+      finishedAt: startAt,
+      messages: [
+        { role: "user", content: "Refactor the parser" },
+        { role: "assistant", content: "Parser refactored cleanly." },
+      ],
+    });
   });
 });

@@ -1,5 +1,5 @@
-import { BRAND } from "../../../shared/brand";
 import { isSandboxUnsupportedFailureText, type ChatErrorPresentation } from "../../../shared/chatErrorPresentation";
+import { isCursorSdkInlineMcpBlockedText } from "./cursorSdkInlineMcpPolicy";
 
 export type CursorSdkChatMode = "agent" | "ask" | "plan";
 export type CursorSdkApprovalPolicy = "on-request" | "read-only" | "never";
@@ -21,6 +21,25 @@ export type CursorSdkErrorDetail = {
 };
 
 /**
+ * When a Cursor rate limit lifts (ms), from the error's retry hint
+ * (`retryAfterMs`) or its `X-RateLimit-Reset` (@cursor/sdk 1.5.2
+ * `RateLimitError`), or null when it carries neither or both are past. The
+ * usage-limit auto-continue reads it (`usageLimitResetAtMs`).
+ */
+export function cursorSdkRateLimitResetAtMs(
+  detail: Pick<CursorSdkErrorDetail, "retryAfterMs" | "rateLimitReset"> | null | undefined,
+  now: number = Date.now(),
+): number | null {
+  const waitMs = detail?.retryAfterMs != null && detail.retryAfterMs > 0
+    ? detail.retryAfterMs
+    : detail?.rateLimitReset != null
+      ? detail.rateLimitReset * 1000 - now
+      : null;
+  if (waitMs == null || !Number.isFinite(waitMs) || waitMs <= 0) return null;
+  return now + waitMs;
+}
+
+/**
  * "Cursor's limit resets in about 5 minutes." from a rate-limit error's retry
  * hint or reset time, or null when it carries neither. Relative on purpose: the
  * chat may be read on another machine in another time zone.
@@ -29,12 +48,9 @@ export function cursorSdkRateLimitResetText(
   detail: Pick<CursorSdkErrorDetail, "retryAfterMs" | "rateLimitReset"> | null | undefined,
   now: number = Date.now(),
 ): string | null {
-  const waitMs = detail?.retryAfterMs != null && detail.retryAfterMs > 0
-    ? detail.retryAfterMs
-    : detail?.rateLimitReset != null
-      ? detail.rateLimitReset * 1000 - now
-      : null;
-  if (waitMs == null || !Number.isFinite(waitMs) || waitMs <= 0) return null;
+  const resetAt = cursorSdkRateLimitResetAtMs(detail, now);
+  if (resetAt == null) return null;
+  const waitMs = resetAt - now;
   const minutes = Math.ceil(waitMs / 60_000);
   const hours = Math.round(waitMs / 3_600_000);
   const days = Math.round(waitMs / 86_400_000);
@@ -131,6 +147,12 @@ export type CursorSdkWorkerInit = {
   agentId?: string | null;
   agentName?: string | null;
   policy: CursorSdkPermissionPolicy;
+  /**
+   * Inline MCP servers (the CTO lease, caller-injected servers). The worker
+   * sends them with each local send, never on the agent: Cursor checks an
+   * agent's own servers against the team MCP policy on every run, even when a
+   * send replaces them, so a server left on the agent could never be dropped.
+   */
   mcpServers?: Record<string, unknown>;
   /**
    * Extra Cursor workspace roots (`LocalAgentOptions.dirs`) that carry ADE's
@@ -175,6 +197,21 @@ export type CursorSdkCompactionWireEvent = {
   fallback?: boolean;
   /** What closed it: Cursor's summary message, the next stream event, or the run ending. */
   closedBy?: "summary" | "next_event" | "run_end";
+};
+
+/**
+ * `sdk_event` type the worker posts for a running shell call's output, read
+ * from the SDK's `shell-tool-call-delta` updates (`onDelta`) and joined by
+ * `createCursorSdkShellOutputBuffer`. Live only: the finished call's output is
+ * what the chat stores.
+ */
+export const CURSOR_SDK_SHELL_OUTPUT_EVENT = "ade_cursor_shell_output";
+
+export type CursorSdkShellOutputWireEvent = {
+  type: typeof CURSOR_SDK_SHELL_OUTPUT_EVENT;
+  call_id: string;
+  /** stdout and stderr in the order they arrived. */
+  text: string;
 };
 
 /**
@@ -224,6 +261,69 @@ export function isCursorSdkFeatureUnavailableText(...texts: Array<string | null 
 }
 
 /**
+ * A local Cursor agent's goal, read after a run from its latest checkpoint
+ * (@cursor/sdk 1.5.2 `ConversationStateStructure.goalState`, written by the
+ * model's `create_goal` / `update_goal` tools). The SDK's stream drops those
+ * tool calls, so the checkpoint is the only place DAEX can see the goal.
+ */
+export type CursorSdkGoalReading = {
+  goalId: string | null;
+  objective: string;
+  /** Cursor's `GoalStatus`, lower-cased. */
+  status: "active" | "paused" | "complete" | "cleared" | "unspecified";
+  /** How many times Cursor continued the goal after a turn ended. */
+  continuationCount: number | null;
+  activeDurationMs: number | null;
+};
+
+const CURSOR_GOAL_STATUS_BY_NUMBER: ReadonlyArray<CursorSdkGoalReading["status"]> = [
+  "unspecified",
+  "active",
+  "paused",
+  "complete",
+  "cleared",
+];
+
+function cursorGoalNumber(value: unknown): number | null {
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
+}
+
+/**
+ * The goal in a checkpoint (a proto message, or its JSON form), or null when
+ * the checkpoint holds none. Cursor keeps a cleared goal in the state with
+ * status CLEARED, so a reader treats `cleared` as no goal.
+ */
+export function cursorSdkGoalFromCheckpoint(checkpoint: unknown): CursorSdkGoalReading | null {
+  if (!checkpoint || typeof checkpoint !== "object") return null;
+  const state = checkpoint as Record<string, unknown>;
+  const goal = state.goalState ?? state.goal_state;
+  if (!goal || typeof goal !== "object") return null;
+  const record = goal as Record<string, unknown>;
+  const objective = typeof record.objective === "string" ? record.objective.trim() : "";
+  if (!objective) return null;
+  const rawStatus = record.status;
+  const status: CursorSdkGoalReading["status"] = (() => {
+    const index = cursorGoalNumber(rawStatus);
+    if (index != null) return CURSOR_GOAL_STATUS_BY_NUMBER[index] ?? "unspecified";
+    const word = String(rawStatus ?? "").trim().toLowerCase().replace(/^goal_status_/, "");
+    return (CURSOR_GOAL_STATUS_BY_NUMBER as readonly string[]).includes(word)
+      ? word as CursorSdkGoalReading["status"]
+      : "unspecified";
+  })();
+  const goalId = record.goalId ?? record.goal_id;
+  return {
+    goalId: typeof goalId === "string" && goalId.trim() ? goalId.trim() : null,
+    objective,
+    status,
+    continuationCount: cursorGoalNumber(record.continuationCount ?? record.continuation_count),
+    activeDurationMs: cursorGoalNumber(record.activeDurationMs ?? record.active_duration_ms),
+  };
+}
+
+/**
  * Worker-IPC image reference. Prefer `path` or `url` — never put multi-megabyte
  * screenshot bytes on this object. The worker materializes `{ data, mimeType }`
  * for `@cursor/sdk` locally. `data` remains for tests and tiny inline cases.
@@ -263,6 +363,12 @@ export type CursorSdkSendPrompt = {
    * closes the previous agent before it creates the replacement.
    */
   resetConversation?: boolean;
+  /**
+   * Inline MCP servers this chat already learned its Cursor team policy
+   * blocks. The worker leaves them out up front, so a new worker for the same
+   * chat does not fail a start on them again.
+   */
+  skipInlineMcpServers?: string[];
 };
 
 export type CursorSdkCloudRepoOverride = {
@@ -351,7 +457,12 @@ export type CursorSdkWorkerRequest =
   | { type: "send"; requestId: string; payload: CursorSdkSendPrompt }
   | { type: "policy_update"; requestId: string; payload: CursorSdkPermissionPolicy }
   | { type: "cancel"; requestId: string }
-  | { type: "steer"; requestId: string; payload: { text: string } }
+  | {
+    type: "steer";
+    requestId: string;
+    /** `cloudRunId`: steer that Cursor Cloud run instead of the local one. */
+    payload: { text: string; cloudRunId?: string | null };
+  }
   | { type: "dispose"; requestId: string }
   | { type: "catalog.models"; requestId: string; payload: { apiKey?: string | null } }
   | { type: "catalog.repositories"; requestId: string; payload: { apiKey?: string | null } }
@@ -480,6 +591,12 @@ export type CursorSdkWorkerResponse =
        */
       errorCode?: string;
       errorDetail?: CursorSdkErrorDetail;
+      /**
+       * Local runs only: the agent's goal from its latest checkpoint after the
+       * run (`cursorSdkGoalFromCheckpoint`); null when it has none. Absent when
+       * the read failed or the run was on Cursor Cloud.
+       */
+      goal?: CursorSdkGoalReading | null;
     }
   | {
       type: "run_status";
@@ -711,35 +828,17 @@ export function isCursorSdkBusyErrorText(text: string | null | undefined): boole
     || lower.includes("already running another task");
 }
 
-/**
- * `@cursor/sdk` 1.5+ fails the local agent with `InlineMcpServersBlockedError`
- * when the Cursor team's MCP policy refuses a server passed in `mcpServers`,
- * which is how ADE hands Cursor its own tools. The text is
- * "Inline mcpServers were rejected by team MCP policy and were not started:
- * <name> (<reason>): <message>".
- */
-export function isCursorSdkInlineMcpBlockedText(...texts: Array<string | null | undefined>): boolean {
-  const joined = texts.filter(Boolean).join("\n").toLowerCase();
-  return joined.includes("inlinemcpserversblockederror")
-    || joined.includes("inline mcpservers were rejected by team mcp policy");
-}
-
-/** Card for a chat Cursor refused to start because team policy blocked ADE's tools. */
-export function presentCursorSdkInlineMcpBlocked(args: {
-  message?: string | null;
-  detail?: string | null;
-}): ChatErrorPresentation {
-  const technical = [args.message, args.detail]
-    .map((line) => line?.trim())
-    .filter((line, index, all): line is string => Boolean(line) && all.indexOf(line) === index)
-    .join("\n");
-  return {
-    title: `Cursor blocked ${BRAND.NAME}'s tools`,
-    body: `Your Cursor team's MCP policy blocked the tools ${BRAND.NAME} gives this chat, so Cursor did not start it.`,
-    nextAction: "Ask a Cursor team admin to allow these MCP servers, or use another provider for this chat.",
-    ...(technical ? { technicalDetail: technical } : {}),
-  };
-}
+export {
+  CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
+  type CursorSdkInlineMcpOmittedWireEvent,
+  cursorInlineMcpOmittedNotice,
+  cursorSdkOmittedInlineMcpPromptNote,
+  isCursorSdkInlineMcpBlockedText,
+  presentCursorSdkInlineMcpBlocked,
+  readCursorSdkBlockedInlineMcpServers,
+  sendCursorSdkSkippingBlockedInlineMcp,
+  withoutCursorSdkInlineMcpServers,
+} from "./cursorSdkInlineMcpPolicy";
 
 export function classifyCursorSdkErrorText(
   ...texts: Array<string | null | undefined>

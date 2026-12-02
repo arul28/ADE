@@ -150,7 +150,7 @@ export function withUseFacts(instance: CloudInstance, computer: UseRow | null | 
     idleSaving: computer.idle_claimed_at != null,
     backups: computer.backup_report_state == null && computer.backup_rest_at == null && !computer.backup_problems_json
       ? null
-      : { saved: computer.backup_rest_at != null, problems: backupProblemsOf(computer) },
+      : { saved: computer.backup_rest_at != null, problems: backupProblemsOf(computer), restedAt: computer.backup_rest_at ?? null },
     ignoredFiles: ignoredFilesOf(computer),
     deleteOnlyIfSaved: true,
     // A Mac says so, with its state and what it refuses; a Linux row adds nothing (an older app reads the same answer).

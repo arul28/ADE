@@ -12,7 +12,11 @@ function chat(id: string): TerminalSessionSummary {
 }
 
 function queue(...ids: string[]): WorkFocusQueueItem[] {
-  return ids.map((id) => ({ session: chat(id), binding: null }));
+  return ids.map((id) => ({ session: chat(id), binding: null, urgent: true }));
+}
+
+function doneQueue(...ids: string[]): WorkFocusQueueItem[] {
+  return ids.map((id) => ({ session: chat(id), binding: null, urgent: false }));
 }
 
 describe("Focus grid page math", () => {
@@ -198,6 +202,21 @@ describe("useWorkFocusGrid", () => {
     expect(hook.result.current.marks?.get("f")).toEqual({ page: 2, onScreen: true, unseen: false });
     expect(hook.result.current.pager?.newAfter).toBe(false);
   });
+
+  it("places a newly arriving urgent chat ahead of existing Done tiles on page 1", () => {
+    size.width = 900; // two tiles per page
+    const { hook, report } = setup();
+    report(doneQueue("d1", "d2", "d3", "d4"));
+    expect(hook.result.current.members.map((s) => s.id)).toEqual(["d1", "d2"]);
+
+    // A chat raises a hand: it joins page 1 ahead of Done tiles rather than landing on page 3.
+    report([...queue("u1"), ...doneQueue("d1", "d2", "d3", "d4")]);
+    expect(hook.result.current.members.map((s) => s.id)).toEqual(["u1", "d1"]);
+
+    // An existing Done tile that becomes urgent promotes ahead of remaining Done tiles while keeping urgent order.
+    report([...queue("u1", "d4"), ...doneQueue("d1", "d2", "d3")]);
+    expect(hook.result.current.members.map((s) => s.id)).toEqual(["u1", "d4"]);
+  });
 });
 
 describe("Focus queue for another machine's lanes", () => {
@@ -220,7 +239,7 @@ describe("Focus queue for another machine's lanes", () => {
     renderHook(() => useWorkFocusQueueReport({
       active: true,
       localSessions: [],
-      localIds: [],
+      localBuckets: { urgent: [], done: [] },
       foreignRows: [{ machineId: "studio", lane: { id: "lane-f" }, binding, sessions: [busyParent, helper, failedParent] }],
       foldedForeignLaneIds: new Set(),
       filingBucketsFor: () => new Map(),
@@ -234,5 +253,37 @@ describe("Focus queue for another machine's lanes", () => {
     expect(tiles).toContain("failed-parent");
     expect(tiles).not.toContain("busy-parent");
     expect(tiles).not.toContain("helper");
+  });
+
+  it("ranks a remote Needs you ahead of local Done chats and includes remote Done chats", () => {
+    const nowMs = Date.parse("2026-04-01T12:00:00.000Z");
+    const row = (overrides: Record<string, unknown>) => ({
+      laneId: "lane-1",
+      status: "running",
+      toolType: "codex-chat",
+      runtimeState: "idle",
+      startedAt: "2026-04-01T11:00:00.000Z",
+      lastActivityAt: "2026-04-01T11:30:00.000Z",
+      ...overrides,
+    }) as unknown as TerminalSessionSummary;
+    const localDone = row({ id: "local-done" });
+    const remoteDone = row({ id: "remote-done", laneId: "lane-f" });
+    const remoteNeeds = row({ id: "remote-needs", laneId: "lane-f", pendingInputItemId: "ask-1" });
+    const binding = { kind: "remote", key: "remote:studio" } as never;
+    const reported: string[][] = [];
+    renderHook(() => useWorkFocusQueueReport({
+      active: true,
+      localSessions: [localDone],
+      localBuckets: { urgent: [], done: ["local-done"] },
+      foreignRows: [{ machineId: "studio", lane: { id: "lane-f" }, binding, sessions: [remoteDone, remoteNeeds] }],
+      foldedForeignLaneIds: new Set(),
+      filingBucketsFor: () => new Map(),
+      foreignNesting: new Map(),
+      seenAtBySessionId: {},
+      nowMs,
+      onChange: (items) => reported.push(items.map((item) => item.session.id)),
+    }));
+
+    expect(reported.at(-1)).toEqual(["remote-needs", "local-done", "remote-done"]);
   });
 });

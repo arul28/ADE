@@ -133,8 +133,11 @@ export function withoutAgentSkills(
       filteredSkillRootMirrors.set(key, mirror);
       return mirror;
     } catch (error) {
-      // Most candidate roots don't exist; only a real copy failure is worth a line.
-      if (target || (error as NodeJS.ErrnoException | null)?.code !== "ENOENT") {
+      // Most candidate roots don't exist, or are a file: a checkout without
+      // symlinks (Windows) writes a repo's `.claude/skills` link as one. Only a
+      // real copy failure is worth a line.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (target || (code !== "ENOENT" && code !== "ENOTDIR")) {
         console.warn("[skills] filtered skill mirror failed", error instanceof Error ? error.message : String(error));
       }
       if (staging) {

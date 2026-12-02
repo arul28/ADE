@@ -21,7 +21,7 @@ import {
   accountMachineDisplayName,
   accountMachineRowLabel,
 } from "../../../shared/accountDirectory";
-import type { AdeAccountMachine } from "../../../shared/types/account";
+import type { AdeAccountForgottenMachine, AdeAccountMachine } from "../../../shared/types/account";
 import { resolveMachinePresence } from "../../../shared/types/power";
 import type { RecentProjectSummary } from "../../../shared/types";
 import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
@@ -269,8 +269,14 @@ export function mergeWebMachines(args: {
   snapshot: WebMachineWorkspaceSnapshot;
   /** Required: without it every account machine reads as offline. */
   relayBaseUrls: readonly string[];
+  /** Machines the account forgot: a pairing this browser saved for one is left out of the list. */
+  forgottenMachines?: readonly AdeAccountForgottenMachine[];
 }): WebMachineEntry[] {
   const { accountMachines, snapshot, relayBaseUrls } = args;
+  const forgottenKeys = new Set((args.forgottenMachines ?? []).flatMap((machine) => [
+    `account:${machine.machineKey}`,
+    ...(machine.deviceId ? [machineCatalogKey({ hostDeviceId: machine.deviceId })] : []),
+  ]));
   const catalogsByKey = new Map(
     snapshot.catalogs.map((catalog) => [catalog.machineKey, catalog]),
   );
@@ -321,6 +327,9 @@ export function mergeWebMachines(args: {
   }
 
   return [...entries.entries()]
+    // Forget hides a machine on every device: a pairing only this browser kept
+    // for it stays out of the list (an account row means it was listed again).
+    .filter(([key, entry]) => entry.accountMachine != null || !forgottenKeys.has(key))
     .map(([key, entry]): WebMachineEntry => {
       const status = machineStatus(entry, relayBaseUrls);
       const liveProjects = status === "live" ? entry.session?.projects ?? [] : [];

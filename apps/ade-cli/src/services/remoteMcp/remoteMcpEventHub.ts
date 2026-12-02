@@ -1,27 +1,40 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { AgentChatEventEnvelope, AgentChatIdentity } from "../../../../desktop/src/shared/types/chat";
+import {
+  readSpawnCompletedNotice,
+  USER_NOTIFIED_NOTICE_STATUS,
+  type AgentChatEventEnvelope,
+  type AgentChatIdentity,
+  type AgentChatSpawnCompletion,
+} from "../../../../desktop/src/shared/types/chat";
 import type { PrChecksStatus, PrEventPayload, PrReviewStatus, PrState, PrSummary } from "../../../../desktop/src/shared/types/prs";
 import type { TrackedCliTurnEndedEvent } from "../../../../desktop/src/main/services/pty/cliTurnSignals";
 import { readPendingInputRequest } from "../../../../desktop/src/shared/pendingInputRequest";
 import { redactOutgoingChatText } from "../../../../desktop/src/main/utils/redaction";
+import { isQuietEndingTool, mcpTurnTriggerOf, type McpTurnTrigger } from "./remoteMcpEventSignals";
 
 /**
  * The turning points of this machine's chats and PRs, for ADE MCP Events
- * (SEP-3415): a turn ended, a chat waits on an answer, a chat was deleted,
- * a PR changed. Apps poll them or get them by webhook (remoteMcpEvents.ts).
+ * (SEP-3415): a turn ended (and who started it), a chat waits on an answer,
+ * a chat it started or a background job finished, it notified the person, it
+ * filed proof, it paused at a usage limit, a chat was deleted, a PR changed. Apps poll them,
+ * follow them or get them by webhook (remoteMcpEvents.ts, remoteMcpFollow.ts).
  *
  * One per process, like the ADE MCP service: every project runtime in the
  * brain feeds it. It keeps the newest 1,000 in memory only, so a brain
  * restart starts it empty, and a cursor from before then reads as a gap.
  *
  * Recording is a few field reads on the few chat events that matter. Names,
- * titles and final replies are read only when an app asks (`McpChatSource`).
+ * titles, final replies and summaries are read only when an app asks (`McpChatSource`).
  */
 
 export const MCP_EVENT_NAMES = [
   "chat.turn_ended",
   "chat.needs_input",
   "chat.input_resolved",
+  "chat.child_finished",
+  "chat.notified",
+  "chat.proof",
+  "chat.usage_limit",
   "chat.deleted",
   "pr.changed",
 ] as const;
@@ -42,6 +55,12 @@ export type McpHubEntry = {
   turnStartedAt: number | null;
   /** For a turn end: when the chat's next turn began, so its reply is one written before that. */
   nextTurnStartedAt: number | null;
+  /**
+   * For a completed turn end: quiet when it also wrote no reply. Set when the
+   * CTO ended the turn with noReply or a reaction, or a schedule or DAEX
+   * started it. Followers skip a quiet turn unless they ask for it.
+   */
+  quietIfNoReply?: true;
   data: Record<string, unknown>;
 };
 
@@ -63,6 +82,12 @@ export type McpChatSource = {
 };
 
 export const MCP_HUB_RING_MAX = 1_000;
+/**
+ * A turn end that is quiet when it wrote no reply is read this long after the
+ * turn at the earliest, so a reply still on its way to the file is not taken
+ * for none.
+ */
+export const QUIET_SETTLE_MS = 1_500;
 const MAX_TEXT_CHARS = 500;
 /** Sessions whose last ended turn is remembered, so a turn reported twice (status, then done) counts once. */
 const MAX_TRACKED_SESSIONS = 2_000;
@@ -95,6 +120,17 @@ type HeldEnd = { projectId: string; outcome: "completed" | "failed" | "interrupt
 const heldEnds = new Map<string, HeldEnd>();
 /** What each deleted chat was: its earlier events are still read after its summary is gone. */
 const deletedChats = new Map<string, McpChatIdentity>();
+/** Who started each running turn; a null trigger is not known yet. */
+const runningTriggers = new Map<string, { turnId: string | null; trigger: McpTurnTrigger | null }>();
+/** The newest message that has not started a turn yet: the next turn's trigger. */
+const pendingTriggers = new Map<string, { turnId: string | null; trigger: McpTurnTrigger }>();
+/** Running turns the CTO ended on purpose with no reply (`noReply`, or a reaction other than 👀). */
+const quietEndings = new Set<string>();
+/** Each child report told, by parent, child and child turn, so a report and its notice count once. */
+const childReports = new Map<string, number>();
+const CHILD_REPORT_REPEAT_MS = 10_000;
+/** Whether each chat is paused at a usage limit, as its last `usageLimitResume` patch said. */
+const usageLimited = new Map<string, boolean>();
 type PrField = "state" | "checks" | "review";
 /** The poll (its `polledAt`) that last sent notifications for each PR, and the fields they told, so a change is not told twice. */
 const prNotifiedPolls = new Map<string, { polledAt: string; fields: Set<PrField> }>();
@@ -179,13 +215,22 @@ const turnEnded = (
   turnErrors.delete(sessionId);
   const turnStartedAt = turnStarts.get(sessionId) ?? null;
   turnStarts.delete(sessionId);
+  const trigger = runningTriggers.get(sessionId)?.trigger ?? null;
+  runningTriggers.delete(sessionId);
+  const quietEnding = quietEndings.delete(sessionId);
   const entry = push({
     name: "chat.turn_ended",
     projectId,
     sessionId,
     turnId,
     turnStartedAt,
-    data: { outcome, ...(error ? { error } : {}), ...(outcome === "failed" && httpStatus ? { httpStatus } : {}) },
+    ...(outcome === "completed" && (quietEnding || trigger === "schedule" || trigger === "daex") ? { quietIfNoReply: true as const } : {}),
+    data: {
+      outcome,
+      ...(trigger ? { trigger } : {}),
+      ...(error ? { error } : {}),
+      ...(outcome === "failed" && httpStatus ? { httpStatus } : {}),
+    },
   });
   remember(endedTurns, sessionId, { turnId, at, entry });
 };
@@ -199,10 +244,130 @@ const releaseHeldEnd = (sessionId: string): void => {
   turnEnded(held.projectId, sessionId, held.outcome, held.turnId, held.statusMessage, null);
 };
 
-/** One chat event from a project runtime; only turn ends, cards and errors count. */
+/** A child chat's report to the chat that started it, told once even when a wake and a notice both carry it. */
+function childFinished(projectId: string, sessionId: string, turnId: string | null, child: {
+  childSessionId: string | null;
+  childTitle: string | null;
+  childTurnId: string | null;
+  status: AgentChatSpawnCompletion["status"] | null;
+  spawnKind: AgentChatSpawnCompletion["spawnKind"] | null;
+  childMachineName: string | null;
+  summary?: string | null;
+}): void {
+  const key = `${sessionId}\n${child.childSessionId ?? child.childTitle ?? ""}\n${child.childTurnId ?? ""}`;
+  const at = Date.now();
+  const told = childReports.get(key);
+  // With the child's turn id a report is one; without it, a repeat a moment later is the same one.
+  if (told !== undefined && (child.childTurnId || at - told < CHILD_REPORT_REPEAT_MS)) return;
+  remember(childReports, key, at);
+  const summary = cleanText(child.summary);
+  push({
+    name: "chat.child_finished",
+    projectId,
+    sessionId,
+    turnId,
+    data: {
+      kind: "chat",
+      childSessionId: child.childSessionId,
+      childTitle: cleanText(child.childTitle),
+      status: child.status ?? "completed",
+      ...(child.spawnKind ? { spawnKind: child.spawnKind } : {}),
+      ...(child.childMachineName ? { childMachineName: child.childMachineName } : {}),
+      ...(summary ? { childSummary: summary } : {}),
+    },
+  });
+}
+
+/**
+ * The events beside a turn's own life: who sent the message that starts a
+ * turn, a CTO turn ended on purpose with no reply, a child's report, a
+ * background job that ended, a notice to the person, a usage limit. A few
+ * field reads; none of these releases a held turn end.
+ */
+function noteSideEvent(projectId: string, envelope: AgentChatEventEnvelope): void {
+  const event = envelope.event;
+  const sessionId = envelope.sessionId;
+  const turnId = ("turnId" in event && typeof event.turnId === "string" && event.turnId.trim()) || null;
+  if (event.type === "user_message") {
+    const metadata = event.metadata ?? null;
+    // A steer joins the turn that runs; it never names who started it. One
+    // queued and delivered as its own turn does; a delivered row of the turn
+    // already running is a mid-turn command (Codex's `!` shell).
+    const running = turnStarts.has(sessionId) ? runningTriggers.get(sessionId) : undefined;
+    const ofRunningTurn = turnId !== null && running?.turnId === turnId;
+    if (!event.steerId || (event.deliveryState === "delivered" && !ofRunningTurn)) {
+      const trigger = mcpTurnTriggerOf(metadata);
+      // The message a turn starts with may come just after the turn's start.
+      if (running && (running.trigger === null || (turnId !== null && running.turnId === turnId))) running.trigger = trigger;
+      else remember(pendingTriggers, sessionId, { turnId, trigger });
+    }
+    const completion = metadata?.spawnCompletion;
+    if (completion && typeof completion === "object" && typeof completion.childSessionId === "string") {
+      childFinished(projectId, sessionId, turnId, {
+        childSessionId: completion.childSessionId.trim() || null,
+        childTitle: completion.childTitle ?? null,
+        childTurnId: completion.childTurnId?.trim() || null,
+        status: completion.status ?? null,
+        spawnKind: completion.spawnKind ?? null,
+        childMachineName: completion.childMachineName?.trim() || null,
+        summary: completion.summary ?? null,
+      });
+    }
+    const reason = metadata?.hostContinuation?.reason;
+    if (reason === "background_work_ended" || reason === "background_work_lost") {
+      push({
+        name: "chat.child_finished",
+        projectId,
+        sessionId,
+        turnId,
+        data: { kind: "background_job", status: reason === "background_work_ended" ? "completed" : "lost" },
+      });
+    }
+  } else if (event.type === "tool_call" || event.type === "user_message_reaction") {
+    // 👀 promises an answer; any other reaction, or noReply, is the whole answer.
+    const quiet = event.type === "tool_call" ? isQuietEndingTool(event.tool) : event.emoji !== "👀";
+    if (quiet && turnStarts.has(sessionId) && quietEndings.size < MAX_TRACKED_SESSIONS) quietEndings.add(sessionId);
+  } else if (event.type === "system_notice") {
+    const spawn = readSpawnCompletedNotice(event);
+    if (spawn) {
+      childFinished(projectId, sessionId, turnId, {
+        ...spawn,
+        summary: event.detail && typeof event.detail === "object" ? event.detail.spawnCompletion?.summary ?? null : null,
+      });
+    } else if (event.status === USER_NOTIFIED_NOTICE_STATUS) {
+      const title = cleanText(event.message.replace(/^Notified you:\s*/i, ""));
+      const body = typeof event.detail === "string" ? cleanText(event.detail) : null;
+      push({ name: "chat.notified", projectId, sessionId, turnId, data: { ...(title ? { notice: title } : {}), ...(body ? { body } : {}) } });
+    }
+  } else if (event.type === "session_meta_updated" && "usageLimitResume" in event) {
+    const limit = event.usageLimitResume ?? null;
+    const was = usageLimited.get(sessionId);
+    remember(usageLimited, sessionId, limit !== null);
+    // A limit that began, or one this hub saw begin that is over. A patch while it lasts is not news.
+    if (limit && was !== true) {
+      push({
+        name: "chat.usage_limit",
+        projectId,
+        sessionId,
+        turnId: limit.turnId ?? null,
+        data: { state: "paused", provider: limit.provider, resetAt: limit.resetAt, resumesAt: limit.fireAt, autoResume: limit.state === "armed" || limit.state === "resuming" },
+      });
+    } else if (!limit && was === true) {
+      push({ name: "chat.usage_limit", projectId, sessionId, turnId: null, data: { state: "resumed" } });
+    }
+  }
+}
+
+const SIDE_EVENT_TYPES = new Set(["user_message", "tool_call", "user_message_reaction", "system_notice", "session_meta_updated"]);
+
+/** One chat event from a project runtime; only turn ends, cards, errors and the side events above count. */
 export function noteChatEventForMcp(projectId: string, envelope: AgentChatEventEnvelope): void {
   const event = envelope.event;
   const type = event.type;
+  if (SIDE_EVENT_TYPES.has(type)) {
+    noteSideEvent(projectId, envelope);
+    return;
+  }
   if (type !== "status" && type !== "done" && type !== "error" && type !== "approval_request" && type !== "pending_input_resolved") return;
   const sessionId = envelope.sessionId;
   const turnId = ("turnId" in event && typeof event.turnId === "string" && event.turnId.trim()) || null;
@@ -216,6 +381,12 @@ export function noteChatEventForMcp(projectId: string, envelope: AgentChatEventE
       turnErrors.delete(sessionId);
       endedTurns.delete(sessionId);
       remember(turnStarts, sessionId, startedAt);
+      // The message that started it, when it came first and names no other turn.
+      const pending = pendingTriggers.get(sessionId);
+      pendingTriggers.delete(sessionId);
+      const trigger = pending && (!pending.turnId || !turnId || pending.turnId === turnId) ? pending.trigger : null;
+      remember(runningTriggers, sessionId, { turnId, trigger });
+      quietEndings.delete(sessionId);
       return;
     }
     const statusMessage = cleanText(event.message);
@@ -283,16 +454,25 @@ export function noteCliTurnEndedForMcp(projectId: string, event: TrackedCliTurnE
     projectId,
     sessionId: event.sessionId,
     turnId: null,
-    data: { outcome: event.outcome === "failed" ? "failed" : "completed", ...surface },
+    data: {
+      outcome: event.outcome === "failed" ? "failed" : event.outcome === "interrupted" ? "interrupted" : "completed",
+      ...surface,
+    },
   });
 }
 
 /** `chat`: the deleted chat's name, lane and parent, read before its files went; nothing can read them after. */
 export function noteChatDeletedForMcp(projectId: string, sessionId: string, chat: McpChatIdentity): void {
   releaseHeldEnd(sessionId);
+  // Proof the chat filed just before is told before its deletion.
+  releaseProofBurst(sessionId);
   turnErrors.delete(sessionId);
   endedTurns.delete(sessionId);
   turnStarts.delete(sessionId);
+  runningTriggers.delete(sessionId);
+  pendingTriggers.delete(sessionId);
+  quietEndings.delete(sessionId);
+  usageLimited.delete(sessionId);
   const known: McpChatIdentity = {
     title: chat.title?.trim() || null,
     laneId: chat.laneId?.trim() || null,
@@ -305,6 +485,87 @@ export function noteChatDeletedForMcp(projectId: string, sessionId: string, chat
 /** A deleted chat's name, lane and parent, while the hub still remembers it. */
 export function mcpDeletedChat(sessionId: string): McpChatIdentity | null {
   return deletedChats.get(sessionId) ?? null;
+}
+
+/** An artifact as the proof broker filed it; only these fields are read. */
+export type McpFiledArtifact = {
+  id: string;
+  kind: string;
+  title: string | null;
+  description: string | null;
+  metadata: Record<string, unknown> | null;
+  links: ReadonlyArray<{ ownerKind: string; ownerId: string }>;
+};
+
+type ProofItem = { artifactId: string; kind: "image" | "video"; caption: string | null; turnId: string | null };
+/** Proof filed by one chat close together waits this long for the rest of the burst. */
+const PROOF_BURST_WAIT_MS = 2_000;
+/** A burst that keeps coming is told at least this often. */
+const PROOF_BURST_MAX_HOLD_MS = 10_000;
+/** The most `chat.proof` events one burst gives; the last one counts the rest (`more`). */
+const PROOF_EVENTS_PER_BURST = 3;
+const MAX_CAPTION_CHARS = 200;
+/** Each chat's proof waiting for its burst to end. */
+const proofBursts = new Map<string, { projectId: string; items: ProofItem[]; firstAt: number; timer: ReturnType<typeof setTimeout> }>();
+/** Artifacts already told, so a second report of one filing is not a second event. */
+const toldArtifacts = new Map<string, true>();
+
+/** The broker's default title for a kind ("screenshot", "video recording"): no caption. */
+const defaultArtifactTitle = (kind: string): string => kind.replace(/_/g, " ");
+
+/** Tells one chat's waiting proof: videos first, at most a few events, the last counting the rest. */
+function releaseProofBurst(sessionId: string): void {
+  const burst = proofBursts.get(sessionId);
+  if (!burst) return;
+  clearTimeout(burst.timer);
+  proofBursts.delete(sessionId);
+  const items = [...burst.items.filter((item) => item.kind === "video"), ...burst.items.filter((item) => item.kind === "image")];
+  const told = items.slice(0, PROOF_EVENTS_PER_BURST);
+  told.forEach((item, index) => {
+    const more = index === told.length - 1 ? items.length - told.length : 0;
+    push({
+      name: "chat.proof",
+      projectId: burst.projectId,
+      sessionId,
+      turnId: item.turnId,
+      data: {
+        kind: item.kind,
+        artifactId: item.artifactId,
+        ...(item.caption ? { caption: item.caption } : {}),
+        ...(more > 0 ? { more } : {}),
+      },
+    });
+  });
+}
+
+/**
+ * A picture or video filed as proof in a chat (the proof broker's
+ * `artifact-ingested`). Only screenshots and video recordings with a chat
+ * owner count; scene stills, traces and logs do not. Proof one chat files
+ * close together (a capture loop, several files in one attach) is told as
+ * one burst: it waits 2 s after the last item (10 s at most), then gives at
+ * most 3 events, videos first, the last with `more` for the rest. The event
+ * names the kind, the caption (secrets removed) and the artifact id: never
+ * bytes or a path.
+ */
+export function noteChatProofForMcp(projectId: string, artifact: McpFiledArtifact): void {
+  const kind = artifact.kind === "video_recording" ? "video" : artifact.kind === "screenshot" ? "image" : null;
+  if (!kind || artifact.metadata?.kind === "scene_still" || toldArtifacts.has(artifact.id)) return;
+  const sessionId = artifact.links.find((link) => link.ownerKind === "chat_session")?.ownerId?.trim();
+  if (!sessionId) return;
+  remember(toldArtifacts, artifact.id, true);
+  const title = artifact.title?.trim() && artifact.title.trim() !== defaultArtifactTitle(artifact.kind) ? artifact.title : artifact.description;
+  const caption = cleanText(title);
+  const turnId = typeof artifact.metadata?.turnId === "string" ? artifact.metadata.turnId.trim() || null : null;
+  const item: ProofItem = { artifactId: artifact.id, kind, caption: caption ? clip(caption, MAX_CAPTION_CHARS) : null, turnId };
+  const at = Date.now();
+  const burst = proofBursts.get(sessionId);
+  if (burst) clearTimeout(burst.timer);
+  const firstAt = burst?.firstAt ?? at;
+  const timer = setTimeout(() => releaseProofBurst(sessionId), Math.max(0, Math.min(PROOF_BURST_WAIT_MS, firstAt + PROOF_BURST_MAX_HOLD_MS - at)));
+  timer.unref?.();
+  proofBursts.set(sessionId, { projectId, items: [...(burst?.items ?? []), item], firstAt, timer });
+  if (proofBursts.size > MAX_TRACKED_SESSIONS) releaseProofBurst(proofBursts.keys().next().value!);
 }
 
 /** A PR event from a project runtime: each PR notification counts, of any kind. */

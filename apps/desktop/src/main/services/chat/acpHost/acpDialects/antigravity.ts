@@ -27,7 +27,25 @@
  * ## Verified (2026-11-11, agy 1.5.6, Windows x64; re-checked 2026-11-28 on 1.5.19)
  *
  * `fixtures/antigravity.initialize.json` holds the captured `initialize`
- * (1.5.19; the same as 1.5.6 apart from the version).
+ * (1.5.20, 2026-11-29; the same as 1.5.6 and 1.5.19 apart from the version).
+ *
+ * 1.5.20 (checked 2026-11-29 without a sign-in: `initialize`, `--help`, and
+ * `session/resume` and `session/load` of an unknown id): `session/load` and
+ * `session/resume` refuse a session another app saved (the Antigravity
+ * desktop app, a different `--app-data-dir`) with -32002 "Session not found:
+ * … belongs to another app (app data dir …)". DAEX never passes
+ * `--app-data-dir`, so the sessions its chats open are the CLI's own and
+ * resume as before. A resume of a session agy cannot read (gone, or never
+ * saved) is -32603 "Failed to read session …; retry, or load it with
+ * session/load" (1.5.19 too); `acpSession.ts` then tries `session/load`,
+ * whose -32002 or -32603, or agy exiting during it, opens a new session
+ * (on a fresh process after an exit) with the earlier turns summarized; the
+ * last two only because this dialect sets `loadFailureOpensNewSession`. New:
+ * `agy conversations compact` dedupes idle conversations' repeated turn
+ * metadata and keeps the originals in `conversations_precompact/`. The
+ * session log reader reads only `steps` and `trajectory_metadata_blob`; a
+ * compacted log is not verified yet (copies of real logs had nothing to
+ * reclaim).
  *
  * 1. ACP v1. `authMethods`: oauth-personal, oauth-business, gemini-api-key,
  *    agent-platform. `authenticate` opens the OS browser by itself and waits
@@ -37,7 +55,8 @@
  *    With `session/close`, chats in one lane share one process.
  * 3. No `mcpCapabilities`: MCP servers reach it over stdio only (1.5.19: a
  *    stdio server's tool ran; output over about 10 KB is cut to a note that
- *    names the file holding all of it).
+ *    names the file holding all of it). DAEX's web servers go in the lane's
+ *    `.agents/mcp_config.json` instead (`mcp/antigravityWorkspaceMcp.ts`).
  * 4. Session modes `default`, `accept-edits`, `plan`, and `auto` (1.5.4+,
  *    not for Gemini Enterprise accounts). There is no full-access mode: a
  *    Full access chat runs in `default` and ADE answers each request. A new
@@ -73,8 +92,8 @@
  *     to a result streams in that turn. Work after a turn (a daemon task
  *     waking the agent) comes over ACP as it happens (1.5.10). A subagent's
  *     own steps never reach ACP, only its tool calls that need approval, on
- *     the parent's session; subagent cards come from the logs
- *     (`antigravityChildWork.ts`).
+ *     the parent's session; subagent cards and their transcripts come from
+ *     the logs (`antigravityChildWork.ts`, `antigravitySubagentTranscript.ts`).
  */
 
 import {
@@ -103,6 +122,7 @@ import { allocateAcpScratchDir } from "../acpScratchDirs";
 import { watchAntigravityTurnOutcome } from "./antigravityTurnOutcome";
 import { normalizeAntigravitySessionUpdate } from "./antigravitySessionUpdates";
 import { createAntigravityBackgroundWork } from "./antigravityChildWork";
+import { antigravityStoredSubagentTranscript } from "./antigravitySubagentTranscript";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../../../ai/antigravityAuth";
 import type { AntigravityAuthMethod } from "../../../../../shared/types/config";
 
@@ -146,6 +166,64 @@ const antigravityUsage: AcpUsageBehavior = ({ usageUpdate, promptUsage }) => {
   const cached = (promptUsage.cachedReadTokens ?? 0) + (promptUsage.cachedWriteTokens ?? 0);
   return readAcpPromptUsage({ ...promptUsage, inputTokens: input + cached });
 };
+
+/**
+ * How agy says a `/goal` ended. Its goal prompt (1.5.20 binary) tells the
+ * model: "Once complete, include <!-- GOAL_COMPLETE --> in your response. If
+ * the user explicitly asked to stop or cancel this goal, include
+ * <!-- GOAL_CANCELLED --> in your response to cancel the goal", and a stop
+ * hook keeps the turn going until one appears. The reply text reaches DAEX
+ * over ACP, so the last marker in a turn's reply is agy's own goal status.
+ * Null when the text carries neither.
+ */
+export function antigravityGoalOutcome(text: string | null | undefined): "reached" | "cancelled" | null {
+  if (!text) return null;
+  let outcome: "reached" | "cancelled" | null = null;
+  for (const match of text.matchAll(ANTIGRAVITY_GOAL_MARKER)) {
+    outcome = match[1] === "COMPLETE" ? "reached" : "cancelled";
+  }
+  return outcome;
+}
+
+const ANTIGRAVITY_GOAL_MARKER = /[ \t]*<!--\s*GOAL_(COMPLETE|CANCELLED)\s*-->[ \t]*/g;
+const ANTIGRAVITY_GOAL_MARKER_FORMS = ["<!--GOAL_COMPLETE-->", "<!--GOAL_CANCELLED-->"] as const;
+
+/**
+ * One streamed reply chunk with agy's goal markers taken out: the markers are
+ * agy's bookkeeping, not words for the person. `carry` is the end of the
+ * chunks so far that may be the start of a marker split across chunks; it is
+ * held and joined to the next chunk (shown as is when no chunk follows).
+ * `outcome` is the last marker found, as `antigravityGoalOutcome` reads it.
+ */
+export function takeAntigravityGoalMarkers(
+  carry: string,
+  text: string,
+): { text: string; carry: string; outcome: "reached" | "cancelled" | null } {
+  let outcome: "reached" | "cancelled" | null = null;
+  let shown = `${carry}${text}`.replace(ANTIGRAVITY_GOAL_MARKER, (_match, kind: string) => {
+    outcome = kind === "COMPLETE" ? "reached" : "cancelled";
+    return "";
+  });
+  let nextCarry = "";
+  const open = shown.lastIndexOf("<");
+  if (open >= 0 && shown.length - open <= 48) {
+    const tail = shown.slice(open);
+    const squeezed = tail.replace(/\s+/g, "");
+    if (ANTIGRAVITY_GOAL_MARKER_FORMS.some((form) => form !== squeezed && form.startsWith(squeezed))) {
+      nextCarry = tail;
+      shown = shown.slice(0, open);
+    }
+  }
+  return { text: shown, carry: nextCarry, outcome };
+}
+
+/**
+ * What asks agy to drop its goal. agy's `/goal` has no clear form (a `/goal
+ * clear` would set the goal "clear"); its docs say to ask the agent to stop
+ * ("Stop the current goal. I'll take it from here."), and the agent then
+ * answers with `<!-- GOAL_CANCELLED -->`.
+ */
+export const ANTIGRAVITY_GOAL_STOP_MESSAGE = "Stop the current goal. I'll take it from here.";
 
 /** The flags every `agy acp` launch takes. */
 export const ANTIGRAVITY_ACP_ARGS: readonly string[] = ["acp", "--disable-telemetry"];
@@ -238,8 +316,14 @@ const readAntigravityAccount: AcpAccountReader = ({ env, sessionMeta }) => {
 /**
  * `ask_question` arguments (verified 1.5.6): `{ questions: [{ question,
  * options: string[], is_multi_select }] }`. The agent marks its pick with a
- * "(Recommended) " prefix on the option.
+ * "(Recommended) " prefix on the option. Every question is kept, in the
+ * array's order: the answer is the next message, and a question left off the
+ * card would go unanswered with no sign it was asked. Only a runaway payload
+ * is cut, at `ASK_QUESTION_LIMIT`, far past any real ask. A multi-select's own
+ * answer ("Other") is the card's free text on the same step.
  */
+const ASK_QUESTION_LIMIT = 50;
+
 function antigravityAskQuestions(toolName: string, args: unknown): AcpAsyncQuestion[] | null {
   if (toolName !== "ask_question" || !args || typeof args !== "object") return null;
   const raw = (args as Record<string, unknown>).questions;
@@ -259,7 +343,7 @@ function antigravityAskQuestions(toolName: string, args: unknown): AcpAsyncQuest
     });
     return [{ question: question.slice(0, 2_000), options: options.slice(0, 20), multiSelect: record.is_multi_select === true }];
   });
-  return questions.length ? questions.slice(0, 8) : null;
+  return questions.length ? questions.slice(0, ASK_QUESTION_LIMIT) : null;
 }
 
 export const antigravityDialect = defineAcpDialect({
@@ -299,10 +383,46 @@ export const antigravityDialect = defineAcpDialect({
   // A PDF sent as a resource (link or blob) never reaches the model; its
   // `read_file` reads one from a path (verified with a PDF, 1.5.6).
   readsBinaryAttachments: true,
+  // A session agy cannot read fails every `session/load` with -32603, and one
+  // that takes agy down does so on every try: either opens a new session.
+  loadFailureOpensNewSession: true,
   // `ask_question` ends the turn; the answer is the next message.
   asyncQuestions: antigravityAskQuestions,
   // Subagent cards, read from agy's session logs (antigravityChildWork.ts).
   backgroundWork: createAntigravityBackgroundWork,
+  // A child's thinking, replies and tools, from its own log (antigravitySubagentTranscript.ts).
+  storedSubagentTranscript: antigravityStoredSubagentTranscript,
+  // A message typed during a turn steers it: agy's 1.5.0 release added
+  // "steering a running turn by sending another prompt" to `agy acp`, and
+  // 1.5.20 refuses that second prompt only while the running one waits on
+  // an answer ("the running prompt is waiting for a permission or question
+  // answer; answer it or send session/cancel, then send this prompt
+  // again"). It advertises nothing for it at `initialize`, so it is always
+  // offered; a refusal stages the message for after the turn and stops the
+  // tries for the session (`AcpSession.sendMidTurn`). Checked live on
+  // 1.5.20: the steer takes the turn over, so the running prompt answers
+  // `end_turn` at once and the steer's answer ends the turn (`followSteers`).
+  midTurnMessage: {
+    style: "prompt",
+    advertised: () => true,
+  },
+  // DAEX's bundled skills as agy workspace skills. agy scans
+  // `<folder>/.agents/skills` in "the folder where you start `agy`, plus any
+  // folder that you add with `--add-dir` or `/add-dir`", walking up to the
+  // folder's repository root (antigravity.google/docs/customization-discovery);
+  // `agy acp` takes such folders as `session/new` `additionalDirectories`
+  // (advertised in `sessionCapabilities`). The folder is the lane's skill
+  // shim (`cursorAgentSkillShim.ts`), and agy lists its skills in the ACP `/`
+  // menu, so `/daex-*` runs as agy's own skill. Sent on `session/new` only,
+  // as for Kimi; whether a resumed conversation keeps the folder is not
+  // checked. 1.5.20 also logs "Backend already running with other MCP servers
+  // or project directories; this session's are not added to its
+  // configuration", so a chat that joins a lane process started without the
+  // folder (a personal chat first) may not get it. Not yet checked live.
+  nativeSkillDirs: {
+    mechanism: "antigravity-additional-directories",
+    params: (dirs) => ({ additionalDirectories: [...dirs] }),
+  },
 
   cancelStyle: "notification",
   // The recorded method is read at spawn, so two chats share a process only
@@ -337,7 +457,7 @@ export const antigravityDialect = defineAcpDialect({
   },
 
   degradationNotes: [
-    "Antigravity cannot rewind or edit earlier turns; continue with a follow-up or start a new chat.",
+    "Antigravity cannot rewind or edit earlier turns. Undo on a message restores the files only; Antigravity still remembers what came after it.",
   ],
 
   extensionNotifications: {},

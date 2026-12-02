@@ -48,6 +48,9 @@ struct SettingsMachine: Identifiable, Equatable {
 
   /// An ADE Cloud computer the phone is waking for this row.
   var isWaking = false
+  /// Not reachable because it is installing an update
+  /// (`syncMachineUpdatingVerdict`); nil for any other reason or any doubt.
+  var updating: SyncMachineUpdatingVerdict? = nil
 
   /// The row and page title: the computer, with the install shown apart.
   var title: String { computerName ?? name }
@@ -92,6 +95,7 @@ struct SettingsMachine: Identifiable, Equatable {
   /// The row's second line.
   var subtitle: String {
     if isWaking && !isLive { return "Waking up · a cloud computer can take a minute" }
+    if !isLive, let updating { return updating.statusLine }
     switch link {
     case .primary(let live, let connecting):
       if live { return detail ?? "Connected" }
@@ -115,6 +119,7 @@ struct SettingsMachine: Identifiable, Equatable {
 
   var subtitleIsProblem: Bool {
     if isWaking && !isLive { return false }
+    if !isLive && updating != nil { return false }
     switch link {
     case .primary(let live, let connecting): return !live && !connecting
     case .connected(let state, _):
@@ -268,14 +273,30 @@ func settingsMachines(
   }
 
   let waking = syncService.wakingCloudMachineKeys
+  let now = Date()
   return result
     .filter { $0.isConnectedSet || !hidden.isHidden(identity: $0.hiddenIdentity) }
     .map { machine in
       let key = machine.machineKey
         ?? nonEmptyTrimmed(machine.account?.deviceId).map(HiddenMachineStore.fleetKey(deviceId:))
-      guard let key, waking.contains(key) else { return machine }
       var copy = machine
-      copy.isWaking = true
+      if !machine.isLive {
+        let manuallyDisconnected = key == focusedKey
+          ? primaryDisconnectedByUser
+          : key.flatMap { fleet.machine(for: $0)?.isDisconnectedByUser } ?? false
+        copy.updating = syncMachineUpdatingVerdict(
+          machineKey: key,
+          account: machine.account,
+          connected: false,
+          currentVersion: machine.appVersion,
+          facts: machine.updateFacts,
+          manuallyDisconnected: manuallyDisconnected,
+          syncService: syncService,
+          fleet: fleet,
+          now: now
+        )
+      }
+      if let key, waking.contains(key) { copy.isWaking = true }
       return copy
     }
 }
@@ -527,29 +548,35 @@ final class SettingsMachineController: ObservableObject {
     }
   }
 
-  /// Drops the pairing and hides the machine on this phone.
+  /// "Unpair from this phone", for a paired machine with no account row:
+  /// drops the pairing and hides the machine on this phone only. Account
+  /// machines get the account-wide Forget instead (`forgetOnAccount`).
   func forget(_ machine: SettingsMachine) {
     guard let syncService else { return }
     syncService.forgetMachineOnThisPhone(
       machineKey: machine.machineKey,
       hiddenIdentity: machine.hiddenIdentity
     )
-    toast = ADEToastMessage(text: "\(machine.name) forgotten on this phone")
+    toast = ADEToastMessage(text: "Unpaired \(machine.name) from this phone")
     ADEHaptics.light()
   }
 
+  /// "Remove from account": the server signs that computer out of DAEX and
+  /// takes it off every device's list; this phone drops its pairing too.
   func removeFromAccount(_ machine: SettingsMachine) {
     guard let accountMachine = machine.account else { return }
-    run(machine, success: "\(machine.name) removed from your account") {
+    run(machine, success: AccountMachineActionCopy.removedToast(machine.name)) {
       do {
         try await AccountService.shared.removeMachineFromAccount(accountMachine)
       } catch {
+        ProductAnalytics.shared.captureMachineAction(.removedFromAccount, outcome: .failed)
         self.errors[machine.id] = SettingsMachineError(
           summary: "Couldn’t remove it from your account",
           message: error.localizedDescription
         )
         return false
       }
+      ProductAnalytics.shared.captureMachineAction(.removedFromAccount, outcome: .completed)
       self.syncService?.forgetMachineOnThisPhone(
         machineKey: machine.machineKey,
         hiddenIdentity: machine.hiddenIdentity
@@ -579,6 +606,58 @@ final class SettingsMachineController: ObservableObject {
         hiddenIdentity: machine.hiddenIdentity
       )
       return true
+    }
+  }
+
+  /// "Forget": the machine leaves the machine list on every device and stays
+  /// signed in. This phone drops its pairing without hiding it, so "Show
+  /// again" brings it back here too.
+  func forgetOnAccount(_ machine: SettingsMachine) {
+    guard let accountMachine = machine.account else { return }
+    run(machine, success: AccountMachineActionCopy.forgottenToast(machine.name)) {
+      do {
+        try await AccountService.shared.forgetMachineOnAccount(accountMachine)
+      } catch {
+        ProductAnalytics.shared.captureMachineAction(.forgotten, outcome: .failed)
+        self.errors[machine.id] = SettingsMachineError(
+          summary: "Couldn’t forget it",
+          message: error.localizedDescription
+        )
+        return false
+      }
+      ProductAnalytics.shared.captureMachineAction(.forgotten, outcome: .completed)
+      self.syncService?.forgetMachineOnThisPhone(
+        machineKey: machine.machineKey,
+        hiddenIdentity: machine.hiddenIdentity,
+        hide: false
+      )
+      return true
+    }
+  }
+
+  /// Forgotten machines with a "Show again" in flight.
+  @Published var showingAgainKeys: Set<String> = []
+
+  /// "Show again" for a forgotten machine: the account lists it once more.
+  func showAgain(_ forgotten: AccountForgottenMachine) {
+    guard !showingAgainKeys.contains(forgotten.machineKey) else { return }
+    showingAgainKeys.insert(forgotten.machineKey)
+    Task { @MainActor in
+      defer { showingAgainKeys.remove(forgotten.machineKey) }
+      do {
+        try await AccountService.shared.showForgottenMachine(forgotten)
+        ProductAnalytics.shared.captureMachineAction(.shownAgain, outcome: .completed)
+        ADEHaptics.success()
+        toast = ADEToastMessage(text: AccountMachineActionCopy.shownAgainToast(forgotten.name))
+      } catch {
+        ProductAnalytics.shared.captureMachineAction(.shownAgain, outcome: .failed)
+        ADEHaptics.error()
+        toast = ADEToastMessage(
+          text: "Couldn’t show \(forgotten.displayName) again",
+          kind: .failure,
+          detail: error.localizedDescription
+        )
+      }
     }
   }
 
@@ -669,6 +748,9 @@ struct SettingsMachineSections: View {
           }
         }
       }
+      if !account.forgottenMachines.isEmpty {
+        SettingsForgottenMachinesSection(controller: controller, forgotten: account.forgottenMachines)
+      }
       SettingsCloudMachineRow()
     }
     .task { await account.loadMachines() }
@@ -710,6 +792,48 @@ struct SettingsMachineSections: View {
     .buttonBorderShape(.capsule)
     .controlSize(.small)
     .accessibilityLabel("Add machine")
+  }
+}
+
+/// "Forgotten computers (n)": machines someone chose Forget for, on any
+/// device. They are still signed in; "Show again" lists one once more.
+/// Collapsed until opened, so the list leads with machines in use.
+struct SettingsForgottenMachinesSection: View {
+  @ObservedObject var controller: SettingsMachineController
+  let forgotten: [AccountForgottenMachine]
+  @State private var expanded = false
+
+  var body: some View {
+    ADESettingsSection(
+      AccountMachineActionCopy.forgottenHeading(forgotten.count),
+      hint: expanded ? "Still signed in. Hidden from your machine list on every device." : nil,
+      symbol: "eye.slash",
+      tint: .slate,
+      trailing: {
+        Button(expanded ? "Hide" : "Show") { expanded.toggle() }
+          .buttonStyle(ADEKitButtonStyle())
+          .accessibilityLabel(expanded ? "Hide forgotten computers" : "Show forgotten computers")
+      }
+    ) {
+      if expanded {
+        ADESettingsRows {
+          ForEach(forgotten) { machine in
+            ADESettingsRow(
+              title: machine.displayName,
+              hint: "Forgotten \(machine.forgottenDate.formatted(date: .abbreviated, time: .omitted))",
+              symbol: "desktopcomputer"
+            ) {
+              if controller.showingAgainKeys.contains(machine.machineKey) {
+                ProgressView().controlSize(.small)
+              } else {
+                Button(AccountMachineActionCopy.showAgainLabel) { controller.showAgain(machine) }
+                  .buttonStyle(ADEKitButtonStyle())
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -870,6 +994,7 @@ struct SettingsMachinePage: View {
   @State private var confirmForget = false
   @State private var confirmRemove = false
   @State private var confirmWipe = false
+  @State private var confirmForgetOnAccount = false
 
   private var updateOrigin: String { "settings.machine:\(machineId)" }
 
@@ -894,6 +1019,7 @@ struct SettingsMachinePage: View {
             wipeFromAccount: machine.account.map { settingsMachineIsCloud($0, syncService: syncService) } != false
               ? nil
               : { confirmWipe = true },
+            forgetOnAccount: machine.account == nil ? nil : { confirmForgetOnAccount = true },
             accountsPage: settingsMachineCanManageAccounts(machine, fleet: fleet)
               ? { provider in
                 SettingsProviderAccountsPage(
@@ -903,25 +1029,36 @@ struct SettingsMachinePage: View {
                 )
               }
               : nil
-          )
+          ),
+          memoryFleetKey: machine.isPrimary ? (syncService.focusedMachineKey ?? machine.machineKey) : machine.machineKey
         )
-        .confirmationDialog("Forget \(machine.name) on this phone?", isPresented: $confirmForget, titleVisibility: .visible) {
-          Button("Forget on this phone", role: .destructive) {
+        .confirmationDialog("Unpair \(machine.name) from this phone?", isPresented: $confirmForget, titleVisibility: .visible) {
+          Button("Unpair", role: .destructive) {
             controller.forget(machine)
             dismiss()
           }
           Button("Cancel", role: .cancel) {}
         } message: {
-          Text("The phone drops its pairing and hides the machine. Your account keeps it; connect again from the account list or with a pairing code.")
+          Text("This phone drops its pairing and hides it here. Nothing changes on that computer or on your other devices. Pair it again with a pairing code to use it from this phone.")
         }
-        .confirmationDialog("Remove \(machine.name) from your account?", isPresented: $confirmRemove, titleVisibility: .visible) {
-          Button("Remove from account", role: .destructive) {
+        .confirmationDialog(AccountMachineActionCopy.removeConfirmTitle(machine.name), isPresented: $confirmRemove, titleVisibility: .visible) {
+          Button(AccountMachineActionCopy.removeConfirmLabel, role: .destructive) {
             controller.removeFromAccount(machine)
             dismiss()
           }
           Button("Cancel", role: .cancel) {}
         } message: {
-          Text("Every device on your account loses this machine. It can only rejoin when someone confirms it on that computer.")
+          Text(AccountMachineActionCopy.removeConfirmBody(machine.name, online: machine.online))
+        }
+        .confirmationDialog(AccountMachineActionCopy.forgetConfirmTitle(machine.name), isPresented: $confirmForgetOnAccount, titleVisibility: .visible) {
+          // Not destructive red: Forget hides the machine, it signs nothing out.
+          Button(AccountMachineActionCopy.forgetConfirmLabel) {
+            controller.forgetOnAccount(machine)
+            dismiss()
+          }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text(AccountMachineActionCopy.forgetConfirmBody(machine.name))
         }
         .confirmationDialog("Sign out and wipe \(machine.name)?", isPresented: $confirmWipe, titleVisibility: .visible) {
           Button("Sign out and wipe", role: .destructive) {
@@ -966,9 +1103,13 @@ struct SettingsMachinePageActions {
   var disconnect: () -> Void = {}
   var retry: () -> Void = {}
   var rename: (() -> Void)?
+  /// "Unpair from this phone": only for a paired machine with no account row.
   var forget: () -> Void = {}
+  /// "Remove from account…": signs the computer out of DAEX.
   var removeFromAccount: (() -> Void)?
   var wipeFromAccount: (() -> Void)?
+  /// "Forget…": hides it from the machine list on every device; it stays signed in.
+  var forgetOnAccount: (() -> Void)?
   /// The machine's AI accounts page; set only for a live machine that can
   /// answer account commands (see `settingsMachineCanManageAccounts`).
   var accountsPage: ((ProviderAccountProvider) -> SettingsProviderAccountsPage)?
@@ -997,6 +1138,8 @@ struct SettingsMachinePageContent: View {
   /// Where "Update & restart" asks from; nil leaves the ADE card off.
   var updateOrigin: String?
   var actions = SettingsMachinePageActions()
+  /// The fleet key the Memory section reads; nil leaves it off.
+  var memoryFleetKey: String?
   @State private var showsAllProjects = false
 
   /// Long project lists collapse to the first few and one "Show all" row.
@@ -1027,6 +1170,10 @@ struct SettingsMachinePageContent: View {
 
         if let updateOrigin, machine.isPaired {
           SettingsMachineUpdateSection(machine: machine, origin: updateOrigin)
+        }
+
+        if let memoryFleetKey, machine.isLive {
+          SettingsMachineMemorySection(fleetKey: memoryFleetKey, machineName: machine.title)
         }
 
         ADESettingsSection("Projects", hint: machine.projects.isEmpty ? nil : "\(machine.projects.count) open", symbol: "folder", tint: .blue) {
@@ -1073,13 +1220,19 @@ struct SettingsMachinePageContent: View {
           }
         }
 
-        if machine.isPaired || actions.removeFromAccount != nil {
+        // An account machine gets the two account actions; a pairing with no
+        // account row (the phone's own list is its only list) gets Unpair.
+        let unpairsLocally = machine.isPaired && machine.account == nil
+        if unpairsLocally || actions.removeFromAccount != nil || actions.forgetOnAccount != nil {
           ADESettingsRows {
-            if machine.isPaired {
-              ADESettingsActionRow(title: "Forget on this phone", destructive: true, action: actions.forget)
+            if let forgetOnAccount = actions.forgetOnAccount {
+              ADESettingsActionRow(title: AccountMachineActionCopy.forgetMenuLabel, action: forgetOnAccount)
             }
             if let removeFromAccount = actions.removeFromAccount {
-              ADESettingsActionRow(title: "Remove from account", destructive: true, action: removeFromAccount)
+              ADESettingsActionRow(title: AccountMachineActionCopy.removeMenuLabel, destructive: true, action: removeFromAccount)
+            }
+            if unpairsLocally {
+              ADESettingsActionRow(title: "Unpair from this phone…", destructive: true, action: actions.forget)
             }
             if let wipeFromAccount = actions.wipeFromAccount {
               ADESettingsActionRow(title: "Sign out and wipe…", destructive: true, action: wipeFromAccount)

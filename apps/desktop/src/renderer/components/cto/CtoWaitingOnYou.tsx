@@ -9,19 +9,23 @@ const COLLAPSED_ROWS = 3;
 /**
  * "Waiting on you": one line per chat the CTO started that needs the person,
  * at the foot of the CTO chat above the composer. The CTO sets each line
- * (`setNeed`); the host drops it once that chat moves. A row opens its chat.
+ * (`setNeed`); the host drops it once that chat moves. A row opens its chat;
+ * a chat on another machine says "on <machine>".
  */
 export function CtoWaitingOnYou({
   needs,
   error = null,
   onRetry,
   onOpen,
+  machineName,
 }: {
   needs: readonly CtoNeed[];
   /** The lines could not be read and none are known (the read's error): say so, with a retry. */
   error?: string | null;
   onRetry?: () => void;
   onOpen: (need: CtoNeed) => void;
+  /** The machine a need's chat runs on when it is not the CTO's, else null. */
+  machineName?: (need: CtoNeed) => string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (!needs.length && error) {
@@ -49,20 +53,24 @@ export function CtoWaitingOnYou({
         <span className="ade-cto-needs-count">{needs.length}</span>
       </header>
       <ul className="ade-cto-needs-list" data-expanded={expanded ? "true" : undefined}>
-        {shown.map((need) => (
-          <li key={need.childSessionId}>
-            <button
-              type="button"
-              className="ade-cto-needs-row"
-              title={`${need.line}\n${need.childTitle}`}
-              onClick={() => onOpen(need)}
-            >
-              <span className="ade-cto-needs-line">{need.line}</span>
-              <span className="ade-cto-needs-chat">{need.childTitle}</span>
-              <ArrowRight size={12} className="ade-cto-needs-go" aria-hidden />
-            </button>
-          </li>
-        ))}
+        {shown.map((need) => {
+          const machine = machineName?.(need) ?? null;
+          const chat = [need.childTitle, machine ? `on ${machine}` : null].filter(Boolean).join(" · ");
+          return (
+            <li key={need.childSessionId}>
+              <button
+                type="button"
+                className="ade-cto-needs-row"
+                title={`${need.line}\n${chat}`}
+                onClick={() => onOpen(need)}
+              >
+                <span className="ade-cto-needs-line">{need.line}</span>
+                <span className="ade-cto-needs-chat">{chat}</span>
+                <ArrowRight size={12} className="ade-cto-needs-go" aria-hidden />
+              </button>
+            </li>
+          );
+        })}
       </ul>
       {hidden > 0 ? (
         <button type="button" className="ade-cto-needs-more" onClick={() => setExpanded(true)}>

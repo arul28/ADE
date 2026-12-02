@@ -15,6 +15,9 @@
  *   for a `grok-4.5` request). The `session/prompt` result `_meta` repeats it.
  * - `subagent_spawned` / `subagent_finished` — the task tool's children, with
  *   `tokens_used`, `tool_calls`, and `duration_ms` on the finish.
+ * - `task_backgrounded` / `task_completed` — a command Grok moved to the
+ *   background, keyed by the `task_id` `_x.ai/task/kill` takes (read from the
+ *   1.0.92 binary, not captured; see `readGrokTaskBackgrounded`).
  * - `auto_compact_started` / `_completed` / `_failed` / `_cancelled` — Grok's
  *   own compaction, with `tokens_before` / `tokens_after` on completion.
  * - `model_changed` / `model_auto_switched` — the requested model moved.
@@ -249,6 +252,59 @@ function readSubagentUsage(update: Record<string, unknown>): AcpSubagentUsage {
   };
 }
 
+/**
+ * Grok 1.0.92's background tasks (a command moved to the background), read
+ * from the binary's `SessionUpdate` enum, not from a capture: `task_backgrounded
+ * { tool_call_id, task_id, command, cwd, output_file, monitor_description,
+ * background_reason }`, and `task_completed { task_id?, task_snapshot,
+ * will_wake }`, whose snapshot's fields were not seen. Grok also forwards the
+ * start as its own `x.ai/task_backgrounded` notification. Each field is read
+ * under both spellings; a payload with no task id maps to nothing.
+ */
+function grokTaskId(...records: Array<Record<string, unknown> | null>): string | undefined {
+  for (const record of records) {
+    const id = readTrimmedText(record?.task_id) ?? readTrimmedText(record?.taskId);
+    if (id) return id;
+  }
+  return undefined;
+}
+
+function readGrokTaskBackgrounded(update: Record<string, unknown>): AcpTelemetrySignal[] {
+  const taskId = grokTaskId(update);
+  if (!taskId) return [];
+  const toolCallId = readTrimmedText(update.tool_call_id) ?? readTrimmedText(update.toolCallId);
+  const command = readTrimmedText(update.monitor_description)
+    ?? readTrimmedText(update.monitorDescription)
+    ?? readTrimmedText(update.command);
+  return [{
+    kind: "background_task_started",
+    taskId,
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(command ? { command } : {}),
+  }];
+}
+
+function readGrokTaskCompleted(update: Record<string, unknown>): AcpTelemetrySignal[] {
+  const snapshot = asRecord(update.task_snapshot) ?? asRecord(update.taskSnapshot);
+  const taskId = grokTaskId(update, snapshot) ?? readTrimmedText(snapshot?.id);
+  if (!taskId) return [];
+  const exitCode = readFiniteNumber(snapshot?.exit_code) ?? readFiniteNumber(snapshot?.exitCode);
+  const rawStatus = readTrimmedText(snapshot?.status) ?? readTrimmedText(snapshot?.state) ?? readTrimmedText(update.status);
+  const status = rawStatus ? subagentStatus(rawStatus) : exitCode !== undefined && exitCode !== 0 ? "failed" : "completed";
+  const summary = readTrimmedText(snapshot?.summary) ?? readTrimmedText(snapshot?.output_preview);
+  return [{ kind: "background_task_finished", taskId, status, ...(summary ? { summary } : {}) }];
+}
+
+/** Reader for Grok's own `x.ai/task_backgrounded`, flat or wrapped like a session update. */
+export function readGrokTaskBackgroundedNotification(params: unknown): { sessionId: string | null; signals: AcpTelemetrySignal[] } {
+  const payload = asRecord(params);
+  const update = asRecord(payload?.update) ?? payload;
+  return { sessionId: extensionSessionId(params), signals: update ? readGrokTaskBackgrounded(update) : [] };
+}
+
+/** Grok's own background-task notification, bare (registered under both spellings). */
+export const GROK_TASK_BACKGROUNDED_METHOD = "x.ai/task_backgrounded";
+
 /** Map one Grok `update` payload to telemetry signals. Unknown kinds map to nothing. */
 export function readGrokUpdate(update: Record<string, unknown>): AcpTelemetrySignal[] {
   switch (update.sessionUpdate) {
@@ -288,6 +344,10 @@ export function readGrokUpdate(update: Record<string, unknown>): AcpTelemetrySig
         usage: readSubagentUsage(update),
       }];
     }
+    case "task_backgrounded":
+      return readGrokTaskBackgrounded(update);
+    case "task_completed":
+      return readGrokTaskCompleted(update);
     case "auto_compact_started": {
       const preTokens = readFiniteNumber(update.tokens_used);
       return [{ kind: "compaction", state: "started", ...(preTokens !== undefined ? { preTokens } : {}) }];

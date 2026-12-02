@@ -32,7 +32,10 @@ implemented (`/context → work → /quality`), before `/test`. It opens the PR 
 its first step so CI and the review bots run while it reviews, and it acts on
 their results before it finishes. This skill is correctness + maintainability
 only — docs, CLI, and mobile **parity** are
-owned by `/test`'s parity passes, so it does not touch them.
+owned by `/test`'s parity passes, so it does not touch them. One exception: a
+bug fix or a behavior change to a flow that desktop, the web client and the
+iPhone app all have is reviewed here on all three (**Shared-flow parity**
+below).
 
 Print a one-line phase status as you go (no banner). Update it after each phase:
 
@@ -196,6 +199,55 @@ additional checks apply:
   CI can prove contracts; installed Stable/Beta isolation, second-account pipe
   denial, clean-host restart, and GUI evidence remain explicit blockers until
   captured on the corresponding hosts.
+- Before you record any platform check (Windows, macOS, Linux, iPhone) as
+  unverified, external proof or waiting on the owner, list the account's
+  machines and devices (`daex machines list --projects --text`, `daex devices
+  --text`). If a suitable one is online, ask the person once (`daex chat ask`,
+  naming the machine and why) and capture the evidence there yourself with
+  `--machine` (skills **daex-cli-control-plane**, **daex-computer-use**). Leave
+  for the person only what needs their hands (a keypress no DAEX surface can
+  make, such as a global shortcut on a Mac; a permission or password prompt; a
+  clean-host install), as a short concrete list. This changes who captures
+  the evidence, never whether the gate blocks without it.
+
+### Shared-flow parity (desktop, web, iPhone)
+
+DAEX has three clients for the same flows: the desktop app, the web client
+(the desktop renderer, hosted) and the iPhone app (`apps/ios`, its own Swift
+code). A fix that reaches only one of them leaves the same bug live on the
+others. This happened: the iPhone app kept waiting on a slow DAEX Cloud start,
+dropped attached images from the setup page and ignored the picked permission
+mode, each after desktop was fixed or never had the bug.
+
+**When it applies.** The branch fixes a bug in, or changes the behavior of, a
+flow that more than one client has: starting a chat or a lane, the setup
+page, sending and queueing messages, model / effort / permission controls,
+DAEX Cloud computers (start, sleep, wake, size, price words), PRs, lanes,
+sign-ins, settings a phone also shows. When in doubt, it applies.
+
+**What to do.**
+
+1. For each such change, find the same flow on the other clients: search
+   `apps/ios/ADE` for the screen, the store and the request that do the same
+   job, and check whether the web client takes the changed path or its own
+   (`apps/desktop/src/renderer/webclient`).
+2. Read that client's code path to the end. Do not assume it shares the fix:
+   the iPhone app builds its own requests and draws its own screens.
+3. Record one row per change in the summary's **Shared-flow parity** table:
+   desktop, web, iPhone, each **changed**, **already equal** (with the
+   file:line that shows it) or **not supported** (with the reason, and the
+   gate or message the person sees).
+4. **A fix that one client has and another needs is a Blocker finding**, and
+   it is fixed here like any other finding: port it. "Desktop only for now"
+   is not a severity and not a gate reason. Only a real product decision
+   (the phone should not have this flow at all) goes to the gate.
+5. A port is not a copy of the logic alone. The phone screen must carry the
+   same facts and choices as the desktop one (sizes, prices, states,
+   actions), in native controls, with short copy. A screen that works but
+   hides what desktop shows is a Medium finding.
+
+`/test` Pass 5 owns the proof: it does not pass until each changed phone or
+web screen has a screenshot in the proof drawer.
 
 ---
 
@@ -246,6 +298,10 @@ Apply all three reference files:
    actually hit and the named helper that resolves each one. Windows parity is
    a default requirement (see **Windows parity rules** above), so this file
    applies to every diff, not only obviously path-or-process work.
+
+4. **Shared-flow parity** (above) — for every bug fix or behavior change to
+   a flow that desktop, web and iPhone share, check the other clients' own
+   code path and fill the table. A fix one client still needs is a Blocker.
 
 Also flag, as a correctness finding, any new failure that disappears: a
 `catch` that recovers silently or returns a fallback without `captureError` /
@@ -418,6 +474,12 @@ the three permitted reasons — not findings you chose to defer.
 - Reviewed head: `qualityReviewedSha` [sha]
 - Leftovers (Low from the last capped check that could not be fixed, each with the reason): [list | none]
 - Check pass: typecheck [packages] [PASS | FAIL]; tests [n files, n tests] [PASS | FAIL]
+
+### Shared-flow parity
+| Change | Desktop | Web | iPhone |
+|---|---|---|---|
+| [flow and what changed] | [changed / already equal (file:line) / not supported — reason] | [same] | [same] |
+- Or "not applicable — [reason: no flow on this branch exists on a second client]"
 
 ### PR harvest
 - PR: #[n] ([opened by this run | existing | skipped — reason])

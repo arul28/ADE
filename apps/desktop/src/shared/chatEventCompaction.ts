@@ -1,4 +1,5 @@
 import { looksLikeInlineBase64Image } from "./codexImageGeneration";
+import { cutTextAtCodePoint, tailTextAtCodePoint } from "./codePointText";
 import type { AgentChatEvent } from "./types/chat";
 
 /**
@@ -109,7 +110,9 @@ const sliceUtf8FromStart = (value: string, maxBytes: number): string => {
       high = mid - 1;
     }
   }
-  return value.slice(0, low);
+  // The search counts a lone surrogate as 3 bytes, so it can stop inside an
+  // emoji; dropping that half only shrinks the cut.
+  return cutTextAtCodePoint(value, low);
 };
 
 const sliceUtf8FromEnd = (value: string, maxBytes: number): string => {
@@ -125,7 +128,7 @@ const sliceUtf8FromEnd = (value: string, maxBytes: number): string => {
       high = mid - 1;
     }
   }
-  return value.slice(value.length - low);
+  return tailTextAtCodePoint(value, low);
 };
 
 const compactStoredTextPayload = (
@@ -245,7 +248,7 @@ const compactStoredUnknownPayload = (
     // storing and transmitting a payload no cap could see.
     const summary = `[DAEX] Large ${label} could not be measured and was left out.`;
     return {
-      value: { summary, originalBytes: 0, omittedBytes: 0, preview: serialized.text.slice(0, 256) },
+      value: { summary, originalBytes: 0, omittedBytes: 0, preview: cutTextAtCodePoint(serialized.text, 256) },
       originalBytes: 0,
       omittedBytes: 0,
     };
@@ -384,6 +387,14 @@ export const compactChatEventForStorage = (event: AgentChatEvent): AgentChatEven
       };
     }
     return pathIsInline ? { ...event, path: null } : event;
+  }
+
+  if (event.type === "generated_media") {
+    const urlBytes = inlineImageDataUrlBytes(event.url);
+    if (urlBytes != null && urlBytes > STORED_INLINE_IMAGE_DATA_URL_MAX_BYTES) {
+      return { ...event, url: null, urlOriginalBytes: urlBytes, urlOmittedBytes: urlBytes };
+    }
+    return event;
   }
 
   return event;

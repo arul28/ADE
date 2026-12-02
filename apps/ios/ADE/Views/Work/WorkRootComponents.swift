@@ -25,7 +25,9 @@ struct WorkFiltersSection: View {
   let lanes: [LaneSummary]
   let onClear: () -> Void
 
-  private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter.wrappedValue) }
+  private var selectedMachines: Set<String> {
+    workNormalizeMachineFilter(workParseMachineFilter(machineFilter.wrappedValue), options: machineOptions)
+  }
 
   /// The choices plus any filtered machine that has since left, so a saved
   /// filter never hides rows without a chip to turn it off.
@@ -73,7 +75,7 @@ struct WorkFiltersSection: View {
       VStack(alignment: .leading, spacing: 8) {
         sectionLabel("View")
         filterRow("Group by") {
-          menuButton(organization.title, active: false) {
+          menuButton("Group by", value: organization.title, active: false) {
             Picker("Group by", selection: $organization.animation(.snappy(duration: 0.18))) {
               ForEach(WorkSessionOrganization.allCases) { option in
                 Text(option.title).tag(option)
@@ -105,7 +107,7 @@ struct WorkFiltersSection: View {
           }
         }
         filterRow("Status") {
-          menuButton(selectedStatus == .all ? "Any" : selectedStatus.title, active: selectedStatus != .all) {
+          menuButton("Status filter", value: selectedStatus == .all ? "Any" : selectedStatus.title, active: selectedStatus != .all) {
             Picker("Status", selection: $selectedStatus.animation(.snappy(duration: 0.18))) {
               ForEach(WorkSessionStatusFilter.allCases) { status in
                 Text(status == .all ? "Any" : status.title).tag(status)
@@ -115,7 +117,7 @@ struct WorkFiltersSection: View {
         }
         if visibleMachineOptions.count > 1 {
           filterRow("Machine") {
-            menuButton(machineSummary, active: !selectedMachines.isEmpty) {
+            menuButton("Machine filter", value: machineSummary, active: !selectedMachines.isEmpty) {
               ForEach(visibleMachineOptions) { machine in
                 Button {
                   withAnimation(.snappy(duration: 0.18)) { toggleMachine(machine.id) }
@@ -137,7 +139,7 @@ struct WorkFiltersSection: View {
           }
         }
         filterRow("Lane") {
-          menuButton(selectedLaneName, active: selectedLaneId != "all") {
+          menuButton("Lane filter", value: selectedLaneName, active: selectedLaneId != "all") {
             Picker("Lane", selection: $selectedLaneId) {
               Text("All lanes").tag("all")
               ForEach(lanes) { lane in
@@ -145,7 +147,6 @@ struct WorkFiltersSection: View {
               }
             }
           }
-          .accessibilityLabel("Lane filter, \(selectedLaneName)")
         }
       }
     }
@@ -174,8 +175,11 @@ struct WorkFiltersSection: View {
 
   /// One control shape for every setting: the value, then an up-down caret.
   /// An active filter's button wears a faint accent edge, like desktop.
+  /// VoiceOver and `daex apple` read it as "<name>, <value>" (the row's own
+  /// label is a separate element, and two rows can both read "Any").
   private func menuButton<Content: View>(
-    _ value: String,
+    _ name: String,
+    value: String,
     active: Bool,
     @ViewBuilder content: () -> Content
   ) -> some View {
@@ -201,6 +205,7 @@ struct WorkFiltersSection: View {
         edge: active ? ADEColor.accent.opacity(0.4) : ADEKit.edge
       )
     }
+    .accessibilityLabel("\(name), \(value)")
   }
 
   /// A yes/no setting as a small checkbox row.
@@ -834,15 +839,11 @@ struct WorkSessionListRow: View {
   var autoHandoffRuleCount: Int? = nil
   var onHandoff: (TerminalSessionSummary, WorkSessionHandoffIntent) -> Void = { _, _ in }
 
-  /// Observed so the muted glyph and menu label re-render the moment a mute
-  /// flips anywhere (this menu, the open chat's header menu, settings).
-  @ObservedObject private var pushNotificationService = PushNotificationService.shared
-
-  /// Mute only applies to chat sessions.
-  fileprivate var isMuted: Bool {
-    isChatSession(session)
-      && pushNotificationService.isSessionMuted(session.id)
-  }
+  /// Whether this chat's alerts are muted, handed down by the list. The list
+  /// observes `PushNotificationService` once and passes the answer, so the
+  /// service's other published state (permission, relay status, diagnostics)
+  /// never invalidates every row. Only chats can be muted.
+  var isMuted: Bool = false
 
   fileprivate var canonicalPhase: CanonicalSessionPhase {
     workCanonicalSessionState(session: session, summary: chatSummary).phase
@@ -954,6 +955,13 @@ struct WorkSessionListRow: View {
       parentSessionId: chatSummary?.orchestrationParentSessionId,
       hostSupportsSpawnKindUpdate: spawnKindUpdateAvailable
     )
+  }
+
+  /// A DAEX Free Model runs only in a chat of its own, so the computer refuses
+  /// "Report back" for a chat on one. The item stays in the menu, grey, with
+  /// the reason (desktop: `reportBackBlocked` in `SessionContextMenu.tsx`).
+  fileprivate var reportBackBlockedByFreeModel: Bool {
+    workIsAdeFreeModel(chatSummary?.modelId) || workIsAdeFreeModel(chatSummary?.model)
   }
 
   fileprivate var snoozeOptions: [WorkSnoozeOption] {
@@ -1319,11 +1327,14 @@ struct WorkSessionListRow: View {
           Button {
             onPromoteToSubagent(session)
           } label: {
-            Label(
-              workReportingMenuLabel(.reportBack, parentTitle: parentChatTitle),
-              systemImage: "arrow.up.backward.and.arrow.down.forward"
-            )
+            // A menu item's second Text is its subtitle: the reason.
+            Text(workReportingMenuLabel(.reportBack, parentTitle: parentChatTitle))
+            if reportBackBlockedByFreeModel {
+              Text(workAdeFreeModelsReportBackBlockedLine)
+            }
+            Image(systemName: "arrow.up.backward.and.arrow.down.forward")
           }
+          .disabled(reportBackBlockedByFreeModel)
         }
         if canDemoteToPeer {
           Button {
@@ -1441,10 +1452,10 @@ struct WorkSessionListRow: View {
 /// the Duo's rail, the iPad toolbar). Only the list offers Select, the way
 /// into multi-select.
 struct WorkSessionActionsMenuContent: View {
+  /// Carries `isMuted` from whoever observes the mute state (the Work list,
+  /// or the open chat), so this menu observes nothing itself.
   let row: WorkSessionListRow
   var includesSelect: Bool
-  /// Observed here too: the Mute item's label follows a mute flipped anywhere.
-  @ObservedObject private var pushNotificationService = PushNotificationService.shared
 
   var body: some View {
     let status = normalizedWorkChatSessionStatus(session: row.session, summary: row.chatSummary)
@@ -1669,11 +1680,9 @@ struct WorkProviderLogo: View {
 
   var body: some View {
     if let assetName = providerAssetName(provider) {
-      let padded = size * 0.54
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: padded, height: padded)
+      // `ADEProviderMark` draws a one-colour mark in the text colour, so it
+      // shows on the light theme too.
+      ADEProviderMark(assetName: assetName, size: size * 0.54)
         .frame(width: size, height: size)
         .background(
           containerTint.opacity(0.16),
@@ -1816,10 +1825,7 @@ struct WorkProviderBareLogo: View {
 
   var body: some View {
     if let assetName = providerAssetName(provider) {
-      Image(assetName)
-        .resizable()
-        .aspectRatio(contentMode: .fit)
-        .frame(width: size, height: size)
+      ADEProviderMark(assetName: assetName, size: size)
     } else {
       // A provider with no bundled mark draws a symbol in its accent. Pi's
       // accent is near-black, which drew an invisible glyph on the dark page,
@@ -1829,6 +1835,83 @@ struct WorkProviderBareLogo: View {
         .foregroundStyle(ADEColor.isDeepChatAccent(tint) ? ADEColor.textPrimary : tint)
         .frame(width: size, height: size)
     }
+  }
+}
+
+/// Most provider marks a row's handoff stack draws (desktop
+/// `MAX_VISIBLE_MODEL_HANDOFF_LOGOS`).
+let workMaxVisibleModelHandoffLogos = 4
+
+/// The providers a chat ran on, in handoff order and ending with the one it
+/// runs on now, the last `maxCount` of them. Consecutive repeats collapse to
+/// one. Empty for a chat that never handed off; the row then draws its one
+/// mark. Mirrors desktop `modelHandoffProviderSequence` (`SessionCard.tsx`),
+/// comparing providers by family so `claude` and `claude-chat` are one.
+func workModelHandoffProviderSequence(
+  history: [AgentChatModelHandoffEntry]?,
+  currentProvider: String?,
+  maxCount: Int = workMaxVisibleModelHandoffLogos
+) -> [String] {
+  guard let history, let first = history.first else { return [] }
+  func family(_ provider: String) -> String? {
+    let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : providerFamilyKey(trimmed)
+  }
+  var providers: [String] = []
+  func append(_ provider: String) {
+    guard let key = family(provider), key != providers.last else { return }
+    providers.append(key)
+  }
+  append(first.fromProvider)
+  for handoff in history {
+    append(handoff.toProvider)
+  }
+  if let currentProvider {
+    append(currentProvider)
+  }
+  return Array(providers.suffix(max(1, maxCount)))
+}
+
+/// A handed-off chat's providers as one overlapped mark: the current provider
+/// in full on the right, each earlier one a dimmed sliver to its left (T3
+/// Code #44794, desktop `SessionProviderLogoStack`). The marks are line art, so
+/// plain overlap turns them to mush and SwiftUI has no cheap cutout: each
+/// earlier mark is clipped to its first few points instead. Flat, no
+/// materials, cheap in a scrolling list.
+struct WorkProviderLogoStack: View {
+  /// Oldest first, current last; two or more.
+  let providers: [String]
+  /// The current provider's tint (its row tint).
+  let tint: Color
+  let size: CGFloat
+
+  /// Each earlier mark shows this much, with a 1pt gap before the next.
+  private var sliver: CGFloat { max(5, (size * 0.3).rounded()) }
+
+  var body: some View {
+    HStack(spacing: 1) {
+      ForEach(Array(providers.dropLast().enumerated()), id: \.offset) { _, provider in
+        WorkProviderBareLogo(
+          provider: provider,
+          fallbackSymbol: providerIcon(provider),
+          tint: providerTint(provider),
+          size: size
+        )
+        .frame(width: sliver, height: size, alignment: .leading)
+        .clipped()
+        .opacity(0.55)
+      }
+      if let current = providers.last {
+        WorkProviderBareLogo(
+          provider: current,
+          fallbackSymbol: providerIcon(current),
+          tint: tint,
+          size: size
+        )
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Model handoff history: \(providers.map(providerLabel).joined(separator: ", "))")
   }
 }
 
@@ -2291,7 +2374,9 @@ struct WorkFilterMenu: View {
   let activeFilterCount: Int
   let onClear: () -> Void
 
-  private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter) }
+  private var selectedMachines: Set<String> {
+    workNormalizeMachineFilter(workParseMachineFilter(machineFilter), options: machineOptions)
+  }
 
   var body: some View {
     ADEMenu {

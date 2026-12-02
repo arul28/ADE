@@ -154,6 +154,7 @@ export function ProviderHero({
   modelLabel,
   tagline = descriptor.tagline,
   accountUsageOnly = false,
+  action = null,
 }: {
   descriptor: ProviderDescriptor;
   status: { state: ProviderStatusState; label: string; account?: string | null };
@@ -168,6 +169,8 @@ export function ProviderHero({
    * one computer's figures would not be about it.
    */
   accountUsageOnly?: boolean;
+  /** A button under the chips (the page's "Sign in" while the provider is not signed in). */
+  action?: ReactNode;
 }) {
   const brand = providerBrand(descriptor.id);
   const read = useProviderUsage(descriptor.id, pin, modelLabel);
@@ -208,6 +211,7 @@ export function ProviderHero({
             {version ? <span className="ade-pv-hero-chip">v{version}</span> : null}
             {descriptor.preview ? <span className="ade-pv-hero-chip">Preview</span> : null}
           </div>
+          {action ? <div className="ade-pv-hero-action">{action}</div> : null}
         </div>
         {hero === undefined ? null : (
           <div className="ade-pv-hero-stats">

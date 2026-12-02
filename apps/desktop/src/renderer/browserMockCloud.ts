@@ -91,6 +91,7 @@ import {
   type CloudFullPriceReason,
   type CloudLaneBackup,
   type CloudLaneBackupFacts,
+  type CloudPricingState,
 } from "../../../account-directory/src/cloud/contract";
 import { cloudCatalog, nextPlanOffer } from "../../../account-directory/src/cloud/plans";
 
@@ -833,8 +834,22 @@ export function applyBrowserMockCloud(ade: any): void {
       const now = reason == null ? "ad" as const : "full" as const;
       return { instanceId: box.instanceId, now, reason, adUntil: now === "ad" ? Date.now() + 40 * 60_000 : null, rateMilli: now === "ad" ? ad : full, otherRateMilli: now === "ad" ? full : ad };
     });
-    // The server's iPhone rate under Pricing v3 (5 credits a minute).
-    return { ...next, credits: { phoneMilliPerMinute: catalog.phone?.milliPerMinute ?? 500 }, pricing: { creditScale: catalog.creditScale ?? 10, ads, computers, phone: null } };
+    // The server's iPhone rate under Pricing v3 (5 credits a minute). `&mockPhonePrice=ad|not_in_use`:
+    // the live phone's price now, with ads, or full for want of a message or reply in its chat.
+    const phoneFull = catalog.phone?.milliPerMinute ?? 500;
+    const phoneAd = catalog.phone?.adMilliPerMinute ?? phoneFull;
+    const phoneParam = param("mockPhonePrice");
+    const phone: CloudPricingState["phone"] = phoneParam === "ad" || phoneParam === "not_in_use"
+      ? {
+        phoneId: "mock-phone-1",
+        now: phoneParam === "ad" ? "ad" : "full",
+        reason: phoneParam === "ad" ? null : "not_in_use",
+        adUntil: phoneParam === "ad" ? Date.now() + 40 * 60_000 : null,
+        rateMilli: phoneParam === "ad" ? phoneAd : phoneFull,
+        otherRateMilli: phoneParam === "ad" ? phoneFull : phoneAd,
+      }
+      : null;
+    return { ...next, credits: { phoneMilliPerMinute: phoneFull }, pricing: { creditScale: catalog.creditScale ?? 10, ads, computers, phone } };
   };
   if (pricingKind) {
     const discountPct = pricingKind === "zero" ? 0 : 20;

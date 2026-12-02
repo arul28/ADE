@@ -108,10 +108,10 @@ What a policy is worth depends on the provider and, on Claude, on `fallback`. A 
 | Member | |
 |---|---|
 | `id` / `key` | Runtime session id and caller key. |
-| `mcpCapability` | Honesty report. `null` when MCP was not requested, **or** when an older runtime omitted the report — treat the latter as unverified if you asked. |
+| `mcpCapability` | Honesty report. `null` when MCP was not requested, **or** when an older runtime omitted the report: treat the latter as unverified if you asked. |
 | `send(text, opts?)` | Dispatch a turn. Resolves when accepted, not when finished. |
 | `title` | The thread's title, or `null`. |
-| `model` | `ThreadModelSelection` — `{ modelId, provider, model, displayName }`, or `null` before the runtime reported one. |
+| `model` | `ThreadModelSelection`: `{ modelId, provider, model, displayName }`, or `null` before the runtime reported one. |
 | `steer(text, { attachments }?)` | Mid-turn follow-up. Does not start a turn. Text or at least one attachment. |
 | `interrupt(options?)` | Stop the in-flight turn; `queue: "keep"` preserves queued messages, `"drop"` clears them. |
 | `respond(requestId, response)` | Send `{ answers?: Record<string, string \| string[]>; decision?: "accept" \| "accept_for_session" \| "decline" \| "cancel"; responseText?: string \| null }` to `respondToInput`. Answers use question ids; plan approval requires explicit `"accept"` or `"decline"`. |
@@ -249,13 +249,13 @@ function filterAttachmentRoots(
 ): { roots: string[]; dropped: Array<{ root: string; reason: string }> };
 ```
 
-`checkAttachmentRoot` never throws. `ok: true` carries the canonical spelling the runtime will accept — the same one `threads.open` stores — so pass that, not your original string. `sdkHome` is the same `home` you give `createDaexChat`.
+`checkAttachmentRoot` never throws. `ok: true` carries the canonical spelling the runtime will accept, the same one `threads.open` stores, so pass that, not your original string. `sdkHome` is the same `home` you give `createDaexChat`.
 
 `filterAttachmentRoots` keeps every valid entry in list order, canonicalized and de-duplicated, capped at 32, and reports each refused or over-the-limit entry with its reason. Its `roots` is safe to pass straight to `threads.open`, so one bad entry no longer locks every chat:
 
 ```ts
 const { roots, dropped } = filterAttachmentRoots([downloads, musicDir, "/"], home);
-for (const entry of dropped) log.warn(`attachment root ignored: ${entry.root} — ${entry.reason}`);
+for (const entry of dropped) log.warn(`attachment root ignored: ${entry.root} - ${entry.reason}`);
 await ade.threads.open("main", { ...createOptions, attachmentRoots: roots });
 ```
 
@@ -306,7 +306,7 @@ type ProviderStatus = {
 };
 ```
 
-`source` is the field to read first. On a `"derived"` record — an older runtime with no `providers.status` RPC — `installed` is `modelCount > 0`, and `binaryPath`, `version` and the three remediation fields are `null`. `stale` is true when either the probe or the model catalog behind the verdict was served from the cache rather than produced by this call. It is not a claim that the record is past the runtime's TTL: a record served from inside the TTL is stale by this definition too.
+`source` is the field to read first. On a `"derived"` record (an older runtime with no `providers.status` RPC), `installed` is `modelCount > 0`, and `binaryPath`, `version` and the three remediation fields are `null`. `stale` is true when either the probe or the model catalog behind the verdict was served from the cache rather than produced by this call. It is not a claim that the record is past the runtime's TTL: a record served from inside the TTL is stale by this definition too.
 
 ## `doctor()` {#doctor}
 
@@ -366,7 +366,7 @@ type DoctorReport = {
 
 `sdkVersion` is injected at package build time from `package.json`. Compare it to `socket.runtimeVersion` when versions disagree.
 
-`binary` is the 0.1.x view and keeps its four `source` values. A `packaged` or `attached` runtime reports `binary.source: "option"`. `runtime` is the 0.2 view: which of the five resolution steps produced the binary, and what the OS thinks of its signature. `runtime.signature` is `null` for "not known", never for "not signed" — see [Runtime](/sdk/runtime#doctorruntime). `accepted` is Gatekeeper's verdict on the outermost `.app` that contains the runtime, and `null` when it could not be judged. `runtime.compatibility` compares the runtime version with `SUPPORTED_RUNTIME_RANGE`; see [Runtime](/sdk/runtime#version-compatibility).
+`binary` is the 0.1.x view and keeps its four `source` values. A `packaged` or `attached` runtime reports `binary.source: "option"`. `runtime` is the 0.2 view: which of the five resolution steps produced the binary, and what the OS thinks of its signature. `runtime.signature` is `null` for "not known", never for "not signed": see [Runtime](/sdk/runtime#doctorruntime). `accepted` is Gatekeeper's verdict on the outermost `.app` that contains the runtime, and `null` when it could not be judged. `runtime.compatibility` compares the runtime version with `SUPPORTED_RUNTIME_RANGE`; see [Runtime](/sdk/runtime#version-compatibility).
 
 ## Errors
 
@@ -378,7 +378,7 @@ type DoctorReport = {
 
 `unsupported` (SDK 0.4): the provider or the runtime cannot do what you asked. `retry()` and `editLast()` throw it for a provider other than Claude or Codex, and on a runtime without the `rerunLastTurn` action.
 
-A relative or refused `cwd` throws `invalid_option`. So does a bad `attachmentRoots` entry, a policy with no `fallback`, a `sandboxRoot` that is not absolute, and an `approve()` naming a question-shaped request — the SDK checks those before any RPC, and the engine's own `invalid_argument:` refusals are mapped onto the same code. Prepare an `attachmentRoots` list with [`filterAttachmentRoots`](#attachment-root-helpers) to keep one bad entry from failing the open.
+A relative or refused `cwd` throws `invalid_option`. So does a bad `attachmentRoots` entry, a policy with no `fallback`, a `sandboxRoot` that is not absolute, and an `approve()` naming a question-shaped request: the SDK checks those before any RPC, and the engine's own `invalid_argument:` refusals are mapped onto the same code. Prepare an `attachmentRoots` list with [`filterAttachmentRoots`](#attachment-root-helpers) to keep one bad entry from failing the open.
 
 `runtime_incompatible` comes from `createDaexChat({ requireCompatibleRuntime: true })` when the runtime version is outside `SUPPORTED_RUNTIME_RANGE`.
 

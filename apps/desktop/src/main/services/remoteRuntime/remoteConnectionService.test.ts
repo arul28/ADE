@@ -13,6 +13,7 @@ import {
 } from "../adeActions/registry";
 import type {
   RemoteRuntimeConnectResult,
+  RemoteRuntimeHostUpdating,
   RemoteRuntimeTarget,
 } from "../../../shared/types/remoteRuntime";
 import { RemoteRuntimeConnectError } from "../../../shared/types/remoteRuntime";
@@ -20,6 +21,7 @@ import {
   buildPairingQrPayload,
   encodePairingQrUrl,
 } from "../../../shared/pairingQr";
+import type { WokeForUse } from "../../../shared/wokenMachine";
 import type { RemoteConnectionPool } from "./remoteConnectionPool";
 import {
   automaticReconnectBackoffMs,
@@ -33,6 +35,7 @@ import {
   PairedRuntimeSshTrustRequiredError,
   PairedRuntimeTransportUnavailableError,
   PairedRuntimeSupersededError,
+  RemoteActionOutcomeUnknownError,
   RemoteConnectBackoffError,
 } from "./pairedRuntimeErrors";
 
@@ -69,6 +72,25 @@ function target(
 }
 
 /** The pool's connect-state queries, for pool mocks that do not model them. */
+/**
+ * In-memory stand-in for the paired-machine store. Every service in this file
+ * gets one: the default store is the developer's live
+ * ~/.ade/secrets/desktop-paired-machines.json when ADE_HOME is unset (a run
+ * from the repo root skips src/test/setup.ts), and pruneAccountOwned once
+ * wiped real pairings that way.
+ */
+function pairedStoreStub() {
+  return {
+    get: vi.fn(() => null),
+    getForReference: vi.fn(() => null),
+    save: vi.fn((credentials: unknown) => credentials),
+    remove: vi.fn(() => false),
+    pruneAccountOwned: vi.fn(() => []),
+    forgetEndpoint: vi.fn(() => false),
+    markEndpointsDiscovered: vi.fn(() => null),
+  } as never;
+}
+
 function poolConnectStateStubs() {
   return {
     hasEntry: () => false,
@@ -80,6 +102,7 @@ function poolConnectStateStubs() {
     needsUserAction: () => false,
     isLastConnectFailure: () => false,
     clearConnectFailure: () => {},
+    clearRetryConnectFailure: () => {},
     assertConnectNotBackingOff: () => {},
   };
 }
@@ -114,7 +137,7 @@ describe("RemoteConnectionService", () => {
     forwardSignalToSentryMock.mockClear();
   });
 
-  it("reports a failed dial once per outage, with no address, under refs the other machine also derives", () => {
+  it("reports a failed dial once per outage, with no address, under refs the other machine also derives", async () => {
     vi.useFakeTimers();
     try {
       const remote = {
@@ -127,6 +150,7 @@ describe("RemoteConnectionService", () => {
       let connected!: (targetId: string, result: RemoteRuntimeConnectResult) => void;
       const pool = {
         onHostStorageWait: vi.fn(() => () => {}),
+        onHostUpdatingChange: vi.fn(() => () => {}),
         onEntryEvicted: vi.fn(() => () => {}),
         onDialFailed: (listener: typeof dialFailed) => {
           dialFailed = listener;
@@ -154,7 +178,10 @@ describe("RemoteConnectionService", () => {
       vi.advanceTimersByTime(60_000);
       dialFailed(remote.id, error);
       expect(forwardSignalToSentryMock).toHaveBeenCalledTimes(1);
-      expect(onDialOutcome.mock.calls).toEqual([["failed"]]);
+      // The failure's outcome waits for the asleep question a failed dial starts.
+      await vi.advanceTimersByTimeAsync(0);
+      const failed = ["failed", { failure: "timeout", mode: "own_machine" }];
+      expect(onDialOutcome.mock.calls).toEqual([failed]);
 
       vi.advanceTimersByTime(60 * 60 * 1_000);
       dialFailed(remote.id, error);
@@ -162,7 +189,7 @@ describe("RemoteConnectionService", () => {
 
       connected(remote.id, connectResult(remote));
       connected(remote.id, connectResult(remote));
-      expect(onDialOutcome.mock.calls).toEqual([["failed"], ["recovered"]]);
+      expect(onDialOutcome.mock.calls).toEqual([failed, ["recovered", { failure: null, mode: "own_machine" }]]);
 
       const [event, fields] = forwardSignalToSentryMock.mock.calls[0]!;
       expect(event).toBe("remote.connect_failed");
@@ -187,6 +214,7 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteTargetRegistry;
     const pool = {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -260,6 +288,7 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteTargetRegistry;
     const pool = {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -337,6 +366,7 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteTargetRegistry;
     const pool = {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -435,6 +465,7 @@ describe("RemoteConnectionService", () => {
     };
     const pool = {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -487,6 +518,7 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async () => connectResult(remote)),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn((listener: (targetId: string, error: Error) => void) => {
@@ -497,7 +529,7 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteConnectionPool;
     vi.useFakeTimers();
     try {
-      const service = new RemoteConnectionService(registry, pool);
+      const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
       await service.connect(remote.id, { explicit: true });
 
       evicted!(remote.id, new Error("Remote ADE service connection closed.", { cause: new PairedRuntimeSupersededError() }));
@@ -537,6 +569,7 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async () => connectResult(remote)),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryConnected: vi.fn((listener: (targetId: string, result: RemoteRuntimeConnectResult) => void) => {
         connected = listener;
@@ -545,7 +578,7 @@ describe("RemoteConnectionService", () => {
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(remote.id, { explicit: true });
     expect(service.snapshot().connections[0]!.version).toBe("1.0.0");
 
@@ -585,13 +618,14 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await expect(service.connect(remote.id, { explicit: true })).rejects.toBe(error);
 
     const status = service.snapshot().connections[0]!;
@@ -635,12 +669,13 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
 
     await expect(service.connect(remote.id, { explicit: true })).rejects.toBe(error);
     expect(service.snapshot().connections[0]?.lastErrorInfo).toMatchObject({
@@ -674,13 +709,14 @@ describe("RemoteConnectionService", () => {
       })),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(remote.id, { explicit: true });
 
     expect(service.snapshot().connections[0]?.route).toEqual({
@@ -726,13 +762,14 @@ describe("RemoteConnectionService", () => {
       })),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
       hasEntry: () => open,
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(remote.id, { explicit: true });
     await service.projects(remote.id);
     const snapshots: unknown[] = [];
@@ -780,13 +817,14 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await expect(service.connect(remote.id, { explicit: true })).rejects.toThrow();
     expect(service.snapshot().connections[0]?.lastError?.length).toBe(500);
   });
@@ -823,6 +861,7 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -873,6 +912,7 @@ describe("RemoteConnectionService", () => {
     const pool = {
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -908,13 +948,14 @@ describe("RemoteConnectionService", () => {
       ),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     service.startAutoconnect();
     await Promise.resolve();
     service.stopAutoconnect();
@@ -942,12 +983,13 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     const status = () => service.snapshot().connections[0];
 
     try {
@@ -1022,6 +1064,7 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async (t: RemoteRuntimeTarget) => connectResult(t)),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1030,7 +1073,7 @@ describe("RemoteConnectionService", () => {
     // Each person's Connect waits on a cloud wake that answers only when the test says so.
     const wakes: Array<(woke: boolean) => void> = [];
     const wakeForUse = vi.fn(() => new Promise<boolean>((resolve) => wakes.push(resolve)));
-    const service = new RemoteConnectionService(registry, pool, { wakeForUse });
+    const service = new RemoteConnectionService(registry, pool, { wakeForUse }, pairedStoreStub());
     const status = () => service.snapshot().connections[0];
 
     try {
@@ -1062,6 +1105,57 @@ describe("RemoteConnectionService", () => {
       vi.useRealTimers();
     }
 
+    // A Mac this Connect starts: its start request alone can take minutes, and
+    // "connecting" holds through that and the Mac's own wait. A Mac that never
+    // answers still ends in its real failure, not in "still trying".
+    vi.useFakeTimers();
+    const mac = target("cloud-mac", 1_700_000_000);
+    const macRegistry = {
+      list: vi.fn(() => [mac]),
+      get: vi.fn((id: string) => (id === mac.id ? mac : null)),
+    } as unknown as RemoteTargetRegistry;
+    let macUp = false;
+    const macPool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => {
+        if (!macUp) throw new PairedRuntimeTransportUnavailableError("Can't reach cloud-mac.");
+        return connectResult(t);
+      }),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    // The start request goes out (the hook says it starts a Mac) and answers 160 s later.
+    const macWake = vi.fn(async (_t: RemoteRuntimeTarget, use?: { onStarting?: (start: { mac: boolean }) => void }) => {
+      use?.onStarting?.({ mac: true });
+      await new Promise((resolve) => setTimeout(resolve, 160_000));
+      return { mac: true } as const;
+    });
+    const macService = new RemoteConnectionService(macRegistry, macPool, { wakeForUse: macWake });
+    const macStatus = () => macService.snapshot().connections[0];
+    try {
+      const up = macService.connect(mac.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(160_000 + 3 * 60_000);
+      expect(macStatus()?.state).toBe("connecting");
+      expect(macStatus()?.lastError ?? null).toBeNull();
+      macUp = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await up;
+      expect(macStatus()?.state).toBe("connected");
+
+      macUp = false;
+      const failed = expect(macService.connect(mac.id, { explicit: true })).rejects.toThrow(/didn't answer within 6 minutes/);
+      await vi.advanceTimersByTimeAsync(160_000 + 6 * 60_000 + 5_000);
+      await failed;
+      expect(macStatus()?.state).toBe("error");
+      expect(macStatus()?.lastError).toMatch(/didn't answer within 6 minutes/);
+    } finally {
+      vi.useRealTimers();
+    }
+
     // A redial of a machine the maintenance brings back ("reconnecting") keeps saying so past the deadline.
     vi.useFakeTimers();
     const saved = target("redialed-machine", 1_700_000_000);
@@ -1081,12 +1175,13 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const redialService = new RemoteConnectionService(savedRegistry, redialPool);
+    const redialService = new RemoteConnectionService(savedRegistry, redialPool, {}, pairedStoreStub());
     const redialStatus = () => redialService.snapshot().connections[0];
     try {
       redialService.startAutoconnect();
@@ -1131,6 +1226,7 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1139,7 +1235,7 @@ describe("RemoteConnectionService", () => {
     let owner: string | null = null;
     const service = new RemoteConnectionService(registry, pool, {
       getAuthorizedAccountOwnerId: vi.fn(async () => owner),
-    });
+    }, pairedStoreStub());
     const dials = () => vi.mocked(pool.connect).mock.calls.length;
     const pass = async () => {
       vi.setSystemTime(Date.now() + automaticReconnectBackoffMs(9));
@@ -1198,6 +1294,7 @@ describe("RemoteConnectionService", () => {
     const pool = {
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1248,6 +1345,7 @@ describe("RemoteConnectionService", () => {
       reconcileAccountRelayOwner: vi.fn(() => [accountOwned.id]),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1283,12 +1381,13 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
 
     await service.connect(connectedTarget.id, { explicit: true });
     targets = [];
@@ -1315,6 +1414,7 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1325,7 +1425,7 @@ describe("RemoteConnectionService", () => {
       getAuthorizedAccountOwnerId: vi.fn(
         () => new Promise<string>((resolve) => { answerOwnerCheck = resolve; }),
       ),
-    });
+    }, pairedStoreStub());
 
     const pendingConnect = service.connect(accountOwned.id, { explicit: true });
     // Cancel (a manual disconnect) while the ownership check is still out.
@@ -1364,6 +1464,7 @@ describe("RemoteConnectionService", () => {
       disconnect: vi.fn(),
       callMachineForTarget,
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1374,7 +1475,7 @@ describe("RemoteConnectionService", () => {
       getAuthorizedAccountOwnerId: vi.fn(
         () => new Promise<string>((resolve) => { answerOwnerCheck = resolve; }),
       ),
-    });
+    }, pairedStoreStub());
 
     const pendingBrowse = service.browseDirectories(accountOwned.id, {});
     expect(service.removeTarget(accountOwned.id)).toBe(true);
@@ -1410,6 +1511,7 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1456,6 +1558,7 @@ describe("RemoteConnectionService", () => {
       })),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -1464,7 +1567,7 @@ describe("RemoteConnectionService", () => {
     const service = new RemoteConnectionService(
       registry,
       pool,
-      { getAuthorizedAccountOwnerId: vi.fn(async () => null) },
+      { getAuthorizedAccountOwnerId: vi.fn(async () => null) }, pairedStoreStub(),
     );
 
     await expect(service.connect(accountOwned.id)).resolves.toMatchObject({
@@ -1491,13 +1594,14 @@ describe("RemoteConnectionService", () => {
       ),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     service.disconnect(previouslyConnected.id, { manual: true });
     service.startAutoconnect();
     await Promise.resolve();
@@ -1520,12 +1624,13 @@ describe("RemoteConnectionService", () => {
     const pool = {
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
 
     expect(service.setAutoConnect(persisted.id, false).autoConnect).toBe(false);
     expect(pool.disconnect).not.toHaveBeenCalled();
@@ -1551,12 +1656,13 @@ describe("RemoteConnectionService", () => {
       ),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
 
     await expect(
       service.connect(persisted.id, { explicit: true }),
@@ -1582,13 +1688,14 @@ describe("RemoteConnectionService", () => {
     const pool = {
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
 
     expect(() => service.disconnect(previouslyConnected.id, { manual: true }))
       .toThrow(/disk full/i);
@@ -1625,13 +1732,14 @@ describe("RemoteConnectionService", () => {
       disconnect: vi.fn(),
       callActionForTarget: vi.fn(async () => actionResult),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     service.disconnect(previouslyConnected.id, { manual: true });
 
     await expect(
@@ -1675,12 +1783,13 @@ describe("RemoteConnectionService", () => {
       disconnect: vi.fn(),
       callActionForTarget: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool, { explicitConnectOnly: true });
+    const service = new RemoteConnectionService(registry, pool, { explicitConnectOnly: true }, pairedStoreStub());
 
     // A project tab joining every computer with a copy: the installed ADE on
     // this computer keeps its connection.
@@ -1715,13 +1824,14 @@ describe("RemoteConnectionService", () => {
       ),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     const pendingConnect = service.connect(previouslyConnected.id, {
       explicit: true,
     });
@@ -1764,13 +1874,14 @@ describe("RemoteConnectionService", () => {
       disconnect: vi.fn(),
       callActionForTarget: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     service.startAutoconnect();
     await Promise.resolve();
     service.stopAutoconnect();
@@ -1814,13 +1925,14 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
 
     await expect(
       service.connect(persistedTarget.id, { explicit: true }),
@@ -1853,13 +1965,14 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(() => connectPromise),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     const implicitConnect = service.connect(previouslyConnected.id);
     const explicitConnect = service.connect(previouslyConnected.id, {
       explicit: true,
@@ -1903,13 +2016,14 @@ describe("RemoteConnectionService", () => {
         disconnect: vi.fn(),
         callActionForTarget: vi.fn(),
         onHostStorageWait: vi.fn(() => () => {}),
+        onHostUpdatingChange: vi.fn(() => () => {}),
         onEntryConnected: vi.fn(() => () => {}),
         onDialFailed: vi.fn(() => () => {}),
         onEntryEvicted: vi.fn(() => () => {}),
         ...poolConnectStateStubs(),
       } as unknown as RemoteConnectionPool;
 
-      const service = new RemoteConnectionService(registry, pool);
+      const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
       for (let attempt = 1; attempt <= 10; attempt += 1) {
         await expect(service.connect(previouslyConnected.id)).rejects.toThrow(message);
         expect(pool.connect).toHaveBeenCalledTimes(attempt);
@@ -1961,13 +2075,14 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     for (let attempt = 0; attempt < 10; attempt += 1) {
       await expect(service.connect(previouslyConnected.id)).rejects.toThrow(
         /Retrying in 3s/i,
@@ -1997,13 +2112,14 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     for (let attempt = 0; attempt < 11; attempt += 1) {
       await expect(service.connect(previouslyConnected.id)).rejects.toBeInstanceOf(
         PairedRuntimeRelayAuthRequiredError,
@@ -2040,13 +2156,14 @@ describe("RemoteConnectionService", () => {
         throw new Error("Action 'pr.futureAction' is not callable.");
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     // Establish a healthy connection via a successful call.
     await service.callAction(previouslyConnected.id, "project-1", {
       domain: "file",
@@ -2095,13 +2212,14 @@ describe("RemoteConnectionService", () => {
         );
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.callAction(previouslyConnected.id, "project-1", {
       domain: "file",
       action: "read",
@@ -2129,8 +2247,14 @@ describe("RemoteConnectionService", () => {
     // Up per the provider, but ADE there does not answer yet: one dial fails.
     let starting = false;
     const notUpYet = () => new PairedRuntimeTransportUnavailableError("Can't reach cloud-computer — it may be asleep or ADE may be stopped there.");
+    // The next write goes out but its answer is lost; the wake after it
+    // answers `retryWake`, and the computer then never comes back (`down`).
+    let loseNextReply: WokeForUse | null = null;
+    let retryWake: WokeForUse | null = null;
+    let down = false;
     const pool = {
       connect: vi.fn(async (target: RemoteRuntimeTarget) => {
+        if (down) throw notUpYet();
         if (starting) {
           starting = false;
           throw notUpYet();
@@ -2141,9 +2265,16 @@ describe("RemoteConnectionService", () => {
       callActionForTarget: vi.fn(async (_target: RemoteRuntimeTarget, _projectId: string, request: { domain: string; action: string }) => {
         if (frozen) throw new Error("Remote ADE service timed out waiting for method ade/actions/call (25000ms).");
         if (starting) throw notUpYet();
+        if (loseNextReply !== null) {
+          retryWake = loseNextReply;
+          loseNextReply = null;
+          down = true;
+          throw new RemoteActionOutcomeUnknownError(false);
+        }
         return { domain: request.domain, action: request.action, result: { ok: true }, statusHints: {} };
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -2152,12 +2283,17 @@ describe("RemoteConnectionService", () => {
     let asleep = false;
     const asleepForUse = vi.fn(() => Promise.resolve(asleep));
     let wokenElsewhere = false;
-    const wakeForUse = vi.fn(async () => {
+    const wakeForUse = vi.fn(async (): Promise<WokeForUse> => {
+      if (retryWake !== null) {
+        const woke = retryWake;
+        retryWake = null;
+        return woke;
+      }
       if (wokenElsewhere) return false;
       frozen = false;
       return true;
     });
-    const service = new RemoteConnectionService(registry, pool, { asleepForUse, wakeForUse });
+    const service = new RemoteConnectionService(registry, pool, { asleepForUse, wakeForUse }, pairedStoreStub());
     const read = () => service.callAction(computer.id, "project-1", { domain: "lane", action: "list" });
     // Opening one of its projects is a person reading: that connect never asks for a wake.
     await service.connect(computer.id, { explicit: true, wake: false });
@@ -2186,8 +2322,8 @@ describe("RemoteConnectionService", () => {
     expect(vi.mocked(pool.callActionForTarget).mock.calls.length).toBe(sent);
     expect(wakeForUse).not.toHaveBeenCalled();
 
-    // A person's write wakes it and goes through.
-    await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" });
+    // A person's write (from a window, `wakeCause: "user"`) wakes it and goes through.
+    await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
     expect(wakeForUse).toHaveBeenCalledTimes(1);
     expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
     expect(service.snapshot().connections[0]?.state).toBe("connected");
@@ -2195,7 +2331,8 @@ describe("RemoteConnectionService", () => {
 
     // Pricing v3: a person's message from this window (a new chat's first one
     // too) wakes it with that message as its ad proof; a send with no window
-    // origin (an agent's, a CLI's) wakes it with none.
+    // origin (an agent's, a CLI's) wakes it with none, and its start is logged
+    // as a machine call, not a person's act.
     const sleepAgain = async () => {
       frozen = true;
       await expect(read()).rejects.toThrow(/timed out/i);
@@ -2214,7 +2351,7 @@ describe("RemoteConnectionService", () => {
     expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" } });
     await sleepAgain();
     await service.callAction(computer.id, "project-1", { domain: "chat", action: "sendMessage", args: { sessionId: "chat-1", ...message } });
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { cause: "machine_call" });
     expect(wakeForUse).toHaveBeenCalledTimes(4);
 
     // Asleep again, then woken by another device: the write still goes through.
@@ -2245,6 +2382,29 @@ describe("RemoteConnectionService", () => {
       vi.useRealTimers();
     }
     expect(service.snapshot().connections[0]?.state).toBe("connected");
+
+    // A write goes out and its answer is lost, so it may have run. The wake
+    // after it works, but the reconnect runs out of time (a Linux computer's
+    // wait, then a Mac's): the answer stays "outcome unknown", never "nothing
+    // was run", and the write is not sent a second time.
+    vi.useFakeTimers();
+    try {
+      for (const woke of [true, { mac: true }] as const) {
+        loseNextReply = woke;
+        const sent = vi.mocked(pool.callActionForTarget).mock.calls.length;
+        const write = service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
+        const settled = expect(write).rejects.toMatchObject({ code: "REMOTE_ACTION_OUTCOME_UNKNOWN", reconnected: false });
+        await vi.advanceTimersByTimeAsync(7 * 60_000);
+        await settled;
+        expect(retryWake).toBeNull();
+        expect(vi.mocked(pool.callActionForTarget).mock.calls.length).toBe(sent + 1);
+        // Back up, and past the reconnect backoff that failure set.
+        down = false;
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -2274,6 +2434,7 @@ describe("RemoteConnectionService", () => {
         return { domain: request.domain, action: request.action, result: { ok: true }, statusHints: {} };
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -2288,7 +2449,7 @@ describe("RemoteConnectionService", () => {
     const service = new RemoteConnectionService(registry, pool, {
       asleepForUse: () => Promise.resolve(ending === "not_cloud" ? null : false),
       wakeForUse,
-    });
+    }, pairedStoreStub());
     await service.connect(computer.id, { explicit: true, wake: false });
     frozen = true;
     vi.useFakeTimers();
@@ -2332,6 +2493,7 @@ describe("RemoteConnectionService", () => {
         callActionForTarget: vi.fn(async (_target: RemoteRuntimeTarget, _projectId: string, request: { domain: string; action: string }) =>
           ({ domain: request.domain, action: request.action, result: { ok: true }, statusHints: {} })),
         onHostStorageWait: vi.fn(() => () => {}),
+        onHostUpdatingChange: vi.fn(() => () => {}),
         onEntryConnected: vi.fn(() => () => {}),
         onDialFailed: vi.fn(() => () => {}),
         onEntryEvicted: vi.fn(() => () => {}),
@@ -2340,7 +2502,7 @@ describe("RemoteConnectionService", () => {
       const service = new RemoteConnectionService(registry, pool, {
         asleepForUse: () => Promise.resolve(false),
         wakeForUse: async () => woken,
-      });
+      }, pairedStoreStub());
       const sentTo = () => vi.mocked(pool.callActionForTarget).mock.calls.map((call) => call[1]);
       return { computer, pool, service, sentTo };
     };
@@ -2382,6 +2544,7 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn((listener: (targetId: string, error: Error) => void) => {
@@ -2392,7 +2555,7 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteConnectionPool;
     let asleep = false;
     const asleepForUse = vi.fn(() => Promise.resolve(asleep));
-    const service = new RemoteConnectionService(registry, pool, { asleepForUse });
+    const service = new RemoteConnectionService(registry, pool, { asleepForUse }, pairedStoreStub());
     await service.connect(computer.id, { explicit: true });
     vi.useFakeTimers();
     try {
@@ -2440,13 +2603,14 @@ describe("RemoteConnectionService", () => {
       }),
       connectionTraffic: vi.fn(() => null),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
     } as unknown as RemoteConnectionPool;
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      const service = new RemoteConnectionService(registry, pool, { pingTimeoutMs: 5_000 });
+      const service = new RemoteConnectionService(registry, pool, { pingTimeoutMs: 5_000 }, pairedStoreStub());
       await service.connect(saved.id, { explicit: true });
       const probe = async () => {
         const calls = vi.mocked(pool.pingOpenLink).mock.calls.length;
@@ -2520,6 +2684,7 @@ describe("RemoteConnectionService", () => {
         ? { check: Promise.resolve({ alive: false, error: new RemoteLinkSilentError(14_000), pings: 2 }), started: false }
         : { check: start(), started: true })),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -2527,7 +2692,7 @@ describe("RemoteConnectionService", () => {
 
     const service = new RemoteConnectionService(registry, pool, {
       pingTimeoutMs: 5_000,
-    });
+    }, pairedStoreStub());
     await service.connect(previouslyConnected.id, { explicit: true });
 
     service.probeSavedConnections();
@@ -2584,6 +2749,7 @@ describe("RemoteConnectionService", () => {
         );
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -2591,7 +2757,7 @@ describe("RemoteConnectionService", () => {
 
     const service = new RemoteConnectionService(registry, pool, {
       pingTimeoutMs: 5_000,
-    });
+    }, pairedStoreStub());
     await service.connect(previouslyConnected.id, { explicit: true });
 
     service.probeSavedConnections();
@@ -2624,13 +2790,14 @@ describe("RemoteConnectionService", () => {
         );
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(previouslyConnected.id, { explicit: true });
     expect(service.snapshot().connections[0]?.state).toBe("connected");
 
@@ -2663,13 +2830,14 @@ describe("RemoteConnectionService", () => {
         throw new Error("remote ADE service connection closed");
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.callAction(previouslyConnected.id, "project-1", {
       domain: "file",
       action: "read",
@@ -2705,12 +2873,13 @@ describe("RemoteConnectionService", () => {
         return { events: [], nextCursor: request.cursor ?? 0, hasMore: false };
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(previouslyConnected.id, { explicit: true });
 
     const first = service.streamEvents(previouslyConnected.id, "project-1", { cursor: 7, limit: 200 });
@@ -2757,6 +2926,7 @@ describe("RemoteConnectionService", () => {
         throw overBudget();
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn((listener: (targetId: string, error: Error) => void) => {
@@ -2766,7 +2936,7 @@ describe("RemoteConnectionService", () => {
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(previouslyConnected.id, { explicit: true });
 
     evicted!(previouslyConnected.id, overBudget());
@@ -2814,12 +2984,13 @@ describe("RemoteConnectionService", () => {
         return lateCleanup;
       }),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const service = new RemoteConnectionService(registry, pool);
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
     await service.connect(previouslyConnected.id, { explicit: true });
 
     vi.useFakeTimers();
@@ -2856,6 +3027,156 @@ describe("RemoteConnectionService", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("RemoteConnectionService machine updating", () => {
+  type UpdatingListener = (targetId: string, updating: RemoteRuntimeHostUpdating | null) => void;
+
+  /** A connected machine that announced an install, then dropped its link. */
+  async function droppedWhileUpdating(options: { platform?: string } = {}) {
+    const remote = target("studio", 1);
+    const registry = {
+      list: vi.fn(() => [remote]),
+      get: vi.fn((id: string) => (id === remote.id ? remote : null)),
+      update: vi.fn((_id: string, patch: Partial<RemoteRuntimeTarget>) => ({ ...remote, ...patch })),
+    } as unknown as RemoteTargetRegistry;
+    let updatingListener!: UpdatingListener;
+    let evicted!: (targetId: string, error: Error) => void;
+    let connected!: (targetId: string, result: RemoteRuntimeConnectResult) => void;
+    let dialFailed!: (targetId: string, error: unknown) => void;
+    let connectFailure: Error | null = null;
+    const pool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => {
+        if (connectFailure) throw connectFailure;
+        return connectResult(t);
+      }),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn((listener: UpdatingListener) => {
+        updatingListener = listener;
+        return () => {};
+      }),
+      onEntryConnected: vi.fn((listener: typeof connected) => {
+        connected = listener;
+        return () => {};
+      }),
+      onDialFailed: vi.fn((listener: typeof dialFailed) => {
+        dialFailed = listener;
+        return () => {};
+      }),
+      onEntryEvicted: vi.fn((listener: typeof evicted) => {
+        evicted = listener;
+        return () => {};
+      }),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStoreStub());
+    await service.connect(remote.id, { explicit: true });
+    const startedAt = Date.now();
+    updatingListener(remote.id, { targetVersion: "2.0.0", startedAt, platform: options.platform ?? "darwin" });
+    evicted(remote.id, new Error("Remote ADE service connection closed."));
+    return {
+      remote,
+      service,
+      startedAt,
+      updatingListener,
+      connected,
+      dialFailed,
+      failNextConnect: (error: Error) => {
+        connectFailure = error;
+      },
+      hostUpdating: () => service.snapshot().connections[0]!.hostUpdating ?? null,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    forwardSignalToSentryMock.mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the announcement through the drop it explains, without reporting an outage", async () => {
+    const machine = await droppedWhileUpdating();
+    expect(machine.hostUpdating()).toMatchObject({ targetVersion: "2.0.0", startedAt: machine.startedAt });
+
+    machine.dialFailed(machine.remote.id, new Error("Nothing answered."));
+    expect(forwardSignalToSentryMock).not.toHaveBeenCalledWith("remote.connect_failed", expect.anything(), expect.anything());
+  });
+
+  it.each<[string, (machine: Awaited<ReturnType<typeof droppedWhileUpdating>>) => Promise<void> | void]>([
+    ["the platform limit passes", async () => {
+      await vi.advanceTimersByTimeAsync(90_000);
+    }],
+    ["the machine calls the install off", (machine) => {
+      machine.updatingListener(machine.remote.id, null);
+    }],
+    ["the person disconnects it", (machine) => {
+      machine.service.disconnect(machine.remote.id, { manual: true });
+    }],
+    ["it comes back with a handshake that says nothing about an update", (machine) => {
+      machine.connected(machine.remote.id, connectResult(machine.remote));
+    }],
+    ["it comes back on the target version", (machine) => {
+      machine.connected(machine.remote.id, {
+        ...connectResult(machine.remote),
+        appVersion: "2.0.0",
+        hostUpdating: { targetVersion: "2.0.0", startedAt: machine.startedAt, platform: "darwin" },
+      });
+    }],
+    ["it comes back as a new process on the old version", (machine) => {
+      machine.connected(machine.remote.id, {
+        ...connectResult(machine.remote),
+        appVersion: "1.0.0",
+        hostStartedAt: machine.startedAt + 1_000,
+        hostUpdating: { targetVersion: "2.0.0", startedAt: machine.startedAt, platform: "darwin" },
+      });
+    }],
+    ["a redial is refused for its sign-in", async (machine) => {
+      machine.failNextConnect(new RemoteRuntimeConnectError({
+        kind: "generic",
+        failure: "authentication",
+        message: "The machine refused this device's sign-in.",
+      }));
+      await machine.service.connect(machine.remote.id, { explicit: true }).catch(() => {});
+    }],
+  ])("ends when %s", async (_label, act) => {
+    const machine = await droppedWhileUpdating();
+    await act(machine);
+    expect(machine.hostUpdating()).toBeNull();
+  });
+
+  it.each<[string, (machine: Awaited<ReturnType<typeof droppedWhileUpdating>>) => Promise<void> | void]>([
+    ["a Windows install inside its longer limit, with nothing answering the redials", async (machine) => {
+      machine.failNextConnect(new RemoteRuntimeConnectError({
+        kind: "unreachable",
+        failure: "unreachable",
+        message: "Nothing answered.",
+      }));
+      await vi.advanceTimersByTimeAsync(150_000);
+    }],
+    ["a redial nothing answered", async (machine) => {
+      machine.failNextConnect(new RemoteRuntimeConnectError({
+        kind: "unreachable",
+        failure: "unreachable",
+        message: "Nothing answered.",
+      }));
+      await machine.service.connect(machine.remote.id, { explicit: true }).catch(() => {});
+    }],
+    ["the same process answering again before it stops", (machine) => {
+      machine.connected(machine.remote.id, {
+        ...connectResult(machine.remote),
+        appVersion: "1.0.0",
+        hostStartedAt: machine.startedAt - 3_600_000,
+        hostUpdating: { targetVersion: "2.0.0", startedAt: machine.startedAt, platform: "win32" },
+      });
+    }],
+  ])("holds through %s", async (_label, act) => {
+    const machine = await droppedWhileUpdating({ platform: "win32" });
+    await act(machine);
+    expect(machine.hostUpdating()).toMatchObject({ targetVersion: "2.0.0" });
   });
 });
 
@@ -2949,6 +3270,7 @@ describe("uploadChatAttachment", () => {
     } as unknown as RemoteTargetRegistry;
     const pool = {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -2970,7 +3292,7 @@ describe("uploadChatAttachment", () => {
     const content = Buffer.from("%PDF-1.7 real bytes that must survive the wire");
     await fs.promises.writeFile(sourcePath, content);
 
-    const service = new RemoteConnectionService(targetRegistry, pool);
+    const service = new RemoteConnectionService(targetRegistry, pool, {}, pairedStoreStub());
     const staged = await service.uploadChatAttachment({
       targetId: remote.id,
       projectId: "project-1",
@@ -3044,6 +3366,7 @@ describe("uploadChatAttachment", () => {
       update: vi.fn(),
     } as unknown as RemoteTargetRegistry, {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -3053,7 +3376,7 @@ describe("uploadChatAttachment", () => {
       })),
       callActionForTarget,
       ...poolConnectStateStubs(),
-    } as unknown as RemoteConnectionPool);
+    } as unknown as RemoteConnectionPool, {}, pairedStoreStub());
     return { projectRoot, service, remote, callActionForTarget, httpRequests };
   }
 
@@ -3120,6 +3443,7 @@ describe("uploadChatAttachment", () => {
     } as unknown as RemoteTargetRegistry;
     const pool = {
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
@@ -3137,7 +3461,7 @@ describe("uploadChatAttachment", () => {
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
-    const service = new RemoteConnectionService(targetRegistry, pool);
+    const service = new RemoteConnectionService(targetRegistry, pool, {}, pairedStoreStub());
     await expect(service.uploadChatAttachment({
       targetId: remote.id,
       projectId: "project-1",

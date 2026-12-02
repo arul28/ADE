@@ -247,6 +247,78 @@ describe("ChatGitToolbar", () => {
     expect(window.ade.diff.getChanges).not.toHaveBeenCalled();
   });
 
+  it("shows a sleeping machine's saved PR while its live read fails, then reads again on wake", async () => {
+    const runtimePin = {
+      kind: "remote",
+      // Its own key: the machine slices this test seeds are also kept per key.
+      key: "remote:target-asleep:project-asleep",
+      targetId: "target-asleep",
+      projectId: "project-asleep",
+      runtimeName: "Sleeping Mac",
+      displayName: "Repo B",
+      rootPath: "/repo-b",
+    };
+    const machineB = (online: boolean) => ({
+      machineId: "target-asleep",
+      machineName: "Sleeping Mac",
+      targetId: "target-asleep",
+      projectId: "project-asleep",
+      binding: runtimePin,
+      online,
+      lanes: [{ id: "lane-1", name: "UI audit lane", laneType: "worktree", branchRef: "refs/heads/ui-audit", baseRef: "refs/heads/main" }],
+      sessions: [],
+      prs: [{
+        id: "pr-saved",
+        laneId: "lane-1",
+        githubPrNumber: 77,
+        githubUrl: "https://github.com/acme/repo/pull/77",
+        title: "Saved PR",
+        state: "merged",
+        checksStatus: "passing",
+        reviewStatus: "approved",
+      }],
+      lastSyncedAtMs: 1,
+      lanesSyncedAtMs: 1,
+      error: null,
+    });
+    // Asleep: the machine answers no read.
+    vi.mocked(window.ade.prs.getForLane).mockRejectedValue(new Error("machine asleep"));
+    useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(false) } as any });
+    try {
+      renderToolbar({ runtimePin });
+
+      expect(await screen.findByRole("button", { name: /#77/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "PR" })).toBeNull();
+      await waitFor(() => expect(window.ade.prs.getForLane).toHaveBeenCalledWith("lane-1", runtimePin));
+      const readsWhileAsleep = vi.mocked(window.ade.prs.getForLane).mock.calls.length;
+
+      // It wakes: the header asks the machine again rather than wait for an event.
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(true) } as any });
+      });
+      await waitFor(() => expect(vi.mocked(window.ade.prs.getForLane).mock.calls.length).toBeGreaterThan(readsWhileAsleep));
+      expect(screen.getByRole("button", { name: /#77/ })).toBeTruthy();
+
+      // Awake, the machine answers with no PR (just unlinked): its answer wins
+      // over the older saved rows.
+      vi.mocked(window.ade.prs.getForLane).mockResolvedValue(null);
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(false) } as any });
+      });
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(true) } as any });
+      });
+      await waitFor(() => expect(screen.queryByRole("button", { name: /#77/ })).toBeNull());
+      // Its answer still wins once its slice reads offline again.
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(false) } as any });
+      });
+      expect(screen.queryByRole("button", { name: /#77/ })).toBeNull();
+    } finally {
+      useAppStore.setState({ crossMachineLanesByMachineId: {} as any });
+    }
+  });
+
   // The dirty count used to be skipped for ANY pinned lane, because
   // `diff.getChanges` could only ask the bound machine about a lane it does not
   // have. It is pin-aware now, so a foreign local checkout gets its count.

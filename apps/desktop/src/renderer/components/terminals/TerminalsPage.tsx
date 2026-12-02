@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getChatLaunchEntry } from "../../state/chatLaunchStore";
 import { isChatLaunchPending } from "../../../shared/chatLaunch";
 import { cancelChatLaunch } from "../chat/launch/chatLaunchActions";
+import { clearAgentChatSessionViewCacheForSessions } from "../chat/AgentChatPane";
+import { releaseRetainedChatSession } from "../chat/chatSessionRetention";
 import { LaneShareGuestView } from "../laneShare/guest/LaneShareGuestView";
+import { useLaneShareGuestShelfShares } from "../laneShare/guest/LaneShareGuestShelf";
 import { clearLaneShareWorkSelection, selectLaneShareInWork, useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import { Trash } from "@phosphor-icons/react";
 import { useLatestCallback } from "../../lib/stableIdentity";
@@ -67,6 +70,10 @@ import type {
   WorkBoardWaitingReason,
 } from "../../../shared/types";
 import { parentChatRowId } from "../../../shared/runtimeClientNames";
+import { diagnosticKeyMark, useWorkSidebarClickDiagnostics } from "./workSidebarClickDiagnostics";
+import { remoteConnectionMarkNow, remoteTargetPhaseNow } from "../../state/projectMachines";
+import { cloudMachineWakesInFlightNow } from "../../lib/cloudMachineWake";
+import { isCloudConnectionTarget } from "../../state/cloudSavedChats";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
 import { buildDeeplink } from "../../../shared/deeplinks";
 import { machineIdForBinding } from "../../../shared/machineIdentity";
@@ -104,10 +111,30 @@ import { invalidateSessionListCache } from "../../lib/sessionListCache";
 import {
   selectActiveProjectRoot,
   selectActiveProjectStateKey,
+  rootAppStoreApi,
   useAppStore,
   useRootAppStore,
   type WorkDraftKind,
 } from "../../state/appStore";
+import {
+  LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS,
+  useDebouncedLaneLifecycleRefresh,
+} from "../../hooks/useLaneListInvalidation";
+import type { LaneLifecycleEvent } from "../../../shared/types";
+
+/** Lane events that change which lanes the Work list groups sessions under. */
+const WORK_LANE_LIST_EVENTS: ReadonlySet<LaneLifecycleEvent["type"]> = new Set([
+  "lane-created",
+  "lane-deleted",
+  "lane-renamed",
+  "lane-archived",
+  "lane-unarchived",
+  "lane-restored",
+]);
+
+function keepWorkLaneListEvent(current: LaneLifecycleEvent | null, next: LaneLifecycleEvent): LaneLifecycleEvent {
+  return current && WORK_LANE_LIST_EVENTS.has(current.type) && !WORK_LANE_LIST_EVENTS.has(next.type) ? current : next;
+}
 import { ADE_OPEN_BUILT_IN_BROWSER_EVENT, navigateToAppTarget, openExternalUrl } from "../../lib/openExternal";
 import {
   ADE_WORK_SIDEBAR_BROWSER_RESIZE_END_EVENT,
@@ -278,6 +305,23 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   const refreshWork = work.refresh;
   const selectedLaneId = useAppStore((s) => s.selectedLaneId);
   const refreshLanes = useAppStore((s) => s.refreshLanes);
+  // A lane made anywhere else (the CLI, another window, an agent) joins the
+  // list as it is made; until now only the Lanes page heard it, and its
+  // sessions read "Orphaned sessions" here until a refresh. Only the events
+  // that add, remove or rename a lane, and a list read without git status.
+  const refreshLanesForWork = useCallback((event: LaneLifecycleEvent) => {
+    if (!WORK_LANE_LIST_EVENTS.has(event.type)) return;
+    void refreshLanes({ includeStatus: false }).catch(() => undefined);
+  }, [refreshLanes]);
+  useDebouncedLaneLifecycleRefresh({
+    active: active && Boolean(projectRoot),
+    pin: projectBinding,
+    debounceMs: LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS,
+    onRefresh: refreshLanesForWork,
+    // A lane-set change waiting for the debounce is not lost to a later
+    // event the list does not need.
+    selectPendingEvent: keepWorkLaneListEvent,
+  });
   const sortedLanes = useMemo(() => sortLanesForTabs(work.lanes), [work.lanes]);
   const handoffLaunchJobsScopeKey = useMemo(
     () => buildHandoffLaunchJobsScopeKey({ projectBinding, projectRoot }),
@@ -392,6 +436,47 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       return next.size === prev.size ? prev : next;
     });
   }, [selectableSessionsById]);
+
+  // TEMPORARY stuck-sidebar diagnostic (`workSidebarClickDiagnostics.ts`): what the Work page knows about a clicked row, read at check time.
+  const sidebarPaneRef = useRef<HTMLDivElement | null>(null);
+  const sidebarClickDiagnostics = useWorkSidebarClickDiagnostics(active, sidebarPaneRef, (id, binding) => {
+    const root = rootAppStoreApi.getState();
+    const rawMachines = Object.values(root.crossMachineLanesByMachineId ?? {});
+    const session = selectableSessionsById.get(id) ?? null;
+    const pin = binding ?? (session ? resolveSessionRuntimePin(session) : null);
+    const targetId = pin?.kind === "remote" ? pin.targetId : null;
+    const inOpenSessions = work.visibleSessions.some((entry) => entry.id === id);
+    return {
+      activeItemId: work.activeItemId,
+      opened: work.activeItemId === id && inOpenSessions,
+      activeInOpenSessions: work.visibleSessions.some((entry) => entry.id === work.activeItemId),
+      firstOpenId: work.visibleSessions[0]?.id ?? null,
+      inSessionsById: work.sessionsById.has(id),
+      inOpenItemIds: work.openItemIds.includes(id),
+      inOpenSessions,
+      inSidebarLookup: session != null,
+      inRawUnion: rawMachines.some((machine) => machine.sessions.some((entry) => entry.id === id)),
+      inRetained: crossMachineSlices.some((machine) => machine.sessions.some((entry) => entry.id === id)),
+      isForeignRow: binding != null || !selectableSessions.some((entry) => entry.id === id),
+      unionScopeMark: diagnosticKeyMark(root.crossMachineLaneScopeKey),
+      projectStateMark: diagnosticKeyMark(projectStateKey),
+      intendedCount: root.crossMachineLaneIntendedMachineIds?.length ?? null,
+      rawCount: rawMachines.length,
+      retainedCount: crossMachineSlices.length,
+      openCount: work.openItemIds.length,
+      viewMode: work.workViewMode,
+      focusGrid: focusGridMode,
+      machine: targetId
+        ? {
+            targetId,
+            phase: remoteTargetPhaseNow(targetId),
+            connected: remoteConnectionMarkNow(targetId) !== "",
+            cloud: isCloudConnectionTarget(targetId),
+          }
+        : { local: true },
+      cloudWakesInFlight: cloudMachineWakesInFlightNow(),
+    };
+  });
 
   const handleSelectSession = useCallback(
     (
@@ -880,6 +965,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
           if (pin) {
             cancelCrossMachineOptimisticChatSession(pin, session.id);
           }
+          clearAgentChatSessionViewCacheForSessions([session.id]);
+          releaseRetainedChatSession(session.id);
           work.removeSessionFromList(session.id);
           work.closeTab(session.id);
           setContextMenu((current) => (current?.session.id === session.id ? null : current));
@@ -1030,6 +1117,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       if (isChatToolType(session.toolType)) {
         await (window.ade.agentChat.delete({ sessionId: session.id }, requireChatPin(pin)));
         if (pin) cancelCrossMachineOptimisticChatSession(pin, session.id);
+        clearAgentChatSessionViewCacheForSessions([session.id]);
+        releaseRetainedChatSession(session.id);
         return;
       }
       if (isTrackedAgentCliSession(session)) {
@@ -2168,7 +2257,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // Picking a session of this project closes a shared lane in the view area.
   const listSelectSession = useLatestCallback((...args: Parameters<typeof handleSelectSession>) => {
     clearLaneShareWorkSelection();
-    return handleSelectSession(...args);
+    return sidebarClickDiagnostics.afterRowSelect(args[0], args[1], args[3] ?? null, handleSelectSession(...args));
   });
   // A new draft draws in the normal view, so starting one leaves the grid.
   const listShowDraftKind = useLatestCallback((...args: Parameters<typeof work.showDraftKind>) => {
@@ -2178,7 +2267,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   });
   const listSelectForeignRuntimeSession = useLatestCallback((...args: Parameters<typeof handleSelectForeignRuntimeSession>) => {
     clearLaneShareWorkSelection();
-    return handleSelectForeignRuntimeSession(...args);
+    return sidebarClickDiagnostics.afterRowSelect(args[0].id, args[2], args[1], handleSelectForeignRuntimeSession(...args));
   });
   const listClearSelection = useLatestCallback(() => {
     setSelectedSessionIds(new Set());
@@ -2223,14 +2312,15 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // A lane shared with this account, opened from the "Shared with me" group.
   // It takes the view area until a session of this project is picked.
   const guestSelection = useLaneShareGuestStore((state) => state.workSelection);
-  const guestReceived = useLaneShareGuestStore((state) => state.received);
+  // Only a share of this tab's repository: another project's tab never shows it.
+  const guestShelfShares = useLaneShareGuestShelfShares();
   const guestSelectionEntry = guestSelection
-    ? (guestReceived ?? []).find((entry) => entry.grantId === guestSelection.grantId && entry.state === "active") ?? null
+    ? guestShelfShares.find((entry) => entry.grantId === guestSelection.grantId) ?? null
     : null;
 
   const sessionListPane = useMemo(
     () => (
-      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-tour="work.sessionsPane">
+      <div ref={sidebarPaneRef} className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-tour="work.sessionsPane">
           {/* Active-binding inventory only: this pane reads and filters foreign
               rows from its own cross-machine union subscription. */}
           <SessionListPane

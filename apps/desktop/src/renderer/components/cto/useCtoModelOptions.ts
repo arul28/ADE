@@ -7,8 +7,9 @@ import {
   resolveChatProviderForDescriptor,
   type ModelDescriptor,
 } from "../../../shared/modelRegistry";
-import { providerSupportsLiveRedirect } from "../../../shared/types/chat";
-import type { AiProviderConnections, CtoModelPreferences, OpenProjectBinding } from "../../../shared/types";
+import { CTO_LIVE_REDIRECT_PROVIDERS, providerSupportsLiveRedirect } from "../../../shared/types/chat";
+import { fallbackProviderListText } from "../../../shared/chatFallbackChain";
+import type { AiProviderConnections, OpenProjectBinding } from "../../../shared/types";
 import { deriveConfiguredModelIds } from "../../lib/modelOptions";
 import { settingsRouteFor } from "../settings/settingsManifest";
 
@@ -17,7 +18,7 @@ import { settingsRouteFor } from "../settings/settingsManifest";
  * They are the ones whose chats take a new message in the middle of a turn
  * (`CTO_LIVE_REDIRECT_PROVIDERS`).
  */
-export const CTO_ELIGIBLE_PROVIDERS_COPY = "Claude, Codex, Cursor, OpenCode or Copilot";
+export const CTO_ELIGIBLE_PROVIDERS_COPY = fallbackProviderListText(CTO_LIVE_REDIRECT_PROVIDERS);
 
 /**
  * The CTO only runs on a model whose chat can take a new message mid-turn
@@ -56,21 +57,6 @@ export function resolveModelSelection(
     // capability handling belongs to launch; the raw preference stays visible.
     reasoningEffort: preferredReasoning ?? null,
     supportsFastMode: modelSupportsFastMode(descriptor),
-  };
-}
-
-/** The stored form of a model choice (`CtoIdentity.modelPreferences` / `fallbackModels`). */
-export function toCtoModelPreferences(
-  modelId: string,
-  reasoningEffort: string | null = null,
-): CtoModelPreferences | null {
-  const selection = resolveModelSelection(modelId, reasoningEffort);
-  if (!selection) return null;
-  return {
-    provider: selection.provider,
-    model: selection.model,
-    modelId: selection.modelId,
-    reasoningEffort: selection.reasoningEffort,
   };
 }
 

@@ -14,7 +14,8 @@ export function workFilterMachineId(
   index: AdeCloudIndexState,
 ): string {
   const hostname = binding?.kind === "remote" ? binding.hostname ?? null : null;
-  return isAdeCloudBinding(binding) || isAdeCloudComputer({ machineKey: machineId, hostname }, index)
+  const targetId = binding?.kind === "remote" ? binding.targetId : null;
+  return isAdeCloudBinding(binding) || isAdeCloudComputer({ machineKey: machineId, hostname, targetId }, index)
     ? ADE_CLOUD_MACHINE_ID
     : machineId;
 }

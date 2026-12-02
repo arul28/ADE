@@ -109,7 +109,8 @@ describe("account migration receipt", () => {
     expect(makeReceipt().isComplete("project_secrets")).toBe(false);
   });
 
-  it("writes the receipt with owner-only permissions", () => {
+  // Windows has no POSIX mode bits: `stat.mode` always reads 0666 there.
+  it.skipIf(process.platform === "win32")("writes the receipt with owner-only permissions", () => {
     const receipt = makeReceipt();
     receipt.complete("project_secrets", { moved: 1, skipped: 0 });
 

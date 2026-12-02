@@ -1,10 +1,13 @@
+import type { SessionToolUse } from "../sessionToolUse";
 import type {
   AgentChatCodexApprovalPolicy,
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatMusePermissionMode,
   AgentChatPermissionMode,
   AgentChatSpawnKind,
 } from "./chat";
@@ -897,6 +900,20 @@ export type SyncAccountDirectoryHealth = {
    */
   revokedAt?: string | null;
   /**
+   * The current refusal signed this computer out (`signOut: true` on the
+   * directory's answer, or `machine_signed_out`). Optional for the same
+   * reason as `revokedAt`.
+   */
+  signOut?: boolean | null;
+  /**
+   * Epoch ms at which the person hid this computer from the account's list
+   * ("Forget"), while the directory answers its heartbeat `forgotten: true`.
+   * It is still signed in; the publisher beats every 10 minutes and a
+   * deliberate reconnect (`pairing: true`) lists it again. Optional for the
+   * same reason as `revokedAt`.
+   */
+  forgottenAt?: number | null;
+  /**
    * Epoch ms at which the automatic repair stopped trying for the current
    * refusal. Cleared by the next successful publish. Optional for the same
    * reason as `revokedAt`.
@@ -1444,6 +1461,14 @@ export type SyncRosterChat = {
    */
   maxSequence?: number;
   historyGeneration?: number;
+  /**
+   * Agent chats of a booted project: the tools the chat uses
+   * (`shared/sessionToolUse.ts`, possibly empty) and the start of its running
+   * turn, so a client's row marks follow the chat between Work refreshes.
+   * Absent when the brain does not know (an unbooted project, an older brain).
+   */
+  toolUse?: SessionToolUse[];
+  currentTurnStartedAt?: string | null;
 };
 
 export type SyncRosterLane = {
@@ -1956,11 +1981,26 @@ export type SyncHostStorageWait = {
   platform?: string;
 };
 
+/**
+ * The host is stopping to install an update and will come back on a new
+ * version (`shared/machineUpdating.ts`). Sent only once the install itself
+ * starts, never while downloading.
+ */
+export type SyncHostUpdating = {
+  targetVersion?: string | null;
+  /** How long ago the install started, by the host's clock. */
+  startedAgoMs: number;
+  /** The host's `process.platform`, which sets how long a restart may take. */
+  platform?: string | null;
+};
+
 export type SyncHostHealth = {
   /** The latest freeze of 5 s or more in the last 5 minutes. */
   lastStall?: SyncHostStall | null;
   /** A project folder that is not answering right now; null or absent when all answer. */
   storageWait?: SyncHostStorageWait | null;
+  /** An update install in progress; null or absent when none. */
+  updating?: SyncHostUpdating | null;
 };
 
 type SyncHelloErrorHost = {
@@ -2940,6 +2980,10 @@ export type SyncStartCliSessionArgs = {
   provider: SyncCliLaunchProvider;
   permissionMode?: AgentChatPermissionMode | null;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  /** Muse's own mode; the host keeps it only for a Muse start (`trackedCliNativeModes`). */
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's terminal mode; the host keeps it only for a Devin start. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   title?: string | null;
   initialInput?: string | null;
   cols?: number;
@@ -3086,6 +3130,10 @@ export type SyncRemoteCommandAction =
   | "account.getMachineInventory"
   | "account.getConnectionRoutes"
   | "account.setRelayEnabled"
+  | "machine_stats.get"
+  | "machine_stats.getMemoryPressure"
+  | "machine_stats.listMemoryHogs"
+  | "machine_stats.stopProcessGroup"
   | ProviderAccountRemoteCommandAction
   | "usage.getAdeStats"
   | "usage.getGithubContributions"
@@ -3132,6 +3180,7 @@ export type SyncRemoteCommandAction =
   | "archive.restore"
   | "archive.delete"
   | "lanes.delete"
+  | "lanes.deleteIfUnused"
   | "lanes.listDeleted"
   | "lanes.restoreDeleted"
   | "lanes.removeDeleted"
@@ -3272,6 +3321,8 @@ export type SyncRemoteCommandAction =
   | "chat.resumeUsageLimitNow"
   | "chat.continueUsageLimitOnAlternate"
   | "chat.switchAccount"
+  | "chat.getFallbackChain"
+  | "chat.setFallbackChain"
   | "chat.setScheduledWorkPaused"
   | "chat.setScheduledWorkItemPaused"
   | "chat.runScheduledWorkNow"
@@ -3313,6 +3364,11 @@ export type SyncRemoteCommandAction =
   | "chat.setCodexGoal"
   | "chat.setCodexGoalStatus"
   | "chat.clearCodexGoal"
+  | "chat.setGoal"
+  | "chat.editGoal"
+  | "chat.pauseGoal"
+  | "chat.resumeGoal"
+  | "chat.clearGoal"
   | "chat.archive"
   | "chat.unarchive"
   | "chat.delete"
@@ -3497,6 +3553,13 @@ export type SyncRemoteCommandAction =
   | "cloud.previewKeptLaneRestore"
   | "cloud.restoreKeptLane"
   | "cloud.getKeptLaneRestore"
+  // The owner's lane sharing for lanes of this machine (the phone's share sheet
+  // and Settings › Sharing). `list` is a read; the rest need a controlling device.
+  | "laneShare.list"
+  | "laneShare.create"
+  | "laneShare.updateRights"
+  | "laneShare.revoke"
+  | "laneShare.resendInvite"
   | "providerLogins.status"
   | "providerLogins.captureNow"
   | "providerLogins.use"

@@ -2,6 +2,7 @@ import {
   adoptHostModelManifest,
   createDynamicDroidCliModelDescriptor,
   createDynamicOpenCodeModelDescriptor,
+  getModelById,
   LOCAL_PROVIDER_LABELS,
   MODEL_REGISTRY,
   getLocalModelIdTail,
@@ -171,6 +172,16 @@ export function resolveModelDescriptorWithRuntimeCatalog(
   const id = modelId?.trim();
   if (!id) return undefined;
   return getRuntimeCatalogModelDescriptor(id, scopeKey) ?? resolveModelDescriptor(id);
+}
+
+/** `resolveModelDescriptorWithRuntimeCatalog`, then the registry by exact id (a model the catalog and its aliases don't name). */
+export function resolveScopedModelDescriptor(
+  modelId: string | null | undefined,
+  scopeKey: string,
+): ModelDescriptor | undefined {
+  const id = modelId?.trim();
+  if (!id) return undefined;
+  return resolveModelDescriptorWithRuntimeCatalog(id, scopeKey) ?? getModelById(id);
 }
 
 export function createUnknownModelPlaceholder(modelId: string): ModelDescriptor {
@@ -481,6 +492,7 @@ export function descriptorsFromAgentChatModelCatalog(
                 ? { serviceTiers: base.serviceTiers }
                 : {}),
             ...(model.cyberAccessPrograms !== undefined ? { cyberAccessPrograms: model.cyberAccessPrograms } : {}),
+            ...(model.daybreakAvailability !== undefined ? { daybreakAvailability: model.daybreakAvailability } : {}),
             catalogGroupKey: String(model.groupKey || group.key),
             catalogAvailable: model.isAvailable,
             catalogRequiresConfiguration: model.requiresConfiguration,
@@ -500,6 +512,9 @@ export function descriptorsFromAgentChatModelCatalog(
             ...(model.supportedContextTiers?.length ? { supportedContextTiers: model.supportedContextTiers } : {}),
             ...(typeof model.contextWindow === "number" && model.contextWindow > 0 ? { contextWindow: model.contextWindow } : {}),
             ...(typeof model.longContextWindow === "number" && model.longContextWindow > 0 ? { longContextWindow: model.longContextWindow } : {}),
+            // Copilot Auto: the profiles this catalog's machine's account may
+            // pick. Never another machine's: the local registry's row is not a fallback.
+            copilotAutoTiers: model.copilotAutoTiers?.length ? model.copilotAutoTiers : undefined,
             subProvider: useSubsectionAsProvider
               ? subsection.label || model.providerName || provider.displayName || undefined
               : model.providerName || provider.displayName || subsection.label || undefined,

@@ -1,14 +1,26 @@
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import { buildDeeplink, type DeeplinkOwnership } from "../../../../desktop/src/shared/deeplinks";
-import { pathIsWithinRoot } from "../../../../desktop/src/shared/pathContainment";
 import { launchModelRequiredMessage } from "../../../../desktop/src/shared/launchModelRule";
 import { redactOutgoingChatText } from "../../../../desktop/src/main/utils/redaction";
 import { CHAT_SETTING_FIELDS } from "../../../../desktop/src/shared/chatTurnStatus";
+import type { SessionPermissionFields } from "../../../../desktop/src/shared/permissionLadder";
+import { spawnedChatAccess } from "../../../../desktop/src/shared/permissionLadder";
 import type { RemoteMcpToolResult } from "./remoteMcpForward";
 import { MAX_OUTPUT_BYTES, MAX_STDIN_BYTES, type RemoteRunResult } from "./remoteMcpRunner";
-import { ADE_DIR_NAME_PATTERN, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAME_PATTERN } from "../../../../desktop/src/shared/adeDirNames";
+import {
+  MAX_SEND_ATTACHMENTS,
+  MAX_SEND_IMAGE_BYTES,
+  MAX_TOOL_IMAGE_BYTES,
+  attachedSummary,
+  fileReadNext,
+  fileReadPicture,
+  imageBlockFromBase64,
+  lanePaths,
+  readToolImage,
+  shapeFileRead,
+  stagedPicturesOf,
+} from "./remoteMcpImages";
 
 /**
  * ADE MCP's typed tools: named inputs a client can check before calling. Each
@@ -59,9 +71,18 @@ export type TypedTool = {
   /**
    * Without `project`, runs in each of the computer's recent projects and
    * merges the shaped results; with `project`, runs in that one only.
+   * `merge` may cut the rows and say how many it left out (`more`).
    */
   everyProject?: {
-    merge: (parts: Array<{ project: { id: string; name: string }; result: unknown }>) => unknown;
+    /**
+     * Sweeps only when the call asks for it with `every_project: true`, which
+     * a `machine: "all"` run sets (EVERY_PROJECT_INPUT); otherwise the call
+     * runs in the default project as before.
+     */
+    onlyWhenAsked?: true;
+    merge: (parts: Array<{ project: { id: string; name: string }; result: unknown }>, input: TypedToolInput) => { value: unknown; more?: number };
+    /** The next step when rows were left out. */
+    moreNote?: (more: number) => string;
   };
   build: (input: TypedToolInput) => TypedToolBuild;
   /** Reshapes the CLI's parsed JSON into `result`. */
@@ -84,6 +105,10 @@ export type TypedTool = {
    * or `.ade/artifacts` are read (`readToolImage`).
    */
   image?: (value: unknown) => string | null;
+  /** A picture in the command's own JSON, as base64, sent beside the text as an image block. */
+  inlineImage?: (value: unknown) => string | null;
+  /** Takes `images` and `attach`; the protocol saves the pictures before the run (remoteMcpImages.ts). */
+  attachments?: true;
 };
 
 const LANE = { type: "string", description: "Lane id from lanes_list, not its name." };
@@ -151,6 +176,18 @@ export function explicitTargetRefusal(toolName: string, projects: ReadonlyArray<
 /** A string with something in it, trimmed; null for anything else. */
 export function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * The hidden input a `machine: "all"` run adds for a tool whose sweep must be
+ * asked for (`everyProject.onlyWhenAsked`): it is not in the schema, and an
+ * older DAEX that does not know it lists one project as before.
+ */
+export const EVERY_PROJECT_INPUT = "every_project";
+
+/** Whether a call asks for its every-project sweep: no `project`, and `every_project: true`. */
+export function sweepsEveryProject(input: TypedToolInput): boolean {
+  return input[EVERY_PROJECT_INPUT] === true && !nonEmptyString(input.project);
 }
 
 function text(input: TypedToolInput, key: string): string | null {
@@ -224,6 +261,17 @@ function timestamp(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/**
+ * The access a chat runs with (plan, ask, auto-edit, full-auto), read from
+ * each provider's own permission fields (which `chat status` prints) by the
+ * ladder the CTO's spawnChat uses; "unknown" only when the provider sets none
+ * of them. Null without a provider.
+ */
+function chatAccess(settings: Record<string, unknown>, provider: string | null): string | null {
+  if (!provider) return null;
+  return spawnedChatAccess({ ...(settings as SessionPermissionFields), provider });
+}
+
 /** A link that opens the chat in ADE, for the model to hand the person. */
 function chatLink(sessionId: string | null, laneId: string | null, context: TypedShapeContext): string | null {
   if (!sessionId) return null;
@@ -281,13 +329,57 @@ const DECISIONS = { approve: "--approve", approve_for_session: "--approve-sessio
 function isDecision(value: unknown): value is keyof typeof DECISIONS {
   return typeof value === "string" && Object.hasOwn(DECISIONS, value);
 }
+/** The largest `timeout_seconds` the schema takes. Kept so older callers are not refused; a call waits at most WAIT_CAP_SECONDS. */
 const MAX_WAIT_SECONDS = 300;
 /** Under the ~30 s many MCP clients allow one request. */
 const DEFAULT_WAIT_SECONDS = 25;
-/** How long chat_start waits for the new lane to be set up and the agent to start. */
-const START_WAIT_SECONDS = 90;
+/**
+ * The longest one chat_wait call waits, whatever it asks for. The MCP SDK
+ * client gives up on a request after 60 s (error -32001); a longer wait went
+ * on here after the app stopped listening and held a run slot. A wait for a
+ * run slot can add 10 s before it starts, so 45 keeps the whole call under 60.
+ */
+const WAIT_CAP_SECONDS = 45;
+/** Time for the CLI to start and answer after its wait ends; the whole run stays under the client's 60 s. */
+const WAIT_ANSWER_MS = 8_000;
+
+/** The seconds one chat_wait call waits: what it asked for, at most WAIT_CAP_SECONDS. */
+function waitSeconds(input: TypedToolInput): number {
+  return Math.min(WAIT_CAP_SECONDS, Math.max(5, integer(input, "timeout_seconds", DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS)));
+}
+/**
+ * How long chat_start waits for the new lane to be set up and the agent to
+ * start. Under the client's 60 s request limit, like chat_wait: the launch goes
+ * on in the brain after the wait, and the answer says `setting_up`.
+ */
+const START_WAIT_SECONDS = 45;
 
 const WAITS_ON_PERSON = "It waits on the person: see inbox.";
+/** chat_start and chat_send: also follow the chat (remoteMcpFollow.ts), handled by the protocol after the call. */
+const FOLLOW_INPUT = { type: "boolean", description: "Also follow it." };
+/** chat_send and chat_start: pictures and lane files the message carries (remoteMcpImages.ts). */
+const IMAGES_INPUT = {
+  type: "array",
+  maxItems: MAX_SEND_ATTACHMENTS,
+  description: `PNG/JPEG/WebP/GIF, ${MAX_SEND_IMAGE_BYTES / 1000} KB in all; larger: files_write, then attach.`,
+  items: {
+    type: "object",
+    // The type is read from the bytes; a `mime_type` an older app still sends is ignored, not refused.
+    properties: { data: { type: "string", description: "Base64." }, name: { type: "string" } },
+    required: ["data"],
+  },
+};
+const ATTACH_INPUT = { type: "array", items: { type: "string" }, description: "Files in the lane to show the agent, by path." };
+
+/**
+ * `--attach` for each picture the protocol saved (an absolute path in the
+ * project's attachment folder) and each `attach` path (from the lane's root).
+ */
+function attachFlags(input: TypedToolInput): { flags: string[] } | { error: string } {
+  const lane = lanePaths(input);
+  if ("error" in lane) return lane;
+  return { flags: [...stagedPicturesOf(input).map((picture) => picture.path), ...lane.paths].map((file) => freeText("--attach", file)) };
+}
 
 /** Lists the computers of the account; answered by the protocol, not a command. */
 export const MACHINES_TOOL_NAME = "machines_list";
@@ -441,11 +533,12 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       return { argv };
     },
   },
-  // result: { path, content, isPartial, … }
+  // result: { path, content, isPartial, … }; a picture: { path, size, mimeType, picture: true }, its bytes
+  //   in an image block beside the text (`inlineImage`).
   {
     name: "files_read",
     title: "Read a file in a lane",
-    description: "Reads a file in a lane. Large files come back in part (isPartial).",
+    description: "Reads a file in a lane. A PNG/JPEG/WebP/GIF, or a chat_read attachment path, comes back as an image. Large text comes back in part (isPartial).",
     properties: { lane: LANE, path: RELATIVE_PATH },
     required: ["lane", "path"],
     build: (input) => {
@@ -453,14 +546,20 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       if ("error" in lane) return lane;
       const file = word(input, "path");
       if ("error" in file) return file;
-      return { argv: ["files", "read", "--workspace", lane.value, file.value, "--json"] };
+      // The file service sends a picture up to this size inline (1 MB without it).
+      return { argv: ["files", "read", "--workspace", lane.value, file.value, "--arg", `maxImageBytes=${MAX_TOOL_IMAGE_BYTES}`, "--json"] };
     },
+    // A picture's base64 rides in the JSON until it becomes an image block.
+    maxOutputBytes: LARGE_OUTPUT_BYTES,
+    shape: (value, input) => shapeFileRead(unwrap(value), text(input, "path")),
+    inlineImage: (value) => fileReadPicture(unwrap(value)),
+    next: (result) => fileReadNext(result),
   },
   // result: { path, bytes, sha256 }
   {
     name: "files_write",
     title: "Write a file in a lane",
-    description: `Writes a file in a lane, up to ${MAX_STDIN_BYTES / 1024} KB per call. Bigger: chunks with offset. Answers bytes and sha256.`,
+    description: `Writes a file in a lane, text or base64 (a picture, any file), up to ${MAX_STDIN_BYTES / 1024} KB per call. Bigger: chunks with offset. Answers bytes and sha256.`,
     write: true,
     properties: {
       lane: LANE,
@@ -484,6 +583,7 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       const record = unwrap(value);
       return isRecord(record) ? pick(record, ["path", "bytes", "sha256"]) : record;
     },
+    next: (result) => (isRecord(result) && nonEmptyString(result.path) ? `To show it to a chat: chat_send with attach ["${String(result.path)}"].` : null),
   },
   // result: the CLI's matches (path, line, column, preview)
   {
@@ -615,11 +715,14 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
     },
   },
   // result: [{ sessionId, laneId, title, provider, model, status, currentTurnStartedAt, lastActivityAt,
-  //            archivedAt, orchestrationParentSessionId, lastOutputPreview, link }]
+  //            archivedAt, orchestrationParentSessionId, lastOutputPreview, link, project? }]
+  //   With `machine: "all"` and no `project`, each computer lists its recent projects' chats, newest
+  //   first, `limit` rows in all, each with its `project: { id, name }`; `more` counts the rows left out.
   {
     name: "chat_list",
     title: "List chats",
-    description: "Agent chats and agent CLI sessions (`kind: \"cli\"`), most recently active first.",
+    description: "Agent chats and agent CLI sessions (`kind: \"cli\"`), most recently active first. "
+      + "`machine: \"all\"` without `project`: every recent project's, `limit` per machine.",
     fanOut: true,
     view: true,
     properties: {
@@ -636,12 +739,36 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       return { argv };
     },
     maxOutputBytes: LARGE_OUTPUT_BYTES,
-    shape: (value, input, context) => records(value, ["sessions", "chats"])
-      .sort((a, b) => timestamp(b.lastActivityAt) - timestamp(a.lastActivityAt))
-      .slice(0, integer(input, "limit", 30, 200))
-      .map((chat) => ({ ...pick(chat, CHAT_FIELDS), link: chatLink(nonEmptyString(chat.sessionId), nonEmptyString(chat.laneId), context) })),
+    // In a sweep every row is kept here, so `merge` cuts once across projects and counts what it cut.
+    shape: (value, input, context) => {
+      const rows = records(value, ["sessions", "chats"])
+        .sort((a, b) => timestamp(b.lastActivityAt) - timestamp(a.lastActivityAt));
+      return (sweepsEveryProject(input) ? rows : rows.slice(0, integer(input, "limit", 30, 200)))
+        .map((chat) => ({ ...pick(chat, CHAT_FIELDS), link: chatLink(nonEmptyString(chat.sessionId), nonEmptyString(chat.laneId), context) }));
+    },
+    everyProject: {
+      onlyWhenAsked: true,
+      merge: (parts, input) => {
+        // One chat is listed once, under the first (most recently opened) project that answered it.
+        const seen = new Set<string>();
+        const chats = parts
+          .flatMap(({ project, result }) => records(result).map((chat): Record<string, unknown> => ({ ...chat, project })))
+          .filter((chat) => {
+            const id = nonEmptyString(chat.sessionId);
+            if (!id) return true;
+            if (seen.has(id)) return false;
+            seen.add(id);
+            return true;
+          })
+          .sort((a, b) => timestamp(b.lastActivityAt) - timestamp(a.lastActivityAt));
+        const limit = integer(input, "limit", 30, 200);
+        return { value: chats.slice(0, limit), more: Math.max(0, chats.length - limit) };
+      },
+      moreNote: (more) => `${more} more chat${more === 1 ? "" : "s"} not listed: pass \`project\` for one project's, or a larger \`limit\`.`,
+    },
   },
-  // result: the CLI's transcript read ({ entries: [{ role, text, timestamp, turnId, messageId }], truncated,
+  // result: the CLI's transcript read ({ entries: [{ role, text, timestamp, turnId, messageId,
+  //           attachments?: [{ path, type: "image" }] }], truncated,
   //           totalEntries, turnFailures?, nextCursor? }, newest last)
   {
     name: "chat_read",
@@ -686,12 +813,19 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       const last = record.entries.filter(isRecord).reverse().find((entry) => entry.role === "assistant");
       return { ...record, entries: last ? [last] : [] };
     },
+    next: (result) => {
+      const record = unwrap(result);
+      const entries = isRecord(record) && Array.isArray(record.entries) ? record.entries : [];
+      const hasPicture = entries.some((entry) => isRecord(entry) && Array.isArray(entry.attachments) && entry.attachments.length > 0);
+      return hasPicture ? "To see a picture: files_read with the chat's lane and its `attachments` path." : null;
+    },
   },
-  // result: the CLI's turn status ({ sessionId, phase: running|waiting|blocked|idle, currentTool, ask, subagents, … })
+  // result: the CLI's turn status ({ sessionId, phase: running|waiting|blocked|idle, currentTool, ask, subagents,
+  //           provider, instanceLabel (the account), permissionMode, …, access: plan|ask|auto-edit|full-auto|unknown })
   {
     name: "chat_status",
     title: "Chat status",
-    description: "Whether a chat is running, waiting, idle or blocked (on the person: see inbox), what it is doing now, and its model, effort, permissions and account.",
+    description: "Whether a chat is running, waiting, idle or blocked (on the person: see inbox), what it is doing now, and its model, effort, permissions (`access`) and account (`instanceLabel`).",
     properties: { session: SESSION },
     required: ["session"],
     build: (input) => {
@@ -703,7 +837,8 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
     okExitCodes: [0, 1, 2],
     shape: (value, _input, context) => {
       if (!isRecord(value) || !nonEmptyString(value.sessionId)) return value;
-      return { ...value, link: chatLink(nonEmptyString(value.sessionId), nonEmptyString(value.laneId), context) };
+      const access = chatAccess(value, nonEmptyString(value.provider));
+      return { ...value, ...(access ? { access } : {}), link: chatLink(nonEmptyString(value.sessionId), nonEmptyString(value.laneId), context) };
     },
     next: (result) => {
       const phase = isRecord(result) ? nonEmptyString(result.phase) : null;
@@ -713,23 +848,23 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
     },
   },
   // result: { ok, sessionId, waitFor, elapsedMs, error?: "timed_out"|"waiting_on_user"|"session_not_found",
-  //           summary?: { …chat_list fields, awaitingInput, pendingInputItemId } }
+  //           waitAgain?: true, summary?: { …chat_list fields, awaitingInput, pendingInputItemId } }
+  //   `waitAgain` marks a wait whose time ran out before the state came: call chat_wait again.
   {
     name: "chat_wait",
     title: "Wait for a chat",
-    description: `Waits until a chat reaches a state (default idle). Answers within ${DEFAULT_WAIT_SECONDS} s by default, so a client's request limit can't cut it off; call again to keep waiting.`,
+    description: `Waits until a chat reaches a state (default idle): ${DEFAULT_WAIT_SECONDS} s by default, at most ${WAIT_CAP_SECONDS} s a call. \`waitAgain: true\`: call it again.`,
     properties: {
       session: SESSION,
       for: { type: "string", enum: [...WAIT_TARGETS], description: "Default idle: its turn is done." },
-      timeout_seconds: { type: "integer", minimum: 5, maximum: MAX_WAIT_SECONDS, description: `Default ${DEFAULT_WAIT_SECONDS}.` },
+      timeout_seconds: { type: "integer", minimum: 5, maximum: MAX_WAIT_SECONDS, description: `Default ${DEFAULT_WAIT_SECONDS}, at most ${WAIT_CAP_SECONDS}.` },
     },
     required: ["session"],
     build: (input) => {
       const session = word(input, "session");
       if ("error" in session) return session;
       const target = WAIT_TARGETS.find((candidate) => candidate === input.for) ?? "idle";
-      const seconds = Math.max(5, integer(input, "timeout_seconds", DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS));
-      return { argv: ["chat", "wait", session.value, "--for", target, "--timeout-ms", String(seconds * 1000), "--json"] };
+      return { argv: ["chat", "wait", session.value, "--for", target, "--timeout-ms", String(waitSeconds(input) * 1000), "--json"] };
     },
     // Exit 1 is a wait that ended without the state (timed out, waits on the
     // person, no such chat yet): an answer with a next step, not a failure.
@@ -737,20 +872,24 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
     shape: (value, _input, context) => {
       if (!isRecord(value)) return value;
       const { summary, ...rest } = value;
-      if (!isRecord(summary)) return rest;
-      return { ...rest, summary: pick(summary, CHAT_WAIT_SUMMARY_FIELDS), link: chatLink(nonEmptyString(rest.sessionId), nonEmptyString(summary.laneId), context) };
+      const again = rest.error === "timed_out" ? { waitAgain: true } : {};
+      if (!isRecord(summary)) return { ...rest, ...again };
+      return { ...rest, ...again, summary: pick(summary, CHAT_WAIT_SUMMARY_FIELDS), link: chatLink(nonEmptyString(rest.sessionId), nonEmptyString(summary.laneId), context) };
     },
     next: (result, input) => {
       if (!isRecord(result)) return null;
-      if (result.ok === true) return (input.for ?? "idle") === "idle" ? "Done. chat_read shows what it did; proof_review, a video or picture it made." : null;
+      const target = WAIT_TARGETS.find((candidate) => candidate === input.for) ?? "idle";
+      if (result.ok === true) return target === "idle" ? "Done. chat_read shows what it did; proof_review, a video or picture it made." : null;
       if (result.error === "waiting_on_user") return WAITS_ON_PERSON;
       if (result.error === "session_not_found") {
         return "No such chat yet. A chat from chat_start appears once its lane is set up: wait again in a minute. Otherwise check the id with chat_list.";
       }
-      return "Not there yet. Call chat_wait again to keep waiting.";
+      const asked = integer(input, "timeout_seconds", DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS);
+      const capped = asked > WAIT_CAP_SECONDS ? ` One call waits at most ${WAIT_CAP_SECONDS} s.` : "";
+      return `${target === "idle" ? "The chat is still running." : "Not there yet."}${capped} Call chat_wait again to keep waiting, or follow it to hear when it is done.`;
     },
-    // Room for the CLI to answer after its own wait ends.
-    timeoutMs: (input) => (Math.max(5, integer(input, "timeout_seconds", DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS)) + 30) * 1000,
+    // The CLI's wait plus the time to start it and hear its answer: at most 58 s.
+    timeoutMs: (input) => waitSeconds(input) * 1000 + WAIT_ANSWER_MS,
   },
   // result: { sessionId, cursor, phase, truncated,
   //           events: [{ sequence, at, kind: turn_started|turn_completed|turn_failed|turn_interrupted|input_needed|input_resolved|error, turnId?, message? }] }
@@ -887,8 +1026,10 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
     // Each item names its project, so chat_respond can pass it back.
     everyProject: {
       merge: (parts) => ({
-        items: parts.flatMap(({ project, result }) =>
-          records(result, ["items"]).map((item) => ({ ...item, project }))),
+        value: {
+          items: parts.flatMap(({ project, result }) =>
+            records(result, ["items"]).map((item) => ({ ...item, project }))),
+        },
       }),
     },
     next: (result, input) => {
@@ -976,16 +1117,21 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       return `${verb}${title ? `: ${title}` : ""}. The chat goes on; chat_wait returns when it is done.`;
     },
   },
-  // result: { sessionId, delivery: "sent"|"delivered"|"queued", routedAction: "sendMessage"|"steer"|"interrupt-replace", link }
+  // result: { sessionId, delivery: "sent"|"delivered"|"queued", routedAction: "sendMessage"|"steer"|"interrupt-replace",
+  //           attached?: [{ name?, mimeType, bytes } | { path }], link }
   {
     name: "chat_send",
     title: "Message a chat",
-    description: "Sends a message to a chat. Mid-turn, it steers the turn.",
+    description: "Sends a message to a chat, with pictures or lane files if given. Mid-turn, it steers the turn.",
     view: true,
     write: true,
+    attachments: true,
     properties: {
       session: SESSION,
       text: { type: "string", description: "The message." },
+      images: IMAGES_INPUT,
+      attach: ATTACH_INPUT,
+      follow: FOLLOW_INPUT,
     },
     required: ["session", "text"],
     build: (input) => {
@@ -993,20 +1139,24 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       if ("error" in session) return session;
       const message = text(input, "text");
       if (!message) return { error: "Pass `text`." };
-      return { argv: ["chat", "send", session.value, freeText("--text", message), "--json"] };
+      const attach = attachFlags(input);
+      if ("error" in attach) return attach;
+      return { argv: ["chat", "send", session.value, freeText("--text", message), ...attach.flags, "--json"] };
     },
     shape: (value, input, context) => {
       const unwrapped = unwrap(value);
       const record = isRecord(unwrapped) ? unwrapped : {};
       const sessionId = nonEmptyString(record.sessionId) ?? text(input, "session");
+      const attached = attachedSummary(input);
       return {
         sessionId,
         delivery: nonEmptyString(record.delivery),
         routedAction: nonEmptyString(record.routedAction),
+        ...(attached.length ? { attached } : {}),
         link: chatLink(sessionId, nonEmptyString(record.laneId), context),
       };
     },
-    next: () => "Sent. chat_wait returns when the chat is done.",
+    next: () => "Sent. chat_wait returns when the chat is done; follow keeps you updated after that.",
   },
   // result: the CLI's stop answer
   {
@@ -1067,7 +1217,8 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
   },
   // result: { sessionId, laneId, lane, branch?, startedFrom?: { ref, sha, notes? }, title,
   //           phase: "running"|"setting_up"|"failed"|"cancelled", error?, link,
-  //           model?, modelId?, reasoningEffort?, permissionMode?, claudePermissionMode?, fastMode?, instanceId?, notify? }
+  //           model?, modelId?, reasoningEffort?, permissionMode?, claudePermissionMode?, fastMode?, instanceId?,
+  //           instanceLabel? (the account), access? (with `provider`: plan|ask|auto-edit|full-auto|unknown), notify? }
   //   `branch` and `startedFrom` are a new lane's: absent with `lane`; `sha` is null for an imported branch.
   //   `phase` is the chat's, not the launch's: "running" means the agent started and works on the prompt.
   {
@@ -1077,8 +1228,11 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
     view: true,
     write: true,
     explicitTarget: true,
+    attachments: true,
     properties: {
       prompt: { type: "string", description: "What the agent should do." },
+      images: IMAGES_INPUT,
+      attach: ATTACH_INPUT,
       model: { type: "string", description: "Required. Full model id (claude-opus-5-5), not a short name. `daex chat models --text` lists them." },
       provider: { type: "string", description: "The agent program: claude, codex, cursor, droid, opencode, pi, ... Optional when the model names it." },
       reasoning_effort: REASONING_EFFORT,
@@ -1092,6 +1246,7 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       notify_url: { type: "string", description: "https URL to POST to when the chat goes idle, needs input or fails." },
       notify_token: { type: "string", description: "Sent to notify_url as a bearer token." },
       dry_run: { type: "boolean", description: "Show the launch; start nothing." },
+      follow: FOLLOW_INPUT,
     },
     required: ["prompt", "model"],
     build: (input) => {
@@ -1124,13 +1279,17 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       if (text(input, "notify_token")) argv.push("--notify-token-stdin");
       argv.push(freeText("--permissions", permissionWord(text(input, "permission_mode") ?? "full-auto")));
       if (typeof input.fast === "boolean") argv.push(input.fast ? "--fast" : "--no-fast");
+      // The first message carries them: a new lane's launch keeps them until its chat exists.
+      const attach = attachFlags(input);
+      if ("error" in attach) return attach;
+      argv.push(...attach.flags);
       if (input.dry_run === true) return { argv: [...argv, "--print-config", "--json"] };
       return { argv: lane.value ? [...argv, "--json"] : [...argv, "--wait", "--timeout-ms", String(START_WAIT_SECONDS * 1000), "--json"] };
     },
     stdin: (input) => text(input, "notify_token"),
     // `--wait` exits 1 when the launch failed or is still setting up; the JSON says which.
     okExitCodes: [0, 1],
-    timeoutMs: () => (START_WAIT_SECONDS + 30) * 1000,
+    timeoutMs: () => START_WAIT_SECONDS * 1000 + WAIT_ANSWER_MS,
     shape: (value, input, context) => {
       if (input.dry_run === true) return { dryRun: true, launch: value };
       const record = isRecord(value) ? value : {};
@@ -1148,6 +1307,9 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       const startRef = nonEmptyString(launch.baseRef);
       const startSha = nonEmptyString(launch.startSha);
       const startNotes = Array.isArray(launch.startNotes) ? launch.startNotes.filter((note) => typeof note === "string" && note.trim()) : [];
+      // The chat's real access, when its provider is known here (the launch does not print it).
+      const access = chatAccess(session, text(input, "provider"));
+      const attached = attachedSummary(input);
       return {
         sessionId,
         laneId,
@@ -1160,14 +1322,16 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
         phase,
         ...(error ? { error } : {}),
         ...pick(session, CHAT_SETTING_FIELDS),
+        ...(Object.keys(session).length && access ? { access } : {}),
         ...(isRecord(record.notify) ? { notify: record.notify } : {}),
+        ...(attached.length ? { attached } : {}),
         link: chatLink(sessionId, laneId, context),
       };
     },
     next: (result) => {
       const record = isRecord(result) ? result : {};
       if (record.dryRun === true) return "Nothing started. Call again without dry_run to start it.";
-      if (record.phase === "running") return "The agent is working on it. chat_wait returns when it is done; give the person the link.";
+      if (record.phase === "running") return "The agent is working on it. Give the person the link; chat_wait returns when it is done, and follow sends what it does after.";
       if (record.phase === "failed" || record.phase === "cancelled") return null;
       return "DAEX is still setting up its lane; the agent starts after. Call chat_wait in a minute.";
     },
@@ -1207,7 +1371,8 @@ export function toolText(result: RemoteRunResult, outputLimitBytes = MAX_OUTPUT_
   if (result.truncated) {
     parts.push(`[Output was cut off at ${Math.round(outputLimitBytes / 1024)} KB. Narrow the command, e.g. with --text, filters or --limit.]`);
   }
-  if (result.timedOut) parts.push(`[Stopped: the command ran past its time limit after ${Math.round(result.durationMs / 1000)}s.]`);
+  if (result.cancelled) parts.push("[Stopped: the app cancelled the call.]");
+  else if (result.timedOut) parts.push(`[Stopped: the command ran past its time limit after ${Math.round(result.durationMs / 1000)}s.]`);
   else if (result.exitCode !== 0) parts.push(`[exit code ${result.exitCode ?? "unknown"}]`);
   return parts.join("\n\n") || "(no output)";
 }
@@ -1219,7 +1384,7 @@ export function parseTypedRun(
   run: RemoteRunResult,
   context: TypedShapeContext,
 ): { value: unknown; raw: unknown } | null {
-  const answered = !run.timedOut && !run.truncated && (tool.okExitCodes ?? [0]).includes(run.exitCode ?? -1);
+  const answered = !run.timedOut && !run.cancelled && !run.truncated && (tool.okExitCodes ?? [0]).includes(run.exitCode ?? -1);
   if (!answered) return null;
   try {
     const parsed: unknown = JSON.parse(run.stdout);
@@ -1245,13 +1410,18 @@ export function shapedToolResult(
   tool: TypedTool,
   input: TypedToolInput,
   value: unknown,
-  frame: Pick<TypedResultFrame, "headLine" | "project">,
+  frame: Pick<TypedResultFrame, "headLine" | "project"> & {
+    /** Rows a sweep left out (`everyProject.merge`); said in `more` and the next step. */
+    more?: number;
+  },
 ): RemoteMcpToolResult {
   // The next step rides in the result, where the model decides it.
-  const next = tool.next?.(value, input) ?? null;
+  const more = frame.more && frame.more > 0 ? frame.more : 0;
+  const next = [tool.next?.(value, input) ?? null, more ? tool.everyProject?.moreNote?.(more) ?? null : null]
+    .filter(Boolean).join(" ") || null;
   return {
     content: [{ type: "text", text: `${frame.headLine}\n${JSON.stringify(value)}${next ? `\nNext: ${next}` : ""}` }],
-    structuredContent: { view: tool.name, project: frame.project, result: value, ...(next ? { next } : {}) },
+    structuredContent: { view: tool.name, project: frame.project, result: value, ...(more ? { more } : {}), ...(next ? { next } : {}) },
     isError: false,
   };
 }
@@ -1282,61 +1452,23 @@ export function buildTypedToolResult(
 }
 
 /**
- * Under this, a picture fits the relay's 4 MB answer once base64 grows it by a
- * third, with room for the text beside it. A proof sheet is far smaller.
+ * A typed tool's answer with its picture added (`TypedTool.inlineImage`, or
+ * the file `TypedTool.image` names, read only from inside `projectRoot`), or
+ * a line saying why not.
  */
-const MAX_TOOL_IMAGE_BYTES = 2_500_000;
-
-const IMAGE_MIME_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-};
-
-/**
- * A picture a command wrote, as an MCP image block, or a sentence saying why
- * it is not sent. Only an image file under the project's `.ade/cache` or
- * `.ade/artifacts` is read, after links are resolved: the path comes from the
- * command's output, and this must never become a way to read any file.
- */
-export async function readToolImage(
-  filePath: string,
-  projectRoot: string,
-): Promise<{ type: "image"; data: string; mimeType: string } | { error: string }> {
-  let real: string;
-  let root: string;
-  try {
-    real = await fs.promises.realpath(filePath);
-    root = await fs.promises.realpath(projectRoot);
-  } catch {
-    return { error: "The picture is no longer on this machine." };
-  }
-  const allowed = [path.join(resolveProjectAdeDir(root), "cache"), path.join(resolveProjectAdeDir(root), "artifacts")];
-  if (!allowed.some((dir) => pathIsWithinRoot(dir, real))) return { error: "The picture is outside the project's proof folders." };
-  // The type comes from the file read, not from a link's name.
-  const mimeType = IMAGE_MIME_TYPES[path.extname(real).toLowerCase()];
-  if (!mimeType) return { error: "The file is not a picture DAEX MCP sends." };
-  const stat = await fs.promises.stat(real).catch(() => null);
-  if (!stat?.isFile()) return { error: "The picture is no longer on this machine." };
-  if (stat.size > MAX_TOOL_IMAGE_BYTES) {
-    return { error: `The picture is ${(stat.size / 1_000_000).toFixed(1)} MB, more than DAEX MCP sends (${MAX_TOOL_IMAGE_BYTES / 1_000_000} MB).` };
-  }
-  return { type: "image", data: (await fs.promises.readFile(real)).toString("base64"), mimeType };
-}
-
-/** A typed tool's answer with the picture it names (`TypedTool.image`) added, or a line saying why not. */
 export async function withToolImage(
   tool: TypedTool,
   raw: unknown,
   answer: RemoteMcpToolResult,
-  projectRoot: string,
+  projectRoot: string | null,
 ): Promise<RemoteMcpToolResult> {
-  if (!tool.image || answer.isError) return answer;
-  const imagePath = tool.image(raw);
-  if (!imagePath) return answer;
-  const image = await readToolImage(imagePath, projectRoot);
+  if (answer.isError) return answer;
+  const inline = tool.inlineImage?.(raw) ?? null;
+  const imagePath = inline ? null : tool.image?.(raw) ?? null;
+  if (!inline && !imagePath) return answer;
+  const image = inline
+    ? imageBlockFromBase64(inline)
+    : projectRoot ? await readToolImage(imagePath!, projectRoot) : { error: "No project is open here to read it from." };
   if ("error" in image) {
     return { ...answer, content: [...answer.content, { type: "text", text: `No picture attached: ${image.error}` }] };
   }

@@ -55,6 +55,7 @@ import type { AgentChatEvent } from "../../../../shared/types";
 import type { Logger } from "../../logging/logger";
 import { getErrorMessage, settleWithin } from "../../shared/utils";
 import {
+  AcpConnectionClosedError,
   AcpRpcError,
   type AcpConnection,
 } from "./acpConnection";
@@ -68,6 +69,7 @@ import {
 } from "./acpHostTypes";
 import { createAcpEventTranslator, usageSampleToEvents, type AcpEventTranslator } from "./acpEventTranslator";
 import { createAcpTurnTelemetry, type AcpDoneTelemetry } from "./acpTurnTelemetry";
+import { createAcpMidTurnDelivery, type AcpMidTurnArgs, type AcpMidTurnResult } from "./acpMidTurn";
 import {
   createAcpPermissionBridge,
   type AcpPendingPermission,
@@ -96,6 +98,12 @@ import { acpSessionPool, type AcpPooledConnection, type AcpSessionPool } from ".
 
 /** A turn is bounded by the user, not by a timer. Cancel is the way out. */
 const ACP_PROMPT_NO_TIMEOUT = 0;
+/**
+ * How long after DAEX stops a background task a report turn for it is still
+ * cancelled. Grok reported a killed task about 2 s after the kill (1.0.92,
+ * Windows); the window covers a slow kill without catching a much later turn.
+ */
+const ACP_REPORT_TURN_WINDOW_MS = 60_000;
 
 /** Longest the turn end waits for a post-turn `usage_update` (Kimi). */
 export const ACP_SETTLED_USAGE_WAIT_MS = 250;
@@ -250,11 +258,32 @@ export type AcpSession = {
   /** Run one turn. Resolves when the agent stops and the turn's telemetry is read. */
   prompt(args: AcpPromptArgs): Promise<AcpTurnOutcome>;
   /**
+   * True when a message sent now could join the running turn: the dialect has
+   * a `midTurnMessage`, the agent advertised it, it has not refused one on
+   * this session, and the turn's prompt is out with no answer yet.
+   */
+  readonly midTurnAvailable: boolean;
+  /**
+   * Send a message into the running turn (`dialect.midTurnMessage`). Resolves
+   * `delivered: false` without sending when `midTurnAvailable` is false, and
+   * on any refusal the agent answers at once; the caller then stages it.
+   * `onLateRefusal` runs when a `prompt`-style send fails after it resolved
+   * delivered (its answer comes with the turn's), so the caller can restage.
+   */
+  sendMidTurn(args: AcpMidTurnArgs): Promise<AcpMidTurnResult>;
+  /**
    * Stop the running turn. Answers every open permission request first. Once
    * the agent has answered the prompt it is idle: no `session/cancel` is sent,
    * and the turn's `interrupted` verdict is already taken.
    */
   cancel(reason: string): Promise<void>;
+  /**
+   * DAEX stopped these background tasks. A turn the agent starts on its own to
+   * report one of them (`dialect.backgroundReportTurn`) in the next minute is
+   * cancelled before the model answers its own kill notice. A turn DAEX
+   * prompted is never cancelled. No-op for a dialect without the reader.
+   */
+  dropReportTurnsFor(taskIds: readonly string[]): void;
   /**
    * Set one session config option, when the dialect supports it. Resolves with
    * the option set the agent reported back, or `[]` when it reported none.
@@ -276,6 +305,8 @@ export type AcpSession = {
   /** End the session and release the pooled connection. Idempotent. */
   close(reason: string): Promise<void>;
 };
+
+export type { AcpMidTurnArgs, AcpMidTurnResult } from "./acpMidTurn";
 
 export type AcpPromptArgs = {
   turnId: string;
@@ -331,6 +362,11 @@ export type OpenAcpSessionArgs = {
    * dialect has `systemPromptMeta`; ignored otherwise.
    */
   systemPromptAppend?: string | null;
+  /**
+   * Skill folders the agent loads for this session through the dialect's
+   * `nativeSkillDirs` channel; ignored when it has none.
+   */
+  nativeSkillDirs?: readonly string[] | null;
   callbacks: AcpSessionCallbacks;
   logger?: Logger;
   pool?: AcpSessionPool;
@@ -344,7 +380,56 @@ export type OpenAcpSessionArgs = {
   settledUsageWaitMs?: number;
 };
 
+/** JSON-RPC "internal error": the agent failed the call itself. */
+const ACP_RPC_INTERNAL_ERROR = -32603;
+
+/**
+ * The agent's process exited while it rejoined the stored session: that
+ * session takes the agent down with it, so it is not tried again. Thrown only
+ * for a dialect with `loadFailureOpensNewSession`.
+ */
+class AcpRejoinCrashedError extends Error {
+  readonly mode: AcpSessionEntryMode;
+
+  constructor(mode: AcpSessionEntryMode, cause: unknown) {
+    super(`The agent exited during session/${mode}: ${getErrorMessage(cause)}`);
+    this.name = "AcpRejoinCrashedError";
+    this.mode = mode;
+  }
+}
+
+/**
+ * Open a session: rejoin the stored one when there is one, else a new one.
+ *
+ * A stored session the agent cannot give back opens a new session, which
+ * `entryPlan.mode === "new"` tells the caller (it then carries the earlier
+ * turns over and stores the new id): the agent has no such session (-32002).
+ * A dialect with `loadFailureOpensNewSession` also gives the id up when its
+ * `session/load` failed with an internal error (a session it cannot read) or
+ * its process exited during the rejoin. That last one leaves no process, so
+ * the new session opens on a fresh one, once: a failure there is the open's
+ * failure, and the dead id is never tried again. Every other dialect keeps
+ * the stored id and fails the open with the agent's error.
+ */
 export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSession> {
+  try {
+    return await openAcpSessionOnce(args, null);
+  } catch (error) {
+    if (!(error instanceof AcpRejoinCrashedError)) throw error;
+    args.logger?.warn("agent_chat.acp_rejoin_crashed_opening_new", {
+      provider: args.dialect.providerId,
+      mode: error.mode,
+      error: error.message,
+    });
+    // No stored id: this open can only be `session/new`, so it cannot land here again.
+    return openAcpSessionOnce(
+      { ...args, existingSessionId: null },
+      `agent exited during session/${error.mode}; opened a new session on a fresh process`,
+    );
+  }
+}
+
+async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string | null): Promise<AcpSession> {
   const { dialect, callbacks } = args;
   const pool = args.pool ?? acpSessionPool;
 
@@ -374,6 +459,77 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
    */
   let turnPhase: "idle" | "preparing" | "prompting" | "answered" = "idle";
   const unsubscribers: Array<() => void> = [];
+  const midTurn = createAcpMidTurnDelivery({
+    dialect,
+    connection,
+    logger: args.logger ?? null,
+    sessionId: () => sessionId,
+    sendPrompt: (blocks) => connection.request<AcpPromptResponse>(
+      ACP_METHOD.sessionPrompt,
+      { sessionId, prompt: blocks },
+      { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
+    ),
+    turn: {
+      prompting: () => turnPhase === "prompting",
+      cancelRequested: () => cancelRequested,
+      closed: () => closed,
+    },
+  });
+  unsubscribers.push(() => midTurn.dispose());
+
+  /** `session/cancel` in the dialect's style. Never throws. */
+  const sendSessionCancel = async (): Promise<void> => {
+    if (dialect.cancelStyle === "notification") {
+      connection.notify(ACP_METHOD.sessionCancel, { sessionId });
+      return;
+    }
+    try {
+      await connection.request(ACP_METHOD.sessionCancel, { sessionId }, { timeoutMs: 10_000 });
+    } catch (error) {
+      // An agent that does not implement the request form still stops when it
+      // sees the notification. Fall back rather than fail the cancel.
+      if (error instanceof AcpRpcError && error.isMethodNotFound) {
+        connection.notify(ACP_METHOD.sessionCancel, { sessionId });
+        return;
+      }
+      args.logger?.warn("agent_chat.acp_cancel_failed", {
+        provider: dialect.providerId,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
+  /**
+   * Background tasks DAEX stopped, with when (`dropReportTurnsFor`). A turn
+   * the agent starts on its own to report one of them is cancelled at once:
+   * the person stopped it, and the agent has nothing to answer.
+   */
+  const stoppedTaskIds = new Map<string, number>();
+  const cancelReportTurn = (method: string, params: unknown): void => {
+    const reportTurn = dialect.backgroundReportTurn;
+    if (!reportTurn || !stoppedTaskIds.size || closed || suppressUpdates) return;
+    const taskId = reportTurn.read(method, params);
+    if (!taskId) return;
+    const stoppedAt = stoppedTaskIds.get(taskId);
+    if (stoppedAt === undefined) return;
+    stoppedTaskIds.delete(taskId);
+    if (Date.now() - stoppedAt > ACP_REPORT_TURN_WINDOW_MS) return;
+    // DAEX's own prompt is out and not being stopped: the agent's running turn
+    // is the person's, and a cancel would end it. Leave the report alone.
+    if (turnPhase === "prompting" && !cancelRequested) return;
+    args.logger?.info("agent_chat.acp_report_turn_cancelled", { provider: dialect.providerId, taskId });
+    void sendSessionCancel();
+  };
+  if (dialect.backgroundReportTurn) {
+    for (const method of dialect.backgroundReportTurn.methods) {
+      if (method === ACP_METHOD.sessionUpdate) continue;
+      unsubscribers.push(connection.onNotification(method, (params) => {
+        const target = params && typeof params === "object" ? (params as { sessionId?: unknown }).sessionId : null;
+        if (typeof target === "string" && target !== sessionId) return;
+        cancelReportTurn(method, params);
+      }));
+    }
+  }
 
   const publish = (events: AgentChatEvent[]): void => {
     if (events.length) callbacks.onEvents(events);
@@ -408,12 +564,22 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
   let settledUsageSeen = false;
   let settledUsageMissed = false;
 
+  const trackSubagents = dialect.subagentTracker?.() ?? null;
+  // The agent's compact command under DAEX's name (`dialect.compactCommand`).
+  const compactCommand = dialect.compactCommand;
+  const onSlashCommands = callbacks.onSlashCommands && compactCommand
+    ? (commands: AcpSlashCommand[]) => callbacks.onSlashCommands!(
+      commands.some((command) => command.name === "compact")
+        ? commands
+        : commands.map((command) => (command.name === compactCommand ? { ...command, name: "compact" } : command)),
+    )
+    : callbacks.onSlashCommands;
   const translator: AcpEventTranslator = createAcpEventTranslator({
     readUsage: (update) => dialect.usage.behavior({ usageUpdate: update }),
     includeSlashCommand: dialect.includeSlashCommand,
     ...(dialect.echoRemoteUserMessages ? { echoRemoteUserMessages: true } : {}),
     callbacks: {
-      ...(callbacks.onSlashCommands ? { onSlashCommands: callbacks.onSlashCommands } : {}),
+      ...(onSlashCommands ? { onSlashCommands } : {}),
       onConfigOptions: (snapshot) => {
         noteAgentConfigOptions(snapshot.options);
         callbacks.onConfigOptions?.(snapshot);
@@ -463,6 +629,9 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     connection.onSessionUpdate((notification) => {
       if (suppressUpdates) return;
       if (sessionId && notification.sessionId && notification.sessionId !== sessionId) return;
+      if (stoppedTaskIds.size && dialect.backgroundReportTurn?.methods.includes(ACP_METHOD.sessionUpdate)) {
+        cancelReportTurn(ACP_METHOD.sessionUpdate, notification.update);
+      }
       const update = dialect.normalizeSessionUpdate
         ? dialect.normalizeSessionUpdate(notification.update)
         : notification.update;
@@ -471,6 +640,8 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       const events = translator.translate(update);
       if (events.length) callbacks.onEvents(events);
+      // Subagents the agent runs as tool calls (`dialect.subagentTracker`).
+      if (trackSubagents) for (const signal of trackSubagents(update)) publish(telemetry.noteSignal(signal));
     }),
   );
 
@@ -505,8 +676,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     );
   }
 
+  /** The agent's process exited (not a connection DAEX closed). */
+  let processExited = false;
   unsubscribers.push(
     connection.onExit((exit) => {
+      processExited = true;
       permissionBridge.rejectAll("the agent process exited");
       callbacks.onProcessExit?.({ code: exit.code, signal: exit.signal, stderrTail: exit.stderrTail });
     }),
@@ -518,17 +692,23 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     adeHasTranscript: args.adeHasTranscript ?? false,
     agentCapabilities,
   });
+  if (freshReason) entryPlan = { ...entryPlan, reason: freshReason };
 
   let initialConfigOptions: AcpSessionConfigOption[] = [];
   let initialModeId: string | null = null;
   const systemPromptAppend = args.systemPromptAppend?.trim() || null;
   const entryMeta = systemPromptAppend && dialect.systemPromptMeta ? dialect.systemPromptMeta(systemPromptAppend) : null;
-  const withEntryMeta = <T extends object>(params: T): T => (entryMeta ? { ...params, _meta: entryMeta } : params);
+  const skillDirs = args.nativeSkillDirs?.length && dialect.nativeSkillDirs ? args.nativeSkillDirs : null;
+  const skillMeta = skillDirs ? dialect.nativeSkillDirs?.meta?.(skillDirs) ?? null : null;
+  const skillParams = skillDirs ? dialect.nativeSkillDirs?.params?.(skillDirs) ?? null : null;
+  const callMeta = entryMeta || skillMeta ? { ...skillMeta, ...entryMeta } : null;
+  const withEntryMeta = <T extends object>(params: T): T => (callMeta ? { ...params, _meta: callMeta } : params);
 
   const openNewSession = async (): Promise<void> => {
     const response = await connection.request<AcpNewSessionResponse>(ACP_METHOD.sessionNew, withEntryMeta({
       cwd: args.cwd,
       mcpServers: effectiveMcpServers,
+      ...skillParams,
     }));
     sessionId = response.sessionId;
     entryResponseMeta = metaRecord(response._meta);
@@ -541,14 +721,17 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
 
   try {
     let mode = entryPlan.mode;
-    if (mode !== "new") {
+    /** The last rejoin method tried on this process, when it fell back to `session/new`. */
+    let rejoinMode: AcpSessionEntryMode | null = null;
+    while (mode !== "new") {
+      rejoinMode = mode;
       const storedId = args.existingSessionId as string;
       const behavior =
-        entryPlan.mode === "resume"
+        mode === "resume"
           ? behaviorOf(dialect.resumeSession)
           : behaviorOf(dialect.loadSession);
       if (!behavior) {
-        throw new Error(`${dialect.displayName} declares ${entryPlan.mode} but supplies no behavior.`);
+        throw new Error(`${dialect.displayName} declares ${mode} but supplies no behavior.`);
       }
       const call = behavior({ sessionId: storedId, cwd: args.cwd, mcpServers: effectiveMcpServers });
       suppressUpdates = entryPlan.suppressReplay;
@@ -558,23 +741,79 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         entryResponseMeta = metaRecord(response._meta);
         initialConfigOptions = normalizeAcpConfigOptions(response.configOptions ?? []);
         initialModeId = response.modes?.currentModeId ?? null;
+        break;
       } catch (error) {
+        // The process died on the stored session (a crash, the transport
+        // broke with it, or it answered with an error and then exited). For a
+        // dialect that opts in, rejoining again would crash again: give up
+        // the id and open a new session on a fresh process. Asked before the
+        // unreadable-load check, which needs a live process to fall back on.
+        // Others keep the id and fail the open.
+        if (dialect.loadFailureOpensNewSession === true && (processExited || !connection.isAlive())) {
+          throw new AcpRejoinCrashedError(mode, error);
+        }
         // The agent has no such session: it never persisted one that did not
         // finish a turn, or its store was cleared. There is nothing left to
         // rejoin, so open a new session rather than leave the chat unopenable.
-        if (!isAcpRejoinSessionMissing(error)) throw error;
-        args.logger?.warn("agent_chat.acp_rejoin_session_missing", {
+        // For a dialect that opts in, a load that failed inside the agent
+        // (-32603) is the last rejoin method and reads the same: a session it
+        // cannot read gives the same answer every time, and keeping its id
+        // would fail every send.
+        const loadUnreadable = dialect.loadFailureOpensNewSession === true
+          && mode === "load"
+          && error instanceof AcpRpcError
+          && error.code === ACP_RPC_INTERNAL_ERROR
+          && connection.isAlive();
+        if (isAcpRejoinSessionMissing(error) || loadUnreadable) {
+          args.logger?.warn("agent_chat.acp_rejoin_session_missing", {
+            provider: dialect.providerId,
+            mode,
+            error: getErrorMessage(error),
+          });
+          entryPlan = { mode: "new", suppressReplay: false, reason: `agent has no stored session for ${mode}` };
+          mode = "new";
+          continue;
+        }
+        // A resume the agent refused for another reason gets one try with
+        // session/load when the agent offers it. Antigravity answers a resume
+        // of a session it cannot read with -32603 "…; retry, or load it with
+        // session/load" (1.5.19 and 1.5.20), and its load gives the verdict:
+        // the session, or -32002 when it is gone or belongs to another app.
+        const loadAvailable = mode === "resume"
+          && error instanceof AcpRpcError
+          && dialect.loadSession.declared
+          && hasAcpLoadSessionCapability(agentCapabilities);
+        if (!loadAvailable) throw error;
+        args.logger?.warn("agent_chat.acp_resume_failed_trying_load", {
           provider: dialect.providerId,
-          mode,
           error: getErrorMessage(error),
         });
-        entryPlan = { mode: "new", suppressReplay: false, reason: `agent has no stored session for ${mode}` };
-        mode = "new";
+        const adeHasTranscript = args.adeHasTranscript ?? false;
+        entryPlan = {
+          mode: "load",
+          suppressReplay: adeHasTranscript,
+          reason: "session/resume failed; session/load is the other rejoin method",
+        };
+        mode = "load";
       } finally {
         suppressUpdates = false;
       }
     }
-    if (mode === "new") await openNewSession();
+    if (mode === "new") {
+      try {
+        await openNewSession();
+      } catch (error) {
+        // A rejoin that fell back to `session/new` on the same process, and
+        // the process died under it (agy answered the load with -32603 and
+        // then exited): open once on a fresh process, as a crash during the
+        // rejoin does. The fresh open has no stored id, so it cannot come back.
+        const processGone = processExited || !connection.isAlive() || error instanceof AcpConnectionClosedError;
+        if (dialect.loadFailureOpensNewSession === true && rejoinMode && processGone) {
+          throw new AcpRejoinCrashedError(rejoinMode, error);
+        }
+        throw error;
+      }
+    }
   } catch (error) {
     for (const unsubscribe of unsubscribers) unsubscribe();
     permissionBridge.rejectAll("the session could not be opened");
@@ -633,8 +872,20 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       return turnPhase === "answered";
     },
 
+    get midTurnAvailable() {
+      return midTurn.available;
+    },
+
+    sendMidTurn: (message) => midTurn.send(message),
+
     prompt: async ({ turnId, blocks, isInterrupted }) => {
+      // DAEX's `/compact` under the agent's own name (`dialect.compactCommand`).
+      const lead = blocks[0];
+      if (compactCommand && lead?.type === "text" && /^\/compact(?:\s|$)/i.test(lead.text.trim())) {
+        blocks = [{ ...lead, text: lead.text.trim().replace(/^\/compact/i, `/${compactCommand}`) }, ...blocks.slice(1)];
+      }
       cancelRequested = false;
+      midTurn.beginTurn();
       translator.beginTurn(turnId);
       telemetry.beginTurn(turnId);
       try {
@@ -656,18 +907,18 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         // the prompt is then never sent.
         turnPhase = "preparing";
         const outcomeCheck = dialect.turnOutcome
-          ? await dialect.turnOutcome({ sessionId }).catch(() => null)
+          ? await dialect.turnOutcome({ sessionId, env: args.spawnPlan.env }).catch(() => null)
           : null;
         turnPhase = cancelRequested ? "idle" : "prompting";
         try {
           if (cancelRequested) {
             interrupted = true;
           } else {
-            response = await connection.request<AcpPromptResponse>(
+            response = await midTurn.followSteers(await connection.request<AcpPromptResponse>(
               ACP_METHOD.sessionPrompt,
               { sessionId, prompt: blocks },
               { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-            );
+            ));
             turnPhase = "answered";
             // The verdict, taken once, the moment the agent answered. Client-side
             // accounting: an agent can report `end_turn` for a turn ADE cancelled,
@@ -700,11 +951,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
           try {
             permissionBridge.setTurnId(turnId);
             turnPhase = "prompting";
-            const resumed = await connection.request<AcpPromptResponse>(
+            const resumed = await midTurn.followSteers(await connection.request<AcpPromptResponse>(
               ACP_METHOD.sessionPrompt,
               { sessionId, prompt: [textPromptBlock(failure.resumeWith)] },
               { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-            );
+            ));
             turnPhase = "answered";
             interrupted = cancelRequested || resumed?.stopReason === "cancelled" || isInterrupted?.() === true;
             // The resumed prompt's tokens belong to the same turn.
@@ -752,6 +1003,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         // On every exit, a failed prompt included: nothing that arrives
         // between turns may carry this turn's id.
         if (turnPhase === "answered" || turnPhase === "preparing") turnPhase = "idle";
+        midTurn.endTurn();
         translator.endTurn();
         telemetry.endTurn();
       }
@@ -769,24 +1021,16 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       if (turnPhase !== "prompting") return;
       cancelRequested = true;
-      if (dialect.cancelStyle === "notification") {
-        connection.notify(ACP_METHOD.sessionCancel, { sessionId });
-        return;
+      await sendSessionCancel();
+    },
+
+    dropReportTurnsFor: (taskIds: readonly string[]) => {
+      if (!dialect.backgroundReportTurn || closed) return;
+      const now = Date.now();
+      for (const [taskId, stoppedAt] of stoppedTaskIds) {
+        if (now - stoppedAt > ACP_REPORT_TURN_WINDOW_MS) stoppedTaskIds.delete(taskId);
       }
-      try {
-        await connection.request(ACP_METHOD.sessionCancel, { sessionId }, { timeoutMs: 10_000 });
-      } catch (error) {
-        // An agent that does not implement the request form still stops when it
-        // sees the notification. Fall back rather than fail the cancel.
-        if (error instanceof AcpRpcError && error.isMethodNotFound) {
-          connection.notify(ACP_METHOD.sessionCancel, { sessionId });
-          return;
-        }
-        args.logger?.warn("agent_chat.acp_cancel_failed", {
-          provider: dialect.providerId,
-          error: getErrorMessage(error),
-        });
-      }
+      for (const taskId of taskIds) if (taskId) stoppedTaskIds.set(taskId, now);
     },
 
     setConfigOption: async ({ configId, value }) => {
@@ -815,6 +1059,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     close: async (reason: string) => {
       if (closed) return;
       closed = true;
+      midTurn.close();
       permissionBridge.cancelAll(reason);
       const closeBehavior = hasAcpSessionCapability(agentCapabilities, "close")
         ? behaviorOf(dialect.closeSession)
@@ -835,7 +1080,18 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       // No `session/close` was advertised by this agent. A shared process must
       // stay alive for its other sessions; only a private process is safe to
-      // evict here.
+      // evict here, after the agent's own close when it has one.
+      if (dialect.oneProcessPerSession && dialect.closeBeforeKill) {
+        const call = dialect.closeBeforeKill({ sessionId });
+        try {
+          await connection.request(call.method, call.params, { timeoutMs: 5_000 });
+        } catch (error) {
+          args.logger?.warn("agent_chat.acp_close_before_kill_failed", {
+            provider: dialect.providerId,
+            error: getErrorMessage(error),
+          });
+        }
+      }
       detach();
       if (dialect.oneProcessPerSession) leased.evict(reason);
       else leased.release();

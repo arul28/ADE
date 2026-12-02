@@ -1906,11 +1906,29 @@ export function createBuiltInBrowserTabCapabilities(deps: BuiltInBrowserTabCapab
       captureSession.setDisplayMediaRequestHandler?.((request, callback) => {
         const nodeId = (request as { frame?: { frameTreeNodeId?: number } }).frame?.frameTreeNodeId;
         const armed = typeof nodeId === "number" ? armedDisplayMediaFrames.get(nodeId) ?? null : null;
-        if (!armed || armed.expiresAt < Date.now() || armed.target.isDestroyed()) {
-          callback({});
+        const missed = typeof nodeId !== "number" ? "no_frame"
+          : !armed ? "not_armed"
+            : armed.expiresAt < Date.now() ? "expired"
+              : armed.target.isDestroyed() ? "target_destroyed"
+                : null;
+        if (missed || !armed) {
+          logger()?.warn("built_in_browser.display_media_denied", { reason: missed ?? "not_armed" });
+          // `null` is the deny form. Electron 44 rejects `callback({})` when the
+          // page asked for video (an unhandled TypeError in the main process).
+          callback(null);
           return;
         }
-        callback({ video: armed.target.mainFrame });
+        try {
+          callback({ video: armed.target.mainFrame });
+        } catch (error) {
+          // The tab's frame went away between the check and the grant.
+          logger()?.warn("built_in_browser.display_media_grant_failed", { err: errorMessage(error) });
+          try {
+            callback(null);
+          } catch {
+            // Already answered; nothing left to deny.
+          }
+        }
       });
     }
     armedDisplayMediaFrames.set(frameTreeNodeId, {

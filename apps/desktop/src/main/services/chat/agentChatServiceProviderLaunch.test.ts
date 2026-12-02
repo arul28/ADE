@@ -687,7 +687,8 @@ describe("Pi follows the chat's effort and names another provider's route", () =
 
     await service.sendMessage({ sessionId: session.id, text: "Start." }, { awaitDispatch: true });
     await vi.waitFor(() => expect(pooled.sendPrompt).toHaveBeenCalled());
-    const steering = service.steer({ sessionId: session.id, text: "Also check the docs." });
+    // Inline: a send with no mode waits in DAEX's queue for the turn to end.
+    const steering = service.steer({ sessionId: session.id, text: "Also check the docs.", dispatchMode: "inline" });
     if (fails) await expect(steering).rejects.toThrow("Pi worker gone");
     else await expect(steering).resolves.toMatchObject({ queued: false });
 

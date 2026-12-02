@@ -10,6 +10,7 @@ import {
   computeChatFindMatches,
 } from "./chatFind";
 import { onPendingChatFind, setPendingChatFind, takePendingChatFind } from "./chatFindTargets";
+import { setPendingSessionAnchor, takePendingSessionAnchor } from "../terminals/pendingSessionAnchors";
 import {
   collapseChatTranscriptEvents,
   groupChatTranscriptRows,
@@ -280,9 +281,21 @@ describe("hand-off to a chat's find bar", () => {
     setPendingChatFind("handoff-a", "zebra");
     expect(notified).toEqual(["handoff-a"]);
     expect(takePendingChatFind("handoff-b")).toBeNull();
-    expect(takePendingChatFind("handoff-a")).toBe("zebra");
+    expect(takePendingChatFind("handoff-a")).toEqual({ query: "zebra", anchorEventSeq: null });
     expect(takePendingChatFind("handoff-a")).toBeNull();
     stop();
+  });
+
+  it.each<{ label: string; eventSeq: number | null; anchorEventSeq: number | null }>([
+    { label: "carries the hit's message", eventSeq: 4_210, anchorEventSeq: 4_210 },
+    { label: "carries the first message", eventSeq: 0, anchorEventSeq: 0 },
+    { label: "carries no message for a hit that names none", eventSeq: null, anchorEventSeq: null },
+    { label: "drops a message that is no sequence", eventSeq: 1.5, anchorEventSeq: null },
+  ])("$label, leaving the session anchor to the palette", ({ eventSeq, anchorEventSeq }) => {
+    setPendingSessionAnchor("anchored", { event: 12, offset: 99 });
+    setPendingChatFind("anchored", "zebra", eventSeq);
+    expect(takePendingChatFind("anchored")).toEqual({ query: "zebra", anchorEventSeq });
+    expect(takePendingSessionAnchor("anchored")).toEqual({ event: 12, offset: 99 });
   });
 
   it.each<{ label: string; ageMs: number; taken: string | null }>([
@@ -295,7 +308,7 @@ describe("hand-off to a chat's find bar", () => {
     setPendingChatFind(session, "zebra");
     vi.advanceTimersByTime(ageMs);
     expect(Date.now() - START_MS).toBe(ageMs);
-    expect(takePendingChatFind(session)).toBe(taken);
+    expect(takePendingChatFind(session)?.query ?? null).toBe(taken);
     expect(takePendingChatFind(session)).toBeNull();
   });
 

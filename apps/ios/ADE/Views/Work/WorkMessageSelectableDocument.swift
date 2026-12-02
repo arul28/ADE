@@ -121,7 +121,7 @@ private struct WorkSelectableDocumentBuilder {
         appendPlain("> ", ignored: true)
         appendInline(line, font: WorkSelectionFont.with(WorkSelectionFont.body, traits: .traitItalic))
       }
-    case .table(let headers, let rows):
+    case .table(let headers, let rows, _):
       // Cells are tab-separated: a tab collapses to the same single space
       // desktop's text walk puts between two cells.
       for (rowIndex, row) in ([headers] + rows).enumerated() where !row.isEmpty {

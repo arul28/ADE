@@ -35,9 +35,18 @@ export function piProviderHasEnvKey(providerId: string, env: NodeJS.ProcessEnv):
   return (PI_PROVIDER_ENV_KEYS[providerId] ?? []).some((key) => Boolean(env[key]?.trim()));
 }
 
+/**
+ * The variables every Pi worker gets, in Windows' own spelling where Windows
+ * has one (`ProgramData`, `SystemRoot`, `windir`). On Windows the source is
+ * read case-insensitively (`pickEnvironment`).
+ */
 const PI_STANDARD_ENVIRONMENT_KEYS: readonly string[] = [
-  "PATH", "Path", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+  "PATH", "Path", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData",
   "TEMP", "TMP", "TMPDIR", "SystemRoot", "ComSpec", "COMSPEC", "OS", "PATHEXT",
+  // Windows install folders. Pi looks for Git Bash under ProgramFiles before
+  // it takes the first `bash.exe` on PATH, which is System32's WSL launcher;
+  // the commands Pi runs need them too, as they have in any other shell.
+  "SystemDrive", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
   "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
   "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_OFFLINE",
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
@@ -176,6 +185,50 @@ function declaredPiModelEnvironmentNames(agentDir: string): Set<string> {
 }
 
 /**
+ * The `allowed` variables of `source`. Windows names are case-insensitive but
+ * a copied environment's keys are not: the real `ProgramData` missed an
+ * allow-list that said `PROGRAMDATA`, and a Git Bash parent passes
+ * `PROGRAMFILES` and `WINDIR`. So on win32 each allowed name takes the
+ * source's variable of any case, under the source's spelling when the list
+ * has it (`Path`, `PATH`) and under the list's first spelling otherwise.
+ */
+function pickEnvironment(source: NodeJS.ProcessEnv, allowed: Set<string>, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {};
+  if (platform !== "win32") {
+    for (const key of allowed) {
+      if (typeof source[key] === "string") result[key] = source[key];
+    }
+    return result;
+  }
+  const sourceKeysByName = new Map<string, string[]>();
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value !== "string") continue;
+    const folded = key.toUpperCase();
+    const keys = sourceKeysByName.get(folded);
+    if (keys) keys.push(key);
+    else sourceKeysByName.set(folded, [key]);
+  }
+  const spellingsByName = new Map<string, string[]>();
+  for (const name of allowed) {
+    const folded = name.toUpperCase();
+    const spellings = spellingsByName.get(folded);
+    if (spellings) spellings.push(name);
+    else spellingsByName.set(folded, [name]);
+  }
+  for (const [folded, spellings] of spellingsByName) {
+    const keys = sourceKeysByName.get(folded);
+    if (!keys) continue;
+    const listed = spellings.filter((spelling) => keys.includes(spelling));
+    if (listed.length) {
+      for (const key of listed) result[key] = source[key];
+    } else {
+      result[spellings[0]!] = source[keys[0]!];
+    }
+  }
+  return result;
+}
+
+/**
  * Pass Pi only the environment it needs. Custom providers may declare
  * `$ENV_NAME` references in models.json; those names are approved by the
  * user's Pi config and are copied without exposing unrelated ADE variables.
@@ -189,10 +242,7 @@ export function buildPiWorkerEnvironment(
   for (const name of declaredPiEnvironmentNames(agentDir ?? source.PI_CODING_AGENT_DIR)) {
     if (!isBlockedPiEnvironmentName(name)) allowed.add(name);
   }
-  const result: NodeJS.ProcessEnv = {};
-  for (const key of allowed) {
-    if (typeof source[key] === "string") result[key] = source[key];
-  }
+  const result = pickEnvironment(source, allowed, process.platform);
   const cliPath = activityScope?.cliPath.trim();
   const chatSessionId = activityScope?.chatSessionId.trim();
   if (cliPath && chatSessionId) {

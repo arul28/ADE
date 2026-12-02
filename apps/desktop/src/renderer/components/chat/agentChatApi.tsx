@@ -23,6 +23,13 @@ export type MachineBoundAgentChatApi = AgentChatApi & {
   onEvent(listener: (event: Parameters<Parameters<AgentChatApi["onEvent"]>[0]>[0]) => void): () => void;
   slashCommands(args: Parameters<AgentChatApi["slashCommands"]>[0]): ReturnType<AgentChatApi["slashCommands"]>;
   getImageDataUrl(path: string): Promise<{ dataUrl: string }>;
+  /**
+   * True once when the last `send` on `sessionId` was kept as a draft instead
+   * of starting a turn (e.g. a shared-lane draft fallback), so the pane drops
+   * its optimistic user bubble rather than waiting for a message that will not
+   * arrive.
+   */
+  consumeSavedAsDraft?(sessionId: string): boolean;
 };
 
 /**

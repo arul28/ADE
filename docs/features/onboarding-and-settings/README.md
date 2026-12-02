@@ -93,7 +93,39 @@ Renderer components are under `renderer/components/`.
   `ProjectWelcomeSidePanels.tsx`: the projectless home (hero, actions, machine
   list, widget grid). The Projects card lists the account's projects
   (`homeProjectRows.ts`, `useHomeAccountProjects.ts`); folders on no account
-  project follow under "Only on <computer>".
+  project follow, one folded line per computer ("12 folders only on
+  windows") that opens on a press. Its "Hide all" hides every folder of the
+  group from this computer's list (`homeHiddenProjects.ts`, by location key,
+  with Undo). The hidden folders join the hidden account projects under the
+  header's "N hidden", where "Show again" lists each one again; opening one
+  lists it again too. A loose folder in a system temp location
+  (`isSystemTempPath` in `renderer/lib/pathUtils.ts`: macOS `/tmp`,
+  `/var/folders`; Linux `/tmp`, `/var/tmp`; Windows `%TEMP%`) never shows; the
+  iPhone Hub uses the same rule (`hubIsSystemTempPath`). The card's "N more"
+  and its search button open the Projects dialog, which searches name,
+  `owner/name` and folder path across account projects, hidden ones and loose
+  folders (typing focuses it, Escape clears it). The iPhone Hub searches name
+  and `owner/name` (never paths) and folds its "Only on" sections the same way.
+- `settings/projects/ProjectsSettingsPage.tsx`: **Settings › Projects** (You).
+  Every account project opens to its copies: computer, folder, main mark,
+  last used (what that machine reports), its size as "Repo X · DAEX Y",
+  and Remove (the top bar's remove window, on that copy). The size comes
+  from the copy's own machine, read only while the row is open and the
+  machine is online: `project.getCopySize` (this computer's main process) or
+  `remoteRuntime.getProjectCopySize` (the brain's `projects.copySize`, behind
+  the `machineProjects.copySize` capability; `remoteBootstrap.ts` keeps only
+  the capabilities its two lists name, and the typecheck fails on one in
+  neither). Both run
+  `main/services/storage/projectCopySize.ts` with the project closed, so a
+  size read never starts a project's services (PR polling, auto-pull) or
+  marks it used. It walks the checkout without its DAEX folder, and the DAEX
+  folder by DAEX's own pick (a real folder counts and a link beside it does
+  not; with no real folder, a link counts where it leads, once), each bounded (400k entries, 15 s); the machine
+  keeps the answer 5 minutes. DAEX on the web shows no sizes. The local call takes only a folder this computer knows as a
+  project. A machine too old for `projects.copySize` shows "Update DAEX on
+  <machine> to see its size". A DAEX Cloud copy is listed and never read, so
+  the page wakes no cloud computer; an offline copy says when the account
+  last saw it.
 - `components/home/`: the widget home. `homeGridPack.ts` fits widgets without
   scroll; `homeLayout.ts` keeps named layouts per computer. Main side
   `main/services/home/` behind `ade.home.*`.
@@ -526,7 +558,7 @@ saves. Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
 | Group | Saves to | Tabs |
 |---|---|---|
 | **General** | — | General (where Settings opens) |
-| **You** | your account | Account, Usage, Sharing (desktop only) |
+| **You** | your account | Account, Usage, Sharing (desktop only), Projects |
 | **App** | your account, or this computer where noted | Chat, Providers, Integrations, DAEX Cloud, DAEX MCP, Notifications, Appearance, Behaviour, Apple devices, Android devices, Keyboard, Passwords & Secrets |
 | **Project** | the open project, on its machine | Lanes, Agents, Deleted & Archived, Disk space, Location |
 | **System** | this computer or the picked machine | Machines, Advanced |
@@ -679,7 +711,40 @@ doctor** does.
   `PiProvidersPanel.tsx` (DAEX stores nothing typed into a Pi prompt), OpenCode
   subscriptions in `OAuthConnectModal.tsx` (settles on
   `onOpencodeOAuthStatus`, no polling). On DAEX Cloud, Qwen Code signs in with
-  a DashScope key (`shared/cloudSignIns.ts`).
+  a DashScope key (`shared/cloudSignIns.ts`). A Qwen subscription (Qwen
+  Account with Subscription, Plus or Pro) signs in only in Qwen's own `/auth`
+  menu, so **Sign in with a Qwen subscription** (`bodies/QwenBody.tsx`) opens
+  a terminal on the page's machine running its pinned `qwen -i /auth` and runs
+  the sign-in check when it closes. A Coding Plan, Token Plan or QwenCloud key
+  goes in Qwen's API keys panel with its endpoint, and a provider-specific key
+  (`BAILIAN_CODING_PLAN_API_KEY`, `BAILIAN_TOKEN_PLAN_API_KEY`,
+  `QWENCLOUD_API_KEY`) exported in the environment counts as signed in when
+  Qwen's settings.json names it as a provider's `envKey`.
+- **Signed in** means a credential that can work, never just a file
+  (`buildProviderConnections`, `authDetector.ts`). A saved OAuth login with no
+  refresh token whose expiry has passed is not a sign-in
+  (`savedLoginUsability`: Kimi's token file, Grok's `auth.json`, a Pi
+  provider's entry). Sign-ins the DAEX account copies to a machine are written
+  without their refresh token, so a copy its origin stopped renewing reads
+  "needs sign-in" there. Droid's login is encrypted: the status read reads
+  "unknown" and offers no Droid models until a chat, Re-check or
+  `droid doctor --checks auth`, run once in the background per saved login
+  (`droidSavedLoginVerdict`), says it works. Droid has no login command, and
+  with a saved login its TUI opens a session instead of its login menu, so a
+  fresh Droid sign-in first moves the dead login into a backup folder beside
+  it (`agentCliLoginSetAside.ts`): dropped once the new login lands, put back
+  when the sign-in is cancelled or fails. The account's copy of that login is
+  retired from every computer only when the check says signed out; an
+  "unknown" check (offline, a locked store) moves only this computer's copy
+  aside. A turn that fails with the
+  vendor's own sign-in error (`classifyProviderAccountRefusal`: "Authentication
+  required", "No access token available", a 401) flips the provider to "Sign
+  in needed" on that machine at once, also when the agent ends the turn
+  normally and only its log says so (Kimi).
+- **Plan names** are the vendor's: Claude's comes from the `planDisplayName`
+  Claude Code saves in `.claude.json` (shown `Claude <name>`, as Claude Code
+  does), falling back to the subscription slug
+  (`providerAccountIdentity.ts`).
 - **OpenCode** groups subscriptions, API provider keys, a searchable provider
   list from models.dev, local model servers (LM Studio, Ollama) and custom
   providers (`ai.customProviders`, `ai.customModelSlugs`). The opencode.ai
@@ -764,6 +829,44 @@ median first request of one-request chats from the turn ledger when there are
 at least three. The reveal button works only for this computer
 (`ai.revealProviderContextPath`, allowlisted). Both calls take the page's pin;
 an older DAEX without the action hides the card.
+
+### Machine settings
+
+Some provider behavior is chosen per machine, on that provider's page for the
+machine picked at the top (`providers/ProviderMachineSettingsPanel.tsx`). The
+values live in that machine's `~/.ade/provider-machine-settings.json`
+(`main/services/ai/providerMachineSettings.ts`), are read by its brain at each
+launch, and are reached from another machine by the page's pin (actions
+`ai.getProviderMachineSettings` / `ai.setProviderMachineSettings`). They apply
+to the next chat or terminal started there.
+
+- **Claude, Keep Claude chat history** (on by default): Claude Code deletes a
+  session idle longer than `cleanupPeriodDays` (30). On, every Claude run DAEX
+  starts on that machine carries `cleanupPeriodDays: 36500`, in the SDK's
+  flag-tier `settings` for chats and in `--settings` for Claude terminals.
+  Nothing is written to `~/.claude` or the account's config home, so a
+  `claude` the person starts outside DAEX keeps its own setting and its own
+  sweep, over the same folder. OpenCode's Claude Agent is not covered.
+- **Claude, Let Claude make its own worktrees** (off by default): off,
+  `EnterWorktree` / `ExitWorktree` are disallowed (SDK `disallowedTools`; a
+  terminal's `--settings` `permissions.deny`), an Agent/Task call with
+  `isolation: "worktree"` is denied by a PreToolUse hook (in-process for
+  chats; `daex __ade-cli-turn-hook claude-worktree-guard` for terminals, when
+  DAEX's CLI is on the machine), a WorktreeCreate hook fails every other
+  worktree Claude would make (`--worktree`, a background agent; a throwing
+  callback in chats, `claude-worktree-create-guard`, which exits 1 with the
+  refusal on stderr, in terminals), and the system prompt says to ask for a
+  DAEX lane instead (`chat/claudeMachineLaunch.ts`). On: Claude's own behavior.
+- **Copilot, Let Copilot make images** (on by default): Copilot chats started
+  on that machine send `tools.imageGeneration: { enabled }` with this value
+  (Copilot's own CLI turns it on by default; each image uses AI credits).
+- **Pi, Warm cache between messages** (off by default): a Pi chat passes
+  `idle` (on) or `streaming` (off, or the person's own `off`) to the worker's
+  `setCacheWarmingMode` on its read-only settings manager. Never chosen, the
+  old rule holds (the person's settings.json, else `streaming`). After a
+  change the page offers to write the same value to Pi's own
+  `settings.json` so Pi terminals match: only `cacheWarming` changes, the
+  write is atomic, and a file that does not parse is left alone.
 
 ## GitHub
 

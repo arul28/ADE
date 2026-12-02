@@ -36,8 +36,9 @@ import { isPendingId, loadAccount, logCloud, reportCloudFailure, restartStretchA
  *    and the notice seen), or the proof came from an DAEX Free Models chat,
  *    whose ad shows with ads off;
  * 2. a proof for that computer is younger than `ad_window_minutes`: a person
- *    sent a message in one of its chats (`POST /cloud/sponsored/sent`), or a
- *    finished reply asked for an ad (`POST /cloud/sponsored/ad`, whatever
+ *    sent a message in one of its chats (`POST /cloud/sponsored/sent`),
+ *    pressed Start, Wake or Try again on it (`POST /cloud/sponsored/started`),
+ *    or a finished reply asked for an ad (`POST /cloud/sponsored/ad`, whatever
  *    Gravity answered). A proof counts only from a country with ads, from the
  *    account that pays for the computer, once per (account, chat, turn);
  * 3. its brain reports no full-price work while it is awake (an agent CLI
@@ -770,6 +771,12 @@ export const isServerRowId = (turnId: string): boolean => {
   const lower = turnId.toLowerCase();
   return ROW_PREFIXES.some((prefix) => lower.startsWith(prefix));
 };
+/**
+ * The message id of a person's start (`adProof.ts` `handleStarted`):
+ * `start.<startId>`, counted as a message on its computer. A message id
+ * `/sent` or a create names may never start with it (`proofIds`).
+ */
+export const PERSON_START_PREFIX = "start.";
 /** Every turn id one person's message may be counted under: a saved chat's, an unsaved chat's, a covered message's. */
 export const messageTurnIds = (messageId: string): [string, string, string] => [`${SAVED_PREFIX}${messageId}`, `new:${messageId}`, `${COVERED_PREFIX}${messageId}`];
 /** A row that holds a window and covers the next message: a reply's proof, or a message's counted proof that isn't a covered one. */
@@ -1085,7 +1092,7 @@ async function insertProofRow(
  * each statement only while its row is still there: a release that took the
  * row meanwhile (`releaseFirstProof`) leaves no window behind it.
  */
-function settleProof(env: GravityEnv, userId: string, proof: { kind: "reply" | "sent"; freeModel: boolean }, written: readonly WrittenProof[], now: number) {
+function settleProof(env: GravityEnv, userId: string, proof: { kind: "reply" | "sent"; freeModel: boolean; start?: boolean }, written: readonly WrittenProof[], now: number) {
   const column = proof.freeModel ? "fm_proof_at" : "proof_at";
   const all: ProofTargets = { instanceId: written.find((row) => row.instanceId)?.instanceId ?? null, phoneId: written.find((row) => row.phoneId)?.phoneId ?? null };
   const there = (row: WrittenProof): Sql => ({ sql: "exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?)", binds: [userId, row.chatId, row.turnId] });
@@ -1094,7 +1101,7 @@ function settleProof(env: GravityEnv, userId: string, proof: { kind: "reply" | "
     env.DB.prepare(`
       insert into cloud_sponsored_days (day, user_id, kind, count) select ?, '*', ?, 1 where ${anyThere.sql}
       on conflict (day, user_id, kind) do update set count = count + 1
-    `).bind(utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(all, proof.freeModel)}`, ...anyThere.binds),
+    `).bind(utcDay(now), `${proof.kind === "reply" ? "proof" : proof.start ? "start" : "sent"}:${productOf(all, proof.freeModel)}`, ...anyThere.binds),
     ...written.flatMap((row) => targetKeys(row).map((key) => {
       const guard = there(row);
       return env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? where ${guard.sql}`)).bind(key, userId, row.targetAt, now, ...guard.binds);
@@ -1129,7 +1136,10 @@ export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
  *   mark landed between the two statements, it counts after all (the app
  *   sends both at once, in either order);
  * - a new computer's first message (`kind: "sent"` with no `message`,
- *   `countStoredFirstProof`): its create's reservation took the room.
+ *   `countStoredFirstProof`): its create's reservation took the room;
+ * - a person's start (`message.start`, `adProof.ts` `handleStarted`): a
+ *   message by the same rule, never kept for a card request (no turn of its
+ *   own asks for one), and counted apart in the owner's day count.
  * Every one counts only under `PROOFS_A_DAY`, read in the insert itself. Past
  * a bound it is not counted (`not_cloud`, the contract's only word for it;
  * apps ignore the answer), and the price is synced first, so the price shown
@@ -1147,7 +1157,7 @@ export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
-  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: LiveComputer; ownTurn?: true } & ProofTargets,
+  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean; start?: true }; liveComputer?: LiveComputer; ownTurn?: true } & ProofTargets,
   now: number,
 ): Promise<ProofAnswer> {
   const keys = targetKeys(proof);
@@ -1182,7 +1192,7 @@ export async function countAdProof(
     if (keys.length) await syncAccountPrices(env, account, now, scope);
     return { counted: true };
   };
-  const settled = { kind: proof.kind, freeModel: proof.freeModel };
+  const settled = { kind: proof.kind, freeModel: proof.freeModel, start: proof.message?.start === true };
   if (proof.message && proof.messageId) {
     const row = { chatId: proof.chatId, messageId: proof.messageId, unsaved: proof.message.unsaved, at: now, targetAt, instanceId: proof.instanceId, phoneId: proof.phoneId };
     const counts = async (): Promise<boolean> => {
@@ -1193,8 +1203,8 @@ export async function countAdProof(
     if (await counts()) return done();
     // Another request counted the same message first.
     if (await counted()) return repeat();
-    // Refused only for want of room: kept for its turn's card request, whose mark repairs it.
-    if (await keepRefusedMessage(env, userId, row)) {
+    // Refused only for want of room: kept for its turn's card request, whose mark repairs it. A start has no turn.
+    if (!proof.message.start && await keepRefusedMessage(env, userId, row)) {
       logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: true, noRoom: true });
       return { counted: false, reason: "not_cloud", noRoom: true };
     }
@@ -1836,6 +1846,8 @@ export type AdPriceProductReport = {
   replies: number;
   /** Messages sent that counted as proofs. */
   messages: number;
+  /** A person's Start, Wake or Try again presses that counted as proofs. */
+  starts: number;
   /** Credits the ad price took off (thousandths), and their worth at the extra-credit price (micros). */
   discountMilli: number;
   discountMicros: number;
@@ -1859,7 +1871,7 @@ export async function adPriceReport(env: GravityEnv, now: number, days: number) 
   const sinceMs = Date.parse(`${since}T00:00:00Z`);
   const untilMs = Date.parse(`${until}T00:00:00Z`) + 24 * 60 * 60_000;
   const [counts, computers, phones, settings] = await Promise.all([
-    env.DB.prepare("select kind, sum(count) as total from cloud_sponsored_days where user_id = '*' and day >= ? and day <= ? and (kind like 'proof:%' or kind like 'sent:%') group by kind")
+    env.DB.prepare("select kind, sum(count) as total from cloud_sponsored_days where user_id = '*' and day >= ? and day <= ? and (kind like 'proof:%' or kind like 'sent:%' or kind like 'start:%') group by kind")
       .bind(since, until).all<{ kind: string; total: number }>(),
     env.DB.prepare("select coalesce(sum(ad_discount_milli), 0) as discount, coalesce(sum(ad_ms), 0) as ms, coalesce(sum(metered_ms), 0) as metered from cloud_computer_days where day >= ? and day <= ?")
       .bind(since, until).first<{ discount: number; ms: number; metered: number }>(),
@@ -1879,6 +1891,7 @@ export async function adPriceReport(env: GravityEnv, now: number, days: number) 
       product,
       replies: count.get(`proof:${product}`) ?? 0,
       messages: count.get(`sent:${product}`) ?? 0,
+      starts: count.get(`start:${product}`) ?? 0,
       discountMilli,
       discountMicros: Math.round(discountMilli * MICROS_PER_MILLI),
       adHours: product === "linux" ? hours(computers?.ms ?? 0) : null,
@@ -1906,10 +1919,10 @@ async function gravityIncomeMicros(env: GravityEnv, from: string, to: string): P
 /** The daily report's line: yesterday's ad price by product. Empty while Pricing v3 is off and nothing was counted. */
 export async function adPriceReportLines(env: GravityEnv, day: string): Promise<string[]> {
   const report = await adPriceReport(env, Date.parse(`${day}T12:00:00Z`), 1);
-  const any = report.products.some((row) => row.replies + row.messages + row.discountMilli > 0);
+  const any = report.products.some((row) => row.replies + row.messages + row.starts + row.discountMilli > 0);
   if (report.mode === "off" && !any) return [];
   const money = (micros: number | null) => (micros == null ? "unknown" : `$${(micros / 1_000_000).toFixed(2)}`);
-  const parts = report.products.filter((row) => row.replies + row.messages + row.discountMilli > 0)
-    .map((row) => `${row.product} ${row.replies} replies + ${row.messages} messages, discount ${money(row.discountMicros)}${row.adHours != null ? ` over ${row.adHours} h (${row.fullHours} h at the full price)` : ""}, ad income ${money(row.incomeMicros)}`);
+  const parts = report.products.filter((row) => row.replies + row.messages + row.starts + row.discountMilli > 0)
+    .map((row) => `${row.product} ${row.replies} replies + ${row.messages} messages + ${row.starts} starts, discount ${money(row.discountMicros)}${row.adHours != null ? ` over ${row.adHours} h (${row.fullHours} h at the full price)` : ""}, ad income ${money(row.incomeMicros)}`);
   return [`Ad price (${report.mode}, ${report.discountPct}% off, ${report.windowMinutes} min): ${parts.length ? parts.join("; ") : "nothing counted"}.`];
 }

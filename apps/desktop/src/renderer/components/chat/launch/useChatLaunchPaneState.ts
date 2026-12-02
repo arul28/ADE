@@ -1,7 +1,7 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import type { ChatLaunchSnapshot } from "../../../../shared/types";
-import { isChatLaunchPending } from "../../../../shared/chatLaunch";
-import { useChatLaunchForPane } from "../../../state/chatLaunchStore";
+import { isChatLaunchPending, isChatLaunchSucceeded } from "../../../../shared/chatLaunch";
+import { dismissChatLaunches, useChatLaunchForPane, watchChatLaunch } from "../../../state/chatLaunchStore";
 
 export type ChatLaunchPaneState = {
   /** The chat launch behind this pane (never a CLI or cancelled launch), or null. */
@@ -111,4 +111,26 @@ export function useChatLaunchPaneLifecycle({
     optimisticSessionIdsRef.current.add(reservedSessionId);
     knownSessionIdsRef.current.add(reservedSessionId);
   }, [knownSessionIdsRef, optimisticSessionIdsRef, reservedSessionId]);
+}
+
+/**
+ * While this pane is on screen (`onScreen`: its page and tab are shown and the
+ * pane is the shown chat or a visible grid tile) and shows its launch, the
+ * corner slide-out leaves that launch out: the person is watching its setup
+ * here. Keyed on the launch id, and set before paint, so the slide-out never
+ * flashes a launch its own chat just opened. A launch the person saw finish
+ * here is done for the slide-out too: leaving the chat later does not bring
+ * it back as "ready". If it fails later (its host restarted before setup
+ * ended), that dismissal ends and the slide-out shows it again, for its Retry.
+ */
+export function useWatchChatLaunch(chatLaunch: ChatLaunchSnapshot | null, onScreen: boolean): void {
+  const launchId = chatLaunch?.launchId ?? null;
+  const succeeded = chatLaunch ? isChatLaunchSucceeded(chatLaunch) : false;
+  useLayoutEffect(() => {
+    if (!launchId || !onScreen) return undefined;
+    return watchChatLaunch(launchId);
+  }, [launchId, onScreen]);
+  useEffect(() => {
+    if (launchId && onScreen && succeeded) dismissChatLaunches([launchId], "automatic");
+  }, [launchId, onScreen, succeeded]);
 }

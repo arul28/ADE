@@ -5,7 +5,10 @@ import { useLocation, useNavigate } from "react-router-dom";
 import {
   RESET_CREDIT_OUTCOME_TEXT,
   resetCreditOutcomeText,
+  resetKindEffect,
+  resetKindSpoken,
 } from "../../../shared/usageResetCredit";
+import { captureError } from "../../../shared/sentry/capture";
 import {
   CaretDown,
   CaretLeft,
@@ -30,6 +33,7 @@ import {
   MagnifyingGlass,
   Globe,
   ShieldCheck,
+  ShieldWarning,
   CopySimple,
   Brain,
   Code,
@@ -62,6 +66,8 @@ import type {
   TurnDiffSummary,
 } from "../../../shared/types";
 import { sideChatSendBlocksToMarkdown } from "../../../shared/sideChat";
+import { codexAutoReviewItemId, type CodexAutoReviewVerdict } from "../../../shared/codexAutoReview";
+import type { ChatGoalStatus } from "../../../shared/chatGoals";
 import { CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS, CTO_CONTEXT_REFRESHED_STATUS, SUBAGENT_ANSWER_UNSENT_NOTICE_STATUS, assistantMessageReactionKey } from "../../../shared/types/chat";
 import { CloudQueuedBubbleStatus } from "./CloudQueuedMessages";
 import { SideChatTranscriptContext } from "./sideChatState";
@@ -267,7 +273,7 @@ import { PasswordLoginRequestReceipt } from "./PasswordLoginCard";
 import { isQuestionKind } from "../../../shared/pendingInputAnswers";
 import { CodexPlanCard } from "./codex/CodexPlanCard";
 import { ChatTaskListCard } from "./ChatTaskListCard";
-import { CodexImageGenerationCard } from "./codex/CodexImageGenerationCard";
+import { GeneratedMediaCard } from "./GeneratedMediaCard";
 import { CodexImageViewLine } from "./codex/CodexImageViewLine";
 import { ContextCompactDivider } from "./ContextCompactDivider";
 import { contextCompactMergeKey, isManualCompactCommand, providerSupportsManualCompact } from "../../../shared/contextCompaction";
@@ -424,9 +430,10 @@ type UserMessageEvent = Extract<AgentChatEvent, { type: "user_message" }>;
  *
  * The button is offered only when this host can actually spend a credit — the
  * hosted web client and older preloads do not expose the bridge — because a
- * control that always fails is worse than a notice that only informs. The
- * outcome replaces the button rather than sitting beside it: the credit is
- * gone either way, and a still-clickable button invites a second spend.
+ * control that always fails is worse than a notice that only informs. A reset
+ * is scarce and spending it is final, so the button asks first, like the
+ * usage panel. The outcome replaces the buttons rather than sitting beside
+ * them: the credit is gone either way, and a live button invites a second spend.
  */
 function ResetCreditNoticeRow({
   message,
@@ -442,6 +449,7 @@ function ResetCreditNoticeRow({
   chipLabel: string;
 }) {
   const [spending, setSpending] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
   // The credit belongs to the account on the chat's machine, which is not
   // always the machine the tab is bound to.
@@ -454,13 +462,22 @@ function ResetCreditNoticeRow({
     if (!isAdeAvailable(call)) return;
     setSpending(true);
     try {
-      setOutcome(resetCreditOutcomeText(await call({ accountId }, pin)));
-    } catch {
+      setOutcome(resetCreditOutcomeText(await call({ accountId }, pin), "full"));
+    } catch (error) {
+      // The host logs its own failures; this catches a bridge or IPC throw.
+      captureError(error, {
+        tags: { action: "usage.consumeResetCredit" },
+        fingerprint: ["usage.reset_spend.bridge_failed"],
+        level: "warning",
+        handled: true,
+      });
       setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
     } finally {
       setSpending(false);
+      setConfirming(false);
     }
   }, [accountId, pin]);
+  const chipButton = "rounded border border-border/30 px-1.5 py-[1px] text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/70 hover:bg-fg/[0.06] disabled:opacity-50";
   return (
     <div className={cn(
       "inline-flex max-w-[var(--chat-content-width,52rem)] flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)]",
@@ -469,16 +486,37 @@ function ResetCreditNoticeRow({
       {icon}
       <span className="text-[length:calc(var(--chat-font-size)*9/14)] font-medium">{chipLabel}</span>
       <span className="text-fg/55">{message}</span>
-      {canSpend ? (
+      {canSpend && !confirming ? (
         <button
           type="button"
-          disabled={spending}
-          onClick={() => { void spend(); }}
+          onClick={() => setConfirming(true)}
           data-testid="reset-credit-use"
-          className="rounded border border-border/30 px-1.5 py-[1px] text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/70 hover:bg-fg/[0.06] disabled:opacity-50"
+          className={chipButton}
         >
           Use reset
         </button>
+      ) : null}
+      {canSpend && confirming ? (
+        <span
+          role="group"
+          aria-label={`Use ${resetKindSpoken("full")} now?`}
+          className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !spending) {
+              event.stopPropagation();
+              setConfirming(false);
+            }
+          }}
+        >
+          <span className="text-fg/70">Use {resetKindSpoken("full")} now? {resetKindEffect("full")}</span>
+          {/* Focus starts on "Save for later", so a stray Enter keeps the reset. */}
+          <button type="button" autoFocus disabled={spending} onClick={() => setConfirming(false)} className={chipButton}>
+            Save for later
+          </button>
+          <button type="button" disabled={spending} onClick={() => { void spend(); }} className={chipButton}>
+            {spending ? "Using…" : "Use now"}
+          </button>
+        </span>
       ) : null}
       {outcome ? (
         <span className="text-fg/42">{outcome}</span>
@@ -591,13 +629,21 @@ function SubagentAnswerUnsentNoticeRow({
   );
 }
 
+function quietTurnCardIsOwnSession(event: CodexTurnStalledEvent, sessionId: string | null | undefined): boolean {
+  const source = event.sourceSessionId?.trim();
+  return !source || source === sessionId?.trim();
+}
+
 function QuietTurnCard({
   event,
   sessionId,
+  turnEnded,
   onRecover,
 }: {
   event: CodexTurnStalledEvent;
   sessionId: string | null | undefined;
+  /** The turn this card is about is over: its recovery actions no longer apply. */
+  turnEnded: boolean;
   onRecover?: (args: AgentChatRecoverCodexTurnArgs) => Promise<AgentChatRecoverCodexTurnResult>;
 }) {
   const [pendingAction, setPendingAction] = useState<AgentChatRecoverCodexTurnArgs["action"] | null>(null);
@@ -650,8 +696,9 @@ function QuietTurnCard({
     return parts.join(" · ");
   })();
 
+  const actionsDisabled = !targetSessionId || !onRecover || pendingAction != null || turnEnded;
   const recover = useCallback(async (action: AgentChatRecoverCodexTurnArgs["action"]) => {
-    if (!targetSessionId || !onRecover || pendingAction) return;
+    if (!targetSessionId || !onRecover || pendingAction || turnEnded) return;
     setPendingAction(action);
     setErrorMessage(null);
     setResultMessage(null);
@@ -663,7 +710,7 @@ function QuietTurnCard({
     } finally {
       setPendingAction(null);
     }
-  }, [event.turnId, onRecover, pendingAction, resultLabels, targetSessionId]);
+  }, [event.turnId, onRecover, pendingAction, resultLabels, targetSessionId, turnEnded]);
 
   return (
     <div className="w-fit max-w-[var(--chat-content-width,52rem)] rounded-lg border border-amber-300/16 bg-amber-500/[0.055] px-3 py-2.5 font-sans text-[length:calc(var(--chat-font-size)*11/14)] text-amber-100/78">
@@ -692,7 +739,7 @@ function QuietTurnCard({
             <button
               key={option}
               type="button"
-              disabled={!targetSessionId || !onRecover || pendingAction != null}
+              disabled={actionsDisabled}
               className={cn(
                 "rounded-md border px-2.5 py-1 font-sans text-[length:calc(var(--chat-font-size)*10/14)] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/45 disabled:pointer-events-none disabled:opacity-45",
                 option === "restart_resume_thread"
@@ -723,7 +770,7 @@ function QuietTurnCard({
                 <button
                   key={option}
                   type="button"
-                  disabled={!targetSessionId || !onRecover || pendingAction != null}
+                  disabled={actionsDisabled}
                   className="rounded-md border border-amber-200/10 bg-transparent px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*9.5/14)] text-amber-100/55 transition-colors hover:border-amber-200/22 hover:bg-amber-300/[0.07] hover:text-amber-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/45 disabled:pointer-events-none disabled:opacity-45"
                   onClick={() => void recover(option)}
                 >
@@ -732,6 +779,11 @@ function QuietTurnCard({
               ))}
             </div>
           ) : null}
+        </div>
+      ) : null}
+      {turnEnded && !resultMessage ? (
+        <div className="mt-2 text-[length:calc(var(--chat-font-size)*10/14)] text-amber-100/48" role="status">
+          This turn ended.
         </div>
       ) : null}
       {resultMessage ? (
@@ -1748,9 +1800,10 @@ function QuietNoticeRow({
           id={panelId}
           className="ml-[18px] space-y-1.5 border-l border-fg/[0.08] pb-1 pl-3 pt-1"
         >
-          {(grouped ? entries : entries.slice(0, 1)).map((entry) => (
+          {/* The lead's message is the line above: only its detail opens here. */}
+          {(grouped ? entries.filter((entry) => entry.key !== "lead" || entry.event.detail) : entries.slice(0, 1)).map((entry) => (
             <div key={entry.key} className="space-y-1">
-              {grouped ? (
+              {grouped && entry.key !== "lead" ? (
                 <div className="flex min-w-0 items-center gap-2 text-[length:calc(var(--chat-font-size)*10.5/14)] text-fg/55">
                   <QuietEntryIcon event={entry.event} />
                   <span className="min-w-0 break-words">{entry.event.message}</span>
@@ -3037,8 +3090,8 @@ function isCompactCommandMessage(
   provider: string | null | undefined,
 ): boolean {
   return event.type === "user_message"
-    && !event.steerId
-    && (event.deliveryState == null || event.deliveryState === "delivered")
+    // A plain send, or a queued one delivered as its own turn.
+    && (event.deliveryState === "delivered" || (!event.steerId && event.deliveryState == null))
     && !event.attachments?.length
     && !event.contextAttachments?.length
     && providerSupportsManualCompact(provider)
@@ -3081,6 +3134,49 @@ function SpawnCompletionGroupLine({ count, inline, items }: { count: number; inl
     </div>
   );
 }
+
+/**
+ * Auto-review ids whose "Approve anyway" this window already sent. Codex takes
+ * one approval per blocked action (one retry), and the list remounts rows as
+ * it scrolls, so a row's own state alone would offer it again.
+ */
+const sentCodexAutoReviewApprovals = new Set<string>();
+
+function CodexApproveAnywayButton({ reviewId, onApprove }: { reviewId: string; onApprove: () => void }) {
+  const [sent, setSent] = React.useState(() => sentCodexAutoReviewApprovals.has(reviewId));
+  return (
+    <button
+      type="button"
+      disabled={sent}
+      className="shrink-0 rounded-md border border-amber-500/30 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)] text-amber-200/85 transition-colors hover:bg-amber-500/15 disabled:cursor-default disabled:border-amber-500/15 disabled:text-amber-200/45 disabled:hover:bg-transparent"
+      title={sent ? "Approval sent for one retry." : "Approves one retry. Codex reads it in the running turn, or on its next one."}
+      onClick={() => {
+        if (sentCodexAutoReviewApprovals.has(reviewId)) return;
+        sentCodexAutoReviewApprovals.add(reviewId);
+        setSent(true);
+        onApprove();
+      }}
+    >
+      {sent ? "Approval sent" : "Approve anyway"}
+    </button>
+  );
+}
+
+const AUTO_REVIEW_VERDICT_LABEL: Record<CodexAutoReviewVerdict, string> = {
+  approved: "Auto-review approved",
+  denied: "Auto-review blocked",
+  timedOut: "Auto-review timed out",
+  aborted: "Auto-review stopped",
+};
+
+/** The goal row's words; an active goal with progress reads "Goal N% done" instead. */
+const GOAL_ROW_ACTION: Record<ChatGoalStatus, string> = {
+  active: "Goal set",
+  paused: "Goal paused",
+  reached: "Goal reached",
+  blocked: "Goal blocked",
+  cleared: "Goal cleared",
+};
 
 function renderEvent(
   envelope: RenderEnvelope,
@@ -3746,8 +3842,8 @@ function renderEvent(
     );
   }
 
-  if (event.type === "codex_image_generation") {
-    return <CodexImageGenerationCard event={event} />;
+  if (event.type === "codex_image_generation" || event.type === "generated_media") {
+    return <GeneratedMediaCard event={event} />;
   }
 
   if (event.type === "codex_image_view") {
@@ -3757,21 +3853,49 @@ function renderEvent(
   /* ── Auto Approval Review (Guardian) ── */
   if (event.type === "auto_approval_review") {
     const isStarted = event.reviewStatus === "started";
+    // Codex 0.172 sends a verdict; a row from before that read as approved.
+    const verdict = isStarted ? null : event.verdict ?? "approved";
+    const blocked = verdict === "denied";
+    const label = verdict ? AUTO_REVIEW_VERDICT_LABEL[verdict] ?? "Auto-review approved" : "Auto-review checking";
+    const reviewId = event.reviewId;
+    const canApprove = blocked && event.overridable === true && reviewId != null && options?.onApproval != null;
     return (
-      <div className="flex items-center gap-2.5 rounded-lg border border-indigo-500/10 bg-indigo-500/[0.04] px-3.5 py-2">
-        {isStarted ? (
-          <ChatStatusGlyph status="working" size={13} />
-        ) : (
-          <ShieldCheck size={13} weight="bold" className="text-indigo-400/60" />
-        )}
-        <span className="font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-indigo-300/55">
-          {isStarted ? "Guardian reviewing" : "Guardian approved"}
-        </span>
-        {event.action ? (
-          <span className="font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/30">{event.action}</span>
-        ) : null}
+      <div className={cn(
+        "rounded-lg border px-3.5 py-2",
+        blocked ? "border-amber-500/20 bg-amber-500/[0.05]" : "border-indigo-500/10 bg-indigo-500/[0.04]",
+      )}>
+        <div className="flex items-center gap-2.5">
+          {isStarted ? (
+            <ChatStatusGlyph status="working" size={13} />
+          ) : blocked ? (
+            <ShieldWarning size={13} weight="bold" className="shrink-0 text-amber-400/75" />
+          ) : (
+            <ShieldCheck size={13} weight="bold" className="shrink-0 text-indigo-400/60" />
+          )}
+          <span className={cn(
+            "shrink-0 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium",
+            blocked ? "text-amber-300/80" : "text-indigo-300/55",
+          )}>
+            {label}{event.riskLevel ? ` · ${event.riskLevel} risk` : ""}
+          </span>
+          {event.action ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/40" title={event.action}>{event.action}</span>
+          ) : <span className="flex-1" />}
+          {canApprove ? (
+            <CodexApproveAnywayButton
+              reviewId={reviewId}
+              onApprove={() => options?.onApproval?.(codexAutoReviewItemId(reviewId), "accept")}
+            />
+          ) : null}
+        </div>
         {event.review ? (
-          <span className="flex-1 truncate text-[length:calc(var(--chat-font-size)*11/14)] text-fg/45">{event.review}</span>
+          <details className="group mt-1 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-fg/45">
+            <summary className="cursor-pointer select-none list-none hover:text-fg/70">
+              <span className="group-open:hidden">Why</span>
+              <span className="hidden group-open:inline">Hide why</span>
+            </summary>
+            <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed text-fg/60">{event.review}</p>
+          </details>
         ) : null}
       </div>
     );
@@ -3954,6 +4078,9 @@ function renderEvent(
       <QuietTurnCard
         event={event}
         sessionId={options?.sessionId}
+        // `turnActive` is scoped to this row's turn. A card about another
+        // chat's turn (a subagent's) cannot be judged by this chat's turn.
+        turnEnded={!options?.turnActive && quietTurnCardIsOwnSession(event, options?.sessionId)}
         onRecover={options?.onQuietTurnRecovery}
       />
     );
@@ -4007,7 +4134,26 @@ function renderEvent(
     );
   }
 
-  /* ── Codex Goal ── */
+  /* ── Goal (every provider; the older provider-named events follow) ── */
+  if (event.type === "goal_updated" || event.type === "goal_cleared") {
+    const goal = event.type === "goal_updated" ? event.goal : null;
+    const objective = goal?.objective.trim() ?? "";
+    const percent = typeof goal?.percentComplete === "number" && goal.percentComplete > 0
+      ? Math.round(goal.percentComplete)
+      : null;
+    const status = goal?.status ?? "cleared";
+    const action = status === "active" && percent != null ? `Goal ${percent}% done` : GOAL_ROW_ACTION[status] ?? "Goal set";
+    const message = goal && goal.status !== "cleared" && objective ? `${action}: ${objective}` : action;
+    return (
+      <div className="inline-flex max-w-[var(--chat-content-width,52rem)] items-center gap-2 rounded-lg border border-amber-400/16 bg-amber-500/[0.055] px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-amber-100/78">
+        <Target size={11} weight="duotone" className="shrink-0 text-amber-300/80" />
+        <span className="shrink-0 text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-amber-200/55">Goal</span>
+        <span className="min-w-0 truncate">{message}</span>
+      </div>
+    );
+  }
+
+  /* ── Codex Goal (also Muse's, from older brains) ── */
   if (event.type === "codex_goal_updated" || event.type === "codex_goal_cleared") {
     const goal = event.type === "codex_goal_updated" ? event.goal : null;
     const updateKind = event.type === "codex_goal_updated" ? event.updateKind : undefined;
@@ -4809,7 +4955,12 @@ function renderEvent(
           title={recovery?.kind === "capacity" ? "Model at capacity" : undefined}
           repeatCount={envelope.repeatCount ?? 1}
           disabled={Boolean(options?.sessionTurnActive)}
-          {...(freeModelsRefusal === "locked" ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } } : {})}
+          {...(freeModelsRefusal === "locked"
+            ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } }
+            : errorCategory === "budget"
+              // A send the spend cap refused (`agentChatService` refusedBySpendCap).
+              ? { action: { label: "Change spend cap", to: "/settings?tab=project-agents#budget-cap" } }
+              : {})}
           onRetry={options?.onRetryProviderFailure
             ? () => options.onRetryProviderFailure!(event.turnId ?? null)
             : undefined}
@@ -5128,6 +5279,13 @@ export function deriveTurnEndDurations(
   for (const row of rows) {
     const ts = Date.parse(row.timestamp);
     if (row.event.type === "user_message") {
+      // A message still waiting in a queue, or a steer the running turn took
+      // in, starts no turn: the clock keeps running from the turn's own
+      // message. (A Codex turn read "ran 5.5s" after 17s: the clock restarted
+      // at the steer sent during it.)
+      const message = row.event as Pick<Extract<AgentChatEvent, { type: "user_message" }>, "steerId" | "deliveryState" | "turnId">;
+      if (message.deliveryState === "queued") continue;
+      if (userStartMs !== null && !userMessageStartsTurn(message, null)) continue;
       if (Number.isFinite(ts)) userStartMs = ts;
       continue;
     }
@@ -6460,6 +6618,8 @@ type PendingFoldAnchor = {
 
 type PendingChatEventAnchor = {
   event: number;
+  /** The owner was asked for a window around the event (`onJumpToHistoryEvent`); asked once. */
+  jumpRequested: boolean;
   loadRequests: number;
   waitingForOlderHistory: boolean;
   sawOlderHistoryLoading: boolean;
@@ -6504,6 +6664,65 @@ function writeTranscriptCollapseCache(
 
 /** How far back from the tail we look for the streaming text row. */
 const PACED_TEXT_ROW_SCAN_DEPTH = 8;
+
+/**
+ * The quiet slot at one end of a paged transcript: earlier messages above,
+ * newer ones below a window detached from the tail. Healthy paging shows
+ * nothing in a fixed-height slot; a load still running after 400 ms fades in
+ * a note, and the slot stays opaque for 300 ms after it so the next step of
+ * the same walk shows it again at once. A latched failure offers a retry. The
+ * height is constant either way, so the transcript never shifts.
+ */
+function HistoryPagingSlot({
+  label,
+  loading,
+  error,
+  onRetry,
+  sentinelRef,
+}: {
+  label: "earlier" | "newer";
+  loading: boolean;
+  error: string | null;
+  onRetry?: () => void;
+  sentinelRef?: React.Ref<HTMLDivElement>;
+}) {
+  const loadingText = `loading ${label} messages…`;
+  return (
+    <div
+      ref={sentinelRef}
+      className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45"
+      role="status"
+      aria-live="polite"
+    >
+      {error ? (
+        <button
+          type="button"
+          onClick={() => onRetry?.()}
+          disabled={loading}
+          className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+          aria-label={loading ? `Loading ${label} messages` : `Retry loading ${label} messages`}
+          aria-busy={loading}
+          title={error}
+        >
+          {loading ? loadingText : `couldn’t load ${label} messages · retry`}
+        </button>
+      ) : (
+        // Kept mounted so its opacity outlives a gap of a frame or two.
+        // Hidden from screen readers: the background fill loads pages all
+        // along, and each one would be read out.
+        <span
+          aria-hidden="true"
+          style={{
+            opacity: loading ? 1 : 0,
+            transition: `opacity 150ms ease-out ${loading ? 400 : 300}ms`,
+          }}
+        >
+          {loading ? loadingText : null}
+        </span>
+      )}
+    </div>
+  );
+}
 
 function AgentChatMessageListMain({
   events,
@@ -6562,6 +6781,11 @@ function AgentChatMessageListMain({
   autoFillOlderHistory = true,
   onRetryOlderHistory,
   onReturnToLatest,
+  hasNewerHistory = false,
+  loadingNewerHistory = false,
+  newerHistoryError = null,
+  onLoadNewerHistory,
+  onJumpToHistoryEvent,
   scrollToRowKeyRequest,
   unreadSince = null,
   scrollToPromptHistoryRequest,
@@ -6705,6 +6929,29 @@ function AgentChatMessageListMain({
   onRetryOlderHistory?: () => void;
   /** Called when a detached historical window returns to the live transcript tail. */
   onReturnToLatest?: () => void;
+  /**
+   * The rows end before the live tail: the window was detached to show older
+   * history (a jump to an old event), and newer pages lie below it. Reaching
+   * the bottom pages them in (`onLoadNewerHistory`) instead of following the
+   * tail; "Jump to latest" still goes straight to the tail.
+   */
+  hasNewerHistory?: boolean;
+  /** True while a newer page is being fetched. */
+  loadingNewerHistory?: boolean;
+  /** Retryable error from the most recent newer-history request. */
+  newerHistoryError?: string | null;
+  /**
+   * Called when the reader nears the bottom of a window with newer history.
+   * `fill`: find asked for the whole chat; the owner refuses a page that would
+   * drop rows from the window's top to stay under the resident cap.
+   */
+  onLoadNewerHistory?: (options?: { fill?: boolean }) => void;
+  /**
+   * Go to the event with this sequence when the rows lack it: the owner reads
+   * a window around it in one request instead of paging back from the tail.
+   * Without it, an anchored jump pages older history until the event shows.
+   */
+  onJumpToHistoryEvent?: (eventSeq: number) => void;
   /** Imperative jump to a row key: reveals the folds hiding it, then scrolls to it. */
   scrollToRowKeyRequest?: { key: string; requestId: number } | null;
   /**
@@ -6977,6 +7224,45 @@ function AgentChatMessageListMain({
     loadingOlderHistoryRef.current = loadingOlderHistory;
     olderHistoryErrorRef.current = olderHistoryError;
   }, [onLoadOlderHistory, hasOlderHistory, loadingOlderHistory, olderHistoryError]);
+  // The same for newer pages below a detached window. Written during render:
+  // the layout effects below read them in the commit that detached the window.
+  const hasNewerHistoryRef = useRef(hasNewerHistory);
+  hasNewerHistoryRef.current = hasNewerHistory;
+  const newerHistoryBlockedRef = useRef(false);
+  newerHistoryBlockedRef.current = loadingNewerHistory || Boolean(newerHistoryError);
+  const onLoadNewerHistoryRef = useRef(onLoadNewerHistory);
+  onLoadNewerHistoryRef.current = onLoadNewerHistory;
+  // A window that ends before the live tail has no bottom to follow. Let go
+  // before the bottom-pin effects below run in the commit that detached it,
+  // so they do not pull the reader to the window's end.
+  useLayoutEffect(() => {
+    if (!hasNewerHistory || !stickToBottomRef.current) return;
+    stickToBottomRef.current = false;
+    setStickToBottom(false);
+  }, [hasNewerHistory]);
+  /**
+   * Find asked for the whole chat while the window was detached: page newer
+   * wherever the reader is, as fill pages. Disarmed when the reader scrolls
+   * down on their own (noteReaderScrollDirection): their pages may trim.
+   */
+  const newerFillArmedRef = useRef(false);
+  if (!hasNewerHistory) newerFillArmedRef.current = false;
+  /**
+   * Page newer history in anywhere while find fills the chat, else once the
+   * reader is within two viewports of the window's end. A fill page never
+   * drops rows from the window's top (matches find counted); the reader's
+   * own page may.
+   */
+  const maybeRequestNewerHistory = useCallback((el: HTMLDivElement | null) => {
+    if (!hasNewerHistoryRef.current || newerHistoryBlockedRef.current) return;
+    if (newerFillArmedRef.current) {
+      onLoadNewerHistoryRef.current?.({ fill: true });
+      return;
+    }
+    const nearEnd = el != null
+      && el.scrollHeight - el.scrollTop - el.clientHeight <= resolveOlderHistoryPrefetchTriggerPx(el.clientHeight);
+    if (nearEnd) onLoadNewerHistoryRef.current?.();
+  }, []);
 
   /**
    * Ask for the next older page when the reader is within the prefetch runway.
@@ -7105,6 +7391,13 @@ function AgentChatMessageListMain({
     if (root.scrollTop > resolveOlderHistoryPrefetchTriggerPx(root.clientHeight)) return;
     maybeRequestOlderHistory(root.scrollTop, eventsHeadRef.current === olderLoadStartHeadRef.current ? "walk" : "auto");
   }, [loadingOlderHistory, hasOlderHistory, olderHistoryError, maybeRequestOlderHistory]);
+
+  // Newer pages chain while the reader waits within the runway at the window's
+  // end: when one lands, when the window detaches, or after a retry clears.
+  useEffect(() => {
+    if (!hasNewerHistory || loadingNewerHistory || newerHistoryError) return;
+    maybeRequestNewerHistory(scrollRef.current);
+  }, [hasNewerHistory, loadingNewerHistory, newerHistoryError, maybeRequestNewerHistory, events]);
 
   // Backfill: page the rest of the transcript in during idle time, one page
   // per idle slot, so older turns are already resident before the reader
@@ -8592,26 +8885,34 @@ function AgentChatMessageListMain({
   const scrollToRowKeyRef = useRef(scrollToRowKey);
   scrollToRowKeyRef.current = scrollToRowKey;
   const revealRowForFind = useCallback((rowKey: string) => scrollToRowKeyRef.current(rowKey), []);
-  const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasOlderHistory: false });
+  const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasUnloadedHistory: false });
   const findListenersRef = useRef(new Set<() => void>());
+  // Find counts what is loaded: the older history above, and below a window
+  // detached from the tail, the newer history down to it.
+  const requestCompleteHistory = useCallback(() => {
+    armOlderHistoryBackfill();
+    if (!hasNewerHistoryRef.current || newerFillArmedRef.current) return;
+    newerFillArmedRef.current = true;
+    maybeRequestNewerHistory(scrollRef.current);
+  }, [armOlderHistoryBackfill, maybeRequestNewerHistory]);
   const findSource = useMemo<ChatFindSource>(() => ({
-    requestCompleteHistory: armOlderHistoryBackfill,
+    requestCompleteHistory,
     get: () => findSnapshotRef.current,
     subscribe: (listener) => {
       findListenersRef.current.add(listener);
       return () => findListenersRef.current.delete(listener);
     },
-  }), [armOlderHistoryBackfill]);
+  }), [requestCompleteHistory]);
   useEffect(() => {
     findSnapshotRef.current = {
       rows: presentedRows,
       excludedKeys: answerKeyByDuplicateKeyRef.current.size
         ? new Set(answerKeyByDuplicateKeyRef.current.keys())
         : EMPTY_FIND_EXCLUDED_KEYS,
-      hasOlderHistory,
+      hasUnloadedHistory: hasOlderHistory || hasNewerHistory,
     };
     for (const listener of findListenersRef.current) listener();
-  }, [presentedRows, turnFolds, hasOlderHistory]);
+  }, [presentedRows, turnFolds, hasOlderHistory, hasNewerHistory]);
 
   useEffect(() => {
     if (!scrollToRowKeyRequest?.key) return;
@@ -8691,6 +8992,7 @@ function AgentChatMessageListMain({
       if (consumed?.event == null) return;
       pending = {
         event: consumed.event,
+        jumpRequested: false,
         loadRequests: 0,
         waitingForOlderHistory: false,
         sawOlderHistoryLoading: false,
@@ -8716,7 +9018,7 @@ function AgentChatMessageListMain({
       events,
       groupedRows: presentedRows,
       anchorEvent: pending.event,
-      hasFullHistory: !hasOlderHistory,
+      hasFullHistory: !hasOlderHistory && !hasNewerHistory,
     });
     const anchoredKey = presentedIndex >= 0 ? (presentedRows[presentedIndex]?.key ?? null) : null;
     const presentedKey = anchoredKey ? (answerKeyByDuplicateKeyRef.current.get(anchoredKey) ?? anchoredKey) : null;
@@ -8733,6 +9035,19 @@ function AgentChatMessageListMain({
       return;
     }
 
+    // One request for a window around the event, wherever it is: paging back
+    // page by page could never reach a hit past the resident cap. Once that
+    // landed without the row (an older host, a chat with no sequences), page
+    // older as before.
+    if (!pending.jumpRequested && onJumpToHistoryEvent && (hasOlderHistory || hasNewerHistory)) {
+      if (loadingOlderHistory) return;
+      pending.jumpRequested = true;
+      pending.waitingForOlderHistory = true;
+      pending.sawOlderHistoryLoading = false;
+      pending.lastEventsLength = events.length;
+      onJumpToHistoryEvent(pending.event);
+      return;
+    }
     if (!hasOlderHistory) {
       pendingChatEventAnchorRef.current = null;
       return;
@@ -8755,8 +9070,10 @@ function AgentChatMessageListMain({
     presentedRows,
     revealTurnFoldRow,
     hasOlderHistory,
+    hasNewerHistory,
     loadingOlderHistory,
     onLoadOlderHistory,
+    onJumpToHistoryEvent,
     location.key,
     location.search,
     highlightRow,
@@ -9045,7 +9362,7 @@ function AgentChatMessageListMain({
     // folding on its own never re-sticks a reader who scrolled up.
     if (!pending.wasStuck && !pending.fromToggle) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom <= STICK_RESUME_THRESHOLD_PX) {
+    if (distanceFromBottom <= STICK_RESUME_THRESHOLD_PX && !hasNewerHistoryRef.current) {
       stickToBottomRef.current = true;
       setStickToBottom(true);
       if (!pending.wasStuck) {
@@ -9327,12 +9644,14 @@ function AgentChatMessageListMain({
     const scrollUpAt = userScrollUpAtRef.current;
     const repinHeld = scrollUpAt != null && performance.now() - scrollUpAt < USER_SCROLL_UP_REPIN_HOLD_MS;
     const stickToBottomBefore = stickToBottomRef.current;
-    const nextStick = shouldStickToBottomAfterScroll({
+    // The end of a window with newer history below is not the tail: page on.
+    const nextStick = !hasNewerHistoryRef.current && shouldStickToBottomAfterScroll({
       distanceFromBottom,
       wasStuckToBottom: stickToBottomBefore,
       scrolledDown,
       repinHeld,
     });
+    if (hasNewerHistoryRef.current && scrolledDown) maybeRequestNewerHistory(target);
     if (nextStick !== stickToBottomRef.current) {
       stickToBottomRef.current = nextStick;
       setStickToBottom(nextStick);
@@ -9388,11 +9707,14 @@ function AgentChatMessageListMain({
     // A scrollbar drag upward (wheel, keys and touch arm through the scroll direction).
     if (readerPointerHeldRef.current && target.scrollTop < previousScrollTop - 0.5) armOlderHistoryBackfill();
     maybeRequestOlderHistory(target.scrollTop, "reader");
-  }, [armOlderHistoryBackfill, captureScrollMemory, commitPinnedScrollTop, markDetachAnchor, maybeRequestOlderHistory, onReturnToLatest, pinScrollToBottomNow, scrollToBottomSoon, sessionId]);
+  }, [armOlderHistoryBackfill, captureScrollMemory, commitPinnedScrollTop, markDetachAnchor, maybeRequestNewerHistory, maybeRequestOlderHistory, onReturnToLatest, pinScrollToBottomNow, scrollToBottomSoon, sessionId]);
 
   /** The reader scrolled up (true) or down (false): starts or ends the re-pin hold. */
   const noteReaderScrollDirection = useCallback((up: boolean) => {
     userScrollUpAtRef.current = up ? performance.now() : null;
+    // Reading down on their own: the reader's pages, not find's fill, load
+    // what is below.
+    if (!up) newerFillArmedRef.current = false;
     if (up) {
       releaseBottomStickinessForUserScroll();
       armOlderHistoryBackfill();
@@ -9862,9 +10184,21 @@ function AgentChatMessageListMain({
     </div>
   ) : null;
 
-  // Jump-to-latest pill is only meaningful during an active turn — if nothing
-  // is streaming there's no "latest" to catch up to.
-  const showJumpToLatest = !stickToBottom && !sessionEnded;
+  // The end of a window detached from the tail: newer pages load here as the
+  // reader nears it, like the older history slot at the top. The live rows
+  // (stream, proof, turn divider) belong to the tail, not to this window, so
+  // they wait for it.
+  const newerHistorySlot = (
+    <HistoryPagingSlot
+      label="newer"
+      loading={loadingNewerHistory}
+      error={newerHistoryError}
+      onRetry={onLoadNewerHistory}
+    />
+  );
+  // Jump-to-latest is only meaningful while something streams below the
+  // reader; a window detached from the tail always offers the way back to it.
+  const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
     <ChatWorkspacePathProvider value={workspacePaths}>
@@ -9909,48 +10243,16 @@ function AgentChatMessageListMain({
           {hasOlderHistory ? (
             /* Older history backfills silently: the IntersectionObserver on this
                sentinel (and the underfill effect) page it in without ever asking
-               the reader to do anything, so the healthy path renders a quiet
-               fixed-height slot. A load still running after 400 ms (a reader
-               at the top waits on it, e.g. a remote chat's walk to the rows
-               above a trimmed window) fades in a note. It goes when the load
-               ends, but the next step of the same walk shows it again at once
-               (the slot stays opaque for 300 ms). A latched failure earns a
-               retry. The height is constant either way, so toggling never
-               shifts the transcript.
-               Unmounts entirely once the head of the transcript is reached. */
-            <div
-              ref={olderHistorySentinelRef}
-              className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45"
-              role="status"
-              aria-live="polite"
-            >
-              {olderHistoryError ? (
-                <button
-                  type="button"
-                  onClick={onRetryOlderHistory}
-                  disabled={loadingOlderHistory}
-                  className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-                  aria-label={loadingOlderHistory ? "Loading earlier messages" : "Retry loading earlier messages"}
-                  aria-busy={loadingOlderHistory}
-                  title={olderHistoryError}
-                >
-                  {loadingOlderHistory ? "loading earlier messages…" : "couldn’t load earlier messages · retry"}
-                </button>
-              ) : (
-                // Kept mounted so its opacity outlives a gap of a frame or two.
-                // Hidden from screen readers: the background fill loads pages
-                // all along, and each one would be read out.
-                <span
-                  aria-hidden="true"
-                  style={{
-                    opacity: loadingOlderHistory ? 1 : 0,
-                    transition: `opacity 150ms ease-out ${loadingOlderHistory ? 400 : 300}ms`,
-                  }}
-                >
-                  {loadingOlderHistory ? "loading earlier messages…" : null}
-                </span>
-              )}
-            </div>
+               the reader to do anything (a remote chat's walk to the rows above
+               a trimmed window may show its note). Unmounts entirely once the
+               head of the transcript is reached. */
+            <HistoryPagingSlot
+              label="earlier"
+              loading={loadingOlderHistory}
+              error={olderHistoryError}
+              onRetry={onRetryOlderHistory}
+              sentinelRef={olderHistorySentinelRef}
+            />
           ) : null}
           {/* Proof with no following turn completion is a chronological tail
               row, not the old permanently pinned footer. */}
@@ -9974,19 +10276,27 @@ function AgentChatMessageListMain({
                 {/* Bottom spacer fills remaining scroll area */}
                 <div style={{ height: bottomSpacerHeight }} aria-hidden />
               </div>
-              {trailingProof}
+              {hasNewerHistory ? newerHistorySlot : trailingProof}
               {trailing}
-              {streamingIndicator}
-              {turnDivider}
+              {hasNewerHistory ? null : (
+                <>
+                  {streamingIndicator}
+                  {turnDivider}
+                </>
+              )}
             </div>
           ) : (
             /* ── Non-virtualized path: render all rows (small conversation) ── */
             <div className="flex min-w-0 max-w-full flex-col gap-[length:var(--chat-row-gap)]">
               {groupedRows.map((envelope, index) => renderRow(envelope, index, false))}
-              {trailingProof}
+              {hasNewerHistory ? newerHistorySlot : trailingProof}
               {trailing}
-              {streamingIndicator}
-              {turnDivider}
+              {hasNewerHistory ? null : (
+                <>
+                  {streamingIndicator}
+                  {turnDivider}
+                </>
+              )}
             </div>
           )}
         </div>

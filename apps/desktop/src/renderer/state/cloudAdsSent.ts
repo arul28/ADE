@@ -51,3 +51,33 @@ export function noteCloudAdsSentInChat(pin: OpenProjectBinding | null | undefine
     messageId,
   );
 }
+
+/** How long a person's Start waits on its proof before the start goes on without it. */
+const PERSON_START_PROOF_WAIT_MS = 1_500;
+
+/**
+ * Pricing v3's proof that a person pressed Start, Wake or Try again on one of
+ * the account's cloud computers (`POST /cloud/sponsored/started`), sent just
+ * before the start so the computer is on the price with ads from its first
+ * minute. Only from a person's own button in the app: never from a CLI, an
+ * agent, an automation, a list open or any automatic wake. Only while the
+ * account has `pricing` (read at the press). Account level, no pin. Waits at
+ * most 1.5 s and never throws: a lost proof only means full price until the
+ * first message.
+ */
+export async function noteCloudPersonStart(instanceId: string | null | undefined): Promise<void> {
+  if (!instanceId || !cloudAccountNow()?.pricing) return;
+  const send = window.ade?.cloud?.sponsoredStarted;
+  if (!send) return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      send({ instanceId, startId: crypto.randomUUID() }).catch(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, PERSON_START_PROOF_WAIT_MS); }),
+    ]);
+  } catch {
+    // Never blocks or fails the start.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

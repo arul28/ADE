@@ -14,6 +14,7 @@ import {
   type RestingCloudMachine,
 } from "../../lib/cloudMachineWake";
 import { useAdeCloudLaneWake } from "../../state/adeCloudLaneWake";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { COLORS } from "./laneDesignTokens";
 import { BRAND } from "../../../shared/brand";
 
@@ -112,13 +113,23 @@ export function RestingCloudLaneDetail({ laneName, machine, onManage }: {
   const pin = machine.binding ?? null;
   const laneWake = useAdeCloudLaneWake(pin);
   // A DAEX Cloud Mac stops and starts; it never sleeps.
-  const mac = useAdeCloudLaneForBinding(pin)?.os === "mac";
+  const lane = useAdeCloudLaneForBinding(pin);
+  const mac = lane?.os === "mac";
   const noun = mac ? CLOUD_MAC_NAME : `${BRAND.CLOUD_NAME} computer`;
   const listWaking = useCloudMachineWakeInFlight(restingCloudMachineKey(machine));
-  const waking = laneWake.state === "waking" || listWaking;
+  // From the press to the wake's start: the person's proof goes first (at most 1.5 s).
+  const [pressed, setPressed] = useState(false);
+  const waking = pressed || laneWake.state === "waking" || listWaking;
   const read = useRestingLaneRead(machine);
-  const wake = () => {
-    if (!laneWake.wake()) wakeRestingCloudMachine({ ...machine, machineName: `your ${noun}` });
+  // The person's own Wake to run (Start to run): Pricing v3 counts it as use.
+  const wake = async () => {
+    setPressed(true);
+    try {
+      await noteCloudPersonStart(lane?.instanceId);
+      if (!laneWake.wake()) wakeRestingCloudMachine({ ...machine, machineName: `your ${noun}` });
+    } finally {
+      setPressed(false);
+    }
   };
 
   const summary = read.status === "ready" ? read.summary : null;
@@ -156,7 +167,7 @@ export function RestingCloudLaneDetail({ laneName, machine, onManage }: {
             type="button"
             className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-[12px] text-fg/85 hover:bg-fg/[0.05] disabled:opacity-60"
             disabled={waking}
-            onClick={wake}
+            onClick={() => void wake()}
             data-testid="lane-detail-cloud-wake"
           >
             {waking ? <CircleNotch size={12} className="animate-spin" /> : <Lightning size={12} />}

@@ -9,17 +9,36 @@ import {
 } from "@phosphor-icons/react";
 import { MachineAvatar, machineFormFactor, machinePlatform } from "../remoteTargets/MachineIdentity";
 import type {
+  AdeAccountForgottenMachine,
   AdeAccountLocalMachineIdentity,
+  AdeAccountMachineForgetResult,
   AdeAccountMachinePairingRepairResult,
   AdeAccountMachineRemovalResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
   MachineInventoryDetail,
 } from "../../../shared/types";
 import type { MachinePresence } from "../../../shared/types/power";
 import {
+  ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL,
+  ACCOUNT_MACHINE_MENU_LABELS,
+  ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL,
+  ACCOUNT_MACHINE_SHOW_AGAIN_LABEL,
+  THIS_COMPUTER_REMOVE_CONFIRM,
   accountMachineDisplayName,
+  accountMachineForgetConfirmBody,
+  accountMachineForgetConfirmTitle,
+  accountMachineForgottenToast,
   accountMachineRemovalConfirmBody,
+  accountMachineRemoveConfirmTitle,
+  accountMachineRemovedToast,
   accountMachineRowLabel,
+  accountMachineShownAgainToast,
+  forgottenAccountMachinesHeading,
+  forgottenThisComputerNotice,
+  SHOW_IN_MY_MACHINES_LABEL,
 } from "../../../shared/accountDirectory";
+import { showToast } from "../app/toast/toastStore";
 import type { ThisMachineRefusal } from "../../../shared/accountMachineRefusal";
 import {
   NO_CONNECTED_MACHINE_IDS,
@@ -46,7 +65,7 @@ import {
   type AdeAccountSessionState,
   type AdeAccountStatus,
 } from "../../lib/account";
-import { describeThisComputerRefusal } from "../../lib/thisComputerRefusal";
+import { describeThisComputerRefusal, formatRemovalDate } from "../../lib/thisComputerRefusal";
 import { useReconnectThisComputer } from "../../hooks/useReconnectThisComputer";
 import { useThisComputerRefusal } from "../../hooks/useThisComputerRefusal";
 import { readReconnectFlow, subscribeReconnectFlow } from "../../lib/reconnectThisComputer";
@@ -181,6 +200,9 @@ type AccountBridge = {
   getLocalMachineIdentity: () => Promise<AdeAccountLocalMachineIdentity>;
   removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
   wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+  forgetMachine: (machineKey: string) => Promise<AdeAccountMachineForgetResult>;
+  unforgetMachine: (machineKey: string) => Promise<AdeAccountMachineUnforgetResult>;
+  removeThisComputer: () => Promise<AdeAccountThisComputerRemovalResult>;
   repairMachinePairing: () => Promise<AdeAccountMachinePairingRepairResult>;
   renameMachine: (
     machineKey: string,
@@ -447,8 +469,12 @@ export function YourMacsCard({
   const webMachines = useWebMachines();
   const usingWorkspaceRoster = webMode && workspace != null;
   const { status } = useAccountStatus();
-  const { refusal, refresh: refreshRefusal } = useThisComputerRefusal();
-  const missingCopy = describeThisComputerMissing(accountSessionState(status), refusal);
+  const { refusal, forgottenAt, refresh: refreshRefusal } = useThisComputerRefusal();
+  // Hidden with "Forget" from another device: still signed in, off the list.
+  const forgottenCopy = forgottenAt != null && !refusal
+    ? { title: forgottenThisComputerNotice(formatRemovalDate(new Date(forgottenAt).toISOString())), body: "" }
+    : null;
+  const missingCopy = forgottenCopy ?? describeThisComputerMissing(accountSessionState(status), refusal);
   const [result, setResult] = useState<AdeAccountMachinesResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [localIdentity, setLocalIdentity] = useState<AdeAccountLocalMachineIdentity | null>(null);
@@ -463,6 +489,12 @@ export function YourMacsCard({
   const [pendingRemoval, setPendingRemoval] = useState<AdeAccountMachine | null>(null);
   const [pendingWipe, setPendingWipe] = useState<AdeAccountMachine | null>(null);
   const [pendingForget, setPendingForget] = useState<ComputerDisplayRow | null>(null);
+  // "Forget…" on an account row (hides it on every device; it stays signed in),
+  // and "Sign out and remove…" on this computer.
+  const [pendingAccountForget, setPendingAccountForget] = useState<AdeAccountMachine | null>(null);
+  const [pendingThisRemoval, setPendingThisRemoval] = useState(false);
+  const [forgottenOpen, setForgottenOpen] = useState(false);
+  const [showingAgainKey, setShowingAgainKey] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
@@ -766,7 +798,10 @@ export function YourMacsCard({
   const showReconnectRow = (thisMachineMissing || refusal != null) && canReconnect;
   // The card keeps its own idle label: it offers the same button whether the
   // directory refused this computer or only stopped listing it.
-  const reconnectAction = reconnectFlow.view({ label: "Reconnect this computer", detail: missingCopy.body });
+  const reconnectAction = reconnectFlow.view({
+    label: forgottenCopy ? SHOW_IN_MY_MACHINES_LABEL : "Reconnect this computer",
+    detail: missingCopy.body || undefined,
+  });
   const signInLinkUrl = useSignInLinkFallbackUrl();
   const thisComputerVersion = useMemo(
     () =>
@@ -893,6 +928,7 @@ export function YourMacsCard({
         await load();
       }
       setPendingRemoval(null);
+      showToast({ tone: "success", title: accountMachineRemovedToast(accountMachineDisplayName(target)) });
     } catch (err) {
       setRemoveError(ipcErrorMessage(err) || "Couldn't remove that computer from your account.");
     } finally {
@@ -926,6 +962,87 @@ export function YourMacsCard({
       setRemoving(false);
     }
   }, [load, pendingWipe]);
+
+  // "Forget…": one account call (no pin). The hosted shell also drops this
+  // browser's environment and catalogs for it.
+  const confirmAccountForget = useCallback(async () => {
+    const target = pendingAccountForget;
+    if (!target) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      if (workspace) {
+        if (!workspace.forgetAccountMachine) {
+          setPendingAccountForget(null);
+          return;
+        }
+        await workspace.forgetAccountMachine(target.machineKey);
+      } else {
+        const api = accountBridge();
+        if (!api?.forgetMachine) {
+          setPendingAccountForget(null);
+          return;
+        }
+        await api.forgetMachine(target.machineKey);
+        invalidateAccountMachines();
+        await load();
+      }
+      setPendingAccountForget(null);
+      showToast({ tone: "success", title: accountMachineForgottenToast(accountMachineDisplayName(target)) });
+    } catch (err) {
+      setRemoveError(ipcErrorMessage(err) || "Couldn't forget that computer.");
+    } finally {
+      setRemoving(false);
+    }
+  }, [load, pendingAccountForget, workspace]);
+
+  // "Sign out and remove…" on this computer: the account removal, then a
+  // local sign-out. The account status flips to signed out on its own.
+  const confirmThisRemoval = useCallback(async () => {
+    const api = accountBridge();
+    if (!api?.removeThisComputer) {
+      setPendingThisRemoval(false);
+      return;
+    }
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await api.removeThisComputer();
+      setPendingThisRemoval(false);
+      invalidateAccountMachines();
+      void load();
+    } catch (err) {
+      setRemoveError(ipcErrorMessage(err) || "Couldn't sign this computer out.");
+    } finally {
+      setRemoving(false);
+    }
+  }, [load]);
+
+  const forgottenMachines: AdeAccountForgottenMachine[] = usingWorkspaceRoster
+    ? workspace?.forgottenMachines ?? []
+    : result?.state === "ok" ? result.forgotten ?? [] : [];
+
+  const showForgottenAgain = useCallback(async (forgotten: AdeAccountForgottenMachine) => {
+    setShowingAgainKey(forgotten.machineKey);
+    setRemoveError(null);
+    try {
+      if (workspace) {
+        if (!workspace.showForgottenMachine) return;
+        await workspace.showForgottenMachine(forgotten.machineKey);
+      } else {
+        const api = accountBridge();
+        if (!api?.unforgetMachine) return;
+        await api.unforgetMachine(forgotten.machineKey);
+        invalidateAccountMachines();
+        await load();
+      }
+      showToast({ tone: "success", title: accountMachineShownAgainToast(forgotten.name) });
+    } catch (err) {
+      setRemoveError(ipcErrorMessage(err) || "Couldn't show that computer again.");
+    } finally {
+      setShowingAgainKey(null);
+    }
+  }, [load, workspace]);
 
   const confirmForget = useCallback(async () => {
     const target = pendingForget;
@@ -1100,7 +1217,7 @@ export function YourMacsCard({
       ) : null}
       </div>
 
-      {rows.length > 0 || directoryOffline || adeCloudShown || wipes.length > 0 ? (
+      {rows.length > 0 || directoryOffline || adeCloudShown || wipes.length > 0 || forgottenMachines.length > 0 ? (
         <ModernRows>
           {rows.map((row) => {
             const machine = row.accountMachine;
@@ -1291,6 +1408,42 @@ export function YourMacsCard({
             </div>
           ) : null}
 
+          {forgottenMachines.length > 0 ? (
+            // Hidden with "Forget": still signed in, off the list everywhere.
+            <div className="ade-acct-forgotten" data-forgotten-machines>
+              <button
+                type="button"
+                className="ade-acct-caret-row"
+                aria-expanded={forgottenOpen}
+                onClick={() => setForgottenOpen((open) => !open)}
+              >
+                <CaretRight
+                  size={12}
+                  weight="bold"
+                  style={{ transform: forgottenOpen ? "rotate(90deg)" : undefined, transition: "transform 120ms" }}
+                />
+                {forgottenAccountMachinesHeading(forgottenMachines.length)}
+              </button>
+              {forgottenOpen ? (
+                <ul className="ade-acct-forgotten-list">
+                  {forgottenMachines.map((forgotten) => (
+                    <li key={forgotten.machineKey} className="ade-acct-forgotten-row">
+                      <span className="ade-acct-forgotten-name">{forgotten.name ?? "Unnamed computer"}</span>
+                      <button
+                        type="button"
+                        className="ade-acct-btn"
+                        disabled={showingAgainKey != null}
+                        onClick={() => void showForgottenAgain(forgotten)}
+                      >
+                        {showingAgainKey === forgotten.machineKey ? "Showing…" : ACCOUNT_MACHINE_SHOW_AGAIN_LABEL}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
           {directoryOffline ? (
             <div className="ade-acct-footnote" style={rows.length === 0 && !adeCloudShown ? { borderTop: 0 } : undefined}>
               <span>
@@ -1379,26 +1532,57 @@ export function YourMacsCard({
                   </button>
                 ) : null}
                 {/*
-                  Removal stays withheld for the local machine. Signing this
-                  computer out of the account from this computer is what the
-                  sign-out card is for; "remove" here means "evict some other
-                  machine", and pointing it at yourself would be a different
-                  and far more destructive action wearing the same label.
+                  Another machine: "Remove from account…" signs it out and takes
+                  it off the list everywhere; "Forget…" only hides it (it stays
+                  signed in). This computer gets its own, explicit
+                  "Sign out and remove…", never the same label pointed at itself.
                 */}
                 {openMenuMachine && !isThisMac(openMenuMachine) ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ade-acct-menu-item"
+                      data-tone="danger"
+                      onClick={() => {
+                        const machine = openMenuMachine;
+                        closeMenu();
+                        setRemoveError(null);
+                        setPendingRemoval(machine);
+                      }}
+                    >
+                      {ACCOUNT_MACHINE_MENU_LABELS.remove}
+                    </button>
+                    {(workspace ? workspace.forgetAccountMachine : accountBridge()?.forgetMachine) ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ade-acct-menu-item"
+                        onClick={() => {
+                          const machine = openMenuMachine;
+                          closeMenu();
+                          setRemoveError(null);
+                          setPendingAccountForget(machine);
+                        }}
+                      >
+                        {ACCOUNT_MACHINE_MENU_LABELS.forget}
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+                {openMenuMachine && isThisMac(openMenuMachine) && !webMode && accountBridge()?.removeThisComputer ? (
                   <button
                     type="button"
                     role="menuitem"
                     className="ade-acct-menu-item"
                     data-tone="danger"
                     onClick={() => {
-                      const machine = openMenuMachine;
                       closeMenu();
                       setRemoveError(null);
-                      setPendingRemoval(machine);
+                      setPendingThisRemoval(true);
                     }}
                   >
-                    Remove from account…
+                    {ACCOUNT_MACHINE_MENU_LABELS.removeThisComputer}
                   </button>
                 ) : null}
                 {/* Same rule as removal: never the local row, which has its own sign-out. */}
@@ -1418,7 +1602,8 @@ export function YourMacsCard({
                     Sign out and wipe…
                   </button>
                 ) : null}
-                {openMenuRow.rememberedOnly || openMenuRow.environmentEnvId ? (
+                {/* Only a computer this browser remembers with no account row: an account row has Forget above. */}
+                {openMenuRow.rememberedOnly || (openMenuRow.environmentEnvId && !openMenuMachine) ? (
                   <button
                     ref={openMenuMachine ? undefined : menuItemRef}
                     type="button"
@@ -1450,9 +1635,9 @@ export function YourMacsCard({
       */}
       {pendingRemoval ? (
         <ConfirmSheet
-          title={`Remove ${accountMachineRowLabel(pendingRemoval) ?? "Unnamed computer"} from your account?`}
+          title={accountMachineRemoveConfirmTitle(accountMachineRowLabel(pendingRemoval))}
           body={accountMachineRemovalConfirmBody(pendingRemoval)}
-          confirmLabel="Remove"
+          confirmLabel={ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL}
           danger
           busy={removing}
           onConfirm={() => void confirmRemoval()}
@@ -1472,6 +1657,33 @@ export function YourMacsCard({
           onConfirm={() => void confirmWipe()}
           onCancel={() => {
             setPendingWipe(null);
+            setRemoving(false);
+          }}
+        />
+      ) : null}
+      {pendingAccountForget ? (
+        <ConfirmSheet
+          title={accountMachineForgetConfirmTitle(accountMachineRowLabel(pendingAccountForget))}
+          body={accountMachineForgetConfirmBody(accountMachineDisplayName(pendingAccountForget))}
+          confirmLabel={ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL}
+          busy={removing}
+          onConfirm={() => void confirmAccountForget()}
+          onCancel={() => {
+            setPendingAccountForget(null);
+            setRemoving(false);
+          }}
+        />
+      ) : null}
+      {pendingThisRemoval ? (
+        <ConfirmSheet
+          title={THIS_COMPUTER_REMOVE_CONFIRM.title}
+          body={THIS_COMPUTER_REMOVE_CONFIRM.body}
+          confirmLabel={THIS_COMPUTER_REMOVE_CONFIRM.confirmLabel}
+          danger
+          busy={removing}
+          onConfirm={() => void confirmThisRemoval()}
+          onCancel={() => {
+            setPendingThisRemoval(false);
             setRemoving(false);
           }}
         />

@@ -89,7 +89,9 @@ account calls), `cloudApiClient.ts` (typed fetch client), `cloudTiers.ts`,
 UI: `renderer/components/settings/cloudDashboard/*`,
 `renderer/components/cloudLane/*` (`CloudLaneHeaderButton.tsx`,
 `CloudLaneComputerPanel.tsx`, `cloudLaneStatus.ts`, `CloudLaneSavedWork.tsx`),
-`renderer/components/remoteTargets/cloudBrand.tsx`; iOS `Views/Cloud/`.
+`renderer/components/remoteTargets/cloudBrand.tsx`,
+`renderer/state/adeCloudLaneIndex.ts` (`isAdeCloudComputer`),
+`renderer/state/laneMachineRouting.ts` (`personMachineCount`, `connectedPersonRemoteCount`); iOS `Views/Cloud/`.
 
 Image: `infra/ade-cloud/` (see its README).
 
@@ -116,6 +118,15 @@ Image: `infra/ade-cloud/` (see its README).
   `DAEX Cloud computer` and the old `ADE Cloud computer` forms).
 - **A lane computer has one lane**; lane lists leave out its main checkout
   (`crossMachineLanes.ts`).
+- **DAEX Cloud is one machine in every machine list, filter, picker and count.**
+  Desktop and web fold every cloud computer into one DAEX Cloud entry through
+  `isAdeCloudComputer` (`renderer/state/adeCloudLaneIndex.ts`),
+  `personMachineCount`, and `connectedPersonRemoteCount` (`laneMachineRouting.ts`),
+  and iOS folds them in `WorkRemoteMachineRows.swift`, `LanesTabView.swift`, and
+  `DuoLanesSplit.swift`, while each cloud lane still routes to its own computer
+  by its pin. `daex machines list` keeps one row per cloud computer for agents
+  and prints a note (`cloudComputersListNote`) that people see them as one
+  "DAEX Cloud".
 
 ## The provider seam
 
@@ -190,21 +201,59 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   Mac's (no plan disk). A kept drive unused for 25 days gets a short upkeep
   session (DAEX pays). The owner report carries Mac minutes, drive saves and
   upkeep.
-- **Delete while the drive saves.** NoMac refuses a label's delete until the
-  drive is saved. A person's own Delete answers "The Mac is still saving its
-  drive. Try again in a minute." A launch's own delete (a cancel, a failed or
-  timed-out launch, a Retry) instead marks the stopped Mac
-  (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
-  place on the account, is left out of the person's instance list and account
-  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
-  the launch sweep
-  (`deleteMacsAfterSave`) deletes it and its drive after the save.
+- **Delete while the drive saves.** NoMac refuses a label's delete while a
+  session of the label shuts down (`label_in_use`) or the drive saves
+  (`label_busy`, `drive_saving`), and a 5xx, 429 or timeout is a wait too
+  (`macLabelDeleteError`). Any delete that meets a wait (the person's, an
+  agent's, a launch's cancel, failed or timed-out launch, a Retry) marks the
+  stopped Mac (`mac_delete_after_save_at`) and answers as deleted; the marked
+  Mac holds no place on the account, is left out of the person's instance list
+  and account read (reported with `deletedInstanceIds`), cannot start, gets no
+  upkeep, and the launch sweep (`deleteOwedComputers`) deletes it and its
+  drive once NoMac lets it go. A person's delete that keeps no lane runs its
+  after-steps (backups, saved @ menus: `afterComputerDeleted`) there, once,
+  never before the Mac is gone. Any other refusal is reported and answers
+  `mac_delete_failed` ("DAEX Cloud couldn't delete the Mac. DAEX has been
+  told. Try again later."), with nothing marked or deleted.
+- **A stopped Mac's work check.** The delete's work check never starts a Mac:
+  one that rested with every lane saved answers from its backups, and any
+  other says it can't be checked without a start
+  (`cloudRestingWorkState`), so the delete warns and offers Delete anyway,
+  with no push. A session DAEX stopped itself (`mac_stopped_session_id`,
+  written with the stop) never reads as a failed start, whenever NoMac
+  reports its end.
 - **Updates and the screen.** Each session's start brings a Mac's DAEX to
   its channel's newest build before the brain starts (forward only, bounded,
   `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
   Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
   later release brings an older drive's scripts to its own. Details:
   `infra/ade-cloud-mac/README.md`.
+- **Commands and `--machine` calls.** A Mac takes minutes to start, longer
+  than a command waits, so `POST .../exec` never starts one (`macExecRefusal`):
+  a Mac that isn't running answers `409 try_again` ("…so nothing was run")
+  with nothing started or billed. A client that needs to run something
+  (Push all, a lane's Keep for later) starts it and waits up to 6 minutes for
+  `running` first (`waitForStartedMac`); a failed read or a state from before
+  that start reads again, and only a failed start ends the wait early; when
+  no read answers in all that time, it says the Mac's state couldn't be read,
+  not that it is still starting. The
+  app's wait for the whole run derives from the same parts
+  (`CLOUD_WOKEN_PUSH_WORK_MS`). A `daex … --machine` call waits the
+  same 6 minutes for a Mac to come online (a Linux computer: 60 s), prints its
+  progress, and on timeout says DAEX started it and nothing was run there; the
+  CLI waits the start request and that wait on top of the command's own budget
+  (`machineCallOuterBudgetMs`, from `CLOUD_WAKE_START_MS`). Only a command that does work starts a
+  computer, and then its lookups may too (the lane a `chat create` starts in:
+  `commandStartsComputer`); a read on one at rest answers that it is asleep,
+  and `--no-wake` never starts one. That start sends
+  `cause: "machine_call"`, so the power log names the call, not the person's
+  Start. In the app, a write a window made (a person's act) or a person's
+  message starts it as `user`; a write DAEX or an agent made through the
+  app's connection sends `machine_call` too. Every surface that waits for a
+  woken computer reads its kind's wait from `wokenMachineConnectWaitMs`
+  (the phone: `cloudWakeWait`). A write whose answer was lost before a wake
+  keeps that unknown outcome if the reconnect times out; only a wait before
+  anything was sent says nothing ran.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.
@@ -257,7 +306,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   level, so it works from any machine. A CLI or shell header mounts it through
   `SessionCloudLaneButton`, scoped to the Work row's pin so Wake connects the
   session's machine. The phone's chat header and terminal screen show
-  `CloudLaneHeaderStateButton` (`WorkCloudMachine.swift`).
+  `CloudLaneHeaderStateButton` and its status sheet
+  (`CloudLaneStatusSheet.swift`, wording in `CloudLaneStatusModel.swift`).
 - **CLI**: `daex cloud` (`daex help cloud`), `daex chat create --machine cloud`.
 - **Phone**: the `cloud.read` / `cloud.write` sync commands.
 - `BringYourOwnCloudCard.tsx` is layout only behind
@@ -309,6 +359,29 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 
 - `settings` (model, preset, effort, fast) picked while resting travel sealed
   with the message and are applied with `updateSession` before the send.
+  `settings.controls` carries the agent's controls (access level, approval
+  policy, sandbox, interaction mode, Cursor values), so a model or access pick
+  never wakes the computer on its own. The client sets
+  `controlsRequired` when the picks change the chat's access level
+  (`picksChangeAccessLevel`). A model switch alone keeps the level, and so
+  does a pick of the same level. Such a message runs only where the controls
+  were applied:
+  - **Send:** the server refuses with `409 update_needed`, before any wake
+    check, when the computer's last boot report lacks `chat_controls`. The
+    client then wakes it and sends directly. With no boot report yet, or a
+    message held for a move, the drain decides.
+  - **Drain:** a computer that reads without `chat_controls` in
+    `x-ade-computer-features` (an image rolled back) never lists or claims the
+    message. It fails with a sentence.
+  - **Computer gone:** a continue launch needs a computer on the new image that
+    reported `chat_controls`. It also refuses one while a launch runs (its
+    later messages carry no settings). Both answer `409 controls_need_computer`.
+  - **Apply:** the computer fails the message when `updateSession` refuses
+    the controls (`applyPickedChatSettings`).
+  - **Older server:** the answer has no `controlsKept: true`, so the client
+    takes the message back (`tookBackForDroppedControls`) and sends directly.
+- Deploy order: the account server first, then images. An older server or
+  image only makes these sends go direct.
 - `DELETE` takes a queued message back (409 `message_taken` once claimed). An
   unsent message fails after 24 h.
 - Messages with files or thread comments are not queued; the client wakes the
@@ -335,6 +408,54 @@ the saved transcript. The new computer moves the saved copy to its machine key
 (`POST /cloud/chats/:m/:c/move`, `/cloud/sessions/:m/:s/move`). One continue
 launch per lane and chat (`cloud_launches_continue`); a second send joins it.
 Brain side: [cross-machine session handoff](../sync-and-multi-device/cross-machine-session-handoff.md#continue-on-a-new-daex-cloud-computer).
+
+### A new chat with nothing signed in
+
+A new chat bound for DAEX Cloud takes its free default from the account, never
+from a computer (one may not exist yet, and a read never wakes one). The rule
+is `cloudChatFreeDefaultModelId` in `apps/desktop/src/shared/freeModels.ts`
+(iOS: `workCloudFreeDefaultModelId`).
+
+- **Nothing signed in** means no sign-in that reaches DAEX Cloud (carried, with
+  its DAEX Cloud switch on), no saved DAEX Cloud key and no Claude pass. One
+  rule, `cloudNothingSignedIn` over `CloudSignInFacts` (iOS:
+  `workCloudNothingSignedIn` over `WorkCloudSignInFacts`), with one adapter per
+  source. The desktop reads the facts from the account read its DAEX Cloud
+  sign-in check already makes (`cloudSignInFactsOfAccount`), while the draft
+  is bound for DAEX Cloud, on any model, and again on each sign-in change
+  event; the answer is dropped when the draft stops being bound there or the
+  account changes. ADE Web reads `GET /cloud/sign-ins` once for each fresh
+  DAEX Cloud draft and account (`cloudSignInFactsOfSignIns`, the read
+  `useAdeCloudDraft.ts` makes for Antigravity), kept for that draft only. The
+  phone reads the same route with the model list, again each time the new
+  chat screen opens, and takes the answer of its keys screen's read, save or
+  removal. That route's `carriedOn` (from the account setting
+  `providerLogins.cloud`) says which carried sign-ins reach DAEX Cloud; a
+  server without it reads every carried sign-in as on. Not known (a read
+  missing or failed, DAEX Cloud sign-ins switched off) keeps today's default.
+- **The model** is the first DAEX Free Model DAEX Cloud lists while the account
+  state's `freeModels` are available, not locked, not paused and not answered
+  `declined` (a yes, or no answer yet); otherwise OpenCode Zen's free model
+  (`zenFreeDefaultModelId`: the manifest's `defaults.free`, else Big Pickle;
+  the phone has no manifest list and prefers Big Pickle).
+- **The yes is asked at the first message.** When a person sends the first
+  message of a new DAEX Cloud chat on a DAEX Free Model, the account state
+  lists them as available and not locked, and `freeModels.consent` is not
+  `granted`, Send opens the existing consent sheet once (desktop and web:
+  `confirmCloudFreeModelSend` in `useFreeModelsDraft`, called from
+  `AgentChatPane`'s cloud send; iPhone: `workCloudFreeModelsAsk` from
+  `submitOnCloud`). Otherwise the send goes on as it is. A yes is saved, then the
+  message goes. A no is saved, the draft moves to the Zen model the rule
+  picks, and the same message goes on it with no second press (no Zen model
+  listed: nothing is sent). Closing the sheet sends nothing and keeps the
+  composer as it was; a save that fails keeps the sheet open with its error.
+  A second press while the sheet is open does nothing, and a model the
+  picker already asked for (a yes) is not asked again.
+- A model picked by hand, a restored draft, CLI mode, a parallel set and a
+  subagent keep their model. The pick is not remembered as a launch default.
+- Only the composer does this. A launch from an automation, an outside agent
+  or the CLI runs the model it names, and never sees the sheet; neither do a
+  queued message or a saved chat that is continued.
 
 ### Refusals and what is not built
 
@@ -380,7 +501,18 @@ Medium-hour; the person sees credits.
   testers, including emails that sign up later).
 - `past_due` follows Free's rules for credits and outside agents but keeps its
   computers and limit.
-- A deleted computer leaves the machine list (`forgetMachineStatements`).
+- A deleted computer leaves the machine list and is signed out of DAEX
+  (`forgetMachineStatements`): its revocation is written with
+  `reason = 'cloud_deleted'` and `sign_out = 1`, any forget marker goes, and
+  the sign-in grants the server keeps for its key are queued for the minute
+  cron to end at Clerk. A brain still running on a copy of its drive is told
+  `signOut: true` and signs itself out. All of it is skipped while another
+  live computer shares the key.
+- A live DAEX Cloud computer has no **Remove from account** or **Forget** in
+  any machine list (both answer `409 cloud_computer`, "This is a DAEX Cloud
+  computer. Delete it to remove it from your account."); **Delete computer**
+  is the way off the account. A client never needs Remove after a delete:
+  the server already did it.
 
 ### A cheaper plan's limits
 
@@ -743,6 +875,33 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   on the tab's own machine), so the message sent right after a start names
   it.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
+- **A person's start is use** (`POST /cloud/sponsored/started`,
+  `handleStarted` in `adProof.ts`): an app sends it just before a person's
+  own Start, Wake or Try again on one of the account's cloud computers, so
+  the computer has the price with ads from its first billed minute, not from
+  its first message. Body `{ instanceId, startId }` (a fresh id per press).
+  The server decides all of it: the same gate as `/sent` (ads on, a country
+  with ads, Global Privacy Control, the account's own cloud networks count
+  nothing and are noted), the account's own computer, and a computer that has
+  been awake past a short grace answers `awake` (a start of a running computer
+  proves nothing). It counts by the message rule above (`countAdProof`, chat
+  `start:<instanceId>`, message `start.<startId>`: backed, covered or opening
+  a window, the same room and day caps) and opens the full window. A `/sent`
+  can never name a `start.` id. Own rate bucket (`sponsored_started`). It
+  reads Pricing v3 fresh and answers 404 where Pricing v3 does not reach. The
+  owner's day count shows it as `start:<product>`. Only explicit buttons send
+  it: desktop and web through a trusted-renderer IPC (`ade.cloud.sponsoredStarted`,
+  `noteCloudPersonStart`: the chat's Wake and Try again, the lane header's
+  Wake now and Start the Mac, a machine card's or row's Wake and Start, a
+  resting lane's Wake to run, a proof's Wake, a tool's Start or Wake, the
+  CTO's Wake), the iPhone from the same buttons (`cloudNotePersonStart`).
+  Each waits at most 1.5 s for the answer and never blocks or fails the
+  start. Never sent: a list or chat open that wakes, a tool that wakes on
+  open, Wake and move, the CLI's `daex cloud wake`, an agent, an automation,
+  an outside agent, a webhook. It is not a runtime action, so no agent shell
+  or MCP client reaches it. An older app sends none, and its start keeps the
+  full price until the first message. A Mac queued longer than the window
+  starts at the full price until its first message.
 - **Bounds on a message's proof** (`adProof.ts`, `adPrice.ts`
   `countAdProof`; a proof is the app's word, since the server never sees a
   cloud chat's messages). `/ad` needs a saved copy on that computer and the
@@ -858,8 +1017,14 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   chat, a wake by a message, the queue's new computer and the Hub composer:
   at 0 credits it lets a Small (or a size the server picks) through on a paid
   plan, and on Free with ads on, and refuses a Mac or a bigger size it knows;
-  its composer shows the desktop's sentence. Its Wake button carries no
-  message, so it stays off at 0 credits except for a paid plan's Small.
+  its composer shows the desktop's sentence. Its Wake button carries a
+  person's start (`/started`), so at 0 credits it wakes a paid plan's Small
+  and, on Free with ads on, a Small at the price with ads; the server
+  refuses with its own sentence when the press doesn't count. On desktop and
+  web the Wake and Start buttons have no credit check of their own (the
+  server answers), and a tool pane's gate offers its Wake at 0 credits for a
+  size free with ads (`freeWithAdsNow`), while its wake on opening the tool
+  stays blocked.
   An automation's or agent's launch has no such proof. Known
   limit: a new lane in a DAEX Free Models chat with ads off gets none (its
   proof is the first reply's ad request), so at 0 credits such a new lane is
@@ -986,8 +1151,19 @@ the only caller of `inference.trygravity.ai`.
   `free_models_off`.
 - **Routes** (`CLOUD_PATHS.freeModels*`, the account's own sign-in):
   `PUT /cloud/free-models/consent` (`granted` | `declined`, per account, with
-  the hashed email and `CLOUD_FREE_MODELS_TERMS_VERSION`; an older version
-  reads as no answer; a no clears the viewer rows; Global Privacy Control
+  the hashed email and the terms version the app's sheet showed, sent as
+  `termsVersion`: `CLOUD_FREE_MODELS_TERMS_VERSION` is 2 since the sheet
+  says other model providers, reached through OpenRouter, get what these
+  chats send the model too (never the IP address or the email hash). A yes
+  is stored with the stated version, held to the newest (an app may show
+  newer terms than the server knows); none (an app released before
+  version 2, which showed version 1: `LEGACY_SHEET_TERMS_VERSION`), zero,
+  a negative or not a whole number is 1. A newer yes
+  replaces an older one, and an older one never lowers a newer one. A yes to
+  version 1 (`FREE_MODELS_OLDEST_ANSWER_VERSION`) still runs these models on
+  Gravity and reads as `granted`; an older version reads as no answer. Only a
+  yes at or above `FREE_MODELS_OTHER_PROVIDERS_VERSION` (2) lets a call go
+  to the paid fallback; a no clears the viewer rows; Global Privacy Control
   from the US turns a yes not given from such a browser into a no);
   `POST /cloud/free-models/seen` (`chatId`, `device`: someone has that chat
   open, kept with Cloudflare's `cf-connecting-ip`, user agent, device and
@@ -1077,6 +1253,84 @@ the only caller of `inference.trygravity.ai`.
   asks for an ad with every turn. The account state's `freeModels.throttle`
   says `slowed` or `paused`. The daily report counts accounts slowed and
   paused (`fm_slowed`, `fm_paused`, once a stretch).
+- **Paid fallback** (`freeModelsFallback.ts`, migration `0090`): a call
+  that passed every rule above and that Gravity's capacity then refused
+  (Gravity's retry-safe `provider_rate_limited`, or the 550 a minute for every
+  account) goes to OpenRouter's OpenAI-compatible API instead, under the same
+  alias and with the same ads; never for the account's own minute or day, an
+  account the meter slowed or paused, an account whose yes is to terms older
+  than `FREE_MODELS_OTHER_PROVIDERS_VERSION` (read from the consent row the
+  call already loads; such a call stays on Gravity and nothing is reserved),
+  or a call any rule refused. A call it answered counts in the meter and the
+  account's counts as any call, once (a call Gravity counted before its busy
+  answer is not counted again); a call it refused or never answered counts
+  nowhere. Switch: the instant
+  `free_models_fallback` setting (`off` | `on` | `only`, starts `off`), held
+  under the deploy variable `FREE_MODELS_FALLBACK`, and off without the
+  Worker secret `OPENROUTER_FREE_MODELS_KEY`. At `only`, a call that passed
+  every rule, for an alias the fallback serves, goes to the fallback first
+  and Gravity is not asked; with no room, the key refused, or an alias it
+  doesn't serve, the call goes to Gravity under every account's minute as at
+  `on`. From `only` back to `on`, each chat follows the stretch rule below
+  (no other state). Tried first (at `only`, or a chat inside its stretch),
+  any refusal there sends the call on to Gravity under every account's
+  minute. Tried after Gravity's capacity refused the call, only a refusal of
+  the request itself (400, 413, 422) is the person's answer
+  (`context_length_exceeded`, too large, or a wrong request with DAEX's words,
+  never OpenRouter's); any other refusal leaves the capacity refusal's
+  answer. An answer passes through as it comes (a stream untouched, as
+  Gravity's). It serves `deepseek-v4.1-flash` only
+  (`FALLBACK_MODELS`, one OpenRouter model per alias); a `glm-5.3-flash` call
+  Gravity's capacity refuses gets the answer it gets without the fallback
+  (Gravity's 429 `provider_rate_limited`, which OpenCode retries, nothing reserved). Routed by price (`FALLBACK_ROUTING`, `:floor`), with
+  `provider.data_collection: "deny"` (no host that keeps or trains on
+  prompts) and a price ceiling per million tokens (`provider.max_price`).
+  Only the listed request fields pass (no account identity, no Gravity
+  field); the output limit is the alias's and always sent; text only; at most
+  1 MiB sent. Money, per UTC day in integer micros (`cloud_free_model_spend`):
+  every account together (`free_models_fallback_daily_usd`, default $20) and
+  one account (`free_models_fallback_account_daily_usd`, default $5). One
+  statement reserves the call's worst case (its bytes as sent as input tokens
+  and the output limit it carries, at the ceiling) against both and fails
+  when either has no room; when the call ends it becomes the cost OpenRouter reported
+  (`usage.cost`), or with none the tokens at the ceiling, or for a stream
+  stopped with no usage the bytes sent and the bytes of text streamed back
+  (content, reasoning, tool calls) at the ceiling. A call OpenRouter
+  refused, or a stream that broke before its answer began, gives it all
+  back; a plain call whose answer was lost (the connection broke, or its
+  body couldn't be read) keeps it all, since its work may have been done,
+  and a lost body answers `free_models_unavailable`. An answered call that
+  the server could not count keeps it all too. A stream asks for its
+  usage (`stream_options.include_usage`). No
+  room, the switch off, or OpenRouter busy or down: the call gets the answer
+  it gets without the fallback (Gravity's 429 `provider_rate_limited`, or,
+  with every account's minute used, 429 `free_models_limit` with
+  `retry-after`). A chat the fallback served stays on it for at
+  most 10 minutes from the start of its present stretch, while there is room
+  (one upstream keeps the prompt cache); then its next call tries Gravity
+  first, and only a new refusal of Gravity's capacity starts a new stretch. A
+  refused key or no credit reaches Sentry
+  (`cloud.free_models.fallback_refused`), emails the owner once a day, and
+  skips the fallback for 15 minutes; that call, like the ones after it, gets
+  the answer it gets without the fallback. The owner is
+  emailed when every account's day passes half its limit (after a call
+  settles) and when a reservation failed for every account's room (the
+  day's limit has no room for the next call), once each per day and limit,
+  never in the call's time. The fallback's usage never rides on a
+  card (only Gravity's calls' does).
+- **The relay** (`apps/desktop/src/main/services/freeModels/freeModelsRelay.ts`,
+  one per process, desktop main and the brain): OpenCode's `ade-free` provider
+  talks to `127.0.0.1` with a per-chat key; the relay adds a fresh account
+  token and `X-ADE-Chat-Id` and streams the answer back. It sends a request
+  again in two cases only: once with a refreshed token after the server's
+  401, and once, after 1 s, when the request never connected (lookup, TCP or TLS
+  failed or took over 30 s: nothing left the machine, so nothing was
+  counted). A failure after connecting is final. A socket silent for 10
+  minutes is dead. The request's `timeout` option replaces Node's keep-alive
+  agent's 5 s socket timeout before the name lookup; set later, a lost lookup
+  answer (resolvers wait 5 s) ended the turn. Failures answer 403
+  `free_models_unreachable` and log `free_models_relay.upstream_failed` with
+  the `stage` (`connect` or `answer`), `code` and `elapsedMs`.
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
   `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
   `provider_rate_limited`, a slowed account's 429 and the two minute limits'
@@ -1095,10 +1349,34 @@ the only caller of `inference.trygravity.ai`.
   over like a request that went, a day's requests' worth of times.
 - **Not for unattended work:** a DAEX Cloud automation can't be saved with
   one of these models, and a run of an older rule fails with the reason.
+- **Only a chat of its own:** where a card can show, these models run; where
+  it can't, they don't. A chat that reports to a parent chat (`subagent`
+  with a parent, `chatReportsToParent` in `shared/adeFreeModels.ts`) shows no
+  card, so no client sends its look (`/cloud/free-models/seen`) and its brain
+  refuses its turns, a switch to one of these models, and making such a chat
+  report; the model pickers list them greyed with the reason, and "Report
+  back" on a chat that runs one is greyed with "Not with a free model"
+  (desktop, web and iPhone). A new chat on
+  one is refused, on the model the chat would store, when it would report or
+  an agent starts it under itself (`--no-parent` makes a chat of its own). A
+  chat that stopped reports to its parent (`peer`) is its own: it runs them
+  with cards, and its parent's message is refused with its own sentence, so
+  it never becomes a helper again. A chat of its own keeps its look while the
+  person reads one of its subagents' transcripts. The apps and the chat's
+  brain hold this rule.
+- **Network:** a card request in one of these chats from the network of the
+  account's own DAEX Cloud computers (`cloudNetworkOf` `own`) gets no card,
+  sends nothing to Gravity and starts no meter over, whatever Pricing v3
+  says; the owner hears of it once a week per account. Under Pricing v3 that
+  is the ad price's note (`ad_cloud_request`); with it off, a DAEX Free
+  Models note and abuse row of its own (`free_models_cloud_request`), which
+  says nothing of a price.
 - **Clean-up and report:** viewer rows go after a day, served chats after a
-  week (minutes 23 and 53). The daily report has a line: requests, accounts,
-  tokens, ads asked and filled in these chats, accounts slowed and paused
-  for no ads, and refusals by reason.
+  week, the fallback's day rows after 35 days (minutes 23 and 53). The daily
+  report has a line: requests, accounts, tokens, ads asked and filled in
+  these chats, accounts slowed and paused for no ads, and refusals by
+  reason; and one for the fallback: dollars, calls, accounts, the five
+  accounts that spent the most, and the UTC month's spend so far.
 
 - **Catalog:** `GET /cloud/models` lists them in OpenCode's group with
   `free: {source: "ade-free", badge: "ad-supported"}`, beside OpenCode Zen's
@@ -1147,7 +1425,8 @@ sends.
    (`fmr:<turn>`, written in one transaction with the start over, so a failed
    write leaves neither), and once per timed slot (`fmr:timed:<ms>`), whatever
    Pricing v3 says; never for an ask the rules
-   refuse, one with no text, or a takeover the limits refused.
+   refuse, one with no text, one from the network of the account's own cloud
+   computers, or a takeover the limits refused.
 6. **Every count has a daily bound on the server, per account.** First
    requests, second requests, limit refusals, Index searches and proof rows of
    every kind each stop at a per-account UTC-day limit, checked in the same
@@ -1215,7 +1494,8 @@ What the server bounds, and what only the app bounds:
 | A first message's room comes back only when its computer never ran at the ad price | |
 | The Free Models meter: reset only on a card request really made, once per turn and once per timed slot | |
 | A kept answer backs only from its turn's own request, and only the targets that request named | |
-| Proofs from the account's own cloud computers' networks never count | |
+| Proofs from the account's own cloud computers' networks never count; a DAEX Free Models card request from there never goes and starts no meter over, with Pricing v3 on or off | |
+| The DAEX Free Models fallback's money: per account and every account together a UTC day (`free_models_fallback_account_daily_usd`, default $5; `free_models_fallback_daily_usd`, default $20), the call's worst case reserved against both in one statement before it goes | Which chat a model call is for (`X-ADE-Chat-Id`), which decides how long a chat stays on the fallback |
 | Rate buckets on every sponsored path | |
 | Timed cards: only in a turn with a send request on record (12 hours, before its reply's end; one send ask, or one the limit refused, opens it for up to one card per spacing), only for the targets it named; one per chat and one per computer or phone every `gravity_timed_minutes` (setting, default 15), the first counted from the turn's send; the account's gap; `gravity_card_daily` a UTC day (setting, default 60) | That the person used the window lately (`gravity_active_minutes`, a presence report) |
 | Routed cards: only for a lane in the server's launch record, never the parent's computer, the lane's computer still the account's, not deleted and awake at the proof's write, which comes before the partner is asked; one window, no backing, no cleared opening; the gap (`gravity_card_gap_minutes`, setting, default 5; 1 minute after no card); `gravity_routed_daily` a UTC day (setting, default 96) | Which chat made the lane (`madeBy.chatSessionId`), that the lane's own chat was saved by the lane's own computer, and that the parent chat sent is the one on screen |
@@ -1444,6 +1724,14 @@ and cloud automations send it with no computer. Routes:
   it never makes two computers. Kinds `chat` or `lane` (a CLI goes as `lane` with
   `cli`). `lane.color` is the first palette color no listed lane uses.
   `project: { accountProjectId }` lets a caller with no computer start one.
+  The app's own launch args ride as `launch` (`cloudLaunchAppArgs`,
+  `shared/cloudLaneLaunch.ts`; the phone builds the same): each provider's own
+  mode, Copilot's tiers, plan mode, a preset, the issues. Over
+  `CLOUD_LAUNCH_MAX_ARGS_BYTES` they get lighter in one order: the display
+  text, then the issues' longest texts cut (never under 256 characters, ending
+  `[Cut to fit the size limit.]`), then the attachments. Settings that are over
+  on their own refuse the start before a computer is made
+  (`CLOUD_LAUNCH_TOO_BIG_MESSAGE`).
 - **Git credential** is checked from the vault or the GitHub App before the
   computer is made (`git_credential_missing`, `github_app_not_installed`).
 - **Join**: the computer's env carries `ADE_LAUNCH_ID` and a one-time
@@ -1456,8 +1744,29 @@ and cloud automations send it with no computer. Routes:
   the account server sends that email itself).
 - **Run**: the computer reads the facts, clones with its own Git sign-in,
   prefetches the agent's tool, and runs `chat.startLaunch` with the same ids,
-  posting stage changes (`PUT .../stages`). A provider that needs a sign-in there
+  posting stage changes (`PUT .../stages`). Its args are the app's own `launch`
+  with the facts on top (`launchPayloadOf`), checked by `chatLaunchArgs.ts`,
+  which keeps a provider's own mode or tier only when it is a listed value. A provider that needs a sign-in there
   reports `waiting_for_sign_in` (30 minutes on the computer, 45 on the server).
+- **The sign-in step's free way out**: on each read the server adds
+  `signIn.freeModel`, the model **Start with … instead** moves the chat to, and
+  the clients show its `label` as sent. It is the first DAEX Free Model while
+  they reach the account, else OpenCode Zen's free model; none for a launch
+  that continues a saved chat, a chat already on a free model, or when the
+  account can't be read. `POST /cloud/launches/:id/free-model` asks the same
+  gate: DAEX Free Models when they can take the chat (409
+  `free_models_consent` while there is no answer yet: the client asks, then
+  calls again), Zen's model when they can't or the account said no to them.
+  The first message, its files and its id
+  stay, the computer stays, `chat.switchedFrom` keeps the first choice (a Retry
+  that sends it again keeps the move), it runs once per launch, and an outside
+  agent (`origin: "mcp"`) is refused. The computer starts the chat on the new
+  model on its next read (`cloudLaunchSignInWait.ts`, any free model). Zen is
+  offered and taken only for a client that sends `?zenFreeModel=1`
+  (`CLOUD_LAUNCH_ZEN_QUERY`) on its launch calls; any other client gets the
+  DAEX Free Model or nothing, also after a no (the move then answers
+  `free_models_consent`), and `free_models_unavailable` from the move when
+  they can't take the chat.
 - **A failed launch's computer**: a launch that never joined or never finished
   its sign-in loses its computer at the next tick, and a Retry deletes the old
   computer before it makes a new one. The exception is a computer the person
@@ -1542,6 +1851,17 @@ never a pin.
   kept-lane restore. Actions `cloud.kept_lane_move_preview` / `kept_lane_move` /
   `kept_lane_move_status` go to the destination's pin. DAEX Cloud is never a
   destination.
+- **Delete after a check of the saved copy**: when the work check of a
+  resting computer read its backups (`checkedBy: "backups"`, with the
+  instance's `backups.restedAt`), the lane delete on desktop and web (the
+  dialog and `cloud.lane_delete`) sends that stamp back as `onlyIfRestedAt`.
+  The phone's Delete lane sheet reads the computer once as it opens (no
+  wake): its warning shows that read's work, Delete waits for the read, and
+  it sends that read's stamp the same way.
+  The server deletes only while the computer still rests from that same
+  rest, in the claim's one write (`claimSavedDelete`); a start since, from
+  any device, refuses it with `409 work_changed` or `computer_awake`, nothing
+  is deleted, and the person checks again (a notice, not a failure).
 - **Keep the lane on a fresh computer**: push first, then the server deletes the
   computer with `keepLane` (`cloud_lanes_without_computer`).
 - **A message to a chat whose computer is gone** (`chatMessages.ts`
@@ -1764,6 +2084,71 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
 - **Disk guard** follows the computer's own disk
   (`diskPressureThresholdsForSize`): turns stop at 5% free, heavy jobs at 10%,
   warning at 15%. The disk grows 4 GB at 85% while idle (one grow at a time).
+- **A Mac's drive** is a fixed 20 GB and never grows. Its refusal says how to
+  make room (caches and build output a build makes again; a shell on the lane
+  still works). The agent's prompt names the drive, `df -h ~/drive` and what is
+  safe to delete, in chats and in CLI sessions (`cloudMacCliGuidance`). A Mac
+  lane's partial clone gets no background history fill: it would download the
+  history the partial clone saved. While it runs, its brain adds the drive's
+  use (a statfs of `~/drive`) to its activity report, sent again only when the
+  use moves a whole percent of the drive, with the NoMac session its boot job
+  named (`ADE_CLOUD_MAC_SESSION`). The server keeps it only when that is the
+  Mac's session now (migration 0091), so a past run's late report keeps
+  nothing, and a drive with no session keeps nothing. It returns it only for
+  that run: as the status
+  read's `disk` and the list's `mac.drive.live`; a stopped Mac or a new run
+  before its first report shows the saved number. The lane menu (desktop, web,
+  iPhone) and `daex cloud status` show "Drive 17 of 20 GB used"; from 80% used
+  it is a warning with one line on what happens next (download caches go at
+  15% free, the Xcode build data at 10%; new agent work pauses at 5% free).
+- **A Mac's drive care** (`cloudMacDriveCare.ts`), stage A: on the
+  keep-awake's minute check (no timer of its own), below 15% free and at most
+  once an hour (10 minutes after a run that left a cache because its tool ran:
+  Xcode's app stays open about 70 s after each build; also across restarts:
+  the last report), the brain
+  removes download caches in a fixed order (what is usually biggest and
+  quickest first; nothing is measured before) until 20% is free: Xcode build
+  data of an earlier Mac session (only while Xcode's DerivedData link is
+  there), and project folders of a gone project or unused for 3 days (not
+  Xcode's shared caches beside them), then Xcode index data, then the npm,
+  Yarn, CocoaPods, SwiftPM, Carthage, Homebrew, pip, Cargo, Gradle and Bun
+  caches, then `pnpm store prune` (never a plain delete: `node_modules` may be
+  hard links) and `git maintenance` (loose objects, incremental repack; no
+  prune). Each cache is found where its tool keeps it; only a real path inside
+  `~/drive/.cache` (or the pnpm store at the drive's root), on the drive's
+  device, with no repository at it or above it, goes, so a cache that links
+  anywhere else (a repository, `src`, DAEX's data, a person's folder) stays.
+  The process list and the path are read again right before each folder
+  moves, and a tool's caches wait while one of its programs runs (the program
+  or its interpreter's script, never a word in a command line); a tool that
+  starts between that read and the move can still lose a folder it just
+  opened. A setup in progress skips the run. A folder is renamed into
+  `~/drive/.daex-drive-care-trash` (never followed when it is a link) and then
+  removed off the event loop; a folder a link may point at is made again,
+  empty. The report is `<adeHome>/cloud/mac-drive-care.json` (written when a
+  run starts, then with what each cache freed, or `skipped` with the program's
+  name) and the log event `cloud.mac_drive_care`. On a Mac, Xcode's DerivedData
+  and the npm cache are on the drive (NoMac links them there), and pnpm keeps a
+  store at the drive's root for projects on it; the Yarn, pip and Homebrew
+  caches and the simulators default to the system disk, which a stop erases
+  and which is not the 20 GB, so they are skipped.
+  Stage B: when the drive still has under 10% free after all of stage A, the
+  same run removes this session's DerivedData but each project's package
+  checkouts (`SourcePackages`) and plist: its build products, logs and index,
+  and the module caches beside the projects (the next build is a full one),
+  with the same checks (Xcode's programs not running, path rules). The
+  report's `stage` is then `B`. When the build data went (or left for the
+  trash, when the trash's delete failed), each chat on the Mac used in the
+  last 2 hours (at most 5 per project, and not one with no use since its last
+  notice; warnings keep their own record) gets a notice with the freed space and what
+  went (`cloudMacDriveCareNotice`) and a note its agent reads on its next
+  turn. Any other run tells no chat. Agent CLI sessions in a
+  terminal get no notice.
+  Before anything goes, the agents of those chats hear the drive fill: one
+  note ahead of the next turn as the free share falls under 20%, 12% and 7%
+  (what goes at the next step), never again for a step until the share is 2
+  points back above it. A step no chat got is tried again 10 minutes later.
+  The steps live in memory: a restart may repeat the deepest one, once.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).

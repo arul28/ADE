@@ -57,6 +57,15 @@ async function buildClaudeIndex(homes: readonly string[]): Promise<ClaudeIndex> 
   return index;
 }
 
+/** Whether an `archived_sessions` listing holds the thread's rollout (`rollout-…-<id>.jsonl`, maybe `.zst`). */
+function codexThreadIsArchived(threadId: string, archivedNames: readonly string[]): boolean {
+  const suffix = `-${threadId.trim().toLowerCase()}.jsonl`;
+  return archivedNames.some((name) => {
+    const lower = name.toLowerCase();
+    return lower.startsWith("rollout-") && (lower.endsWith(suffix) || lower.endsWith(`${suffix}.zst`));
+  });
+}
+
 function accountEnv(provider: ExternalSessionProvider, configHome: string | null): NodeJS.ProcessEnv | undefined {
   if (!configHome || !isProviderInstanceProvider(provider)) return undefined;
   return { ...process.env, [PROVIDER_INSTANCE_ENV_KEY[provider]]: configHome };
@@ -78,6 +87,20 @@ export function createDeletedChatLocator(logger: LoggerLike) {
   const CLAUDE_INDEX_TTL_MS = 5_000;
   const otherCache = new Map<string, { at: number; found: boolean }>();
   const OTHER_TTL_MS = 30_000;
+  // One listing of a Codex home's archive per list, not one per row.
+  const archivedCache = new Map<string, { at: number; names: string[] }>();
+  const archivedNames = (home: string): string[] => {
+    const cached = archivedCache.get(home);
+    if (cached && Date.now() - cached.at < CLAUDE_INDEX_TTL_MS) return cached.names;
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(path.join(home, "archived_sessions"));
+    } catch {
+      // No archive: nothing archived here.
+    }
+    archivedCache.set(home, { at: Date.now(), names });
+    return names;
+  };
 
   const homesFor = (provider: "claude" | "codex", preferred: string | null): string[] => {
     const machine = machineProviderUsageHomes()[provider];
@@ -99,10 +122,16 @@ export function createDeletedChatLocator(logger: LoggerLike) {
       return hit ? { configHome: hit.configHome, env: accountEnv("claude", hit.configHome) } : null;
     }
     if (row.externalProvider === "codex") {
+      // A closed chat's thread is archived: Codex moves its rollout to
+      // `archived_sessions`, and a reopen unarchives it.
       const home = homesFor("codex", row.configHome)
-        .find((candidate) => providerThreadIsInHome("codex", row.externalId, candidate));
+        .find((candidate) => providerThreadIsInHome("codex", row.externalId, candidate)
+          || codexThreadIsArchived(row.externalId, archivedNames(candidate)));
       return home ? { configHome: home, env: accountEnv("codex", home) } : null;
     }
+    // DAEX has no reader for Devin's own store: its chats reopen from the
+    // kept transcript (`reopenSourceFor` in deletedChats.ts).
+    if (row.externalProvider === "devin") return null;
     const key = `${row.externalProvider}:${row.externalId}`;
     const cached = otherCache.get(key);
     if (cached && Date.now() - cached.at < OTHER_TTL_MS) {
@@ -128,6 +157,7 @@ export function createDeletedChatLocator(logger: LoggerLike) {
     invalidate: () => {
       claudeIndex = null;
       otherCache.clear();
+      archivedCache.clear();
     },
   };
 }

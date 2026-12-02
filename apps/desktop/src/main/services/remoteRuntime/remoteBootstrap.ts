@@ -143,8 +143,18 @@ const MACHINE_PROJECT_CAPABILITIES = [
 const OPTIONAL_MACHINE_PROJECT_CAPABILITIES = [
   "setIcon",
   "removeCopy",
+  "copySize",
   "accountList",
 ] as const satisfies readonly RemoteRuntimeMachineProjectCapability[];
+
+// A capability in neither list is dropped from every host's answer, so the
+// desktop never uses it: this fails to compile until each one is listed.
+type UnlistedMachineProjectCapability = Exclude<
+  RemoteRuntimeMachineProjectCapability,
+  (typeof MACHINE_PROJECT_CAPABILITIES)[number] | (typeof OPTIONAL_MACHINE_PROJECT_CAPABILITIES)[number]
+>;
+const everyMachineProjectCapabilityListed: [UnlistedMachineProjectCapability] extends [never] ? true : never = true;
+void everyMachineProjectCapabilityListed;
 
 type RemoteRuntimeInitializeInfo = {
   version: string | null;

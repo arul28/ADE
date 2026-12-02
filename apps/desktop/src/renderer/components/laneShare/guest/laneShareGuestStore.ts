@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { LaneShareGuestState } from "../../../../shared/laneShareRights";
 import type { LaneShareReceivedEntry } from "../../../../shared/types/laneShare";
 import { parseCodedErrorMessage } from "../../../../shared/codedError";
-import { LANE_SHARING_UNAVAILABLE } from "../../../../shared/laneShareDirectory";
+import { LANE_SHARE_GRANT_ID_PATTERN, LANE_SHARING_UNAVAILABLE } from "../../../../shared/laneShareDirectory";
 import { LANE_SHARE_ERROR_TEXT, LANE_SHARE_PRESET_LABELS, laneShareRightsPreset, sameLaneShareRights } from "../laneShareModel";
 import { logRendererDebugEvent } from "../../../lib/debugLog";
 import { fetchAccountStatus, subscribeAccountStatus } from "../../../lib/account";
@@ -45,6 +45,11 @@ type GuestStore = {
   notices: Record<string, LaneShareGuestProblem | null>;
   /** The shared lane (and session) shown in the Work view area, if any. */
   workSelection: { grantId: string; sessionId: string | null } | null;
+  /**
+   * The shares open as a tab of their own in the top bar (`/shared?grant=…`):
+   * a share of a repository no open project tab holds. Grant ids, in order.
+   */
+  openTabs: string[];
 };
 
 const EMPTY_GUEST_STORE: GuestStore = {
@@ -59,9 +64,54 @@ const EMPTY_GUEST_STORE: GuestStore = {
   guestStates: {},
   notices: {},
   workSelection: null,
+  openTabs: [],
 };
 
-export const useLaneShareGuestStore = create<GuestStore>(() => ({ ...EMPTY_GUEST_STORE }));
+/** This window's share tabs across a reload (sessionStorage: one window, until it closes). */
+const SHARE_TABS_STORAGE_KEY = "daex.laneShareTabs.v1";
+const MAX_SHARE_TABS = 20;
+
+function readStoredShareTabs(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(window.sessionStorage.getItem(SHARE_TABS_STORAGE_KEY) ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const id of parsed) {
+      if (typeof id !== "string" || !LANE_SHARE_GRANT_ID_PATTERN.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= MAX_SHARE_TABS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function pruneShareTabs(
+  openTabs: readonly string[],
+  shares: readonly LaneShareReceivedEntry[],
+  pendingInvitesUnavailable: boolean,
+): string[] {
+  const byId = new Map(shares.map((entry) => [entry.grantId, entry]));
+  return openTabs.filter((id) => {
+    const entry = byId.get(id);
+    if (!entry) return pendingInvitesUnavailable;
+    return entry.state === "active" || entry.state === "pending";
+  });
+}
+
+function writeStoredShareTabs(tabs: readonly string[]): void {
+  try {
+    if (tabs.length === 0) window.sessionStorage.removeItem(SHARE_TABS_STORAGE_KEY);
+    else window.sessionStorage.setItem(SHARE_TABS_STORAGE_KEY, JSON.stringify(tabs));
+  } catch {
+    // Storage unavailable: the tabs last until the window reloads.
+  }
+}
+
+export const useLaneShareGuestStore = create<GuestStore>(() => ({ ...EMPTY_GUEST_STORE, openTabs: readStoredShareTabs() }));
 
 /**
  * The lane's name as the guest should see it: the host's current name once a
@@ -99,6 +149,7 @@ function clearForAccountChange(): void {
   for (const live of liveConnections.values()) live.dispose();
   liveConnections.clear();
   useLaneShareGuestStore.setState({ ...EMPTY_GUEST_STORE });
+  writeStoredShareTabs([]);
 }
 
 /** Starts, once, the watch that clears everything on a sign-out or another account. */
@@ -196,14 +247,20 @@ export async function loadLaneShareReceived(options: { force?: boolean; retry?: 
       const result = await api.listReceived();
       if (epoch !== accountEpoch) return;
       receivedFailures = 0;
+      const shares = withHostEnded(result.shares, true);
+      const currentTabs = useLaneShareGuestStore.getState().openTabs;
+      const prunedTabs = pruneShareTabs(currentTabs, shares, result.pendingInvitesUnavailable);
+      const tabsChanged = prunedTabs.length !== currentTabs.length;
       useLaneShareGuestStore.setState({
         receivedFor: readFor(),
-        received: withHostEnded(result.shares, true),
+        received: shares,
         pendingInvitesUnavailable: result.pendingInvitesUnavailable,
         receivedStatus: "ready",
         receivedProblem: null,
         receivedAt: Date.now(),
+        ...(tabsChanged ? { openTabs: prunedTabs } : {}),
       });
+      if (tabsChanged) writeStoredShareTabs(prunedTabs);
     } catch (error) {
       if (epoch !== accountEpoch) return;
       receivedFailures += 1;
@@ -224,6 +281,11 @@ export function activeLaneShares(entries: readonly LaneShareReceivedEntry[] | nu
 
 function setNotice(grantId: string, notice: LaneShareGuestProblem | null): void {
   useLaneShareGuestStore.setState((state) => ({ notices: { ...state.notices, [grantId]: notice } }));
+}
+
+/** Shows a note on the share's page (the guest dismisses it). */
+export function showLaneShareGuestNotice(grantId: string, notice: LaneShareGuestProblem): void {
+  setNotice(grantId, notice);
 }
 
 export function clearLaneShareGuestNotice(grantId: string): void {
@@ -376,11 +438,31 @@ export async function leaveLaneShare(grantId: string): Promise<void> {
   }
   const selection = useLaneShareGuestStore.getState().workSelection;
   if (selection?.grantId === grantId) useLaneShareGuestStore.setState({ workSelection: null });
+  closeLaneShareTab(grantId);
   await loadLaneShareReceived({ force: true });
 }
 
 export function selectLaneShareInWork(grantId: string, sessionId: string | null): void {
   useLaneShareGuestStore.setState({ workSelection: { grantId, sessionId } });
+}
+
+/** Puts a share's own tab in the top bar (no-op when it is there). */
+export function openLaneShareTab(grantId: string): void {
+  if (!LANE_SHARE_GRANT_ID_PATTERN.test(grantId)) return;
+  const { openTabs } = useLaneShareGuestStore.getState();
+  if (openTabs.includes(grantId)) return;
+  const next = [...openTabs, grantId].slice(-MAX_SHARE_TABS);
+  useLaneShareGuestStore.setState({ openTabs: next });
+  writeStoredShareTabs(next);
+}
+
+/** Closes a share's own tab. The share itself stays (Leave ends it). */
+export function closeLaneShareTab(grantId: string): void {
+  const { openTabs } = useLaneShareGuestStore.getState();
+  if (!openTabs.includes(grantId)) return;
+  const next = openTabs.filter((id) => id !== grantId);
+  useLaneShareGuestStore.setState({ openTabs: next });
+  writeStoredShareTabs(next);
 }
 
 export function clearLaneShareWorkSelection(): void {

@@ -7,6 +7,7 @@ import { CTO_ACCOUNT_COPY_VAULT_KIND, CTO_ACCOUNT_COPY_VAULT_KEY } from "../../.
 import { CTO_HOME_SETTING_KEY, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import { ACCOUNT_VAULT_NO_REVISION } from "../../../shared/types/accountVault";
 import type { CtoIdentity } from "../../../shared/types/cto";
+import type { AgentChatFallbackChainInput } from "../../../shared/chatFallbackChain";
 import {
   createCtoAccountCopyService,
   decodeCtoAccountCopy,
@@ -65,6 +66,8 @@ function createMachine(deviceId: string, account: ReturnType<typeof createAccoun
   const memory = createCtoMemoryService({ adeDir, userNotesDir: path.join(root, "home-cto") });
   let identity = { version: 1, updatedAt: new Date(clock).toISOString(), name: "Atlas" } as unknown as CtoIdentity;
   const reach = { synced: "ready" as "ready" | "unavailable" };
+  // The CTO chat's fallback chain here, and the one a move brought.
+  const chain: { here: AgentChatFallbackChainInput | null; brought: AgentChatFallbackChainInput | null } = { here: null, brought: null };
   const service = createCtoAccountCopyService({
     adeDir,
     repoScope: () => SCOPE,
@@ -75,15 +78,16 @@ function createMachine(deviceId: string, account: ReturnType<typeof createAccoun
     ctoState: {
       getIdentity: () => identity,
       updateIdentity: (patch) => { identity = { ...identity, ...patch } as CtoIdentity; },
+      setPendingFallbackChain: (next) => { chain.brought = next; },
     },
     ctoMemory: memory,
-    readSources: async () => ({ tail: "", routines: [] }),
+    readSources: async () => ({ tail: "", routines: [], fallbackChain: chain.here }),
     replaceRoutines: async () => true,
     threadIsBusy: async () => false,
     logger: silent,
     now: () => clock,
   });
-  return { deviceId, adeDir, memory, service, reach };
+  return { deviceId, adeDir, memory, service, reach, chain };
 }
 
 const homeOn = (deviceId: string): CtoHomeMachineRecord => ({
@@ -104,6 +108,8 @@ describe("ctoAccountCopyService across machines", () => {
     expect(b.memory.forget({ note: "staging cluster" }).ok).toBe(true);
     b.memory.recordStoryFacts([{ kind: "fact", text: "PR #4182 moved billing to the new queue", sourceAt: null, sourceLabel: "Tool result (listPrs)", sourceSessionId: "s-b" }]);
     a.memory.writeNotes("project", "- Stale note from an old stay");
+    // B's CTO chat has backups; the move must not lose them.
+    b.chain.here = { steps: [{ modelId: "openai/gpt-5.5", reasoningEffort: "high", account: "auto" }], end: "stop", returnWhenReset: true };
     a.memory.recordStoryFacts([{ kind: "decision", text: "A decided long ago to keep the monorepo", sourceAt: null, sourceLabel: null, sourceSessionId: null }]);
 
     // No home yet: the first machine writes the copy, the other never writes over it.
@@ -120,6 +126,8 @@ describe("ctoAccountCopyService across machines", () => {
     const adopted = await a.service.adopt({ home });
     expect(adopted.restored).toBe(true);
     expect(a.memory.readNotes("project")).toContain("Deploys go out on Thursdays");
+    // B's fallback chain waits for A's CTO chat, whole.
+    expect(a.chain.brought).toEqual(b.chain.here);
     expect(a.memory.readNotes("project")).not.toContain("Stale note");
     expect(account.copy()?.ownerDeviceId).toBe("device-a");
     // B's archive came with it, joined to what A already held, and A's save
@@ -357,9 +365,13 @@ describe("ctoAccountCopyService across a repository rename", () => {
       settings: account.settingsView,
       deviceId: () => deviceId,
       deviceName: () => `${deviceId} laptop`,
-      ctoState: { getIdentity: () => identity, updateIdentity: (patch) => { identity = { ...identity, ...patch } as CtoIdentity; } },
+      ctoState: {
+        getIdentity: () => identity,
+        updateIdentity: (patch) => { identity = { ...identity, ...patch } as CtoIdentity; },
+        setPendingFallbackChain: () => {},
+      },
       ctoMemory: memory,
-      readSources: async () => ({ tail: "", routines: [] }),
+      readSources: async () => ({ tail: "", routines: [], fallbackChain: null }),
       replaceRoutines: async () => true,
       threadIsBusy: async () => false,
       logger: silent,

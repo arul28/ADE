@@ -1,5 +1,6 @@
 import { readFullPriceWork } from "./adPrice";
-import { CLOUD_INSTANCE_ID, CLOUD_PATHS, type CloudComputerActivityReport, type CloudComputerStatus, type CloudResourcePressure } from "./contract";
+import { CLOUD_INSTANCE_ID, CLOUD_PATHS, type CloudComputerActivityReport, type CloudComputerStatus, type CloudMacDriveReport, type CloudResourcePressure } from "./contract";
+import { isMacRow, macLiveDrive, recordMacLiveDrive } from "./macProvider";
 import { fail, json } from "./http";
 import type { CloudProvider, CloudInstanceHealth, CloudInstanceMetrics } from "./provider";
 import { cloudEnvironmentOf, logCloud, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
@@ -33,6 +34,10 @@ export const INSTANCE_EVENT_KEEP_MS = 14 * 24 * 60 * 60_000;
 const STATUS_CACHE_TTL_S = 15;
 /** The longest run of agents a report may claim; anything past it is not a real count. */
 const MAX_RUNNING_AGENTS = 500;
+/** A NoMac session id as a report names it. */
+const MAC_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** The largest drive a report may name (1 PB); anything past it is not a real drive. */
+const MAX_DRIVE_BYTES = 2 ** 50;
 /** A report's clock may run this far ahead of the server's. */
 const REPORT_CLOCK_SKEW_MS = 2 * 60_000;
 /** How long after a change the minute tick may record it: an event this much older than the row's change is still that change. */
@@ -174,22 +179,48 @@ export function parseActivityReport(body: Record<string, unknown> | null, now: n
   const terminals = typeof body.openTerminals === "number" && Number.isInteger(body.openTerminals) && body.openTerminals >= 0 && body.openTerminals <= 10_000
     ? { openTerminals: body.openTerminals }
     : {};
+  // A Mac's drive now; a Linux computer and an older brain send none. One that can't be read is left out, never the report.
+  const drive = driveReportOf(body.drive);
+  const extra = { ...work, ...terminals, ...(drive ? { drive } : {}) };
   // Busy has no idle stretch; an idle one has no sleep while busy.
   return body.busy
-    ? { busy: true, idleSince: null, sleepsAt: null, runningAgents, reportedAt, ...work, ...terminals }
-    : { busy: false, idleSince, sleepsAt, runningAgents, reportedAt, ...work, ...terminals };
+    ? { busy: true, idleSince: null, sleepsAt: null, runningAgents, reportedAt, ...extra }
+    : { busy: false, idleSince, sleepsAt, runningAgents, reportedAt, ...extra };
 }
 
-/** Keeps the report; an older one (sent late) never replaces a newer one. True when this one was kept. */
-export async function recordActivity(env: Pick<CloudEnv, "DB" | "CLOUD_ENVIRONMENT">, instanceId: string, report: CloudComputerActivityReport, waitUntil?: CloudWaitUntil): Promise<boolean> {
+/** A drive with no session it came from is left out: the server can't tell it from a past run's. */
+function driveReportOf(value: unknown): (CloudMacDriveReport & { session: string }) | null {
+  if (!value || typeof value !== "object") return null;
+  const { usedBytes, totalBytes, session } = value as Record<string, unknown>;
+  const whole = (bytes: unknown): bytes is number => typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
+  if (!whole(usedBytes) || !whole(totalBytes) || totalBytes === 0 || totalBytes > MAX_DRIVE_BYTES || usedBytes > totalBytes) return null;
+  if (typeof session !== "string" || !MAC_SESSION_ID.test(session)) return null;
+  return { usedBytes, totalBytes, session };
+}
+
+/**
+ * Keeps the report; an older one (sent late) never replaces a newer one. True
+ * when this one was kept. A kept report's Mac drive is kept for the run it
+ * came from (`recordMacLiveDrive`).
+ */
+export async function recordActivity(
+  env: Pick<CloudEnv, "DB" | "CLOUD_ENVIRONMENT">,
+  computer: Pick<ComputerRow, "instance_id" | "provider">,
+  report: CloudComputerActivityReport,
+  now: number,
+  waitUntil?: CloudWaitUntil,
+): Promise<boolean> {
+  const instanceId = computer.instance_id;
   const saved = await env.DB.prepare(`
     insert into cloud_computer_activity (instance_id, busy, idle_since, sleeps_at, running_agents, reported_at) values (?, ?, ?, ?, ?, ?)
     on conflict(instance_id) do update set busy = excluded.busy, idle_since = excluded.idle_since, sleeps_at = excluded.sleeps_at,
       running_agents = excluded.running_agents, reported_at = excluded.reported_at
     where excluded.reported_at >= cloud_computer_activity.reported_at
   `).bind(instanceId, report.busy ? 1 : 0, report.idleSince, report.sleepsAt, report.runningAgents, report.reportedAt).run();
+  const kept = (saved.meta?.changes ?? 0) > 0;
+  if (kept && report.drive && isMacRow(computer)) await recordMacLiveDrive(env, instanceId, report.drive, now);
   forgetStatus(env, instanceId, waitUntil);
-  return (saved.meta?.changes ?? 0) > 0;
+  return kept;
 }
 
 /* ---- The status read ---- */
@@ -271,9 +302,16 @@ async function buildComputerStatus(env: Pick<CloudEnv, "DB">, provider: Pick<Clo
     restarts,
     memory,
     outOfMemory: health?.oomSuspected === true,
-    disk: metrics?.diskBytes ? { usedBytes: metrics.diskBytes.value, limitBytes: metrics.limits.diskBytes, at: metrics.diskBytes.at } : null,
+    disk: isMacRow(computer) ? macDiskOf(computer)
+      : metrics?.diskBytes ? { usedBytes: metrics.diskBytes.value, limitBytes: metrics.limits.diskBytes, at: metrics.diskBytes.at } : null,
     readAt: now,
   };
+}
+
+/** A Mac's drive from this run's own report only; null while it isn't running or before this run's first report. */
+function macDiskOf(computer: ComputerRow): CloudComputerStatus["disk"] {
+  const live = macLiveDrive(computer);
+  return live ? { usedBytes: live.usedBytes, limitBytes: live.totalBytes, at: live.at } : null;
 }
 
 /** `GET /cloud/instances/:id/status`, kept a few seconds in this colo so several open menus share one provider read. */

@@ -19,6 +19,7 @@ export function createBrowserTabChipNode(match: BrowserTabMentionMatch): HTMLEle
   const chip = document.createElement("span");
   chip.contentEditable = "false";
   chip.dataset.composerChip = "browser-tab";
+  chip.dataset.chipKind = "browser_tab";
   chip.dataset.composerChipText = match.token;
   chip.dataset.browserTabId = match.tabId;
   chip.className = CHIP_CLASS;

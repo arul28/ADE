@@ -43,6 +43,7 @@ export function ChatAttachmentPreviewModal({
   title,
   pin,
   fallbackImageDataUrl,
+  openOutsideWorkspaceHere = false,
   onClose,
 }: {
   attachmentPath: string;
@@ -55,6 +56,13 @@ export function ChatAttachmentPreviewModal({
    * lose a preview that used to work.
    */
   fallbackImageDataUrl?: string | null;
+  /**
+   * The chat runs on this computer (`chatRunsOnThisComputer`), so a file
+   * outside every workspace (an agent's temp folder) may open as a loose
+   * folder of this disk (`files.openExternalPath`). Never set for a chat on
+   * another machine: that path names a file over there.
+   */
+  openOutsideWorkspaceHere?: boolean;
   onClose: () => void;
 }) {
   // No known computer: the preview says so instead of reading.
@@ -84,13 +92,17 @@ export function ChatAttachmentPreviewModal({
         if (!files) throw noChatMachineError();
         return files.listWorkspaces({});
       })
-      .then((workspaces) => {
+      .then(async (workspaces) => {
         if (cancelled) return;
-        const target = resolveAttachmentWorkspaceTarget(attachmentPath, workspaces);
+        const target = resolveAttachmentWorkspaceTarget(attachmentPath, workspaces)
+          ?? (openOutsideWorkspaceHere ? await openHereOutsideWorkspaces(attachmentPath) : null);
+        if (cancelled) return;
         if (!target) {
           setState({
             status: "error",
-            message: "This attachment is outside every open workspace, so it can't be previewed here.",
+            message: openOutsideWorkspaceHere
+              ? "This file is outside every open workspace, so it can't be previewed here."
+              : "This attachment is outside every open workspace, so it can't be previewed here.",
           });
           return;
         }
@@ -106,7 +118,7 @@ export function ChatAttachmentPreviewModal({
     return () => {
       cancelled = true;
     };
-  }, [files, attachmentPath, personalChat]);
+  }, [files, attachmentPath, personalChat, openOutsideWorkspaceHere]);
 
   const registry = registryRef.current;
   // The popup owns its Monaco models; nothing else shares this registry, so
@@ -214,6 +226,21 @@ export function ChatAttachmentPreviewModal({
       </div>
     </Dialog>
   );
+}
+
+/**
+ * A file of this disk outside every workspace, as the loose folder the Files
+ * tab opens for a Finder path. Null when it cannot be opened (gone, a folder,
+ * no external-files support in this runtime). Local only: see the prop.
+ */
+async function openHereOutsideWorkspaces(path: string): Promise<AttachmentViewerTarget | null> {
+  try {
+    const opened = await window.ade.files.openExternalPath({ path });
+    if (opened.pathType !== "file" || !opened.openPath) return null;
+    return { workspaceId: opened.workspace.id, rootPath: opened.workspace.rootPath, relativePath: opened.openPath };
+  } catch {
+    return null;
+  }
 }
 
 function Centered({ children, tone }: { children: React.ReactNode; tone?: "danger" }) {

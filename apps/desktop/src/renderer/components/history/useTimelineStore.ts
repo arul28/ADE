@@ -19,6 +19,7 @@ import type {
 } from "./timelineTypes";
 import { DEFAULT_COLUMNS } from "./timelineTypes";
 import { getEventMeta } from "./eventTaxonomy";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { EventCategory, EventImportance } from "./eventTaxonomy";
 import {
   fetchSupplementalTimelineRecords,
@@ -26,7 +27,7 @@ import {
 } from "./historyActivitySources";
 import { withMachineTimeout } from "../../state/projectMachines";
 import { rootAppStoreApi } from "../../state/appStore";
-import { foreignLaneKey, machineBlockedReason, shouldShowMachineChips } from "../../state/laneMachineRouting";
+import { foreignLaneKey, machineBlockedReason, personMachineCount, shouldShowMachineChips } from "../../state/laneMachineRouting";
 import { machineScopedId, type MachineReadLoad } from "../../state/foreignMachineReads";
 
 // ── Machines ─────────────────────────────────────────────────────
@@ -66,6 +67,11 @@ function metadataDisplayLabel(
   return fallback;
 }
 
+/** An operation's lane as the UI names it (the primary lane is "Main checkout"). */
+function operationLaneName(op: OperationRecord): string | null {
+  return op.laneName == null ? null : laneDisplayName({ name: op.laneName, laneType: op.laneType });
+}
+
 /** Enrich a raw OperationRecord into a TimelineEvent with resolved metadata. */
 export function enrichEvent(op: OperationRecord): TimelineEvent {
   const meta = getEventMeta(op.kind);
@@ -84,6 +90,7 @@ export function enrichEvent(op: OperationRecord): TimelineEvent {
   }
   return {
     ...op,
+    laneName: operationLaneName(op),
     label: metadataDisplayLabel(parsed, meta.label),
     category: meta.category,
     iconName: meta.iconName,
@@ -382,7 +389,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => {
     }
     const wipNodes: WIPNode[] = Array.from(runningByLane.entries()).map(([laneId, ops]) => ({
       laneId: laneId === "__project__" ? "" : laneId,
-      laneName: ops[0]?.laneName ?? "Project",
+      laneName: (ops[0] ? operationLaneName(ops[0]) : null) ?? "Project",
       operations: ops,
       color: "#F59E0B",
     }));
@@ -397,7 +404,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => {
           name: e.laneName,
           // Same chip rule as the rows: every lane names its machine once the
           // timeline spans more than one.
-          machineName: e.machine && shouldShowMachineChips(get().machines.length) ? e.machine.machineName : null,
+          machineName: e.machine && shouldShowMachineChips(personMachineCount(get().machines)) ? e.machine.machineName : null,
         });
       }
       catSet.add(e.category);

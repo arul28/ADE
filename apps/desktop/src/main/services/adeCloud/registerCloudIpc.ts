@@ -26,10 +26,10 @@ import {
 import { type CloudSignInStatus } from "../../../shared/cloudSignIns";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { IPC } from "../../../shared/ipc";
-import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
+import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
 import type { CloudPhoneState } from "../../../../../account-directory/src/cloud/contract";
 import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
-import { CLOUD_CHAT_MESSAGE_ID_PATTERN, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
+import { CLOUD_CHAT_MESSAGE_ID_PATTERN, droppedControlsAnswer, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
 import { isCloudTierId } from "../../../shared/cloudTiers";
 import { isCloudPhoneProviderChoice, type CloudPhoneProviderChoiceAnswer } from "../../../shared/cloudPhone";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusalCode, type CloudCarriedSignIns, type CloudLaneBackup, type CloudLaunchRecord, type CloudModelCatalog } from "../../../../../account-directory/src/cloud/contract";
@@ -83,6 +83,7 @@ import { getErrorMessage, isRecord } from "../shared/utils";
 import { normalizeAppPackageChannel } from "../../../shared/packageChannel";
 import { createCloudPendingCreateStore, sweepCloudPendingCreates } from "./cloudPendingCreates";
 import { createLaneFollower } from "./cloudLaneFollow";
+import { isCloudMacId } from "./cloudComputerRules";
 import type { MachineConnector, MachineWakeResult } from "../machines/machineConnector";
 import { BRAND } from "../../../shared/brand";
 
@@ -362,6 +363,22 @@ export function registerCloudIpc(args: {
   // account's cloud computers or holding its iPhone. Account level, so no pin:
   // the renderer names the chat's own computer (`instanceId`) and the server
   // checks it is the caller's. Never thrown: a refusal is "not counted".
+  // Pricing v3's proof that a person pressed Start, Wake or Try again on one
+  // of the account's cloud computers, before the start. Only the app's own
+  // window can send it: it is an IPC handler, not a runtime action, so no CLI,
+  // agent shell, automation or DAEX MCP client reaches it. Account level, no
+  // pin. Never thrown: a refusal is "not counted", and the start goes on.
+  ipcMain.handle(IPC.cloudSponsoredStarted, async (event, arg: CloudAdStartedRequest | undefined): Promise<CloudAdProofAnswer> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredStarted)) return { counted: false };
+    if (!arg || typeof arg.instanceId !== "string" || !arg.instanceId || typeof arg.startId !== "string" || !arg.startId) return { counted: false };
+    try {
+      return await accountApi().sponsoredStarted({ instanceId: arg.instanceId, startId: arg.startId });
+    } catch (error) {
+      // A lost proof prices the start without ads until the first message: a warn, so Sentry sees it.
+      logger.warn("cloud.sponsored_started_failed", { error: getErrorMessage(error) });
+      return { counted: false };
+    }
+  });
   ipcMain.handle(IPC.cloudSponsoredSent, async (event, arg: CloudAdSentRequest | undefined): Promise<CloudAdProofAnswer> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredSent)) return { counted: false };
     if (
@@ -390,10 +407,13 @@ export function registerCloudIpc(args: {
   // ADE Free Models (`freeModels.ts`): account level, so no pin. The chat may
   // run on any machine; the server checks the answer, the country, and that
   // someone has the chat open before it serves a request.
-  ipcMain.handle(IPC.cloudFreeModelsConsent, async (event, arg: { consent?: unknown } | undefined): Promise<CloudFreeModelsState | null> => {
+  ipcMain.handle(IPC.cloudFreeModelsConsent, async (event, arg: { consent?: unknown; termsVersion?: unknown } | undefined): Promise<CloudFreeModelsState | null> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudFreeModelsConsent)) return null;
     if (arg?.consent !== "granted" && arg?.consent !== "declined") throw new AdeExpectedError("Pick yes or no.", "user");
-    const state = await accountApi().freeModelsConsent(arg.consent);
+    // The version of the sheet's text the renderer showed; absent when it showed none.
+    const raw = arg.termsVersion;
+    const termsVersion = typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+    const state = await accountApi().freeModelsConsent(arg.consent, termsVersion);
     logger.info("cloud.free_models_consent", { consent: arg.consent });
     sendToAllWindows(IPC.cloudStatusChanged);
     return state;
@@ -453,7 +473,8 @@ export function registerCloudIpc(args: {
     const settings = cloudChatMessageSettingsOf(arg?.settings);
     const sizeId = isCloudTierId(arg?.sizeId) ? arg.sizeId : null;
     try {
-      const result = await accountApi().sendChatMessage(machineKey, chatId, {
+      const api = accountApi();
+      const result = await api.sendChatMessage(machineKey, chatId, {
         messageId,
         text: body,
         ...(provider ? { provider } : {}),
@@ -461,6 +482,8 @@ export function registerCloudIpc(args: {
         ...(settings ? { settings } : {}),
         ...(sizeId ? { sizeId } : {}),
       });
+      const dropped = await droppedControlsAnswer(api, { machineKey, chatId, messageId, settings }, result, (event, meta) => logger.warn(event, meta));
+      if (dropped) return dropped;
       logger.info("cloud.chat_message_sent", { wake: result.wake.state });
       // This computer wakes (or is up) for the message: the chat's link comes
       // back as it does, not after the asleep recheck. A launch or a move goes
@@ -604,7 +627,8 @@ export function registerCloudIpc(args: {
     if (!machineKey || !(await machines.knowsBox(machineKey))) return false;
     const client = await savedClient().catch(() => null);
     if (!client) return false;
-    const result = await wakeCloudMachineForUse(client, { machineKey, hostname: target.hostname }, { logger, adProof: use?.adProof ?? null }).catch((error: unknown) => {
+    // The start's cause is log truth only (the power log): who may wake and the price stay as they are.
+    const result = await wakeCloudMachineForUse(client, { machineKey, hostname: target.hostname }, { logger, adProof: use?.adProof ?? null, ...(use?.cause ? { cause: use.cause } : {}), ...(use?.onStarting ? { onStarting: use.onStarting } : {}) }).catch((error: unknown) => {
       logger.warn("cloud.wake_for_use_failed", { error: getErrorMessage(error) });
       return null;
     });
@@ -616,8 +640,10 @@ export function registerCloudIpc(args: {
       logger.info("cloud.wake_for_use_refused", { code: result.code ?? null });
       throw Object.assign(new AdeExpectedError(result.message, "user"), { code: result.code ?? null });
     }
-    if (result.state === "woken") sendToAllWindows(IPC.cloudStatusChanged);
-    return result.state === "woken";
+    if (result.state !== "woken") return false;
+    sendToAllWindows(IPC.cloudStatusChanged);
+    // A Mac's start takes minutes: the connect waits that long for it.
+    return isCloudMacId(result.instanceId) ? { mac: true } : true;
   });
 
   // A call to a sleeping computer times out on a relay tunnel that still looks

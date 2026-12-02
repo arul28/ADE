@@ -129,7 +129,13 @@ describe("which chat commands look for their chat elsewhere, and how they are se
     ["read", ["chat", "read", CHAT, "--text"], CHAT],
     ["send with flag-like text", ["chat", "send", CHAT, "--text", "--personal"], CHAT],
     ["--session form", ["chat", "status", "--session", CHAT], CHAT],
+    // The plan puts a read's verb in front of the flag; the lookup reads it the same way.
+    ["--session before a read's verb", ["chat", "--session", CHAT, "status"], CHAT],
     ["alias", ["chats", "respond", CHAT, "--option", "2"], CHAT],
+    ["fallback verb then session", ["chat", "fallback", "set", CHAT, "--step", "openai/gpt-6.2-sol"], CHAT],
+    ["fallback --session form", ["chat", "fallback", "clear", "--session", CHAT], CHAT],
+    ["fallback session alone", ["chat", "fallback", CHAT], CHAT],
+    ["fallback with no session", ["chat", "fallback", "show"], null],
     ["a machine named", ["chat", "read", CHAT, "--machine", "MacBook Pro"], null],
     ["all machines", ["chat", "list", "--all-machines"], null],
     ["no id", ["chat", "list"], null],

@@ -12,15 +12,18 @@ import { settingsRouteFor } from "../../../../shared/settingsManifest";
 import { LaneShareGuestLaneTree } from "./LaneShareGuestShelf";
 import {
   acceptLaneShare,
+  closeLaneShareTab,
   laneShareGuestProblem,
   leaveLaneShare,
   loadLaneShareReceived,
+  openLaneShareTab,
   useLaneShareGuestStore,
   type LaneShareGuestProblem,
 } from "./laneShareGuestStore";
 import { LaneShareGuestView } from "./LaneShareGuestView";
 import { LaneShareMeta, LaneShareState } from "../laneShareUi";
 import { LANE_SHARE_GUEST_ROUTE, laneShareGuestPath } from "./laneShareGuestRoute";
+import { openLaneShare } from "./laneShareOpen";
 import { BRAND } from "../../../../shared/brand";
 
 /**
@@ -119,6 +122,7 @@ function OwnShareRedirect({ grantId }: { grantId: string }) {
     const stillLoading = entry?.status === "loading" || (key != null && entry == null);
     if (!share && stillLoading && !waitedLong) return;
     done.current = true;
+    closeLaneShareTab(grantId);
     showToast({
       tone: "info",
       title: "This is your own share link",
@@ -171,8 +175,13 @@ export function LaneShareGuestPage() {
       (result) => {
         if (cancelled) return;
         setLink({ kind: "result", result });
-        // Accepted on another device of this account: the list catches up.
-        if (result.grant?.state === "active") void loadLaneShareReceived({ force: true });
+        // Accepted on another device, or a brand-new invite not yet in the
+        // 5-minute received cache: refresh the list so the sidebar and top-bar
+        // tab show it right away.
+        if (result.grant?.state === "active" || result.grant?.state === "pending") {
+          openLaneShareTab(grantId);
+          void loadLaneShareReceived({ force: true });
+        }
       },
       (error) => { if (!cancelled) setLink({ kind: "problem", problem: laneShareGuestProblem(error) }); },
     );
@@ -184,6 +193,13 @@ export function LaneShareGuestPage() {
   const select = React.useCallback((id: string | null, session: string | null = null, options: { lane?: boolean; replace?: boolean } = {}) => {
     const path = id ? laneShareGuestPath(id, session) : LANE_SHARE_GUEST_ROUTE;
     navigate(options.lane && id ? `${path}&view=lane` : path, options.replace ? { replace: true } : undefined);
+  }, [navigate]);
+
+  // Accepted: the lane opens where it belongs. With my own copy of the
+  // repository open, that is its Work tab (this page's tab then closes);
+  // else this page shows it.
+  const openAccepted = React.useCallback((accepted: LaneShareReceivedEntry) => {
+    void openLaneShare(accepted, (path) => navigate(path, { replace: true }));
   }, [navigate]);
 
   // Nothing picked: open the first shared lane (or invite) instead of a
@@ -259,7 +275,7 @@ export function LaneShareGuestPage() {
       />
     );
   } else if (pendingListed) {
-    main = <InviteStrip entry={pendingListed} onAccepted={(accepted) => select(accepted.grantId, null, { replace: true })} />;
+    main = <InviteStrip entry={pendingListed} onAccepted={openAccepted} />;
   } else if (grantId && link?.kind === "loading") {
     main = <div className="p-6 text-[12px] text-fg/50">Opening the lane…</div>;
   } else if (grantId && link?.kind === "problem") {
@@ -283,7 +299,7 @@ export function LaneShareGuestPage() {
         />,
       );
     } else if (grant.state === "pending" || grant.state === "expired") {
-      main = <InviteStrip entry={grant} onAccepted={(accepted) => select(accepted.grantId, null, { replace: true })} />;
+      main = <InviteStrip entry={grant} onAccepted={openAccepted} />;
     } else if (grant.state === "active") {
       // Accepted on another device: the list catches up.
       main = <div className="p-6 text-[12px] text-fg/50">Opening the lane…</div>;

@@ -43,7 +43,7 @@ import {
   useLaneShareGuestLaneName,
   useLaneShareGuestStore,
 } from "./guest/laneShareGuestStore";
-import { laneShareGuestPath } from "./guest/laneShareGuestRoute";
+import { openLaneShare } from "./guest/laneShareOpen";
 import "./sharingSettings.css";
 
 /**
@@ -564,7 +564,7 @@ function SharedWithMeRow({ entry, busy, onAccept, onLeave }: {
           </button>
         ) : null}
         {entry.state === "active" ? (
-          <button type="button" className="ade-modern-btn" data-tone="primary" data-size="sm" onClick={() => navigate(laneShareGuestPath(entry.grantId))}>
+          <button type="button" className="ade-modern-btn" data-tone="primary" data-size="sm" onClick={() => { void openLaneShare(entry, navigate); }}>
             <ArrowSquareOut size={12} aria-hidden />
             Open
           </button>

@@ -1,4 +1,5 @@
 import type { AgentChatProvider } from "./types/chat";
+import { mapProviderProfiles, type ProviderChatProfile, type ProviderId } from "./providerCapabilities";
 
 /**
  * Per-runtime subagent capability descriptor.
@@ -13,8 +14,9 @@ import type { AgentChatProvider } from "./types/chat";
  * workers in AGI orchestrator mode.
  *
  * Rather than scattering `provider === "codex"` checks across the service and
- * the renderer, every runtime declares what it can do here, and both the
- * transcript dispatch and the UI branch on this single source of truth. The key
+ * the renderer, every provider declares what it can do in its profile's
+ * `subagents` row (`shared/providerCapabilities.ts`), and both the transcript
+ * dispatch and the UI branch on the view of it below. The key
  * rule: only runtimes with `canViewFullTranscript` get Codex's
  * "click a subagent → its transcript replaces the main chat" takeover; everyone
  * else shows whatever they *do* emit in the inline details drawer.
@@ -60,15 +62,11 @@ export type SubagentCapability = {
   canMessage?: boolean;
 };
 
-/** Runtime keys we have a subagent story for. Mirrors `runtime.kind` + provider. */
-export type SubagentRuntimeKey =
-  | "codex"
-  | "claude"
-  | "opencode"
-  | "cursor"
-  | "droid"
-  | "muse"
-  | "lmstudio";
+/**
+ * Keys with a subagent row: every profile provider, plus the legacy
+ * `lmstudio` key, which has no subagent story.
+ */
+export type SubagentRuntimeKey = ProviderId | "lmstudio";
 
 export const NO_SUBAGENT_CAPABILITY: SubagentCapability = {
   canList: false,
@@ -78,88 +76,45 @@ export const NO_SUBAGENT_CAPABILITY: SubagentCapability = {
   hasRichMetadata: false,
 };
 
-export const SUBAGENT_CAPABILITIES: Record<SubagentRuntimeKey, SubagentCapability> = {
-  // Reference implementation. App-server exposes full child threads + rich
-  // per-agent metadata (model, reasoning effort, role) via `thread/turns/list`.
-  codex: {
-    canList: true,
-    canViewFullTranscript: true,
-    statsFields: ["tokens", "toolUses", "durationMs", "model", "reasoningEffort", "role"],
-    kinds: ["subagent"],
-    hasRichMetadata: true,
-  },
-  // Five task kinds (Task tool / background / local workflow / cron / other) all
-  // consolidate into one list with badges. Full transcript via the SDK's
-  // getSubagentMessages (reads per-subagent JSONL from the session store).
-  // (ADE "teammates" are a separate teams concept on their own surface, so they
-  // are intentionally not listed here.)
-  claude: {
-    canList: true,
-    canViewFullTranscript: true,
-    statsFields: ["tokens", "toolUses", "durationMs", "model"],
-    kinds: ["subagent", "background", "local_workflow", "cron", "other"],
-    hasRichMetadata: false,
-  },
-  // Each child session is a real session, so session.messages returns the full
-  // child transcript. Per-child usage/cost is aggregated from its messages.
-  opencode: {
-    canList: true,
-    canViewFullTranscript: true,
-    statsFields: ["diffSummary", "tokens", "cost", "durationMs", "model"],
-    kinds: ["subagent"],
-    hasRichMetadata: false,
-  },
-  // Cursor's SDK (1.0.13) surfaces only a delegation lifecycle — the subagent's
-  // interior is encapsulated in one parent `Agent` tool call, so there is no
-  // child transcript to pull. List + inline drawer only, never takeover.
-  cursor: {
-    canList: true,
-    canViewFullTranscript: false,
-    statsFields: ["durationMs", "model"],
-    kinds: ["subagent"],
-    hasRichMetadata: false,
-  },
-  // Workers only spawn in AGI orchestrator mode (DroidInteractionMode.AGI). Their
-  // lifecycle (mission_worker_started/completed) maps to subagent events, but
-  // Droid exposes no inline per-worker transcript (would need an out-of-band
-  // resumeSession), so takeover stays off — the drawer shows status + exit code.
-  droid: {
-    canList: true,
-    canViewFullTranscript: false,
-    statsFields: ["durationMs", "exitCode", "model"],
-    kinds: ["subagent"],
-    hasRichMetadata: false,
-  },
-  // MSP streams each subagent as a `subagent` item (workflows as `workflow`
-  // items). A subagent runs in its own child session (`childSessionId`),
-  // read without attaching (`session/read`, `view/page`), so takeover shows
-  // the child's full transcript. `subagent/sendMessage` / `followupTask`
-  // back the composer in that view; `subagent/stop` and `workflow/cancel`
-  // back Stop; the other subagent and workflow verbs are `chat.controlSubagent`.
-  muse: {
-    canList: true,
-    canViewFullTranscript: true,
-    statsFields: ["tokens", "durationMs", "role"],
-    kinds: ["subagent", "local_workflow"],
-    hasRichMetadata: false,
-    canMessage: true,
-  },
+/** The descriptor a profile's `subagents` row stands for. */
+function subagentCapabilityOf(row: ProviderChatProfile["subagents"]): SubagentCapability {
+  if (row.level === "none") return NO_SUBAGENT_CAPABILITY;
+  return {
+    canList: row.canList,
+    canViewFullTranscript: row.canViewFullTranscript,
+    statsFields: row.statsFields,
+    kinds: row.kinds,
+    hasRichMetadata: row.hasRichMetadata,
+    ...(row.canMessage ? { canMessage: true } : {}),
+  };
+}
+
+/**
+ * A view of the provider profiles' `subagents` rows
+ * (`shared/providerCapabilities.ts`, where each provider's mechanism and gap
+ * are written down). Every provider has a row: Copilot, Grok and Antigravity
+ * list the subagent events their adapters emit; Pi, Qwen, Kimi and Devin have
+ * none.
+ */
+export const SUBAGENT_CAPABILITIES: Readonly<Record<SubagentRuntimeKey, SubagentCapability>> = {
+  ...mapProviderProfiles((profile) => subagentCapabilityOf(profile.chat.subagents)),
   lmstudio: NO_SUBAGENT_CAPABILITY,
 };
 
 /**
- * Resolve the subagent capability for a session. Prefers the live runtime kind;
- * falls back to the persisted provider when a chat is opened from history and
- * the runtime is idle (mirrors the provider-fallback the transcript dispatch
- * already uses). Unknown runtimes get the no-op descriptor.
+ * Resolve the subagent capability for a session. Prefers the persisted
+ * provider, which names the agent (an ACP chat's runtime kind is `acp` for all
+ * five ACP providers); falls back to the live runtime kind for a provider id
+ * with no row. Unknown keys get the no-op descriptor.
  */
 export function resolveSubagentCapability(
   provider: AgentChatProvider | null | undefined,
   runtimeKind?: string | null,
 ): SubagentCapability {
-  const key = (runtimeKind ?? provider ?? "").toString();
-  if (Object.prototype.hasOwnProperty.call(SUBAGENT_CAPABILITIES, key)) {
-    return SUBAGENT_CAPABILITIES[key as SubagentRuntimeKey];
+  for (const key of [provider, runtimeKind]) {
+    if (key && Object.prototype.hasOwnProperty.call(SUBAGENT_CAPABILITIES, key)) {
+      return SUBAGENT_CAPABILITIES[key as SubagentRuntimeKey];
+    }
   }
   return NO_SUBAGENT_CAPABILITY;
 }

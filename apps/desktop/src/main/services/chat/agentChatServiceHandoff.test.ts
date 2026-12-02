@@ -2391,7 +2391,12 @@ describe("createAgentChatService", () => {
         fs.writeFileSync(String(sessionService.get(id)?.transcriptPath), "{}\n", "utf8");
       }
       vi.mocked(parseAgentChatTranscript).mockReturnValue(envelopes);
-      vi.mocked(runGit).mockImplementation(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+      // The turn's change is still on disk: Git measures it against before-sha.
+      vi.mocked(runGit).mockImplementation(async (args) => ({
+        stdout: args[0] === "diff" && args.includes("--numstat") ? "1\t0\tsrc/a.ts\0" : "",
+        stderr: "",
+        exitCode: 0,
+      }));
 
       const preview = await service.rewindFiles({ sessionId: source.id, userMessageId: "user-1", dryRun: true });
       expect(preview.filesChanged).toEqual(restored);
@@ -2801,6 +2806,37 @@ describe("createAgentChatService", () => {
         event: expect.objectContaining({ type: "session_meta_updated", instanceId: personal.id }),
       }));
       expect(onAccountSwitched).toHaveBeenCalledTimes(1);
+    });
+
+    // 2026-12-01: a chat on a removed account resolved to the default, whose
+    // home held a days-old copy of its thread, and the switch copied that one.
+    it.each([
+      { name: "recorded at its removal", keepRecord: true },
+      { name: "removed before removals were recorded", keepRecord: false },
+    ])("copies the newest copy from a removed account's home ($name), never the default's stale one", async ({ keepRecord }) => {
+      process.env.CODEX_HOME = path.join(tmpHomeRoot, "codex-default-home");
+      const { service, chat, work, personal, rollout } = await codexChatOnWorkAccount();
+      await signIn("codex", personal.configHome, "personal@example.com");
+      const store = getMachineProviderInstanceStore();
+      fs.writeFileSync(path.join(work.configHome, rollout), "the real conversation\n", "utf8");
+      const staleCopy = path.join(store.getDefault("codex").configHome, rollout);
+      fs.mkdirSync(path.dirname(staleCopy), { recursive: true });
+      fs.writeFileSync(staleCopy, "a copy from days earlier\n", "utf8");
+      const daysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(staleCopy, daysAgo, daysAgo);
+      store.remove(work.id);
+      if (!keepRecord) {
+        const registry = JSON.parse(fs.readFileSync(store.registryPath, "utf8"));
+        delete registry.removed;
+        fs.writeFileSync(store.registryPath, JSON.stringify(registry), "utf8");
+      }
+
+      const result = await service.switchAccount({ sessionId: chat.id, instanceId: personal.id });
+
+      expect(result).toEqual({ ok: true, instanceId: personal.id });
+      expect(fs.readFileSync(path.join(personal.configHome, rollout), "utf8")).toBe("the real conversation\n");
+      // The switch keeps the thread pointer, so the next turn resumes that copy.
+      expect(readPersistedChatState(chat.id).threadId).toBe("thread-to-switch");
     });
 
     it.each([
@@ -3828,6 +3864,72 @@ describe("createAgentChatService", () => {
         }),
       ]));
       expect(JSON.stringify(Array.from(values.values()))).not.toContain(destinationToken);
+    });
+
+    it("carries the chat's fallback chain to the destination, without its live state or a foreign account id", async () => {
+      const branchRef = "feature/handoff-chain";
+      installCleanCrossMachineGitFixture(branchRef);
+      vi.mocked(detectAllAuth).mockResolvedValue([
+        { type: "cli-subscription", cli: "codex", path: "/usr/local/bin/codex", authenticated: true, verified: true },
+      ] as any);
+      vi.mocked(streamText).mockReturnValue({
+        fullStream: (async function* () {
+          yield { type: "finish", totalUsage: { inputTokens: 1, outputTokens: 1 } };
+        })(),
+      } as any);
+      const values = new Map<string, unknown>();
+      const db = {
+        getJson: vi.fn((key: string) => values.get(key) ?? null),
+        setJson: vi.fn((key: string, value: unknown) => values.set(key, structuredClone(value))),
+      };
+      const { service } = createService({ db, getLocalGitHubToken: () => ["ghp", "destination-token"].join("_") });
+      const capsule: AgentChatCrossMachineHandoffCapsule = {
+        version: 1,
+        handoffId: "handoff-chain-1",
+        createdAt: "2026-07-10T12:00:00.000Z",
+        source: {
+          machineName: "MacBook",
+          sessionId: "source-session-chain",
+          provider: "codex",
+          model: "openai/gpt-5.5",
+          title: "Chain move",
+          laneName: "Chain lane",
+          branchRef,
+          headSha: HANDOFF_TEST_SHA,
+          originUrl: "https://github.com/example/ade.git",
+        },
+        target: { targetModelId: "openai/gpt-5.5" },
+        brief: "## Current goal\n- Keep going.",
+        artifacts: { fileChanges: [], commands: [], errors: [] },
+        linearIssues: [],
+        continuationPrompt: "Continue.",
+        fallbackChain: {
+          steps: [
+            { modelId: "anthropic/claude-sonnet-5-5", provider: "claude", account: { kind: "account", instanceId: "claude-2" }, accountLabel: "nobody@example.com" },
+            { modelId: "openai/gpt-5.4", provider: "codex", account: { kind: "most_room" } },
+          ],
+          end: "stop",
+          returnWhenReset: true,
+          updatedAt: "2026-07-10T11:00:00.000Z",
+        },
+      };
+      const fingerprint = createHash("sha256").update(stableStringify(capsule), "utf8").digest("hex");
+
+      const accepted = await service.acceptCrossMachineHandoff({ capsule, capsuleFingerprint: fingerprint });
+
+      const summary = await service.getSessionSummary(accepted.session.id);
+      expect(summary?.fallbackChain).toMatchObject({ end: "stop", returnWhenReset: true });
+      // No account with that email here: the step stays named (and skips at a
+      // limit) instead of pointing at whichever login is "claude-2" here.
+      expect(summary?.fallbackChain?.steps).toEqual([
+        expect.objectContaining({
+          modelId: "anthropic/claude-sonnet-5-5",
+          account: { kind: "account", instanceId: "missing:nobody@example.com" },
+          accountLabel: "nobody@example.com",
+        }),
+        expect.objectContaining({ modelId: "openai/gpt-5.4", account: { kind: "most_room" } }),
+      ]);
+      expect(summary?.fallbackChainState).toBeUndefined();
     });
 
     it("returns to the original chat once and unlocks it across receipt retries", async () => {

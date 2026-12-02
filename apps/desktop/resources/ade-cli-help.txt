@@ -410,6 +410,10 @@ DAEX Search
   Personal/no-project chats are excluded. Returns ranked matches with a deep
   link per result. Prefer this over grepping .ade/ internals.
 
+  It searches this machine only; for other machines' chats use
+  daex chat list --all-machines --text. Run from inside a chat, --text marks
+  that chat's own hits [this chat].
+
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
     $ daex search "auth" --lane fix-login --limit 10 --json
@@ -544,6 +548,9 @@ Shell sessions
   Files made there that git does not track (a generated .xcodeproj, a pushed
   file) stay through a sync; edits there to the repo's files refuse it.
   --no-code needs no commit or push, only a project open in DAEX there.
+  A sleeping DAEX Cloud computer starts for a command that does work
+  there and the command waits for it (a Mac takes a few minutes); a read never
+  starts one. --no-wake keeps it asleep and fails instead.
   The shell runs in the background there; no list on that machine shows it.
   To move a file, use daex files push|pull --machine <name> (see daex files
   --help), never base64 or echo inside a shell command.
@@ -569,8 +576,14 @@ Attached terminal
     $ daex terminal read --terminal <session-id> --text Read terminal scrollback
     $ daex terminal read --pty <pty-id> --text      Read by PTY id
     $ daex app-control logs --text                  Read the active App Control launch terminal
-    $ daex terminal write --terminal <session-id> --data "y\n"
+    $ daex terminal write --terminal <session-id> --data "y" --submit
+                                                    Type y and press Enter
+    $ daex terminal write --terminal <session-id> --submit  Press Enter
     $ daex terminal signal --terminal <session-id> --signal SIGINT
+
+  terminal write types --data as keys. It reads \n, \r (Enter in a TUI), \t,
+  \\ and \xNN (\x03 is Ctrl+C); --submit presses Enter after the text, and
+  --raw sends the text exactly as given (a Windows path such as C:\new).
 
   Watch a terminal instead of polling it. DAEX wakes your chat when the
   terminal prints something new (after it goes quiet for a few seconds), with
@@ -616,7 +629,7 @@ Work chats
     $ daex chat list --include-automation --text
     $ daex chat create --lane <lane> --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto
     $ daex chat create --personal --provider codex --model openai/gpt-5.6-sol --prompt "Plan my trip"
-    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier balance
+    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier standard
     $ daex chat create --personal --provider claude --model anthropic/claude-opus-5 --arg-json mcpServers='{"docs":{"type":"http","url":"https://mcp.example/mcp"}}'
                                                     Inject caller-owned MCP servers into one chat. There is no typed
                                                     --mcp-server flag: the config is nested JSON, which --arg-json
@@ -648,6 +661,10 @@ Work chats
                                                     (a cloud launch: its computer too; one someone else used is kept unless you
                                                     pass --delete-computer, which deletes that work too; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
+    $ daex chat send <session> --text "see this" --attach shots/bug.png
+                                                    Attach a picture or file (repeatable; also on chat create
+                                                    --prompt and chat launch). A relative path is read in the
+                                                    chat's lane; an absolute one must be inside the project.
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE
                                                     Exit 0 running or waiting (turn ended, background
@@ -664,6 +681,11 @@ Work chats
                                                     Exit 1 when no other account can take it.
     $ daex chat switch-account <session> --account <email>  Move a Claude or Codex chat to another account; same thread
                                                     Accounts: daex providers accounts list. Exit 1 when refused.
+    $ daex chat fallback show|set|clear [session]   The chat's fallback chain: backup models it moves down at a
+                                                    usage limit (or other failures you turn on), same chat. set:
+                                                    --step "<model>[:effort][@account|@auto]" (repeat, in order),
+                                                    --end wait|stop, --return-when-reset, --on <triggers>.
+                                                    Session defaults to your own chat. See: daex chat fallback --help
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for 6 words or fewer; truncated past 72 characters)
     $ daex chat activity debugging                   Name what this turn is doing when DAEX's own detection (from tool calls) cannot tell; use clear to remove it
                                                     Values: planning | exploring | implementing | testing | debugging | reviewing | shipping | monitoring. Agent callers need a bound DAEX Work chat; --session may target that chat or a tracked terminal it owns. CTO callers may target sessions explicitly.
@@ -748,8 +770,8 @@ Work chats
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
-    $ daex chat goal <session> --objective "Ship it" Set or inspect a Codex goal
-    $ daex chat goal <session> --status paused      Update a Codex goal status
+    $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
+    $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
                                                     Start a new chat with an extra handoff note
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --target-lane <lane-id>
@@ -875,6 +897,8 @@ Work chats
                             Only when the user asks for one.
     --no-report             With a parent, the chat does not report back. By
                             default it reports back after every turn.
+                            DAEX Free Models: use --no-parent. An agent's chat
+                            under itself can't start on them.
 
   Transcript read flags:
     --limit <n>             Messages per bounded window (default 50, max 100).
@@ -1121,6 +1145,28 @@ Linear workflows
     $ daex linear set-due ENG-431 2026-11-01        Due date as YYYY-MM-DD, or none
     $ daex linear set-parent ENG-431 ENG-400        Make it a sub-issue, or none to detach it
     $ daex linear relate ENG-431 --blocks ENG-432   Link issues: --blocks, --blocked-by, --related, --duplicate-of
+
+  Lifecycle. Each one says what it did and the command that undoes it.
+
+    $ daex linear archive ENG-431                   Archive an issue
+    $ daex linear restore ENG-431                   Bring back an archived issue, or one in Linear's trash
+    $ daex linear delete ENG-431                    Move an issue to Linear's trash; Linear keeps it 30 days
+    $ daex linear cancel ENG-431                    Move it to the team's Canceled state
+    $ daex linear reopen ENG-431                    Move a done or canceled issue to the team's first open state
+    $ daex linear duplicate ENG-431 --of ENG-400    Mark it a duplicate of ENG-400 and close it as Duplicate
+    $ daex linear comment-edit <comment-id> "New text"
+                                                    Replace a comment's text (--body-file <path|-> for longer text)
+    $ daex linear comment-delete <comment-id>       Delete a comment; Linear cannot bring it back, the result keeps its text
+                                                    Comment ids: daex linear issue-comments ENG-431 --json
+
+  Pictures. Linear keeps uploads behind its sign-in, so --images downloads
+  them with DAEX's Linear connection into this project's
+  .ade/cache/linear/<issue>/ and prints the paths. PNG, JPEG, WebP and GIF
+  from Linear's upload host only; at most 10 pictures, 10 MB each.
+
+    $ daex linear issue ENG-431 --images --text     The issue and the paths of its pictures
+    $ daex linear issue-comments ENG-431 --images --text
+                                                    The comments and the paths of their pictures
 
   Workspace + automation (typically run with --role cto):
     $ daex --role cto linear quick-view --text     Show connected workspace, projects, and issues
@@ -1984,7 +2030,7 @@ App Control
 
   Terminal:
     $ daex app-control logs --text                 Read the launch terminal
-    $ daex app-control terminal write --data "y\n" Answer a prompt in that terminal
+    $ daex app-control terminal write --data "y" --submit  Answer a prompt in that terminal
     $ daex app-control terminal signal --signal SIGINT
     $ daex terminal read --terminal <session-id> --text Read a specific attached terminal
 

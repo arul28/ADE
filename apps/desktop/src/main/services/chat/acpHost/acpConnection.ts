@@ -289,6 +289,7 @@ function buildClientCapabilities(dialect: AcpDialect): AcpClientCapabilities {
     capabilities.fs = { readTextFile: true, writeTextFile: true };
   }
   if (dialect.advertiseTerminalCapability) capabilities.terminal = true;
+  if (dialect.clientCapabilityMeta) capabilities._meta = { ...dialect.clientCapabilityMeta };
   return capabilities;
 }
 

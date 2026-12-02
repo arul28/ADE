@@ -8451,9 +8451,12 @@ describe("per-chat runtime routing", () => {
     }, machineB);
     await bridge.agentChat.setScheduledWorkPaused({ sessionId: "chat-on-b", paused: true }, machineB);
     await bridge.agentChat.codex.getGoal({ sessionId: "chat-on-b" }, machineB);
-    await bridge.agentChat.codex.setGoal({ sessionId: "chat-on-b", objective: "ship" }, machineB);
     await bridge.agentChat.codex.setGoalStatus({ sessionId: "chat-on-b", status: "paused" }, machineB);
-    await bridge.agentChat.codex.clearGoal({ sessionId: "chat-on-b" }, machineB);
+    await bridge.agentChat.goal.set({ sessionId: "chat-on-b", objective: "ship" }, machineB);
+    await bridge.agentChat.goal.edit({ sessionId: "chat-on-b", objective: "ship it" }, machineB);
+    await bridge.agentChat.goal.pause({ sessionId: "chat-on-b" }, machineB);
+    await bridge.agentChat.goal.resume({ sessionId: "chat-on-b" }, machineB);
+    await bridge.agentChat.goal.clear({ sessionId: "chat-on-b" }, machineB);
 
     const pinnedActions = invoke.mock.calls
       .filter(([channel]) => channel === IPC.remoteRuntimeCallAction)
@@ -8467,9 +8470,12 @@ describe("per-chat runtime routing", () => {
       "cancelScheduledWork",
       "setScheduledWorkPaused",
       "getCodexGoal",
-      "setCodexGoal",
       "setCodexGoalStatus",
-      "clearCodexGoal",
+      "setGoal",
+      "editGoal",
+      "pauseGoal",
+      "resumeGoal",
+      "clearGoal",
     ]);
   });
 

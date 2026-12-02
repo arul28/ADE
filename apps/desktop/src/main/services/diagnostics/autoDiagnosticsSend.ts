@@ -67,7 +67,7 @@ export type AutoDiagnosticsSentNotice = {
  */
 export type AutoDiagnosticsUploadResult =
   | { ok: true; reference: string }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; httpStatus?: number; errorDetail?: string };
 
 export type AutoDiagnosticsSendArgs<TBuilt> = {
   /** `<adeHome>/secrets/diagnostics-autosend.json`. */
@@ -227,6 +227,8 @@ export async function runAutoDiagnosticsSend<TBuilt>(
       failureCode,
       surface: args.surface,
       reason: result.reason,
+      ...(result.httpStatus != null ? { httpStatus: result.httpStatus } : {}),
+      ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}),
     });
     captureOutcome("failed");
     return "failed";

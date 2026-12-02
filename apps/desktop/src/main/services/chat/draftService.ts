@@ -74,6 +74,7 @@ type DraftRow = {
   move_away_held_at: string | null;
   armed_by_site_id: string | null;
   author_json: string | null;
+  created_by_person: number | null;
 };
 
 const DRAFT_COLUMNS = `
@@ -81,7 +82,7 @@ const DRAFT_COLUMNS = `
   updated_at, kind, status, scheduled_at, delivery_policy, grace_seconds, target_kind,
   target_session_id, target_lane_id, target_machine_key, origin_session_id, permission_mode,
   thinking, scheduled_by, scheduled_by_session_id, fired_at, last_error, move_away_held_at, armed_by_site_id,
-  author_json
+  author_json, created_by_person
 `;
 
 function optionalString(value: unknown): string | null {
@@ -222,6 +223,7 @@ function fromRow(row: DraftRow, localSiteId: string | null): DraftEntry {
     lastError: row.last_error,
     moveAwayHeldAt: row.move_away_held_at,
     author: parseStoredAuthor(row.author_json),
+    ...(row.created_by_person === 1 ? { createdByPerson: true } : {}),
   };
 }
 
@@ -486,16 +488,36 @@ export function draftLaunchModel(input: {
   return optionalString(input.model) ?? optionalString(input.modelId);
 }
 
+/**
+ * The host's mark on `chat.createDraft` / `chat.updateDraft` arguments that a
+ * person's surface sent them (the RPC server sets it for the desktop). A
+ * symbol, so no payload (a CLI's JSON, an automation step, a sync peer) can
+ * carry it: only code in this process can.
+ */
+const DRAFT_ARGS_FROM_PERSON = Symbol.for("ade.draftArgsFromPerson");
+
+export function markDraftArgsFromPerson<T extends Record<string, unknown>>(args: T): T {
+  (args as Record<symbol, unknown>)[DRAFT_ARGS_FROM_PERSON] = true;
+  return args;
+}
+
+export function draftArgsFromPerson(args: unknown): boolean {
+  return Boolean(args && typeof args === "object" && (args as Record<symbol, unknown>)[DRAFT_ARGS_FROM_PERSON] === true);
+}
+
 export function createDraft(
   db: DraftDb,
   value: unknown,
   /**
    * Host-only. `value` comes from a caller and its `author` is never read;
-   * the host passes the author it verified here (lane sharing).
+   * the host passes the author it verified here (lane sharing), and
+   * `createdByPerson` when the caller's connection is a person's surface
+   * (the desktop, a paired phone or web client), never from `value`.
    */
-  options: { author?: AdeMessageAuthor | null } = {},
+  options: { author?: AdeMessageAuthor | null; createdByPerson?: boolean } = {},
 ): DraftEntry {
   const author = options.author ? parseMessageAuthor(options.author) : null;
+  const createdByPerson = options.createdByPerson === true;
   const args = objectRecord(value);
   const text = typeof args.text === "string" ? args.text : "";
   const attachments = normalizeAttachments(args.attachments);
@@ -548,6 +570,7 @@ export function createDraft(
     lastError: null,
     moveAwayHeldAt: null,
     author,
+    ...(createdByPerson ? { createdByPerson: true } : {}),
   };
   db.run(
     `
@@ -555,9 +578,10 @@ export function createDraft(
         id, text, attachments_json, attachment_origin_site_id, provider, model_id, model, created_at,
         updated_at, kind, status, scheduled_at, delivery_policy, grace_seconds, target_kind,
         target_session_id, target_lane_id, target_machine_key, origin_session_id, permission_mode,
-        thinking, scheduled_by, scheduled_by_session_id, fired_at, last_error, armed_by_site_id, author_json
+        thinking, scheduled_by, scheduled_by_session_id, fired_at, last_error, armed_by_site_id, author_json,
+        created_by_person
       )
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
     [
       entry.id,
@@ -588,6 +612,7 @@ export function createDraft(
       // The runtime that arms a send owns its delivery when it names no machine.
       schedule ? currentSiteId(db) : null,
       author ? JSON.stringify(author) : null,
+      createdByPerson ? 1 : null,
     ],
   );
 
@@ -667,13 +692,18 @@ type DraftPatchColumn =
   | "provider"
   | "model_id"
   | "last_error"
-  | "move_away_held_at";
+  | "move_away_held_at"
+  | "created_by_person";
 
 /**
  * Edit a draft's text, or arm/retime/clear its schedule. Returns the updated
  * row, or null when the draft is gone (taken on another machine).
+ *
+ * `options.byPerson` is host-only, like `createDraft`'s `createdByPerson`:
+ * an edit from anywhere else (an agent, a plain `daex drafts` shell) makes
+ * the draft no longer the person's alone, so its delivery stops counting as theirs.
  */
-export function updateDraft(db: DraftDb, value: unknown): DraftEntry | null {
+export function updateDraft(db: DraftDb, value: unknown, options: { byPerson?: boolean } = {}): DraftEntry | null {
   const args = objectRecord(value);
   const id = optionalString(args.id);
   if (!id) throw new Error("A draft id is required.");
@@ -746,10 +776,11 @@ export function updateDraft(db: DraftDb, value: unknown): DraftEntry | null {
     patch.move_away_held_at = null;
   }
 
-  const keys = Object.keys(patch) as DraftPatchColumn[];
-  if (keys.length === 0) {
+  if (Object.keys(patch).length === 0) {
     return fromRow(existing, currentSiteId(db));
   }
+  if (options.byPerson !== true && existing.created_by_person != null) patch.created_by_person = null;
+  const keys = Object.keys(patch) as DraftPatchColumn[];
   const updatedAt = new Date().toISOString();
   const assignments = [...keys, "updated_at"].map((key) => `${key} = ?`).join(", ");
   const values = keys.map((key) => patch[key as DraftPatchColumn] as SqlValue);

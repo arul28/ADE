@@ -128,4 +128,5 @@ export const PROVIDER_TOOL_TYPE: Record<ExternalSessionProvider, TerminalToolTyp
   grok: "grok",
   copilot: "copilot",
   antigravity: "antigravity",
+  devin: "devin",
 };

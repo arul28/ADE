@@ -297,12 +297,15 @@ export function toMcpAppToolResult(value: unknown, isError = false): McpAppToolR
   };
 }
 
+/** The providers whose live session can host an app (`PROVIDER_MEDIA[…].mcpApps`). */
+export type McpAppProvider = "claude" | "codex" | "copilot";
+
 /** Everything a client needs to show one app. Read through `chat.getMcpApp`. */
 export type McpAppDocument = {
   sessionId: string;
   /** The tool call that produced the app. */
   itemId: string;
-  provider: "claude" | "codex";
+  provider: McpAppProvider;
   server: string;
   tool: string;
   toolTitle: string | null;

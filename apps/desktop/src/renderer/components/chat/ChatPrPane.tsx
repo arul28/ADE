@@ -21,7 +21,7 @@ import { useCloudComputerAsleep } from "../remoteTargets/useCloudComputer";
 import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { useChatRuntimeScopeForPin } from "./ChatRuntimeScope";
 import { pipelineStateOf } from "../../../shared/prPipelineState";
-import { openLanePr, pickPrimaryPr, selectPrimaryLanePr } from "../../lib/lanePrBadge";
+import { openLanePr, pickChatLanePrs, pickPrimaryPr, selectPrimaryLanePr } from "../../lib/lanePrBadge";
 import { selectPrsForChatInLane } from "../../../shared/prChatScope";
 import { isMergeReady, PrDetails, type RelayState } from "./ChatPrDetails";
 import { selectChatPrs, selectGithubLanePrTags } from "../lanes/lanePageModel";
@@ -208,20 +208,22 @@ export const ChatPrPane = React.memo(function ChatPrPane(props: ChatPrPaneProps)
   return asleep ? <ChatPrPaneAsleep {...props} box={asleep} /> : <ChatPrPaneLive {...props} />;
 });
 
-function ChatPrPaneAsleep({ laneId, branchName, runtimePin, box }: ChatPrPaneProps & { box: CloudMachine }) {
+function ChatPrPaneAsleep({ laneId, branchName, sessionId = null, runtimePin, box }: ChatPrPaneProps & { box: CloudMachine }) {
   const pinMachine = useMachineEntryForBinding(runtimePin ?? null);
   const scope = useChatRuntimeScopeForPin(runtimePin ?? null, laneId);
   const { pullRequests: github, readFailed, retry } = useWindowMachineGithubPrs(!scope.isActiveBinding);
 
   const lane = useMemo(() => ({
+    id: laneId,
     laneType: scope.lane?.laneType ?? "worktree",
     branchRef: scope.lane?.branchRef ?? branchName ?? "",
     baseRef: scope.lane?.baseRef ?? "",
     branchDrift: null,
-  }), [branchName, scope.lane?.baseRef, scope.lane?.branchRef, scope.lane?.laneType]);
+  }), [branchName, laneId, scope.lane?.baseRef, scope.lane?.branchRef, scope.lane?.laneType]);
   const live = github ? selectGithubLanePrTags(lane, github) : [];
-  // The saved link: the PRs the last read of that computer's lanes carried.
-  const saved = (pinMachine?.prs ?? []).filter((pr) => pr.laneId === laneId);
+  // The saved link: the PRs the last read of that computer's lanes carried,
+  // picked as the chat header picks them.
+  const saved = pickChatLanePrs(lane, selectPrsForChatInLane(pinMachine?.prs ?? [], laneId, sessionId), sessionId)?.prs ?? [];
   const rows = live.length
     ? live.map((pr) => ({ key: pr.githubUrl, title: pr.title, number: pr.githubPrNumber, url: pr.githubUrl, state: pr.state }))
     : saved.map((pr) => ({ key: pr.githubUrl ?? pr.id, title: pr.title, number: pr.githubPrNumber, url: pr.githubUrl, state: pr.state }));

@@ -65,6 +65,7 @@ import { freeModelEntry, freeModelSourceLabel, isFreeModel } from "../../../../s
 import { ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../../shared/adeFreeModels";
 import { useSmartBalanceProviders } from "../../settings/providers/accounts/useProviderInstances";
 import { isImeComposing } from "../../../lib/imeComposition";
+import { useLatestCallback } from "../../../lib/stableIdentity";
 
 /**
  * The two picker families that map onto a multi-account CLI provider.
@@ -276,11 +277,14 @@ export type ModelPickerContentProps = {
    */
   adeFreeModelIds?: readonly string[];
   /**
-   * The ADE Free Models are locked for this account (the GitHub rule): their
-   * rows stay listed with a lock and this short line in place of their
-   * details, and picking one opens the unlock sheet (`ModelPicker`).
+   * The ADE Free Models rows are held: they stay listed with a lock and this
+   * short line in place of their details, and a pick goes to `ModelPicker`,
+   * which decides what it does. Under the GitHub rule (`dimmed: false`) the
+   * rows look available and a pick opens the unlock sheet; in a chat that
+   * reports to its parent (`dimmed: true`) they look unavailable and a pick
+   * only says why.
    */
-  adeFreeLockedLine?: string | null;
+  adeFreeLock?: AdeFreeRowLock | null;
   /**
    * The chat runs where OpenCode is always there (a new chat on ADE Cloud):
    * never "OpenCode needed", and no probe of the picker's machine for free
@@ -288,6 +292,9 @@ export type ModelPickerContentProps = {
    */
   openCodeAssumed?: boolean;
 };
+
+/** How the ADE Free Models rows are held in the list (`ModelPickerContentProps.adeFreeLock`). */
+export type AdeFreeRowLock = { line: string; dimmed: boolean };
 
 const NO_ADE_FREE_MODELS: readonly string[] = [];
 
@@ -329,7 +336,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   onCopilotContextTierChange,
   runtimePin = null,
   adeFreeModelIds = NO_ADE_FREE_MODELS,
-  adeFreeLockedLine = null,
+  adeFreeLock = null,
   openCodeAssumed = false,
 }: ModelPickerContentProps) {
   // hidePermissionRail is currently a forward-compat hook (see prop docs).
@@ -1117,6 +1124,20 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     }
   }, []);
 
+  // Row handlers that keep their identity across renders, so a focus move or
+  // a parent render does not hand every visible ModelListRow a new closure and
+  // defeat its memo: an arrow key re-renders only the old and new focused rows.
+  const rowSelect = useLatestCallback(handleRowSelect);
+  const rowFastChipChange = useLatestCallback(handleFastChipChange);
+  const rowServiceTierChange = useLatestCallback(handleServiceTierChange);
+  const rowCopilotContextTierChange = useLatestCallback(handleCopilotContextTierChange);
+  const rowFocus = useCallback((index: number) => setFocusedIndex(index), []);
+  const openSignIn = useLatestCallback(onOpenSignIn);
+  const rowSignIn = useCallback(
+    (model: ModelDescriptor) => openSignIn?.(pickerFamilyForModel(model), model.authTypes),
+    [openSignIn],
+  );
+
   // The row the list scrolls to: the selection, else where the list opens.
   const activeModel = useMemo(
     () => expandedModels.find((m) => m.id === (value || openAtValue)) ?? null,
@@ -1505,30 +1526,31 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                         isAvailable={isAvailableForUse(m)}
                         needsSignIn={modelNeedsSignIn(m)}
                         reservesSignInSlot={listReservesSignIn}
-                        onSelect={handleRowSelect}
+                        onSelect={rowSelect}
                         onToggleFavorite={toggleFavorite}
-                        onFocus={() => setFocusedIndex(virtualRow.index)}
+                        index={virtualRow.index}
+                        onFocus={rowFocus}
                         onCopyId={handleCopyId}
                         fastModeOn={!serviceTierMode && fastMode && isActive}
                         fastTier={isActive ? fastTier : null}
                         ultrafastEnabled={ultrafastEnabled}
                         effectiveFastTier={effectiveFastTier}
-                        {...(!serviceTierMode && (onFastModeChange || onFastModeLocked) ? { onFastModeChange: handleFastChipChange } : {})}
+                        {...(!serviceTierMode && (onFastModeChange || onFastModeLocked) ? { onFastModeChange: rowFastChipChange } : {})}
                         {...(isActive && fastModeUnavailableReason ? { fastUnavailableReason: fastModeUnavailableReason } : {})}
                         {...(serviceTierMode ? {
                           serviceTierMode: true,
                           serviceTier: isActive ? serviceTier : null,
-                          onServiceTierChange: handleServiceTierChange,
+                          onServiceTierChange: rowServiceTierChange,
                         } : {})}
                         {...(onCopilotContextTierChange ? {
                           copilotContextTier: isActive ? copilotContextTier : "default",
-                          onCopilotContextTierChange: handleCopilotContextTierChange,
+                          onCopilotContextTierChange: rowCopilotContextTierChange,
                         } : {})}
                         omitProviderInDetail={providerScopedList && m.family === activeProviderFamily}
                         freeBadge={freeModelEntry(m)?.badge ?? null}
-                        {...(adeFreeLockedLine && isAdeFreeModelId(m.id) ? { lockedLine: adeFreeLockedLine } : {})}
+                        {...(adeFreeLock && isAdeFreeModelId(m.id) ? { lockedLine: adeFreeLock.line, lockedDimmed: adeFreeLock.dimmed } : {})}
                         {...(onOpenSignIn && !hideSignInFamilies?.includes(pickerFamilyForModel(m))
-                          ? { onSignIn: () => onOpenSignIn(pickerFamilyForModel(m), m.authTypes) }
+                          ? { onSignIn: rowSignIn }
                           : {})}
                       />
                     </div>

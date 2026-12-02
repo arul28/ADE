@@ -49,7 +49,6 @@ import type {
   CloudServerLaunchRequest,
 } from "../../../../account-directory/src/cloud/contract";
 import {
-  cloudChatMessageSettingsOf,
   cloudLaneColorOf,
   cloudSignInWaitMsFor,
   CLOUD_AUTOMATION_RUN_STAGE,
@@ -77,7 +76,9 @@ import type { HeadlessApprovalResult } from "./cloudHeadlessApproval";
 import { deliverQueuedMessagesWithRetry, isFinalRefusal } from "./cloudLaunchMessages";
 import { SIGN_IN_STAGE, waitForProviderSignIn, type ProviderReady } from "./cloudLaunchSignInWait";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { applyPickedChatSettings, type ApplyChatSettings } from "../cloudChats/queuedChatSettings";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -99,8 +100,14 @@ export type CloudBootLaunchDeps = {
   };
   /** Opens the one-time link here; null when this computer has no headless browser. */
   approveHeadless: ((url: string, signal: AbortSignal) => Promise<HeadlessApprovalResult>) | null;
-  /** Sets the GitHub repository up here with this computer's own Git sign-in. */
+  /** Sets the GitHub repository up here with this computer's own Git sign-in (a partial clone where it can). */
   setUpProject: (originUrl: string) => Promise<{ projectId: string; rootPath: string }>;
+  /**
+   * Once the launch this boot set up has started its chat: fills the clone's
+   * history in the background (`startPartialCloneBackfill`). Never awaited;
+   * not run again after a restart. None on a DAEX Cloud Mac (`startCloudBootLaunch`).
+   */
+  fillCloneHistory?: (rootPath: string) => void;
   /** This brain's own launch pipeline in that project. */
   launches: (projectId: string) => Promise<{
     start: (args: ChatLaunchArgs) => Promise<ChatLaunchSnapshot>;
@@ -149,7 +156,7 @@ export type CloudBootLaunchDeps = {
    */
   typeIntoCli?: (projectId: string, sessionId: string, message: { text: string; clientMessageId: string }) => Promise<"delivered" | "held" | "deferred" | "ended">;
   /** Fork-continue: the person's picked settings, applied to the restored chat before its message (the queue's own apply). */
-  applyChatSettings?: (projectId: string, sessionId: string, settings: CloudChatMessageSettings & { modelId?: string | null }) => Promise<void>;
+  applyChatSettings?: ApplyChatSettings;
   /**
    * Fork-continue (`continueChat`): restores the saved chat in its lane here,
    * with the same chat id (`cloudChatRestore.ts`). Left out, a continue
@@ -583,6 +590,9 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
     return;
   }
 
+  // The folder this boot cloned into, for the history fill after the launch is set up.
+  // Set inside `hold`'s callback, which TypeScript's narrowing does not follow.
+  let setUpRoot = null as string | null;
   await hold(async () => {
     // Before the join, so a restart mid-sign-in finds a launch in progress here.
     writeState(deps.stateFile, { launchId, phase: "joining" });
@@ -650,6 +660,7 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       return;
     }
     const cloneStage = doneStage("clone", repository);
+    setUpRoot = project.rootPath;
 
     // Past the clone, anything that stops the hand-off is the launch's failure, reported as one.
     let pendingContinue: PendingContinue | null = null;
@@ -746,6 +757,14 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
   const after = readState(deps.stateFile, logger);
   if (after?.launchId === launchId && after.phase === "handed_off" && after.projectId) {
     await follow(deps, after.projectId, report, after.reported ?? "");
+    // The lane is set up and its chat started, so the fill never slows the first turn's setup.
+    if (setUpRoot) {
+      try {
+        deps.fillCloneHistory?.(setUpRoot);
+      } catch (error) {
+        logger.warn("cloud_boot_launch.clone_history_fill_failed", { launchId, error: errorText(error) });
+      }
+    }
     await reportAutomationRunEnd(deps, after.projectId);
   }
 }
@@ -1020,14 +1039,22 @@ async function follow(
         ...(pending.kind === "cli" ? { kind: "cli" as const } : {}),
       });
       if (!restored.promptSent) {
-        // Older servers send no settings; the same checks as the server's. A refused setting never loses the message.
-        // "Compact first" goes with this send only; the rest are the chat's settings.
-        const { compactFirst, ...chatSettings } = (pending.kind === "cli" ? null : cloudChatMessageSettingsOf(pending.settings)) ?? {};
-        if (Object.keys(chatSettings).length > 0 && deps.applyChatSettings) {
-          await deps.applyChatSettings(projectId, restored.sessionId, { ...chatSettings, modelId: pending.modelId }).catch((error: unknown) => {
-            logger.warn("cloud_boot_launch.continue_settings_failed", { launchId, error: errorText(error) });
+        // "Compact first" goes with this send only; the rest are the chat's settings. A refused setting never
+        // loses the message, unless it changed the chat's access level (`applyPickedChatSettings`): then the
+        // continue fails with that sentence and the message is not sent.
+        const { compactFirst } = pending.kind === "cli"
+          ? {}
+          : await applyPickedChatSettings({
+            apply: deps.applyChatSettings,
+            projectId,
+            sessionId: restored.sessionId,
+            settings: pending.settings,
+            modelId: pending.modelId,
+            modelAloneApplies: false,
+            logger,
+            logEvent: "cloud_boot_launch.continue_settings_failed",
+            logMeta: { launchId },
           });
-        }
         await deps.sendChatMessage?.(projectId, restored.sessionId, {
           text: pending.text,
           clientSendId: pending.clientMessageId,
@@ -1265,13 +1292,14 @@ function readRelayMachineKey(secretsDir: string, logger: Logger): string {
 export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: string | null }, host: CloudBootLaunchHost): void {
   const { logger } = host;
   void (async () => {
-    const [{ createCloudApiClient }, headless, { setUpRepositoryOnThisMachine }, { enableCloudSleep }, { recordCloudMachineKey }, { startPinnedToolsForLaunch }] = await Promise.all([
+    const [{ createCloudApiClient }, headless, { setUpRepositoryOnThisMachine }, { enableCloudSleep }, { recordCloudMachineKey }, { startPinnedToolsForLaunch }, { startPartialCloneBackfill }] = await Promise.all([
       import("../../../../desktop/src/shared/cloudApiClient"),
       import("./cloudHeadlessApproval"),
       import("../../multiProjectRpcServer"),
       import("../../../../desktop/src/main/services/adeCloud/cloudSleep"),
       import("../../../../desktop/src/main/services/adeCloud/cloudMachines"),
       import("../../../../desktop/src/main/services/ai/pinnedProviderTools"),
+      import("../../../../desktop/src/main/services/projects/projectScaffoldService"),
     ]);
     const chromium = headless.findHeadlessChromium();
     const { account, cloudInstanceId } = host;
@@ -1313,7 +1341,9 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         trust: () => ({ clerkIssuer: host.clerkIssuer(), directoryBaseUrl: host.directoryBaseUrl() }),
         logger,
       }),
-      setUpProject: async (originUrl) => await setUpRepositoryOnThisMachine(host.projectRegistry, originUrl, host.holdCloudWork),
+      setUpProject: async (originUrl) => await setUpRepositoryOnThisMachine(host.projectRegistry, originUrl, host.holdCloudWork, { partialClone: true }),
+      // Not on a DAEX Cloud Mac: its drive is a fixed 20 GB, and the fill downloads the whole history the partial clone saved.
+      ...(isAdeCloudMac() ? {} : { fillCloneHistory: (rootPath: string) => startPartialCloneBackfill(rootPath, logger) }),
       waitForChatEnd: host.waitForChatEnd,
       providerReady: host.providerReady,
       remoteSignIn: host.remoteSignIn,

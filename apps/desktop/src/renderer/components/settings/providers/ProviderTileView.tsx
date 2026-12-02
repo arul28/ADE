@@ -43,7 +43,17 @@ export type ProviderTileFact = {
 };
 
 export type ProviderTileAction =
-  | { kind: "button"; label: string; aria: string; run: () => void; busy?: boolean }
+  | {
+    kind: "button";
+    label: string;
+    aria: string;
+    run: () => void;
+    busy?: boolean;
+    /** The whole label where a page has room for it (the tile's `label` is short). */
+    pageLabel?: string;
+    /** What the page's button says while `busy` ("Waiting for macOS…"). */
+    busyLabel?: string;
+  }
   | { kind: "switch"; aria: string; checked: boolean; run: (next: boolean) => void; busy?: boolean };
 
 export function ProviderTileView({

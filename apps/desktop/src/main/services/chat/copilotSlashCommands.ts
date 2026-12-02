@@ -9,8 +9,12 @@ import { BRAND } from "../../../shared/brand";
  * - the model, permission level and goal are ADE's chat settings, and a
  *   runtime-side change would leave ADE showing the old one;
  * - the lane fixes the working directory, ADE names the chat;
- * - `/every` and `/after` start turns while no ADE turn is listening;
  * - `/remote` hands the session to GitHub's Mission Control.
+ *
+ * `/every` and `/after` run as Copilot's own: Copilot reads the time, and
+ * the schedule it reports (`session.schedule_created`) moves to DAEX's
+ * scheduler (`mirrorCopilotScheduleEvent`); a run Copilot starts itself is a
+ * turn DAEX follows.
  */
 const COPILOT_ADE_OWNED_COMMANDS: Record<string, string> = {
   model: "Use the model picker under the composer to change Copilot's model.",
@@ -22,9 +26,7 @@ const COPILOT_ADE_OWNED_COMMANDS: Record<string, string> = {
   cwd: "This chat runs in its lane's folder. Start a chat in another lane to work elsewhere.",
   cd: "This chat runs in its lane's folder. Start a chat in another lane to work elsewhere.",
   rename: `Rename the chat from its title in ${BRAND.NAME}.`,
-  every: `Use ${BRAND.NAME}'s scheduled work to repeat a prompt (\`ade chat scheduled-work create\`).`,
-  loop: `Use ${BRAND.NAME}'s scheduled work to repeat a prompt (\`ade chat scheduled-work create\`).`,
-  after: `Use ${BRAND.NAME}'s scheduled work or drafts to send a prompt later.`,
+  loop: `Use /every, or ${BRAND.NAME}'s scheduled work, to repeat a prompt (\`ade chat scheduled-work create\`).`,
   remote: `Copilot remote sessions are not available in ${BRAND.NAME}. Open the chat from ${BRAND.NAME} on your phone instead.`,
 };
 
@@ -57,6 +59,8 @@ const COPILOT_BUILT_IN_COMMANDS: AgentChatSlashCommand[] = [
   { name: "/chronicle", description: "Session history tools and insights.", source: "sdk", argumentHint: "[standup|search|tips|cost-tips|improve|reindex]" },
   { name: "/plugin", description: "Manage plugins and plugin marketplaces.", source: "sdk", argumentHint: "[list]" },
   { name: "/sandbox", description: "Manage sandbox settings.", source: "sdk", argumentHint: "[status|policy|enable|disable]" },
+  { name: "/after", description: `Send a prompt once, later (kept in ${BRAND.NAME}'s scheduled work).`, source: "sdk", argumentHint: "<when> <prompt>" },
+  { name: "/every", description: `Repeat a prompt on a schedule (kept in ${BRAND.NAME}'s scheduled work).`, source: "sdk", argumentHint: "<interval> <prompt>" },
 ];
 
 const BUILT_IN_NAMES = new Set(COPILOT_BUILT_IN_COMMANDS.map((command) => command.name.slice(1)));

@@ -291,8 +291,13 @@ Overrides:
 ```bash
 npm run dev:desktop -- --socket /tmp/my-ade-dev.sock
 ADE_DEV_RUNTIME_SOCKET_PATH=/tmp/my-ade-dev.sock npm run dev:runtime
-ADE_DESKTOP_BRIDGE_SOCKET_PATH=/tmp/my-bridge.sock npm run dev:desktop
 ```
+
+The launchers set the built-in browser's bridge endpoint
+(`ADE_DESKTOP_BRIDGE_SOCKET_PATH`) themselves, next to the runtime socket:
+`/tmp/my-ade-dev-bridge.sock`, or `<pipe>-bridge` on Windows
+(`devDesktopBridgeSocketPath` in `scripts/dev-shared.mjs`). The dev brain and
+the dev desktop get the same one, and a value you set by hand is replaced.
 
 > [!WARNING]
 > Never point `--socket` at a runtime you do not want restarted. In `--auto`
@@ -441,11 +446,11 @@ that lane's code, and project data resolves to the primary checkout:
 
 ```bash
 cd /path/to/ADE/.ade/worktrees/<lane>
-ADE_DESKTOP_BRIDGE_SOCKET_PATH=/tmp/ade-desktop-bridge-<lane>.sock \
-  npm run dev:desktop -- --socket /tmp/ade-runtime-<lane>.sock
+npm run dev:desktop -- --socket /tmp/ade-runtime-<lane>.sock
 ```
 
-The per-lane bridge endpoint avoids the installed app's
+The launcher puts the bridge endpoint next to that socket
+(`/tmp/ade-runtime-<lane>-bridge.sock`), away from the installed app's
 `~/.ade/sock/desktop-bridge.sock`. A fresh worktree has no `node_modules`: run
 `npm run setup` inside it first, or give the project a lane template that
 installs them (Settings > Lane templates > Set up with an agent).
@@ -457,7 +462,7 @@ reuses the Alpha profile and loses the single-instance lock:
 ```bash
 daex --socket app-control launch --force \
   --cwd "/path/to/ADE/.ade/worktrees/<lane>" \
-  --command "sh -lc 'ADE_PACKAGE_CHANNEL= ADE_DESKTOP_APP_NAME= ADE_DESKTOP_BRIDGE_SOCKET_PATH=/tmp/ade-desktop-bridge-<lane>.sock npm run dev:desktop -- --socket /tmp/ade-runtime-<lane>.sock'" \
+  --command "sh -lc 'ADE_PACKAGE_CHANNEL= ADE_DESKTOP_APP_NAME= npm run dev:desktop -- --socket /tmp/ade-runtime-<lane>.sock'" \
   --text
 ```
 
@@ -489,8 +494,7 @@ dev app:
 ```bash
 cd /path/to/ADE/.ade/worktrees/<lane>
 npm --prefix apps/desktop run build:desktop-driver   # resources/native/ade-desktop-driver
-ADE_DESKTOP_BRIDGE_SOCKET_PATH=/tmp/ade-desktop-bridge-<lane>.sock \
-  npm run dev:desktop -- --socket /tmp/ade-runtime-<lane>.sock
+npm run dev:desktop -- --socket /tmp/ade-runtime-<lane>.sock
 ```
 
 The dev app runs the Electron binary from `node_modules`, signed by the dev

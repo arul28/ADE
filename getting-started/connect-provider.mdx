@@ -1,73 +1,70 @@
 ---
 title: "Connect an AI provider"
-description: "Add one provider — by API key or your existing subscription — so DAEX can run coding agents."
+description: "Start on free models with nothing signed in, then connect any of DAEX's 13 coding agents with a sign-in or API key you already have."
 icon: "key"
 ---
 
-DAEX runs the agents you already use, with your existing sign-in. It downloads its own copy of each agent the first time a machine needs it, so there is nothing to install. Connect at least one provider and you can start chats, workers, CTO delegation, auto-titles, and AI summaries. Bring your own API key, or sign in with a subscription you already pay for.
+DAEX runs the coding agents you already use, with the sign-ins you already have. You don't install them: DAEX downloads its own copy of each agent for the machine that runs it. And you can start before connecting anything, on free models.
 
-## The five agents
+## Start free, with nothing connected
 
-Open **Settings → AI Providers** and connect whichever you use. Each runs against your lanes with live diffs and approval gates.
+Open a new chat and look at the model picker. With no agent signed in, it opens on the **Free** page and a new chat starts on a free model (OpenCode Zen's free models, run by DAEX's copy of OpenCode). Where offered (for now, the US and Canada), your DAEX account also lists **DAEX Free Models**, which are ad-supported. See [Free models](/configuration/ai-providers#free-models).
 
-<CardGroup cols={2}>
-  <Card title="Claude Code" icon="anthropic">
-    Strong default for coding and project reasoning. API key or your Claude subscription sign-in.
-  </Card>
-  <Card title="Codex" icon="openai">
-    OpenAI's coding agent. ChatGPT sign-in or configured OpenAI access.
-  </Card>
-  <Card title="Cursor" icon="arrow-pointer">
-    Cursor agent runs from inside DAEX. Cursor API key or Cursor sign-in.
-  </Card>
-  <Card title="Factory Droid" icon="robot">
-    Factory's Droid agent, including AGI mode. Factory sign-in or API key.
-  </Card>
-  <Card title="OpenCode" icon="code">
-    Local or OpenRouter-backed CLI workflows. OpenCode config and a provider key.
-  </Card>
-</CardGroup>
-
-One reaches dozens of models — Anthropic, OpenAI, Gemini, Qwen, and more — depending on the provider you connect.
-
-<Frame>
-  <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center", justifyContent: "center", padding: "1.25rem 0.5rem" }}>
-    <img src="/media/logos/models/anthropic.svg" alt="Anthropic" style={{ height: "36px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/openai.svg" alt="OpenAI" style={{ height: "36px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/gemini-color.svg" alt="Gemini" style={{ height: "36px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/qwen-color.svg" alt="Qwen" style={{ height: "36px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-  </div>
-</Frame>
-
-## Add and verify
+## Connect an agent
 
 <Steps>
-  <Step title="Choose the provider">
-    Pick the one you already use, or start with Claude Code if you're unsure.
+  <Step title="Open Settings › Providers">
+    Pick the machine at the top: **This computer**, another computer you connected, or **DAEX Cloud**. Sign-ins belong to the machine that runs the agent. On the web app, use the **AI accounts** card for Claude and Codex.
   </Step>
-  <Step title="Add credentials">
-    Paste an API key, or sign in from the provider's page. A sign-in you already have in the provider's own CLI is reused.
+  <Step title="Pick the agent you already pay for">
+    Not sure? Start with Claude Code (Claude plan) or Codex (ChatGPT plan). OpenCode covers 200+ model providers with API keys, and local models.
   </Step>
-  <Step title="Verify">
-    Click **Verify** or **Refresh**. DAEX checks the provider and confirms it can start sessions.
+  <Step title="Sign in or add a key">
+    Choose **Sign in** on the agent's page, or add an API key in its **API keys** panel. A sign-in you already have in that agent's own CLI is reused. Keys you save go to your DAEX account, so your other machines and DAEX Cloud get them too.
   </Step>
-  <Step title="Set a default model">
-    Choose a default model for chat. You can override it per session later.
+  <Step title="Pick a model in a chat">
+    The model picker marks which models are ready. A model that still needs a sign-in shows a shortcut back to its provider page.
   </Step>
 </Steps>
 
-<Warning>
-Provider calls go from your machine straight to the provider. DAEX does not proxy model requests through a DAEX-hosted service.
-</Warning>
+<Frame caption="Settings › Providers: one tile per agent. Open one to sign in.">
+  <img src="/media/current/settings-providers.jpg" alt="Settings › Providers with 13 coding agents, five ready and eight not set up" />
+</Frame>
 
-## If verification fails
+<Frame caption="An agent's page: its accounts, usage limits and models on this machine.">
+  <img src="/media/current/provider-claude.jpg" alt="The Claude Code page in Settings › Providers with two signed-in accounts and their usage windows" />
+</Frame>
+
+<Tip>
+Already in a chat? If its agent is signed out on that chat's machine, the chat shows a sign-in card. One tap signs in on that machine, including a DAEX Cloud computer.
+</Tip>
+
+## The 13 agents
+
+<CardGroup cols={3}>
+  <Card title="Claude Code" icon="robot" href="/ai-tools/claude-code">Claude plan or Anthropic key.</Card>
+  <Card title="Codex" icon="openai" href="/ai-tools/codex">ChatGPT plan or OpenAI key.</Card>
+  <Card title="Cursor" icon="arrow-pointer" href="/ai-tools/cursor">Cursor sign-in or API key.</Card>
+  <Card title="Factory Droid" icon="robot" href="/ai-tools/droid">Factory login or API key.</Card>
+  <Card title="OpenCode" icon="code" href="/ai-tools/opencode">Free models, 200+ providers, local models.</Card>
+  <Card title="Pi" icon="terminal" href="/ai-tools/pi">Any provider Pi signs in to.</Card>
+  <Card title="Muse Code" icon="meta" href="/ai-tools/muse">Meta sign-in or API key.</Card>
+  <Card title="Qwen Code" icon="q" href="/ai-tools/qwen">DashScope or any OpenAI-compatible key.</Card>
+  <Card title="Kimi Code" icon="moon" href="/ai-tools/kimi">Kimi Code plan or Moonshot key.</Card>
+  <Card title="Grok" icon="x-twitter" href="/ai-tools/grok">Grok login or xAI key.</Card>
+  <Card title="GitHub Copilot" icon="github" href="/ai-tools/copilot">Your Copilot plan.</Card>
+  <Card title="Devin" icon="user-astronaut" href="/ai-tools/devin">Devin login or Windsurf key. Preview.</Card>
+  <Card title="Antigravity" icon="google" href="/ai-tools/antigravity">Google account or Gemini key.</Card>
+</CardGroup>
+
+## If it doesn't connect
 
 <AccordionGroup>
-  <Accordion title="Troubleshoot a failed provider" icon="triangle-exclamation">
-    - Confirm the key is active and has model access.
-    - If the provider reads "Downloading …", wait for it to finish; if it reads "Couldn't download …", choose **Retry download**.
-    - Sign in again from the provider's page; the sign-in terminal runs DAEX's copy of the agent.
-    - Return to **Settings → AI Providers** and click **Refresh**.
+  <Accordion title="Troubleshoot a provider" icon="triangle-exclamation">
+    - Check the machine picker: a sign-in on your laptop does not sign in a cloud computer that DAEX can't copy it to. The DAEX Cloud tile says what it needs.
+    - If the page reads "Downloading …", wait for it to finish; if it reads "Couldn't download …", choose **Retry download**.
+    - Confirm the key is active and has access to the model.
+    - Sign in again from the provider page, then choose **Refresh**.
   </Accordion>
 </AccordionGroup>
 
@@ -75,9 +72,9 @@ Provider calls go from your machine straight to the provider. DAEX does not prox
 
 <CardGroup cols={2}>
   <Card title="Open a project" icon="folder-open" href="/getting-started/open-project">
-    Point DAEX at the Git repository you want it to manage.
+    Point DAEX at the Git repository you want it to work on.
   </Card>
   <Card title="AI providers" icon="sliders" href="/configuration/ai-providers">
-    Per-provider setup, models, and defaults in detail.
+    Sign-ins per machine, DAEX Cloud, custom providers and free models in detail.
   </Card>
 </CardGroup>

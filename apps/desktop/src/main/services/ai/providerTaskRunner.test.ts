@@ -43,11 +43,23 @@ const openCodeTextPromptMock = vi.fn();
 const antigravityCredentialsMock = vi.fn(async (_env: unknown) => ({ authenticated: false, verified: false, method: null }));
 const getApiKeyMock = vi.fn((_provider: string): string | null => null);
 
+/** Windows tree kills (`taskkill /T /F /PID <pid>`), answered here: a mock child's pid is not ours to kill. */
+const taskkillMock = vi.fn((_args: readonly string[]) => {});
+
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof childProcess>("node:child_process");
   return {
     ...actual,
     spawn: (...args: unknown[]) => spawnMock(...args),
+    execFile: (...args: unknown[]) => {
+      if (!/taskkill(?:\.exe)?$/i.test(String(args[0] ?? ""))) {
+        return (actual.execFile as (...rest: unknown[]) => unknown)(...args);
+      }
+      taskkillMock(Array.isArray(args[1]) ? args[1] as string[] : []);
+      const callback = args.find((arg): arg is (error: Error | null, stdout: string, stderr: string) => void => typeof arg === "function");
+      queueMicrotask(() => callback?.(null, "", ""));
+      return new EventEmitter();
+    },
   };
 });
 
@@ -385,8 +397,14 @@ describe("runProviderTask", () => {
 
     try {
       await expect(pending).rejects.toThrow("EIO");
-      if (process.platform === "win32") expect(child.kill).toHaveBeenCalledWith("SIGTERM");
-      else expect(killSpy).toHaveBeenCalledWith(-child.pid, "SIGTERM");
+      if (process.platform === "win32") {
+        // Windows has no process groups: the tree goes by `taskkill /T`, then
+        // the child itself once that answered (`terminateProcessTree`).
+        await vi.waitFor(() => expect(child.kill).toHaveBeenCalledWith("SIGTERM"));
+        expect(taskkillMock).toHaveBeenCalledWith(expect.arrayContaining(["/T", "/PID", String(child.pid)]));
+      } else {
+        expect(killSpy).toHaveBeenCalledWith(-child.pid, "SIGTERM");
+      }
     } finally {
       // Exited, so the delayed SIGKILL refuses to fire after the spy is gone.
       child.exitCode = 1;
@@ -685,12 +703,14 @@ describe("runProviderTask", () => {
     ]);
     expect(spawnMock).toHaveBeenCalledTimes(3);
     const launched = spawnMock.mock.calls.map((call) => call[1]);
-    expect(launched[0]).toEqual(expect.arrayContaining(["--safe-mode", "--output-format", "text", "--model", "qwen3-coder-plus"]));
-    expect(launched[1]).toEqual(expect.arrayContaining(["--model", "kimi-code/kimi-for-coding", "--agent-file", "--output-format", "text", "--prompt"]));
+    // One argv on POSIX, one folded `cmd.exe /c` line on Windows (`launchArgvContains`).
+    const containsAll = (argv: unknown, values: string[]) => values.every((value) => launchArgvContains(argv, value));
+    expect(containsAll(launched[0], ["--safe-mode", "--output-format", "text", "--model", "qwen3-coder-plus"])).toBe(true);
+    expect(containsAll(launched[1], ["--model", "kimi-code/kimi-for-coding", "--agent-file", "--output-format", "text", "--prompt"])).toBe(true);
     expect(launchArgvValueAfter(launched[1], "--agent-file")).toMatch(/ade-kimi-task-/);
-    expect(launched[1]).not.toContain("--plan");
-    expect(launched[2]).toEqual(expect.arrayContaining(["--permission-mode", "plan", "--model", "grok-4.6", "--json-schema"]));
-    expect(launched[0]).not.toContain("--prompt");
+    expect(launchArgvContains(launched[1], "--plan")).toBe(false);
+    expect(containsAll(launched[2], ["--permission-mode", "plan", "--model", "grok-4.6", "--json-schema"])).toBe(true);
+    expect(launchArgvContains(launched[0], "--prompt")).toBe(false);
     expect((spawnMock.mock.results[0]!.value as MockSpawnProcess).stdin.end).toHaveBeenCalledWith(
       expect.stringContaining("Name this chat."),
     );

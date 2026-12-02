@@ -1,7 +1,11 @@
 import {
   AgentChatEventEnvelope,
   createService,
+  flushAllQueuedTranscriptWrites,
+  fs,
   mockState,
+  path,
+  tmpHomeRoot,
   waitFor,
 } from "./agentChatService.testHarness";
 import { describe, expect, it } from "vitest";
@@ -356,5 +360,59 @@ describe("copilot chat runtime", () => {
     expect(captured[0]).toMatchObject({ title: expected.title, fingerprint: [...expected.fingerprint] });
     expect(captured[0]!.tags).toMatchObject({ provider: "copilot" });
     expect(captured[0]!.title).not.toContain("login bug");
+  });
+
+  // A command's password prompt (`onShellAuthenticationRequest`). Copilot
+  // promises the answer reaches only the program that asked; DAEX must keep
+  // that promise: the password goes back to the worker and nowhere else, not
+  // into a chat event, the transcript, the chat's saved state or a log line.
+  it("hands a shell password to Copilot and writes it nowhere else", async () => {
+    // A fake password, built at runtime so a secret scanner does not read the
+    // fixture as a key.
+    const secret = ["fake", "shell", "password", "for", "test"].join("-");
+    const events: AgentChatEventEnvelope[] = [];
+    const harness = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+    const session = await harness.service.createSession({
+      laneId: "lane-1", provider: "copilot", model: "auto", modelId: "github-copilot/auto",
+    } as never);
+    await harness.service.sendMessage({ sessionId: session.id, text: "install the package" });
+    await waitFor(() => events.some((envelope) => envelope.event.type === "done"));
+    const pooled = mockState.copilotPooled;
+    const openPrompts = () => events
+      .map((envelope) => envelope.event as { type: string; copilotShellAuth?: Array<{ promptId: string }> })
+      .filter((event) => event.type === "session_meta_updated" && event.copilotShellAuth !== undefined)
+      .at(-1)?.copilotShellAuth;
+
+    const answer = pooled.bridge.onShellAuthRequest(session.id, "shell-waiter-1", {
+      program: "sudo", prompt: "[sudo] password for dev:", inputKind: "secret", command: "sudo -A apt install jq", cwd: "/repo",
+    });
+    await waitFor(() => openPrompts()?.length === 1);
+    const [prompt] = harness.service.getCopilotShellAuthPrompts({ sessionId: session.id });
+    expect(prompt).toMatchObject({ program: "sudo", inputKind: "secret", prompt: "[sudo] password for dev:" });
+
+    const delivered = harness.service.answerCopilotShellAuthPrompt({ sessionId: session.id, promptId: prompt!.promptId, action: "accept", value: secret });
+
+    expect(delivered).toEqual({ delivered: true });
+    await expect(answer).resolves.toEqual({ action: "accept", value: secret });
+    expect(openPrompts(), "the card closes once answered").toEqual([]);
+    // A second answer to the same prompt goes nowhere.
+    expect(harness.service.answerCopilotShellAuthPrompt({ sessionId: session.id, promptId: prompt!.promptId, action: "accept", value: secret })).toEqual({ delivered: false });
+
+    await flushAllQueuedTranscriptWrites();
+    expect(JSON.stringify(events), "no chat event carries the password").not.toContain(secret);
+    const logged = JSON.stringify(Object.values(harness.logger).map((log) => log.mock.calls));
+    expect(logged, "no log line carries the password").not.toContain(secret);
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else files.push(full);
+      }
+    };
+    walk(tmpHomeRoot);
+    expect(files.length, "the chat wrote its transcript and state").toBeGreaterThan(0);
+    const leaked = files.filter((file) => fs.readFileSync(file).toString("utf8").includes(secret));
+    expect(leaked, "no file on disk holds the password").toEqual([]);
   });
 });

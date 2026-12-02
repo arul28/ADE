@@ -527,6 +527,42 @@ describe("DesktopPairedMachineStore", () => {
     expect(new DesktopPairedMachineStore().list()).toHaveLength(2);
   });
 
+  it("refuses to write the live machine home under Vitest without ADE_HOME, but allows an explicit file", () => {
+    const saved = { ADE_HOME: process.env.ADE_HOME, DAEX_HOME: process.env.DAEX_HOME, VITEST: process.env.VITEST };
+    const writeSpy = vi.spyOn(fs, "renameSync");
+    const credentials = {
+      version: 1,
+      hostIdentity: { deviceId: "guard-host", siteId: "guard-site", name: "Guard", platform: "macOS", deviceType: "desktop" },
+      machineKey: "guard-machine",
+      deviceId: "guard-desktop",
+      siteId: "guard-desktop-site",
+      deviceName: "Laptop",
+      secret: "secret",
+      dpopPrivateKey: "private",
+      dpopPublicKey: "public",
+      endpoints: ["ws://guard.local:8787"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    } as DesktopPairedMachineCredentials;
+    try {
+      delete process.env.ADE_HOME;
+      delete process.env.DAEX_HOME;
+      process.env.VITEST = "true";
+      expect(() => new DesktopPairedMachineStore().save(credentials)).toThrow(/Refusing to write/);
+      expect(writeSpy).not.toHaveBeenCalled();
+
+      const filePath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ade-paired-guard-")), "paired.json");
+      const explicit = new DesktopPairedMachineStore({ filePath });
+      explicit.save(credentials);
+      expect(explicit.get("guard-host")?.machineKey).toBe("guard-machine");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("replaces stale relay connection metadata only when explicitly requested", () => {
     const filePath = path.join(
       fs.mkdtempSync(path.join(os.tmpdir(), "ade-desktop-pairing-store-")),

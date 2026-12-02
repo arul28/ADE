@@ -1311,7 +1311,8 @@ export function createAiIntegrationService(args: {
       // A runtime failure (a timeout, a slow cold start) is not a sign-out:
       // the provider's last own list stays listed. A sign-in failure, or no
       // list yet, still removes the rows.
-      const keepLastList = !hasAuth && health?.state === "runtime-failed" && hasLiveAcpModelCatalog(provider);
+      // A plan refusal is not a timeout: the rows go until the plan changes.
+      const keepLastList = !hasAuth && health?.state === "runtime-failed" && !health.planRefused && hasLiveAcpModelCatalog(provider);
       if (!hasAuth && !keepLastList) continue;
       // The provider's own list (persisted from the last chat or probe) is the
       // picker; curated rows are only the fallback before one exists. Refresh
@@ -2267,8 +2268,14 @@ export function createAiIntegrationService(args: {
     }
     // After a Pi sign-in the saved files are the honest answer until the
     // worker reports again. A sign-in a provider's server refused in a chat
-    // outranks both: its credential is still on disk.
-    return withPiSignInRefusals(current ? cached.inventory : readPiProfileInventory(installation));
+    // outranks both: its credential is still on disk. While the worker is
+    // still listing, the files' model count is not the answer (they hold only
+    // models.json's), so every page reads "not known yet", not "no models".
+    if (current) return withPiSignInRefusals(cached.inventory);
+    const fromFiles = readPiProfileInventory(installation);
+    return withPiSignInRefusals(installation.sdkAvailable && piInventoryRefresh
+      ? { ...fromFiles, modelsPending: true }
+      : fromFiles);
   };
 
   /**
@@ -2351,10 +2358,12 @@ export function createAiIntegrationService(args: {
 
     /**
      * The status every surface reads. It reads saved logins from disk and
-     * never starts an agent, a provider CLI, an SDK process or a login, forced
-     * or not. `force` drops the caches and reads the disk again.
-     * `refreshOpenCodeInventory` is the one exception, for OpenCode's own
-     * Refresh: it asks OpenCode's server for its provider list.
+     * never starts an agent, an SDK process or a login, forced or not.
+     * `force` drops the caches and reads the disk again.
+     * `refreshOpenCodeInventory` is one exception, for OpenCode's own
+     * Refresh: it asks OpenCode's server for its provider list. The other is
+     * Droid's encrypted login: `droid doctor` checks it once per saved login,
+     * in the background (`droidSavedLoginVerdict`).
      */
     getStatus: async (options?: { force?: boolean; refreshOpenCodeInventory?: boolean }): Promise<AiIntegrationStatus> => {
       dropCachesAfterLoginChange();
@@ -2546,10 +2555,13 @@ export function createAiIntegrationService(args: {
           // sign-out: an ACP provider's last own list stays listed (the
           // listing above kept it), while its availability says it is not
           // ready. A sign-in failure still removes it.
-          const keepsLastAcpList = (provider: AcpModelProviderGroup): boolean =>
-            enabled(provider)
-            && getProviderRuntimeHealth(provider)?.state === "runtime-failed"
-            && hasLiveAcpModelCatalog(provider);
+          const keepsLastAcpList = (provider: AcpModelProviderGroup): boolean => {
+            const health = getProviderRuntimeHealth(provider);
+            return enabled(provider)
+              && health?.state === "runtime-failed"
+              && !health.planRefused
+              && hasLiveAcpModelCatalog(provider);
+          };
           const runtimeFilteredAvailable = timeSyncPhase("filter_available_models", () => available.filter((descriptor) => {
             // API/local rows are not owned by any one provider tile (they reach
             // ADE through OpenCode, Pi, or a local runtime), so the tile toggle
