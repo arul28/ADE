@@ -2,6 +2,7 @@ import React, { useRef } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CaretDown, Check } from "@phosphor-icons/react";
 import type { LaneSummary } from "../../../shared/types";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 import { cn } from "../ui/cn";
 import { LaneIcon } from "../ui/vcsIcons";
 import { Z_LAYERS } from "../ui/zLayers";
@@ -47,7 +48,7 @@ export function HistoryLanePicker({
   const lastInput = useRef<"pointer" | "keyboard">("keyboard");
   const branch = current ? normalizeBranchName(current.lane.branchRef) : "";
   const tip = current
-    ? [current.lane.name, branch, current.machineName].filter(Boolean).join(" · ")
+    ? [laneDisplayName(current.lane), branch, current.machineName].filter(Boolean).join(" · ")
     : "Choose a lane";
   return (
     <DropdownMenu.Root modal={false}>
@@ -55,7 +56,7 @@ export function HistoryLanePicker({
         <DropdownMenu.Trigger asChild>
           <button
             type="button"
-            aria-label={current ? `Lane ${current.lane.name}` : "Choose a lane"}
+            aria-label={current ? `Lane ${laneDisplayName(current.lane)}` : "Choose a lane"}
             onPointerDown={() => {
               lastInput.current = "pointer";
             }}
@@ -80,7 +81,7 @@ export function HistoryLanePicker({
                 />
               )
               : null}
-            <span className="min-w-0 truncate">{current ? current.lane.name : "Choose a lane"}</span>
+            <span className="min-w-0 truncate">{current ? laneDisplayName(current.lane) : "Choose a lane"}</span>
             <CaretDown size={11} className="shrink-0 text-muted-fg" aria-hidden />
           </button>
         </DropdownMenu.Trigger>
@@ -137,8 +138,8 @@ export function HistoryLanePicker({
                       fallback={<LaneIcon size={13} style={{ color: colorFor(group, option.lane) }} />}
                     />
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-[12.5px] text-fg">{option.lane.name}</span>
-                      {optionBranch && optionBranch !== option.lane.name ? (
+                      <span className="truncate text-[12.5px] text-fg">{laneDisplayName(option.lane)}</span>
+                      {optionBranch && optionBranch !== laneDisplayName(option.lane) ? (
                         <span className="truncate text-[11px] text-muted-fg/70">{optionBranch}</span>
                       ) : null}
                     </span>

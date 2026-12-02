@@ -4,6 +4,7 @@
 
 import type { GitHubServiceHealth } from "../githubServiceHealth";
 import { BRAND } from "../brand";
+import type { LaneType } from "./lanes";
 
 export type GitSyncMode = "merge" | "rebase";
 export type GitPullMode = "ff-only" | "rebase" | "merge";
@@ -909,6 +910,8 @@ export type OperationRecord = {
   id: string;
   laneId: string | null;
   laneName: string | null;
+  /** The lane's type, so the UI can name the primary lane "Main checkout". Absent from older brains. */
+  laneType?: LaneType | null;
   kind: string;
   startedAt: string;
   endedAt: string | null;

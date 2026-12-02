@@ -61,6 +61,7 @@ import {
 } from "./historyLaneActions";
 import { extractError } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 /* ── Constants ──────────────────────────────────────────────── */
 
@@ -368,7 +369,7 @@ export function TimelineToolbar({
             {focusLaneMachineId ? null : <LaneGitActionsMenu
               laneId={focusLaneId}
               pin={lanePin}
-              laneName={focusLane?.name ?? null}
+              laneName={focusLane ? laneDisplayName(focusLane) : null}
               laneHasWorktree={focusLaneHasWorktree}
               onComplete={onCommitGitActionComplete}
             />}
