@@ -10276,10 +10276,10 @@ function AgentChatMessageListMain({
                 {/* Bottom spacer fills remaining scroll area */}
                 <div style={{ height: bottomSpacerHeight }} aria-hidden />
               </div>
-              {hasNewerHistory ? newerHistorySlot : (
+              {hasNewerHistory ? newerHistorySlot : trailingProof}
+              {trailing}
+              {hasNewerHistory ? null : (
                 <>
-                  {trailingProof}
-                  {trailing}
                   {streamingIndicator}
                   {turnDivider}
                 </>
@@ -10289,10 +10289,10 @@ function AgentChatMessageListMain({
             /* ── Non-virtualized path: render all rows (small conversation) ── */
             <div className="flex min-w-0 max-w-full flex-col gap-[length:var(--chat-row-gap)]">
               {groupedRows.map((envelope, index) => renderRow(envelope, index, false))}
-              {hasNewerHistory ? newerHistorySlot : (
+              {hasNewerHistory ? newerHistorySlot : trailingProof}
+              {trailing}
+              {hasNewerHistory ? null : (
                 <>
-                  {trailingProof}
-                  {trailing}
                   {streamingIndicator}
                   {turnDivider}
                 </>

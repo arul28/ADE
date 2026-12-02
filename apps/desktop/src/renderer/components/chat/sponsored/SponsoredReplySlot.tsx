@@ -201,6 +201,13 @@ export type SponsoredReplySlotProps = {
   freeModelChat?: boolean;
   /** Pricing v3: the account's live cloud iPhone, when this chat holds it (`useCloudPhoneHeldBy`); else null. */
   phoneId?: string | null;
+  /**
+   * True while the message list shows a historical slice detached from the live
+   * tail (`hasNewerHistory`). Cards docked above the prompt box (`above_prompt`
+   * and timed/routed cards) stay visible; `below_reply`, `inline` fallback, and
+   * consent/notice cards wait until the reader returns to the tail.
+   */
+  tailDetached?: boolean;
 };
 
 export function SponsoredReplySlot(props: SponsoredReplySlotProps) {
@@ -241,7 +248,7 @@ export function SponsoredReplySlot(props: SponsoredReplySlotProps) {
 }
 
 /** The chat's own cards: a reply's, and under timed cards a running turn's. */
-function SponsoredOwnSlot({ instanceId, sessionId, events, turnActive, paneVisible, freeModelChat = false, phoneId = null, account }: SponsoredReplySlotProps & { sessionId: string; account: CloudAccountState | null }) {
+function SponsoredOwnSlot({ instanceId, sessionId, events, turnActive, paneVisible, freeModelChat = false, phoneId = null, tailDetached = false, account }: SponsoredReplySlotProps & { sessionId: string; account: CloudAccountState | null }) {
   const sponsored = account?.sponsored;
   const cardRules = account?.sponsoredCards ?? null;
   // The Free plan's cards on this ADE Cloud computer: the Index still hears that someone watches it.
@@ -259,6 +266,7 @@ function SponsoredOwnSlot({ instanceId, sessionId, events, turnActive, paneVisib
         events={events}
         turnActive={turnActive}
         paneVisible={paneVisible}
+        tailDetached={tailDetached}
         cardRules={cardRules}
         consent="granted"
         startsOn={false}
@@ -287,6 +295,7 @@ function SponsoredOwnSlot({ instanceId, sessionId, events, turnActive, paneVisib
         events={events}
         turnActive={turnActive}
         paneVisible={paneVisible}
+        tailDetached={tailDetached}
         cardRules={cardRules}
         consent={asks ? "granted" : null}
         startsOn={false}
@@ -310,6 +319,7 @@ function SponsoredOwnSlot({ instanceId, sessionId, events, turnActive, paneVisib
       events={events}
       turnActive={turnActive}
       paneVisible={paneVisible}
+      tailDetached={tailDetached}
       cardRules={cardRules}
       consent={sponsored.consent}
       startsOn={sponsored.startsOn === true}
@@ -328,6 +338,7 @@ function SponsoredReplySlotOn({
   events,
   turnActive,
   paneVisible,
+  tailDetached = false,
   consent,
   startsOn,
   test,
@@ -417,14 +428,15 @@ function SponsoredReplySlotOn({
   }, [target, turnKey, wantedPlace]);
   useEffect(() => {
     // Only while the reply's end never mounted: an inline card shown there waits for it to scroll back in.
-    if (wantedPlace !== "inline" || target || !turnKey || belowReplyTurns.has(turnKey) || inlineHostSeen.has(turnKey)) return;
+    // While viewing a detached historical slice, the latest reply is off-screen on purpose — never fall back to below_reply.
+    if (tailDetached || wantedPlace !== "inline" || target || !turnKey || belowReplyTurns.has(turnKey) || inlineHostSeen.has(turnKey)) return;
     const timer = window.setTimeout(() => {
       belowReplyTurns.add(turnKey);
-      if (belowReplyTurns.size > ANSWER_CACHE_LIMIT) belowReplyTurns.delete(belowReplyTurns.values().next().value as string);
+      if (belowReplyTurns.size > ANSWER_CACHE_LIMIT) belowReplyTurns.delete(belowReplyTurns.keys().next().value as string);
       setNoInlineHost(turnKey);
     }, INLINE_HOST_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [wantedPlace, target, turnKey]);
+  }, [tailDetached, wantedPlace, target, turnKey]);
   const fellBack = turnKey !== null && (noInlineHost === turnKey || belowReplyTurns.has(turnKey));
   const place = wantedPlace === "inline" && fellBack ? null : wantedPlace;
   const shownFormat: CloudSponsoredFormat = place ? turnFormat : (turnKey ? askedFormats.get(turnKey) : undefined) ?? "below_reply";
@@ -436,8 +448,8 @@ function SponsoredReplySlotOn({
   const regionRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useMemo(() => ({ current: target }), [target]);
   const wanted = fresh && !hidden && visible;
-  const onScreen = useOnScreen(regionRef, 0, wanted);
-  const targetOnScreen = useOnScreen(targetRef, 0, wanted && place === "inline");
+  const onScreen = useOnScreen(regionRef, 0, wanted && !tailDetached) && !tailDetached;
+  const targetOnScreen = useOnScreen(targetRef, 0, wanted && !tailDetached && place === "inline") && !tailDetached;
   const seen = place === "dock" ? wanted : place === "inline" ? targetOnScreen : onScreen;
 
   // Someone is watching this computer's chat: the Index may answer its agents.
@@ -759,14 +771,16 @@ function SponsoredReplySlotOn({
   }
 
   return (
-    <div ref={regionRef} className="w-full max-w-[var(--chat-content-width,52rem)]">
-      <div aria-hidden className="h-px w-full" />
-      {holds && showing === "consent" && adsNotice ? (
+    <div ref={regionRef} className={tailDetached ? undefined : "w-full max-w-[var(--chat-content-width,52rem)]"}>
+      {tailDetached ? null : <div aria-hidden className="h-px w-full" />}
+      {!tailDetached && holds && showing === "consent" && adsNotice ? (
         <CloudAdsNoticeCard view={adsNotice.view} account={adsNotice.account} />
-      ) : holds && showing === "consent" ? (
+      ) : !tailDetached && holds && showing === "consent" ? (
         <SponsoredConsentCard smallNeedsCards={smallNeedsCards} confirmYes={confirmYes} format={shownFormat} notice={noticeShowing} onDismiss={dismissNotice} />
       ) : null}
-      {card && showing === "ad" && place && target ? createPortal(card, target) : card}
+      {card && showing === "ad" && place && target
+        ? (!tailDetached || place === "dock" ? createPortal(card, target) : null)
+        : !tailDetached || showing === "timed" ? card : null}
     </div>
   );
 }
