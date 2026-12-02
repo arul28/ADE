@@ -29,9 +29,19 @@ export function isQuickPromptWindow(win: BrowserWindow): boolean {
  * pop-up is gone: closing the pop-up (its idle timer, ten minutes on) never
  * puts them over the app the person is in. DAEX is never hidden again by the
  * pop-up (`app.hide` would also hide windows the person brought up meanwhile).
- * The two app listeners exist only while a window is kept.
+ * The app listeners exist only while a window is kept.
+ *
+ * Brought forward, the window the person used last comes back with the
+ * keyboard and the rest come back behind it. Brought forward while the pop-up
+ * is up (a Dock click), they wait for the pop-up: hidden without an open, with
+ * DAEX still the active app, it brings them back, so DAEX is never active
+ * with no window.
  */
 const keptHiddenWindows = new Set<BrowserWindow>();
+/** The window that gets the keyboard back: the one in use at the press. */
+let keptFrontWindow: BrowserWindow | null = null;
+/** DAEX became the active app while the pop-up was up, and has stayed so. */
+let activatedWhilePopupUp = false;
 
 function anyQuickPromptWindowVisible(): boolean {
   return BrowserWindow.getAllWindows().some((win) => isQuickPromptWindow(win) && !win.isDestroyed() && win.isVisible());
@@ -39,15 +49,25 @@ function anyQuickPromptWindowVisible(): boolean {
 
 function onDaexActivated(): void {
   // The pop-up showing is not the person bringing DAEX forward.
-  if (anyQuickPromptWindowVisible()) return;
-  restoreKeptHiddenWindows();
+  if (anyQuickPromptWindowVisible()) {
+    activatedWhilePopupUp = true;
+    return;
+  }
+  restoreKeptHiddenWindows({ focus: true });
 }
 
-function keepHidden(windows: BrowserWindow[]): void {
+function onDaexResigned(): void {
+  activatedWhilePopupUp = false;
+}
+
+function keepHidden(windows: BrowserWindow[], front: BrowserWindow | null): void {
   if (windows.length === 0) return;
   if (keptHiddenWindows.size === 0) {
     app.on("activate", onDaexActivated);
     app.on("did-become-active", onDaexActivated);
+    app.on("did-resign-active", onDaexResigned);
+    activatedWhilePopupUp = false;
+    keptFrontWindow = front && windows.includes(front) ? front : null;
   }
   for (const win of windows) {
     keptHiddenWindows.add(win);
@@ -55,13 +75,22 @@ function keepHidden(windows: BrowserWindow[]): void {
   }
 }
 
-function restoreKeptHiddenWindows(): void {
+/** `focus`: DAEX is the active app, so the front window takes the keyboard. */
+function restoreKeptHiddenWindows(options: { focus: boolean }): void {
   if (keptHiddenWindows.size === 0) return;
-  const windows = [...keptHiddenWindows];
+  const windows = [...keptHiddenWindows].filter((win) => !win.isDestroyed());
+  const front = options.focus
+    ? (keptFrontWindow && windows.includes(keptFrontWindow) ? keptFrontWindow : windows[0] ?? null)
+    : null;
   keptHiddenWindows.clear();
+  keptFrontWindow = null;
+  activatedWhilePopupUp = false;
   app.removeListener("activate", onDaexActivated);
   app.removeListener("did-become-active", onDaexActivated);
-  for (const win of windows) if (!win.isDestroyed()) win.showInactive();
+  app.removeListener("did-resign-active", onDaexResigned);
+  for (const win of windows) if (win !== front) win.showInactive();
+  // Last, so it is on top and keyed: typing goes to it without a click.
+  front?.show();
 }
 
 /**
@@ -114,6 +143,8 @@ export function createQuickPromptPopupWindow(args: {
   url: string;
   webPreferences: WebPreferences;
   projectWindows: () => BrowserWindow[];
+  /** The project window in use, or used last: it gets the keyboard back when kept windows return. */
+  ownerWindow?: () => BrowserWindow | null;
   events: QuickPromptPopupEvents;
   log: (event: string, fields: Record<string, unknown>) => void;
   /** Main's own decoration for a DAEX page (the text field context menu). */
@@ -185,7 +216,12 @@ export function createQuickPromptPopupWindow(args: {
       const focused = BrowserWindow.getFocusedWindow();
       daexWasActive = Boolean(focused && focused !== win);
       const appHidden = mac && typeof app.isHidden === "function" && app.isHidden();
-      if (appHidden) keepHidden(args.projectWindows().filter((other) => !other.isDestroyed() && !other.isMinimized()));
+      if (appHidden) {
+        keepHidden(
+          args.projectWindows().filter((other) => !other.isDestroyed() && !other.isMinimized()),
+          args.ownerWindow?.() ?? null,
+        );
+      }
       // Placed while hidden, so a move between displays of different scale
       // never draws at the wrong size.
       win.setBounds(bounds);
@@ -209,8 +245,11 @@ export function createQuickPromptPopupWindow(args: {
       }
       win.hide();
       // Something opens in a project window: the windows a hidden DAEX kept
-      // off screen come back with it.
-      if (options.opening) restoreKeptHiddenWindows();
+      // off screen come back with it (the open brings its own window
+      // forward). Brought forward while the pop-up was up, DAEX gets its
+      // windows back now, the last used one with the keyboard.
+      if (options.opening) restoreKeptHiddenWindows({ focus: false });
+      else if (activatedWhilePopupUp) restoreKeptHiddenWindows({ focus: true });
     },
     destroy(): void {
       if (!win.isDestroyed()) win.destroy();

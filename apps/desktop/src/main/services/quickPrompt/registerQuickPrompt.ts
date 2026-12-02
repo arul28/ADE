@@ -102,6 +102,7 @@ export function registerQuickPrompt(args: {
         url: args.popupUrl(),
         webPreferences: args.popupWebPreferences(),
         projectWindows: args.projectWindows,
+        ownerWindow: args.ownerWindow,
         decorate: args.decoratePopup,
         log,
         events: {
