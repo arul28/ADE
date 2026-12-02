@@ -351,11 +351,28 @@ func workMachineFilterId(laneId: String) -> String {
   workParseRemoteLaneId(laneId)?.machineKey ?? workPrimaryMachineFilterId
 }
 
+/// Maps saved individual DAEX Cloud computer keys (from before cloud computers
+/// folded into one choice) to their folded option id (`ADECloudMachine.id`) so
+/// saved filters never show a cloud computer as "Unavailable machine" or miss
+/// sibling cloud lanes. Unknown non-cloud keys stay unchanged.
+func workNormalizeMachineFilter(_ ids: Set<String>, options: [WorkMachineFilterOption]) -> Set<String> {
+  var normalized: Set<String> = []
+  for id in ids {
+    if let owner = options.first(where: { $0.machineKeys.contains(id) }) {
+      normalized.insert(owner.id)
+    } else {
+      normalized.insert(id)
+    }
+  }
+  return normalized
+}
+
 /// The machine ids a Machine filter selection matches: a choice that stands
 /// for several machines (the one "ADE Cloud") matches each of them.
 func workExpandMachineFilter(_ ids: Set<String>, options: [WorkMachineFilterOption]) -> Set<String> {
-  var expanded = ids
-  for option in options where ids.contains(option.id) {
+  let normalized = workNormalizeMachineFilter(ids, options: options)
+  var expanded = normalized
+  for option in options where normalized.contains(option.id) {
     expanded.formUnion(option.machineKeys)
   }
   return expanded

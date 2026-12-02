@@ -3119,7 +3119,7 @@ struct WorkRootListScreen: View, Equatable {
   var workActiveFilterCount: Int {
     (selectedStatus != .all ? 1 : 0)
       + (selectedLaneId != "all" ? 1 : 0)
-      + workParseMachineFilter(machineFilterStorage).count
+      + workNormalizeMachineFilter(workParseMachineFilter(machineFilterStorage), options: inputs.machineFilterOptions).count
   }
 
   var workHeaderActions: WorkRootHeaderActions {

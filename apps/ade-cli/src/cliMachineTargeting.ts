@@ -1478,7 +1478,7 @@ export function machineListLabel(name: string, cloud: boolean): string {
 export function cloudComputersListNote(anyCloud: boolean): string[] {
   if (!anyCloud) return [];
   return [
-    `Each "${ADE_CLOUD_NAME} · <lane>" row is one cloud lane's own computer. People see all of them as one machine, "${ADE_CLOUD_NAME}": call it that when you talk to them, and pass the row's key to --machine to reach one.`,
+    `Each "${ADE_CLOUD_NAME}" row is one cloud lane's own computer. People see all of them as one machine, "${ADE_CLOUD_NAME}": call it that when you talk to them, and pass the row's key to --machine to reach one.`,
   ];
 }
 
