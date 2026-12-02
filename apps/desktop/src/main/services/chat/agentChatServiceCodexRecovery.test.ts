@@ -197,6 +197,7 @@ describe("createAgentChatService", () => {
             status: "inProgress",
             items: [
               { id: "msg-1", type: "agentMessage", text: "Starting a subagent." },
+              { id: "ask-1", type: "agentMessage", delivery: "async", questions: [{ title: "Keep going?", options: ["Yes"] }] },
               { id: "collab-1", type: "collabAgentToolCall", tool: "spawn_agent", prompt: "Inspect one bounded area.", status: serverCallStatus },
             ],
           }],
@@ -215,6 +216,11 @@ describe("createAgentChatService", () => {
         // An answer the live stream showed in full: a read-back must not show it twice.
         mockState.emitCodexPayload({ method: "item/agentMessage/delta", params: { turnId: "turn-1", itemId: "msg-1", delta: "Starting a subagent." } });
         mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage", text: "Starting a subagent." } } });
+        // An async question has no text deltas: its live completion shows its
+        // card. A read-back must not raise it again once the user dismissed it.
+        mockState.emitCodexPayload({ method: "item/completed", params: { turnId: "turn-1", item: { id: "ask-1", type: "agentMessage", delivery: "async", questions: [{ title: "Keep going?", options: ["Yes"] }] } } });
+        await Promise.resolve();
+        await service.dismissPendingInput({ sessionId: session.id, itemId: "ask-1" });
         mockState.emitCodexPayload({
           method: "item/started",
           params: {
@@ -263,6 +269,8 @@ describe("createAgentChatService", () => {
         expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/interrupt")).toBe(false);
         expect(events.filter((event) =>
           event.event.type === "text" && event.event.text.includes("Starting a subagent.")).length).toBe(1);
+        expect(events.filter((event) =>
+          event.event.type === "approval_request" && event.event.itemId === "ask-1")).toHaveLength(1);
       } finally {
         vi.useRealTimers();
       }

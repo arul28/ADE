@@ -1753,7 +1753,8 @@ steered (amber, with actions), Sent after turn, Steer failed, Couldn't send.
   chat's pin. Before a Codex card, DAEX reads the turn back
   (`thread/turns/list`); an item the live stream already showed in the same
   state is not progress and is not shown again. An answer counts as shown only
-  when its text arrived live, so lost text is restored.
+  when its text arrived live, so lost text is restored. An async question has
+  no text; its live card counts as shown, so a dismissed card stays dismissed.
 - **The stall banner:** no progress for 5 min (`TURN_STALL_AFTER_MS`,
   `shared/sessionStatusPresentation.ts`) with no open work shows "No new
   activity for 5m" with **Interrupt**. Progress is `isTurnProgressEvent`

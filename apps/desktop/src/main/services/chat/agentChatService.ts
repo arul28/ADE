@@ -49265,11 +49265,14 @@ export function createAgentChatService(args: {
    * state. Replaying it is not progress: it would hold the quiet card off for
    * another full budget while the provider is still silent, and an answer
    * replayed whole shows its paragraph twice. An answer whose text never
-   * arrived live is not "seen": the probe then restores it.
+   * arrived live is not "seen": the probe then restores it. An async question
+   * has no text deltas; its live completion raised its card, so a read-back
+   * must not raise a card the user dismissed.
    */
   function wasCodexItemSeenLive(runtime: CodexRuntime, turnId: string, item: Record<string, unknown>, itemId: string): boolean {
     if (
       stringOrNull(item.type) === "agentMessage"
+      && !codexAsyncQuestionRequest(item, itemId, turnId, null)
       && !hasReconciledItemSignature(runtime, turnId, `live:text:${itemId}`)
       && !hasReconciledItemSignature(runtime, turnId, `live:text:${CODEX_LIVE_TEXT_ANY_ITEM}`)
     ) {
