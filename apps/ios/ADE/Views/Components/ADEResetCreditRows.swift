@@ -536,9 +536,10 @@ private enum ADEResetCreditRowsPreviewData {
         availableCount: 3,
         groups: [MobileUsageResetCreditGroup(
           kind: .fable,
-          count: 3,
+          count: 4,
           expiresAt: "2027-03-09T00:00:00.000Z",
           givesBackPercent: 31,
+          waiting: 1,
           next: true
         )]
       )
@@ -597,6 +598,20 @@ struct ADEResetCreditRowsPreviewHost: View {
       )
       .environment(\.adeResetCreditPreviewCanSpend, true)
       .padding(16)
+      // The chat's Codex notice, which asks before it spends too.
+      WorkResetCreditNoticeView(card: WorkEventCardModel(
+        id: "preview-reset-notice",
+        kind: "resetCredit",
+        title: "Codex hit its limit. A reset credit is banked.",
+        icon: "arrow.clockwise",
+        tint: .warning,
+        timestamp: "2026-12-01T00:00:00.000Z",
+        body: nil,
+        bullets: [],
+        metadata: ["codex:default"]
+      ))
+      .environment(\.adeResetCreditPreviewCanSpend, true)
+      .padding(.horizontal, 16)
     }
     .background(ADEColor.pageBackground.ignoresSafeArea())
   }

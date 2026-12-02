@@ -8,6 +8,7 @@ import {
   resetKindEffect,
   resetKindSpoken,
 } from "../../../shared/usageResetCredit";
+import { captureError } from "../../../shared/sentry/capture";
 import {
   CaretDown,
   CaretLeft,
@@ -459,7 +460,14 @@ function ResetCreditNoticeRow({
     setSpending(true);
     try {
       setOutcome(resetCreditOutcomeText(await call({ accountId }, pin), "full"));
-    } catch {
+    } catch (error) {
+      // The host logs its own failures; this catches a bridge or IPC throw.
+      captureError(error, {
+        tags: { action: "usage.consumeResetCredit" },
+        fingerprint: ["usage.reset_spend.bridge_failed"],
+        level: "warning",
+        handled: true,
+      });
       setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
     } finally {
       setSpending(false);

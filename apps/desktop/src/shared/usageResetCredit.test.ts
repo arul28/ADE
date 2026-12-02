@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   RESET_CREDIT_OUTCOME_TEXT,
+  boundResetCreditGroups,
   resetCreditOutcomeKey,
   resetCreditOutcomeText,
+  resetGroupCounts,
 } from "./usageResetCredit";
 import type { UsageResetCreditResult } from "./types";
 
@@ -85,3 +87,56 @@ describe("resetCreditOutcomeKey", () => {
   });
 });
 
+
+describe("boundResetCreditGroups", () => {
+  // Groups from a snapshot another machine built. What survives decides
+  // whether "Use one" is offered, so a group must never come out spendable
+  // when the host would refuse the spend.
+  it.each([
+    {
+      name: "no spendable reset means no spendable group, whatever the group claims",
+      availableCount: 0,
+      groups: [{ kind: "fable", count: 2, next: true }],
+      expected: [{ kind: "fable", count: 2, blocked: "unavailable" }],
+      counts: { available: 0, waiting: 2 },
+    },
+    {
+      name: "a kind whose every reset waits is not spendable",
+      availableCount: 1,
+      groups: [{ kind: "weekly", count: 2, waiting: 2, next: true }],
+      expected: [{ kind: "weekly", count: 2, blocked: "unavailable" }],
+      counts: { available: 0, waiting: 2 },
+    },
+    {
+      name: "waiting resets of a spendable kind stay counted apart",
+      availableCount: 2,
+      groups: [{ kind: "full", count: 6, waiting: 4, next: true }],
+      expected: [{ kind: "full", count: 6, waiting: 4, next: true }],
+      counts: { available: 2, waiting: 4 },
+    },
+    {
+      name: "an unknown kind drops, a repeated kind keeps its first, one group stays next",
+      availableCount: 3,
+      groups: [
+        { kind: "turbo", count: 9, next: true },
+        { kind: "session", count: 1, next: true },
+        { kind: "session", count: 5 },
+        { kind: "weekly", count: 2, next: true },
+      ],
+      expected: [{ kind: "session", count: 1, next: true }, { kind: "weekly", count: 2 }],
+      counts: { available: 3, waiting: 0 },
+    },
+    {
+      name: "a reason sent as null or unknown reads as blocked, never as usable",
+      availableCount: 1,
+      groups: [{ kind: "session", count: 1, blocked: null, next: true }, { kind: "weekly", count: 1, blocked: "future_reason" }],
+      expected: [{ kind: "session", count: 1, blocked: "unavailable" }, { kind: "weekly", count: 1, blocked: "unavailable" }],
+      counts: { available: 0, waiting: 2 },
+    },
+  ])("$name", ({ availableCount, groups, expected, counts }) => {
+    const bounded = boundResetCreditGroups(groups, availableCount);
+    expect(bounded).toEqual(expected);
+    expect(bounded.filter((group) => group.next).length).toBeLessThanOrEqual(1);
+    expect(resetGroupCounts(bounded)).toEqual(counts);
+  });
+});

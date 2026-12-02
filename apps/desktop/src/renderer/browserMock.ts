@@ -3865,6 +3865,7 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...base,
     ...browserMockQuestionEvents(sessionId),
     ...browserMockCodexStallEvents(sessionId),
+    ...browserMockResetNoticeEvents(sessionId),
     ...browserMockSponsoredTurnEvents(sessionId),
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
     ...(browserMockSentEvents.get(sessionId) ?? []),
@@ -3918,6 +3919,30 @@ function browserMockSponsoredTurnEvents(sessionId: string): any[] {
  * answered, so the preview shows the restart card and the ADE rows (a message
  * ADE wrote, never the user's bubble) without a slow Codex.
  */
+/**
+ * `?mockLimitResets`: the Codex chat ends on the "a reset is banked" notice,
+ * so its "Use reset" button and the confirm that follows can be seen.
+ */
+const BROWSER_MOCK_RESET_NOTICE = browserMockFlag("mockLimitResets");
+// Fixed once: a new time on each transcript read would make a new notice row.
+const BROWSER_MOCK_RESET_NOTICE_AT = new Date(Date.now() - 30_000).toISOString();
+function browserMockResetNoticeEvents(sessionId: string): any[] {
+  // The built-in Codex chat, or the Codex chat of the demo snapshot.
+  if (!BROWSER_MOCK_RESET_NOTICE || !/^(mock-session-codex-1|demo-chat-receipt)$/.test(sessionId)) return [];
+  return [{
+    sessionId,
+    timestamp: BROWSER_MOCK_RESET_NOTICE_AT,
+    sequence: 992_000,
+    event: {
+      type: "system_notice",
+      noticeKind: "rate_limit",
+      status: "reset_credit_available",
+      message: "You hit your Codex limit. You have 1 full reset banked.",
+      detail: { accountId: "codex:default" },
+    },
+  }];
+}
+
 function browserMockCodexStallEvents(sessionId: string): any[] {
   const href = typeof window === "undefined" ? "" : window.location.href;
   const match = /[?&]mockCodexStall=([a-z]+|1)\b/.exec(href);

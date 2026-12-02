@@ -2139,7 +2139,10 @@ async function consumeCodexResetCredit(args: {
   if (inFlight) return inFlight;
   const idempotencyKey = codexResetCreditIdempotencyKeys.get(key) ?? randomUUID();
   codexResetCreditIdempotencyKeys.set(key, idempotencyKey);
-  const attempt = (async (): Promise<UsageResetCreditResult> => {
+  // Started on the next tick: an attempt that answers before its first await
+  // must not run its `finally` before it is in the map, or the map would keep
+  // the finished attempt and hand its answer to every later spend.
+  const attempt = Promise.resolve().then(async (): Promise<UsageResetCreditResult> => {
     try {
       const responses = await runCodexAppServerJsonRpc({
         logger: args.logger,
@@ -2182,7 +2185,7 @@ async function consumeCodexResetCredit(args: {
     } finally {
       codexResetCreditConsumeInFlight.delete(key);
     }
-  })();
+  });
   codexResetCreditConsumeInFlight.set(key, attempt);
   return attempt;
 }
@@ -2352,7 +2355,10 @@ async function spendClaudeResetCredit(args: {
   const key = claudeResetCreditCacheKey(args.configHome);
   const inFlight = claudeResetCreditConsumeInFlight.get(key);
   if (inFlight) return inFlight;
-  const attempt = (async (): Promise<UsageResetCreditResult> => {
+  // Started on the next tick: an attempt that answers before its first await
+  // must not run its `finally` before it is in the map, or the map would keep
+  // the finished attempt and hand its answer to every later spend.
+  const attempt = Promise.resolve().then(async (): Promise<UsageResetCreditResult> => {
     try {
       const held = claudeResetCreditRequestIds.get(key);
       // A held claim is retried exactly, even when a newer probe has selected a
@@ -2360,6 +2366,8 @@ async function spendClaudeResetCredit(args: {
       const cached = held ? null : readCachedClaudeResetCredits(args.configHome);
       const nextKind = cached?.groups?.find((group) => group.next)?.kind;
       if (args.expectedKind && nextKind && nextKind !== args.expectedKind) {
+        // Expected, not a defect: a newer reading moved the next reset.
+        args.logger.info("usage.claude_reset_credit_kind_changed", { expected: args.expectedKind, next: nextKind });
         return {
           ok: false,
           status: "failure",
@@ -2403,7 +2411,7 @@ async function spendClaudeResetCredit(args: {
     } finally {
       claudeResetCreditConsumeInFlight.delete(key);
     }
-  })();
+  });
   claudeResetCreditConsumeInFlight.set(key, attempt);
   return attempt;
 }

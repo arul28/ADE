@@ -7679,9 +7679,13 @@ describe("per-account quota attribution", () => {
       // A peer that showed another login for this id: nothing is spent.
       await expect(service.consumeOwnResetCredit({ accountId: "claude:work", email: "someone-else@example.com" }))
         .resolves.toMatchObject({ ok: false, status: "failure" });
+      // The person confirmed a Fable reset, but the next one is a full reset:
+      // nothing is spent, and the answer names both.
+      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", kind: "fable" }))
+        .resolves.toMatchObject({ ok: false, status: "failure", message: expect.stringMatching(/full reset.*Fable reset/) });
       expect(calls.some((call) => call.method === "POST")).toBe(false);
 
-      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", email: "WORK@example.com" }))
+      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", email: "WORK@example.com", kind: "full" }))
         .resolves.toEqual({ ok: true, status: "reset" });
       expect(calls.find((call) => call.method === "POST")?.url)
         .toBe("https://api.anthropic.com/api/organizations/org-1/reset_rate_limits");

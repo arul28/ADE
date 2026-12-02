@@ -93,7 +93,12 @@ export function useResetSpend(accountId: string | null, pin: OpenProjectBinding 
       if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
     } catch (error) {
       // The host logs its own failures; this catches a bridge or IPC throw.
-      captureError(error, { tags: { action: "usage.consumeResetCredit" }, level: "warning", handled: true });
+      captureError(error, {
+        tags: { action: "usage.consumeResetCredit" },
+        fingerprint: ["usage.reset_spend.bridge_failed"],
+        level: "warning",
+        handled: true,
+      });
       if (mountedRef.current) setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
     } finally {
       if (mountedRef.current) setSpending(false);
