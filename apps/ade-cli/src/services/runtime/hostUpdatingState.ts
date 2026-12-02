@@ -1,4 +1,7 @@
-import { machineUpdateDisconnectMaskMs } from "../../../../desktop/src/shared/machineUpdating";
+import {
+  cleanMachineUpdateTargetVersion,
+  machineUpdateDisconnectMaskMs,
+} from "../../../../desktop/src/shared/machineUpdating";
 import type { SyncHostUpdating } from "../../../../desktop/src/shared/types/sync";
 
 /**
@@ -17,18 +20,10 @@ import type { SyncHostUpdating } from "../../../../desktop/src/shared/types/sync
  * saying so never keeps a machine reading as "updating".
  */
 
-const MAX_TARGET_VERSION_CHARS = 64;
-
 type HostUpdatingRecord = { targetVersion: string | null; startedAtMs: number };
 
 let current: HostUpdatingRecord | null = null;
 const listeners = new Set<() => void>();
-
-function cleanTargetVersion(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed && trimmed.length <= MAX_TARGET_VERSION_CHARS ? trimmed : null;
-}
 
 function notify(): void {
   for (const listener of [...listeners]) {
@@ -51,7 +46,7 @@ export function setHostUpdatingState(
     notify();
     return;
   }
-  current = { targetVersion: cleanTargetVersion(next.targetVersion), startedAtMs: nowMs };
+  current = { targetVersion: cleanMachineUpdateTargetVersion(next.targetVersion), startedAtMs: nowMs };
   notify();
 }
 

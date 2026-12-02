@@ -73,6 +73,7 @@ import {
 } from "../../../shared/types";
 import { coerceProjectIcon, coerceProjects } from "./remoteBootstrap";
 import {
+  isMachineUpdateReachabilityFailure,
   machineUpdateDisconnectMaskMs,
   resolveMachineUpdatingState,
 } from "../../../shared/machineUpdating";
@@ -419,15 +420,6 @@ function errorInfo(
   };
 }
 
-/**
- * Failures that only say "could not reach it", which an update restart
- * produces. Any other kind (a refused pairing or sign-in, a protocol or host
- * key problem, a link another app holds) ends an "updating" state at once.
- */
-function isReachabilityConnectFailure(failure: string | null | undefined): boolean {
-  return failure == null || failure === "unreachable" || failure === "timeout" || failure === "unknown";
-}
-
 function errorStatusPatch(
   error: unknown,
   messageOverride?: string,
@@ -737,7 +729,7 @@ export class RemoteConnectionService {
           state: "error",
           ...patch,
           lastAttemptedAt: Date.now(),
-          ...(isReachabilityConnectFailure(patch.lastErrorInfo?.failure) ? {} : { hostUpdating: null }),
+          ...(isMachineUpdateReachabilityFailure(patch.lastErrorInfo?.failure) ? {} : { hostUpdating: null }),
         });
         return;
       }
@@ -1659,7 +1651,7 @@ export class RemoteConnectionService {
         recovery: this.recoveryAfterFailure(target.id, statusError.lastErrorInfo?.failure),
         // A refused pairing or sign-in, a protocol or host key failure: the
         // machine answered, and it is not "updating" whatever it said before.
-        ...(isReachabilityConnectFailure(statusError.lastErrorInfo?.failure) ? {} : { hostUpdating: null }),
+        ...(isMachineUpdateReachabilityFailure(statusError.lastErrorInfo?.failure) ? {} : { hostUpdating: null }),
       });
       // A redial that found a cloud computer asleep ends the redials. A
       // person's Connect woke it first, so its failure is a real one.

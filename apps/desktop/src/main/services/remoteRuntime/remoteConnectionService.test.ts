@@ -1121,6 +1121,7 @@ describe("RemoteConnectionService", () => {
       }),
       disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),

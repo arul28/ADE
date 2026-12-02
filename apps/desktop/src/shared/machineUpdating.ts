@@ -10,8 +10,8 @@
 // never stopped the machine, an old or future timestamp, the platform's time
 // limit) reads as a normal disconnect.
 //
-// The account directory (`apps/account-directory/src/directory.ts`) keeps its
-// own copy of the platform limits; change both together.
+// The account directory (`apps/account-directory/src/directory.ts`) reads the
+// same platform limits from here.
 // ---------------------------------------------------------------------------
 
 import type { MachineUpdateAnnouncementState } from "./types/account";
@@ -131,8 +131,12 @@ export type MachineUpdatingInput = {
   callerInstall?: { pendingVersion: string | null; startedAtMs: number; downloading: boolean } | null;
 };
 
-/** Failures that only say "could not reach it", which an install restart produces. */
-function isReachabilityFailure(failure: string | null | undefined): boolean {
+/**
+ * Failures that only say "could not reach it", which an install restart
+ * produces. Any other kind (a refused pairing or sign-in, a protocol or host
+ * key problem, a link another app holds) ends an "updating" state at once.
+ */
+export function isMachineUpdateReachabilityFailure(failure: string | null | undefined): boolean {
   return failure == null || failure === "unreachable" || failure === "timeout" || failure === "unknown";
 }
 
@@ -140,6 +144,11 @@ function cleanText(value: unknown, maxChars: number): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed && trimmed.length <= maxChars ? trimmed : null;
+}
+
+/** A target version as every surface keeps it: trimmed, at most 64 characters, else null. */
+export function cleanMachineUpdateTargetVersion(value: unknown): string | null {
+  return cleanText(value, MAX_TARGET_VERSION_CHARS);
 }
 
 /** The candidate signals, strongest first. Each is still unvalidated. */
@@ -188,7 +197,7 @@ export function resolveMachineUpdatingState(input: MachineUpdatingInput): Machin
   if (input.thisComputerOffline === true) return { updating: false };
   if (input.reconnectBlocked != null && input.reconnectBlocked !== "") return { updating: false };
   if (input.recovery === "held_elsewhere") return { updating: false };
-  if (!isReachabilityFailure(input.errorFailure)) return { updating: false };
+  if (!isMachineUpdateReachabilityFailure(input.errorFailure)) return { updating: false };
 
   for (const signal of candidateSignals(input)) {
     const { startedAt } = signal;
@@ -262,6 +271,12 @@ export function hostUpdatingFromHealth(
 }
 
 type UpdatingVerdict = Extract<MachineUpdatingVerdict, { updating: true }>;
+
+/** "Updating to 1.2.3…", for a machine row's second line (the row names the machine). */
+export function describeMachineUpdatingStatus(verdict: UpdatingVerdict): string {
+  const target = verdict.targetVersion ? ` to ${verdict.targetVersion}` : "";
+  return verdict.takingLonger ? `Updating${target} (taking longer than usual)…` : `Updating${target}…`;
+}
 
 /** "Updating windows…", for a status chip or row. */
 export function describeMachineUpdatingShort(machineName: string, verdict: UpdatingVerdict): string {

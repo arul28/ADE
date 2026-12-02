@@ -72,8 +72,9 @@ machine's. Any other `updateState` word is stored as null.
   `update_state_at` is younger than the platform's limit
   (`machineUpdateRecord` in `src/directory.ts`): 180 s for Windows, 90 s for
   macOS and Linux, 150 s for anything else. Past it, all three read null. The
-  limits mirror `machineUpdateDisconnectMaskMs` in
-  `apps/desktop/src/shared/machineUpdating.ts`; change both together.
+  Worker imports these limits from `machineUpdateDisconnectMaskMs` in
+  `apps/desktop/src/shared/machineUpdating.ts`, so desktop and the directory
+  cannot drift (the Swift copy in `SyncMachineWake.swift` still mirrors them).
 - Clients still decide through `resolveMachineUpdatingState` (Swift:
   `resolveSyncMachineUpdatingState`), which drops the field when the row's
   `lastSeenAt` is more than 5 s after `updateStateAt` or the machine announced

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { MachineAvatar, PresenceDot, machineFormFactor, machinePlatform } from "./MachineIdentity";
 import { useMachineUpdatingFromFacts } from "./useMachineUpdatingState";
+import { describeMachineUpdatingStatus } from "../../../shared/machineUpdating";
 import {
   ArrowCounterClockwise,
   Check,
@@ -342,7 +343,7 @@ export function AccountMachineRow({
               {parkedLine
                 ? parkedLine.label
                 : updatingVerdict.updating
-                  ? `Updating${updatingVerdict.targetVersion ? ` to ${updatingVerdict.targetVersion}` : ""}${updatingVerdict.takingLonger ? " (taking longer than usual)" : ""}…`
+                  ? describeMachineUpdatingStatus(updatingVerdict)
                   : accountMachineStatusLabel(machine, connectionState, presence, sessionLimit)}
             </div>
           </div>

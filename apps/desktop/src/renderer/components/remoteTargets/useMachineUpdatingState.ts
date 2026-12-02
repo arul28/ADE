@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useSyncExternalStore } from "react";
 import type { AdeAccountMachine, RemoteRuntimeConnectionStatus } from "../../../shared/types";
 import {
   machineUpdateDisconnectMaskMs,
@@ -8,7 +8,7 @@ import {
 } from "../../../shared/machineUpdating";
 import { cachedAccountMachinesNow, onAccountMachinesRead } from "../../lib/account";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
-import { useRemoteConnectionSnapshot } from "../../state/projectMachines";
+import { remoteConnectionSnapshotNow, subscribeRemoteConnectionSnapshot } from "../../state/projectMachines";
 import { accountMachineForTarget } from "./remoteMachineModel";
 import { machineUpdatesNow, subscribeMachineUpdates, type MachineUpdatesState } from "./machineUpdates";
 import type { MachineUpdateAttempt } from "./machineUpdateStatus";
@@ -24,7 +24,8 @@ import type { MachineUpdateAttempt } from "./machineUpdateStatus";
 //    the machine lists this window already reads (no read of its own),
 // 3. an update this computer sent (`machineUpdates.attempts`).
 // A hook holds a timer only while its machine reads as updating, for the next
-// change of words ("taking longer than usual", then the end).
+// change of words ("taking longer than usual", then the end). It re-renders
+// only when a field a verdict reads changes, never on every connection push.
 // ---------------------------------------------------------------------------
 
 /**
@@ -35,9 +36,10 @@ import type { MachineUpdateAttempt } from "./machineUpdateStatus";
  * surface (Work, Chat, Tab banner, Needs Attention), not only the Machines list.
  */
 let directoryRows: readonly AdeAccountMachine[] = [];
-const announcementListeners = new Set<() => void>();
+let directoryRowsSignature = "";
+const directoryRowListeners = new Set<() => void>();
 
-function announcementSignature(machines: readonly AdeAccountMachine[]): string {
+function directorySignature(machines: readonly AdeAccountMachine[]): string {
   return machines
     .map((machine) => [
       machine.machineKey,
@@ -52,10 +54,12 @@ function announcementSignature(machines: readonly AdeAccountMachine[]): string {
     .join("\n");
 }
 
-function publishAnnouncements(next: readonly AdeAccountMachine[]): void {
-  if (announcementSignature(next) === announcementSignature(directoryRows)) return;
+function publishDirectoryRows(next: readonly AdeAccountMachine[]): void {
+  const signature = directorySignature(next);
+  if (signature === directoryRowsSignature) return;
   directoryRows = next;
-  for (const listener of announcementListeners) listener();
+  directoryRowsSignature = signature;
+  for (const listener of directoryRowListeners) listener();
 }
 
 /**
@@ -64,25 +68,36 @@ function publishAnnouncements(next: readonly AdeAccountMachine[]): void {
  * and platform limits). Called with every good machine list this window reads.
  */
 export function noteAccountMachinesForUpdating(machines: readonly AdeAccountMachine[]): void {
-  publishAnnouncements(machines);
+  publishDirectoryRows(machines);
 }
 
 onAccountMachinesRead(noteAccountMachinesForUpdating);
 noteAccountMachinesForUpdating(cachedAccountMachinesNow() ?? []);
-registerAccountOwnedCache("machine updating: account directory install announcements", () => publishAnnouncements([]));
+registerAccountOwnedCache("machine updating: account directory rows", () => publishDirectoryRows([]));
 
-function subscribeAnnouncements(listener: () => void): () => void {
-  announcementListeners.add(listener);
-  return () => announcementListeners.delete(listener);
+function subscribeDirectoryRows(listener: () => void): () => void {
+  directoryRowListeners.add(listener);
+  return () => directoryRowListeners.delete(listener);
 }
 
-function announcementsNow(): readonly AdeAccountMachine[] {
+function directoryRowsNow(): readonly AdeAccountMachine[] {
   return directoryRows;
 }
 
-/** The directory rows that announce an install right now. */
-export function useMachineUpdateAnnouncements(): readonly AdeAccountMachine[] {
-  return useSyncExternalStore(subscribeAnnouncements, announcementsNow, announcementsNow);
+/** Every directory row this window has read (installing or not; see `directoryRows`). */
+function useDirectoryRows(): readonly AdeAccountMachine[] {
+  return useSyncExternalStore(subscribeDirectoryRows, directoryRowsNow, directoryRowsNow);
+}
+
+/** A connection's directory row: by the caller's machine key when it has one, else the account match. */
+function directoryRowFor(
+  rows: readonly AdeAccountMachine[],
+  connection: RemoteRuntimeConnectionStatus | null,
+  machineKey: string | null = null,
+): AdeAccountMachine | null {
+  if (rows.length === 0) return null;
+  if (machineKey) return rows.find((machine) => machine.machineKey === machineKey) ?? null;
+  return connection ? accountMachineForTarget(rows, connection.target) : null;
 }
 
 /** This computer has no network at all; nothing it cannot reach reads as updating then. */
@@ -159,19 +174,23 @@ export function machineUpdatingVerdictNow(
   connection: RemoteRuntimeConnectionStatus,
   nowMs = Date.now(),
 ): MachineUpdatingVerdict {
-  const pairedKey = connection.target.pairedMachine?.machineKey?.trim() || null;
-  const directory = directoryRows.length === 0
-    ? null
-    : pairedKey
-      ? directoryRows.find((machine) => machine.machineKey === pairedKey) ?? null
-      : accountMachineForTarget(directoryRows, connection.target);
   return machineUpdatingVerdictFor({
     nowMs,
     connection,
-    directory,
+    directory: directoryRowFor(directoryRows, connection),
     attempt: machineUpdatesNow().attempts[connection.target.id] ?? null,
     thisComputerOffline: browserOffline(),
   });
+}
+
+/**
+ * A saved connection's verdict right now, read once from the window's shared
+ * connection feed: for a failure message, which needs no subscription.
+ */
+export function machineUpdatingVerdictForTargetNow(targetId: string | null | undefined): MachineUpdatingVerdict {
+  if (!targetId) return NOT_UPDATING;
+  const connection = remoteConnectionSnapshotNow()?.connections.find((entry) => entry.target.id === targetId);
+  return connection ? machineUpdatingVerdictNow(connection) : NOT_UPDATING;
 }
 
 export type MachineUpdatingQuery = {
@@ -221,18 +240,14 @@ export function useMachineUpdatingFromFacts(facts: Omit<MachineUpdatingFacts, "n
 export function useMachineUpdatingVerdict(query: MachineUpdatingQuery | null): MachineUpdatingVerdict {
   const targetId = query?.targetId?.trim() || null;
   const machineKey = query?.machineKey?.trim() || null;
-  const { snapshot } = useRemoteConnectionSnapshot(targetId != null);
-  const announcements = useMachineUpdateAnnouncements();
+  const connections = useConnectionsForUpdating(targetId ?? "");
+  const rows = useDirectoryRows();
   const attempts = useSyncExternalStore(subscribeMachineUpdates, machineUpdateAttemptsNow, machineUpdateAttemptsNow);
-  const connection = targetId
-    ? snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null
-    : null;
-  const directory = useMemo(() => {
-    if (announcements.length === 0) return null;
-    const key = machineKey ?? connection?.target.pairedMachine?.machineKey?.trim() ?? null;
-    if (key) return announcements.find((machine) => machine.machineKey === key) ?? null;
-    return connection ? accountMachineForTarget(announcements, connection.target) : null;
-  }, [announcements, machineKey, connection]);
+  const connection = targetId ? connections.get(targetId) ?? null : null;
+  const directory = useMemo(
+    () => directoryRowFor(rows, connection, machineKey),
+    [rows, machineKey, connection],
+  );
   const attempt = targetId ? attempts[targetId] ?? null : null;
   return useMachineUpdatingFromFacts(
     targetId != null || machineKey != null ? { connection, directory, attempt } : null,
@@ -241,6 +256,57 @@ export function useMachineUpdatingVerdict(query: MachineUpdatingQuery | null): M
 
 function machineUpdateAttemptsNow(): MachineUpdatesState["attempts"] {
   return machineUpdatesNow().attempts;
+}
+
+const NO_CONNECTIONS: ReadonlyMap<string, RemoteRuntimeConnectionStatus> = new Map();
+
+function subscribeNothing(): () => void {
+  return () => undefined;
+}
+
+/** The connection fields a verdict and its directory match read; nothing else moves it. */
+function connectionUpdatingKey(connection: RemoteRuntimeConnectionStatus): string {
+  return JSON.stringify([
+    connection.state,
+    connection.reconnectingSinceMs ?? null,
+    connection.version ?? null,
+    connection.hostStartedAt ?? null,
+    connection.arch ?? null,
+    connection.reconnectBlocked ?? null,
+    connection.recovery ?? null,
+    connection.lastErrorInfo?.failure ?? null,
+    connection.hostUpdating ?? null,
+    connection.target,
+  ]);
+}
+
+/**
+ * The listed connections among `idsKey` (newline-joined target ids), as the
+ * same Map while no field a verdict reads changed: a push that only moves a
+ * latency sample or another machine re-renders nothing here.
+ */
+function useConnectionsForUpdating(idsKey: string): ReadonlyMap<string, RemoteRuntimeConnectionStatus> {
+  const cache = useRef<{ key: string; value: ReadonlyMap<string, RemoteRuntimeConnectionStatus> }>({
+    key: "",
+    value: NO_CONNECTIONS,
+  });
+  const subscribe = idsKey ? subscribeRemoteConnectionSnapshot : subscribeNothing;
+  const read = useCallback((): ReadonlyMap<string, RemoteRuntimeConnectionStatus> => {
+    if (!idsKey) return NO_CONNECTIONS;
+    const connections = remoteConnectionSnapshotNow()?.connections ?? [];
+    const found = new Map<string, RemoteRuntimeConnectionStatus>();
+    const parts: string[] = [];
+    for (const targetId of idsKey.split("\n")) {
+      const connection = connections.find((entry) => entry.target.id === targetId);
+      if (!connection) continue;
+      found.set(targetId, connection);
+      parts.push(`${targetId}\u0000${connectionUpdatingKey(connection)}`);
+    }
+    const key = parts.join("\u0001");
+    if (cache.current.key !== key) cache.current = { key, value: found.size ? found : NO_CONNECTIONS };
+    return cache.current.value;
+  }, [idsKey]);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** The same verdict object while its fields hold, so memoized readers keep theirs. */
@@ -261,8 +327,8 @@ export function useMachinesUpdating(
   targetIds: readonly string[],
 ): ReadonlyMap<string, Extract<MachineUpdatingVerdict, { updating: true }>> {
   const idsKey = [...new Set(targetIds.filter(Boolean))].sort().join("\n");
-  const { snapshot } = useRemoteConnectionSnapshot(idsKey.length > 0);
-  const announcements = useMachineUpdateAnnouncements();
+  const connections = useConnectionsForUpdating(idsKey);
+  const rows = useDirectoryRows();
   const attempts = useSyncExternalStore(subscribeMachineUpdates, machineUpdateAttemptsNow, machineUpdateAttemptsNow);
   const [tickCount, tick] = useReducer((count: number) => count + 1, 0);
   const { verdicts, next } = useMemo(() => {
@@ -272,15 +338,10 @@ export function useMachinesUpdating(
     const nowMs = Date.now();
     const offline = browserOffline();
     for (const targetId of idsKey.split("\n")) {
-      const connection = snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null;
+      const connection = connections.get(targetId) ?? null;
       const attempt = attempts[targetId] ?? null;
       if (!connection && !attempt) continue;
-      const pairedKey = connection?.target.pairedMachine?.machineKey?.trim() || null;
-      const directory = announcements.length === 0 || !connection
-        ? null
-        : pairedKey
-          ? announcements.find((machine) => machine.machineKey === pairedKey) ?? null
-          : accountMachineForTarget(announcements, connection.target);
+      const directory = directoryRowFor(rows, connection);
       const verdict = machineUpdatingVerdictFor({ nowMs, connection, directory, attempt, thisComputerOffline: offline });
       if (!verdict.updating) continue;
       found.set(targetId, verdict);
@@ -290,7 +351,7 @@ export function useMachinesUpdating(
     return { verdicts: found.size ? found : NO_UPDATING_MACHINES, next: earliest };
     // `tickCount` re-judges the list against the clock at each change of words.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idsKey, snapshot, announcements, attempts, tickCount]);
+  }, [idsKey, connections, rows, attempts, tickCount]);
   useEffect(() => {
     if (next == null) return;
     const timer = window.setTimeout(tick, Math.max(0, next - Date.now()) + 250);

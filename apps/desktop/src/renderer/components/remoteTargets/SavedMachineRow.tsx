@@ -33,6 +33,7 @@ import { UpdateSteps, type MachineUpdatePhase } from "./UpdateSteps";
 import type { AdeAccountMachine } from "../../../shared/types";
 import type { MachineUpdateAttempt } from "./machineUpdateStatus";
 import { useMachineUpdatingFromFacts } from "./useMachineUpdatingState";
+import { describeMachineUpdatingStatus } from "../../../shared/machineUpdating";
 import {
   HELD_ELSEWHERE_ACTION_LABEL,
   HELD_ELSEWHERE_STATE_LABEL,
@@ -408,8 +409,8 @@ export function SavedMachineRow({
     : updatePhase === "sending"
       ? "Sending the update…"
       : updatePhase === "restarting"
-        ? machineUpdating
-          ? `Updating${shownTargetVersion ? ` to ${shownTargetVersion}` : ""}${updatingVerdict.takingLonger ? " (taking longer than usual)" : ""}…`
+        ? updatingVerdict.updating
+          ? describeMachineUpdatingStatus({ ...updatingVerdict, targetVersion: shownTargetVersion })
           : `Restarting on ${updateTargetVersion ?? "the new version"}…`
         : parkedLine
           ? parkedLine.label

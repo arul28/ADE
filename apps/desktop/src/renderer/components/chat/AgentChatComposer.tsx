@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { describeMachineUpdatingDetail, type MachineUpdatingVerdict } from "../../../shared/machineUpdating";
-import { useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
+import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { useAgentChatApi, useChatPaneScope } from "./agentChatApi";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import type { ComposerDraftStore } from "./chatLiveEvents";
@@ -465,6 +465,17 @@ type AttachmentError = { text: string; connection: boolean };
 
 /** The machine a file was going to, when it reads as installing an update. */
 type AttachmentMachineUpdating = { machineName: string; verdict: Extract<MachineUpdatingVerdict, { updating: true }> } | null;
+
+/** Read when an attachment fails, so the composer does not re-render on every connection change. */
+function attachmentMachineUpdatingNow(
+  binding: OpenProjectBinding | null | undefined,
+  machineLabel: string | null | undefined,
+): AttachmentMachineUpdating {
+  if (binding?.kind !== "remote") return null;
+  const verdict = machineUpdatingVerdictForTargetNow(binding.targetId);
+  if (!verdict.updating) return null;
+  return { machineName: machineLabel?.trim() || binding.runtimeName || "That machine", verdict };
+}
 
 /**
  * A dropped or slow link to the machine the file was going to is worth one
@@ -3563,16 +3574,8 @@ function AgentChatComposerImpl({
   latestComposerMachineBindingRef.current = attachmentMachineBinding;
   // Read when an attachment fails: "<machine> is updating" instead of "the
   // connection dropped" while that machine installs an update.
-  const attachmentMachineUpdatingVerdict = useMachineUpdatingVerdict(
-    attachmentMachineBinding?.kind === "remote" ? { targetId: attachmentMachineBinding.targetId } : null,
-  );
-  const attachmentMachineUpdatingRef = useRef<AttachmentMachineUpdating>(null);
-  attachmentMachineUpdatingRef.current = attachmentMachineUpdatingVerdict.updating && attachmentMachineBinding?.kind === "remote"
-    ? {
-      machineName: composerMachineLabel?.trim() || attachmentMachineBinding.runtimeName || "That machine",
-      verdict: attachmentMachineUpdatingVerdict,
-    }
-    : null;
+  const composerMachineLabelRef = useRef(composerMachineLabel);
+  composerMachineLabelRef.current = composerMachineLabel;
   // Catalog bucket for every model-derived control in this composer (picker
   // rows, availability, thinking levels). Empty only when no machine is known.
   const modelCatalogScopeKey = catalogScopeKey ?? modelRuntimePin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
@@ -4678,7 +4681,7 @@ function AgentChatComposerImpl({
           addedInBatch += 1;
         } catch (error) {
           if (sessionSwitched()) break;
-          const message = attachmentErrorMessage(error, sourceAttachmentName, attachmentMachineUpdatingRef.current);
+          const message = attachmentErrorMessage(error, sourceAttachmentName, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current));
           if (pendingImage && cancelledPendingImageAttachmentsRef.current.has(pendingImage.id)) {
             cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
             continue;
@@ -4703,7 +4706,7 @@ function AgentChatComposerImpl({
       // Only a retry has a tile to mark; a batch's probe failing reads as before.
       if (sessionSwitched()) return;
       if (!retryPending) throw error;
-      failRetry(attachmentErrorMessage(error, retryPending.name, attachmentMachineUpdatingRef.current));
+      failRetry(attachmentErrorMessage(error, retryPending.name, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       // After a switch the flag and the retry list belong to the new chat.
       if (!retryPending && !sessionSwitched()) {
@@ -4767,7 +4770,7 @@ function AgentChatComposerImpl({
       if (attachmentSessionEpochRef.current !== ownerEpoch) return;
       // Reading this computer's clipboard failed: nothing to retry with.
       dropPendingImageAttachment(pendingImage.id);
-      setAttachError(attachmentErrorMessage(error, "the clipboard image", attachmentMachineUpdatingRef.current));
+      setAttachError(attachmentErrorMessage(error, "the clipboard image", attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       if (attachmentSessionEpochRef.current === ownerEpoch) fileAddInProgressRef.current = false;
       if (clipboardWasEmpty && fallbackFiles?.length) void addFileAttachments(fallbackFiles);
@@ -4842,7 +4845,7 @@ function AgentChatComposerImpl({
         cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
         return;
       }
-      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename, attachmentMachineUpdatingRef.current), retry);
+      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)), retry);
     }
   };
   const uploadClipboardImageRef = useRef(uploadClipboardImage);

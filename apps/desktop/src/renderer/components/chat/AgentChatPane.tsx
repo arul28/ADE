@@ -1,6 +1,6 @@
 import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { describeMachineUpdatingDetail } from "../../../shared/machineUpdating";
-import { useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
+import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { SponsoredReplySlot } from "./sponsored/SponsoredReplySlot";
 import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsored/sponsoredOutlets";
 import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
@@ -6197,12 +6197,10 @@ export function AgentChatPane({
   const chatMachineNameRef = useRef(chatMachineName);
   chatMachineNameRef.current = chatMachineName;
   // A send that could not reach a machine installing an update says so
-  // calmly (`resolveMachineUpdatingState`, fail-closed).
-  const chatMachineUpdating = useMachineUpdatingVerdict(
-    chatEffectiveBinding?.kind === "remote" ? { targetId: chatEffectiveBinding.targetId } : null,
-  );
-  const chatMachineUpdatingRef = useRef(chatMachineUpdating);
-  chatMachineUpdatingRef.current = chatMachineUpdating;
+  // calmly (`resolveMachineUpdatingState`, fail-closed). Read when the send
+  // fails, so the pane does not re-render on every connection change.
+  const chatMachineTargetIdRef = useRef<string | null>(null);
+  chatMachineTargetIdRef.current = chatEffectiveBinding?.kind === "remote" ? chatEffectiveBinding.targetId : null;
   // Held in a ref so the ~40 call sites below can read the pin without
   // perturbing any existing effect/callback dependency array. Declared here,
   // not returned by the hook, so `react-hooks/exhaustive-deps` still sees it
@@ -18699,7 +18697,7 @@ export function AgentChatPane({
       // A message already in its chat needs no "unsent" note: the note would
       // clear itself on sight and take the real failure's line with it.
       const unsentRecord = arrivedAnyway ? undefined : sendIdentity?.record;
-      const updatingAtSend = chatMachineUpdatingRef.current;
+      const updatingAtSend = machineUpdatingVerdictForTargetNow(chatMachineTargetIdRef.current);
       setError(notSent
         ? {
           message: updatingAtSend.updating

@@ -15,6 +15,7 @@ import {
   type PairingProofBroker,
 } from "./pairingGrants";
 import { boundedDisplayText } from "./displayText";
+import { machineUpdateDisconnectMaskMs } from "../../desktop/src/shared/machineUpdating";
 import { readBoundedBody } from "./sinkUtils";
 import { cloudflareTransientKind, logCloudflareTransient, transientUnavailableResponse } from "./cloudflareTransient";
 import { logDirectoryLifecycle, logDirectoryRefusal } from "./logging";
@@ -438,30 +439,14 @@ function parseUpdateState(value: unknown): MachineUpdateStateValue | null {
   return value === "installing" ? value : null;
 }
 
-/**
- * How long after an install is announced the row still says "installing".
- * Mirrors `machineUpdateDisconnectMaskMs` in
- * apps/desktop/src/shared/machineUpdating.ts; change both together.
- */
-function machineUpdateTtlMs(platform: string | null): number {
-  const value = platform?.trim().toLowerCase() ?? "";
-  if (value === "win32" || value === "windows" || value.startsWith("win32-")) return 180_000;
-  if (
-    value === "darwin" || value === "linux" || value === "macos"
-    || value.startsWith("darwin-") || value.startsWith("linux-")
-  ) {
-    return 90_000;
-  }
-  return 150_000;
-}
-
 /** The row's update announcement, or nulls once it no longer holds at `now`. */
 function machineUpdateRecord(row: MachineRow, now: number): Pick<MachineRecord, "updateState" | "updateTargetVersion" | "updateStateAt"> {
   const none = { updateState: null, updateTargetVersion: null, updateStateAt: null };
   const updateState = parseUpdateState(row.update_state);
   const at = row.update_state_at;
   if (!updateState || typeof at !== "number" || !Number.isFinite(at) || at <= 0) return none;
-  if (now - at >= machineUpdateTtlMs(row.platform)) return none;
+  // The same platform limit every client reads (`shared/machineUpdating.ts`).
+  if (now - at >= machineUpdateDisconnectMaskMs(row.platform)) return none;
   // Sleep announced after the install: the machine went to sleep instead.
   if (
     row.sleep_state === "asleep"
