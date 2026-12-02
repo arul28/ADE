@@ -315,11 +315,40 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // Opening a chat where the Focus grid shows (called once the board is left,
   // so it is the grid that will show): its tile is focused, and a chat with no
   // tile (it is working or finished, so it is not on the user's desk, or the
-  // grid is full) opens in the normal view instead of staying hidden.
-  const revealInFocusGrid = useCallback((sessionId: string) => {
-    if (!work.workFoldBusyLanes || !work.workFocusGrid) return;
-    if (!focusSession(sessionId)) work.setWorkFocusGrid(false);
-  }, [focusSession, work]);
+  // grid is full) opens in the normal view instead of staying hidden. That
+  // turns the grid off, as a row click always has. `waitForLists`: the chat
+  // may not be loaded yet (a select request, often taken on Work's first
+  // mount), so "no tile" is only believed for a chat Work's lists have and the
+  // sidebar has reported on; until then nothing is written and the answer is
+  // false (not decided). A row click is a listed chat and decides at once.
+  const revealInFocusGrid = useLatestCallback((sessionId: string, waitForLists: boolean): boolean => {
+    if (!work.workFoldBusyLanes || !work.workFocusGrid) return true;
+    if (focusSession(sessionId)) return true;
+    if (waitForLists) {
+      const tile = focus.tileState(sessionId);
+      if (tile === "coming" || tile === "unknown") return false;
+      const listed = work.sessionsById.has(sessionId)
+        || crossMachineSlices.some((machine) => machine.sessions.some((session) => session.id === sessionId));
+      if (!listed) return false;
+    }
+    work.setWorkFocusGrid(false);
+    return true;
+  });
+  // A select request's reveal not decided yet: tried again after each render
+  // (the lists and the grid's report land over the next commits). Dropped
+  // once decided, on a row click or a grid toggle, or once the person has
+  // moved to another chat.
+  const pendingGridRevealRef = useRef<{ sessionId: string; selected: boolean } | null>(null);
+  useEffect(() => {
+    const pending = pendingGridRevealRef.current;
+    if (!pending) return;
+    if (work.selectedSessionId === pending.sessionId) pending.selected = true;
+    else if (pending.selected) {
+      pendingGridRevealRef.current = null;
+      return;
+    }
+    if (revealInFocusGrid(pending.sessionId, true)) pendingGridRevealRef.current = null;
+  });
   const [boardHost, setBoardHost] = useState<HTMLDivElement | null>(null);
 
   const refreshWorkSessionsAfterLaneDelete = useCallback(
@@ -508,7 +537,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
          early, because multi-select is a thing you do while staying on the
          board. The toggle in the toolbar is the way back. */
       if (work.workViewMode === "board") work.setWorkViewMode("list");
-      revealInFocusGrid(id);
+      pendingGridRevealRef.current = null;
+      revealInFocusGrid(id, false);
       // Opening the row IS the acknowledgement — the "woke" marker only exists
       // to explain an unexpected return, so it goes as soon as it is seen.
       // Foreign rows are in the lookup too, so only a row that actually has a
@@ -761,7 +791,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       // Opening a chat dives out of the board and into its grid tile (or out
       // of the grid), as a row click does: otherwise it is selected and not shown.
       if (work.workViewMode === "board") work.setWorkViewMode("list");
-      revealInFocusGrid(sessionId);
+      pendingGridRevealRef.current = revealInFocusGrid(sessionId, true) ? null : { sessionId, selected: false };
       applySessionFocus(sessionId, laneHint);
       // A chat created a moment ago (a cloud agent opened from its panel, often
       // in a lane that is also new) is not in the loaded list yet. Load it,
@@ -2348,6 +2378,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             setWorkFoldBusyLanes={work.setWorkFoldBusyLanes}
             workFocusGrid={work.workFocusGrid}
             setWorkFocusGrid={(enabled: boolean) => {
+              pendingGridRevealRef.current = null;
               if (enabled) markFoundHere("grid-view");
               work.setWorkFocusGrid(enabled);
             }}
