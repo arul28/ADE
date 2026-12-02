@@ -610,6 +610,12 @@ export type BrowserTabState = {
    * (a person switching to it, an agent using it, a watcher) loads it again.
    */
   sleeping: { url: string; title: string | null; entries: Electron.NavigationEntry[]; index: number } | null;
+  /**
+   * Saved URL kept while a restored tab's initial navigation has not committed
+   * yet (for example, waiting on HTTP sign-in or after a load timeout), so
+   * quitting before commit never drops the tab from persisted state.
+   */
+  pendingRestoreUrl: string | null;
   createdAt: string;
   /** When the agent last acted on this tab; scopes "the download I just made". */
   lastActionAtMs: number | null;
@@ -2854,7 +2860,7 @@ function createBuiltInBrowserWindowService(args: {
       const activeIndex = Math.max(0, liveTabs.findIndex((tab) => tab.id === activeTabId));
       args.onStateChange({
         tabs: liveTabs.map((tab) => ({
-          url: tab.sleeping?.url ?? tab.webContents.getURL(),
+          url: tab.sleeping?.url ?? (emptyToNull(tab.webContents.getURL()) ?? tab.pendingRestoreUrl ?? ""),
           id: tab.id,
           openedBy: tab.openedBy,
           openedByChatSessionId: tab.openedByChatSessionId,
@@ -4300,6 +4306,7 @@ function createBuiltInBrowserWindowService(args: {
       const tab = tabForWebContents(wc);
       notifyTabActivity(tab);
       if (tab) {
+        tab.pendingRestoreUrl = null;
         resetTabDiagnosticCounts(tab);
         // A URL means this is a real page now, not a launchpad.
         if (tab.isLaunchpad && originOrNull(url) != null) tab.isLaunchpad = false;
@@ -4534,6 +4541,7 @@ function createBuiltInBrowserWindowService(args: {
       agentActionsInFlight: 0,
       lastUsedAtMs: Date.now(),
       sleeping: null,
+      pendingRestoreUrl: null,
       createdAt: new Date().toISOString(),
       lastActionAtMs: null,
       agentNavigationGuard: null,
@@ -6764,6 +6772,7 @@ function createBuiltInBrowserWindowService(args: {
     attachViewsToCurrentWindow();
     void noteDemoAction(tab, input, "navigate", { label: demoUrlHost(targetUrl) });
     addSentryBreadcrumb("browser", "navigate: loading", { origin: urlForBrowserLog(targetUrl) });
+    tab.pendingRestoreUrl = null;
     await loadUrlSafely(wc, targetUrl);
     if (input.openPanel) {
       requestOpenPanel({ url: targetUrl, tabId: tab.id, laneId: input.laneId, chatSessionId: input.chatSessionId });
@@ -8714,6 +8723,7 @@ function createBuiltInBrowserWindowService(args: {
       tab.openedByLaneId = entry.openedByLaneId ?? null;
       tab.groupLaneId = entry.groupLaneId ?? null;
       tab.keptByPerson = entry.keptByPerson === true;
+      tab.pendingRestoreUrl = entry.url ?? null;
       return tab;
     });
     tabs = restoredTabs;
@@ -9102,7 +9112,7 @@ async function fetchFaviconDataUrl(wc: WebContents, value: string): Promise<stri
 
 function tabStatus(tab: BrowserTabState): BuiltInBrowserTab {
   const wc = tab.webContents;
-  const url = tab.sleeping ? tab.sleeping.url : (wc.isDestroyed() ? null : emptyToNull(wc.getURL()));
+  const url = tab.sleeping ? tab.sleeping.url : (wc.isDestroyed() ? null : (emptyToNull(wc.getURL()) ?? tab.pendingRestoreUrl));
   // A launchpad tab stops being one the moment it points at a real page, even
   // if the flag has not been cleared yet (a redirect chain, a restored tab).
   const isLaunchpad = tab.isLaunchpad && (url == null || url === "about:blank");

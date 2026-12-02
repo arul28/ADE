@@ -357,12 +357,14 @@ const fakes = vi.hoisted(() => {
       debuggerInstances.push(this);
     }
   }
+  const onWebContentsCreated = vi.fn((_wc: FakeWebContents): void => undefined);
   // Replace FakeWebContents.debugger with the tracked variant.
   class TrackedFakeWebContents extends FakeWebContents {
     constructor() {
       super();
       this.debugger = new TrackedFakeDebugger();
       webContentsInstances.push(this);
+      onWebContentsCreated(this);
     }
   }
   class TrackedFakeWebContentsView extends FakeWebContentsView {
@@ -456,6 +458,7 @@ const fakes = vi.hoisted(() => {
     sessionEventHandlers,
     appGetPath,
     appIsReady,
+    onWebContentsCreated,
     dispatchWillDownload: (
       item: FakeDownloadItem,
       downloadWebContents: FakeWebContents | null = webContentsInstances[0] ?? null,
@@ -2042,6 +2045,71 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
       expect(fakes.webContentsViewInstances).toHaveLength(1);
       restoredService.dispose();
     } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a restored tab's saved URL persisted when initial load pauses on HTTP sign-in", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-browser-restore-auth-"));
+    const stateFilePath = path.join(tempDir, "browser-state.json");
+    try {
+      fakes.appIsReady.mockReturnValue(true);
+      fakes.appGetPath.mockImplementation((name: string) => (
+        name === "downloads" ? "/Users/test/Downloads" : tempDir
+      ));
+      const projectRootByWindow = new Map<number, string>();
+      const firstWin = fakeBrowserWindow();
+      projectRootByWindow.set(firstWin.id, "/Users/ade/project-alpha");
+      const firstBrowserWin = firstWin as unknown as Parameters<ReturnType<typeof createBuiltInBrowserService>["attachToWindow"]>[0];
+      const firstService = createBuiltInBrowserService({
+        stateFilePath,
+        getProjectRootForWindow: (candidate) => projectRootByWindow.get(candidate.id) ?? null,
+      });
+      await firstService.createTab({ url: "https://auth-restore.test/protected", activate: true }, firstBrowserWin);
+      await firstService.flushStorage();
+      firstService.dispose();
+
+      fakes.clearWebContentsInstances();
+      const restoredWin = fakeBrowserWindow();
+      projectRootByWindow.set(restoredWin.id, "/Users/ade/project-alpha");
+      const restoredBrowserWin = restoredWin as unknown as Parameters<ReturnType<typeof createBuiltInBrowserService>["attachToWindow"]>[0];
+      // Simulate a restored page that pauses on HTTP Basic Auth before committing a URL.
+      fakes.onWebContentsCreated.mockImplementation((wc) => {
+        wc.loadURL = vi.fn().mockImplementation((url: string) => {
+          wc.emit(
+            "login",
+            { preventDefault: vi.fn() },
+            { url },
+            { isProxy: false, scheme: "basic", host: "auth-restore.test", port: 443, realm: "Protected" },
+            vi.fn(),
+          );
+          return new Promise<void>(() => undefined);
+        });
+      });
+      const restoredService = createBuiltInBrowserService({
+        stateFilePath,
+        getProjectRootForWindow: (candidate) => projectRootByWindow.get(candidate.id) ?? null,
+      });
+      restoredService.attachToWindow(restoredBrowserWin);
+      const status = await restoredService.setBounds({
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        visible: false,
+      }, restoredBrowserWin);
+
+      expect(status.tabs.map((tab) => tab.url)).toEqual(["https://auth-restore.test/protected"]);
+      expect(status.tabs[0]?.pendingHttpAuth?.host).toBe("auth-restore.test");
+      await restoredService.flushStorage();
+      const persisted = JSON.parse(fs.readFileSync(stateFilePath, "utf8")) as {
+        collections: Record<string, { tabs: Array<{ url: string }> }>;
+      };
+      const savedUrls = Object.values(persisted.collections).flatMap((col) => col.tabs.map((t) => t.url));
+      expect(savedUrls).toEqual(["https://auth-restore.test/protected"]);
+      restoredService.dispose();
+    } finally {
+      fakes.onWebContentsCreated.mockReset();
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
