@@ -14,8 +14,8 @@
  * {@link STAGE_B_START_FREE} free, after all of stage A, the same run also
  * removes the Xcode build data of the projects in use (the next build is a
  * full one) and the chats hear what went ({@link cloudMacDriveCareNotice}).
- * One run at a time, at most one an hour, also across restarts (the last
- * report's time).
+ * One run at a time, at most one an hour (10 minutes after a run that left a
+ * cache because its tool ran), also across restarts (the last report).
  *
  * Safety, in order:
  * - Only named caches, each found where its tool keeps it; nothing else in
@@ -72,6 +72,12 @@ const WARN_STEP_MARGIN = 0.02;
 const WARN_RETRY_MS = 10 * 60_000;
 /** At most one run an hour: rebuilt caches refill, and a run that freed little must not churn. */
 export const STAGE_A_EVERY_MS = 60 * 60_000;
+/**
+ * A run that left a cache because its tool ran: the next one may come this
+ * soon. Xcode's app stays open about 70 s after each xcodebuild (measured on a
+ * NoMac Mac), so a run during builds would otherwise keep the Xcode data an hour.
+ */
+export const STAGE_A_RETRY_HELD_MS = 10 * 60_000;
 /** Xcode build data of a project unused this long goes in stage A. */
 const DERIVED_DATA_STALE_MS = 3 * 24 * 60 * 60_000;
 /** The drive's trash, on the drive, so a rename into it is one step. */
@@ -215,6 +221,19 @@ function childDirs(dir: string): string[] {
   }
 }
 
+function isEmptyDir(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** A run left a cache because one of its tool's programs ran. */
+function heldByTool(report: Pick<CloudMacDriveCareReport, "items">): boolean {
+  return report.items.some((item) => "skipped" in item && item.skipped === "in_use");
+}
+
 function realOrNull(target: string): string | null {
   try {
     return fs.realpathSync(target);
@@ -279,6 +298,8 @@ export function createCloudMacDriveCare(options: {
   const reportFile = path.join(options.adeHome, "cloud", "mac-drive-care.json");
   let running: Promise<CloudMacDriveCareReport | null> | null = null;
   let lastRunAt: number | null = null;
+  /** The last run left a cache because its tool ran. */
+  let lastRunHeld = false;
   /** How many warning steps the agents heard (in memory: a restart may say the deepest one again, once). */
   let warned = 0;
   /** The note on its way, with the step it counts as once a chat got it. */
@@ -573,7 +594,8 @@ export function createCloudMacDriveCare(options: {
             if (heldBy) break;
           }
           const real = safeTarget(target.path);
-          if (!real) continue;
+          // An empty folder (NoMac makes some ahead) has nothing to remove.
+          if (!real || isEmptyDir(real)) continue;
           const emptied = await empty(real, target.recreate);
           if (emptied !== "failed") removed += 1;
           ok = emptied === "removed" && ok;
@@ -599,14 +621,17 @@ export function createCloudMacDriveCare(options: {
       totalBytes: report.totalBytes,
       items: report.items.map(({ label: _label, ...entry }) => entry),
     });
+    lastRunHeld = heldByTool(report);
     return report;
   };
 
   /** The last run's start from its report on the drive: a restart or a stop keeps the hour. */
-  const readLastRunAt = (): number | null => {
+  const readLastRun = (): { at: number; held: boolean } | null => {
     try {
-      const at = (JSON.parse(fs.readFileSync(reportFile, "utf8")) as { at?: unknown }).at;
-      return typeof at === "number" && Number.isFinite(at) ? at : null;
+      const report = JSON.parse(fs.readFileSync(reportFile, "utf8")) as Partial<CloudMacDriveCareReport>;
+      return typeof report.at === "number" && Number.isFinite(report.at)
+        ? { at: report.at, held: Array.isArray(report.items) && heldByTool(report as CloudMacDriveCareReport) }
+        : null;
     } catch {
       return null;
     }
@@ -629,8 +654,12 @@ export function createCloudMacDriveCare(options: {
         if (space) warnIfLower(space);
         // A setup may be installing into these caches right now.
         if (running || reasons.includes("setup") || reasons.includes("lane_setup")) return null;
-        lastRunAt ??= readLastRunAt();
-        if (lastRunAt != null && now() - lastRunAt < STAGE_A_EVERY_MS) return null;
+        if (lastRunAt == null) {
+          const last = readLastRun();
+          lastRunAt = last?.at ?? null;
+          lastRunHeld = last?.held ?? false;
+        }
+        if (lastRunAt != null && now() - lastRunAt < (lastRunHeld ? STAGE_A_RETRY_HELD_MS : STAGE_A_EVERY_MS)) return null;
         if (!space || space.freeBytes / space.totalBytes >= STAGE_A_START_FREE) return null;
         return runOnce();
       } catch (error) {
