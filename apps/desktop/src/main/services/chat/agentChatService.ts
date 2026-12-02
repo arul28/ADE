@@ -7197,6 +7197,8 @@ const RECENT_TRANSCRIPT_MAX_BYTES = 4 * 1024 * 1024;
 /** How many 2 MB history pages back a reaction on an older CTO reply looks for it (64 MB). */
 const REACTION_LOOKUP_MAX_PAGES = 32;
 const MAX_SESSION_MAP_ENTRIES = 200;
+/** The turn-wide mark of a Codex stall probe, for answer text streamed without an item id. */
+const CODEX_LIVE_TEXT_ANY_ITEM = "*";
 const CODEX_GOAL_BUDGET_CLEAR_RETRY_BACKOFF_MS = 30_000;
 
 /** Codex refusing a thread because it is archived ("session … is archived. Run `codex unarchive …`"). */
@@ -49237,8 +49239,9 @@ export function createAgentChatService(args: {
 
   /**
    * Items the live stream already delivered, kept beside the reconciled
-   * signatures (a `live:` key never collides with a JSON signature). One key
-   * per item: its completion replaces its start.
+   * signatures (a `live:` key never collides with a JSON signature), so they
+   * share the turn's cap and are dropped with it. One key per item: its
+   * completion replaces its start.
    */
   function rememberLiveCodexItem(runtime: CodexRuntime, turnId: string, itemId: string, eventKind: "started" | "completed"): void {
     if (eventKind === "completed") {
@@ -49248,13 +49251,33 @@ export function createAgentChatService(args: {
   }
 
   /**
+   * Answer text the live stream showed for an item (or, with no item id, for
+   * the turn). An answer's prose comes only in its deltas, never on its item
+   * events, so its completion alone does not prove the text was shown.
+   */
+  function rememberLiveCodexText(runtime: CodexRuntime, turnId: string, itemId: string | undefined): void {
+    const key = `live:text:${itemId ?? CODEX_LIVE_TEXT_ANY_ITEM}`;
+    if (!hasReconciledItemSignature(runtime, turnId, key)) rememberReconciledItemSignature(runtime, turnId, key);
+  }
+
+  /**
    * A stall probe's item that the live stream already showed in the same
    * state. Replaying it is not progress: it would hold the quiet card off for
-   * another full budget while the provider is still silent.
+   * another full budget while the provider is still silent, and an answer
+   * replayed whole shows its paragraph twice. An answer whose text never
+   * arrived live is not "seen": the probe then restores it.
    */
-  function wasCodexItemSeenLive(runtime: CodexRuntime, turnId: string, itemId: string, inProgress: boolean): boolean {
+  function wasCodexItemSeenLive(runtime: CodexRuntime, turnId: string, item: Record<string, unknown>, itemId: string): boolean {
+    if (
+      stringOrNull(item.type) === "agentMessage"
+      && !hasReconciledItemSignature(runtime, turnId, `live:text:${itemId}`)
+      && !hasReconciledItemSignature(runtime, turnId, `live:text:${CODEX_LIVE_TEXT_ANY_ITEM}`)
+    ) {
+      return false;
+    }
     if (hasReconciledItemSignature(runtime, turnId, `live:completed:${itemId}`)) return true;
-    return inProgress && hasReconciledItemSignature(runtime, turnId, `live:started:${itemId}`);
+    return isCodexReconciledItemInProgress(item.status)
+      && hasReconciledItemSignature(runtime, turnId, `live:started:${itemId}`);
   }
 
   function emitCodexReconciledItem(
@@ -49266,7 +49289,7 @@ export function createAgentChatService(args: {
   ): boolean {
     if (!isCodexReconciledItemUseful(item)) return false;
     const itemId = stringOrNull(item.id) ?? `reconciled:${turnId}:${itemIndex}`;
-    if (wasCodexItemSeenLive(runtime, turnId, itemId, isCodexReconciledItemInProgress(item.status))) return false;
+    if (wasCodexItemSeenLive(runtime, turnId, item, itemId)) return false;
     const signature = codexReconciledItemSignature(item, itemId);
     if (hasReconciledItemSignature(runtime, turnId, signature)) return false;
     const itemType = stringOrNull(item.type) ?? "";
@@ -50180,6 +50203,7 @@ export function createAgentChatService(args: {
       if (!normalizedDelta?.length) {
         return;
       }
+      if (emitTurnId) rememberLiveCodexText(runtime, emitTurnId, itemId);
       const phase = itemId ? runtime.agentMessagePhaseByItemId.get(itemId) : undefined;
       emitChatEvent(managed, {
         type: "text",
