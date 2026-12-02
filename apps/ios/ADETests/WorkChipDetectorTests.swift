@@ -415,8 +415,7 @@ final class WorkChipMessageRenderingTests: XCTestCase {
   func testAttributedMessageReplacesTokensWithLabelsAndKeepsProse() {
     let rendered = workChipAttributedMessage(
       "look at @lane:abc123de now",
-      chipForeground: .white,
-      chipBackground: .clear
+      chipForeground: .white
     )
     XCTAssertEqual(String(rendered.characters), "look at ◫ Lane abc123de now")
   }
@@ -426,8 +425,7 @@ final class WorkChipMessageRenderingTests: XCTestCase {
     // renders real prompts, and real prompts have paragraphs.
     let rendered = workChipAttributedMessage(
       "first line\n\nsecond @chat:abc line",
-      chipForeground: .white,
-      chipBackground: .clear
+      chipForeground: .white
     )
     XCTAssertEqual(String(rendered.characters), "first line\n\nsecond 💬 Chat abc line")
   }
@@ -435,8 +433,7 @@ final class WorkChipMessageRenderingTests: XCTestCase {
   func testPlainMessageIsUnchanged() {
     let rendered = workChipAttributedMessage(
       "no chips here at all",
-      chipForeground: .white,
-      chipBackground: .clear
+      chipForeground: .white
     )
     XCTAssertEqual(String(rendered.characters), "no chips here at all")
   }
@@ -444,8 +441,7 @@ final class WorkChipMessageRenderingTests: XCTestCase {
   func testChipRunCarriesItsLinkAndPlainProseDoesNot() {
     let rendered = workChipAttributedMessage(
       "see https://example.com/x ok",
-      chipForeground: .white,
-      chipBackground: .clear
+      chipForeground: .white
     )
     let links = rendered.runs.compactMap(\.link?.absoluteString)
     XCTAssertEqual(links, ["https://example.com/x"])
