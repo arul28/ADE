@@ -1,7 +1,7 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
-import type { CtoHomeMachineRecord, CtoHomePull } from "../shared/ctoHomeMachine";
+import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import type {
   AgentChatFallbackChainView,
   AgentChatGetFallbackChainArgs,
@@ -8167,9 +8167,9 @@ const adeBridge = {
       return () => ipcRenderer.removeListener(IPC.captureGestureFailed, listener);
     },
   },
-  // The quick prompt (`shared/quickPrompt.ts`): this computer's key, so no pin.
-  // The host half is the project window sending for the box; every machine
-  // call it makes carries the CTO home's own pin (`QuickPromptHost.tsx`).
+  // The quick prompt (`shared/quickPrompt.ts`): this computer's key and its
+  // pop-up window, so no pin. The pop-up's own machine calls are the Work
+  // box's, with the pins they always take.
   quickPrompt: {
     getStatus: async (): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
       ipcRenderer.invoke(IPC.quickPromptGetStatus),
@@ -8191,15 +8191,37 @@ const adeBridge = {
       ipcRenderer.on(IPC.quickPromptCheckPressed, listener);
       return () => ipcRenderer.removeListener(IPC.quickPromptCheckPressed, listener);
     },
-    onHostRequest: (cb: (request: import("../shared/quickPrompt").QuickPromptHostRequest) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, request: import("../shared/quickPrompt").QuickPromptHostRequest) => cb(request);
-      ipcRenderer.on(IPC.quickPromptHostRequest, listener);
-      return () => ipcRenderer.removeListener(IPC.quickPromptHostRequest, listener);
+    // A project window: a chat or route the pop-up hands it. A chat carries
+    // its own pin (`QuickPromptOpenInMain.pin`), and the open keeps it.
+    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInMain) => cb(open);
+      ipcRenderer.on(IPC.quickPromptOpenInWindow, listener);
+      return () => ipcRenderer.removeListener(IPC.quickPromptOpenInWindow, listener);
     },
-    answerHost: async (
-      requestId: string,
-      answer: import("../shared/quickPrompt").QuickPromptHostAnswer,
-    ): Promise<{ accepted: boolean }> => ipcRenderer.invoke(IPC.quickPromptHostAnswer, { requestId, answer }),
+    // The pop-up window's own half. Main answers these only from the pop-up.
+    popup: {
+      onShow: (cb: (show: import("../shared/quickPrompt").QuickPromptShow) => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, show: import("../shared/quickPrompt").QuickPromptShow) => cb(show);
+        ipcRenderer.on(IPC.quickPromptPopupShow, listener);
+        // Main sends a show only to a page that listens: a dev page imports
+        // its modules after its load event, so loading is not listening.
+        ipcRenderer.send(IPC.quickPromptPopupListening);
+        return () => ipcRenderer.removeListener(IPC.quickPromptPopupShow, listener);
+      },
+      onHidden: (cb: () => void) => {
+        const listener = () => cb();
+        ipcRenderer.on(IPC.quickPromptPopupHidden, listener);
+        return () => ipcRenderer.removeListener(IPC.quickPromptPopupHidden, listener);
+      },
+      ready: (ready: import("../shared/quickPrompt").QuickPromptReady): void => ipcRenderer.send(IPC.quickPromptPopupReady, ready),
+      hide: (reason: import("../shared/quickPrompt").QuickPromptPopupHideReason): void =>
+        ipcRenderer.send(IPC.quickPromptPopupHide, reason),
+      setBusy: (busy: boolean): void => ipcRenderer.send(IPC.quickPromptPopupBusy, busy),
+      hold: (on: boolean): void => ipcRenderer.send(IPC.quickPromptPopupHold, on),
+      setPointerThrough: (through: boolean): void => ipcRenderer.send(IPC.quickPromptPopupPointer, through),
+      openInMain: async (target: import("../shared/quickPrompt").QuickPromptOpenInMain): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke(IPC.quickPromptPopupOpenInMain, target),
+    },
   },
   usage: {
     // `pin` reads that machine's usage (a Settings page for another machine);
@@ -16235,7 +16257,7 @@ const adeBridge = {
      * The CTO's home record, read by the machine that holds the checkout
      * (pass the checkout's pin): it proves the repository's addresses itself.
      */
-    getHomeMachine: async (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; pulled?: CtoHomePull }> =>
+    getHomeMachine: async (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> =>
       callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "getHomeMachine", { args: { syncFirst: args?.syncFirst === true } }, async () => ({ available: false, value: null })),
     setHomeMachine: async (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null): Promise<{ synced: boolean }> =>
       callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "setHomeMachine", { args: { record: args.record } }, async () => ({ synced: false })),

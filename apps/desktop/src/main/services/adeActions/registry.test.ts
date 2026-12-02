@@ -66,35 +66,6 @@ describe("work_tools runtime action domain", () => {
 });
 
 
-// A quick prompt send pulls from the account before it reads the CTO's home.
-// Signed out there is no account to ask, so the send uses this machine's
-// record (as the CTO page does); signed in, a pull that did not finish is a
-// failed read, so the send refuses rather than go on a stale copy.
-describe("cto_state.getHomeMachine pulling first", () => {
-  it.each<[string, boolean, string, string]>([
-    ["signed out (the store answers unavailable): no account to ask", false, "unavailable", "no-account"],
-    ["signed in, the pull failed", true, "failed", "failed"],
-    ["signed in, the pull could not run", true, "unavailable", "failed"],
-    ["signed in, the pull worked", true, "ready", "ready"],
-  ])("%s", async (_name, signedIn, syncStatus, pulled) => {
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cto-home-pull-"));
-    try {
-      fs.mkdirSync(path.join(projectRoot, ".git"));
-      fs.writeFileSync(path.join(projectRoot, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n');
-      const services = getAdeActionDomainServices({
-        projectRoot,
-        ctoStateService: {},
-        accountSettingsStore: { sync: async () => syncStatus, get: () => null },
-        accountAuthService: { getStatus: () => ({ signedIn, userId: signedIn ? "user_owner" : null }) },
-      } as never);
-      const cto = services.cto_state as Record<string, (...args: unknown[]) => Promise<unknown>>;
-      await expect(cto.getHomeMachine!({ syncFirst: true })).resolves.toMatchObject({ available: true, pulled });
-    } finally {
-      fs.rmSync(projectRoot, { recursive: true, force: true });
-    }
-  });
-});
-
 describe("the automation action lookup", () => {
   it("an automation's action list hides every verb it would refuse", () => {
     const lookup = createAutomationAdeActionLookup(() => ({}));

@@ -183,6 +183,8 @@ export type OpenLaunchedDraftSessionInput = BackgroundLaunchNotice & {
   jobId?: string;
   firstMessage?: PreparedDraftLaunch;
   composerHandoff?: ComposerHandoff | null;
+  /** The pin the chat was started on, when the caller knows it (`onDraftLaunched`). */
+  pin?: OpenProjectBinding | null;
 };
 
 export type RendererOwnedLaunchDeps = {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { CircleNotch } from "@phosphor-icons/react";
 import type {
@@ -45,6 +45,10 @@ type WorkStartSurfaceProps = {
   initialModelId?: string | null;
   onInitialLinearIssueContextConsumed?: () => void;
   suppressDraftLaunchNavigation?: boolean;
+  /** The quick prompt pop-up: a chat this draft started is handed here instead of opening (`AgentChatPane`). */
+  onDraftLaunched?: ComponentProps<typeof AgentChatPane>["onDraftLaunched"];
+  /** The quick prompt pop-up: the box and its launch shelf only, chats only (no Shell). */
+  popupDraftLayout?: boolean;
 };
 
 export function WorkStartSurface({
@@ -65,6 +69,8 @@ export function WorkStartSurface({
   initialModelId = null,
   onInitialLinearIssueContextConsumed,
   suppressDraftLaunchNavigation = false,
+  onDraftLaunched,
+  popupDraftLayout = false,
 }: WorkStartSurfaceProps) {
   const globallySelectedLaneId = useAppStore((s) => s.selectedLaneId);
   const projectBinding = useAppStore((s) => s.projectBinding);
@@ -220,6 +226,8 @@ export function WorkStartSurface({
           draftContextTargetId={draftContextTargetId}
           embeddedWorkLayout
           suppressDraftLaunchNavigation={suppressDraftLaunchNavigation}
+          onDraftLaunched={onDraftLaunched}
+          popupDraftLayout={popupDraftLayout}
           workDraftKind={draftKind}
           initialLinearIssueContext={initialLinearIssueContext}
           initialLinearIssueContextSource={initialLinearIssueContextSource}
@@ -230,7 +238,7 @@ export function WorkStartSurface({
           onShowChatDraft={onShowChatDraft}
           onImportedSession={onImportedSession}
           onOpenExistingImportedSession={onOpenExistingImportedSession}
-          onOpenShellSession={launchShell}
+          onOpenShellSession={popupDraftLayout ? undefined : launchShell}
           availableLanes={lanes}
           onLaneChange={setLaneAndSync}
           initialDraftMachineId={draftMachineId}

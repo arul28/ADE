@@ -1,167 +1,208 @@
-import { app, BrowserWindow, type BrowserWindowConstructorOptions } from "electron";
+import { app, BrowserWindow, type BrowserWindowConstructorOptions, type WebPreferences } from "electron";
 import { BRAND } from "../../../shared/brand";
-import { setPtyDataSubscriptionsForSender } from "../pty/ptyDataSubscriptions";
-import type { QuickPromptBoxEvents, QuickPromptBoxHandle, QuickPromptBounds } from "./quickPromptWindowController";
-import { QUICK_PROMPT_BOX_WIDTH } from "../../../shared/quickPrompt";
-import { ADE_WINDOW_BACKGROUND_COLOR } from "../../windowAppearance";
+import type { QuickPromptBounds, QuickPromptPopupEvents, QuickPromptPopupHandle } from "./quickPromptWindowController";
 
 /**
- * The quick prompt's floating window. Never a project window
- * (`projectWindows.ts`): main never picks it to show, focus or target, and
- * leaves it out of `adeWindows()`, the last-focused window and broadcasts. It
- * gets no terminal output.
+ * The quick prompt's pop-up window: a real DAEX window (the app's preload and
+ * page, with a window session main binds to one project) that shows only the
+ * Work new-chat box. Never a project window (`projectWindows.ts`): main never
+ * picks it to show, focus or send to, and leaves it out of `adeWindows()`,
+ * the window the person used last, the foreground project and the quit
+ * prompt. It hears main's broadcasts (a sign-out drops its account caches
+ * too) but no terminal output.
  */
 const quickPromptWindows = new WeakSet<BrowserWindow>();
+
+export function markQuickPromptWindow(win: BrowserWindow): void {
+  quickPromptWindows.add(win);
+}
 
 export function isQuickPromptWindow(win: BrowserWindow): boolean {
   return quickPromptWindows.has(win);
 }
 
-type Logger = {
-  info: (event: string, fields?: Record<string, unknown>) => void;
-  warn: (event: string, fields?: Record<string, unknown>) => void;
-};
-
 /**
  * Everything that differs by platform, in one place.
  *
  * - macOS: a non-activating panel over every Space, full-screen ones too, so
- *   the app in use stays the active app. If the panel activates DAEX anyway
- *   (another DAEX window has the keyboard after the box hides), DAEX hides
- *   itself so focus returns to the app the person was in, but only for a hide
- *   that may return focus (`returnFocus`: Escape, the key again, the "Sent"
- *   row's timeout) and only when DAEX was not in front at the press. A click
- *   into a DAEX window, "Open in DAEX" and a closing box never hide DAEX.
+ *   the app in use stays the active app while the panel has the keyboard.
  *   `skipTransformProcessType` keeps the Dock icon steady.
  * - Windows: a tool window (no taskbar button, not in Alt+Tab). Windows lets
  *   the app that received a registered hotkey take the foreground.
- * - Linux (X11): a plain always-on-top window.
+ * - Linux: not offered (`quickPromptSupport`).
+ *
+ * See-through and frameless: the box draws its own surface and shadow; the
+ * rest of the window lets clicks through (`setPointerThrough`) and is there so
+ * the box's menus open fully inside it.
  */
-function quickPromptWindowPlatform(platform: NodeJS.Platform) {
-  if (platform === "darwin") {
-    return {
-      options: { type: "panel", hiddenInMissionControl: true } satisfies Partial<BrowserWindowConstructorOptions>,
-      afterCreate(win: BrowserWindow): void {
-        win.setAlwaysOnTop(true, "floating");
-        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      },
-      afterHide(context: { daexWasActive: boolean; returnFocus: boolean }): void {
-        if (!context.returnFocus || context.daexWasActive) return;
-        setTimeout(() => {
-          const focused = BrowserWindow.getFocusedWindow();
-          if (focused && !isQuickPromptWindow(focused)) app.hide();
-        }, 0);
-      },
-    };
-  }
-  if (platform === "win32") {
-    return {
-      options: { type: "toolbar" } satisfies Partial<BrowserWindowConstructorOptions>,
-      afterCreate(win: BrowserWindow): void {
-        win.setAlwaysOnTop(true, "floating");
-      },
-      afterHide(): void {},
-    };
-  }
+export function quickPromptPopupWindowOptions(platform: NodeJS.Platform): BrowserWindowConstructorOptions {
   return {
-    options: {} satisfies Partial<BrowserWindowConstructorOptions>,
-    afterCreate(win: BrowserWindow): void {
-      win.setAlwaysOnTop(true);
-    },
-    afterHide(): void {},
-  };
-}
-
-export function createQuickPromptBoxWindow(args: {
-  preloadPath: string;
-  url: string;
-  height: number;
-  logger: Logger;
-  events: QuickPromptBoxEvents;
-}): QuickPromptBoxHandle {
-  const platform = quickPromptWindowPlatform(process.platform);
-  const win = new BrowserWindow({
-    width: QUICK_PROMPT_BOX_WIDTH,
-    height: args.height,
-    useContentSize: true,
     show: false,
     frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    hasShadow: false,
     resizable: false,
-    movable: true,
+    movable: false,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    hasShadow: true,
     title: `${BRAND.NAME} quick prompt`,
-    backgroundColor: ADE_WINDOW_BACKGROUND_COLOR,
-    ...platform.options,
+    ...(platform === "darwin" ? { type: "panel", hiddenInMissionControl: true } : {}),
+    ...(platform === "win32" ? { type: "toolbar" } : {}),
+  };
+}
+
+export type QuickPromptPopupWindowHandle = QuickPromptPopupHandle & {
+  readonly window: BrowserWindow;
+  /** Clicks pass through the window (the pointer is over its empty part). */
+  setPointerThrough(through: boolean): void;
+};
+
+/**
+ * Makes the pop-up window and loads its page; it shows only when the
+ * controller says so. `projectWindows` names the windows a hidden DAEX keeps
+ * hidden while the pop-up is up (macOS, below).
+ */
+export function createQuickPromptPopupWindow(args: {
+  platform: NodeJS.Platform;
+  url: string;
+  webPreferences: WebPreferences;
+  projectWindows: () => BrowserWindow[];
+  events: QuickPromptPopupEvents;
+  log: (event: string, fields: Record<string, unknown>) => void;
+  /** Main's own decoration for a DAEX page (the text field context menu). */
+  decorate?: (win: BrowserWindow) => void;
+}): QuickPromptPopupWindowHandle {
+  const { platform, events, log } = args;
+  const mac = platform === "darwin";
+  const win = new BrowserWindow({
+    ...quickPromptPopupWindowOptions(platform),
     webPreferences: {
-      preload: args.preloadPath,
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
+      ...args.webPreferences,
+      // It shows nothing but the box: no built-in browser, no web view.
       webviewTag: false,
-      spellcheck: true,
+      // A hidden pop-up finishes a launch it started at full speed.
+      backgroundThrottling: false,
     },
   });
-  quickPromptWindows.add(win);
-  const webContentsId = win.webContents.id;
-  // A window that never shows a terminal asks for no terminal output.
-  setPtyDataSubscriptionsForSender(win.webContents, new Set());
-  platform.afterCreate(win);
+  markQuickPromptWindow(win);
+  win.setAlwaysOnTop(true, "floating");
+  if (mac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  win.setMenuBarVisibility(false);
+  args.decorate?.(win);
 
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const webContentsId = win.webContents.id;
+  // Its own page only: any other navigation, window or web view is refused.
+  const ownPage = args.url.split("#")[0];
   win.webContents.on("will-navigate", (event, url) => {
-    if (url !== args.url) event.preventDefault();
+    if (url.split("#")[0] === ownPage) return;
+    event.preventDefault();
+    log("quick_prompt.popup_navigation_refused", {});
   });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  win.once("ready-to-show", () => args.events.onReady());
-  win.on("blur", () => args.events.onBlur());
-  win.on("show", () => args.events.onShown());
-  win.on("closed", () => args.events.onGone());
+  win.on("blur", () => events.onBlur());
+  let gone = false;
+  const onGone = (): void => {
+    if (gone) return;
+    gone = true;
+    events.onGone();
+  };
   win.webContents.on("render-process-gone", (_event, details) => {
-    args.logger.warn("quick_prompt.box_renderer_gone", { reason: details.reason, exitCode: details.exitCode });
-    if (!win.isDestroyed()) win.destroy();
-    args.events.onGone();
-  });
-  win.webContents.once("did-finish-load", () => {
-    // The box's own renderer process, so its memory can be read from outside.
-    args.logger.info("quick_prompt.box_created", { rendererPid: win.webContents.getOSProcessId() });
-  });
-  win.loadURL(args.url).catch((error: unknown) => {
-    args.logger.warn("quick_prompt.box_load_failed", { error: error instanceof Error ? error.message : String(error) });
+    log("quick_prompt.popup_renderer_gone", { reason: details.reason });
+    onGone();
     if (!win.isDestroyed()) win.destroy();
   });
 
   let daexWasActive = false;
+  let ignoringMouse = false;
+  /**
+   * macOS, DAEX hidden (⌘H) at the press: ordering any DAEX window in unhides
+   * the whole app, so every project window would come back with the pop-up.
+   * They are ordered out first and come back when the person brings DAEX
+   * forward (`activate`, `did-become-active`) or opens something in it. DAEX
+   * is never hidden again by the pop-up (`app.hide` would also hide windows
+   * the person brought up meanwhile).
+   */
+  let keptHidden: BrowserWindow[] = [];
+  const restoreKeptHidden = (): void => {
+    const windows = keptHidden;
+    keptHidden = [];
+    for (const other of windows) if (!other.isDestroyed()) other.showInactive();
+  };
+  const onActivate = (): void => {
+    if (keptHidden.length > 0 && !win.isDestroyed() && !win.isVisible()) restoreKeptHidden();
+  };
+  if (mac) {
+    app.on("activate", onActivate);
+    app.on("did-become-active", onActivate);
+  }
+  win.once("closed", () => {
+    if (mac) {
+      app.removeListener("activate", onActivate);
+      app.removeListener("did-become-active", onActivate);
+      restoreKeptHidden();
+    }
+    onGone();
+  });
+
+  void win.loadURL(args.url).catch((error: unknown) => {
+    log("quick_prompt.popup_load_failed", { error: error instanceof Error ? error.message : String(error) });
+  });
+
   return {
+    window: win,
     webContentsId,
-    isDestroyed: () => win.isDestroyed(),
+    isDestroyed: () => win.isDestroyed() || win.webContents.isDestroyed(),
+    send(channel: string, payload?: unknown): void {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+      win.webContents.send(channel, payload);
+    },
     show(bounds: QuickPromptBounds): void {
       if (win.isDestroyed()) return;
       const focused = BrowserWindow.getFocusedWindow();
       daexWasActive = Boolean(focused && focused !== win);
+      const appHidden = mac && typeof app.isHidden === "function" && app.isHidden();
+      if (appHidden) {
+        keptHidden = args.projectWindows().filter((other) => !other.isDestroyed() && !other.isMinimized());
+        for (const other of keptHidden) other.hide();
+      }
       // Placed while hidden, so a move between displays of different scale
       // never draws at the wrong size.
       win.setBounds(bounds);
-      win.show();
-      win.focus();
+      if (mac) {
+        // A non-activating panel: it takes the keyboard and DAEX does not
+        // become the active app, so no other DAEX window comes forward.
+        win.showInactive();
+        win.focus();
+      } else {
+        win.show();
+        win.focus();
+      }
       win.webContents.focus();
+      log("quick_prompt.popup_window_shown", { daexWasActive, appHidden, keptHidden: keptHidden.length });
     },
-    hide(options): void {
+    hide(options: { opening: boolean }): void {
       if (win.isDestroyed()) return;
+      if (ignoringMouse) {
+        win.setIgnoreMouseEvents(false);
+        ignoringMouse = false;
+      }
       win.hide();
-      platform.afterHide({ daexWasActive, returnFocus: options.returnFocus });
-    },
-    resize(height: number): void {
-      if (win.isDestroyed()) return;
-      const [width] = win.getContentSize();
-      win.setContentSize(width ?? QUICK_PROMPT_BOX_WIDTH, height);
+      // Something opens in a project window: the windows a hidden DAEX kept
+      // off screen come back with it.
+      if (options.opening) restoreKeptHidden();
     },
     destroy(): void {
       if (!win.isDestroyed()) win.destroy();
+    },
+    setPointerThrough(through: boolean): void {
+      if (win.isDestroyed() || through === ignoringMouse) return;
+      ignoringMouse = through;
+      win.setIgnoreMouseEvents(through, { forward: true });
     },
   };
 }

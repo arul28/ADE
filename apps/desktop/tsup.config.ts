@@ -44,8 +44,7 @@ export default defineConfig({
     "main/packagedRuntimeSmoke": "src/main/packagedRuntimeSmoke.ts",
     "preload/preload": "src/preload/preload.ts",
     "preload/browserMedia": "src/preload/browserMedia.ts",
-    "preload/startupRecovery": "src/preload/startupRecoveryPreload.ts",
-    "preload/quickPrompt": "src/preload/quickPromptPreload.ts"
+    "preload/startupRecovery": "src/preload/startupRecoveryPreload.ts"
   },
   format: ["cjs"],
   platform: "node",

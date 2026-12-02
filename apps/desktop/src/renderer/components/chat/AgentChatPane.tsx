@@ -563,7 +563,7 @@ import { WorkActivityModule } from "../usage/ActivityModule";
 import { SceneFrost } from "../../scene/SceneFrost";
 import { branchNameFromRef } from "../prs/shared/laneBranchTargets";
 import { cursorCloudAgentWebUrl, cursorCloudErrorMessage, resolveCursorCloudPrCreateFields, pushAutoCreatedLaneOriginForCursorCloud, ensureExistingLaneOriginReadyForCursorCloud } from "../../lib/cursorCloudUtils";
-import { isNoActiveTurnToSteerError, isTurnAlreadyActiveError, stripElectronErrorWrapper } from "../../../shared/codedError";
+import { stripElectronErrorWrapper } from "../../../shared/codedError";
 import {
   crossMachineSendsElsewhere,
   normalizeGitRemoteIdentity,
@@ -4332,6 +4332,14 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isTurnAlreadyActiveError(error: unknown): boolean {
+  return /turn is already active|already active/i.test(errorMessage(error));
+}
+
+function isNoActiveTurnToSteerError(error: unknown): boolean {
+  return /no active turn to steer/i.test(errorMessage(error));
+}
+
 function isCodexGoalSlashInput(value: string): boolean {
   return /^\/goal(?:\s|$)/i.test(value.trim());
 }
@@ -4555,6 +4563,8 @@ export function AgentChatPane({
   presentation,
   embeddedWorkLayout = false,
   suppressDraftLaunchNavigation = false,
+  onDraftLaunched,
+  popupDraftLayout = false,
   layoutVariant = "standard",
   isTileActive = true,
   isTileVisible = isTileActive,
@@ -4644,6 +4654,17 @@ export function AgentChatPane({
   embeddedWorkLayout?: boolean;
   /** Embedded Lanes work pane owns selection in place; don't route after draft launch. */
   suppressDraftLaunchNavigation?: boolean;
+  /**
+   * A host that is not the Work tab (the quick prompt pop-up): a chat this
+   * draft started is handed here instead of opening, with the pin it was
+   * started on when the launch knows it.
+   */
+  onDraftLaunched?: (launch: { laneId: string; laneName: string; sessionId: string; pin: OpenProjectBinding | null }) => void;
+  /**
+   * The quick prompt pop-up's draft: the box and its launch shelf only, at
+   * the top (no wordmark, no activity panel).
+   */
+  popupDraftLayout?: boolean;
   layoutVariant?: "standard" | "grid-tile";
   isTileActive?: boolean;
   /** Visible grid tiles hydrate transcripts even when they are not the focused tile. */
@@ -14217,6 +14238,11 @@ export function AgentChatPane({
     if (launch.jobId) {
       dismissDraftLaunchJob(launch.jobId);
     }
+    if (onDraftLaunched && launch.draftKind === "chat") {
+      // The host shows the chat started and opens it elsewhere on request.
+      onDraftLaunched({ laneId: launch.laneId, laneName: launch.laneName, sessionId: launch.sessionId, pin: launch.pin ?? null });
+      return;
+    }
     if (launch.draftKind === "chat" && launch.firstMessage) {
       // The chat exists and its prompt is sent, but the new pane has nothing
       // to show until history loads: hand it the prompt as its first bubble,
@@ -14285,6 +14311,7 @@ export function AgentChatPane({
     dismissDraftLaunchJob,
     embeddedWorkLayout,
     navigate,
+    onDraftLaunched,
     projectRoot,
     setLaneWorkViewState,
     setWorkViewState,
@@ -15383,7 +15410,7 @@ export function AgentChatPane({
     // A chat opens its thread now, so the composer can clear with it.
     if (kind !== "cli") clearDraftLaunchComposer(snapshot);
     if (opensNow) {
-      openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat" });
+      openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat", pin: launchBinding });
     }
     if (cloud) return true;
     // A runtime that predates brain-owned launches rejects the action; that one
@@ -24097,16 +24124,16 @@ export function AgentChatPane({
                     className="flex min-w-0 min-h-0 flex-1 basis-0 flex-col overflow-hidden"
                   >
                     <div className={cn(
-                      "flex min-h-0 flex-1 items-center justify-center overflow-hidden",
+                      "flex min-h-0 flex-1 justify-center overflow-hidden",
                       // Optical lift: 100px keeps the stack slightly below the
                       // old 136px rest, so the prompt and usage sit a little lower.
-                      appPanelOpen ? "px-3" : "px-6 pb-[100px]",
+                      popupDraftLayout ? "items-start px-6 pt-4" : appPanelOpen ? "items-center px-3" : "items-center px-6 pb-[100px]",
                     )}>
                       <div className={cn(
                         "flex max-h-full w-full flex-col items-center gap-3 text-center",
                         appPanelOpen ? null : "max-w-[680px]",
                       )}>
-                        <motion.div
+                        {popupDraftLayout ? null : <motion.div
                           data-draft-depart="fade"
                           className={cn(
                             // The logo is the only flexible row: in a short window it absorbs the
@@ -24122,7 +24149,7 @@ export function AgentChatPane({
                             alt={BRAND.NAME}
                             className="relative z-10 h-full w-full object-contain"
                           />}
-                        </motion.div>
+                        </motion.div>}
 
                         {/* Inline composer for empty state (only when sim drawer closed) */}
                         {!appPanelOpen ? (
@@ -24354,7 +24381,7 @@ export function AgentChatPane({
                           </motion.div>
                         ) : null}
 
-                        {isWorkDraftComposer && !appPanelOpen ? (
+                        {isWorkDraftComposer && !appPanelOpen && !popupDraftLayout ? (
                           <motion.div
                             className="flex w-full shrink-0 justify-center"
                             initial={{ opacity: 0, y: 8 }}

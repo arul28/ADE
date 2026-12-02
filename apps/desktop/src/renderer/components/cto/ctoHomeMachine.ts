@@ -33,10 +33,8 @@ import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff"
 import type { OpenProjectBinding } from "../../../shared/types";
 import {
   CTO_HOME_SETTING_KEY,
-  ctoHomePullOutcome,
   isCtoHomeMachineRecord,
   type CtoHomeMachineRecord,
-  type CtoHomePull,
 } from "../../../shared/ctoHomeMachine";
 
 export { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord };
@@ -120,15 +118,13 @@ export function writeLocalCtoHome(localKey: string | null, record: CtoHomeMachin
 /**
  * Read the account's choice. `null` value means "the account has none";
  * `available: false` means the store could not be asked (signed out, no brain,
- * no origin), and the caller should fall back to the local copy. `failed`
- * marks a read that was tried and broke (the call threw, or the store
- * refused), as opposed to one with no account to ask.
+ * no origin), and the caller should fall back to the local copy.
  */
 export async function readAccountCtoHome(
   accountScope: string | null,
   pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
-): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; failed?: true; pulled?: CtoHomePull }> {
+): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> {
   if (!accountScope) return { available: false, value: null };
   const cto = typeof window === "undefined" ? null : window.ade?.cto;
   // The machine that holds the checkout reads it: it proves the repository's
@@ -140,7 +136,7 @@ export async function readAccountCtoHome(
     try {
       return await cto.getHomeMachine({ syncFirst: options?.syncFirst === true }, pin);
     } catch {
-      return { available: false, value: null, failed: true };
+      return { available: false, value: null };
     }
   }
   // A client without that call (the hosted web client), or a pin the account
@@ -148,17 +144,12 @@ export async function readAccountCtoHome(
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
   if (!api?.get) return { available: false, value: null };
   try {
-    const sync = options?.syncFirst && api.sync ? await api.sync().catch(() => null) : undefined;
+    if (options?.syncFirst && api.sync) await api.sync().catch(() => null);
     const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
-    if (!result.ok) return { available: false, value: null, failed: true };
-    const value = isCtoHomeMachineRecord(result.value) ? result.value : null;
-    if (sync === undefined) return { available: true, value };
-    // This path serves tabs the account answers (DAEX Cloud) and the hosted
-    // web client: both need a signed-in account, so a pull that did not reach
-    // "ready" failed (`{ ok: true, value: "failed" }` is a failed pull too).
-    return { available: true, value, pulled: ctoHomePullOutcome(sync?.ok ? sync.value : null, true) };
+    if (!result.ok) return { available: false, value: null };
+    return { available: true, value: isCtoHomeMachineRecord(result.value) ? result.value : null };
   } catch {
-    return { available: false, value: null, failed: true };
+    return { available: false, value: null };
   }
 }
 

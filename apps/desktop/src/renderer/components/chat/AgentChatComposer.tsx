@@ -270,6 +270,7 @@ import { eventKeyCandidates, type LayoutKeyEvent } from "../../lib/keybindings";
 import { canOpenInAdeBrowser, openUrlInAdeBrowser, openLinkFromUi } from "../../lib/openExternal";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { fixedMenuAboveAnchorStyle } from "../../lib/fixedMenuPlacement";
+import { composerMenusOpenBelow } from "../../lib/composerMenuSide";
 import {
   deriveSmartLinkPreview,
   findSmartLinks,
@@ -2011,6 +2012,8 @@ function composerSplitMenuPosition(anchor: HTMLElement): React.CSSProperties {
   return fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), {
     width: COMPOSER_COMPACT_MENU_WIDTH,
     align: "end",
+    // The quick prompt pop-up has its box at the top of the window.
+    below: composerMenusOpenBelow(),
   });
 }
 
@@ -9945,7 +9948,7 @@ function AgentChatComposerImpl({
             }}
           />
           {attachmentPickerOpen ? (
-            <div className="ade-chat-drawer-glass absolute bottom-full left-3 z-10 mb-3 w-80 overflow-hidden">
+            <div className={cn("ade-chat-drawer-glass absolute left-3 z-10 w-80 overflow-hidden", composerMenusOpenBelow() ? "top-full mt-3" : "bottom-full mb-3")}>
               <div className="flex items-center gap-2 border-b border-fg/[0.04] px-3 py-2.5">
                 <At size={11} weight="bold" className="text-muted-fg/30" />
                 <input

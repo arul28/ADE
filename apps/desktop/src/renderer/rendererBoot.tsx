@@ -6,9 +6,6 @@ import React, { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
 import "./index.css";
-import jetbrainsMonoUrl from "../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
-import geistVariableUrl from "../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2?url";
-import geistMonoVariableUrl from "../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2?url";
 import { App } from "./components/app/App";
 import { RendererErrorBoundary } from "./components/app/RendererErrorBoundary";
 import { useAppStore } from "./state/appStore";
@@ -18,6 +15,7 @@ import { rendererPlatformAttribute } from "./lib/platform";
 import { trackWindowsCaptionInset } from "./lib/windowControlsOverlay";
 import { installScrollingIndicator } from "./lib/scrollingIndicator";
 import { installCaretRest } from "./lib/caretRest";
+import { injectFontFaces } from "./lib/fontFaces";
 import { captureError } from "../shared/sentry/capture";
 import { installAnimationPhaseAlignment } from "./lib/animationPhaseAlignment";
 import { reportRendererMemorySnapshot } from "./lib/rendererMemorySnapshot";
@@ -44,34 +42,7 @@ installScrollingIndicator();
 installCaretRest();
 installAnimationPhaseAlignment();
 
-(function injectFontFaces() {
-  const style = document.createElement("style");
-  style.dataset.adeFonts = "true";
-  style.textContent = `
-    @font-face {
-      font-family: 'JetBrains Mono';
-      src: url('${jetbrainsMonoUrl}') format('woff2');
-      font-weight: 100 800;
-      font-style: normal;
-      font-display: swap;
-    }
-    @font-face {
-      font-family: 'Geist';
-      src: url('${geistVariableUrl}') format('woff2');
-      font-weight: 100 900;
-      font-style: normal;
-      font-display: swap;
-    }
-    @font-face {
-      font-family: 'Geist Mono';
-      src: url('${geistMonoVariableUrl}') format('woff2');
-      font-weight: 100 900;
-      font-style: normal;
-      font-display: swap;
-    }
-  `;
-  document.head.appendChild(style);
-})();
+injectFontFaces();
 
 // Vite/embedded browser: StrictMode double-invokes the graph (and other) mount
 // effects and clears graph session state, so the canvas flashes then empties. Electron

@@ -173,16 +173,6 @@ export function isTurnInFlightError(error: unknown): boolean {
   return parsed.code === "turn_in_flight" || /\bturn is running\b/i.test(parsed.message);
 }
 
-/** A send refused because a turn is already running; the composer then steers. */
-export function isTurnAlreadyActiveError(error: unknown): boolean {
-  return /turn is already active|already active/i.test(error instanceof Error ? error.message : String(error));
-}
-
-/** A steer refused because the turn ended between the send and the steer; the composer then sends. */
-export function isNoActiveTurnToSteerError(error: unknown): boolean {
-  return /no active turn to steer/i.test(error instanceof Error ? error.message : String(error));
-}
-
 export const ACTION_NOT_CALLABLE_CODE = "action_not_callable";
 export const ACTION_NOT_EXPOSED_CODE = "action_not_exposed";
 

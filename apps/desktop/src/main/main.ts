@@ -5,13 +5,14 @@ import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../sha
 import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneViewIpc";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
-import { registerQuickPrompt } from "./services/quickPrompt/registerQuickPrompt";
+import { registerQuickPrompt, type QuickPromptProjectTarget } from "./services/quickPrompt/registerQuickPrompt";
+import { QUICK_PROMPT_ROUTE_HASH } from "../shared/quickPromptRoute";
 import { focusedProjectWindow, focusedWindowExceptBox, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
 import { createLocalPasswordsAccess, registerBrowserTabPasswordsIpc } from "./services/passwords/localPasswordsBridge";
 import { createMessagesIntegrationService } from "./services/messagesIntegration/messagesIntegrationService";
 import { readMessagesInWorker, sendMessage, terminateMessagesReadWorkers } from "./services/messages";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, protocol, safeStorage, screen, session, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, protocol, safeStorage, screen, session, type WebContents, type WebPreferences } from "electron";
 import { initMainSentry, isMainSentryStarted } from "./sentry/initMain";
 import { reportsAsPackagedRelease } from "./sentry/releaseBuild";
 import {
@@ -1221,6 +1222,29 @@ function isAllowedAdeBrowserWebviewNavigation(rawUrl: string): boolean {
  */
 const pageTitledWindows = new WeakSet<BrowserWindow>();
 
+/** The web preferences of a window that shows DAEX's own page (project windows and the quick prompt pop-up). */
+function adeWindowWebPreferences(): WebPreferences {
+  return {
+    preload: path.join(__dirname, "../preload/preload.cjs"),
+    contextIsolation: true,
+    nodeIntegration: false,
+    webviewTag: true,
+    // The renderer gates the channel badge/notice synchronously at first
+    // paint, so the channel has to arrive without an IPC round trip. argv is
+    // the deterministic carrier: this runs long after
+    // applyPackagedChannelDefaults(), and unlike the inherited environment it
+    // does not depend on when Chromium snapshotted process.env.
+    additionalArguments: [
+      `${PACKAGE_CHANNEL_ARGV_PREFIX}${normalizeAppPackageChannel(process.env.ADE_PACKAGE_CHANNEL)}`,
+      // Same reason: the "Beta" label next to the logo is drawn at first paint.
+      `${UPDATE_TRACK_ARGV_PREFIX}${updateTrackOfVersion(app.getVersion())}`,
+      // The boot splash plays its full reveal once per version, decided at first paint.
+      `${APP_VERSION_ARGV_PREFIX}${app.getVersion()}`,
+      ...(isMainSentryStarted() ? [SENTRY_ENABLED_ARGV] : []),
+    ],
+  };
+}
+
 async function createWindow(args: {
   logger?: Logger;
   /**
@@ -1313,25 +1337,7 @@ async function createWindow(args: {
     ...windowChromeOptions(process.platform),
     // Match renderer dark theme to avoid a flash on load.
     backgroundColor: ADE_WINDOW_BACKGROUND_COLOR,
-    webPreferences: {
-      preload: path.join(__dirname, "../preload/preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      webviewTag: true,
-      // The renderer gates the channel badge/notice synchronously at first
-      // paint, so the channel has to arrive without an IPC round trip. argv is
-      // the deterministic carrier: this runs long after
-      // applyPackagedChannelDefaults(), and unlike the inherited environment it
-      // does not depend on when Chromium snapshotted process.env.
-      additionalArguments: [
-        `${PACKAGE_CHANNEL_ARGV_PREFIX}${normalizeAppPackageChannel(process.env.ADE_PACKAGE_CHANNEL)}`,
-        // Same reason: the "Beta" label next to the logo is drawn at first paint.
-        `${UPDATE_TRACK_ARGV_PREFIX}${updateTrackOfVersion(app.getVersion())}`,
-        // The boot splash plays its full reveal once per version, decided at first paint.
-        `${APP_VERSION_ARGV_PREFIX}${app.getVersion()}`,
-        ...(isMainSentryStarted() ? [SENTRY_ENABLED_ARGV] : []),
-      ],
-    },
+    webPreferences: adeWindowWebPreferences(),
   });
 
   markProjectWindow(win);
@@ -2384,8 +2390,6 @@ app.whenReady().then(async () => {
 
   const broadcast = (channel: string, payload: unknown) => {
     for (const win of BrowserWindow.getAllWindows()) {
-      // The quick prompt box listens only on its own channels.
-      if (isQuickPromptWindow(win)) continue;
       try {
         win.webContents.send(channel, payload);
       } catch {
@@ -2781,6 +2785,20 @@ app.whenReady().then(async () => {
   };
   const windowPendingProjectRoots = new Map<number, Map<string, number>>();
   const windowProjectBindings = new Map<number, RemoteOpenProjectBinding>();
+  /**
+   * The quick prompt pop-up's window session, by its window id: a copy of the
+   * project window's it opened over, taken at each press
+   * (`registerQuickPrompt`). Kept apart from the maps above on purpose: the
+   * pop-up is never a project window, so nothing that scans those (the
+   * foreground project, the update workspace, a link's window, project
+   * events) ever finds it. Only `getWindowSession` and `getActiveContext`
+   * read it, so its own calls go where its project window's would.
+   */
+  const quickPromptPopupSessions = new Map<number, {
+    root: string | null;
+    remote: RemoteOpenProjectBinding | null;
+    knownLocalRoots: string[];
+  }>();
   /** Each window's repository tabs, as its renderer last sent them (S5). */
   const windowRepositoryTabs = new Map<number, SavedWindowRepositoryTabs>();
   /**
@@ -3599,6 +3617,12 @@ app.whenReady().then(async () => {
 
   const getActiveContext = (): AppContext => {
     const windowId = currentIpcWindowId();
+    const popupSession = windowId != null ? quickPromptPopupSessions.get(windowId) : undefined;
+    if (popupSession) {
+      // The quick prompt pop-up: its project window's project, never written
+      // back into the project window maps.
+      return (popupSession.root ? projectContexts.get(popupSession.root) : undefined) ?? dormantContext;
+    }
     if (windowId != null) {
       const windowProjectRoot = windowProjectRoots.get(windowId) ?? null;
       if (windowProjectRoot) {
@@ -10520,6 +10544,21 @@ app.whenReady().then(async () => {
         knownLocalProjectRoots: project ? [project.rootPath] : [],
       };
     }
+    const popupSession = quickPromptPopupSessions.get(windowId);
+    if (popupSession) {
+      // The quick prompt pop-up: the project its project window showed at the
+      // press, with that window's local roots, so its pins resolve the same.
+      const project = popupSession.remote ? null : projectForRoot(popupSession.root);
+      return {
+        windowId,
+        project,
+        binding: popupSession.remote ?? bindingForLocalProject(project),
+        openProjectTabs: project ? [project] : [],
+        openProjectTabRoots: project ? [project.rootPath] : [],
+        pendingLocalProjectRoots: [],
+        knownLocalProjectRoots: popupSession.knownLocalRoots,
+      };
+    }
     const knownLocalProjectRoots = Array.from(
       windowKnownLocalProjectRoots.get(windowId) ?? [],
     );
@@ -11015,7 +11054,12 @@ app.whenReady().then(async () => {
      * with no ADE renderer, or one whose renderer cannot be shown to be alive,
      * runs `fallback` instead of losing the keystroke.
      */
-    const sendAppCommand = appCommandSender;
+    // The quick prompt pop-up answers no menu command (zoom, find, close
+    // tab): it follows the main window's zoom, and Escape closes it.
+    const sendAppCommand: typeof appCommandSender = (payload, win, fallback) => {
+      if (win && isQuickPromptWindow(win)) return;
+      appCommandSender(payload, win, fallback);
+    };
     const sendZoomCommand = (
       command: AppZoomCommand,
       browserWindow?: Electron.BaseWindow,
@@ -11359,7 +11403,7 @@ app.whenReady().then(async () => {
     savedMachineKey: string,
   ): BrowserWindow | null => {
     const localKey = ipcBridge?.getLocalMachineIdentity().machineKey ?? "";
-    const frontId = BrowserWindow.getFocusedWindow()?.id ?? lastFocusedAdeWindowId;
+    const frontId = focusedProjectWindow()?.id ?? lastFocusedAdeWindowId;
     // A window still bound to the saved chat's own computer can't answer for it.
     const savedTargetId = ipcBridge?.resolveTargetIdForMachineKey(savedMachineKey) ?? null;
     const shows = (win: BrowserWindow): boolean => {
@@ -11643,24 +11687,52 @@ app.whenReady().then(async () => {
     },
   });
   // The quick prompt: off until the person turns it on in Settings › Keyboard.
-  // Its box sends through a project window, picked the way a capture is. Its
-  // setting comes from the state read above, so it adds no read at launch.
-  // Registered before `registerIpc` installs the IPC trace wrapper on purpose,
-  // so the typed prompt is never traced; moving it after needs redaction entries.
+  // Its pop-up is a DAEX page whose window session copies the project window
+  // it opens over. Its setting comes from the state read above, so it adds no
+  // read at launch.
+  /** The project window a press starts its chat in: the one in front, else the one used last. */
+  const quickPromptOwnerWindow = (): BrowserWindow | null => {
+    const focused = focusedProjectWindow();
+    if (focused) return focused;
+    const last = lastFocusedAdeWindowId != null ? BrowserWindow.fromId(lastFocusedAdeWindowId) : null;
+    if (last && isProjectWindow(last)) return last;
+    return liveProjectWindows()[0] ?? null;
+  };
+  /** What a project window shows, keyed as the pop-up keys it: its binding's key, else its folder. */
+  const quickPromptWindowTarget = (win: BrowserWindow | null): QuickPromptProjectTarget => {
+    if (!win || win.isDestroyed()) return { ownerWindowId: null, key: null, project: null, binding: null };
+    const session = getWindowSession(win.id);
+    const key = session.binding?.key ?? (session.project ? `local:${session.project.rootPath}` : null);
+    return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
+  };
   registerQuickPrompt({
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,
-    rendererUrl: getRendererUrl,
+    popupUrl: () => `${getRendererUrl()}${QUICK_PROMPT_ROUTE_HASH}`,
+    popupWebPreferences: adeWindowWebPreferences,
+    decoratePopup: installEditableContextMenu,
     projectWindows: liveProjectWindows,
-    lastFocusedProjectWindowId: () => lastFocusedAdeWindowId,
-    // The renderer's project key (`selectActiveProjectStateKey`): a remote
-    // copy's binding key, else the checkout's root.
-    windowShowsProject: (win, projectKey) => {
-      const remote = windowProjectBindings.get(win.id);
-      if (remote) return remote.key === projectKey;
-      const root = windowProjectRoots.get(win.id);
-      return Boolean(root) && pathsEqual(root!, normalizeProjectRoot(projectKey));
+    target: () => quickPromptWindowTarget(quickPromptOwnerWindow()),
+    bindPopupSession: (popupWindowId, target) => {
+      const remote = target.binding?.kind === "remote" ? target.binding : null;
+      const root = remote || !target.project ? null : normalizeProjectRoot(target.project.rootPath);
+      // The project window's local roots, so a pin to a lane on this computer
+      // is answered for the pop-up as it is for that window.
+      const ownerRoots = target.ownerWindowId != null
+        ? [...(windowKnownLocalProjectRoots.get(target.ownerWindowId) ?? [])]
+        : [];
+      if (root && !ownerRoots.some((known) => pathsEqual(known, root))) ownerRoots.push(root);
+      quickPromptPopupSessions.set(popupWindowId, { root, remote, knownLocalRoots: ownerRoots });
+    },
+    releasePopupSession: (popupWindowId) => {
+      quickPromptPopupSessions.delete(popupWindowId);
+    },
+    windowForOpen: (projectKey) => {
+      const owner = quickPromptOwnerWindow();
+      if (!projectKey) return owner;
+      if (owner && quickPromptWindowTarget(owner).key === projectKey) return owner;
+      return liveProjectWindows().find((win) => quickPromptWindowTarget(win).key === projectKey) ?? owner;
     },
     bringForward: (win) => {
       activateAdeApp();

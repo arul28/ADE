@@ -1,5 +1,5 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
-import type { CtoHomeMachineRecord, CtoHomePull } from "../shared/ctoHomeMachine";
+import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import type {
   AgentChatFallbackChainView,
   AgentChatGetFallbackChainArgs,
@@ -2489,9 +2489,24 @@ declare global {
         /** While on (`QUICK_PROMPT_CHECK_MS`), a press of the key reaches this window instead of opening the box. */
         setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
         onCheckPressed: (cb: () => void) => () => void;
-        /** The project window's half: main asks it to read or send for the box. */
-        onHostRequest: (cb: (request: import("../shared/quickPrompt").QuickPromptHostRequest) => void) => () => void;
-        answerHost: (requestId: string, answer: import("../shared/quickPrompt").QuickPromptHostAnswer) => Promise<{ accepted: boolean }>;
+        /** A project window: a chat or route the pop-up hands it (a chat carries its own pin). */
+        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => () => void;
+        /** The pop-up window's own half; main refuses these from any other window. */
+        popup: {
+          /** Main is about to show the pop-up. Read the window session, then answer `ready` once the box is usable. */
+          onShow: (cb: (show: import("../shared/quickPrompt").QuickPromptShow) => void) => () => void;
+          onHidden: (cb: () => void) => () => void;
+          ready: (ready: import("../shared/quickPrompt").QuickPromptReady) => void;
+          hide: (reason: import("../shared/quickPrompt").QuickPromptPopupHideReason) => void;
+          /** A launch is under way in the pop-up: its window is not destroyed for being idle until it ends. */
+          setBusy: (busy: boolean) => void;
+          /** The pop-up's own native dialog (the file picker) has the keyboard: not a click elsewhere. */
+          hold: (on: boolean) => void;
+          /** Clicks pass through the window (the pointer is over its empty part). */
+          setPointerThrough: (through: boolean) => void;
+          /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
+          openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
+        };
       };
       usage: {
         /** `pin` reads that machine's usage; without it the tab's own binding answers. */
@@ -5899,8 +5914,7 @@ declare global {
         /** The new home machine takes the CTO from its account copy (`ctoAccountCopyService.ts`). */
         adoptAccountCopy?: (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null) => Promise<CtoAdoptAccountCopyResult>;
         getAccountCopyStatus?: (pin: OpenProjectBinding | null) => Promise<CtoAccountCopyStatus>;
-        /** `pulled` (with `syncFirst`, newer brains): what the pull from the account before the read means (`ctoHomePullOutcome`). */
-        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null; pulled?: CtoHomePull }>;
+        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null }>;
         setHomeMachine?: (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null) => Promise<{ synced: boolean }>;
         updateIdentity: (args: CtoUpdateIdentityArgs, pin: OpenProjectBinding) => Promise<CtoSnapshot>;
         getMemory: (pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;
