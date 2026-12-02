@@ -299,6 +299,7 @@ import type {
   WriteTextAtomicArgs,
 } from "../../../../desktop/src/shared/types";
 import { isAdeUsageCostBreakdownBy, isAdeUsageRangePreset, isAdeUsageScope, normalizeCtoArchiveQuery, normalizeCtoRecallArgs, type AdeUsageCostBreakdownBy } from "../../../../desktop/src/shared/types";
+import type { UsageResetCreditKind } from "../../../../desktop/src/shared/types";
 import { SHELL_BLOCK_RUN_ENV } from "../../../../desktop/src/shared/types/sync";
 import { requirePrGithubCoords } from "../../../../desktop/src/shared/types/prs";
 import { isLinearIssueOrdering, isLinearIssueViewType } from "../../../../desktop/src/shared/types";
@@ -9219,6 +9220,8 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     }
     return await service.consumeResetCredit({
       accountId: requireString(payload.accountId, "usage.consumeResetCredit requires accountId."),
+      // The kind the person confirmed; the service checks it and drops junk.
+      ...(typeof payload.kind === "string" ? { kind: payload.kind as UsageResetCreditKind } : {}),
     });
   }, "runtime");
 

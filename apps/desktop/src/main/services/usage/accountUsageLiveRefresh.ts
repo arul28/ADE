@@ -22,6 +22,7 @@
  * brain's agent connections) carries the call.
  */
 
+import { boundResetCreditGroups } from "../../../shared/usageResetCredit";
 import type {
   AdeAccountMachine,
   AdeAccountMachinesResult,
@@ -29,6 +30,7 @@ import type {
   AdeUsageRollupRow,
   UsageAccount,
   UsageResetCreditResult,
+  UsageResetCreditKind,
   UsageResetCreditStatus,
   UsageWindow,
 } from "../../../shared/types";
@@ -275,9 +277,11 @@ function boundPeerResetCredits(value: unknown): UsageAccount["resetCredits"] | n
   const count = record.availableCount;
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return null;
   const nextExpiresAt = boundedString(record.nextExpiresAt, MAX_PEER_ID_LENGTH);
+  const groups = boundResetCreditGroups(record.groups, count);
   return {
     availableCount: Math.min(count, MAX_PEER_RESET_CREDITS),
     ...(nextExpiresAt && Number.isFinite(Date.parse(nextExpiresAt)) ? { nextExpiresAt } : {}),
+    ...(groups.length > 0 ? { groups } : {}),
   };
 }
 
@@ -568,6 +572,8 @@ export type AccountResetCreditSpender = (args: {
    * holds another login (a new sign-in in the same folder keeps the id).
    */
   email: string;
+  /** The kind the person confirmed; the peer spends nothing if its next differs. */
+  kind?: UsageResetCreditKind;
   timeoutMs: number;
 }) => Promise<UsageResetCreditResult>;
 
@@ -579,12 +585,12 @@ const AGENT_METHOD_REFUSED = /isn't available to agents on another machine/i;
 
 /**
  * The spend half of the cross-machine limits view: a login that this machine
- * cannot read shows the resets another machine banked, and "Use reset" runs
+ * cannot read shows the resets another machine banked, and a spend runs
  * the claim there. Unlike the reads, a user asked for this, so a target that
  * is paired but not connected right now is still dialled.
  */
 export function createAccountResetCreditSpender(transport: AccountPeerTransport): AccountResetCreditSpender {
-  return async ({ machineKey, label, accountId, email, timeoutMs }) => {
+  return async ({ machineKey, label, accountId, email, kind, timeoutMs }) => {
     const failure = (message: string): UsageResetCreditResult => ({ ok: false, status: "failure", message });
     const targetId = transport.resolveTargetIdForMachineKey(machineKey);
     if (!targetId) return failure(`This reset is banked on ${label}, which is not paired with this computer. Spend it there.`);
@@ -592,7 +598,7 @@ export function createAccountResetCreditSpender(transport: AccountPeerTransport)
       const answer = await transport.callMachineMethod<unknown>(
         targetId,
         PEER_RESET_CREDIT_METHOD,
-        { accountId, email },
+        { accountId, email, ...(kind ? { kind } : {}) },
         { timeoutMs },
       );
       if (!answer || typeof answer !== "object") return failure(`${label} did not answer the reset.`);

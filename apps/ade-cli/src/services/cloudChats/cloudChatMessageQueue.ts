@@ -24,9 +24,7 @@
 
 import path from "node:path";
 import {
-  cloudChatMessageSettingsOf,
   type CloudChatMessageAttachment,
-  type CloudChatMessageSettings,
   type CloudComputerQueuedMessage,
 } from "../../../../account-directory/src/cloud/contract";
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
@@ -40,6 +38,7 @@ import { SIGN_IN_WAIT_MS, waitForSignIn, type SignInWaitDeps } from "../account/
 import { saveCloudFiles, withAttachmentPaths, type SavedCloudFile } from "./cloudAttachmentFiles";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { applyPickedChatSettings, type ApplyChatSettings } from "./queuedChatSettings";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -76,7 +75,7 @@ export type CloudChatQueueDeps = {
    * (its `updateSession`) before the message goes. Chats only: a CLI ignores
    * them. Left out, nothing is applied.
    */
-  applyChatSettings?: (projectId: string, sessionId: string, settings: CloudChatMessageSettings & { modelId?: string | null }) => Promise<void>;
+  applyChatSettings?: ApplyChatSettings;
   /** `cli`: a tracked agent CLI whose process runs here; `cli_ended`: its process is gone; else a chat. */
   sessionKind?: (projectId: string, sessionId: string) => Promise<"chat" | "cli" | "cli_ended">;
   /** Types the text at the CLI's prompt (`typeIntoAgentCliWhenFree` with `holdUntilFree`). */
@@ -253,15 +252,19 @@ export function createCloudChatMessageQueue(deps: CloudChatQueueDeps): CloudChat
             if (outcome === "deferred") throw Object.assign(new Error("The CLI is busy."), { code: "turn_in_flight" });
             return;
           }
-          // Older servers send no settings; the same checks as the server's.
-          // "Compact first" goes with this send only; the rest are the chat's settings.
-          const { compactFirst, ...chatSettings } = cloudChatMessageSettingsOf(message.settings) ?? {};
-          if (deps.applyChatSettings && (Object.keys(chatSettings).length > 0 || message.modelId)) {
-            // A setting the chat refuses must not lose the message: it goes on the chat's current settings.
-            await deps.applyChatSettings(where.projectId, sessionId, { ...chatSettings, modelId: message.modelId }).catch((error: unknown) => {
-              logger.warn("cloud.chat_queue_settings_failed", { ...logMeta, error: errorText(error) });
-            });
-          }
+          // "Compact first" goes with this send only; the rest are the chat's settings. A setting the chat
+          // refuses must not lose the message (it goes on the chat's current settings), unless it changed
+          // the chat's access level: then it is not sent (`applyPickedChatSettings`).
+          const { compactFirst } = await applyPickedChatSettings({
+            apply: deps.applyChatSettings,
+            projectId: where.projectId,
+            sessionId,
+            settings: message.settings,
+            modelId: message.modelId,
+            logger,
+            logEvent: "cloud.chat_queue_settings_failed",
+            logMeta,
+          });
           await deps.sendChatMessage(where.projectId, sessionId, {
             text: message.text,
             clientSendId: message.clientSendId || message.messageId,

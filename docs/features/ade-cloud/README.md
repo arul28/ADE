@@ -359,6 +359,29 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 
 - `settings` (model, preset, effort, fast) picked while resting travel sealed
   with the message and are applied with `updateSession` before the send.
+  `settings.controls` carries the agent's controls (access level, approval
+  policy, sandbox, interaction mode, Cursor values), so a model or access pick
+  never wakes the computer on its own. The client sets
+  `controlsRequired` when the picks change the chat's access level
+  (`picksChangeAccessLevel`). A model switch alone keeps the level, and so
+  does a pick of the same level. Such a message runs only where the controls
+  were applied:
+  - **Send:** the server refuses with `409 update_needed`, before any wake
+    check, when the computer's last boot report lacks `chat_controls`. The
+    client then wakes it and sends directly. With no boot report yet, or a
+    message held for a move, the drain decides.
+  - **Drain:** a computer that reads without `chat_controls` in
+    `x-ade-computer-features` (an image rolled back) never lists or claims the
+    message. It fails with a sentence.
+  - **Computer gone:** a continue launch needs a computer on the new image that
+    reported `chat_controls`. It also refuses one while a launch runs (its
+    later messages carry no settings). Both answer `409 controls_need_computer`.
+  - **Apply:** the computer fails the message when `updateSession` refuses
+    the controls (`applyPickedChatSettings`).
+  - **Older server:** the answer has no `controlsKept: true`, so the client
+    takes the message back (`tookBackForDroppedControls`) and sends directly.
+- Deploy order: the account server first, then images. An older server or
+  image only makes these sends go direct.
 - `DELETE` takes a queued message back (409 `message_taken` once claimed). An
   unsent message fails after 24 h.
 - Messages with files or thread comments are not queued; the client wakes the
@@ -2080,7 +2103,9 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   15% free, the Xcode build data at 10%; new agent work pauses at 5% free).
 - **A Mac's drive care** (`cloudMacDriveCare.ts`), stage A: on the
   keep-awake's minute check (no timer of its own), below 15% free and at most
-  once an hour (also across restarts: the last report's time), the brain
+  once an hour (10 minutes after a run that left a cache because its tool ran:
+  Xcode's app stays open about 70 s after each build; also across restarts:
+  the last report), the brain
   removes download caches in a fixed order (what is usually biggest and
   quickest first; nothing is measured before) until 20% is free: Xcode build
   data of an earlier Mac session (only while Xcode's DerivedData link is

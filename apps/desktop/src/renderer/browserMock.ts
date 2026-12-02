@@ -3866,6 +3866,7 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...base,
     ...browserMockQuestionEvents(sessionId),
     ...browserMockCodexStallEvents(sessionId),
+    ...browserMockResetNoticeEvents(sessionId),
     ...browserMockSponsoredTurnEvents(sessionId),
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
     ...(browserMockSentEvents.get(sessionId) ?? []),
@@ -3919,6 +3920,30 @@ function browserMockSponsoredTurnEvents(sessionId: string): any[] {
  * answered, so the preview shows the restart card and the ADE rows (a message
  * ADE wrote, never the user's bubble) without a slow Codex.
  */
+/**
+ * `?mockLimitResets`: the Codex chat ends on the "a reset is banked" notice,
+ * so its "Use reset" button and the confirm that follows can be seen.
+ */
+const BROWSER_MOCK_RESET_NOTICE = browserMockFlag("mockLimitResets");
+// Fixed once: a new time on each transcript read would make a new notice row.
+const BROWSER_MOCK_RESET_NOTICE_AT = new Date(Date.now() - 30_000).toISOString();
+function browserMockResetNoticeEvents(sessionId: string): any[] {
+  // The built-in Codex chat, or the Codex chat of the demo snapshot.
+  if (!BROWSER_MOCK_RESET_NOTICE || !/^(mock-session-codex-1|demo-chat-receipt)$/.test(sessionId)) return [];
+  return [{
+    sessionId,
+    timestamp: BROWSER_MOCK_RESET_NOTICE_AT,
+    sequence: 992_000,
+    event: {
+      type: "system_notice",
+      noticeKind: "rate_limit",
+      status: "reset_credit_available",
+      message: "You hit your Codex limit. You have 1 full reset banked.",
+      detail: { accountId: "codex:default" },
+    },
+  }];
+}
+
 function browserMockCodexStallEvents(sessionId: string): any[] {
   const href = typeof window === "undefined" ? "" : window.location.href;
   const match = /[?&]mockCodexStall=([a-z]+|1)\b/.exec(href);
@@ -6242,6 +6267,9 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     { rootPath: "/Users/ada/Projects/notes-api", displayName: "notes-api", lastOpenedAt: browserMockAgo(14 * 86_400_000), exists: true, kind: "local", gitOriginUrl: null },
   ];
   if (browserMockFreshComputer()) BROWSER_MOCK_RECENT_PROJECTS.length = 0;
+  // `?mockLimitResets`: Ada is out for the week with three Fable resets
+  // banked, and Jo holds a weekly reset that waits for a limit.
+  const BROWSER_MOCK_LIMIT_RESETS = browserMockFlag("mockLimitResets");
   const BROWSER_MOCK_USAGE_SNAPSHOT: any = {
     accounts: [
       {
@@ -6251,6 +6279,15 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         provider: "claude",
         email: "ada.lovelace@example.com",
         plan: "Claude Max 20x",
+        ...(BROWSER_MOCK_LIMIT_RESETS
+          ? {
+            resetCredits: {
+              availableCount: 3,
+              nextExpiresAt: "2027-03-09T07:59:00.000Z",
+              groups: [{ kind: "fable", count: 3, expiresAt: "2027-03-09T07:59:00.000Z", givesBackPercent: 31, next: true }],
+            },
+          }
+          : {}),
         machines: [
           { machineKey: "studio", label: "studio-mbp", checkedAt: now },
           { machineKey: "nucbox", label: "nucbox-1", checkedAt: now },
@@ -6264,6 +6301,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         provider: "claude",
         email: "jo.martin@example.com",
         plan: "Claude Pro",
+        ...(BROWSER_MOCK_LIMIT_RESETS
+          ? {
+            resetCredits: {
+              availableCount: 0,
+              groups: [{ kind: "weekly", count: 1, expiresAt: "2026-12-16T04:59:00.000Z", givesBackPercent: 22, blocked: "needs_limit" }],
+            },
+          }
+          : {}),
         machines: [{ machineKey: "nucbox", label: "nucbox-1", checkedAt: now }],
         url: usageProviderAccountUrl("claude"),
       },
@@ -6286,10 +6331,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         label: "Default",
         provider: "codex",
         // One spendable reset credit: the preview needs the state that makes
-        // the "Use reset" button appear at all.
+        // the "Use one" button appear at all.
         resetCredits: {
           availableCount: 1,
           nextExpiresAt: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(),
+          groups: [{ kind: "full", count: 1, expiresAt: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(), next: true }],
         },
         email: "dev@example.com",
         plan: "ChatGPT Pro 20x Subscription",
@@ -6330,11 +6376,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         provider: "claude",
         windowType: "weekly",
         accountId: "claude:ada.lovelace@example.com",
-        percentUsed: 55,
+        percentUsed: BROWSER_MOCK_LIMIT_RESETS ? 100 : 55,
         resetsAt: browserMockResetAt(2 * 86_400_000 + 11 * 3_600_000),
         resetsInMs: 2 * 86_400_000 + 11 * 3_600_000,
         modelBreakdown: { Opus: 62, Sonnet: 31, Haiku: 7 },
-        pacing: browserMockPacing(55, 64, 59),
+        pacing: browserMockPacing(BROWSER_MOCK_LIMIT_RESETS ? 100 : 55, 64, 59),
       },
       {
         provider: "claude",
@@ -8334,7 +8380,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         totalCostUsd: 0,
         weekKey: "2026-W01",
       }),
-      consumeResetCredit: async () => ({ ok: true as const, remaining: 0 }),
+      consumeResetCredit: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return { ok: true as const, status: "reset" as const };
+      },
       getBudgetConfig: resolved(BROWSER_MOCK_BUDGET_CONFIG),
       saveBudgetConfig: resolvedArg(BROWSER_MOCK_BUDGET_CONFIG),
       onUpdate: (cb: (snapshot: any) => void) => {

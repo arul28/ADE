@@ -2484,6 +2484,17 @@ function claudeUsageLimitAssistantSnapshot(assistantMsg: Record<string, unknown>
   return snapshotFromClaudeSessionQuotaText(text);
 }
 
+/**
+ * A start on a removed account stopped because its conversation could not be
+ * copied. The thread itself is fine: this is never a resume failure, so it
+ * marks no continuity recovery and starts no rebuild; the next start retries.
+ */
+const REMOVED_ACCOUNT_COPY_FAILED = "removed_account_copy_failed";
+
+function isRemovedAccountCopyFailure(error: unknown): boolean {
+  return asRecord(error)?.code === REMOVED_ACCOUNT_COPY_FAILED;
+}
+
 /** Claude Code refused an attached image and ended the turn. */
 function isClaudeImageErrorResult(result: Record<string, unknown>): boolean {
   return stringOrNull(result.terminal_reason) === "image_error";
@@ -14407,7 +14418,22 @@ export function createAgentChatService(args: {
       ok: moved.ok,
       ...(moved.ok ? {} : { error: moved.message }),
     });
+    // On a removed account the home this resume reads may hold only an older
+    // copy, so a failed copy stops it (any start: a send, a restart resume, a
+    // scheduled wake). On a listed account the home's own copy is the chat's,
+    // and resuming it is what happened before this copy existed.
+    if (!moved.ok && removedAccountMoveDue(managed)) throw removedAccountResumeRefusal("Claude", moved.message);
   };
+
+  /** The error a start on a removed account gets when its conversation could not be copied. */
+  const removedAccountResumeRefusal = (providerName: string, failure: string): AdeExpectedError =>
+    Object.assign(
+      new AdeExpectedError(
+        `${BRAND.NAME} did not resume this chat: its account was removed, and its ${providerName} conversation could not be copied to the account it moved to (${failure}). Nothing was sent; try again.`,
+        "user",
+      ),
+      { code: REMOVED_ACCOUNT_COPY_FAILED },
+    );
 
   /**
    * The resolved harness preset (or bare provider-card key) for a chat.
@@ -51100,6 +51126,9 @@ export function createAgentChatService(args: {
       ok: moved.ok,
       ...(moved.ok ? {} : { error: moved.message }),
     });
+    // Only reached on a removed account: the default's home may hold an older
+    // rollout, so a failed copy stops the resume instead of reading it.
+    if (!moved.ok) throw removedAccountResumeRefusal("Codex", moved.message);
   };
 
   /**
@@ -71990,6 +72019,7 @@ export function createAgentChatService(args: {
               error: resumeError instanceof Error ? resumeError.message : String(resumeError)
             });
             if (resumeError instanceof CodexResumeStoppedError) throw resumeError;
+            if (isRemovedAccountCopyFailure(resumeError)) throw resumeError;
             throw codexResumeFailureError(managed, threadIdToResume, resumeError);
           }
         } else {
@@ -77582,7 +77612,9 @@ export function createAgentChatService(args: {
             threadId,
             error: resumeError instanceof Error ? resumeError.message : String(resumeError)
           });
-          const classifiedError = codexResumeFailureError(managed, threadId, resumeError);
+          const classifiedError = isRemovedAccountCopyFailure(resumeError)
+            ? resumeError as Error
+            : codexResumeFailureError(managed, threadId, resumeError);
           emitManagedSendFailure(managed, classifiedError);
           throw classifiedError;
         }
@@ -77928,6 +77960,12 @@ export function createAgentChatService(args: {
             // of even after DAEX freed its own: fall through and rebuild it
             // from history (below) instead of failing again, as an automatic
             // recovery would.
+          } else if (isRemovedAccountCopyFailure(error)) {
+            // The thread is fine; only its copy failed. Keep the recovery as it
+            // was (no rebuild) and let "Try again" retry the copy.
+            managed.session.continuityRecovery = recovery;
+            persistChatState(managed);
+            throw error;
           } else {
             const classifiedError = codexResumeFailureError(managed, originalThreadId, error, { automaticRecovery: false });
             const classification = classifiedError.resumeFailureClassification;
@@ -91885,6 +91923,7 @@ export function createAgentChatService(args: {
           purpose,
           error: error instanceof Error ? error.message : String(error),
         });
+        if (isRemovedAccountCopyFailure(error)) throw error;
         const classifiedError = codexResumeFailureError(managed, threadId, error);
         emitManagedSendFailure(managed, classifiedError);
         throw Object.assign(

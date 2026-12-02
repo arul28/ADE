@@ -2263,12 +2263,23 @@ describe("cloud Mac drive care", () => {
     }).toEqual({ current: true, earlier: true });
   });
 
-  it.each<[string, string[], boolean]>([
-    ["a drive with room", [], false],
-    ["a setup in progress", ["setup"], false],
-    ["a low drive", ["chat"], true],
-  ])("a check starts a run only on a low drive with no setup: %s", async (name, reasons, runs) => {
+  it.each<[string, string[], boolean, { minutesAgo: number; held: boolean } | null]>([
+    ["a drive with room", [], false, null],
+    ["a setup in progress", ["setup"], false, null],
+    ["a low drive", ["chat"], true, null],
+    // The last run, from its report on the drive (a restart keeps it): an hour apart, or 10 minutes after one a running tool held.
+    ["a low drive 11 minutes after a run that left nothing", ["chat"], false, { minutesAgo: 11, held: false }],
+    ["a low drive 11 minutes after a run a running tool held", ["chat"], true, { minutesAgo: 11, held: true }],
+    ["a low drive 9 minutes after a run a running tool held", ["chat"], false, { minutesAgo: 9, held: true }],
+  ])("a check starts a run only on a low drive with no setup, when due: %s", async (name, reasons, runs, last) => {
     if (name === "a drive with room") vi.mocked(fs.statfsSync).mockReturnValue({ ...LOW, bavail: 4_000_000, bfree: 4_000_000 } as never);
+    if (last) {
+      fs.mkdirSync(path.join(adeHome, "cloud"), { recursive: true });
+      fs.writeFileSync(path.join(adeHome, "cloud", "mac-drive-care.json"), JSON.stringify({
+        v: 1, stage: "A", at: Date.now() - last.minutesAgo * 60_000, totalBytes: 1, freeBefore: 0, freeAfter: 0,
+        items: last.held ? [{ id: "xcode_index", label: "Xcode index data", skipped: "in_use", by: "Xcode" }] : [],
+      }));
+    }
 
     const started = care().check(reasons);
 

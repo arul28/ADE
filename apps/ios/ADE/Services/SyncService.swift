@@ -26806,11 +26806,18 @@ final class SyncService: ObservableObject {
   /// The host names the outcome; the phone only phrases it. A machine that
   /// predates reset credits does not advertise the action, and the caller shows
   /// its own "update the machine" line rather than a silent no-op.
-  func consumeUsageResetCredit(accountId: String) async throws -> UsageConsumeResetCreditResponse {
+  /// `kind` is the reset the person confirmed: the host spends nothing when
+  /// its next reset is now another kind. An older host ignores it.
+  func consumeUsageResetCredit(
+    accountId: String,
+    kind: MobileUsageResetCreditGroup.Kind? = nil
+  ) async throws -> UsageConsumeResetCreditResponse {
     try requireInvokableRemoteAction("usage.consumeResetCredit")
+    var args: [String: Any] = ["accountId": accountId]
+    if let kind { args["kind"] = kind.rawValue }
     return try await sendDecodableCommand(
       action: "usage.consumeResetCredit",
-      args: ["accountId": accountId],
+      args: args,
       disconnectOnTimeout: false,
       timeoutNanoseconds: 25_000_000_000,
       as: UsageConsumeResetCreditResponse.self
