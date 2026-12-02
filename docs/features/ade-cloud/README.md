@@ -1284,6 +1284,19 @@ the only caller of `inference.trygravity.ai`.
   day's limit has no room for the next call), once each per day and limit,
   never in the call's time. The fallback's usage never rides on a
   card (only Gravity's calls' does).
+- **The relay** (`apps/desktop/src/main/services/freeModels/freeModelsRelay.ts`,
+  one per process, desktop main and the brain): OpenCode's `ade-free` provider
+  talks to `127.0.0.1` with a per-chat key; the relay adds a fresh account
+  token and `X-ADE-Chat-Id` and streams the answer back. It sends a request
+  again only twice: once with a refreshed token after the server's 401, and
+  once, after 1 s, when the request never connected (lookup, TCP or TLS
+  failed or took over 30 s: nothing left the machine, so nothing was
+  counted). A failure after connecting is final. A socket silent for 10
+  minutes is dead. The request's `timeout` option replaces Node's keep-alive
+  agent's 5 s socket timeout before the name lookup; set later, a lost lookup
+  answer (resolvers wait 5 s) ended the turn. Failures answer 403
+  `free_models_unreachable` and log `free_models_relay.upstream_failed` with
+  the `stage` (`connect` or `answer`), `code` and `elapsedMs`.
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
   `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
   `provider_rate_limited`, a slowed account's 429 and the two minute limits'
