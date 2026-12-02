@@ -445,26 +445,36 @@ describe("session entry policy", () => {
   // Antigravity's rejoin: `session/resume` of a session agy cannot read is
   // -32603 "…; retry, or load it with session/load", so `session/load` decides.
   describe("a stored session session/load cannot give back", () => {
-    type LoadOutcome = "internal_error" | "process_exit";
-    const openRejoin = (load: LoadOutcome, freshNew: "ok" | "fails" = "ok") => {
+    type LoadOutcome = "internal_error" | "process_exit" | "internal_error_then_exit";
+    const openRejoin = (
+      load: LoadOutcome,
+      freshNew: "ok" | "fails" = "ok",
+      dialect: AcpDialect = acpDialectFor("antigravity"),
+    ) => {
       const agents: MockAcpAgent[] = [];
       const spawn = () => {
         const agent = createMockAcpAgent();
         const fresh = agents.length > 0;
         agent.on(ACP_METHOD.sessionResume, () => ({ error: { code: -32603, message: "Failed to read session; retry, or load it with session/load" } }));
         agent.on(ACP_METHOD.sessionLoad, () => {
-          if (load === "internal_error") return { error: { code: -32603, message: "Internal error" } };
+          if (load !== "process_exit") return { error: { code: -32603, message: "Internal error" } };
           // The stored session takes the agent down: no answer, the process is gone.
           agent.exit(1);
           return new Promise(() => {});
         });
         agent.on(ACP_METHOD.sessionNew, fresh && freshNew === "fails"
           ? () => ({ error: { code: -32000, message: "Authentication required" } })
-          : respondWithSession(fresh ? "fresh-session" : "same-process-session"));
+          : !fresh && load === "internal_error_then_exit"
+            // agy answered the load, then died before the fallback session/new.
+            ? () => {
+              agent.exit(1);
+              return new Promise(() => {});
+            }
+            : respondWithSession(fresh ? "fresh-session" : "same-process-session"));
         agents.push(agent);
         return agent.child;
       };
-      const harness = makeHarness(acpDialectFor("antigravity"));
+      const harness = makeHarness(dialect);
       return { agents, opened: harness.open({ existingSessionId: "dead-session", adeHasTranscript: true, spawnOverride: spawn }) };
     };
 
@@ -473,6 +483,8 @@ describe("session entry policy", () => {
       ["internal_error", 1, "same-process-session"],
       // A load that killed agy: the new session opens on a fresh process.
       ["process_exit", 2, "fresh-session"],
+      // A load agy failed inside, and then it died under the fallback: a fresh process.
+      ["internal_error_then_exit", 2, "fresh-session"],
     ])("opens a new session when the load ends in %s, never retrying the dead id", async (load, processes, sessionId) => {
       const { agents, opened } = openRejoin(load);
       const session = await withDeadline("open", opened);
@@ -484,7 +496,7 @@ describe("session entry policy", () => {
         ACP_METHOD.initialize,
         ACP_METHOD.sessionResume,
         ACP_METHOD.sessionLoad,
-        ...(processes === 1 ? [ACP_METHOD.sessionNew] : []),
+        ...(load === "process_exit" ? [] : [ACP_METHOD.sessionNew]),
       ]);
       if (processes === 2) expect(agents[1]!.methodsReceived()).toEqual([ACP_METHOD.initialize, ACP_METHOD.sessionNew]);
     });
@@ -494,6 +506,22 @@ describe("session entry policy", () => {
       await expect(withDeadline("open", opened)).rejects.toThrow(/Authentication required/);
       expect(agents).toHaveLength(2);
       expect(agents[1]!.methodsReceived()).toEqual([ACP_METHOD.initialize, ACP_METHOD.sessionNew]);
+    });
+
+    it.each<[LoadOutcome, RegExp]>([
+      ["internal_error", /Internal error/],
+      ["process_exit", /ACP connection closed/],
+    ])("keeps the stored session of a dialect without the opt-in when the load ends in %s", async (load, message) => {
+      // Devin Cloud and the rest: the stored session may be paid, remote work
+      // that is still good, so the open fails and the id is never dropped.
+      const { agents, opened } = openRejoin(load, "ok", { ...acpDialectFor("antigravity"), loadFailureOpensNewSession: undefined });
+      await expect(withDeadline("open", opened)).rejects.toThrow(message);
+      expect(agents).toHaveLength(1);
+      expect(agents[0]!.methodsReceived()).toEqual([
+        ACP_METHOD.initialize,
+        ACP_METHOD.sessionResume,
+        ACP_METHOD.sessionLoad,
+      ]);
     });
   });
 
@@ -660,6 +688,17 @@ describe("stream translation", () => {
         label: "a new tool inside an open inline code span keeps the span whole",
         updates: [say("keyring `0"), run("t1"), say("640` done.")],
         expected: ["keyring `0640` done."],
+      },
+      {
+        // One newline is not a blank line: the span can still close.
+        label: "a new tool after a newline inside an open inline code span keeps the span whole",
+        updates: [say("Use `first\n"), run("t1"), say("second` done.")],
+        expected: ["Use `first\nsecond` done."],
+      },
+      {
+        label: "a blank line ends an open inline code span, so a new tool splits the reply",
+        updates: [say("Use `first\n\n"), run("t1"), say("Done.")],
+        expected: ["Use `first\n\n", "Done."],
       },
       {
         label: "a new tool inside an open fence keeps the fence whole",

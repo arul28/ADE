@@ -355,6 +355,7 @@ import { discoverCursorSlashCommandsAsync } from "./cursorSlashCommandDiscovery"
 import {
   buildOpenCodeSlashCommands,
   discoverOpenCodeSlashCommandsAsync,
+  openCodeCommandKey,
   openCodeListedSkillId,
   type OpenCodeListedCommand,
   type OpenCodeListedSkill,
@@ -2021,6 +2022,7 @@ import {
   isCursorSdkStaleAccessTokenText,
   readCursorSdkStaleTokenFailure,
   isCursorSdkBusyErrorText,
+  cursorInlineMcpOmittedNotice,
   cursorSdkRateLimitResetText,
   presentCursorSdkInlineMcpBlocked,
   presentCursorSdkWorkerExit,
@@ -3520,7 +3522,7 @@ type CodexRuntime = {
    * ends the turn before then leaves a bubble Codex never saw; the turn's end
    * gives the message back as unprocessed instead (`restoreUnreadCodexOpeningPrompt`).
    */
-  openingPrompt?: CodexOpeningPrompt | null;
+  openingPrompt: CodexOpeningPrompt | null;
   acceptedSteersHydrationReady: Promise<void>;
   turnDiagnosticStateByTurnId: Map<string, {
     moderationChecks: number;
@@ -3603,16 +3605,6 @@ type SteerUserRowFields = Pick<
 /** One `ManagedChatSession.acceptedSteerRows` entry. */
 type AcceptedSteerRow = { turnId: string | undefined; shown: "accepted" | "queued" };
 
-type CodexOpeningPrompt = {
-  /** Null until `turn/start` answers with the turn's id. */
-  turnId: string | null;
-  text: string;
-  displayText: string;
-  attachments: AgentChatFileRef[];
-  contextAttachments: AgentChatContextAttachment[];
-  metadata?: AgentChatEventMetadata | null | undefined;
-};
-
 type AcceptedCodexSteer = {
   steerId: string;
   text: string;
@@ -3627,6 +3619,16 @@ type AcceptedCodexSteer = {
   metadata?: AgentChatEventMetadata | null | undefined;
   turnId: string;
   acceptedAt: string;
+};
+
+type CodexOpeningPrompt = Pick<
+  AcceptedCodexSteer,
+  "text" | "displayText" | "attachments" | "contextAttachments" | "metadata"
+> & {
+  /** Null until `turn/start` answers with the turn's id. */
+  turnId: string | null;
+  /** A queued message keeps its own id, so a restored bubble replaces it in place. */
+  steerId?: string;
 };
 
 type ClaudeActiveSubagent = {
@@ -4440,7 +4442,11 @@ type OpenCodeRuntime = {
    * event stream, so the next read lists what changed.
    */
   slashCatalog: { commands: OpenCodeListedCommand[]; skills: OpenCodeListedSkill[] } | null;
-  /** Bumped on each drop of `slashCatalog`, so a read that raced one does not refill it. */
+  /**
+   * Bumped on each drop of `slashCatalog` (a `command.updated`, a
+   * `skill.updated`, a reconnect), so a read that raced one does not refill
+   * it and a send waiting on a command (`ensureOpenCodeCommand`) reads again.
+   */
   slashCatalogGeneration: number;
   stopListening: () => void;
 };
@@ -6995,19 +7001,6 @@ const CURSOR_COMPACT_SKIPPED_NOTICE: Record<CursorSdkCompactSkipped, string> = {
   empty: "Nothing to compact yet. Send a message first.",
   cut_off_run: "Your last turn was cut off, so Cursor can't compact yet. Send a message, then try again.",
 };
-
-/** The chat's notice for inline MCP servers a Cursor team policy blocked. */
-function cursorInlineMcpOmittedNotice(servers: readonly string[]): string {
-  const others = servers.filter((name) => name !== CTO_MCP_SERVER_NAME);
-  return [
-    ...(servers.includes(CTO_MCP_SERVER_NAME)
-      ? [`Your Cursor team's MCP policy blocks ${BRAND.NAME}'s CTO tools (${CTO_MCP_SERVER_NAME}), so Cursor runs this chat without them. A Cursor team admin can allow that server.`]
-      : []),
-    ...(others.length
-      ? [`Your Cursor team's MCP policy blocks ${others.join(", ")}, so Cursor runs this chat without ${others.length === 1 ? "that server" : "those servers"}.`]
-      : []),
-  ].join(" ");
-}
 
 /** Where a Cursor turn runs: the turn's own choice, then the chat's default. */
 function effectiveCursorRuntime(
@@ -34855,6 +34848,7 @@ export function createAgentChatService(args: {
         attachments,
         contextAttachments,
         ...(args.metadata ? { metadata: args.metadata } : {}),
+        ...(args.steerId ? { steerId: args.steerId } : {}),
       };
       result = await runtime.request<{ turn?: { id?: string } }>("turn/start", {
         threadId: managed.session.threadId,
@@ -44335,8 +44329,6 @@ export function createAgentChatService(args: {
     }
   };
 
-  /** How many `command.updated` events each OpenCode runtime saw. */
-  const openCodeCommandListVersions = new WeakMap<OpenCodeRuntime, number>();
   /** Callers waiting for the next `command.updated` (`ensureOpenCodeCommand`). */
   const openCodeCommandListWaiters = new WeakMap<OpenCodeRuntime, Set<() => void>>();
 
@@ -44350,7 +44342,6 @@ export function createAgentChatService(args: {
     // says so with a bare `command.updated`; a waiting send re-reads the list.
     if (event.type === "command.updated") {
       invalidateOpenCodeSlashCatalog(runtime);
-      openCodeCommandListVersions.set(runtime, (openCodeCommandListVersions.get(runtime) ?? 0) + 1);
       const waiters = openCodeCommandListWaiters.get(runtime);
       if (waiters) for (const wake of [...waiters]) wake();
       return;
@@ -44632,17 +44623,17 @@ export function createAgentChatService(args: {
           }))
         : [],
     };
-    if (commands.status === "fulfilled") {
-      runtime.commandNames = new Set(catalog.commands.map((command) => slashCommandKey(`/${command.name.replace(/^\//, "")}`)));
-    }
-    // Keep it only when both reads answered and no update landed meanwhile;
-    // an update during the read means the list may already be old.
+    // Keep it when the command list answered and no update landed meanwhile
+    // (an update during the read means the list may already be old, so it
+    // must not replace the send's command names either). A failed skill list
+    // (an older server has no `skill.list`) is kept as no skills until the
+    // next update, so each `/` open does not ask again.
     if (
       commands.status === "fulfilled"
-      && skills.status === "fulfilled"
       && managed.runtime === runtime
       && runtime.slashCatalogGeneration === generation
     ) {
+      runtime.commandNames = new Set(catalog.commands.map((command) => openCodeCommandKey(command.name)));
       runtime.slashCatalog = catalog;
     }
     return catalog;
@@ -44670,7 +44661,7 @@ export function createAgentChatService(args: {
         `OpenCode command list timed out after ${OPENCODE_COMMAND_LIST_TIMEOUT_MS}ms.`,
       );
       runtime.commandNames = new Set(
-        (listed?.data ?? []).map((command) => slashCommandKey(`/${command.name.replace(/^\//, "")}`)),
+        (listed?.data ?? []).map((command) => openCodeCommandKey(command.name)),
       );
     } catch (error) {
       logger.warn("agent_chat.opencode_command_list_failed", {
@@ -44695,15 +44686,15 @@ export function createAgentChatService(args: {
     runtime: OpenCodeRuntime,
     name: string,
   ): Promise<boolean> => {
-    const key = slashCommandKey(`/${name.replace(/^\//, "")}`);
+    const key = openCodeCommandKey(name);
     const deadline = Date.now() + OPENCODE_RELIED_COMMAND_WAIT_MS;
     for (;;) {
-      const seen = openCodeCommandListVersions.get(runtime) ?? 0;
+      const seen = runtime.slashCatalogGeneration;
       if ((await listOpenCodeCommandNames(managed, runtime))?.has(key)) return true;
       const left = deadline - Date.now();
       if (left <= 0 || managed.runtime !== runtime) return false;
       // An update that landed during the read: read again at once.
-      if ((openCodeCommandListVersions.get(runtime) ?? 0) !== seen) continue;
+      if (runtime.slashCatalogGeneration !== seen) continue;
       await new Promise<void>((resolve) => {
         let waiters = openCodeCommandListWaiters.get(runtime);
         if (!waiters) openCodeCommandListWaiters.set(runtime, waiters = new Set());
@@ -44887,7 +44878,7 @@ export function createAgentChatService(args: {
       // not listed yet: wait for its plugins, and refuse rather than send it
       // to the model as text.
       const reliedName = slash ? slashCommandKey(slash[1]!) : "";
-      if (slash && !compactCall && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+      if (slash && !compactCall && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(openCodeCommandKey(slash[1]!))) {
         if (!(await ensureOpenCodeCommand(managed, runtime, reliedName))) {
           throw new Error(openCodeCommandMissingMessage(reliedName));
         }
@@ -44899,7 +44890,7 @@ export function createAgentChatService(args: {
           logger.info("agent_chat.opencode_compact_instructions_ignored", { sessionId: managed.session.id });
         }
         await client.session.compact({ sessionID });
-      } else if (slash && commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+      } else if (slash && commandNames?.has(openCodeCommandKey(slash[1]!))) {
         // OpenCode 2.4's goal plugin runs `/goal pause`, `/goal clear` and a
         // bare `/goal` inside the command and starts no execution (a set or a
         // resume posts the goal's prompt, which does), so the turn ends here.
@@ -44917,8 +44908,10 @@ export function createAgentChatService(args: {
         // MCP server's skill) is attached the way OpenCode's own composer
         // attaches one, with what the person typed, so OpenCode loads it
         // itself rather than read DAEX's expansion of the file.
-        const nativeSkillId = slash && !compactCall
-          ? openCodeListedSkillId((await readOpenCodeSlashCatalog(managed, runtime))?.skills, slash[1]!)
+        // A name OpenCode lists as a command never attaches a skill of the
+        // same name (the command wins everywhere, menu included).
+        const nativeSkillId = slash && !compactCall && !runtime.commandNames?.has(openCodeCommandKey(slash[1]!))
+          ? openCodeListedSkillId(await readOpenCodeSlashCatalog(managed, runtime), slash[1]!)
           : null;
         // The reverse of the clash above: a cached list named this an OpenCode
         // command, so the send was left unexpanded, and the server no longer
@@ -46068,7 +46061,6 @@ export function createAgentChatService(args: {
     runtime.commandOutputStorageClosedItemIds.clear();
     runtime.fileDeltaByItemId.clear();
     runtime.fileChangesByItemId.clear();
-    runtime.planTextByItemId.clear();
     runtime.webSearchActionsByItemId.clear();
     runtime.agentMessageScopeByTurn.clear();
     runtime.agentMessageTextByTurn.clear();
@@ -48016,12 +48008,25 @@ export function createAgentChatService(args: {
     return true;
   };
 
-  /** Any item of the opening turn (or of a turn not yet named) means Codex read its message. */
+  /**
+   * An item, plan or usage of the opening turn means Codex read its message.
+   * Only that turn's own events count: once `turn/start` named the turn, an
+   * event of that id; while it is still in flight, an event of a turn that has
+   * not ended (a late event of the turn before, or one with no turn at all,
+   * proves nothing, and clearing on it would lose the bubble a Stop restores).
+   */
   const noteCodexOpeningPromptRead = (runtime: CodexRuntime, itemTurnId: string | null | undefined): void => {
     const opening = runtime.openingPrompt;
     if (!opening) return;
     const normalized = itemTurnId?.trim();
-    if (!opening.turnId || !normalized || normalized === opening.turnId) runtime.openingPrompt = null;
+    if (!normalized) return;
+    if (opening.turnId) {
+      if (normalized === opening.turnId) runtime.openingPrompt = null;
+      return;
+    }
+    if (isTerminalCodexTurn(runtime, normalized) || runtime.ignoredTurnIds.has(normalized)) return;
+    const active = runtime.activeTurnId?.trim();
+    if (!active || normalized === active || isTerminalCodexTurn(runtime, active)) runtime.openingPrompt = null;
   };
 
   /**
@@ -48029,33 +48034,26 @@ export function createAgentChatService(args: {
    * item of the turn arrived), the message never reached the thread: its
    * bubble comes back as unprocessed, with Run next / Dismiss, as Muse's
    * retracted turn and Codex's unread steers do. The steer id is the turn's
-   * own id, so every client still reads it as a message that opened a turn.
-   * Any other ending only forgets it.
+   * own id (or the queued message's id it was sent under), so every client
+   * updates the bubble in place. Any other ending only forgets it, by
+   * clearing `runtime.openingPrompt`.
    */
   const restoreUnreadCodexOpeningPrompt = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
     turnId: string | null | undefined,
-    stopped: boolean,
   ): void => {
     const opening = runtime.openingPrompt;
     runtime.openingPrompt = null;
     const normalizedTurnId = turnId?.trim();
-    if (!opening || !stopped || !normalizedTurnId) return;
+    if (!opening || !normalizedTurnId) return;
     if (opening.turnId && opening.turnId !== normalizedTurnId) return;
-    emitChatEvent(managed, {
-      type: "user_message",
-      text: opening.text,
-      ...(opening.displayText.trim() && opening.displayText.trim() !== opening.text.trim()
-        ? { displayText: opening.displayText.trim() }
-        : {}),
-      attachments: opening.attachments,
-      ...(opening.contextAttachments.length ? { contextAttachments: opening.contextAttachments } : {}),
-      ...(opening.metadata ? { metadata: opening.metadata } : {}),
+    emitAcceptedCodexSteerState(managed, {
+      ...opening,
+      steerId: opening.steerId ?? normalizedTurnId,
       turnId: normalizedTurnId,
-      steerId: normalizedTurnId,
-      deliveryState: "unprocessed",
-    });
+      acceptedAt: "",
+    }, "unprocessed");
     logger.info("agent_chat.codex_opening_prompt_unread", {
       sessionId: managed.session.id,
       turnId: normalizedTurnId,
@@ -48705,7 +48703,9 @@ export function createAgentChatService(args: {
     const explicitTurnId = turnIdHint ?? extractCodexTurnId(item);
     const trackedTurnId = runtime.itemTurnIdByItemId.get(itemId) ?? null;
     // Before the Stop filter below: an item that lands after Stop still
-    // proves Codex read the turn's opening message.
+    // proves Codex read the turn's opening message. Kept beside the `item/*`
+    // check in the notification handler: thread-read reconcile and the
+    // `codex/event/item_*` methods reach this without passing that check.
     noteCodexOpeningPromptRead(runtime, explicitTurnId ?? trackedTurnId ?? runtime.activeTurnId);
     if (
       isInterruptedCodexTurn(runtime, explicitTurnId ?? trackedTurnId)
@@ -50557,7 +50557,11 @@ export function createAgentChatService(args: {
       }
       const turnId = resolvedTurnId ?? randomUUID();
       markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
-      restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedTurnId, mapCodexTurnStatus(turn?.status) === "interrupted");
+      if (mapCodexTurnStatus(turn?.status) === "interrupted") {
+        restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedTurnId);
+      } else {
+        runtime.openingPrompt = null;
+      }
       rememberTerminalCodexTurn(runtime, turnId, managed);
       runtime.awaitingTurnStart = false;
       runtime.turnStartContextConsumed = false;
@@ -50825,7 +50829,7 @@ export function createAgentChatService(args: {
       const turnId = resolvedAbortTurnId ?? randomUUID();
       flushBufferedCommandOutput(managed);
       markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
-      restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedAbortTurnId, true);
+      restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedAbortTurnId);
       rememberInterruptedCodexTurn(runtime, turnId);
       rememberTerminalCodexTurn(runtime, turnId, managed);
       runtime.awaitingTurnStart = false;
@@ -50842,7 +50846,6 @@ export function createAgentChatService(args: {
       runtime.commandOutputStorageClosedItemIds.clear();
       runtime.fileDeltaByItemId.clear();
       runtime.fileChangesByItemId.clear();
-      runtime.planTextByItemId.clear();
       runtime.webSearchActionsByItemId.clear();
       runtime.agentMessageScopeByTurn.clear();
       runtime.agentMessageTextByTurn.clear();
@@ -51781,6 +51784,7 @@ export function createAgentChatService(args: {
       stallReconcileInFlight: new Set<string>(),
       mcpStartupNoticeKeys: new Set<string>(),
       acceptedSteersByTurnId: new Map<string, Map<string, AcceptedCodexSteer>>(),
+      openingPrompt: null,
       acceptedSteersHydrationReady: Promise.resolve(),
       turnDiagnosticStateByTurnId: new Map(),
       pendingPlanFollowups: [],
@@ -64770,7 +64774,6 @@ export function createAgentChatService(args: {
       managed.runtime.commandOutputStorageClosedItemIds.clear();
       managed.runtime.fileDeltaByItemId.clear();
       managed.runtime.fileChangesByItemId.clear();
-      managed.runtime.planTextByItemId.clear();
       managed.runtime.webSearchActionsByItemId.clear();
       managed.runtime.agentMessageScopeByTurn.clear();
       managed.runtime.agentMessageTextByTurn.clear();
@@ -66703,7 +66706,7 @@ export function createAgentChatService(args: {
           type: "system_notice",
           noticeKind: "warning",
           severity: "warning",
-          message: cursorInlineMcpOmittedNotice(fresh),
+          message: cursorInlineMcpOmittedNotice(fresh, CTO_MCP_SERVER_NAME),
           ...(runtime.activeTurnId ? { turnId: runtime.activeTurnId } : {}),
         });
         return;
@@ -88868,7 +88871,7 @@ export function createAgentChatService(args: {
       const rt = managed?.runtime?.kind === "opencode" ? managed.runtime : null;
       const [files, live, adeRows] = await Promise.all([
         discoverOpenCodeSlashCommandsAsync(laneWorktreePath, { env: managed ? sessionProviderLookupEnv(managed) : process.env }),
-        rt && managed ? readOpenCodeSlashCatalog(managed, rt) : Promise.resolve(null),
+        rt ? readOpenCodeSlashCatalog(managed!, rt) : Promise.resolve(null),
         noAdeSkills ? Promise.resolve([]) : filesystemBackedCommands(),
       ]);
       const openCodeRows = buildOpenCodeSlashCommands({ files, live, laneWorktreePath })
@@ -89678,18 +89681,33 @@ export function createAgentChatService(args: {
     // machine (`AcpDialect.storedSubagentTranscript`, Antigravity's
     // conversation logs): read while the child runs, after it ended, and with
     // the chat's agent process closed alike. Nothing is opened or resumed.
-    const storedAcpTranscript = provider && isAcpChatProvider(provider)
-      ? acpDialectFor(provider).storedSubagentTranscript
-      : undefined;
+    const acpDialect = provider && isAcpChatProvider(provider) ? acpDialectFor(provider) : null;
+    const storedAcpTranscript = acpDialect?.storedSubagentTranscript;
     if (provider && storedAcpTranscript) {
-      for (const id of new Set([normalizedAgentId, normalizedTaskId].filter((value): value is string => Boolean(value)))) {
+      // Only a subagent this chat lists: the agent's folder holds every
+      // conversation on this machine, other chats' included. Check live
+      // in-memory state first so active polling avoids rescanning the parent log.
+      const ownIds = new Set<string>();
+      for (const subagent of subagentStates.get(normalizedSessionId)?.values() ?? []) {
+        ownIds.add(subagent.taskId);
+        if (subagent.agentId) ownIds.add(subagent.agentId);
+      }
+      const requestedIds = [normalizedAgentId, normalizedTaskId].filter((value): value is string => value != null);
+      if (!requestedIds.some((id) => ownIds.has(id))) {
+        for (const subagent of await getTrackedSubagents(normalizedSessionId, signal)) {
+          ownIds.add(subagent.taskId);
+          if (subagent.agentId) ownIds.add(subagent.agentId);
+        }
+      }
+      for (const id of new Set(requestedIds.filter((value) => ownIds.has(value)))) {
         if (signal?.aborted) break;
         let transcript: AgentChatSubagentTranscriptMessage[];
         try {
           transcript = await storedAcpTranscript({ subagentId: id, ...(signal ? { signal } : {}) });
         } catch (error) {
-          logger.debug("agent_chat.acp_subagent_transcript_failed", {
+          logger.warn("agent_chat.acp_subagent_transcript_failed", {
             sessionId: normalizedSessionId,
+            agentId: id,
             provider,
             error: error instanceof Error ? error.message : String(error),
           });
@@ -89706,7 +89724,7 @@ export function createAgentChatService(args: {
 
     // An ACP agent that serves a subagent's own transcript (`AcpDialect.subagentTranscript`,
     // Qwen's `agent_trace`). Only a live session is asked: opening one to read would resume it.
-    if (provider && isAcpChatProvider(provider) && acpDialectFor(provider).subagentTranscript) {
+    if (provider && acpDialect?.subagentTranscript) {
       const runtime = managed?.runtime?.kind === "acp" && !managed.closed ? managed.runtime : null;
       const read = runtime?.dialect.subagentTranscript;
       if (!runtime || !read) return [];

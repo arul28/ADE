@@ -400,7 +400,8 @@ const ACP_RPC_INTERNAL_ERROR = -32603;
 
 /**
  * The agent's process exited while it rejoined the stored session: that
- * session takes the agent down with it, so it is not tried again.
+ * session takes the agent down with it, so it is not tried again. Thrown only
+ * for a dialect with `loadFailureOpensNewSession`.
  */
 class AcpRejoinCrashedError extends Error {
   readonly mode: AcpSessionEntryMode;
@@ -417,11 +418,13 @@ class AcpRejoinCrashedError extends Error {
  *
  * A stored session the agent cannot give back opens a new session, which
  * `entryPlan.mode === "new"` tells the caller (it then carries the earlier
- * turns over and stores the new id): the agent has no such session (-32002),
- * its `session/load` failed with an internal error (a session it cannot
- * read), or its process exited during the rejoin. That last one leaves no
- * process, so the new session opens on a fresh one, once: a failure there is
- * the open's failure, and the dead id is never tried again.
+ * turns over and stores the new id): the agent has no such session (-32002).
+ * A dialect with `loadFailureOpensNewSession` also gives the id up when its
+ * `session/load` failed with an internal error (a session it cannot read) or
+ * its process exited during the rejoin. That last one leaves no process, so
+ * the new session opens on a fresh one, once: a failure there is the open's
+ * failure, and the dead id is never tried again. Every other dialect keeps
+ * the stored id and fails the open with the agent's error.
  */
 export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSession> {
   try {
@@ -769,7 +772,10 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
 
   try {
     let mode = entryPlan.mode;
+    /** The last rejoin method tried on this process, when it fell back to `session/new`. */
+    let rejoinMode: AcpSessionEntryMode | null = null;
     while (mode !== "new") {
+      rejoinMode = mode;
       const storedId = args.existingSessionId as string;
       const behavior =
         mode === "resume"
@@ -788,18 +794,24 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
         initialModeId = response.modes?.currentModeId ?? null;
         break;
       } catch (error) {
-        // The process died on the stored session (a crash, or the transport
-        // broke with it). Rejoining again would crash again: give up the id.
-        if (error instanceof AcpConnectionClosedError && processExited) {
+        // The process died on the stored session (a crash, the transport
+        // broke with it, or it answered with an error and then exited). For a
+        // dialect that opts in, rejoining again would crash again: give up
+        // the id and open a new session on a fresh process. Asked before the
+        // unreadable-load check, which needs a live process to fall back on.
+        // Others keep the id and fail the open.
+        if (dialect.loadFailureOpensNewSession === true && (processExited || !connection.isAlive())) {
           throw new AcpRejoinCrashedError(mode, error);
         }
         // The agent has no such session: it never persisted one that did not
         // finish a turn, or its store was cleared. There is nothing left to
         // rejoin, so open a new session rather than leave the chat unopenable.
-        // A load that failed inside the agent (-32603) is the last rejoin
-        // method and reads the same: a session it cannot read gives the same
-        // answer every time, and keeping its id would fail every send.
-        const loadUnreadable = mode === "load"
+        // For a dialect that opts in, a load that failed inside the agent
+        // (-32603) is the last rejoin method and reads the same: a session it
+        // cannot read gives the same answer every time, and keeping its id
+        // would fail every send.
+        const loadUnreadable = dialect.loadFailureOpensNewSession === true
+          && mode === "load"
           && error instanceof AcpRpcError
           && error.code === ACP_RPC_INTERNAL_ERROR
           && connection.isAlive();
@@ -838,7 +850,21 @@ async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string 
         suppressUpdates = false;
       }
     }
-    if (mode === "new") await openNewSession();
+    if (mode === "new") {
+      try {
+        await openNewSession();
+      } catch (error) {
+        // A rejoin that fell back to `session/new` on the same process, and
+        // the process died under it (agy answered the load with -32603 and
+        // then exited): open once on a fresh process, as a crash during the
+        // rejoin does. The fresh open has no stored id, so it cannot come back.
+        const processGone = processExited || !connection.isAlive() || error instanceof AcpConnectionClosedError;
+        if (dialect.loadFailureOpensNewSession === true && rejoinMode && processGone) {
+          throw new AcpRejoinCrashedError(rejoinMode, error);
+        }
+        throw error;
+      }
+    }
   } catch (error) {
     for (const unsubscribe of unsubscribers) unsubscribe();
     permissionBridge.rejectAll("the session could not be opened");

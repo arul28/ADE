@@ -39,11 +39,14 @@ pinned CLI when a pin moves.
   synthesize when missing.
 - **Suppress `session/load` replay** when DAEX has the transcript; prefer
   `session/resume` when advertised.
-- **A stored session the agent cannot give back opens a new one** (with the
-  earlier turns summarized and a notice): -32002 on the rejoin, -32603 on
-  `session/load`, or the agent's process exiting during the rejoin. That last
-  opens the new session on a fresh process, once; its failure fails the open,
-  and the dead id is never tried again (`openAcpSession`).
+- **A stored session the agent says it has not got opens a new one** (with
+  the earlier turns summarized and a notice): -32002 on the rejoin, for every
+  dialect. A dialect that sets `loadFailureOpensNewSession` (only Antigravity)
+  also gives the id up on -32603 from `session/load` or the agent's process
+  exiting during the rejoin. That last opens the new session on a fresh
+  process, once; its failure fails the open, and the dead id is never tried
+  again (`openAcpSession`). Every other dialect (Devin Cloud's sessions are
+  paid, remote work) keeps the stored id and fails the open with the error.
 - **Cancel is decided once, client-side,** when the `session/prompt` result
   arrives (DAEX's cancel, a `cancelled` stopReason, or `isInterrupted()`). A Stop
   during turn-end telemetry finds `AcpSession.turnAnswered` true and sends no

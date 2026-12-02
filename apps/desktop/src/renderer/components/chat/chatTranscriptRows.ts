@@ -26,7 +26,7 @@ import { readWorkflowScriptPlan } from "../../../shared/chatWorkflowScript";
 import { redactCommandLine } from "../../../shared/secretRedaction";
 import { assistantMessageReactionKey, isChatReactionEmoji, isCtoLearnedChange, isCtoReactionEmoji, userMessageReactionKey } from "../../../shared/types/chat";
 import { sceneRowIdentity } from "../../../shared/chatScene";
-import { markdownEndsInsideCode } from "../../../shared/markdownOpenCode";
+import { markdownEndsInsideCode } from "../../../shared/markdownUnclosedCode";
 import { adeCardProgressTotal, adeCardRowKey } from "../../../shared/adeCard";
 import {
   contextCompactMergeKey,
@@ -926,11 +926,13 @@ type CollapseTranscriptContext = {
    */
   workLogRowIndexByCollapseKey: Map<string, number>;
   /**
-   * Row keys of text rows that a later fragment of the same message joined
-   * across a tool (or other) row, because the row stopped inside open code
-   * (see `openCodeTextRowIndex`). The rest of that message joins it too.
+   * Text rows that a later fragment of the same message joined across a tool
+   * (or other) row because the row stopped inside open code (see
+   * `unclosedCodeTextRowIndex`), keyed by row key, with the row count at that
+   * join. Once the code closed, the rest of the message keeps joining the row
+   * only while no row was added after it; a new tool row ends that.
    */
-  continuedTextRowKeys: Set<string>;
+  continuedTextRowWatermarks: Map<string, string>;
   /**
    * True when this context has seen every row since the list was empty. Only
    * then does a key missing from one of the row-index maps prove the row does
@@ -1043,7 +1045,7 @@ export function createCollapseTranscriptContext(
     foreignTurnEndKeys: new Set(),
     taskListRowIndex: null,
     workLogRowIndexByCollapseKey: new Map(),
-    continuedTextRowKeys: new Set(),
+    continuedTextRowWatermarks: new Map(),
     rowIndexesComplete,
     checkpoints: [],
   };
@@ -1086,7 +1088,7 @@ function cloneCollapseTranscriptContext(context: CollapseTranscriptContext): Col
     foreignTurnEndKeys: new Set(context.foreignTurnEndKeys),
     taskListRowIndex: context.taskListRowIndex,
     workLogRowIndexByCollapseKey: new Map(context.workLogRowIndexByCollapseKey),
-    continuedTextRowKeys: new Set(context.continuedTextRowKeys),
+    continuedTextRowWatermarks: new Map(context.continuedTextRowWatermarks),
     rowIndexesComplete: context.rowIndexesComplete,
     checkpoints: [],
   };
@@ -2010,12 +2012,13 @@ function endedTurnTextRowIndex(
  * The text row a fragment continues across the non-text rows after it (a
  * tool row that opened mid-reply, a reasoning row): the nearest earlier text
  * row of the same turn, when it is the same message and it stopped inside an
- * open code span or fence, or a fragment already continued it. Splitting
- * there leaves `` `0 `` in one bubble and `` 640` `` in the next, and
- * every code span after it inverted. A reply that ended cleanly before the
- * tool still starts a new row after it. -1 otherwise.
+ * open code span or fence, or a fragment continued it and no row was added
+ * since. Splitting there leaves `` `0 `` in one bubble and `` 640` `` in the
+ * next, and every code span after it inverted. A reply that ended cleanly
+ * before the tool, or that goes on after a later tool row, starts a new row
+ * after it. -1 otherwise.
  */
-function openCodeTextRowIndex(
+function unclosedCodeTextRowIndex(
   rows: readonly ChatTranscriptRenderEnvelope[],
   event: Extract<AgentChatEvent, { type: "text" }>,
   context: CollapseTranscriptContext | undefined,
@@ -2027,7 +2030,8 @@ function openCodeTextRowIndex(
     if (candidate.type === "user_message" || candidate.type === "done") return -1;
     if (candidate.type !== "text") continue;
     if ((candidate.turnId ?? null) !== (event.turnId ?? null) || !shouldMergeTextRows(candidate, event)) return -1;
-    return context?.continuedTextRowKeys.has(row.key) || markdownEndsInsideCode(candidate.text) ? index : -1;
+    if (markdownEndsInsideCode(candidate.text)) return index;
+    return context?.continuedTextRowWatermarks.get(row.key) === (rows.at(-1)?.key ?? "") ? index : -1;
   }
   return -1;
 }
@@ -3816,11 +3820,11 @@ export function appendCollapsedChatTranscriptEvent(
     }
     // Text that goes on inside open code after a tool row opened mid-reply
     // joins its row in place, so no index moves.
-    const continuedIndex = previous ? openCodeTextRowIndex(rows, event, context) : -1;
+    const continuedIndex = previous ? unclosedCodeTextRowIndex(rows, event, context) : -1;
     if (continuedIndex >= 0) {
       const target = rows[continuedIndex]!;
       if (target.event.type === "text") {
-        context?.continuedTextRowKeys.add(target.key);
+        context?.continuedTextRowWatermarks.set(target.key, rows.at(-1)?.key ?? "");
         rows[continuedIndex] = {
           ...target,
           event: { ...target.event, text: `${target.event.text}${event.text}` },

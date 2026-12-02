@@ -187,94 +187,110 @@ describe("readCursorSdkBlockedInlineMcpServers", () => {
 });
 
 describe("sendCursorSdkSkippingBlockedInlineMcp", () => {
+  type Servers = Record<string, unknown> | undefined;
   const cto = { type: "http", url: "http://127.0.0.1:1/mcp" };
   const docs = { type: "http", url: "http://127.0.0.1:2/mcp" };
+  const refusal = inlineMcpBlocked([{ name: "daex-cto", reason: "teamPolicy", message: "Blocked" }]);
+  const outage = new Error("network unreachable");
 
-  /** A send that refuses any start carrying a server the policy blocks, as Cursor does. */
-  function policySend(blocked: string[], other?: Error) {
-    const sent: Array<Record<string, unknown> | undefined> = [];
-    const send = async (servers: Record<string, unknown> | undefined) => {
-      sent.push(servers);
-      const refused = blocked.filter((name) => servers && Object.hasOwn(servers, name));
-      if (refused.length) {
-        throw inlineMcpBlocked(refused.map((name) => ({ name, reason: "teamPolicy", message: "Blocked" })));
-      }
-      if (other && sent.length > 1) throw other;
-      return "run-1";
-    };
-    return { sent, send };
-  }
+  /** Refuses any start carrying a server the policy blocks, as Cursor does. */
+  const policy = (blocked: string[]) => (servers: Servers) => {
+    const refused = blocked.filter((name) => servers && Object.hasOwn(servers, name));
+    if (refused.length) {
+      throw inlineMcpBlocked(refused.map((name) => ({ name, reason: "teamPolicy", message: "Blocked" })));
+    }
+  };
 
-  it("retries once without the blocked server, keeping the others, and reports it", async () => {
-    const { sent, send } = policySend(["daex-cto"]);
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({
+  it.each<{
+    name: string;
+    servers: Servers;
+    skip: string[];
+    respond: (servers: Servers, attempt: number) => void;
+    outcome: { result: string; newlyBlocked: string[] } | { rejects: unknown };
+    sent: Servers[];
+  }>([
+    {
+      name: "retries once without the blocked server, keeping the others, and reports it",
       servers: { "daex-cto": cto, "caller-docs": docs },
       skip: [],
-      send,
-    })).resolves.toEqual({ result: "run-1", newlyBlocked: ["daex-cto"] });
-    expect(sent).toEqual([{ "daex-cto": cto, "caller-docs": docs }, { "caller-docs": docs }]);
-  });
-
-  it("lets a CTO chat whose only inline server is blocked run with none", async () => {
-    const { sent, send } = policySend(["daex-cto"]);
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({ servers: { "daex-cto": cto }, skip: [], send }))
-      .resolves.toEqual({ result: "run-1", newlyBlocked: ["daex-cto"] });
-    expect(sent).toEqual([{ "daex-cto": cto }, undefined]);
-  });
-
-  it("leaves a known blocked server out up front and reports nothing new", async () => {
-    const { sent, send } = policySend(["daex-cto"]);
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({
+      respond: policy(["daex-cto"]),
+      outcome: { result: "run-1", newlyBlocked: ["daex-cto"] },
+      sent: [{ "daex-cto": cto, "caller-docs": docs }, { "caller-docs": docs }],
+    },
+    {
+      name: "lets a CTO chat whose only inline server is blocked run with none",
+      servers: { "daex-cto": cto },
+      skip: [],
+      respond: policy(["daex-cto"]),
+      outcome: { result: "run-1", newlyBlocked: ["daex-cto"] },
+      sent: [{ "daex-cto": cto }, undefined],
+    },
+    {
+      name: "leaves a known blocked server out up front and reports nothing new",
       servers: { "daex-cto": cto, "caller-docs": docs },
       skip: ["daex-cto"],
-      send,
-    })).resolves.toEqual({ result: "run-1", newlyBlocked: [] });
-    expect(sent).toEqual([{ "caller-docs": docs }]);
-  });
-
-  it("drops every inline server when the refusal names none it sent", async () => {
-    const sent: Array<Record<string, unknown> | undefined> = [];
-    const send = async (servers: Record<string, unknown> | undefined) => {
-      sent.push(servers);
-      if (servers) throw new Error("Inline mcpServers were rejected by team MCP policy");
-      return "run-1";
-    };
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({ servers: { "daex-cto": cto, "caller-docs": docs }, skip: [], send }))
-      .resolves.toEqual({ result: "run-1", newlyBlocked: ["daex-cto", "caller-docs"] });
-    expect(sent).toEqual([{ "daex-cto": cto, "caller-docs": docs }, undefined]);
-  });
-
-  it("throws a second refusal instead of trying again", async () => {
-    const sent: Array<Record<string, unknown> | undefined> = [];
-    const refusal = inlineMcpBlocked([{ name: "daex-cto", reason: "teamPolicy", message: "Blocked" }]);
-    const send = async (servers: Record<string, unknown> | undefined) => {
-      sent.push(servers);
-      throw refusal;
-    };
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({ servers: { "daex-cto": cto, "caller-docs": docs }, skip: [], send }))
-      .rejects.toBe(refusal);
-    expect(sent).toHaveLength(2);
-  });
-
-  it("throws a refusal with no inline servers to drop, without retrying", async () => {
-    const { sent, send } = policySend([]);
-    const refusal = inlineMcpBlocked([{ name: "daex-cto", reason: "teamPolicy", message: "Blocked" }]);
-    const refusingSend = async (servers: Record<string, unknown> | undefined) => {
-      await send(servers);
-      throw refusal;
-    };
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({ servers: undefined, skip: [], send: refusingSend }))
-      .rejects.toBe(refusal);
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({ servers: { "daex-cto": cto }, skip: ["daex-cto"], send: refusingSend }))
-      .rejects.toBe(refusal);
-    expect(sent).toEqual([undefined, undefined]);
-  });
-
-  it("reports no block when the retry fails for another reason, so the next turn finds it again", async () => {
-    const outage = new Error("network unreachable");
-    const { sent, send } = policySend(["daex-cto"], outage);
-    await expect(sendCursorSdkSkippingBlockedInlineMcp({ servers: { "daex-cto": cto }, skip: [], send }))
-      .rejects.toBe(outage);
-    expect(sent).toEqual([{ "daex-cto": cto }, undefined]);
+      respond: policy(["daex-cto"]),
+      outcome: { result: "run-1", newlyBlocked: [] },
+      sent: [{ "caller-docs": docs }],
+    },
+    {
+      name: "drops every inline server when the refusal names none it sent",
+      servers: { "daex-cto": cto, "caller-docs": docs },
+      skip: [],
+      respond: (servers) => {
+        if (servers) throw new Error("Inline mcpServers were rejected by team MCP policy");
+      },
+      outcome: { result: "run-1", newlyBlocked: ["daex-cto", "caller-docs"] },
+      sent: [{ "daex-cto": cto, "caller-docs": docs }, undefined],
+    },
+    {
+      name: "throws a second refusal instead of trying again",
+      servers: { "daex-cto": cto, "caller-docs": docs },
+      skip: [],
+      respond: () => { throw refusal; },
+      outcome: { rejects: refusal },
+      sent: [{ "daex-cto": cto, "caller-docs": docs }, { "caller-docs": docs }],
+    },
+    {
+      name: "throws a refusal without retrying when the chat has no inline servers",
+      servers: undefined,
+      skip: [],
+      respond: () => { throw refusal; },
+      outcome: { rejects: refusal },
+      sent: [undefined],
+    },
+    {
+      name: "throws a refusal without retrying when every inline server is already skipped",
+      servers: { "daex-cto": cto },
+      skip: ["daex-cto"],
+      respond: () => { throw refusal; },
+      outcome: { rejects: refusal },
+      sent: [undefined],
+    },
+    {
+      name: "reports no block when the retry fails for another reason, so the next turn finds it again",
+      servers: { "daex-cto": cto },
+      skip: [],
+      respond: (servers, attempt) => {
+        policy(["daex-cto"])(servers);
+        if (attempt > 1) throw outage;
+      },
+      outcome: { rejects: outage },
+      sent: [{ "daex-cto": cto }, undefined],
+    },
+  ])("$name", async ({ servers, skip, respond, outcome, sent: expectedSent }) => {
+    const sent: Servers[] = [];
+    const run = sendCursorSdkSkippingBlockedInlineMcp({
+      servers,
+      skip,
+      send: async (next) => {
+        sent.push(next);
+        respond(next, sent.length);
+        return "run-1";
+      },
+    });
+    if ("rejects" in outcome) await expect(run).rejects.toBe(outcome.rejects);
+    else await expect(run).resolves.toEqual(outcome);
+    expect(sent).toEqual(expectedSent);
   });
 });

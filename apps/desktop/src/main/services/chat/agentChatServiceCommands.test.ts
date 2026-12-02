@@ -353,7 +353,7 @@ describe("createAgentChatService", () => {
       const reviewPath = path.join(path.dirname(tmpRoot), "opencode-user-config", "skills", "review", "SKILL.md");
       mockState.openCodeSkills = [...mockState.openCodeSkills, { id: "review", name: "review", path: reviewPath }];
       expect((await service.getSlashCommands({ sessionId: session.id })).map((command) => command.name)).not.toContain("/review");
-      mockState.openCodePublish?.({ type: "skill.updated", location: { directory: tmpRoot }, data: {} });
+      mockState.openCodeServer!.publish({ type: "skill.updated", location: { directory: tmpRoot }, data: {} });
       await vi.waitFor(async () => {
         expect(await service.getSlashCommands({ sessionId: session.id })).toEqual(expect.arrayContaining([
           expect.objectContaining({ name: "/review", kind: "skill", origin: "user" }),
@@ -839,6 +839,85 @@ describe("createAgentChatService", () => {
         expect(mockState.openCodePromptCalls).toEqual([expect.objectContaining({ text: prompt })]);
         expect((mockState.openCodePromptCalls[0] as { skills?: unknown }).skills).toEqual(skills);
       }
+    });
+
+    // An OpenCode server older than `skill.list`: its commands are kept, so
+    // each `/` open does not ask (and warn) again until the list changes.
+    it("keeps the command list when the server cannot list skills", async () => {
+      mockState.openCodeCommands = ["init"];
+      mockState.openCodeSkillListError = new Error("Not Found: /skill");
+      const events: AgentChatEventEnvelope[] = [];
+      const { service, logger } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+      const catalogWarnings = () => logger.warn.mock.calls
+        .filter(([event]) => event === "agent_chat.opencode_slash_catalog_failed").length;
+
+      for (let open = 0; open < 2; open += 1) {
+        const commands = await service.getSlashCommands({ sessionId: session.id });
+        expect(commands.map((command) => command.name)).toContain("/init");
+      }
+      expect(catalogWarnings()).toBe(1);
+
+      mockState.openCodeServer!.publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        await service.getSlashCommands({ sessionId: session.id });
+        expect(catalogWarnings()).toBe(2);
+      });
+    });
+
+    // A list read that an update overtook is old: it must not become the
+    // command names a later send routes by when the send's own read fails.
+    it("does not route a send by a command list an update made stale while it was read", async () => {
+      const skillDir = path.join(tmpRoot, ".claude", "skills", "ship");
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, "SKILL.md"), ["---", "name: ship", "description: Ship the lane", "---", "", "Ship the lane.", "", "Task: $ARGUMENTS", ""].join("\n"));
+      mockState.openCodeCommands = ["init"];
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+      const { client, publish } = mockState.openCodeServer!;
+
+      // The `/` menu's read is in flight when OpenCode drops `/ship`.
+      let answerStaleList!: () => void;
+      client.command.list.mockImplementationOnce(() => new Promise((resolve) => {
+        answerStaleList = () => resolve({ data: [{ name: "init" }, { name: "ship" }] });
+      }));
+      const menuRead = service.getSlashCommands({ sessionId: session.id });
+      await vi.waitFor(() => expect(answerStaleList).toBeTypeOf("function"));
+      publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      // The event stream is a microtask chain; one macrotask turn drains it.
+      await new Promise((resolve) => setImmediate(resolve));
+      answerStaleList();
+      await menuRead;
+
+      // The send's own list read fails, so the last good names decide.
+      client.command.list.mockRejectedValueOnce(new Error("list failed"));
+      const before = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "/ship resume" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(before);
+      });
+
+      expect(mockState.openCodeCommandCalls).toEqual([]);
+      expect(mockState.openCodePromptCalls.at(-1)).toEqual(expect.objectContaining({ text: "Ship the lane.\n\nTask: resume" }));
     });
 
     it("logs a failed turn and does not call a harness refusal a missing CLI", async () => {

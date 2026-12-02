@@ -20,7 +20,7 @@ import { hasNonEmptyRecord } from "../../../../shared/agentObservationNormalizer
 import { stripDevinCloudBranchPin } from "../../../../shared/devinCloud";
 import type { AgentChatEvent, AgentChatPlanStep, ChatSourceRef } from "../../../../shared/types";
 import { boundChatSourceRefs } from "../../../../shared/chatSources";
-import { markdownEndsInsideCode } from "../../../../shared/markdownOpenCode";
+import { markdownEndsInsideCode } from "../../../../shared/markdownUnclosedCode";
 import { acpResourceLinkSourceRef, acpToolSourceRefs } from "../chatSourceAdapters";
 import {
   assertNever,
@@ -557,15 +557,15 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
    * or a new message after a tool row) would split `` `0 `` from `` 640` ``
    * and invert every code span after it. Then the reply goes on as one text.
    */
-  let openCodeCheck: { text: string; inside: boolean } | null = null;
+  let unclosedCodeCheck: { text: string; inside: boolean } | null = null;
   const breakTextBlock = (): void => {
     if (textBlockBroken) return;
     const activeText = activeTextMessageId ? textByMessageId.get(activeTextMessageId) ?? "" : "";
     // Thought chunks arrive many to a sentence; the reply text has not moved.
-    if (openCodeCheck?.text !== activeText) {
-      openCodeCheck = { text: activeText, inside: markdownEndsInsideCode(activeText) };
+    if (unclosedCodeCheck?.text !== activeText) {
+      unclosedCodeCheck = { text: activeText, inside: markdownEndsInsideCode(activeText) };
     }
-    if (openCodeCheck.inside) return;
+    if (unclosedCodeCheck.inside) return;
     textBlockBroken = true;
   };
 

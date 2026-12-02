@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildOpenCodeSlashCommands,
   discoverOpenCodeSlashCommandsAsync,
+  openCodeListedSkillId,
   resolveOpenCodeSlashCommandInvocation,
 } from "./opencodeSlashCommandDiscovery";
 
@@ -106,6 +107,25 @@ describe("buildOpenCodeSlashCommands", () => {
       { name: "/plug", kind: "skill", origin: "plugin", argumentHint: undefined },
       { name: "/triage", kind: "command", origin: "project", argumentHint: "<issue>" },
     ]);
+  });
+});
+
+describe("OpenCode command and skill of one name", () => {
+  // OpenCode routes `/review` to `session.command` when it lists a command of
+  // that name, so the menu and the send's skill lookup agree with it.
+  it("files the row as the command and attaches no skill", () => {
+    const live = {
+      commands: [{ name: "review", description: "Review command" }],
+      skills: [{ id: "skill_review", name: "review", description: "Review skill" }],
+    };
+
+    const rows = buildOpenCodeSlashCommands({ laneWorktreePath: repo, files: [], live });
+
+    expect(rows.map(({ name, kind, description }) => ({ name, kind, description }))).toEqual([
+      { name: "/review", kind: "command", description: "Review command" },
+    ]);
+    expect(openCodeListedSkillId(live, "/review")).toBeNull();
+    expect(openCodeListedSkillId({ commands: [], skills: live.skills }, "/review")).toBe("skill_review");
   });
 });
 

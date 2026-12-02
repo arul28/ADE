@@ -93,7 +93,9 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   earlier turns summarized and a notice in the chat. So does a load agy fails
   with -32603, and a load during which agy exits: the new session then opens
   on a fresh process, once, and the chat stores its id instead of the dead
-  one. DAEX never passes `--app-data-dir`, so its own chats are never
+  one. Those two fallbacks are Antigravity's own (`loadFailureOpensNewSession`
+  on its dialect); other ACP providers keep the stored session and fail the
+  open. DAEX never passes `--app-data-dir`, so its own chats are never
   "another app's".
 - Images and embedded context; no audio.
 - `_meta.antigravity.systemPrompt.append` carries DAEX's lane guidance on every

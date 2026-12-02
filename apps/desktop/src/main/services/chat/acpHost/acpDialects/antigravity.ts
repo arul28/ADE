@@ -39,7 +39,8 @@
  * saved) is -32603 "Failed to read session …; retry, or load it with
  * session/load" (1.5.19 too); `acpSession.ts` then tries `session/load`,
  * whose -32002 or -32603, or agy exiting during it, opens a new session
- * (on a fresh process after an exit) with the earlier turns summarized. New:
+ * (on a fresh process after an exit) with the earlier turns summarized; the
+ * last two only because this dialect sets `loadFailureOpensNewSession`. New:
  * `agy conversations compact` dedupes idle conversations' repeated turn
  * metadata and keeps the originals in `conversations_precompact/`. The
  * session log reader reads only `steps` and `trajectory_metadata_blob`; a
@@ -317,9 +318,12 @@ const readAntigravityAccount: AcpAccountReader = ({ env, sessionMeta }) => {
  * options: string[], is_multi_select }] }`. The agent marks its pick with a
  * "(Recommended) " prefix on the option. Every question is kept, in the
  * array's order: the answer is the next message, and a question left off the
- * card would go unanswered with no sign it was asked. A multi-select's own
+ * card would go unanswered with no sign it was asked. Only a runaway payload
+ * is cut, at `ASK_QUESTION_LIMIT`, far past any real ask. A multi-select's own
  * answer ("Other") is the card's free text on the same step.
  */
+const ASK_QUESTION_LIMIT = 50;
+
 function antigravityAskQuestions(toolName: string, args: unknown): AcpAsyncQuestion[] | null {
   if (toolName !== "ask_question" || !args || typeof args !== "object") return null;
   const raw = (args as Record<string, unknown>).questions;
@@ -339,7 +343,7 @@ function antigravityAskQuestions(toolName: string, args: unknown): AcpAsyncQuest
     });
     return [{ question: question.slice(0, 2_000), options: options.slice(0, 20), multiSelect: record.is_multi_select === true }];
   });
-  return questions.length ? questions : null;
+  return questions.length ? questions.slice(0, ASK_QUESTION_LIMIT) : null;
 }
 
 export const antigravityDialect = defineAcpDialect({
@@ -379,6 +383,9 @@ export const antigravityDialect = defineAcpDialect({
   // A PDF sent as a resource (link or blob) never reaches the model; its
   // `read_file` reads one from a path (verified with a PDF, 1.5.6).
   readsBinaryAttachments: true,
+  // A session agy cannot read fails every `session/load` with -32603, and one
+  // that takes agy down does so on every try: either opens a new session.
+  loadFailureOpensNewSession: true,
   // `ask_question` ends the turn; the answer is the next message.
   asyncQuestions: antigravityAskQuestions,
   // Subagent cards, read from agy's session logs (antigravityChildWork.ts).

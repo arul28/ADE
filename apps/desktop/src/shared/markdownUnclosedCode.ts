@@ -19,7 +19,9 @@ export function markdownEndsInsideCode(text: string): boolean {
   let fenceLength = 0;
   let inlineTicks = 0;
 
-  for (const line of text.split(/\r?\n/)) {
+  const lines = text.split(/\r?\n/);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!;
     if (fenceChar !== null) {
       const close = FENCE_CLOSE_RE.exec(line);
       if (close && close[1]![0] === fenceChar && close[1]!.length >= fenceLength) {
@@ -42,8 +44,10 @@ export function markdownEndsInsideCode(text: string): boolean {
       }
     }
 
+    // A blank line ends an open span only once a newline completes it: the
+    // empty tail after a chunk's last newline may still be followed by text.
     if (!line.trim().length) {
-      inlineTicks = 0;
+      if (lineIndex < lines.length - 1) inlineTicks = 0;
       continue;
     }
 

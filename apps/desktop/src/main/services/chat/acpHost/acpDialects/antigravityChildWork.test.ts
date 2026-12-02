@@ -173,7 +173,7 @@ describe("antigravityChildWork", () => {
     expect(work.hasOpenWork()).toBe(false);
   });
 
-  it("projects a child's thinking, replies and tools from its log, running and finished", () => {
+  it("projects a child's thinking, replies and tools from its log, running and finished", async () => {
     const childId = crypto.randomUUID();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-agy-child-work-"));
     fs.mkdirSync(path.join(dir, "conversations"));
@@ -183,8 +183,8 @@ describe("antigravityChildWork", () => {
     child.insert(2, VIEW_FILE, DONE, toolResultPayload("c1", "view_file", { AbsolutePath: "/repo/README.md" }, "# Title"));
     child.insert(3, RUN_COMMAND, RUNNING, toolResultPayload("c2", "run_command", { CommandLine: "ls" }, ""));
 
-    const read = () => readAntigravitySubagentTranscript(childId, dir).map((row) => row.message as Record<string, unknown>);
-    expect(read()).toEqual([
+    const read = async () => (await readAntigravitySubagentTranscript(childId, dir)).map((row) => row.message as Record<string, unknown>);
+    expect(await read()).toEqual([
       { type: "user_message", text: "Read the README", messageId: `${childId}:0` },
       { type: "reasoning", text: "The task is a read.", itemId: `${childId}:1:thinking` },
       { type: "text", text: "Reading it now.", messageId: `${childId}:1:text` },
@@ -198,22 +198,22 @@ describe("antigravityChildWork", () => {
     child.db.prepare("UPDATE steps SET status = ?, step_payload = ? WHERE idx = 3")
       .run(DONE, toolResultPayload("c2", "run_command", { CommandLine: "ls" }, "README.md"));
     child.insert(4, REPLY, DONE, replyPayload("The README has one heading."));
-    expect(read().slice(5)).toEqual([
+    expect((await read()).slice(5)).toEqual([
       { type: "tool_call", tool: "run_command", args: { CommandLine: "ls" }, itemId: "c2" },
       { type: "tool_result", tool: "run_command", result: "README.md", itemId: "c2", status: "completed" },
       { type: "text", text: "The README has one heading.", messageId: `${childId}:4:text` },
     ]);
   });
 
-  it("serves no transcript for a conversation that is not a subagent's", () => {
+  it("serves no transcript for a conversation that is not a subagent's", async () => {
     const conversationId = crypto.randomUUID();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-agy-child-work-"));
     fs.mkdirSync(path.join(dir, "conversations"));
     const log = openLog(path.join(dir, "conversations", `${conversationId}.db`));
     log.insert(0, 14, DONE, field(19, field(2, utf8("a top-level chat"))));
     log.insert(1, REPLY, DONE, replyPayload("private reply"));
-    expect(readAntigravitySubagentTranscript(conversationId, dir)).toEqual([]);
-    expect(readAntigravitySubagentTranscript("../escape", dir)).toEqual([]);
+    expect(await readAntigravitySubagentTranscript(conversationId, dir)).toEqual([]);
+    expect(await readAntigravitySubagentTranscript("../escape", dir)).toEqual([]);
   });
 });
 

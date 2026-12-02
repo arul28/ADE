@@ -4921,46 +4921,57 @@ describe("text adjacency across an older-history prepend", () => {
     expect(types.filter((type) => type === "text")).toHaveLength(2);
   });
 
-  it.each([
+  it.each<{ label: string; stream: Array<string | "tool">; texts: string[]; order: string[] }>([
     {
       label: "a reply that ended cleanly before the tool splits around it",
-      chunks: ["Let me check that.", "Done."],
+      stream: ["Let me check that.", "tool", "Done."],
       texts: ["Let me check that.", "Done."],
+      order: ["text", "work_log_entry", "text"],
     },
     {
       label: "a tool row inside an open inline code span keeps the reply whole",
-      chunks: ["keyring `0", "640` and", " the rest."],
+      stream: ["keyring `0", "tool", "640` and", " the rest."],
       texts: ["keyring `0640` and the rest."],
+      order: ["text", "work_log_entry"],
+    },
+    {
+      label: "a tool row after one newline inside an open inline code span keeps the reply whole",
+      stream: ["Use `first\n", "tool", "second` done."],
+      texts: ["Use `first\nsecond` done."],
+      order: ["text", "work_log_entry"],
     },
     {
       label: "a tool row inside an open fence keeps the reply whole",
-      chunks: ["Run:\n```bash\necho hi\n", "ls\n```\n", "Done."],
+      stream: ["Run:\n```bash\necho hi\n", "tool", "ls\n```\n", "Done."],
       texts: ["Run:\n```bash\necho hi\nls\n```\nDone."],
+      order: ["text", "work_log_entry"],
     },
-  ])("$label", ({ chunks, texts }) => {
-    // One ACP message streams on both sides of a tool row that opened
-    // mid-reply (a background command), then more rows after it.
+    {
+      label: "a later tool row after the code closed starts a new row below it",
+      stream: ["keyring `0", "tool", "640` and", " the rest.", "tool", "After."],
+      texts: ["keyring `0640` and the rest.", "After."],
+      order: ["text", "work_log_entry", "work_log_entry", "text"],
+    },
+  ])("$label", ({ stream, texts, order }) => {
+    // One ACP message streams on both sides of tool rows that opened
+    // mid-reply (background commands).
     const second = (index: number) => `2026-03-17T10:00:${String(index).padStart(2, "0")}.000Z`;
-    const events: AgentChatEventEnvelope[] = [];
-    chunks.forEach((text, index) => {
-      events.push(env(second(index * 2), { type: "text", text, messageId: "m1", itemId: "m1", turnId: "turn-1" }));
-      if (index < chunks.length - 1) {
-        events.push(env(second(index * 2 + 1), {
-          type: "command",
-          command: `echo ${index}`,
-          cwd: "",
-          output: "",
-          itemId: `tool-${index}`,
-          status: "running",
-          turnId: "turn-1",
-        }));
-      }
-    });
+    const events: AgentChatEventEnvelope[] = stream.map((item, index) => item === "tool"
+      ? env(second(index), {
+        type: "command",
+        command: `echo ${index}`,
+        cwd: "",
+        output: "",
+        itemId: `tool-${index}`,
+        status: "running",
+        turnId: "turn-1",
+      })
+      : env(second(index), { type: "text", text: item, messageId: "m1", itemId: "m1", turnId: "turn-1" }));
 
     const { rows } = collapseChatTranscriptEventsWithContext(events);
     const textRows = rows.filter((row) => row.event.type === "text");
     expect(textRows.map((row) => (row.event as { text: string }).text)).toEqual(texts);
-    expect(rows[0]!.event.type).toBe("text");
+    expect(rows.map((row) => row.event.type)).toEqual(order);
     expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
 
     // Streaming one event at a time lands on the same rows as a full pass.

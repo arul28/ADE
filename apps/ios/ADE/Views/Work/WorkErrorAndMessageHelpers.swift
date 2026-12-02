@@ -184,6 +184,10 @@ struct WorkChatMessageFold {
   /// Assistant message indices (ascending) by `workStreamingTrimmedView` of
   /// the turn id; messages with a blank turn id are never duplicate targets.
   private var assistantIndicesByTurn: [String: [Int]] = [:]
+  /// How many messages came before the newest `done`: a turn's unread
+  /// opening message is never looked for past that turn boundary (desktop
+  /// `unreadOpeningMessageRowIndex` stops at a `done` row).
+  private var messageCountAtLastTurnEnd = 0
 
   init(hiddenSteerIds: Set<String> = []) {
     self.hiddenSteerIds = hiddenSteerIds
@@ -227,7 +231,11 @@ struct WorkChatMessageFold {
       // bubble (desktop `unreadOpeningMessageRowIndex`).
       if deliveryState == "unprocessed", let steerId, steerId == turnId,
          !messages.contains(where: { $0.role == "user" && $0.steerId == steerId }),
-         let openingIndex = workUnreadOpeningMessageIndex(in: messages, text: text) {
+         let openingIndex = workUnreadOpeningMessageIndex(
+           in: messages,
+           text: text,
+           after: messageCountAtLastTurnEnd
+         ) {
         messages[openingIndex].steerId = steerId
         mergeWorkUserMessageMetadata(
           into: &messages[openingIndex],
@@ -345,10 +353,14 @@ struct WorkChatMessageFold {
         return retractedIds.contains(itemId)
       }
       guard retracted.contains(true) else { return }
+      messageCountAtLastTurnEnd = retracted.prefix(messageCountAtLastTurnEnd).filter { !$0 }.count
       messages = messages.indices.filter { !retracted[$0] }.map { messages[$0] }
       metadataTurnKeys = metadataTurnKeys.indices.filter { !retracted[$0] }.map { metadataTurnKeys[$0] }
       reactionKeys = reactionKeys.indices.filter { !retracted[$0] }.map { reactionKeys[$0] }
       rebuildAssistantIndices()
+    case .done:
+      previousEnvelopeWasAssistantText = false
+      messageCountAtLastTurnEnd = messages.count
     default:
       previousEnvelopeWasAssistantText = false
     }
@@ -494,11 +506,14 @@ private func assistantTurnIdsAllowStableItemMerge(_ lhs: String?, _ rhs: String?
 }
 
 /// The newest person's message with no steer id (steers sent during the turn
-/// are skipped), when it has the same words.
-private func workUnreadOpeningMessageIndex(in messages: [WorkChatMessage], text: String) -> Int? {
+/// are skipped) since the last turn ended (index `after` on), when it has
+/// the same words.
+private func workUnreadOpeningMessageIndex(in messages: [WorkChatMessage], text: String, after boundary: Int) -> Int? {
   let normalizedText = normalizedWorkLocalEchoText(text)
-  guard !normalizedText.isEmpty else { return nil }
-  guard let index = messages.lastIndex(where: { $0.role == "user" && ($0.steerId ?? "").isEmpty }) else { return nil }
+  guard !normalizedText.isEmpty, boundary < messages.count else { return nil }
+  guard let index = messages[boundary...].lastIndex(where: { $0.role == "user" && ($0.steerId ?? "").isEmpty }) else {
+    return nil
+  }
   return normalizedWorkLocalEchoText(messages[index].markdown) == normalizedText ? index : nil
 }
 

@@ -132,11 +132,6 @@ let lastLocalPermissionFingerprint: string | null = null;
  * so the first one-shot on a fresh worker skips the close/create round trip.
  */
 let localAgentPrompted = false;
-/**
- * Inline MCP servers this worker's Cursor team policy blocked. Kept once a
- * turn started without them, so later turns leave them out up front.
- */
-const blockedInlineMcpServers = new Set<string>();
 /** The local agent last told which inline MCP servers were left out. */
 let omittedInlineMcpNoteAgentId: string | null = null;
 /** Compaction and account facts for the local run in flight. */
@@ -291,12 +286,8 @@ type CursorSdkSendMessage = Awaited<ReturnType<typeof cursorSdkSendMessage>>;
 
 function withPromptNote(message: CursorSdkSendMessage, note: string): CursorSdkSendMessage {
   return typeof message === "string"
-    ? `${note}
-
-${message}`
-    : { ...message, text: `${note}
-
-${message.text}` };
+    ? `${note}\n\n${message}`
+    : { ...message, text: `${note}\n\n${message.text}` };
 }
 
 /**
@@ -306,6 +297,11 @@ ${message.text}` };
  * then tells the main process, which shows the chat's one notice. The agent is
  * told which servers it lost once per local agent, so instructions that name
  * their tools do not send it looking for them.
+ *
+ * The main process owns the blocked list and passes it on every send
+ * (`skipFromHost`). Its sends to a chat's worker are one at a time, and the
+ * omitted event goes out before the send's result over the same ordered
+ * channel, so the next send already carries this one's `newlyBlocked`.
  */
 async function sendWithInlineMcpServers(
   target: SdkAgent,
@@ -313,12 +309,11 @@ async function sendWithInlineMcpServers(
   options: SendOptionsWithAdeMode,
   skipFromHost: readonly string[] | undefined,
 ): Promise<void> {
-  for (const name of skipFromHost ?? []) blockedInlineMcpServers.add(name);
   const configured = initState?.mcpServers;
   const agentId = target.agentId;
   const { newlyBlocked } = await sendCursorSdkSkippingBlockedInlineMcp({
     servers: configured,
-    skip: blockedInlineMcpServers,
+    skip: skipFromHost ?? [],
     send: async (servers, retry) => {
       if (retry) {
         post({
@@ -347,7 +342,6 @@ async function sendWithInlineMcpServers(
     },
   });
   if (!newlyBlocked.length) return;
-  for (const name of newlyBlocked) blockedInlineMcpServers.add(name);
   const event: CursorSdkInlineMcpOmittedWireEvent = {
     type: CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
     servers: newlyBlocked,

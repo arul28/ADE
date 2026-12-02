@@ -27,6 +27,7 @@
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+// Default import (not named destructuring) so vi.spyOn(os, "homedir") intercepts reads.
 import os from "node:os";
 import path from "node:path";
 import {

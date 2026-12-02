@@ -187,6 +187,11 @@ function slashName(name: string): string {
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 
+/** The menu key of an OpenCode command or skill name, with or without its `/`. */
+export function openCodeCommandKey(name: string): string {
+  return slashCommandKey(slashName(name));
+}
+
 /**
  * The OpenCode rows of the `/` menu: the files on disk, then what the live
  * server lists. A listed command keeps the kind, origin and argument hint of
@@ -213,7 +218,7 @@ export function buildOpenCodeSlashCommands(args: {
     .filter((command) => command.name?.trim())
     .map((command) => {
       const name = slashName(command.name);
-      const file = fileByKey.get(slashCommandKey(name));
+      const file = fileByKey.get(openCodeCommandKey(name));
       const description = command.description?.trim() || file?.description || `Run ${name}`;
       if (file?.kind === "command") return { ...file, name, description };
       return {
@@ -223,11 +228,15 @@ export function buildOpenCodeSlashCommands(args: {
         ...(name.includes(":") ? {} : { kind: "command" as const, origin: "provider" as const }),
       };
     });
+  // A command and a skill OpenCode both lists under one name: the command
+  // wins, as on send (`session.command` before the prompt's `skills`) and in
+  // the file expansion, so the menu files the row where the send goes.
+  const commandKeys = new Set(commandRows.map((row) => openCodeCommandKey(row.name)));
   const skillRows: AgentChatSlashCommand[] = args.live.skills
-    .filter((skill) => skill.name?.trim())
+    .filter((skill) => skill.name?.trim() && !commandKeys.has(openCodeCommandKey(skill.name)))
     .map((skill) => {
       const name = slashName(skill.name);
-      const file = fileByKey.get(slashCommandKey(name));
+      const file = fileByKey.get(openCodeCommandKey(name));
       return {
         name,
         description: skill.description?.trim() || file?.description || "",
@@ -240,13 +249,18 @@ export function buildOpenCodeSlashCommands(args: {
   return mergeSlashCommands([fileRows, commandRows, skillRows]);
 }
 
-/** The id of the skill OpenCode lists under `/name`, or null. */
+/**
+ * The id of the skill OpenCode lists under `/name`, or null. A command listed
+ * under the same name wins (see `buildOpenCodeSlashCommands`), so its skill
+ * is never attached.
+ */
 export function openCodeListedSkillId(
-  skills: readonly OpenCodeListedSkill[] | null | undefined,
+  live: { commands: readonly OpenCodeListedCommand[]; skills: readonly OpenCodeListedSkill[] } | null | undefined,
   name: string,
 ): string | null {
-  const key = slashCommandKey(slashName(name));
-  return skills?.find((skill) => slashCommandKey(slashName(skill.name)) === key)?.id ?? null;
+  const key = openCodeCommandKey(name);
+  if (live?.commands.some((command) => command.name?.trim() && openCodeCommandKey(command.name) === key)) return null;
+  return live?.skills.find((skill) => openCodeCommandKey(skill.name) === key)?.id ?? null;
 }
 
 /**

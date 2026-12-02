@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { motion } from "motion/react";
 import { ListChecks } from "@phosphor-icons/react";
-import type { AgentChatEvent, AgentChatPlanStep } from "../../../../shared/types";
+import type { AgentChatEvent, AgentChatPlanStep, CodexPlanState } from "../../../../shared/types";
 import { cn } from "../../ui/cn";
 import { ChatMarkdown } from "../chatMarkdown";
 import {
@@ -14,6 +14,13 @@ import {
 } from "../chatCardPrimitives";
 
 type PlanEvent = Extract<AgentChatEvent, { type: "plan" }>;
+
+/** The plan-text toggle's label; any other state is still streaming ("live"). */
+const PLAN_TOGGLE_LABEL: Partial<Record<CodexPlanState, string>> = {
+  complete: "details",
+  // A plan its turn stopped mid-stream is partial, not live.
+  interrupted: "stopped",
+};
 
 type CodexPlanCardProps = {
   event: PlanEvent;
@@ -114,7 +121,7 @@ export function CodexPlanCard({ event, onOpenInfo }: CodexPlanCardProps) {
 
       {!steps.length && !hasStreaming ? (
         <div className="ml-[26px] mt-1 text-[length:calc(var(--chat-font-size)*10.5/14)] italic text-fg/35">
-          Drafting steps…
+          {event.state === "interrupted" ? "Plan stopped before steps were drafted." : "Drafting steps…"}
         </div>
       ) : null}
 
@@ -141,8 +148,7 @@ export function CodexPlanCard({ event, onOpenInfo }: CodexPlanCardProps) {
             aria-expanded={liveOpen}
           >
             <span aria-hidden>{liveOpen ? "▾" : "▸"}</span>
-            {/* A plan its turn stopped mid-stream is partial, not live. */}
-            <span>{event.state === "complete" ? "details" : event.state === "interrupted" ? "stopped" : "live"}</span>
+            <span>{(event.state && PLAN_TOGGLE_LABEL[event.state]) ?? "live"}</span>
           </button>
         </div>
       ) : null}

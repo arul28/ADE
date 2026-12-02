@@ -1078,6 +1078,16 @@ export type AcpDialectBase = {
    */
   readonly echoRemoteUserMessages?: boolean;
 
+  /**
+   * True when a stored session the agent cannot rejoin is safe to give up for
+   * a new one: its `session/load` failed inside the agent (-32603), or its
+   * process exited during the rejoin. Off by default, because the stored
+   * session may still be good (a Devin Cloud session is paid, remote work), so
+   * the error is the open's error and the id is kept. A session the agent says
+   * it has not got (-32002) opens a new one for every dialect.
+   */
+  readonly loadFailureOpensNewSession?: boolean;
+
   /** Absent when the agent takes no reasoning effort through a config option. */
   readonly reasoningEffortOption?: AcpReasoningEffortOption;
 

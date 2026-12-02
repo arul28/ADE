@@ -20,7 +20,7 @@ import type { AcpStoredSubagentTranscript } from "../acpHostTypes";
 import {
   antigravityConversationFile,
   readAntigravityConversationMeta,
-  readAntigravityStepsBefore,
+  readAntigravityStepsBeforeAsync,
   type AntigravityStep,
 } from "./antigravitySessionLog";
 
@@ -55,6 +55,26 @@ function toolResultStatus(status: Extract<AntigravityStep, { kind: "tool" }>["st
   }
 }
 
+/** One transcript row of a child's log. */
+function row(
+  childId: string,
+  role: AgentChatSubagentTranscriptMessage["type"],
+  id: string,
+  event: AgentChatEvent,
+  atMs: number | null = null,
+  text?: string,
+): AgentChatSubagentTranscriptMessage {
+  return {
+    type: role,
+    uuid: `antigravity:${childId}:${id}`,
+    sessionId: childId,
+    parentToolUseId: null,
+    message: event,
+    ...(text ? { text } : {}),
+    ...(atMs ? { timestamp: new Date(atMs).toISOString() } : {}),
+  };
+}
+
 /** A child's log steps, oldest first, as transcript rows. */
 function mapAntigravitySubagentSteps(
   steps: readonly AntigravityStep[],
@@ -62,53 +82,42 @@ function mapAntigravitySubagentSteps(
 ): AgentChatSubagentTranscriptMessage[] {
   const rows: AgentChatSubagentTranscriptMessage[] = [];
   const calls = new Set<string>();
-  const row = (
+  const push = (
     role: AgentChatSubagentTranscriptMessage["type"],
     id: string,
     event: AgentChatEvent,
     atMs: number | null = null,
     text?: string,
   ) => {
-    rows.push({
-      type: role,
-      uuid: `antigravity:${childId}:${id}`,
-      sessionId: childId,
-      parentToolUseId: null,
-      message: event,
-      ...(text ? { text } : {}),
-      ...(atMs ? { timestamp: new Date(atMs).toISOString() } : {}),
-    });
+    rows.push(row(childId, role, id, event, atMs, text));
   };
   const toolCall = (call: { id: string; name: string; args: string }, fallbackId: string, atMs: number | null): string => {
     const itemId = call.id || fallbackId;
     if (!calls.has(itemId)) {
       calls.add(itemId);
-      row("assistant", `${itemId}:call`, { type: "tool_call", tool: call.name, args: parseToolArgs(call.args), itemId }, atMs);
+      push("assistant", `${itemId}:call`, { type: "tool_call", tool: call.name, args: parseToolArgs(call.args), itemId }, atMs);
     }
     return itemId;
   };
 
   for (const step of steps) {
     switch (step.kind) {
-      case "message": {
-        // The parent's task (the log's first step) or a later message to the child.
-        const text = (step.content || step.title).trim();
-        if (text) row("user", `${step.idx}:message`, { type: "user_message", text, messageId: `${childId}:${step.idx}` }, null, text);
-        break;
-      }
+      case "message":
       case "user": {
-        const text = step.text.trim();
-        if (text) row("user", `${step.idx}:user`, { type: "user_message", text, messageId: `${childId}:${step.idx}` }, null, text);
+        // A message: the parent's task (the log's first step), a later
+        // message to the child, or a user step.
+        const text = (step.kind === "message" ? step.content || step.title : step.text).trim();
+        if (text) push("user", `${step.idx}:${step.kind}`, { type: "user_message", text, messageId: `${childId}:${step.idx}` }, null, text);
         break;
       }
       case "reply": {
         const thinking = step.thinking.trim();
         if (thinking) {
-          row("assistant", `${step.idx}:thinking`, { type: "reasoning", text: thinking, itemId: `${childId}:${step.idx}:thinking` }, step.atMs);
+          push("assistant", `${step.idx}:thinking`, { type: "reasoning", text: thinking, itemId: `${childId}:${step.idx}:thinking` }, step.atMs);
         }
         const text = step.text.trim();
         if (text) {
-          row("assistant", `${step.idx}:text`, { type: "text", text, messageId: `${childId}:${step.idx}:text` }, step.atMs, text);
+          push("assistant", `${step.idx}:text`, { type: "text", text, messageId: `${childId}:${step.idx}:text` }, step.atMs, text);
         }
         step.toolCalls.forEach((call, index) => toolCall(call, `${childId}:${step.idx}:tool:${index}`, step.atMs));
         break;
@@ -118,7 +127,7 @@ function mapAntigravitySubagentSteps(
         const itemId = toolCall(step.toolCall, `${childId}:${step.idx}:tool`, step.atMs);
         const status = toolResultStatus(step.status);
         if (status) {
-          row("assistant", `${step.idx}:result`, {
+          push("assistant", `${step.idx}:result`, {
             type: "tool_result",
             tool: step.toolCall.name,
             result: step.text,
@@ -130,7 +139,7 @@ function mapAntigravitySubagentSteps(
       }
       case "error": {
         const message = errorText(step.text);
-        if (message) row("system", `${step.idx}:error`, { type: "error", message, itemId: `${childId}:${step.idx}:error` }, null, message);
+        if (message) push("system", `${step.idx}:error`, { type: "error", message, itemId: `${childId}:${step.idx}:error` }, null, message);
         break;
       }
       default:
@@ -140,30 +149,38 @@ function mapAntigravitySubagentSteps(
   return rows;
 }
 
-/** Reads one child's transcript; `[]` when the id names no subagent log on this machine. */
-export function readAntigravitySubagentTranscript(childId: string, cliDir?: string): AgentChatSubagentTranscriptMessage[] {
+/**
+ * Reads one child's transcript; `[]` when the id names no subagent log on
+ * this machine. The steps are read in pages that give the event loop back
+ * (`readAntigravityStepsBeforeAsync`), so a long log never holds the process.
+ */
+export async function readAntigravitySubagentTranscript(
+  childId: string,
+  cliDir?: string,
+  signal?: AbortSignal,
+): Promise<AgentChatSubagentTranscriptMessage[]> {
   const file = antigravityConversationFile(childId, cliDir);
   if (!file) return [];
   if (readAntigravityConversationMeta(file)?.isSubagent !== true) return [];
-  const read = readAntigravityStepsBefore(file, null, TRANSCRIPT_STEP_LIMIT, TRANSCRIPT_MAX_BYTES);
-  if (!read) return [];
+  const read = await readAntigravityStepsBeforeAsync(file, null, TRANSCRIPT_STEP_LIMIT, TRANSCRIPT_MAX_BYTES, signal);
+  if (!read || signal?.aborted) return [];
   const steps = read.rows.map((entry) => entry.step).reverse();
   const rows = mapAntigravitySubagentSteps(steps, childId);
   if (read.more && rows.length) {
     const notice = "Earlier steps of this subagent are not shown.";
-    rows.unshift({
-      type: "system",
-      uuid: `antigravity:${childId}:cut`,
-      sessionId: childId,
-      parentToolUseId: null,
-      message: { type: "system_notice", noticeKind: "info", severity: "info", message: notice },
-      text: notice,
-    });
+    rows.unshift(row(
+      childId,
+      "system",
+      "cut",
+      { type: "system_notice", noticeKind: "info", severity: "info", message: notice },
+      null,
+      notice,
+    ));
   }
   return rows;
 }
 
 export const antigravityStoredSubagentTranscript: AcpStoredSubagentTranscript = async ({ subagentId, signal }) => {
   if (signal?.aborted) return [];
-  return readAntigravitySubagentTranscript(subagentId);
+  return readAntigravitySubagentTranscript(subagentId, undefined, signal);
 };
