@@ -3,6 +3,7 @@ import { detectCompactionSignalText } from "../../../shared/contextCompaction";
 import {
   CURSOR_SDK_COMPACTION_EVENT,
   CURSOR_SDK_COMPACTION_SIGNAL_MARK,
+  CURSOR_SDK_SHELL_OUTPUT_EVENT,
   CURSOR_SDK_TURN_TELEMETRY_KEY,
   classifyCursorSdkErrorText,
   cursorSdkRateLimitResetText,
@@ -13,6 +14,7 @@ import {
 import { presentChatFailure } from "../../../shared/chatErrorPresentation";
 import { liveContextUsageEvent } from "./liveContextUsageEvent";
 import { cursorWebToolSourceRefs } from "./chatSourceAdapters";
+import { appendLiveShellOutput, liveShellOutputChunks, type LiveShellOutput } from "./liveShellOutput";
 
 export const CURSOR_SDK_WORKING_ACTIVITY_DETAIL = "Preparing response";
 const CURSOR_WORKING_ACTIVITY_DETAIL = CURSOR_SDK_WORKING_ACTIVITY_DETAIL;
@@ -299,10 +301,79 @@ export type CursorSdkEventMapperState = {
   textCompactionTurnId: string | null;
   lastContextTokens?: number;
   contextWindow?: number;
+  /**
+   * Running shell calls by call id: the row's command and folder, which every
+   * live output event repeats, and the output streamed into the row so far
+   * (see `liveShellOutput.ts`). Set by the call's running `tool_call`, removed
+   * by its finished one, so output for a call that is not running is dropped.
+   * `tailSentAt` is when the call last sent its kept output as a `tail`.
+   */
+  runningShellCalls: Map<string, { command: string; cwd: string; live?: LiveShellOutput; tailSentAt?: number }>;
 };
 
 export function createCursorSdkEventMapperState(): CursorSdkEventMapperState {
-  return { textCompactionTurnId: null };
+  return { textCompactionTurnId: null, runningShellCalls: new Map() };
+}
+
+/**
+ * Running shell calls a mapper keeps at most. A call whose run was cut off
+ * never finishes, so the oldest goes first; each holds at most
+ * LIVE_SHELL_OUTPUT_MAX_CHARS of output.
+ */
+const MAX_RUNNING_SHELL_CALLS = 16;
+
+/**
+ * How often a streaming shell call also sends its kept output as a `tail`
+ * event, so a client that opened the chat mid-command (its history has only
+ * the running row) gets the output it missed, up to
+ * LIVE_SHELL_OUTPUT_MAX_CHARS. Sent with a chunk, never on a timer of its own.
+ */
+const SHELL_OUTPUT_TAIL_INTERVAL_MS = 1_000;
+
+/** Mapped events only connected clients see: a running shell call's output, never stored. */
+const cursorSdkLiveOnlyEvents = new WeakSet<AgentChatEvent>();
+
+export function isCursorSdkLiveOnlyEvent(event: AgentChatEvent): boolean {
+  return cursorSdkLiveOnlyEvents.has(event);
+}
+
+/** A running shell call's output chunk as the live events its row takes. */
+function mapCursorSdkShellOutput(
+  record: SdkMessageRecord,
+  meta: CursorSdkEventMapperMeta,
+): AgentChatEvent[] {
+  const callId = readString(record.call_id);
+  const text = readString(record.text);
+  if (!callId || !text) return [];
+  const call = meta.state.runningShellCalls.get(callId);
+  if (!call) return [];
+  const previous = call.live;
+  const live = appendLiveShellOutput(previous, text);
+  call.live = live;
+  const now = Date.now();
+  call.tailSentAt ??= now;
+  const liveEvent = (output: string, outputMode?: "tail"): AgentChatEvent => {
+    const event = tagRuntime({
+      type: "command" as const,
+      command: call.command,
+      cwd: call.cwd,
+      output,
+      ...(outputMode ? { outputMode } : {}),
+      itemId: callId,
+      turnId: meta.turnId,
+      status: "running" as const,
+    }, meta.runtime ?? "local");
+    cursorSdkLiveOnlyEvents.add(event);
+    return event;
+  };
+  const events = liveShellOutputChunks(text, previous).map((output) => liveEvent(output));
+  // After the chunk, so a client that saw the whole stream already ends with
+  // it and ignores the tail.
+  if (live.text.length > text.length && now - call.tailSentAt >= SHELL_OUTPUT_TAIL_INTERVAL_MS) {
+    call.tailSentAt = now;
+    events.push(liveEvent(live.text, "tail"));
+  }
+  return events;
 }
 
 export type CursorSdkEventMapperMeta = {
@@ -410,6 +481,8 @@ export function mapCursorSdkMessageToChatEvents(
   const runtime = meta.runtime ?? "local";
 
   switch (type) {
+    case CURSOR_SDK_SHELL_OUTPUT_EVENT:
+      return mapCursorSdkShellOutput(record, meta);
     case "assistant":
       return extractTextContent(record).map((text) =>
         tagRuntime({ type: "text" as const, text, turnId }, runtime),
@@ -620,17 +693,35 @@ export function mapCursorSdkMessageToChatEvents(
         : null;
       if (command) {
         const outcome = status === "running" ? null : cursorShellOutcome(status, result);
-        out.push(tagRuntime({
+        const cwd = extractCwd(args, meta.cwd);
+        const running = meta.state.runningShellCalls;
+        const call = running.get(callId);
+        if (!outcome) {
+          running.set(callId, { ...call, command, cwd });
+          while (running.size > MAX_RUNNING_SHELL_CALLS) {
+            const oldest = running.keys().next().value;
+            if (oldest === undefined) break;
+            running.delete(oldest);
+          }
+        } else {
+          running.delete(callId);
+        }
+        const event: Extract<AgentChatEvent, { type: "command" }> = tagRuntime({
           type: "command" as const,
           command,
-          cwd: extractCwd(args, meta.cwd),
+          cwd,
           output: outcome?.output ?? "",
           itemId: callId,
           turnId,
           status: !outcome ? "running" : outcome.failed ? "failed" : "completed",
           ...(outcome ? { exitCode: outcome.exitCode } : {}),
           ...(outcome?.durationMs != null ? { durationMs: outcome.durationMs } : {}),
-        }, runtime));
+          // Cursor's result is stdout, then stderr, each without its trailing
+          // whitespace: not what streamed, and a client may have seen only
+          // part of the stream. The whole output replaces whatever the row holds.
+          ...(outcome && call?.live ? { outputMode: "whole" as const } : {}),
+        }, runtime);
+        out.push(event);
         return out;
       }
 

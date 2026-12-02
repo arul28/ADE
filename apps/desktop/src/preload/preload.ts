@@ -6926,7 +6926,7 @@ const adeBridge = {
     // ADE's pinned copy of a provider's tool lives in the tools cache of the
     // machine that runs the provider, so its status and Download/Retry go to
     // the machine that owns the chat, lane or Settings page.
-    pinnedToolStatus: async (args: { provider: string }, pin?: OpenProjectBinding | null): Promise<PinnedProviderToolStatus> =>
+    pinnedToolStatus: async (args: { provider: string; open?: boolean }, pin?: OpenProjectBinding | null): Promise<PinnedProviderToolStatus> =>
       callPinnedOrBoundRuntimeActionOr(pin, "ai", "pinnedToolStatus", { args }, () =>
         ipcRenderer.invoke(IPC.aiPinnedToolStatus, args),
       ),

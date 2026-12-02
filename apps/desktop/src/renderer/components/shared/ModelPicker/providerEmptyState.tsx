@@ -23,8 +23,9 @@ type ProviderCopy = {
 //
 // Every shipped provider's docs URL comes from `shared/providerRemediation.ts`,
 // the one table, so a user cannot be sent to one page from the picker and a
-// different page from Settings. The four ACP rows (Qwen, Kimi, Grok, Copilot)
-// and the two local-runtime rows are not shipped providers and name their own.
+// different page from Settings. The ACP rows (Qwen, Kimi, Grok, Copilot, Devin,
+// Antigravity) and the two local-runtime rows are not shipped providers: they
+// name their own page, or none (Devin's and Antigravity's sign-in is in Settings).
 const PROVIDER_COPY: Partial<Record<ProviderFamily, ProviderCopy>> = {
   anthropic: {
     title: "Sign in to Claude",
@@ -134,6 +135,16 @@ const PROVIDER_COPY: Partial<Record<ProviderFamily, ProviderCopy>> = {
       action: { kind: "open-external", url: "https://github.com/github/copilot-cli" },
     },
   },
+  devin: {
+    title: "Sign in to Devin",
+    body: "Sign in with your Devin account or add a Windsurf key to use Devin models here.",
+    primary: { label: "Sign in", action: { kind: "open-settings" } },
+  },
+  antigravity: {
+    title: "Sign in to Antigravity",
+    body: "Sign in with Google or add a Gemini key to use Antigravity models here.",
+    primary: { label: "Sign in", action: { kind: "open-settings" } },
+  },
   pi: {
     title: "Set up Pi",
     body: "Sign Pi in to a model provider to use its models here.",
@@ -176,6 +187,8 @@ const PROVIDER_DISPLAY_LABELS: Partial<Record<ProviderFamily, string>> = {
   moonshot: "Kimi",
   xai: "Grok",
   "github-copilot": "GitHub Copilot",
+  devin: "Devin",
+  antigravity: "Antigravity",
   opencode: "OpenCode",
   lmstudio: "LM Studio",
   ollama: "Ollama",

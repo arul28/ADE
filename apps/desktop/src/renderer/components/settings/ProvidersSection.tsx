@@ -35,6 +35,7 @@ import { CaretDown } from "@phosphor-icons/react";
 import { providerBrand } from "./providers/providerBrand";
 import { ProviderTileView, providerListMark } from "./providers/ProviderTileView";
 import { connectionKeyFor, providerSignIn } from "./providers/providerSignInCommands";
+import { signInMachineWords } from "./providers/signInSheetParts";
 import { invalidateAiDiscoveryCache } from "../../lib/aiDiscoveryCache";
 import { refreshRuntimeCatalogsForMachine } from "../shared/ModelPicker/sharedCatalogFetch";
 import { checkProviderSignIn } from "../../lib/providerSignInCheck";
@@ -174,11 +175,16 @@ function ProviderCard({
     ...(showModelCount ? [`${models.length} model${models.length === 1 ? "" : "s"}`] : []),
     ...(version && healthy ? [version] : []),
   ];
-  // A provider that is not set up has nothing to say yet beyond its chip.
+  const { pin, isThisMachine, machineName } = useSettingsMachineScope();
+  // A provider that is not set up has nothing to say yet beyond its chip. A
+  // sign-in whose agent is still coming to this machine says so, never a
+  // flat "Signed in" for a computer that cannot run it yet.
   const unset = status.state === "not-installed" || status.state === "disabled";
-  const fact = unset
-    ? null
-    : problem ?? (metaParts.length > 0 ? metaParts.join(" · ") : healthy ? descriptor.credentialLine?.(ctx) ?? "Signed in" : null);
+  const fact = status.settingUp
+    ? `Signed in · setting up on ${signInMachineWords(isThisMachine, machineName)}`
+    : unset
+      ? null
+      : problem ?? (metaParts.length > 0 ? metaParts.join(" · ") : healthy ? descriptor.credentialLine?.(ctx) ?? "Signed in" : null);
 
   // The providers whose login ADE runs open the sign-in sheet from the tile;
   // the rest (accounts, keys, their own pages) open the provider's page.
@@ -186,7 +192,6 @@ function ProviderCard({
   // A provider that is not set up is one whose pinned copy is not on this
   // machine yet: start (or retry) its download there and open the page,
   // which shows the progress.
-  const { pin } = useSettingsMachineScope();
   const startDownload = () => {
     void window.ade?.ai?.pinnedToolDownload?.({ provider: descriptor.id }, pin).catch(() => undefined);
     onOpen();

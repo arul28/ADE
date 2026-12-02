@@ -18,6 +18,19 @@
  *     because a sign-in made outside DAEX is only seen on disk.
  * There is no timer loop: each check runs once, a moment after its request.
  *
+ * A fourth moment is an ask, not a sign: a client asks this machine for one
+ * provider's models (the picker opening that provider's page, Settings
+ * opening its page: `askForModels`). That provider's missing tool starts at
+ * once, so the page can say it is being set up and fill itself in when the
+ * download lands, instead of waiting for a chat no one can start without a
+ * model. It acts under every `ADE_TOOLS_PREFETCH` policy, because the ask
+ * names one provider: on an ADE Cloud computer, where every sign-in was copied,
+ * it fetches only the one the person opened. It still needs that provider's
+ * sign of use (its login landed here, its key, its CLI), so browsing a page
+ * of a provider that is not set up downloads nothing; never retries a failed
+ * download (the page shows the failure and its Retry); and a sign-in that
+ * lands alone on such a computer still waits for the ask or the first use.
+ *
  * A check fetches only a tool that is missing here and that the machine shows
  * signs of using (`selectDemandedAgentTools`, the launch rule), or whose key
  * was just saved. It honours `ADE_DISABLE_TOOLS_FETCH`, the process's own
@@ -31,6 +44,7 @@
 import { loadToolsManifest } from "../../../../../ade-cli/src/services/tools/manifest";
 import { MUSE_TOOL_NAME } from "../../../../../ade-cli/src/services/tools/muse";
 import {
+  pinnedToolFetchInFlight,
   pinnedToolLastFailure,
   pinnedToolNeedsFetch,
   prefetchPinnedTool,
@@ -40,8 +54,9 @@ import { getMuseBinaryStatus, startMuseBinaryFetch } from "../ai/museExecutable"
 import { MUSE_CREDENTIAL_PROVIDER } from "../ai/museAuth";
 import { ANTIGRAVITY_AGENT_PLATFORM_KEY_CREDENTIAL, ANTIGRAVITY_GEMINI_KEY_CREDENTIAL } from "../ai/antigravityAuth";
 import { pinnedToolsForLaunch } from "../ai/pinnedProviderTools";
-import { onProviderLoginChanged } from "../ai/providerLoginChanged";
+import { noteProviderModelsChanged, onProviderLoginChanged } from "../ai/providerLoginChanged";
 import { prefetchPolicy, selectDemandedAgentTools, type AgentToolDemand } from "./agentToolDemand";
+import { MODEL_CATALOG_REFRESH_PROVIDERS } from "../../../shared/types/chat";
 
 type SignInFetchReason = "status-read" | "login-changed" | "saved-key";
 
@@ -70,8 +85,11 @@ const SAVED_KEY_AGENT_PROVIDERS: Readonly<Record<string, string>> = {
 export type AgentToolSignInFetchDeps = {
   env?: NodeJS.ProcessEnv;
   listPinned?: () => string[];
-  /** The launch rule's signs of use (`selectDemandedAgentTools`: disk, env and PATH). */
-  selectDemand?: (pinned: readonly string[]) => AgentToolDemand;
+  /**
+   * The launch rule's signs of use (`selectDemandedAgentTools`: disk, env and
+   * PATH). `signals`: read the signs whatever `ADE_TOOLS_PREFETCH` says (an ask).
+   */
+  selectDemand?: (pinned: readonly string[], options?: { signals?: boolean }) => AgentToolDemand;
   /**
    * True when `tool` is missing here and this process would download it now.
    * `retryFailed` false: a tool whose last download failed waits for a use
@@ -84,14 +102,41 @@ export type AgentToolSignInFetchDeps = {
 
 export type AgentToolSignInFetch = {
   request(request: SignInFetchRequest): void;
+  /**
+   * A client asked this machine for `provider`'s models (a refresh provider
+   * id: `ollama` and `lmstudio` run on OpenCode). Starts that provider's
+   * missing tool now, when the machine shows a sign of using it; `kind: "cli"`
+   * for a terminal's picker (Cursor's CLI). Returns the tools it started.
+   * Synchronous, so a status read right after it sees the download.
+   */
+  askForModels(provider: string, options?: { kind?: "chat" | "cli" }): string[];
 };
 
+/** Model-list providers whose models run on another provider's tool. */
+const MODELS_TOOL_PROVIDER: Readonly<Record<string, string>> = {
+  ollama: "opencode",
+  lmstudio: "opencode",
+};
+
+/** An ask that found no sign of use is not checked again for this long (a picker re-reads often). */
+const NO_SIGN_RECHECK_MS = 30_000;
+
 function defaultNeedsFetch(tool: string, retryFailed: boolean): boolean {
+  // Already downloading: nothing to start (a second start would only join it).
+  if (pinnedToolFetchInFlight(tool)) return false;
   if (!pinnedToolNeedsFetch(tool)) return false;
   if (!retryFailed && pinnedToolLastFailure(tool)) return false;
   // Muse keeps its own tracker; a failed Muse download waits for a Retry.
   return tool !== MUSE_TOOL_NAME || getMuseBinaryStatus().state === "missing";
 }
+
+/** The provider whose model list a pinned tool's landing can change, where its name is not the provider's. */
+const TOOL_MODELS_PROVIDER: Readonly<Record<string, string>> = {
+  "claude-code": "claude",
+  "cursor-cli": "cursor",
+  "copilot-cli": "copilot",
+  node: "pi",
+};
 
 function defaultStart(tool: string): void {
   if (tool === MUSE_TOOL_NAME) {
@@ -100,7 +145,12 @@ function defaultStart(tool: string): void {
     return;
   }
   // Resolves to the failure (kept for the status and the backoff) or null.
-  void prefetchPinnedTool(tool);
+  // A landing marks that provider's models old here, so the next catalog
+  // read from any client (the picker's own re-read, the phone) lists them
+  // instead of the empty answer the missing agent gave.
+  void prefetchPinnedTool(tool)?.then((error) => {
+    if (!error) noteProviderModelsChanged(TOOL_MODELS_PROVIDER[tool] ?? tool);
+  });
 }
 
 export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}): AgentToolSignInFetch {
@@ -108,6 +158,12 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
   const toolsForProvider = (provider: string) => pinnedToolsForLaunch("chat", provider);
   const needsFetch = deps.needsFetch ?? defaultNeedsFetch;
   const start = deps.start ?? defaultStart;
+  const selectDemand = (tools: readonly string[], env: NodeJS.ProcessEnv, options?: { signals?: boolean }): AgentToolDemand =>
+    deps.selectDemand
+      ? deps.selectDemand(tools, options)
+      : selectDemandedAgentTools(tools, { env: options?.signals ? { ...env, ADE_TOOLS_PREFETCH: "signals" } : env });
+  /** When an ask last found no sign of use, by tool. */
+  const noSignAt = new Map<string, number>();
 
   let scheduled = false;
   let scanAll = false;
@@ -142,7 +198,7 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
       // The launch rule over every pinned tool, so its OpenCode fallback and
       // the Copilot/GitHub CLI rule read the same as at launch.
       const demanded = missing.some((tool) => !keyedTools.has(tool))
-        ? new Set((deps.selectDemand ?? ((tools: readonly string[]) => selectDemandedAgentTools(tools, { env })))(pinned).fetch)
+        ? new Set(selectDemand(pinned, env).fetch)
         : new Set<string>();
       const reason: SignInFetchReason = keyedProviders.length ? "saved-key" : changedProviders.length ? "login-changed" : "status-read";
       for (const tool of missing) {
@@ -163,6 +219,42 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
   }
 
   return {
+    askForModels(provider, options) {
+      const env = deps.env ?? process.env;
+      if (env.ADE_DISABLE_TOOLS_FETCH === "1") return [];
+      const id = provider.trim().toLowerCase();
+      if (!id) return [];
+      try {
+        const pinnedSet = new Set(listPinned());
+        const now = Date.now();
+        const candidates = pinnedToolsForLaunch(options?.kind ?? "chat", MODELS_TOOL_PROVIDER[id] ?? id).filter((tool) => {
+          if (!pinnedSet.has(tool)) return false;
+          const quietSince = noSignAt.get(tool);
+          if (quietSince !== undefined && now - quietSince < NO_SIGN_RECHECK_MS) return false;
+          // `false`: a failed download is the page's to show and the person's to retry.
+          return needsFetch(tool, false);
+        });
+        if (candidates.length === 0) return [];
+        // Only the asked provider's tools: OpenCode alone reads as wanted
+        // (its free models need no sign-in), the rest by their own signs.
+        const demanded = new Set(selectDemand(candidates, env, { signals: true }).fetch);
+        const started: string[] = [];
+        for (const tool of candidates) {
+          if (!demanded.has(tool)) {
+            noSignAt.set(tool, now);
+            continue;
+          }
+          noSignAt.delete(tool);
+          infoTools("tools.sign_in_fetch_started", { tool, reason: "models-asked" });
+          start(tool);
+          started.push(tool);
+        }
+        return started;
+      } catch (error) {
+        warnTools("tools.sign_in_fetch_failed", { message: error instanceof Error ? error.message : String(error) });
+        return [];
+      }
+    },
     request(request) {
       if (request.reason === "status-read") {
         const at = Date.now();
@@ -185,6 +277,26 @@ let listening = false;
 function sharedFetch(): AgentToolSignInFetch {
   shared ??= createAgentToolSignInFetch();
   return shared;
+}
+
+/**
+ * A client asked this machine for `provider`'s models: start its missing tool
+ * now (see the module doc). Cheap when the tool is there; never throws.
+ */
+export function requestAgentToolForModels(provider: string, options?: { kind?: "chat" | "cli" }): string[] {
+  return sharedFetch().askForModels(provider, options);
+}
+
+/**
+ * A model catalog read (`chat.modelCatalog`) that names one provider and is
+ * not served from the cache is an ask for that provider's models.
+ */
+export function requestAgentToolForCatalogRead(args: unknown): void {
+  if (!args || typeof args !== "object") return;
+  const { mode, refreshProvider, cursorSource } = args as { mode?: unknown; refreshProvider?: unknown; cursorSource?: unknown };
+  if (mode === "cached" || typeof refreshProvider !== "string") return;
+  if (!(MODEL_CATALOG_REFRESH_PROVIDERS as readonly string[]).includes(refreshProvider)) return;
+  requestAgentToolForModels(refreshProvider, { kind: refreshProvider === "cursor" && cursorSource === "cli" ? "cli" : "chat" });
 }
 
 /** Ask this process for a sign-in check (see the module doc). Cheap; never blocks. */

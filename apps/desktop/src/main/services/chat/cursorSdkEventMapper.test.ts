@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentChatEvent } from "../../../shared/types";
+import { collapseChatTranscriptEvents } from "../../../renderer/components/chat/chatTranscriptRows";
+import { createCursorSdkShellOutputBuffer, CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS } from "./cursorSdkShellOutput";
+import { CURSOR_SDK_SHELL_OUTPUT_EVENT } from "./cursorSdkProtocol";
 import {
   type CursorSdkEventMapperMeta,
   createCursorSdkEventMapperState,
+  isCursorSdkLiveOnlyEvent,
   mapCursorSdkMessageToChatEvents,
   mapCursorSdkRunResultToDoneEvent,
   mapTurnEndedTokensToEvent,
@@ -871,5 +876,79 @@ describe("Cursor web tools → sources", () => {
     }, mapperMeta());
     expect(failed[0]).not.toHaveProperty("sources");
     expect(grep[0]).not.toHaveProperty("sources");
+  });
+});
+
+// The worker's buffer feeding the mapper, as the Cursor worker and the chat
+// service run them: what a client's command row shows, and what the chat stores.
+describe("Cursor live shell output", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("streams a running command into every client's row in order, and stores only the finished call", () => {
+    vi.useFakeTimers();
+    const meta = mapperMeta();
+    // Every event clients get, the index of the first one a late client got, and what the chat stores.
+    const live: AgentChatEvent[] = [];
+    let lateJoinAt = -1;
+    const stored: AgentChatEvent[] = [];
+    const deliver = (message: unknown) => {
+      for (const event of mapCursorSdkMessageToChatEvents(message, meta)) {
+        if (!isCursorSdkLiveOnlyEvent(event)) stored.push(event);
+        live.push(event);
+      }
+    };
+    const buffer = createCursorSdkShellOutputBuffer((callId, text) => {
+      deliver({ type: CURSOR_SDK_SHELL_OUTPUT_EVENT, call_id: callId, text });
+    });
+    const shellDelta = (content: string) => ({ type: "shell-tool-call-delta", callId: "sh-1", modelCallId: "m", stream: "stdout", content });
+    const args = { command: "./print.sh", cwd: "/repo" };
+    const running = { type: "tool_call", call_id: "sh-1", name: "shell", status: "running", args };
+    const completed = {
+      type: "tool_call", call_id: "sh-1", name: "shell", status: "completed", args,
+      result: { status: "success", value: { exitCode: 0, signal: "", stdout: "x\nx\ny\n", stderr: "", executionTime: 1300 } },
+    };
+    // The row a client shows: one that saw every event, or one that opened the
+    // chat mid-command (its history holds the stored running row only).
+    const row = (late = false) => {
+      const seen = late ? [live[0]!, ...live.slice(lateJoinAt)] : live;
+      const rows = collapseChatTranscriptEvents(seen.map((event, index) => ({
+        sessionId: "s1",
+        timestamp: new Date(Date.UTC(2026, 11, 1, 0, 0, index)).toISOString(),
+        event,
+      })));
+      const entry = rows.map((envelope) => envelope.event).find((event) => event.type === "work_log_entry");
+      return entry?.type === "work_log_entry" ? entry.entry : null;
+    };
+    // The command printed before the worker read its running call off the stream.
+    buffer.onDelta(shellDelta("x\n"));
+    buffer.flushBefore(running);
+    deliver(running);
+    vi.advanceTimersByTime(CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
+    // The same text again: an append, not a resend of the row.
+    buffer.onDelta(shellDelta("x\n"));
+    vi.advanceTimersByTime(CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
+    expect(row()).toMatchObject({ status: "running", output: "x\nx\n" });
+    // A second later another client opens the chat, and the next chunk brings it the output so far.
+    vi.advanceTimersByTime(1_000);
+    lateJoinAt = live.length;
+    buffer.onDelta(shellDelta("y\n"));
+    vi.advanceTimersByTime(CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
+    expect(row()).toMatchObject({ status: "running", output: "x\nx\ny\n" });
+    expect(row(true)).toMatchObject({ status: "running", output: "x\nx\ny\n" });
+    buffer.flushBefore(completed);
+    deliver(completed);
+    // Printed after the call finished: dropped.
+    buffer.onDelta(shellDelta("late\n"));
+    vi.advanceTimersByTime(CURSOR_SDK_SHELL_OUTPUT_FLUSH_MS);
+
+    for (const late of [false, true]) {
+      expect(row(late)).toMatchObject({ command: "./print.sh", status: "completed", output: "x\nx\ny" });
+    }
+    expect(stored.map((event) => event.type === "command" ? [event.status, event.output] : event.type)).toEqual([
+      ["running", ""],
+      ["completed", "x\nx\ny"],
+    ]);
   });
 });

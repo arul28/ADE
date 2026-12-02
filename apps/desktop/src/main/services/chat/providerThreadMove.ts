@@ -142,27 +142,109 @@ export function findInstanceHoldingThread<T extends { configHome: string; isDefa
 }
 
 /**
- * The account holding the most recently written copy of a Claude thread. A
- * move leaves its source copy behind, so the first holder can be stale.
+ * The home holding the most recently written copy of a thread, and that copy.
+ * A move leaves its source copy behind, so the first holder can be stale: a
+ * removed account's home (homes are never deleted) can hold the real
+ * conversation while the default holds a copy from days earlier. On a tie the
+ * earlier home in `homes` wins.
  */
-export async function findInstanceHoldingNewestClaudeThread<T extends { configHome: string }>(
+export async function findNewestProviderThreadCopy<T extends { configHome: string }>(
+  provider: "claude" | "codex",
   threadId: string,
-  instances: readonly T[],
-): Promise<T | null> {
-  let newest: { instance: T; mtimeMs: number } | null = null;
-  for (const instance of instances) {
-    const filePath = await findClaudeThreadFile(instance.configHome, threadId);
+  homes: readonly T[],
+): Promise<{ home: T; filePath: string; mtimeMs: number } | null> {
+  const id = threadId.trim();
+  if (!id) return null;
+  let newest: { home: T; filePath: string; mtimeMs: number } | null = null;
+  for (const home of homes) {
+    if (!home.configHome.trim()) continue;
+    const filePath = provider === "claude"
+      ? await findClaudeThreadFile(home.configHome, id)
+      : await findCodexRollout(home.configHome, id);
     if (!filePath) continue;
     try {
       const { mtimeMs } = await fs.promises.stat(filePath);
-      if (!newest || mtimeMs > newest.mtimeMs) newest = { instance, mtimeMs };
+      if (!newest || mtimeMs > newest.mtimeMs) newest = { home, filePath, mtimeMs };
     } catch (error) {
       // Removed between the lookup and the stat; anything else is a real fault.
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
     }
   }
-  return newest?.instance ?? null;
+  return newest;
+}
+
+/** The account holding the most recently written copy of a Claude thread. */
+export async function findInstanceHoldingNewestClaudeThread<T extends { configHome: string }>(
+  threadId: string,
+  instances: readonly T[],
+): Promise<T | null> {
+  return (await findNewestProviderThreadCopy("claude", threadId, instances))?.home ?? null;
+}
+
+export type NewestProviderThreadMoveResult<T> =
+  | (Extract<ProviderThreadMoveResult, { ok: true }> & {
+    /** The home the copy came from; null when `toConfigHome` already held the newest copy. */
+    source: T | null;
+  })
+  | Extract<ProviderThreadMoveResult, { ok: false }>;
+
+/**
+ * Puts the NEWEST copy of a thread, found in any of `homes`, into
+ * `toConfigHome`. A switch between accounts must not trust the chat's
+ * recorded account home: when that account was removed, the chat resolves to
+ * the default, whose home can hold a stale copy of the same id, and copying
+ * that one silently drops every turn since (2026-12-01). The destination
+ * takes part in the search, so a destination that already holds the newest
+ * copy is left alone, and `moveProviderThread` still never replaces a newer
+ * destination copy.
+ */
+export async function moveNewestProviderThread<T extends { configHome: string }>(args: {
+  provider: "claude" | "codex";
+  threadId: string;
+  homes: readonly T[];
+  toConfigHome: string;
+}): Promise<NewestProviderThreadMoveResult<T>> {
+  const to = path.resolve(args.toConfigHome);
+  let newest: { home: T | { configHome: string }; filePath: string; mtimeMs: number } | null;
+  try {
+    newest = await findNewestProviderThreadCopy<T | { configHome: string }>(args.provider, args.threadId, [
+      { configHome: to },
+      ...args.homes.filter((home) => !pathsEqual(path.resolve(home.configHome), to)),
+    ]);
+  } catch (error) {
+    return { ok: false, reason: "copy_failed", message: error instanceof Error ? error.message : String(error) };
+  }
+  if (!newest) {
+    const providerName = args.provider === "claude" ? "Claude" : "Codex";
+    return {
+      ok: false,
+      reason: "thread_not_found",
+      message: `${providerName} thread ${args.threadId} is not in any account folder on this computer.`,
+    };
+  }
+  if (pathsEqual(path.resolve(newest.home.configHome), to)) {
+    return { ok: true, targetPath: newest.filePath, targetExisted: true, source: null };
+  }
+  const moved = await moveProviderThread({
+    provider: args.provider,
+    threadId: args.threadId,
+    fromConfigHome: newest.home.configHome,
+    toConfigHome: to,
+    ...(args.provider === "claude" ? { sourcePath: newest.filePath } : {}),
+  });
+  return moved.ok ? { ...moved, source: newest.home as T } : moved;
+}
+
+/**
+ * A Codex rollout by thread id in one home. A v7 id names its creation day,
+ * so only that day folder (and its neighbours) is listed; an older id needs
+ * the full history walk.
+ */
+async function findCodexRollout(configHome: string, threadId: string): Promise<string | null> {
+  const id = threadId.trim();
+  if (uuidV7TimestampMs(id) != null) return findCodexThreadRolloutPath(configHome, id);
+  return await findCodexRolloutPathBySessionIdAsync(id, { env: { CODEX_HOME: configHome } });
 }
 
 async function moveClaudeThread(args: ProviderThreadMoveArgs): Promise<ProviderThreadMoveResult> {
@@ -202,9 +284,7 @@ async function moveClaudeThread(args: ProviderThreadMoveArgs): Promise<ProviderT
 }
 
 async function moveCodexThread(args: ProviderThreadMoveArgs): Promise<ProviderThreadMoveResult> {
-  const sourcePath = await findCodexRolloutPathBySessionIdAsync(args.threadId, {
-    env: { CODEX_HOME: args.fromConfigHome },
-  });
+  const sourcePath = await findCodexRollout(args.fromConfigHome, args.threadId);
   if (!sourcePath) {
     return {
       ok: false,
@@ -216,9 +296,7 @@ async function moveCodexThread(args: ProviderThreadMoveArgs): Promise<ProviderTh
   // Resolve the destination by thread id: a compacted copy lives at the same
   // name plus `.jsonl.zst`, so the plain derived path can name no file while
   // the home already holds a newer copy.
-  const existingTarget = await findCodexRolloutPathBySessionIdAsync(args.threadId, {
-    env: { CODEX_HOME: args.toConfigHome },
-  });
+  const existingTarget = await findCodexRollout(args.toConfigHome, args.threadId);
   const comparisonPath = existingTarget ?? targetPath;
   if (await destinationIsNewer(sourcePath, comparisonPath)) {
     return { ok: true, targetPath: comparisonPath, targetExisted: true, skipped: "destination_newer" };

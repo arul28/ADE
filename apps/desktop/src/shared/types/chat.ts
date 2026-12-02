@@ -1943,6 +1943,16 @@ export type AgentChatEvent =
       output: string;
       outputOriginalBytes?: number;
       outputOmittedBytes?: number;
+      /**
+       * How a row that already shows output takes this event's `output`.
+       * Absent: appended, or taken as a resend when it starts with the row's
+       * text. `whole`: the call's whole output, which replaces the row's text
+       * (a finished call whose output streamed, so a client that saw only part
+       * of the stream still ends right). `tail`: the end of the output so far,
+       * which replaces the row's text only when that text is its end (a client
+       * that joined mid-command) and is ignored otherwise.
+       */
+      outputMode?: "whole" | "tail";
       itemId: string;
       logicalItemId?: string;
       turnId?: string;

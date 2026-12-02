@@ -180,8 +180,11 @@ export function AntigravitySignIn({ ctx }: { ctx: ProvidersViewContext }) {
 
   const busy = isAntigravitySignInRunning(state);
   const methodHint = METHODS.find((entry) => entry.id === method)?.hint ?? "";
+  // A sign-in the account copied here can land before DAEX's Antigravity
+  // does: say it is still being set up, not only "Signed in".
+  const agentMissing = ctx.status?.providerConnections?.antigravity?.runtimeDetected === false;
   const signedInLine = state?.signedIn && state.recordedMethod
-    ? `Signed in on ${where} with ${METHOD_LABEL[state.recordedMethod]}.`
+    ? `Signed in on ${where} with ${METHOD_LABEL[state.recordedMethod]}.${agentMissing ? ` Setting up Antigravity on ${where}.` : ""}`
     : null;
   const sheetState = !sheet
     ? null

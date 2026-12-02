@@ -178,6 +178,21 @@ export type CursorSdkCompactionWireEvent = {
 };
 
 /**
+ * `sdk_event` type the worker posts for a running shell call's output, read
+ * from the SDK's `shell-tool-call-delta` updates (`onDelta`) and joined by
+ * `createCursorSdkShellOutputBuffer`. Live only: the finished call's output is
+ * what the chat stores.
+ */
+export const CURSOR_SDK_SHELL_OUTPUT_EVENT = "ade_cursor_shell_output";
+
+export type CursorSdkShellOutputWireEvent = {
+  type: typeof CURSOR_SDK_SHELL_OUTPUT_EVENT;
+  call_id: string;
+  /** stdout and stderr in the order they arrived. */
+  text: string;
+};
+
+/**
  * Set on a forwarded `status` event once a `summary` message or the
  * `preCompact` hook reported a compaction in the run, so the text-matching
  * compaction fallback stays quiet.

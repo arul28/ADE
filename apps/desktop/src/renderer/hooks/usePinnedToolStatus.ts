@@ -10,7 +10,9 @@
  * `useSettingsMachineScope().pin`; null = the tab's own machine).
  *
  * One read when the surface mounts (per machine), a 1 s poll only while a
- * download runs, nothing otherwise. A host that predates the action leaves
+ * download runs, nothing otherwise. A model surface (`open`) makes that first
+ * read an ask: the machine starts a missing copy it shows signs of using, so
+ * the read already reports the download and the surface fills itself in. A host that predates the action leaves
  * `status` null, and the surface keeps its connection-status sentence.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -44,6 +46,12 @@ export function usePinnedToolStatus(
     onReady?: () => void;
     /** Off: no read, no poll (e.g. while the parent is still checking). */
     enabled?: boolean;
+    /**
+     * The surface lists or sets up this provider's models (the picker's
+     * provider page, its Settings page): the first read asks the machine to
+     * start the download (`ai.pinnedToolStatus` `open`). Never on a poll.
+     */
+    open?: boolean;
   } = {},
 ): PinnedToolStatusHandle {
   const pinRef = useRef(pin);
@@ -52,6 +60,7 @@ export function usePinnedToolStatus(
   const onReadyRef = useRef(options.onReady);
   onReadyRef.current = options.onReady;
   const enabled = options.enabled !== false && Boolean(provider);
+  const open = options.open === true;
   const [status, setStatus] = useState<PinnedProviderToolStatus | null>(null);
   const [settled, setSettled] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +89,7 @@ export function usePinnedToolStatus(
     setSettled(!read);
     if (!enabled || !provider || !read) return undefined;
     let cancelled = false;
-    void read({ provider }, pinRef.current)
+    void read(open ? { provider, open: true } : { provider }, pinRef.current)
       .then((next) => {
         if (!cancelled) apply(next);
       })
@@ -91,7 +100,7 @@ export function usePinnedToolStatus(
     return () => {
       cancelled = true;
     };
-  }, [apply, enabled, pinKey, provider]);
+  }, [apply, enabled, open, pinKey, provider]);
 
   const downloading = status?.downloading === true || status?.state === "downloading";
   usePolling(async () => {
@@ -148,7 +157,7 @@ export type PinnedToolLine = {
 
 /**
  * The one line a surface shows for a provider's pinned tool: Ready (pinned
- * vX), Downloading <Tool> for <machine>… (with progress when the download
+ * vX), Getting <Tool> on <machine>… (with progress when the download
  * reports it), Couldn't download <Tool>: <reason> (Retry), or <Tool> is not
  * available on this machine. `runtimeReady` is the connection status's own
  * verdict: a source checkout or a developer override runs a copy the tools
@@ -182,7 +191,7 @@ export function pinnedToolLine(
       const progress = percent != null && status.totalBytes && status.receivedBytes != null
         ? ` ${megabytes(status.receivedBytes)} of ${megabytes(status.totalBytes)} (${percent}%)`
         : "";
-      return { tone: "busy", text: `Downloading ${label} for ${where}…${progress}`, action: null };
+      return { tone: "busy", text: `Getting ${label} on ${where}…${progress}`, action: null };
     }
     case "failed":
       return {
@@ -227,7 +236,7 @@ export function toolNotice(
   const { status, starting, download } = handle;
   const run = () => void download();
   if (starting) {
-    return { tone: "info", title: `Downloading ${label}…`, detail: `Starting the download for ${where}.`, progress: null, busy: true, action: null };
+    return { tone: "info", title: `Getting ${label} on ${where}…`, detail: "Starting the download.", progress: null, busy: true, action: null };
   }
   if (!status || status.state === "ready") return null;
   switch (status.state) {
@@ -235,8 +244,8 @@ export function toolNotice(
       const percent = pinnedToolDownloadPercent(status);
       const detail = percent != null && status.totalBytes && status.receivedBytes != null
         ? `${percent}% · ${megabytes(status.receivedBytes)} of ${megabytes(status.totalBytes)}. Its models show here when it finishes.`
-        : `For ${where}. Its models show here when it finishes.`;
-      return { tone: "info", title: `Downloading ${label}…`, detail, progress: percent, busy: true, action: null };
+        : "Its models show here when it finishes.";
+      return { tone: "info", title: `Getting ${label} on ${where}…`, detail, progress: percent, busy: true, action: null };
     }
     case "failed":
       return {

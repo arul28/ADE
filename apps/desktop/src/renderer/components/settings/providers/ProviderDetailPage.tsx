@@ -49,6 +49,7 @@ import { useSettingsMachineScope } from "../SettingsMachineScope";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { usePinnedToolStatus } from "../../../hooks/usePinnedToolStatus";
 import { PinnedToolStatusRow } from "./bodies/PinnedToolStatusRow";
+import { signInMachineWords } from "./signInSheetParts";
 import { ReportIssueButton } from "../../app/ReportIssueButton";
 
 /**
@@ -172,7 +173,7 @@ export function ProviderDetailPage({
   descriptor: ProviderDescriptor;
   ctx: ProvidersViewContext;
 }) {
-  const { pin, isThisMachine } = useSettingsMachineScope();
+  const { pin, isThisMachine, machineName } = useSettingsMachineScope();
   const status = providerStatusFor(descriptor, ctx);
   const disabled = ctx.disabledProviders.has(descriptor.id);
   const version = normalizeProviderVersion(descriptor.version?.(ctx));
@@ -186,10 +187,14 @@ export function ProviderDetailPage({
   const multiAccountProvider = isProviderInstanceProvider(descriptor.id) ? descriptor.id : null;
   const signInsProvider = !multiAccountProvider && descriptor.id !== "claude" && isProviderLoginProvider(descriptor.id) ? descriptor.id : null;
   // ADE's pinned copy of this provider on the page's machine. Muse keeps its
-  // own download row (MuseAuthActions), so it is not read twice.
+  // own download row (MuseAuthActions), so it is not read twice. Opening the
+  // page is an ask (`open`): a missing copy the machine shows signs of using
+  // (its sign-in landed there) starts now. Not for Cursor, whose chat needs
+  // no download; its copy here is the terminal's CLI.
   const refreshStatus = ctx.actions.refreshStatus;
   const pinnedTool = usePinnedToolStatus(descriptor.id === "muse" ? null : descriptor.id, pin, {
     onReady: () => void refreshStatus({ force: true, silent: true }),
+    open: descriptor.id !== "cursor",
   });
   const runtimeReady = pinnedRuntimeReady(descriptor.id, ctx);
   // The pinned line says why a not-downloaded provider is not ready, and says
@@ -252,7 +257,7 @@ export function ProviderDetailPage({
                   </div>
                 ) : null}
 
-                <PinnedToolStatusRow handle={pinnedTool} runtimeReady={runtimeReady} />
+                <PinnedToolStatusRow handle={pinnedTool} runtimeReady={runtimeReady} machineName={signInMachineWords(isThisMachine, machineName)} />
 
                 {facts.map((fact) => (
                   <div key={`${fact.label}:${fact.value}`} style={{ display: "flex", alignItems: "flex-start", gap: 6, minWidth: 0 }}>
