@@ -347,7 +347,7 @@ async function linkPhoneChat(request: Request, env: CloudEnv, userId: string, no
 }
 
 /** The period's phones as a person reads where the minutes went (rows are newest first). */
-function recentPhonesOf(rows: readonly PhoneRow[], now: number): CloudPhoneUse[] {
+function recentPhonesOf(rows: readonly PhoneRow[], now: number, withProvider = false): CloudPhoneUse[] {
   return rows.slice(0, CLOUD_PHONE_RECENT_SHOWN).map((row) => ({
     id: row.phone_id,
     startedAt: row.created_at,
@@ -356,6 +356,8 @@ function recentPhonesOf(rows: readonly PhoneRow[], now: number): CloudPhoneUse[]
     seconds: phoneSeconds(row, now),
     device: row.device,
     ended: row.state === "live" ? null : row.end_reason ?? "on_its_own",
+    // A tester's own phones name their provider (`CloudPhoneUse.provider`).
+    ...(withProvider ? { provider: isCloudPhoneProvider(row.provider) ? row.provider : "nomac" as const } : {}),
   }));
 }
 
@@ -725,7 +727,7 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
       access,
       minutes: minutesOf(context.usage),
       phone: context.live ? summaryOfSession(context.live.session, context.live.stopNotice) : null,
-      recent: recentPhonesOf(context.rows, now),
+      recent: recentPhonesOf(context.rows, now, choice !== null),
       abilities: context.live ? [...CLOUD_PHONE_PROVIDER_ABILITIES[context.live.where.provider]] : nextAbilities(env, picked),
       toolchains: await toolchainsOf(env, context, picked, now),
       ...(chat && CLOUD_PHONE_CHAT_ID_PATTERN.test(chat) ? { chatUse: await chatUseOf(env, userId, chat, context.rows, now) } : {}),

@@ -75,7 +75,7 @@ struct WorkFiltersSection: View {
       VStack(alignment: .leading, spacing: 8) {
         sectionLabel("View")
         filterRow("Group by") {
-          menuButton(organization.title, active: false) {
+          menuButton("Group by", value: organization.title, active: false) {
             Picker("Group by", selection: $organization.animation(.snappy(duration: 0.18))) {
               ForEach(WorkSessionOrganization.allCases) { option in
                 Text(option.title).tag(option)
@@ -107,7 +107,7 @@ struct WorkFiltersSection: View {
           }
         }
         filterRow("Status") {
-          menuButton(selectedStatus == .all ? "Any" : selectedStatus.title, active: selectedStatus != .all) {
+          menuButton("Status filter", value: selectedStatus == .all ? "Any" : selectedStatus.title, active: selectedStatus != .all) {
             Picker("Status", selection: $selectedStatus.animation(.snappy(duration: 0.18))) {
               ForEach(WorkSessionStatusFilter.allCases) { status in
                 Text(status == .all ? "Any" : status.title).tag(status)
@@ -117,7 +117,7 @@ struct WorkFiltersSection: View {
         }
         if visibleMachineOptions.count > 1 {
           filterRow("Machine") {
-            menuButton(machineSummary, active: !selectedMachines.isEmpty) {
+            menuButton("Machine filter", value: machineSummary, active: !selectedMachines.isEmpty) {
               ForEach(visibleMachineOptions) { machine in
                 Button {
                   withAnimation(.snappy(duration: 0.18)) { toggleMachine(machine.id) }
@@ -139,7 +139,7 @@ struct WorkFiltersSection: View {
           }
         }
         filterRow("Lane") {
-          menuButton(selectedLaneName, active: selectedLaneId != "all") {
+          menuButton("Lane filter", value: selectedLaneName, active: selectedLaneId != "all") {
             Picker("Lane", selection: $selectedLaneId) {
               Text("All lanes").tag("all")
               ForEach(lanes) { lane in
@@ -147,7 +147,6 @@ struct WorkFiltersSection: View {
               }
             }
           }
-          .accessibilityLabel("Lane filter, \(selectedLaneName)")
         }
       }
     }
@@ -176,8 +175,11 @@ struct WorkFiltersSection: View {
 
   /// One control shape for every setting: the value, then an up-down caret.
   /// An active filter's button wears a faint accent edge, like desktop.
+  /// VoiceOver and `daex apple` read it as "<name>, <value>" (the row's own
+  /// label is a separate element, and two rows can both read "Any").
   private func menuButton<Content: View>(
-    _ value: String,
+    _ name: String,
+    value: String,
     active: Bool,
     @ViewBuilder content: () -> Content
   ) -> some View {
@@ -203,6 +205,7 @@ struct WorkFiltersSection: View {
         edge: active ? ADEColor.accent.opacity(0.4) : ADEKit.edge
       )
     }
+    .accessibilityLabel("\(name), \(value)")
   }
 
   /// A yes/no setting as a small checkbox row.

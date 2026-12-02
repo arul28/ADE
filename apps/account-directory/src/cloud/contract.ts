@@ -4492,6 +4492,12 @@ export type CloudPhoneUse = {
    * with no reason given (NoMac's idle stop or time limit). Null while it runs.
    */
   ended: string | null;
+  /**
+   * Who ran it. Sent only to a tester (an account on the iPhone's beta list,
+   * which already picks the provider of its phones); everyone else sees
+   * abilities, never a provider.
+   */
+  provider?: CloudPhoneProvider;
 };
 
 /** A token for one phone, for the brain that drives it. It cannot start, list or stop phones. */
