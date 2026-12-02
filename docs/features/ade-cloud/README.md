@@ -1295,6 +1295,19 @@ the only caller of `inference.trygravity.ai`.
   day's limit has no room for the next call), once each per day and limit,
   never in the call's time. The fallback's usage never rides on a
   card (only Gravity's calls' does).
+- **The relay** (`apps/desktop/src/main/services/freeModels/freeModelsRelay.ts`,
+  one per process, desktop main and the brain): OpenCode's `ade-free` provider
+  talks to `127.0.0.1` with a per-chat key; the relay adds a fresh account
+  token and `X-ADE-Chat-Id` and streams the answer back. It sends a request
+  again in two cases only: once with a refreshed token after the server's
+  401, and once, after 1 s, when the request never connected (lookup, TCP or TLS
+  failed or took over 30 s: nothing left the machine, so nothing was
+  counted). A failure after connecting is final. A socket silent for 10
+  minutes is dead. The request's `timeout` option replaces Node's keep-alive
+  agent's 5 s socket timeout before the name lookup; set later, a lost lookup
+  answer (resolvers wait 5 s) ended the turn. Failures answer 403
+  `free_models_unreachable` and log `free_models_relay.upstream_failed` with
+  the `stage` (`connect` or `answer`), `code` and `elapsedMs`.
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
   `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
   `provider_rate_limited`, a slowed account's 429 and the two minute limits'
@@ -2064,8 +2077,8 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   before its first report shows the saved number. The lane menu (desktop, web,
   iPhone) and `daex cloud status` show "Drive 17 of 20 GB used"; from 80% used
   it is a warning with one line on what happens next (download caches go at
-  15% free; new agent work pauses at 5% free).
-- **A Mac's drive care, stage A** (`cloudMacDriveCare.ts`): on the
+  15% free, the Xcode build data at 10%; new agent work pauses at 5% free).
+- **A Mac's drive care** (`cloudMacDriveCare.ts`), stage A: on the
   keep-awake's minute check (no timer of its own), below 15% free and at most
   once an hour (also across restarts: the last report's time), the brain
   removes download caches in a fixed order (what is usually biggest and
@@ -2094,6 +2107,23 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   store at the drive's root for projects on it; the Yarn, pip and Homebrew
   caches and the simulators default to the system disk, which a stop erases
   and which is not the 20 GB, so they are skipped.
+  Stage B: when the drive still has under 10% free after all of stage A, the
+  same run removes this session's DerivedData but each project's package
+  checkouts (`SourcePackages`) and plist: its build products, logs and index,
+  and the module caches beside the projects (the next build is a full one),
+  with the same checks (Xcode's programs not running, path rules). The
+  report's `stage` is then `B`. When the build data went (or left for the
+  trash, when the trash's delete failed), each chat on the Mac used in the
+  last 2 hours (at most 5 per project, and not one with no use since its last
+  notice; warnings keep their own record) gets a notice with the freed space and what
+  went (`cloudMacDriveCareNotice`) and a note its agent reads on its next
+  turn. Any other run tells no chat. Agent CLI sessions in a
+  terminal get no notice.
+  Before anything goes, the agents of those chats hear the drive fill: one
+  note ahead of the next turn as the free share falls under 20%, 12% and 7%
+  (what goes at the next step), never again for a step until the share is 2
+  points back above it. A step no chat got is tried again 10 minutes later.
+  The steps live in memory: a restart may repeat the deepest one, once.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).

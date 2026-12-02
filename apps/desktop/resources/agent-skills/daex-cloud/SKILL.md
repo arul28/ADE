@@ -23,7 +23,10 @@ caches, Xcode's DerivedData and build output that git ignores are safe to
 delete. Never delete `.git`, `~/drive/.ade` or `~/drive/.daex`. When only 15%
 of the drive is free, DAEX removes package download caches, Xcode index data
 and Xcode build data unused for 3 days by itself (at most once an hour; it
-skips the caches of a tool that is running when it checks). When the drive is nearly full, DAEX
+skips the caches of a tool that is running when it checks). When only 10% is free
+after that, it also removes the Xcode build data of the projects in use when
+no Xcode tool runs (the next build is a full one), and a chat in use hears
+when it does. The agent gets a note as the drive passes 20%, 12% and 7% free. When the drive is nearly full, DAEX
 pauses new agent work; a shell on the lane still works.
 
 What a plan includes (read the numbers from `plans` in the status, never from

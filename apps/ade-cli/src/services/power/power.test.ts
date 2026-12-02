@@ -2098,6 +2098,8 @@ describe("cloud Mac drive care", () => {
     put(path.join(dd, "App-abc", "info.plist"), plist(path.join(drive, "src", "app", "App.xcodeproj"), new Date()));
     put(path.join(dd, "App-abc", "Build", "Products", "App.app"));
     put(path.join(dd, "App-abc", "Index.noindex", "DataStore", "v5"));
+    put(path.join(dd, "App-abc", "SourcePackages", "checkouts", "pkg", ".git", "HEAD"));
+    put(path.join(dd, "NoPlist-xyz", "SourcePackages", "checkouts", "pkg", ".git", "HEAD"));
     put(path.join(dd, "Gone-def", "info.plist"), plist(path.join(drive, "src", "gone", "Gone.xcodeproj"), new Date()));
     // A project whose path holds "&": Xcode's plist writes it "&amp;".
     put(path.join(drive, "src", "R&D", "Lab.xcodeproj", "project.pbxproj"));
@@ -2150,23 +2152,37 @@ describe("cloud Mac drive care", () => {
     ["the repository's git objects", "drive/src/app/.git/objects/ab/cdef"],
     ["the lane's node_modules", "drive/src/app/node_modules/dep/index.js"],
     ["a repository's own .cache", "drive/src/app/.cache/local.bin"],
-    ["the build of a project used today", "drive/.cache/DerivedData/ROOT/App-abc/Build/Products/App.app"],
     ["DAEX's database", "drive/.ade/ade.db"],
+    ["a package checkout's git in the build data in use", "drive/.cache/DerivedData/ROOT/App-abc/SourcePackages/checkouts/pkg/.git/HEAD"],
+    ["a package checkout's git in a project folder with no plist", "drive/.cache/DerivedData/ROOT/NoPlist-xyz/SourcePackages/checkouts/pkg/.git/HEAD"],
     ["DAEX's agent settings", "drive/.daex/home/.claude/settings.json"],
     ["a cache NoMac keeps that is not on the list", "drive/.cache/ms-playwright/chromium/x"],
     ["a cache off the drive", "home/Library/Caches/Homebrew/x"],
-    ["the build of a project whose path holds &", "drive/.cache/DerivedData/ROOT/Lab-ghi/Build/Products/Lab.app"],
     ["a clone outside src that a cache links to", "drive/elsewhere/work.txt"],
     ["a person's folder that a cache links to", "drive/notes/todo.txt"],
     ["git objects inside a cache folder that a cache links into", "drive/.cache/clone/.git/objects/12/3456"],
     ["a clone inside the cache folder that a cache links to whole", "drive/.cache/clone/work.txt"],
-  ])("a low drive's care keeps %s", async (_name, kept) => {
+  ])("a very low drive's care, stage B included, keeps %s", async (_name, kept) => {
     const before = fs.readFileSync(path.join(root, kept), "utf8");
 
     const report = await care().check([]);
 
-    expect(report?.stage).toBe("A");
+    expect(report?.stage).toBe("B");
     expect(fs.readFileSync(path.join(root, kept), "utf8")).toBe(before);
+  });
+
+  // The build data of the projects in use goes only below 10% free (stage B); a project used today keeps it in stage A.
+  it.each<[string, number, string, boolean]>([
+    ["12% free keeps the build of a project used today", 600_000, "drive/.cache/DerivedData/ROOT/App-abc/Build/Products/App.app", true],
+    ["12% free keeps the build of a project whose path holds &", 600_000, "drive/.cache/DerivedData/ROOT/Lab-ghi/Build/Products/Lab.app", true],
+    ["5% free removes the build of a project used today", 250_000, "drive/.cache/DerivedData/ROOT/App-abc/Build/Products/App.app", false],
+  ])("%s", async (_name, bavail, relative, kept) => {
+    vi.mocked(fs.statfsSync).mockReturnValue({ ...LOW, bavail, bfree: bavail } as never);
+
+    const report = await care().check([]);
+
+    expect({ stage: report?.stage, kept: fs.existsSync(path.join(root, relative)) }).toEqual({ stage: kept ? "A" : "B", kept });
+    expect(fs.existsSync(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"))).toBe(true);
   });
 
   it("a low drive's care removes the download caches and old Xcode data, and keeps a cache that links into the repository or DAEX's data", async () => {
@@ -2210,6 +2226,7 @@ describe("cloud Mac drive care", () => {
     expect(report?.items.filter((item) => "skipped" in item).map((item) => item.id)).toEqual([
       ...(kept.index ? ["xcode_old_build_data", "xcode_index"] : []),
       ...(kept.npm ? ["npm"] : []),
+      ...(kept.index ? ["xcode_build_data"] : []),
     ]);
   });
 
