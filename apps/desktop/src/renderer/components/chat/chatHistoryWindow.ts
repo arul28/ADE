@@ -14,7 +14,7 @@ import {
   recordAgentChatLiveAppend,
 } from "../../../shared/chatHistoryMerge";
 import { retainUnresolvedApprovalRequests } from "../../../shared/chatPendingInputRetention";
-import { steerNoticeResolvesSteer } from "../../../shared/steerOrder";
+import { isQueuedDeliveryNotice, steerNoticeResolvesSteer } from "../../../shared/steerOrder";
 import { isQueuedSteer } from "../../../shared/chatUserMessageStatus";
 
 const chatEventResidentSizeCache = new WeakMap<AgentChatEventEnvelope, number>();
@@ -928,37 +928,55 @@ function touchesSteerState(envelope: AgentChatEventEnvelope): boolean {
   return event.type === "user_message" || (event.type === "system_notice" && Boolean(event.steerId));
 }
 
-const QUEUED_DELIVERY_NOTICE = /^Delivering (?:your )?queued message\b/i;
+/**
+ * Steer ids whose "Delivering your queued message…" notice is done: its
+ * message row came after it. The line says the message is on its way; left
+ * after it went, it reads as pending forever. The row carries the steer's id.
+ * An older host wrote it with none, as the next user message after the
+ * notice that opened its own turn (no steer id, or Muse's turn id); a turn
+ * end or another message first means that delivery failed, and the notice
+ * stays. iOS mirrors it in `workDeliveredQueueNoticeIds`.
+ */
+function deliveredQueueNoticeSteerIds(events: readonly AgentChatEventEnvelope[]): Set<string> {
+  const waiting = new Set<string>();
+  const delivered = new Set<string>();
+  let idlessEchoFor: string | null = null;
+  for (const { event } of events) {
+    if (event.type === "system_notice") {
+      if (event.steerId && isQueuedDeliveryNotice(event.message)) {
+        waiting.add(event.steerId);
+        idlessEchoFor = event.steerId;
+      }
+    } else if (event.type === "user_message") {
+      if (event.steerId && event.deliveryState === "queued") continue;
+      const own = event.steerId && waiting.has(event.steerId) ? event.steerId : null;
+      const echoOf = own ?? (idlessEchoFor && !isQueuedSteer(event) ? idlessEchoFor : null);
+      if (echoOf) {
+        delivered.add(echoOf);
+        waiting.delete(echoOf);
+      }
+      idlessEchoFor = null;
+    } else if (event.type === "done" || event.type === "error") {
+      idlessEchoFor = null;
+    }
+  }
+  return delivered;
+}
 
 function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayFilter {
   const settledSteerIds = new Set<string>();
-  // "Delivering your queued message…" says the message is on its way. Once
-  // its message row is in the transcript it went, and the line would read as
-  // still pending forever. The row carries the steer's id; an older host wrote
-  // it with none, as the next message that opened its own turn.
-  const deliveringSteerIds: string[] = [];
-  const deliveredSteerIds = new Set<string>();
   for (const { event } of events) {
-    if (event.type === "user_message") {
-      if (event.steerId && event.deliveryState === "queued") continue;
-      if (event.steerId) settledSteerIds.add(event.steerId);
-      // Its own steer's notice, else (a row that opened its own turn: no steer
-      // id, or Muse's turn id) the oldest one still waiting.
-      const own = event.steerId ? deliveringSteerIds.indexOf(event.steerId) : -1;
-      const at = own >= 0 ? own : isQueuedSteer(event) ? -1 : 0;
-      if (at >= 0 && deliveringSteerIds.length > 0) {
-        deliveredSteerIds.add(deliveringSteerIds[at]!);
-        deliveringSteerIds.splice(at, 1);
-      }
+    if (event.type === "user_message" && event.steerId && event.deliveryState !== "queued") {
+      settledSteerIds.add(event.steerId);
     } else if (
       event.type === "system_notice"
       && event.steerId
       && steerNoticeResolvesSteer(event.message)
     ) {
       settledSteerIds.add(event.steerId);
-      if (QUEUED_DELIVERY_NOTICE.test(event.message)) deliveringSteerIds.push(event.steerId);
     }
   }
+  const deliveredSteerIds = deliveredQueueNoticeSteerIds(events);
   const droppedIndexes: number[] = [];
   const display = events.filter((envelope, index) => {
     const event = envelope.event;
@@ -971,7 +989,7 @@ function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayF
           // resolved under the same steer id. Once resolved, hide the obsolete
           // queue notice so the transcript cannot contradict the delivered bubble.
           (settledSteerIds.has(event.steerId!) && /^Message queued\b/i.test(event.message))
-          || (deliveredSteerIds.has(event.steerId!) && QUEUED_DELIVERY_NOTICE.test(event.message))
+          || (deliveredSteerIds.has(event.steerId!) && isQueuedDeliveryNotice(event.message))
         )
       );
     if (hidden) droppedIndexes.push(index);
@@ -988,8 +1006,9 @@ function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayF
  * filtering the whole transcript again, and the view keeps that relation, so
  * what is folded from it carries forward as well. When nothing new is shown
  * (a batch of `subagent.*` twins) the previous list itself comes back and the
- * transcript does not render. A steer event can hide an older notice, so it
- * takes the full filter.
+ * transcript does not render. A steer event or any user message (an older
+ * host writes a delivered message with no steer id) can hide an older notice,
+ * so it takes the full filter.
  */
 export function chatDisplayEvents(events: AgentChatEventEnvelope[]): AgentChatEventEnvelope[] {
   return foldedOverAppends(

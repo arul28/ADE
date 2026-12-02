@@ -118,7 +118,7 @@ import {
   isChatSessionRetained,
   releaseAllRetainedChatSessions,
 } from "./chatSessionRetention";
-import { findUserMessageForTurn, isParentUserMessage } from "./chatTurnState";
+import { findUserMessageForTurn, parentUserMessageAt } from "./chatTurnState";
 import { APP_WILL_QUIT_EVENT } from "../../../shared/appWillQuit";
 
 vi.mock("../terminals/TerminalView", () => {
@@ -5923,8 +5923,8 @@ describe("correlated parent turn messages", () => {
       },
     ];
 
-    expect(isParentUserMessage(parent)).toBe(true);
-    expect(isParentUserMessage(childSteer)).toBe(false);
+    expect(parentUserMessageAt(events, 0)).toBe(parent);
+    expect(parentUserMessageAt(events, 1)).toBeNull();
     expect(findUserMessageForTurn(events, "turn-parent")).toMatchObject({
       text: "Retry this parent turn",
       steerId: "idle-steer-correlation",

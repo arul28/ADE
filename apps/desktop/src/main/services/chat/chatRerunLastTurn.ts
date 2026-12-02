@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { SessionMessage as ClaudeSdkSessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentChatEvent, AgentChatEventEnvelope } from "../../../shared/types";
+import { userMessageOpensOwnTurn } from "../../../shared/chatTranscript";
 
 /**
  * The pure parts of "run the last user turn again" (`rerunLastTurn` in
@@ -61,14 +62,14 @@ function showsProviderTookTurn(event: AgentChatEvent): boolean {
 
 /**
  * The last user message that opened a turn. A steer rides inside its turn, so
- * it is not a turn of its own. Null when there is none, or when the message has
+ * it is not a turn of its own, unless it was queued and delivered as one. Null when there is none, or when the message has
  * no `sequence` to cut the history at.
  */
 export function findLastTurnUserMessage(envelopes: readonly AgentChatEventEnvelope[]): LastTurnUserMessage | null {
   for (let index = envelopes.length - 1; index >= 0; index -= 1) {
     const envelope = envelopes[index]!;
     const event = envelope.event;
-    if (event.type !== "user_message" || event.steerId) continue;
+    if (event.type !== "user_message" || !userMessageOpensOwnTurn(envelopes, index)) continue;
     if (typeof envelope.sequence !== "number") return null;
     let turnId = event.turnId?.trim() || null;
     let delivered = false;

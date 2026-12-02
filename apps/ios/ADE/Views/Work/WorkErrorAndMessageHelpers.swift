@@ -2509,29 +2509,37 @@ func normalizedQueuedSteerText(_ text: String) -> String {
     .lowercased()
 }
 
-/// "Delivering your queued message…" notices whose message already arrived
-/// (desktop `filterChatDisplayEvents` in `chatHistoryWindow.ts`). The line
-/// says the message is on its way; left after it went, it reads as pending
-/// forever. The message row carries the steer's id; an older host wrote it
-/// with none, as the next message that opened its own turn (no steer id, or
-/// Muse's own turn id). Returns the notices' envelope ids.
+/// "Delivering your queued message…" notices whose message row came after
+/// them (desktop `deliveredQueueNoticeSteerIds` in `chatHistoryWindow.ts`).
+/// The line says the message is on its way; left after it went, it reads as
+/// pending forever. The row carries the steer's id. An older host wrote it
+/// with none, as the next user message after the notice that opened its own
+/// turn (no steer id, or Muse's turn id); a turn end or another message first
+/// means that delivery failed, and the notice stays. A retried delivery writes
+/// another notice for the same steer; its delivery settles them all. Returns
+/// the notices' envelope ids.
 func workDeliveredQueueNoticeIds(_ transcript: [WorkChatEnvelope]) -> Set<String> {
-  var waiting: [(steerId: String, envelopeId: String)] = []
+  var waiting: [String: [String]] = [:]
   var delivered = Set<String>()
+  var idlessEchoFor: String?
   for envelope in transcript {
     switch envelope.event {
     case .systemNotice(_, let message, _, _, let steerId):
       let steer = steerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       guard !steer.isEmpty, workIsQueuedDeliveryNotice(message) else { continue }
-      waiting.append((steer, envelope.id))
+      waiting[steer, default: []].append(envelope.id)
+      idlessEchoFor = steer
     case .userMessage(_, _, let turnId, let steerId, let deliveryState, _):
-      guard !waiting.isEmpty else { continue }
       let steer = steerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       if !steer.isEmpty && deliveryState == "queued" { continue }
-      let own = steer.isEmpty ? nil : waiting.firstIndex { $0.steerId == steer }
       let opensOwnTurn = steer.isEmpty || steer == turnId?.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard let at = own ?? (opensOwnTurn ? 0 : nil) else { continue }
-      delivered.insert(waiting.remove(at: at).envelopeId)
+      let own = waiting[steer] != nil ? steer : nil
+      if let echoOf = own ?? (opensOwnTurn ? idlessEchoFor : nil), let noticeIds = waiting.removeValue(forKey: echoOf) {
+        delivered.formUnion(noticeIds)
+      }
+      idlessEchoFor = nil
+    case .done, .error:
+      idlessEchoFor = nil
     default:
       continue
     }
@@ -2539,6 +2547,7 @@ func workDeliveredQueueNoticeIds(_ transcript: [WorkChatEnvelope]) -> Set<String
   return delivered
 }
 
+/// Mirrors `isQueuedDeliveryNotice` in apps/desktop/src/shared/steerOrder.ts.
 func workIsQueuedDeliveryNotice(_ message: String) -> Bool {
   message.trimmingCharacters(in: .whitespacesAndNewlines)
     .range(of: #"^Delivering (your )?queued message\b"#, options: [.regularExpression, .caseInsensitive]) != nil

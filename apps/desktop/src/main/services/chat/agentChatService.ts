@@ -28521,11 +28521,12 @@ export function createAgentChatService(args: {
     // id (Codex by transcript order, Droid and OpenCode through the turn's
     // rewind point, ACP by start time). Claude's id is the SDK's own, which
     // its `rewindFiles` resolves, so a made-up one only goes to a CTO chat.
+    // A queued message delivered as its own turn is that turn's message too.
     if (
       event.type === "user_message"
       && (managed.session.identityKey === "cto" || managed.session.provider !== "claude")
       && !event.messageId?.trim()
-      && !event.steerId?.trim()
+      && (!event.steerId?.trim() || event.deliveryState === "delivered")
     ) {
       event = { ...event, messageId: randomUUID() };
     }
@@ -33877,7 +33878,7 @@ export function createAgentChatService(args: {
       providerSlashCommand?: boolean;
       forceClaudeUserMessage?: boolean;
       optimisticCodexTurnStart?: boolean;
-      /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+      /** See `CursorSdkTurnArgs.steerId`. */
       steerId?: string;
       onDispatched?: () => void;
     },
@@ -36869,6 +36870,7 @@ export function createAgentChatService(args: {
       laneDirectiveKey?: string | null;
       providerSlashCommand?: boolean;
       forceClaudeUserMessage?: boolean;
+      /** See `CursorSdkTurnArgs.steerId`. */
       steerId?: string;
       messageUuid?: string;
       onDispatched?: () => void;
@@ -41396,7 +41398,7 @@ export function createAgentChatService(args: {
       metadata?: AgentChatEventMetadata | null | undefined;
       laneDirectiveKey?: string | null;
       providerSlashCommand?: boolean;
-      /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+      /** See `CursorSdkTurnArgs.steerId`. */
       steerId?: string;
       onDispatched?: () => void;
       onBackendDispatched?: () => void;
@@ -43286,7 +43288,7 @@ export function createAgentChatService(args: {
       resolvedAttachments?: ResolvedAgentChatFileRef[];
       metadata?: AgentChatEventMetadata | null | undefined;
       laneDirectiveKey?: string | null;
-      /** The queued row this turn delivers, so it does not get a second row. */
+      /** See `CursorSdkTurnArgs.steerId`. */
       steerId?: string;
       onDispatched?: () => void;
       onBackendDispatched?: () => void;
@@ -53904,11 +53906,8 @@ export function createAgentChatService(args: {
       finalizeCancelledSteer(managed, nextSteer.steerId, runtime.activeTurnId, { removedSteer: nextSteer });
       return deliverNextQueuedSteerInner(managed, runtime);
     }
-    // A Cursor steer the live turn refused already has a row of its own; taken
-    // at the shift, so a refusal still awaiting its answer sees the steer as
-    // taken, not lost. Every turn below writes its message on the steer's id as
-    // `delivered`, so the steer's `queued` row settles and its bubble reads
-    // "Sent after turn" (Muse stamps its own turn id instead).
+    // Taken at the shift, so a Cursor refusal still awaiting its answer sees
+    // the steer as taken, not lost.
     takeAcceptedSteerRow(managed, nextSteer.steerId);
 
     const trimmed = nextSteer.text.trim();
@@ -53976,6 +53975,9 @@ export function createAgentChatService(args: {
           buildChatContextAttachmentPrompt(nextSteer.contextAttachments) || null,
         ]);
 
+    // Every turn below writes the message on the steer's id as `delivered`, so
+    // the steer's `queued` row settles and its bubble reads "Sent after turn"
+    // (Muse stamps its own turn id instead).
     if (runtime.kind === "codex") {
       await sendCodexMessage(managed, {
         promptText,
@@ -67167,9 +67169,11 @@ export function createAgentChatService(args: {
     laneDirectiveKey?: string | null;
     turnId?: string;
     /**
-     * Set when this turn sends a refused inline steer (`sendRefusedSteerAsOwnTurn`):
-     * its user message lands on the steer's `accepted` row as `delivered`
-     * instead of opening a second bubble.
+     * The steer this turn sends as its own turn: a queued message delivered at
+     * the turn boundary (`deliverNextQueuedSteer`), or a refused inline steer
+     * (`sendRefusedSteerAsOwnTurn`). The user message is written on that id as
+     * `delivered`, so the steer's `queued` or `accepted` row settles instead of
+     * leaving a second bubble beside it. Every provider's turn takes it.
      */
     steerId?: string;
     optimisticCursorTurnStart?: boolean;
@@ -70551,7 +70555,7 @@ export function createAgentChatService(args: {
     promptText: string; userText?: string; displayText: string; attachments: AgentChatFileRef[];
     contextAttachments: AgentChatContextAttachment[]; resolvedAttachments: ResolvedAgentChatFileRef[];
     metadata?: AgentChatEventMetadata | null; laneDirectiveKey?: string | null; turnId?: string;
-    /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+    /** See `CursorSdkTurnArgs.steerId`. */
     steerId?: string;
     onDispatched?: () => void; onBackendDispatched?: () => void;
   }): Promise<void> => {
@@ -71011,7 +71015,7 @@ export function createAgentChatService(args: {
       laneDirectiveKey?: string | null;
       turnId?: string;
       optimisticDroidTurnStart?: boolean;
-      /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+      /** See `CursorSdkTurnArgs.steerId`. */
       steerId?: string;
       onDispatched?: () => void;
       onBackendDispatched?: () => void;

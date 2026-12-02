@@ -192,6 +192,32 @@ export function userMessageStartsTurn(
 }
 
 /**
+ * Whether the user message at `index` opened a turn of its own. A plain send
+ * does. A steer does only when it was queued and then delivered as its own
+ * turn: a `delivered` row with no turn id (Codex writes the person's message
+ * before its turn has one) or one that is the first row of its turn. A
+ * `delivered` row inside a turn opened earlier is a mid-turn command (Codex's
+ * `!` shell). A steer the live turn took in, or one still queued, never does.
+ * A durable `messageId` (Claude's and Copilot's delivered turns) also counts.
+ */
+export function userMessageOpensOwnTurn(
+  envelopes: readonly AgentChatEventEnvelope[],
+  index: number,
+): boolean {
+  const event = envelopes[index]?.event;
+  if (event?.type !== "user_message") return false;
+  if (!event.steerId || event.messageId?.trim()) return true;
+  if (event.deliveryState !== "delivered") return false;
+  const turnId = event.turnId?.trim();
+  if (!turnId) return true;
+  for (let earlier = 0; earlier < index; earlier += 1) {
+    const other = envelopes[earlier]!.event as { turnId?: unknown };
+    if (typeof other.turnId === "string" && other.turnId.trim() === turnId) return false;
+  }
+  return true;
+}
+
+/**
  * True when a steer settled on a row the model read: settled, and not
  * dropped. An `accepted` row alone never counts — the live turn may still
  * refuse it.
