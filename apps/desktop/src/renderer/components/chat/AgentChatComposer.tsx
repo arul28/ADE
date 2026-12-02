@@ -2027,7 +2027,7 @@ function ComposerFixedMenu({ anchor, style, children, ...rest }: React.HTMLAttri
     if (!menu) return;
     const rect = anchor.getBoundingClientRect();
     if (menu.getBoundingClientRect().top < COMPOSER_MENU_VIEWPORT_PAD && window.innerHeight - rect.bottom > rect.top) setBelow(true);
-  });
+  }, [below, anchor]);
   return (
     <div
       ref={menuRef}
