@@ -542,7 +542,7 @@ import {
   useDraftAttachmentTransfer,
 } from "./draftAttachmentTransfer";
 import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } from "./chatNotice";
-import { chatQueueMachineKey, isCloudPin, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
+import { chatQueueMachineKey, isCloudPin, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
 import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
@@ -17335,9 +17335,8 @@ export function AgentChatPane({
     // The box's whole state (`whole`): a deleted computer's chat takes no `updateSession`, so an access pick made
     // here lives only in the box.
     const picked = buildDeferredSessionUpdate(chat.chatId, nativeControlsRef.current, true).update;
-    const queuedPicks = peekQueuedChatPicks(chat.chatId);
     const pickedAtMs = Date.now();
-    const { settings } = queuedSendSettings(
+    const { settings, carried } = queuedSendSettings(
       savedChatLocation(chatForeignPin, chat.chatId, () => false) ?? { chatId: chat.chatId, row: { provider } },
       { ...picked, ...(modelId ? { modelId } : {}) },
     );
@@ -17350,7 +17349,8 @@ export function AgentChatPane({
       }
       // Queued: the chat shows it as its own queued row (`adeCloudChatQueue.ts`),
       // the box clears, and the chat stays selected with the launch's card.
-      noteQueuedChatPicksSent(chat.chatId, queuedPicks, pickedAtMs);
+      // The box's own picks too: the composer shows them until the computer saves them.
+      noteQueuedChatPicksSent(chat.chatId, carried, pickedAtMs);
       noteAdeCloudQueuedSend(chat, answer, { text, provider, modelId: modelId || null });
       sentPromptHistory.record(text);
       // A size picked while the send was out stays for the next send.

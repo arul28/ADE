@@ -39,7 +39,7 @@ import type { CloudChatSendAnswer } from "../../shared/adeCloudMachine";
 import type { CloudTierId } from "../../shared/cloudTiers";
 import type { AgentChatSendArgs } from "../../shared/types/chat";
 import type { OpenProjectBinding } from "../../shared/types/core";
-import { noteQueuedChatPicksSent, pickedChatProvider, peekQueuedChatPicks, queuedSendSettings, savedChatLocation, savedChatLocationForSession, type SavedChatQueueTarget } from "./cloudSavedChats";
+import { noteQueuedChatPicksSent, pickedChatProvider, queuedSendSettings, savedChatLocation, savedChatLocationForSession, type SavedChatQueueTarget } from "./cloudSavedChats";
 import { BRAND } from "../../shared/brand";
 import { cloudMachineWakeSettled, refreshCloudMachines } from "../components/remoteTargets/useCloudMachines";
 import { useDocumentVisible } from "../lib/useDocumentVisible";
@@ -300,9 +300,8 @@ export const sendThroughAdeCloudQueue: SavedChatQueueSend = async (location, arg
   // queue took this one. A model goes only when the person picked one: the
   // computer applies a sent model as a pick, and a gone computer's launch
   // falls back to the saved model. "Compact first" is this message's own choice.
-  const queuedPicks = peekQueuedChatPicks(location.chatId);
   const pickedAtMs = Date.now();
-  const { modelId: pickedModel, settings } = queuedSendSettings(location, null, args.compactFirst);
+  const { modelId: pickedModel, settings, carried } = queuedSendSettings(location, null, args.compactFirst);
   // A picked model names the agent it runs on: the message shows as that agent's, and a gone computer's
   // launch starts the chat on it, not on the saved one.
   const provider = pickedChatProvider(location.row, { modelId: pickedModel });
@@ -317,7 +316,7 @@ export const sendThroughAdeCloudQueue: SavedChatQueueSend = async (location, arg
   });
   if (answer.state === "unsupported") return "unsupported";
   if (answer.state === "refused") throw new Error(answer.message);
-  noteQueuedChatPicksSent(location.chatId, queuedPicks, pickedAtMs);
+  noteQueuedChatPicksSent(location.chatId, carried, pickedAtMs);
   noteAdeCloudQueuedSend({ machineKey: location.machineKey, chatId: location.chatId }, answer, { text, provider, modelId: pickedModel ?? location.row.model ?? null });
   return "sent";
 };

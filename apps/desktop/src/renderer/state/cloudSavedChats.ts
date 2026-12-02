@@ -485,20 +485,21 @@ function readableLevel(fields: SessionPermissionFields): ReturnType<typeof sessi
  * (`shownChatPicks`), then `extra` (the box's own, on the composer's send),
  * as the model and the settings (`CloudChatMessageSettings`), with the
  * controls and whether they are required. They are when the picks change
- * the saved access level, and also while an earlier send's access pick is
- * not saved yet: the chat may run at that one by now. `compactFirst` is the
+ * the saved access level, and also while an earlier send's pick that changes
+ * it is not saved yet: the chat may run at that one by now. `carried` is
+ * what the send carries, as picks. `compactFirst` is the
  * message's own choice.
  */
 export function queuedSendSettings(
   location: ChatPicksPlace,
   extra: QueuedChatPicks | null,
   compactFirst?: boolean,
-): { modelId: string | null; settings: CloudChatMessageSettings | null } {
+): { modelId: string | null; settings: CloudChatMessageSettings | null; carried: QueuedChatPicks } {
   const picks: QueuedChatPicks = { ...shownChatPicks(location), ...extra };
   const { modelId, presetId, reasoningEffort, fastMode, fastTier } = picks;
   const controls = controlPicksOf(picks);
   const hasControls = Object.keys(controls).length > 0;
-  const accessUnsaved = unsavedSentPicks(location).some((sent) => ACCESS_CONTROL_FIELDS.some((key) => sent[key] !== undefined));
+  const accessUnsaved = unsavedSentPicks(location).some((sent) => picksChangeAccessLevel(location.row, sent));
   const settings: CloudChatMessageSettings = {
     ...(presetId !== undefined ? { presetId } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -508,7 +509,16 @@ export function queuedSendSettings(
     ...(hasControls && (accessUnsaved || picksChangeAccessLevel(location.row, picks)) ? { controlsRequired: true } : {}),
     ...(typeof compactFirst === "boolean" ? { compactFirst } : {}),
   };
-  return { modelId: modelId ?? null, settings: Object.keys(settings).length > 0 ? settings : null };
+  // The picks this send carries, as picks (`noteQueuedChatPicksSent` keeps them until the computer saves them).
+  const carried: QueuedChatPicks = {
+    ...(modelId ? { modelId } : {}),
+    ...(presetId !== undefined ? { presetId } : {}),
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(fastMode !== undefined ? { fastMode } : {}),
+    ...(fastTier !== undefined ? { fastTier } : {}),
+    ...controls,
+  };
+  return { modelId: modelId ?? null, settings: Object.keys(settings).length > 0 ? settings : null, carried };
 }
 
 /** An update that goes to the computer now: the waiting picks of the same keys are older, so they go. */
@@ -819,7 +829,7 @@ export function withSavedChatReads(
    * (`takeQueuedChatPicks`). A failed apply keeps the taken ones for the next
    * send (a newer pick of the same key wins). It stops the message on the
    * queue's own rule: when the picks change the chat's access level
-   * (`picksChangeAccessLevel`), or an earlier send's access pick is not saved
+   * (`picksChangeAccessLevel`), or an earlier send's pick that changes it is not saved
    * yet. A message must never run at a level other than the one the person
    * picked. Anything else goes on the chat's current settings. With no saved
    * row known, earlier sends' picks are left out (a live chat has them) and
@@ -839,7 +849,7 @@ export function withSavedChatReads(
     } catch (error) {
       if (taken) queuedChatPicks.set(chatId, { ...taken, ...queuedChatPicks.get(chatId) });
       console.warn("[cloud] the picked chat settings were not applied", error instanceof Error ? error.message : String(error));
-      const accessUnsaved = unsaved.some((sent) => ACCESS_CONTROL_FIELDS.some((key) => sent[key] !== undefined));
+      const accessUnsaved = unsaved.some((sent) => picksChangeAccessLevel(location?.row ?? { provider: null }, sent));
       if (accessUnsaved || picksChangeAccessLevel(location?.row ?? { provider: null }, picks)) throw error;
     }
   };
