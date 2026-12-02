@@ -14,7 +14,7 @@ import {
   requestCrossMachineLanesForMachine,
   waitForForeignLaneToLeave,
 } from "../../state/crossMachineLanes";
-import { isRemoteMachineAwayError, isRemoteOutcomeUnknownError } from "../../../shared/runtimeErrors";
+import { isRemoteConnectStoppedError, isRemoteMachineAwayError, isRemoteOutcomeUnknownError } from "../../../shared/runtimeErrors";
 import { foreignLaneKey } from "../../state/laneMachineRouting";
 import { showToast } from "../app/toast/toastStore";
 import {
@@ -102,8 +102,9 @@ export const WorkManageLaneDialogHost = memo(function WorkManageLaneDialogHost({
       // A fresh copy of a lane the dialog already shows. An asleep or away
       // machine (a DAEX Cloud computer at rest) is no failure: the dialog keeps
       // the lane it opened with, and its account-level actions (a cloud delete)
-      // never needed that machine.
-      if (isRemoteMachineAwayError(error)) return;
+      // never needed that machine. A link that waits on the person (sign in,
+      // pair again) still shows: waiting will not bring it back.
+      if (isRemoteMachineAwayError(error) && !isRemoteConnectStoppedError(error)) return;
       setLaneActionError({ message: extractError(error), kind: "failure" });
     });
   }, [pinnedLane, refreshManagedLanes, foreignPin]);
