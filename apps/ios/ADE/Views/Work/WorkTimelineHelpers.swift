@@ -3883,6 +3883,7 @@ func buildWorkEventCards(
   // folded away (below) to avoid rendering the resolution twice.
   let resolutionByItemId = workPendingInputResolutions(from: transcript)
   let signInRecoveredIds = workSignInRecoveredIds(transcript)
+  let deliveredQueueNoticeIds = workDeliveredQueueNoticeIds(transcript)
   let foldedResolutionItemIds = workResolvedInlineItemIds(from: transcript)
   // One ribbon per itemId, first receipt wins — the same rule (and the same
   // unsorted traversal order) as `workPendingInputResolutions` above, so the
@@ -3927,6 +3928,7 @@ func buildWorkEventCards(
     if redundantWorkTerminalStatus(envelope.event, terminalDoneTurnIds: terminalDoneTurnIds) {
       continue
     }
+    if deliveredQueueNoticeIds.contains(envelope.id) { continue }
     if case .todoUpdate(let items, let turnId) = envelope.event,
        let turnId,
        !turnId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

@@ -585,9 +585,11 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
    * Whether a build could run before any phone, as far as the brain can tell
    * before asking: never with a NoMac phone held here (it builds on itself),
    * nor on a server from before builds with no phone (it names no
-   * `toolchains` and would answer phone_not_running). With no build tool in
-   * play the route's first stop decides; with one (`metal`) any stop that
-   * builds first may get it, and the server says.
+   * `toolchains` and would answer phone_not_running). As the server routes
+   * it (`routeForBuilds`): the route's first stop decides, and with a build
+   * tool in play (`metal`) the first stop not found without it. A stop later
+   * in the route (the busy fallback) never takes a build the first one can
+   * do, so it never makes a build-only check possible.
    */
   async function mayBuildBeforePhone(account: string | null, builds: readonly CloudPhoneBuildNeed[]): Promise<boolean> {
     if (held?.provider === "nomac" && held.account === account) return false;
@@ -598,7 +600,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     });
     const toolchains = state?.toolchains;
     if (!toolchains?.length) return false;
-    return builds.length ? toolchains.some((toolchain) => toolchain.buildsBeforePhone) : toolchains[0]!.buildsBeforePhone === true;
+    const first = toolchains.find((toolchain) => !builds.some((need) => toolchain.lacks?.includes(need))) ?? toolchains[0]!;
+    return first.buildsBeforePhone === true;
   }
 
   /**
@@ -842,7 +845,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
      */
     async build(args: { root?: unknown; path?: unknown; scheme?: unknown; configuration?: unknown; clean?: unknown; xcode?: unknown } | null | undefined): Promise<CloudPhoneToolAnswer & { files: number; bytes: number; job: string | null }> {
       const project = projectBuild(args);
-      // Nothing is packed where no build can run before a phone: said at once, spending nothing.
+      // Nothing is packed where no build can run before a phone: said at once, spending nothing. Asked as for a
+      // Metal project (whether this one is shows only once packed): its route builds first wherever any project's does.
       if (!(await mayBuildBeforePhone(await currentAccount(), ["metal"]))) return { ...textAnswer(BUILD_NEEDS_PHONE, true), files: 0, bytes: 0, job: null };
       const { packed, input, reuse } = await project.pack();
       try {

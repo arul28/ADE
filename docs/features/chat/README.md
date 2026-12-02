@@ -1102,6 +1102,17 @@ modes per provider are in
   yet. Qwen and Kimi stay queue-only.
 - `steer()` returns `{ steerId, queued, reason?: "queue_full" }`. Immediate
   modes are one atomic call. Each steer settles once (`settledSteerIds`).
+- **A queued message sent at the turn boundary** (`deliverNextQueuedSteer`)
+  writes "Delivering your queued message…", then its turn writes the message on
+  the steer's id as `delivered` (every provider through its turn's `steerId`;
+  Muse stamps its own turn id). Its `queued` row settles, its bubble moves to
+  that turn and reads "Sent after turn", and the notice hides once the row
+  follows it (`dropDeliveredSteerNotices`; an older host's row with no steer
+  id: `idlessDeliveredNoticeSteerIds`; iOS `workDeliveredQueueNoticeIds`). A
+  turn end first means the delivery failed, and the notice stays. `userMessageOpensOwnTurn` (`shared/chatTranscript.ts`)
+  says whether a message opened its own turn, for retry, rerun and the MCP turn
+  trigger: a `delivered` row inside a turn opened earlier is a mid-turn
+  command (Codex's `!` shell).
 - **The CTO thread's queue cap is zero:** deliveries without a mode use the
   provider's first non-queue mode; the CTO runs only on
   `CTO_LIVE_REDIRECT_PROVIDERS` (`shared/types/chat.ts`).
@@ -1147,8 +1158,11 @@ When a chat's provider is not downloaded or signed out, the error carries an
   (≤ every 15 s), never on a timer.
 - Signed-out models stay listed and selectable with **Sign in**; only other
   reasons dim a row.
-- **Claude 401 fast-fail:** the first definitive auth signal ends the turn
-  (`failClaudeTurnUnauthenticated`, `CLAUDE_RUNTIME_AUTH_ERROR`). On macOS DAEX
+- **Claude 401 fast-fail:** a definitive auth signal ends the turn
+  (`failClaudeTurnUnauthenticated`, `CLAUDE_RUNTIME_AUTH_ERROR`). The first
+  sign-in `api_retry` of a turn is not one: Claude Code refreshes a token that
+  ran out and sends the request again, so only a second one in the same turn,
+  a failed refresh, or an auth error result ends it. On macOS DAEX
   first checks the keychain item (`probeClaudeKeychainLogin`); an unanswering
   keychain retries once after 15 s rather than showing a sign-out.
 
@@ -1754,7 +1768,11 @@ steered (amber, with actions), Sent after turn, Steer failed, Couldn't send.
   silences (pending approval, open tool) are watched again; anything else posts
   one "<Provider> hasn't answered" card with **Restart** / **Keep waiting**. It
   never restarts or re-sends by itself; restart is the user's, sent with the
-  chat's pin.
+  chat's pin. Before a Codex card, DAEX reads the turn back
+  (`thread/turns/list`); an item the live stream already showed in the same
+  state is not progress and is not shown again. An answer counts as shown only
+  when its text arrived live, so lost text is restored. An async question has
+  no text; its live card counts as shown, so a dismissed card stays dismissed.
 - **The stall banner:** no progress for 5 min (`TURN_STALL_AFTER_MS`,
   `shared/sessionStatusPresentation.ts`) with no open work shows "No new
   activity for 5m" with **Interrupt**. Progress is `isTurnProgressEvent`
