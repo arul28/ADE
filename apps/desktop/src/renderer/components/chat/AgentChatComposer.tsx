@@ -513,11 +513,10 @@ const COMPOSER_CHIP_SELECTED_SELECTOR = `[${COMPOSER_CHIP_SELECTED_ATTR}]`;
 // Icon slot styling for smart-link chips. Real brand marks / favicons render as
 // a clean square glyph; only the text-monogram fallback keeps the tiled badge.
 const SMART_LINK_ICON_MARK_CLASS =
-  "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-violet-100/85";
+  "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-85";
 const SMART_LINK_ICON_GLYPH_CLASS =
-  "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-[3px] bg-violet-200/10 px-0.5 font-mono text-[7px] font-bold text-violet-100/80";
-const COMPOSER_TOKEN_CHIP_CLASS =
-  "mx-0.5 inline-flex max-w-[280px] translate-y-[1px] items-center rounded-md border border-violet-300/22 bg-violet-500/12 px-1.5 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*12/14)] leading-5 text-violet-100/88 align-baseline";
+  "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-[3px] bg-[color:color-mix(in_srgb,currentColor_12%,transparent)] px-0.5 font-mono text-[7px] font-bold opacity-80";
+const COMPOSER_TOKEN_CHIP_CLASS = "ade-chip max-w-[280px]";
 
 // Inline attachment chips: `[Image #k]` / `[File #k: name]` in the draft, a
 // pill keyed to its attachment's path in the editor. The path, not the token,
@@ -5137,6 +5136,7 @@ function AgentChatComposerImpl({
     // message drew "#1237", because only the transcript had been migrated.
     const chipModel = chipFromSmartLink(preview);
     const chipLabel = chipDisplayLabel(chipModel);
+    chip.dataset.chipKind = chipModel.kind;
     const label = chip.querySelector<HTMLElement>("[data-smart-link-label]");
     if (label) label.textContent = chipLabel;
     chip.dataset.smartLinkTitle = preview.title ?? "";
@@ -5177,7 +5177,7 @@ function AgentChatComposerImpl({
     chip.dataset.smartLinkUrl = initial.url;
     chip.dataset.composerChip = "smart-link";
     chip.dataset.composerChipText = initial.url;
-    chip.className = "mx-0.5 inline-flex max-w-[280px] translate-y-[1px] cursor-default items-center gap-1.5 rounded-md border border-violet-300/24 bg-violet-500/13 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*11/14)] font-medium leading-5 text-violet-100/90 align-baseline outline-none transition-colors hover:border-violet-300/38 hover:bg-violet-500/18 focus:border-violet-200/45 focus:ring-1 focus:ring-violet-300/30";
+    chip.className = "ade-chip cursor-default";
 
     const icon = document.createElement("span");
     icon.dataset.smartLinkIcon = "true";
@@ -5392,6 +5392,8 @@ function AgentChatComposerImpl({
     const iconKind: ComposerAtChipKind | null = kind === "file" ? "file" : mentionKind;
     chip.className = iconKind && kind !== "command" ? COMPOSER_MENTION_CHIP_CLASS : COMPOSER_TOKEN_CHIP_CLASS;
     if (iconKind) chip.dataset.composerChipKind = iconKind;
+    const chipKind = kind === "command" ? "skill" : kind === "file" ? "file" : mentionKind;
+    if (chipKind) chip.dataset.chipKind = chipKind;
     // An untitled entity can produce an empty displayLabel; fall back to the
     // serialized token so a chip is never visually blank.
     const chipLabel = displayLabel?.trim() || null;
@@ -5464,6 +5466,7 @@ function AgentChatComposerImpl({
     chip.contentEditable = "false";
     chip.dataset.composerChip = "attachment";
     chip.dataset.composerAttachmentPath = attachment.path;
+    chip.dataset.chipKind = "attachment";
     chip.className = `${COMPOSER_MENTION_CHIP_CLASS} cursor-pointer transition-shadow`;
     const icon = document.createElement("span");
     icon.dataset.composerChipIcon = "true";
@@ -5797,6 +5800,7 @@ function AgentChatComposerImpl({
       if (mentionKind && chip.dataset.composerChipKind !== mentionKind) {
         chip.dataset.composerChipKind = mentionKind;
         chip.className = COMPOSER_MENTION_CHIP_CLASS;
+        chip.dataset.chipKind = mentionKind;
         changed = true;
       }
       if (mentionKind && !chip.querySelector("[data-composer-chip-icon]")) {

@@ -283,8 +283,9 @@ func workThreadEntityAttributedString(
         workChipPill(
           chip,
           facts: lookup.facts(for: chip),
-          foreground: ADEColor.textPrimary,
-          background: ADEColor.textPrimary.opacity(0.1),
+          // The desktop's quiet look: the kind's colour, no fill.
+          foreground: workChipInk(chip.kind),
+          background: .clear,
           font: WorkChatTypography.chip
         )
       )

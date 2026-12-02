@@ -884,9 +884,39 @@ func workChipNavigationURL(_ chip: WorkChip) -> URL? {
   }
 }
 
-/// Glyph + label, the compact form the desktop's `ChipText` draws.
+/// Glyph + label, the compact form the desktop's `ChipText` draws. A skill
+/// (`/quality`) and a commit hash are their own mark, so they take no glyph.
 func workChipInlineLabel(_ chip: WorkChip) -> String {
-  "\(chip.glyph) \(chip.label)"
+  switch chip.kind {
+  case .skill, .commit: return chip.label
+  default: return "\(chip.glyph) \(chip.label)"
+  }
+}
+
+/// The colour a chip's text takes in a reply: its kind's hue (the desktop's
+/// `--chip-hue` in `chipStyles.css`) blended toward the text colour in light
+/// and dark alike. Kinds with no hue of their own read as the text.
+func workChipInk(_ kind: WorkSmartLink.Kind) -> Color {
+  let hue: UIColor
+  switch kind {
+  case .skill: hue = UIColor(red: 0xA7 / 255, green: 0x8B / 255, blue: 0xFA / 255, alpha: 1)
+  case .pullRequest, .issue, .repository, .actionsRun: hue = UIColor(red: 0x58 / 255, green: 0xA6 / 255, blue: 0xFF / 255, alpha: 1)
+  case .webPage, .browserTab: hue = UIColor(red: 0x38 / 255, green: 0xBD / 255, blue: 0xF8 / 255, alpha: 1)
+  case .linearIssue: hue = UIColor(red: 0x7C / 255, green: 0x85 / 255, blue: 0xF2 / 255, alpha: 1)
+  case .chat, .machine, .mcp: hue = UIColor(red: 0x2D / 255, green: 0xD4 / 255, blue: 0xBF / 255, alpha: 1)
+  default: return ADEColor.textPrimary
+  }
+  let text = UIColor(ADEColor.textPrimary)
+  return Color(UIColor { traits in
+    let a = hue.resolvedColor(with: traits)
+    let b = text.resolvedColor(with: traits)
+    var (ar, ag, ab, aa): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+    var (br, bg, bb, ba): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+    a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+    b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+    let t: CGFloat = 0.42
+    return UIColor(red: ar + (br - ar) * t, green: ag + (bg - ag) * t, blue: ab + (bb - ab) * t, alpha: 1)
+  })
 }
 
 /// One chip as a styled, tappable run: glyph + label. A lane or chat this
@@ -904,9 +934,11 @@ func workChipPill(
   let factLabel = facts?.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   let label = factLabel.isEmpty ? chip.label : factLabel
   let laneColor = LaneColorPalette.color(forHex: facts?.colorHex)
-  let fill = laneColor.map { $0.opacity(0.2) } ?? background
+  // A clear background is the quiet look: a lane keeps its colour in the text only.
+  let fill = background == .clear ? Color.clear : laneColor.map { $0.opacity(0.2) } ?? background
 
-  var pill = AttributedString("\(chip.glyph) \(label)")
+  let mark = chip.kind == .skill || chip.kind == .commit ? "" : "\(chip.glyph) "
+  var pill = AttributedString("\(mark)\(label)")
   pill.foregroundColor = laneColor.map { workMixColors($0, Color.white, 0.38) } ?? foreground
   pill.backgroundColor = fill
   if let live = facts?.live {
@@ -968,7 +1000,8 @@ func workChipAttributedMessage(
           facts: lookup.facts(for: chip),
           foreground: chipForeground,
           background: chipBackground,
-          font: WorkChatTypography.chip
+          // Semibold: on the bubble a chip is set apart by weight, not a fill.
+          font: .footnote.weight(.semibold)
         )
       )
     }
@@ -1076,7 +1109,8 @@ struct WorkChipMessageText: View {
   /// against these; with none, every such token stays text.
   var attachments: [AgentChatFileRef] = []
   var foreground: Color = .white
-  var chipBackground: Color = Color.white.opacity(0.22)
+  /// Clear: a chip is its weight and glyph, the desktop's quiet look.
+  var chipBackground: Color = .clear
   /// Lane names, colours and chat titles for the chips. Republishes only when
   /// one of those changes.
   @ObservedObject private var entities = WorkThreadEntityDirectory.shared

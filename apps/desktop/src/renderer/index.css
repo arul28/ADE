@@ -3819,17 +3819,7 @@ button, [role="button"] {
   display: none;
 }
 
-/* A chip takes the theme accent; on the accent-coloured bubble that tint is
-   lost, so there it is white glass instead. */
-.ade-chat-message-card-user [data-chip-kind] {
-  border-color: rgba(255, 255, 255, 0.34);
-  background-color: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-}
-.ade-chat-message-card-user [data-chip-kind][role="button"]:hover {
-  border-color: rgba(255, 255, 255, 0.5);
-  background-color: rgba(255, 255, 255, 0.26);
-}
+/* Chips on the user bubble: see components/chat/chipStyles.css. */
 
 .ade-chat-message-card-assistant {
   background:

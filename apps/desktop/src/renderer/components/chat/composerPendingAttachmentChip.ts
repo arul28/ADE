@@ -94,6 +94,7 @@ export function createPendingAttachmentChipNode(pending: ChatAttachmentPendingIm
   const chip = document.createElement("span");
   chip.contentEditable = "false";
   chip.dataset.composerChip = "attachment-pending";
+  chip.dataset.chipKind = "attachment";
   // Serializes to nothing: the draft gains the real token only when the image lands.
   chip.dataset.composerChipText = "";
   chip.dataset.composerPendingId = pending.id;

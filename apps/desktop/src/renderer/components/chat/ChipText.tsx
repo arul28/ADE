@@ -24,12 +24,10 @@
 import { useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   GitBranch,
-  GitCommit,
   GearSix,
   GitPullRequest,
   Globe,
   Images,
-  Lightning,
   Lock,
   SignIn,
   type Icon,
@@ -60,6 +58,7 @@ import { useChatMachineWake } from "./useChatMachineWake";
 import { useMachineFacts } from "./useMachineFacts";
 import { isComputerSettingsEntry, settingsEntryById, settingsEntryLabelPath, settingUnavailableReason } from "../settings/settingsManifest";
 import { settingIsProtected } from "../../../shared/settingsAgentAccess";
+import "./chipStyles.css";
 
 type SettingChipFacts = {
   parts: string[];
@@ -141,10 +140,8 @@ function chipProviderMarkSvg(chip: Chip): string | null {
  * A web link of the same kind (a github.com PR) keeps its brand mark above.
  */
 const KIND_ICONS: Partial<Record<Chip["kind"], Icon>> = {
-  commit: GitCommit,
   pr: GitPullRequest,
   branch: GitBranch,
-  skill: Lightning,
   artifact: Images,
   browser_tab: Globe,
   setting: GearSix,
@@ -154,6 +151,9 @@ const KIND_ICONS: Partial<Record<Chip["kind"], Icon>> = {
 const ICON_MARK_CLASS = "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-80";
 
 function ChipIcon({ chip, markSvg, iconDataUrl }: { chip: Chip; markSvg: string | null; iconDataUrl: string | null }) {
+  // A skill reads as the command you type (`/quality`) and a commit as the
+  // hash in the sentence: their text is the mark, so neither takes an icon.
+  if (chip.kind === "skill" || chip.kind === "commit") return null;
   if (chip.source.origin === "model") {
     const descriptor = getModelById(chip.source.mention.modelId);
     if (descriptor) {
@@ -206,15 +206,10 @@ function ChipIcon({ chip, markSvg, iconDataUrl }: { chip: Chip; markSvg: string 
   return <span aria-hidden className="shrink-0 opacity-70">{chipGlyph(chip.kind)}</span>;
 }
 
-// One weight and size wherever a chip sits: inside **bold** prose it must not
-// turn bold, inside a heading it must not grow. Tinted with the theme's accent
-// so a chip reads as a button when scanning the thread, in light and dark.
-const CHIP_CLASS =
-  "mx-0.5 inline-flex max-w-[280px] translate-y-[1px] items-center gap-1 rounded-md border border-accent/[0.38]"
-  + " bg-accent/[0.14] px-1.5 py-px align-baseline font-sans text-[length:calc(var(--chat-font-size)*11.5/14)]"
-  + " font-medium not-italic leading-5 tracking-normal"
-  + " text-[color:color-mix(in_srgb,var(--color-accent)_40%,var(--color-fg))]";
-const CHIP_HOVER_CLASS = " cursor-pointer transition-[filter,background-color,border-color] hover:border-accent/60 hover:bg-accent/[0.24]";
+// The pill itself lives in `chipStyles.css`: one weight and size wherever a
+// chip sits (inside **bold** prose it must not turn bold, inside a heading it
+// must not grow), a hue per kind, and a box that never makes its line taller.
+const CHIP_CLASS = "ade-chip";
 
 type ChipFacts = {
   /** The entity's real name: the lane name, the chat title. */
@@ -268,13 +263,10 @@ function chipEntityTarget(chip: Chip): { kind: "lane" | "chat"; id: string } | n
   return null;
 }
 
+/** A lane's chip takes the lane's own colour as its hue. */
 function laneColorStyle(color: string | null): CSSProperties | undefined {
   if (!color) return undefined;
-  return {
-    borderColor: `color-mix(in srgb, ${color} 42%, transparent)`,
-    background: `color-mix(in srgb, ${color} 16%, transparent)`,
-    color: `color-mix(in srgb, ${color} 62%, white)`,
-  };
+  return { "--chip-hue": color } as CSSProperties;
 }
 
 /**
@@ -343,7 +335,7 @@ export function TranscriptChip({ chip }: { chip: Chip }) {
     <>
       <span
         ref={hoverCard.triggerRef}
-        className={`${CHIP_CLASS}${setting ? " max-w-[360px]" : ""}${setting?.unavailable ? " opacity-60" : ""}${actionable ? CHIP_HOVER_CLASS : ""}`}
+        className={`${CHIP_CLASS}${setting ? " max-w-[360px]" : ""}${setting?.unavailable ? " opacity-60" : ""}`}
         style={laneColorStyle(facts.color)}
         data-chip-kind={chip.kind}
         // The token is the truth behind the label; a hover always reveals it.
@@ -408,7 +400,7 @@ function AttachmentTranscriptChip({ chip, attachment }: { chip: Chip; attachment
   return (
     <>
       <span
-        className={`${CHIP_CLASS}${CHIP_HOVER_CLASS}`}
+        className={CHIP_CLASS}
         data-chip-kind={chip.kind}
         title={`${chip.token} — ${name}`}
         role="button"
