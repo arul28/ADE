@@ -1,7 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { describe, expect, it } from "vitest";
-import { serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
+import {
+  composerCursorOffsetAt,
+  composerPointAtCursorOffset,
+  serializeComposerDom,
+  serializedComposerOffsetAt,
+} from "./composerChipDom";
+
+const URL = "https://github.com/arul28/DAEX/pull/1234";
 
 describe("serialized composer selection offsets", () => {
   it("counts a chip's canonical token instead of its display label", () => {
@@ -29,5 +36,49 @@ describe("serialized composer selection offsets", () => {
     const serialized = serializeComposerDom(editor).text;
 
     expect(serializedComposerOffsetAt(editor, editor, 1, serialized)).toBe("@chat:chat-1".length);
+  });
+});
+
+describe("caret offsets beside chips and context cards", () => {
+  it("round trips every caret point and keeps a caret after a chip after it", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = [
+      '<span contenteditable="false" data-ios-context-id="ios-1">',
+      '<span>iPhone 17 Pro Max · Button Continue · a long label that must not count</span></span>',
+      " before ",
+      `<span contenteditable="false" data-composer-chip="smart-link" data-composer-chip-text="${URL}">`,
+      '<span data-smart-link-label>arul28/DAEX#1234</span></span>',
+      "   tail<br>next",
+    ].join("");
+
+    const chip = editor.querySelector<HTMLElement>("[data-composer-chip]")!;
+    const chipIndex = Array.prototype.indexOf.call(chip.parentNode!.childNodes, chip);
+    const afterChipOffset = composerCursorOffsetAt(editor, editor, chipIndex + 1);
+    const afterChip = composerPointAtCursorOffset(editor, afterChipOffset);
+    // A caret typed after the pasted link must come back after its chip.
+    expect(afterChip.node).toBe(chip.parentNode);
+    expect(afterChip.offset).toBe(chipIndex + 1);
+
+    // Every raw text point beside them reads and writes back the same offset:
+    // the context card's label, the repeated spaces and the line break cannot
+    // shift it.
+    const texts: Text[] = [];
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode() as Text | null;
+    while (node) {
+      if (!node.parentElement?.closest("[data-composer-chip], [data-ios-context-id]")) texts.push(node);
+      node = walker.nextNode() as Text | null;
+    }
+    expect(texts.length).toBeGreaterThanOrEqual(3);
+    for (const text of texts) {
+      for (let offset = 0; offset <= text.textContent!.length; offset += 1) {
+        const cursor = composerCursorOffsetAt(editor, text, offset);
+        const point = composerPointAtCursorOffset(editor, cursor);
+        expect(
+          composerCursorOffsetAt(editor, point.node, point.offset),
+          `"${text.textContent}" at ${offset}`,
+        ).toBe(cursor);
+      }
+    }
   });
 });
