@@ -1039,6 +1039,7 @@ export function createAutoUpdateService({
   let autoApplyDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let idleSinceMs: number | null = null;
   let installQuitArmed = false;
+  let backgroundInstallInProgress = false;
   /** Cancels whatever `onInstallHandoff` put on screen for the armed install. */
   let cancelInstallHandoff: (() => void) | null = null;
   let activityCheckFailed = false;
@@ -2739,7 +2740,12 @@ export function createAutoUpdateService({
         // force-quit in the middle of dpkg. A failure lands in the catch below.
         if (updater.installDebInBackground) {
           updater.quitAndInstallCalled = false;
-          await updater.installDebInBackground();
+          backgroundInstallInProgress = true;
+          try {
+            await updater.installDebInBackground();
+          } finally {
+            backgroundInstallInProgress = false;
+          }
         }
         // Mark the quit before entering electron-updater: it calls app.quit()
         // synchronously, and ADE's before-quit handler must recognize this
@@ -3053,6 +3059,9 @@ export function createAutoUpdateService({
     },
     isInstallQuitArmed(): boolean {
       return installQuitArmed;
+    },
+    isBackgroundInstallInProgress(): boolean {
+      return backgroundInstallInProgress;
     },
     notifyQuitHandoffStarted(): void {
       installQuitArmed = false;

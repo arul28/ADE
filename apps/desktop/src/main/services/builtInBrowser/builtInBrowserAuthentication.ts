@@ -120,11 +120,15 @@ export async function raceHttpAuthChallenge<T>(
 ): Promise<T> {
   const controller = HTTP_AUTH_BY_WEB_CONTENTS.get(wc);
   if (!controller) return fn();
-  const before = controller.pending()?.id ?? null;
+  const existing = controller.pending();
+  if (existing) {
+    onChallenge?.(existing);
+    throw new AdeExpectedError(httpAuthAgentMessage(existing), "user");
+  }
   let dispose: () => void = () => {};
   const challenged = new Promise<BuiltInBrowserHttpAuthChallenge>((resolve) => {
     dispose = controller.subscribe((challenge) => {
-      if (challenge && challenge.id !== before) resolve(challenge);
+      if (challenge) resolve(challenge);
     });
   });
   const running = fn();

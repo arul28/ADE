@@ -252,7 +252,10 @@ export function createFileLogger(
       promoteStagedLog();
     } catch {
       // Back off so a log that stays locked is not retried on every flush;
-      // lines keep going to the (oversized) active log until then.
+      // lines keep going to the (oversized) active log until then. Clear the
+      // cached size so a failure after stageActiveLog() truncated the active
+      // log re-stats the file on the next flush instead of rotating early.
+      estimatedFileSize = null;
       rotationBlockedUntil = Date.now() + rotationRetryBackoffMs;
       return;
     }

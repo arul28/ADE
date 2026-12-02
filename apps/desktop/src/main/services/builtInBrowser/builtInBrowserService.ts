@@ -6032,10 +6032,14 @@ function createBuiltInBrowserWindowService(args: {
         const css = { x: fx * tab.emulation.width, y: fy * tab.emulation.height };
         return { css, drawn: { x: Math.round(css.x * scale), y: Math.round(css.y * scale) } };
       }
-      // Null when the page cannot say its size (mid-navigation, crashed): the
-      // input is refused rather than landing in the top-left corner.
-      const size = await wc.executeJavaScript("[window.innerWidth, window.innerHeight]", true)
-        .catch(() => null) as [number, number] | null;
+      // Null when the page cannot say its size (mid-navigation, crashed, or
+      // blocked on HTTP sign-in): bounded so a suspended renderer never stalls
+      // the tab's remote input queue.
+      const size = await withTimeout(
+        wc.executeJavaScript("[window.innerWidth, window.innerHeight]", true),
+        1_500,
+        "Remote viewport size read timed out.",
+      ).catch(() => null) as [number, number] | null;
       if (!size || !(size[0] > 0) || !(size[1] > 0)) return null;
       const zoom = wc.getZoomFactor?.() ?? 1;
       const drawScale = recordingViewport.inputScale(tab);
@@ -7768,8 +7772,7 @@ function createBuiltInBrowserWindowService(args: {
     const wc = tab.webContents;
     const x = normalizeDimension(input.x);
     const y = normalizeDimension(input.y);
-    const attachedHere = await ensureDebuggerAttached(wc, "screenshot");
-    try {
+    return withTemporaryDebugger(wc, async () => {
       await sendDebuggerCommand(wc, "DOM.enable");
       await sendDebuggerCommand(wc, "Runtime.enable");
       const metadata = await hitTester.readNodeMetadataAtViewportPoint(wc, { x, y });
@@ -7791,15 +7794,7 @@ function createBuiltInBrowserWindowService(args: {
       emit({ type: "selection", item });
       emitStatus();
       return { item };
-    } finally {
-      if (attachedHere && !inspecting) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // ignore debugger detach races
-        }
-      }
-    }
+    });
   }
 
   async function selectCurrent(input: BuiltInBrowserTabTargetArgs = {}): Promise<BuiltInBrowserSelectResult> {
@@ -8197,35 +8192,24 @@ function createBuiltInBrowserWindowService(args: {
 
   const captureCdpScreenshot = async (
     wc: WebContents,
-  ): Promise<BuiltInBrowserScreenshot> => {
-    const attachedHere = await ensureDebuggerAttached(wc, "screenshot");
-    try {
-      await sendDebuggerCommand(wc, "Page.enable");
-      const result = await sendDebuggerCommand<CdpScreenshotResponse>(wc, "Page.captureScreenshot", {
-        format: "png",
-        fromSurface: true,
-      });
-      if (!result.data) {
-        throw new Error("Page.captureScreenshot returned no image data.");
-      }
-      const dataUrl = `data:image/png;base64,${result.data}`;
-      const size = nativeImage.createFromDataURL(dataUrl).getSize();
-      return {
-        capturedAt: new Date().toISOString(),
-        width: size.width,
-        height: size.height,
-        dataUrl,
-      };
-    } finally {
-      if (attachedHere && !inspecting) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // ignore debugger detach races
-        }
-      }
+  ): Promise<BuiltInBrowserScreenshot> => withTemporaryDebugger(wc, async () => {
+    await sendDebuggerCommand(wc, "Page.enable");
+    const result = await sendDebuggerCommand<CdpScreenshotResponse>(wc, "Page.captureScreenshot", {
+      format: "png",
+      fromSurface: true,
+    });
+    if (!result.data) {
+      throw new Error("Page.captureScreenshot returned no image data.");
     }
-  };
+    const dataUrl = `data:image/png;base64,${result.data}`;
+    const size = nativeImage.createFromDataURL(dataUrl).getSize();
+    return {
+      capturedAt: new Date().toISOString(),
+      width: size.width,
+      height: size.height,
+      dataUrl,
+    };
+  });
 
   const captureElementScreenshot = async (
     wc: WebContents,
@@ -8741,7 +8725,7 @@ function createBuiltInBrowserWindowService(args: {
       droppedAgentTabCount: restored.tabs.length - saved.length,
     });
     const results = await Promise.allSettled(restoredTabs.map((tab, index) => (
-      tab.webContents.loadURL(saved[index]?.url ?? "about:blank")
+      loadUrlSafely(tab.webContents, saved[index]?.url ?? "about:blank")
     )));
     restoringTabs = false;
     if (disposed) return;

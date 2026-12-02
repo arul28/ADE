@@ -10305,9 +10305,15 @@ app.whenReady().then(async () => {
     ownerWindow: BrowserWindow | null | undefined,
     reason: "before_quit" | "window_close" | "relaunch",
   ): Promise<boolean> => {
-    // A repair started from the prompt holds the quit: quitting mid-repair
-    // would stop the agents it is handing over.
-    if (shutdownRequested || quitConfirmationInFlight || quitPrompt.isRepairing()) return Promise.resolve(false);
+    // A repair started from the prompt or an active Linux .deb background
+    // install holds the quit: quitting mid-repair would stop the agents it is
+    // handing over, and quitting mid-dpkg could leave the package half-installed.
+    if (
+      shutdownRequested
+      || quitConfirmationInFlight
+      || quitPrompt.isRepairing()
+      || autoUpdateService.isBackgroundInstallInProgress()
+    ) return Promise.resolve(false);
     quitConfirmationInFlight = true;
     // Resolves whether the person agreed, so "Restart ADE" can tell a restart
     // that is happening from one they cancelled.

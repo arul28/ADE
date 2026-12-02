@@ -41102,7 +41102,8 @@ function formatBrowserStatus(value: unknown): string {
   };
   const signInForTab = (tab: Record<string, unknown>): string => {
     const profile = asString(tab.isolatedProfile);
-    return profile ? `isolated "${profile}"` : "shared";
+    const base = profile ? `isolated "${profile}"` : "shared";
+    return isRecord(tab.pendingHttpAuth) ? `${base} (sign-in needed)` : base;
   };
   // A failed main-frame load shows as a plain white page, which a screenshot
   // cannot explain; the status names the failure instead.
@@ -41155,11 +41156,22 @@ function formatBrowserStatus(value: unknown): string {
         ["owner", targetTab ? ownerForTab(targetTab) : null],
         ["sign-in", targetTab ? signInForTab(targetTab) : null],
         ["other tabs", otherTabs > 0 ? `${otherTabs} (daex browser status lists them)` : null],
-      ]),
+      ], ["sign-in needed"]),
     ].join("\n");
   }
   const route = isRecord(status.route) ? status.route : null;
   const showMachines = tabs.some((tab) => isRecord(tab.machine));
+  const pendingSignInSummaries = ownTabs
+    .map((tab) => {
+      const note = httpSignInForTab(tab);
+      if (!note) return null;
+      const tabId = asString(tab.id);
+      return tabId && tabId !== activeTabId ? `${tabId}: ${note}` : note;
+    })
+    .filter((entry): entry is string => entry !== null);
+  const signInNeededSummary = pendingSignInSummaries.length > 0
+    ? pendingSignInSummaries.join("; ")
+    : null;
   return [
     ...(closedLine ? [closedLine, ""] : []),
     renderKeyValues(`${BRAND.NAME} browser`, [
@@ -41175,7 +41187,7 @@ function formatBrowserStatus(value: unknown): string {
       ["title", status.title],
       ["loading", status.isLoading ?? status.loading],
       ["load failed", loadFailureForTab(ownTabs.find((tab) => asString(tab.id) === activeTabId))],
-      ["sign-in needed", httpSignInForTab(ownTabs.find((tab) => asString(tab.id) === activeTabId))],
+      ["sign-in needed", signInNeededSummary],
       ["back", status.canGoBack],
       ["forward", status.canGoForward],
       ["inspecting", status.isInspecting ?? status.inspecting],
@@ -41183,7 +41195,7 @@ function formatBrowserStatus(value: unknown): string {
       ["active tab owner lane", status.ownerLaneId],
       ["active tab owner chat", status.ownerChatSessionId],
       ["active tab owner claimed", status.ownerClaimedAt],
-    ], ["route", "isolated tabs", "--tab commands", "fallback", "tabs"]),
+    ], ["route", "isolated tabs", "--tab commands", "fallback", "tabs", "sign-in needed"]),
     "",
     renderTable(
       ["active", "tab", ...(showMachines ? ["machine"] : []), "owner", "opened by", "sign-in", "title", "url"],
