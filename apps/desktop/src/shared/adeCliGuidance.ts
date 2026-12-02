@@ -82,7 +82,7 @@ export function adeAdvertisedAgentSkillNames(): string[] {
 // subagent's report, settling, the other rename commands) live in the "Board
 // and status" section of the ade-cli-control-plane skill. The 2026-11-16
 // discovery bench found agents still find note, ask and rename from this line.
-export const ADE_SESSION_STATUS_PROTOCOL_GUIDANCE = `Work row: \`daex chat note "<${STATUS_NOTE_GUIDELINE_WORDS} words>"\` sets your status, also when done; a question for the user goes only through \`daex chat ask "<question>"\`, never a note; rename with \`daex chat update --title\`.`;
+export const ADE_SESSION_STATUS_PROTOCOL_GUIDANCE = `Work row: \`daex chat note "<${STATUS_NOTE_GUIDELINE_WORDS} words>"\` sets your status, also when done. When you need the person (an answer, a choice, a sign-in, their hands): use your question tool if you have one (a card in this chat), else say it in your reply and run \`daex chat ask "<what you need>"\` (flags the row Needs you; no card). Rename with \`daex chat update --title\`.`;
 
 /**
  * Pin every ADE CLI socket selector to the same runtime. Different command

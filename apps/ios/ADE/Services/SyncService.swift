@@ -11694,11 +11694,12 @@ final class SyncService: ObservableObject {
   /// the host-issued device credential for direct routes. The person chose to
   /// sign out, so the local copy is reset even when none of the account's
   /// computers is saved any more: rows it synced earlier may still be there.
-  func removeAccountOwnedPairings(ownerId: String) {
-    let owner = ownerId.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !owner.isEmpty else { return }
-
-    removeAccountOwnedPairings(matching: { $0 == owner }, resetWhenNoneOwned: true)
+  /// The person signed out of this phone: every saved computer leaves,
+  /// however it was paired (account, code, link or SSH), with everything it
+  /// synced, so a signed-out phone can reach none of them. A session that
+  /// only expired never comes here.
+  func removeAllPairingsForSignOut() {
+    removeAccountOwnedPairings(matching: { _ in true }, resetWhenNoneOwned: true, includeDirect: true)
   }
 
   /// Reconcile saved account-adopted pairings with the current account.
@@ -11786,11 +11787,12 @@ final class SyncService: ObservableObject {
 
   private func removeAccountOwnedPairings(
     matching shouldRemove: (String) -> Bool,
-    resetWhenNoneOwned: Bool = false
+    resetWhenNoneOwned: Bool = false,
+    includeDirect: Bool = false
   ) {
     let profiles = loadSavedProfilesRaw()
     let owned = profiles.filter { _, profile in
-      guard let owner = profile.accountOwnerId else { return false }
+      guard let owner = profile.accountOwnerId else { return includeDirect }
       return shouldRemove(owner)
     }
     guard !owned.isEmpty else {
@@ -11802,7 +11804,8 @@ final class SyncService: ObservableObject {
     forgetAccountAutoPairAttempts()
 
     let active = activeHostProfile ?? loadProfile()
-    let activeIsOwned = active?.accountOwnerId.map(shouldRemove) == true
+    let activeIsOwned = active != nil
+      && (active?.accountOwnerId.map(shouldRemove) ?? includeDirect)
     if activeIsOwned {
       disconnect(clearCredentials: true)
       remoteProjectCatalog = []

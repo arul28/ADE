@@ -5296,7 +5296,7 @@ export function registerIpc({
   /**
    * Drops the recents that point at projects on machines this computer just
    * forgot (a sign-out or a switch to another account): their machine is gone
-   * from this computer, so the row would only show the old account's machine
+   * from this computer, so the row would only show the old person's machine
    * and project names. Local recents are this computer's own and stay.
    */
   const forgetRemoteRecentProjectsOn = (removedTargetIds: readonly string[]): void => {

@@ -59,12 +59,12 @@ type AccountMachinePairer = {
 
 type AccountMachineCredentialPruner = Pick<
   DesktopPairedMachineStore,
-  "pruneAccountOwned"
+  "pruneAccountOwned" | "removeAll"
 >;
 
 type AccountMachineTargetPruner = Pick<
   RemoteTargetRegistry,
-  "pruneAccountOwned" | "list" | "remove"
+  "pruneAccountOwned" | "removeAll" | "list" | "remove"
 >;
 
 export type AccountMachineTrustReconciliationResult = {
@@ -74,10 +74,10 @@ export type AccountMachineTrustReconciliationResult = {
 
 /**
  * Remove client-side machine trust that belongs to a different signed-in ADE
- * account. A real sign-out (`signedOut`) removes every account's machine
- * trust, so a signed-out computer keeps no way into the person's machines. A
- * null owner without it (an expired or unreadable session) removes nothing.
- * Ownerless PIN/address/SSH credentials are deliberately kept.
+ * account; ownerless PIN/address/SSH credentials survive that. A real
+ * sign-out (`signedOut`) forgets every saved machine, ownerless ones included,
+ * so a signed-out computer keeps no way into the person's machines. A null
+ * owner without it (an expired or unreadable session) removes nothing.
  * Any target left pointing at a removed credential is unusable and is removed
  * in the same pass so a partial historical write cannot leak its machine name.
  */
@@ -91,12 +91,12 @@ export function reconcileAccountOwnedMachineTrust(
   } = {},
 ): AccountMachineTrustReconciliationResult {
   const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
-  const prune = Boolean(currentOwnerUserId) || options.signedOut === true;
+  const forgetAll = !currentOwnerUserId && options.signedOut === true;
   const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
   const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
-  const removedCredentials = prune
-    ? pairedStore.pruneAccountOwned(currentOwnerUserId)
-    : [];
+  const removedCredentials = forgetAll
+    ? pairedStore.removeAll()
+    : currentOwnerUserId ? pairedStore.pruneAccountOwned(currentOwnerUserId) : [];
   const removedCredentialIds = new Set<string>();
   for (const credentials of removedCredentials) {
     removedCredentialIds.add(credentials.hostIdentity.deviceId);
@@ -104,9 +104,10 @@ export function reconcileAccountOwnedMachineTrust(
   }
 
   const removedTargetIds = new Set(
-    prune
-      ? targetRegistry.pruneAccountOwned(currentOwnerUserId).map((target) => target.id)
-      : [],
+    (forgetAll
+      ? targetRegistry.removeAll()
+      : currentOwnerUserId ? targetRegistry.pruneAccountOwned(currentOwnerUserId) : []
+    ).map((target) => target.id),
   );
   for (const target of targetRegistry.list()) {
     const reference = target.pairedMachine;

@@ -283,9 +283,10 @@ export type AccountMachineReconciliationResult = {
 export type AccountMachineReconciliationOptions = {
   /**
    * The person signed out of this computer (a real sign-out: no session is
-   * left, not an expired or unreadable one). Every machine that came from an
-   * account goes with it, so the signed-out computer cannot reach them and
-   * lists none of them. Without it, a null owner only drops the Relay leases.
+   * left, not an expired or unreadable one). Every saved machine goes with it,
+   * however it was added (account, PIN, link or SSH), so the signed-out
+   * computer cannot reach any of them and lists none of them. Without it, a
+   * null owner only drops the Relay leases.
    */
   signedOut?: boolean;
 };
@@ -805,11 +806,11 @@ export class RemoteConnectionService {
   /**
    * Canonical account-trust reconciliation command. Switching to a different
    * signed-in account prunes the previous account's records as one lifecycle
-   * boundary. A real sign-out (`signedOut`) prunes every account's records, so
-   * a signed-out computer keeps no way into the person's machines. A null
-   * owner without it (an expired or unreadable session, a failed read) only
-   * revokes Relay leases: guessing wrong there would cost the owner a re-pair.
-   * Ownerless PIN/link/SSH trust is always untouched.
+   * boundary; ownerless PIN/link/SSH trust survives that. A real sign-out
+   * (`signedOut`) forgets every saved machine, ownerless ones included, so a
+   * signed-out computer keeps no way into the person's machines. A null owner
+   * without it (an expired or unreadable session, a failed read) only revokes
+   * Relay leases: guessing wrong there would cost the owner a re-pair.
    */
   reconcileAccountOwnership(
     currentOwnerUserIdValue: string | null,
@@ -819,13 +820,13 @@ export class RemoteConnectionService {
     const disconnectedRelayTargetIds = this.pool.reconcileAccountRelayOwner?.(
       currentOwnerUserId,
     ) ?? [];
-    const prune = Boolean(currentOwnerUserId) || options.signedOut === true;
-    const removedTargets = prune
-      ? this.registry.pruneAccountOwned(currentOwnerUserId)
-      : [];
-    const removedCredentials = prune
-      ? this.pairedStore.pruneAccountOwned(currentOwnerUserId)
-      : [];
+    const forgetAll = !currentOwnerUserId && options.signedOut === true;
+    const removedTargets = forgetAll
+      ? this.registry.removeAll()
+      : currentOwnerUserId ? this.registry.pruneAccountOwned(currentOwnerUserId) : [];
+    const removedCredentials = forgetAll
+      ? this.pairedStore.removeAll()
+      : currentOwnerUserId ? this.pairedStore.pruneAccountOwned(currentOwnerUserId) : [];
     const removedCredentialIds = new Set<string>();
     for (const credentials of removedCredentials) {
       removedCredentialIds.add(credentials.hostIdentity.deviceId);

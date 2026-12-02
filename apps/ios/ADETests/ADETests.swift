@@ -4283,11 +4283,11 @@ final class ADETests: XCTestCase {
     XCTAssertTrue(service.hasCredentialForTesting(currentOwner))
   }
 
-  /// When an account leaves this phone, none of its rows stay in the local
-  /// copy (lists, Activity, widgets), also after a relaunch. A computer still
-  /// paired by code stays paired and syncs again from the start.
+  /// When the person signs out of this phone, none of the account's rows stay
+  /// in the local copy (lists, Activity, widgets), also after a relaunch, and
+  /// every saved computer goes, the one paired by code too.
   @MainActor
-  func testAccountLeavingResetsLocalCopyAndKeepsCodePairedComputer() throws {
+  func testSignOutResetsLocalCopyAndForgetsEveryComputer() throws {
     let baseURL = makeTemporaryDirectory()
     let database = makeProjectLaneForeignKeyDatabase(baseURL: baseURL)
     let service = SyncService(database: database)
@@ -4343,17 +4343,15 @@ final class ADETests: XCTestCase {
       lastOpenedAt: nil, laneCount: 0, isAvailable: true, isCached: true
     )
 
-    service.removeAccountOwnedPairings(ownerId: "user_1")
+    service.removeAllPairingsForSignOut()
 
     XCTAssertThrowsError(try database.applyChanges(formerChanges, replicaEpoch: epochBeforeLeave))
     XCTAssertThrowsError(try database.upsertMobileProjectCache(formerProject, replicaEpoch: epochBeforeLeave))
     XCTAssertEqual(database.listMobileProjects().map(\.id), [])
     XCTAssertEqual(service.projects.map(\.id), [])
     XCTAssertEqual(SyncService(database: makeProjectLaneForeignKeyDatabase(baseURL: baseURL)).projects.map(\.id), [])
-    let remaining = service.savedProfilesForTesting()
-    XCTAssertEqual(remaining.map(\.hostIdentity), ["studio-device"])
-    XCTAssertEqual(remaining.first?.lastRemoteDbVersion, 0)
-    XCTAssertTrue(service.hasCredentialForTesting(studio))
+    XCTAssertEqual(service.savedProfilesForTesting().map(\.hostIdentity), [])
+    XCTAssertFalse(service.hasCredentialForTesting(studio))
     XCTAssertFalse(service.hasCredentialForTesting(cloud))
   }
 

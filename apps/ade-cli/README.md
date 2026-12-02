@@ -479,7 +479,7 @@ ade chat message session-id --kind auto --text "status/context"
 ade chat steer session-id --text "active-turn context"
 ade chat steer session-id --text "active-turn context" --dispatch interrupt   # atomic active-turn delivery: inline | interrupt; omit to stage for the next turn (Claude and Cursor take both; a Cursor cloud run declines inline and stages)
 ade chat note "testing desktop auth fallback"               # update Work status (aim for 6 words or fewer; truncated past 72 characters); add --session <id> to target explicitly
-ade chat ask "Which account should I use?"                 # escalate a blocking question; add --session <id> to target explicitly
+ade chat ask "Which account should I use?"                 # flag this chat Needs you (no card in the chat); add --session <id> to target explicitly
 ade chat pending session-id --text                         # questions/approvals the chat is blocked on, with options and the respond command
 ade chat respond session-id --option 2                     # answer its pending question (--text, --answer <q>=<v>, --item <id>; --approve/--deny for approvals)
 ade chat archive session-id                                # hide a chat from lists; `ade chat unarchive session-id` brings it back (chat.archiveSession)

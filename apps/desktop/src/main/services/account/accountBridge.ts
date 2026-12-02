@@ -657,7 +657,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
         lastUserId = null;
         // Every sign-out lands here, wherever it started: this window, the
         // CLI, or the brain hearing this computer was removed or wiped. Only
-        // a session that is really gone forgets the account's machines; an
+        // a session that is really gone forgets the saved machines; an
         // unreadable credential store also reads as signed out for a moment.
         if (accountService.getStatus().sessionState === "signed_out") {
           reconcileLocalMachines(null, { signedOut: true });

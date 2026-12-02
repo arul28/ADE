@@ -737,6 +737,14 @@ export class DesktopPairedMachineStore {
     return removed;
   }
 
+  /** Forgets every pairing (a sign-out). Returns what was removed. */
+  removeAll(): DesktopPairedMachineCredentials[] {
+    const file = this.read();
+    if (file.machines.length === 0) return [];
+    this.write({ version: 1, machines: [] });
+    return file.machines;
+  }
+
   pruneAccountOwned(
     currentOwnerUserIdValue: string | null,
   ): DesktopPairedMachineCredentials[] {

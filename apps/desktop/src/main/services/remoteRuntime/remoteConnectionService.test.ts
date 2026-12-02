@@ -1339,6 +1339,7 @@ describe("RemoteConnectionService", () => {
       list: vi.fn(() => [accountOwned]),
       get: vi.fn(() => accountOwned),
       pruneAccountOwned: vi.fn(() => [accountOwned]),
+      removeAll: vi.fn(() => [accountOwned]),
       remove: vi.fn(),
     } as unknown as RemoteTargetRegistry;
     const pool = {
@@ -1351,7 +1352,7 @@ describe("RemoteConnectionService", () => {
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const pairedStore = { pruneAccountOwned: vi.fn(() => []) };
+    const pairedStore = { pruneAccountOwned: vi.fn(() => []), removeAll: vi.fn(() => []) };
     const service = new RemoteConnectionService(registry, pool, {}, pairedStore as any);
 
     expect(service.reconcileAccountOwnership(null)).toEqual({
@@ -1362,14 +1363,17 @@ describe("RemoteConnectionService", () => {
     });
     expect(pool.reconcileAccountRelayOwner).toHaveBeenCalledWith(null);
     expect(registry.pruneAccountOwned).not.toHaveBeenCalled();
+    expect(registry.removeAll).not.toHaveBeenCalled();
     expect(pairedStore.pruneAccountOwned).not.toHaveBeenCalled();
+    expect(pairedStore.removeAll).not.toHaveBeenCalled();
     expect(registry.remove).not.toHaveBeenCalled();
 
-    // A real sign-out leaves this computer no way into the account's machines.
+    // A real sign-out leaves this computer no way into any saved machine,
+    // however it was added.
     expect(service.reconcileAccountOwnership(null, { signedOut: true }).removedTargetIds)
       .toEqual([accountOwned.id]);
-    expect(registry.pruneAccountOwned).toHaveBeenCalledWith(null);
-    expect(pairedStore.pruneAccountOwned).toHaveBeenCalledWith(null);
+    expect(registry.removeAll).toHaveBeenCalledOnce();
+    expect(pairedStore.removeAll).toHaveBeenCalledOnce();
     expect(pool.disconnect).toHaveBeenCalledWith(accountOwned.id);
   });
 
