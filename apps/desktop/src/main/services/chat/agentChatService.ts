@@ -20216,6 +20216,33 @@ export function createAgentChatService(args: {
     return pathKey(real);
   };
 
+  /**
+   * The account a thread runs on. A chat that never named one runs on the
+   * provider's default without recording it, so the default is read here:
+   * the same account must compare equal whether or not the chat named it.
+   */
+  const parkedThreadAccountId = (managed: ManagedChatSession): string | null => {
+    const named = managed.session.instanceId?.trim();
+    if (named) return named;
+    return currentDefaultInstanceId(managed.session.provider) ?? null;
+  };
+
+  /**
+   * The account a move back to `provider` should run on when the switch names
+   * none: the account its kept thread lives in, while that account is still
+   * signed in on this computer. Null leaves the provider's default.
+   */
+  const parkedThreadAccountFor = (managed: ManagedChatSession, provider: AgentChatProvider): string | null => {
+    const kept = managed.parkedProviderThreads?.[provider]?.instanceId?.trim();
+    if (!kept || !isProviderInstanceProvider(provider)) return null;
+    try {
+      const found = getMachineProviderInstanceStore().resolve(provider, kept);
+      return !found.fellBack && found.instance.id === kept && found.instance.signedIn !== false ? kept : null;
+    } catch {
+      return null;
+    }
+  };
+
   /** Forget every kept thread: the conversation they hold is no longer this chat's. */
   const dropParkedProviderThreads = (managed: ManagedChatSession, reason: string): void => {
     const kept = Object.keys(managed.parkedProviderThreads ?? {});
@@ -20305,7 +20332,7 @@ export function createAgentChatService(args: {
       provider,
       pointer: named.pointer,
       ref: named.ref,
-      instanceId: managed.session.instanceId?.trim() || null,
+      instanceId: parkedThreadAccountId(managed),
       presetId: managed.session.presetId?.trim() || null,
       credentialId: managed.session.credentialId?.trim() || null,
       routeKey: parkedThreadRouteKey(provider, managed.session),
@@ -20397,7 +20424,7 @@ export function createAgentChatService(args: {
     };
     const decision = decideParkedThreadReuse(parked, {
       provider,
-      instanceId: managed.session.instanceId?.trim() || null,
+      instanceId: parkedThreadAccountId(managed),
       presetId: managed.session.presetId?.trim() || null,
       credentialId: managed.session.credentialId?.trim() || null,
       routeKey: parkedThreadRouteKey(provider, managed.session),
@@ -87723,8 +87750,10 @@ export function createAgentChatService(args: {
         // An account belongs to one provider. The new provider starts on its
         // own default rather than resolving the old provider's account id
         // (a fallback step may name the account it runs on).
+        // Back on a provider whose thread the chat kept: the account that
+        // thread lives in, so the move back can resume it.
         const nextInstanceId = (isProviderInstanceProvider(nextProvider)
-          ? policy.instanceId?.trim() || undefined
+          ? policy.instanceId?.trim() || parkedThreadAccountFor(managed, nextProvider) || undefined
           : undefined) ?? currentDefaultInstanceId(nextProvider);
         if (nextInstanceId) managed.session.instanceId = nextInstanceId;
         else delete managed.session.instanceId;
