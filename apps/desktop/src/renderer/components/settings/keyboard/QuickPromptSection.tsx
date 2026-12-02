@@ -57,7 +57,7 @@ function checkHint(check: Check, keyLabel: string): string {
 
 /**
  * Settings › Keyboard › Quick prompt: a key for the whole computer that opens
- * a small box over any app and sends what you write to the CTO.
+ * the Work new-chat box over any app.
  *
  * Off until the person turns it on. The key is this computer's, kept by main
  * (it registers the key at launch, before any window). A key the OS refuses
@@ -225,7 +225,7 @@ export function QuickPromptSection({
       icon={<Lightning size={16} weight="duotone" />}
       title="Quick prompt"
       hint={support.supported
-        ? "A key for the whole computer opens a small box over any app. What you write there goes to the CTO."
+        ? "A key for the whole computer opens the Work new-chat box over any app."
         : support.reason}
       badge={stateTag}
       actions={unavailable ? null : (

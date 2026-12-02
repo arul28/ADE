@@ -876,7 +876,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   {
     id: "keyboard.quick-prompt",
     label: "Quick prompt",
-    keywords: ["quick prompt", "global shortcut", "hotkey", "option space", "ctrl shift space", "floating", "cto", "anywhere", "spotlight", "launcher"],
+    keywords: ["quick prompt", "global shortcut", "hotkey", "option space", "ctrl shift space", "floating", "new chat", "anywhere", "spotlight", "launcher"],
     tab: "keyboard",
     anchor: "quick-prompt",
     // A key for the whole computer, registered by this desktop's main process

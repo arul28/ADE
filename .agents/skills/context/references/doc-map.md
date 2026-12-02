@@ -46,7 +46,7 @@ Folder names keep `ade` (`docs/features/ade-cloud/`, `docs/features/ade-mcp/`,
 | `apps/desktop/src/main/services/linuxDesktop/`, `apps/desktop/native/ADEDesktopDriverLinux/` | `docs/features/linux-desktop/README.md` + `docs/features/computer-use/README.md` | — |
 | `apps/desktop/src/main/services/android/`, `apps/desktop/src/renderer/components/android/**` (keywords: Android, emulator, `daex android`) | `docs/features/android-device/README.md` + skill `daex-android` | `ade-perf-work` |
 | `apps/desktop/src/main/services/capture/`, `apps/desktop/native/ADECaptureHelper/`, `ADECaptureHelperWin/` (keywords: capture gesture, both ⌘ keys) | `docs/features/capture-gesture/README.md` | — |
-| `apps/desktop/src/main/services/quickPrompt/`, `apps/desktop/src/renderer/quickPrompt/`, `renderer/components/quickPrompt/`, `preload/quickPromptPreload.ts`, `shared/quickPrompt.ts`, `shared/globalAccelerator.ts` (keywords: quick prompt, global shortcut, Option+Space, floating box) | `docs/features/quick-prompt/README.md` + `docs/features/cto/README.md` | `ade-perf-boot` |
+| `apps/desktop/src/main/services/quickPrompt/`, `apps/desktop/src/renderer/quickPrompt/`, `renderer/components/quickPrompt/`, `shared/quickPrompt.ts`, `shared/globalAccelerator.ts` (keywords: quick prompt, global shortcut, Option+Space, pop-up, new-chat box) | `docs/features/quick-prompt/README.md` | `ade-perf-boot` |
 | `apps/desktop/src/main/services/deeplinks/` | `docs/features/deeplinks/README.md` | — |
 | `apps/desktop/src/main/services/conflicts/` | `docs/features/conflicts/README.md` | — |
 | `apps/desktop/src/main/services/files/` | `docs/features/files-and-editor/README.md` | `ade-perf-work` |
