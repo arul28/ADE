@@ -2872,31 +2872,32 @@ async function listRemoteWorkSessions(
 ) {
   const sessions = args.ptyService.enrichSessions(args.sessionService.list(filters));
   const laneId = typeof filters.laneId === "string" ? filters.laneId.trim() : "";
-  let chatReadFailed = false;
-  const allChats = await args.agentChatService
-    ?.listSessions(laneId || undefined, { includeIdentity: true })
-    .catch(() => {
-      chatReadFailed = true;
-      return [] as AgentChatSessionSummary[];
-    }) ?? [];
-
-  const identitySessionIds = new Set(
-    allChats.filter((chat) => Boolean(chat.identityKey)).map((chat) => chat.sessionId),
-  );
-  // The read failed, so nothing above names the CTO thread: check the chat
-  // rows one by one rather than list it as a Work chat. Side chats are left as
-  // this path lists them today.
-  if (chatReadFailed && args.agentChatService) {
-    for (const id of await chatRowsHiddenAfterFailedRead(args.agentChatService, sessions, true)) {
-      identitySessionIds.add(id);
+  let allChats: AgentChatSessionSummary[] = [];
+  // The CTO thread has its own page and a side chat lives inside its main
+  // chat, so neither is a Work row (the desktop list hides both the same way).
+  const hiddenSessionIds = new Set<string>();
+  if (args.agentChatService) {
+    try {
+      allChats = await args.agentChatService.listSessions(laneId || undefined, {
+        includeIdentity: true,
+        includeSideChats: true,
+      });
+    } catch (error) {
+      args.logger.warn("sessions.chat_projection_failed", { laneId: laneId || null, error: getErrorMessage(error) });
+      for (const id of await chatRowsHiddenAfterFailedRead(args.agentChatService, sessions, args.logger)) {
+        hiddenSessionIds.add(id);
+      }
     }
   }
-  const visibleSessions = identitySessionIds.size > 0
-    ? sessions.filter((session) => !identitySessionIds.has(session.id))
+  for (const chat of allChats) {
+    if (chat.identityKey || chat.sideChatParentSessionId) hiddenSessionIds.add(chat.sessionId);
+  }
+  const visibleSessions = hiddenSessionIds.size > 0
+    ? sessions.filter((session) => !hiddenSessionIds.has(session.id))
     : sessions;
 
   const chatSummaryBySessionId = new Map(
-    allChats.filter((chat) => !chat.identityKey).map((chat) => [chat.sessionId, chat] as const),
+    allChats.filter((chat) => !hiddenSessionIds.has(chat.sessionId)).map((chat) => [chat.sessionId, chat] as const),
   );
   const withToolUse = (rows: TerminalSessionSummary[]) => args.sessionToolUse?.withToolUse(rows) ?? rows;
   if (chatSummaryBySessionId.size === 0) {

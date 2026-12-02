@@ -285,10 +285,10 @@ export function projectChatSummariesOntoSessions(
 }
 
 /**
- * The chat rows a list must still hide when its chat summary read failed:
- * identity chats (the CTO thread has its own page) and, unless asked for, side
- * chats. Each row is checked by id. A row whose own check also fails stays
- * listed, as it did before.
+ * The chat rows a list must still hide when its chat summary read failed: the
+ * CTO thread (it has its own page) and side chats (each lives inside its main
+ * chat). Each row is checked by id. A row whose own check also fails stays
+ * listed, as it did before, and the failures are logged once.
  */
 export async function chatRowsHiddenAfterFailedRead(
   agentChatService: Pick<
@@ -296,20 +296,24 @@ export async function chatRowsHiddenAfterFailedRead(
     "getSessionIdentityKey" | "getSessionSideChatParentId"
   >,
   sessions: readonly TerminalSessionSummary[],
-  includeSideChats: boolean,
+  logger: ChatProjectionServices["logger"],
 ): Promise<Set<string>> {
   const hidden = new Set<string>();
+  let unchecked = 0;
+  let firstError: string | null = null;
   for (const session of sessions) {
     if (!isChatToolType(session.toolType)) continue;
     try {
       if (
         await agentChatService.getSessionIdentityKey(session.id)
-        || (!includeSideChats && await agentChatService.getSessionSideChatParentId(session.id))
+        || await agentChatService.getSessionSideChatParentId(session.id)
       ) hidden.add(session.id);
-    } catch {
-      // Unknown: keep the row.
+    } catch (error) {
+      unchecked += 1;
+      firstError ??= getErrorMessage(error);
     }
   }
+  if (unchecked) logger.warn("sessions.chat_visibility_check_failed", { uncheckedRows: unchecked, error: firstError });
   return hidden;
 }
 
@@ -385,7 +389,7 @@ export async function listSessionsWithChatProjection(
       const hidden = await chatRowsHiddenAfterFailedRead(
         services.agentChatService,
         sessions.filter((session) => !summarized.has(session.id)),
-        false,
+        services.logger,
       );
       if (hidden.size) sessions = sessions.filter((session) => !hidden.has(session.id));
     }
