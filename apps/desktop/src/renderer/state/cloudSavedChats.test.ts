@@ -285,7 +285,7 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
   ] as const)("a direct send after a queued lowered level: the chat $apply it, message sent: $sent", async ({ apply, sent }) => {
     replaceSavedChatLocations([{ pinKey: PIN.key, location: RESTING }]);
     clearQueuedChatPicks("chat-1");
-    const lowered = { modelId: CLAUDE, claudePermissionMode: "default", permissionMode: "default" };
+    const lowered = { modelId: CLAUDE, claudePermissionMode: "default", permissionMode: "default" } as const;
     const updateSession = vi.fn(async () => {
       if (apply === "refuses") throw new Error("no such mode");
       return {};

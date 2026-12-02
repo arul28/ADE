@@ -397,25 +397,28 @@ const SENT_PICKS_MAX_SENDS = 20;
 
 /**
  * The account's queue took a send that carried `sent` (the chat's picks as
- * the send read them): drop those, but show them until the computer saves a
- * newer row, which has them applied. Without this the composer goes back to
- * the older saved settings meanwhile. A pick made while the send was out
- * (another value, or a new key) stays for the next send.
+ * the send read them). Those picks show until the computer saves a newer row,
+ * which has them applied; without this the composer goes back to the older
+ * saved settings meanwhile. All of `sent` is kept, even a key picked again
+ * while the send was out: the computer may apply it, so a later send must
+ * know that access pick is unsaved (`queuedSendSettings`). The waiting picks
+ * it carried go; one picked while the send was out (another value, or a new
+ * key) stays for the next send, and shows over the sent one.
  */
 export function noteQueuedChatPicksSent(chatId: string, sent: QueuedChatPicks | null): void {
+  if (!sent || Object.keys(sent).length === 0) return;
   const current = queuedChatPicks.get(chatId);
-  if (!current || !sent) return;
-  const picks: QueuedChatPicks = {};
-  const left: QueuedChatPicks = {};
-  for (const [key, value] of Object.entries(current)) {
-    Object.assign(Object.is(value, sent[key as keyof QueuedChatPicks]) ? picks : left, { [key]: value });
+  if (current) {
+    const left: QueuedChatPicks = {};
+    for (const [key, value] of Object.entries(current)) {
+      if (!Object.is(value, sent[key as keyof QueuedChatPicks])) Object.assign(left, { [key]: value });
+    }
+    if (Object.keys(left).length > 0) queuedChatPicks.set(chatId, left);
+    else queuedChatPicks.delete(chatId);
   }
-  if (Object.keys(left).length > 0) queuedChatPicks.set(chatId, left);
-  else queuedChatPicks.delete(chatId);
-  if (Object.keys(picks).length === 0) return;
   const nowMs = Date.now();
   const sends = (sentChatPicks.get(chatId) ?? []).filter((entry) => nowMs - entry.sentAtMs < SENT_PICKS_MAX_MS);
-  sends.push({ picks, sentAtMs: nowMs });
+  sends.push({ picks: { ...sent }, sentAtMs: nowMs });
   // Past the cap, the oldest send folds into the next one, so each field keeps its latest choice.
   while (sends.length > SENT_PICKS_MAX_SENDS) {
     const oldest = sends.shift();
