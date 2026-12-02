@@ -38,6 +38,28 @@ export type CopiesMenuRow = {
 const ROW_CLASS = `${MENU_ITEM_CLASS} min-w-0`;
 
 /**
+ * A machine that is genuinely "not connected" rather than offline: known only
+ * from the account list (no saved connection), manually disconnected by the
+ * person, or waiting for a web connection slot.
+ */
+function isNotConnectedMachine(machine: CopyMachine): boolean {
+  return (machine.targetId == null && !machine.isLocal)
+    || Boolean(machine.userDisconnected)
+    || Boolean(machine.waitingForSlot);
+}
+
+/**
+ * An offline own computer is hidden in this menu (matching every tab; it shows
+ * again once online). Keep it out before splitting into `visible` vs
+ * `unconnected` so hidden rows never inflate "N computers not connected" into
+ * a dropdown that expands to nothing.
+ */
+function isHiddenOfflineRow(row: CopiesMenuRow, job: CopyJob | null): boolean {
+  if (job?.status === "cloning" || job?.status === "ready") return false;
+  return !row.machine.online && !isNotConnectedMachine(row.machine);
+}
+
+/**
  * "Computers with a copy": every computer that has a copy of the project, with
  * its state and folder, and the computers without one ("Add a copy"). It is a
  * list, not a switch: the project's tab shows the work of all of them at once,
@@ -124,11 +146,14 @@ export function ProjectCopiesMenu({
 
   if (!menu) return null;
   const jobByMachine = new Map(jobs.map((job) => [job.machine.machineId, job]));
+  const displayRows = rows.filter(
+    (row) => !isHiddenOfflineRow(row, row.copy ? null : jobByMachine.get(row.machine.machineId) ?? null),
+  );
   // A long list of machines not connected here collapses into one row. One
   // with a copy (or a clone job) stays in view: the person needs to see where
   // the copies are.
   const { visible, unconnected } = splitUnconnectedMachines(
-    rows,
+    displayRows,
     (row) => row.machine,
     (row) => row.copy != null || jobByMachine.has(row.machine.machineId),
   );
@@ -151,7 +176,7 @@ export function ProjectCopiesMenu({
       onClose={onClose}
       label={`Computers with a copy of ${projectName}`}
       role="menu"
-      className="w-[340px] max-w-[calc(100vw-16px)]"
+      className="w-[340px] max-w-[calc(100vw-16px)] max-h-[min(420px,calc(100vh-16px))] overflow-y-auto"
     >
       <MenuSectionLabel>
         Computers with a copy of {projectName}{computers && computers.count > 0 ? ` (${computers.count})` : ""}
@@ -290,9 +315,7 @@ function CopyRow({
     // the account list has no connection here, and one the person disconnected
     // may well be on, as may one that waits for a free connection slot in
     // ADE Web: they say "not connected", not "offline".
-    const state = (machine.targetId == null && !machine.isLocal) || machine.userDisconnected || machine.waitingForSlot
-      ? "not connected"
-      : "offline";
+    const state = isNotConnectedMachine(machine) ? "not connected" : "offline";
     // An offline own computer is hidden, as in every tab; it shows again when it is on.
     if (state === "offline") return null;
     return copy

@@ -2327,4 +2327,24 @@ describe("TopBar", () => {
       delete (window as unknown as { __adeWebClient?: boolean }).__adeWebClient;
     }
   });
+
+  it("opens Computers with a copy from a project tab's right-click menu", async () => {
+    const root = "/Users/arul/ADE";
+    useAppStore.setState({
+      project: { rootPath: root, displayName: "ADE", baseRef: "main" },
+      projectBinding: null,
+      showWelcome: false,
+      openProjectTabRoots: [root],
+      projectInfoByRoot: { [root]: { rootPath: root, displayName: "ADE" } },
+    } as any);
+
+    renderTopBarWithRouter();
+    const tab = (await screen.findByText("ADE", { selector: "span" })).closest('[role="button"]')!;
+    fireEvent.contextMenu(tab, { clientX: 120, clientY: 28 });
+
+    const menuItem = await screen.findByRole("menuitem", { name: "Computers with a copy…" });
+    fireEvent.click(menuItem);
+
+    expect(await screen.findByRole("menu", { name: "Computers with a copy of ADE" })).toBeTruthy();
+  });
 });

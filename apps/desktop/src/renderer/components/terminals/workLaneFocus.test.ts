@@ -9,6 +9,7 @@ import {
   summarizeLaneFocus,
   WORK_SEEN_AT_LIMIT,
   workFocusQueue,
+  workFocusQueueBuckets,
 } from "./workLaneFocus";
 
 const NOW_ISO = "2026-04-01T12:00:00.000Z";
@@ -145,19 +146,21 @@ describe("summarizeLaneFocus — the fold rule", () => {
     expect(seen.status).toBe("working");
     expect(seen.folds).toBe(true);
 
-    // The Focus grid reads the same stamp: an unacknowledged failure is a tile,
-    // an acknowledged one is not.
-    const tiles = (seenAt: Record<string, string>) => workFocusQueue({
-      sessions: [failed, running("run")],
-      filingBuckets: NO_BUCKETS,
-      foldedLaneIds: new Set(),
-      laneWaiting: () => false,
-      seenAtBySessionId: seenAt,
-      nestedSessionIds: new Set(),
-      nowMs: NOW_MS,
-    });
-    expect(tiles({})).toEqual(["failed"]);
-    expect(tiles({ failed: SEEN_ISO })).toEqual([]);
+    // Once acknowledged, the busy lane folds (no tiles); if the lane stays
+    // unfolded (e.g. pinned), the acknowledged failure drops from urgent to done.
+    const tiles = (seenAt: Record<string, string>, foldedLaneIds: ReadonlySet<string> = new Set()) =>
+      workFocusQueueBuckets({
+        sessions: [failed, running("run")],
+        filingBuckets: NO_BUCKETS,
+        foldedLaneIds,
+        laneWaiting: () => false,
+        seenAtBySessionId: seenAt,
+        nestedSessionIds: new Set(),
+        nowMs: NOW_MS,
+      });
+    expect(tiles({})).toEqual({ urgent: ["failed"], done: [] });
+    expect(tiles({ failed: SEEN_ISO }, new Set(["lane-1"]))).toEqual({ urgent: [], done: [] });
+    expect(tiles({ failed: SEEN_ISO })).toEqual({ urgent: [], done: ["failed"] });
   });
 
   it("ignores a finished nested row but still honors a nested raised hand", () => {
@@ -256,17 +259,22 @@ describe("summarizeLaneFocus — scheduled wakes and busy subagents", () => {
     expect(focus({ ...args, nowMs: NOW_MS })).toEqual(expected);
   });
 
-  it("gives no tile to a parent its subagent keeps busy or to a clean finish, but keeps one for a missed wake and a failure", () => {
+  it("gives no tile to a parent its subagent keeps busy, includes unsettled Done, and ranks urgent ahead of Done", () => {
     const sessions = [
       idleChat("busy-parent"),
       idleChat("busy-child", WAKE_AHEAD_ISO),
       idleChat("other-parent"),
       idleChat("missed-child", WAKE_OVERDUE_ISO),
       session({ id: "failed-parent", toolType: "codex-chat", status: "failed", runtimeState: "exited", exitCode: 1 }),
+      idleChat("snoozed-done"),
+      idleChat("settled-done"),
     ];
     const tiles = workFocusQueue({
       sessions,
-      filingBuckets: NO_BUCKETS,
+      filingBuckets: new Map<string, SessionFilingBucket>([
+        ["snoozed-done", "snoozed"],
+        ["settled-done", "settled"],
+      ]),
       foldedLaneIds: new Set(),
       laneWaiting: () => false,
       seenAtBySessionId: {},
@@ -276,11 +284,10 @@ describe("summarizeLaneFocus — scheduled wakes and busy subagents", () => {
     });
     expect(tiles).not.toContain("busy-parent");
     expect(tiles).not.toContain("busy-child");
-    expect(tiles).toContain("missed-child");
-    // A clean finish is not a request, so it is not on the user's desk.
-    expect(tiles).not.toContain("other-parent");
-    // A failure needs the user even while its subagent keeps working.
-    expect(tiles).toContain("failed-parent");
+    expect(tiles).not.toContain("snoozed-done");
+    expect(tiles).not.toContain("settled-done");
+    // Urgent rows (missed wake, unacknowledged failure) lead unsettled Done rows.
+    expect(tiles).toEqual(["missed-child", "failed-parent", "other-parent"]);
   });
 });
 
@@ -290,7 +297,7 @@ describe("launched helpers — the busy launcher owns their lane", () => {
   const failedLaunched = (id: string) => ({ ...failedSession(id), launchedBySessionId: "launcher" });
 
   // Every row is checked through both seams: the lane's fold and the Focus grid.
-  // The grid is queried over all lanes, the fold over lane-1 only, as the sidebar does.
+  // The grid is queried over all lanes with folded lanes excluded, as the sidebar does.
   it.each<[string, TerminalSessionSummary[], { status: string | null; folds: boolean; tiles: string[] }]>([
     ["a busy launcher folds its lane and its finished helpers get no tile",
       [busyChat("launcher"), launched("h1"), launched("h2")],
@@ -298,9 +305,9 @@ describe("launched helpers — the busy launcher owns their lane", () => {
     ["user-started finished helpers fold with their busy lane and get no tile",
       [busyChat("launcher"), finished("h1"), finished("h2")],
       { status: "working", folds: true, tiles: [] }],
-    ["a finished launcher leaves the lane in the inbox, and no clean finish gets a tile",
+    ["a finished launcher leaves the lane in the inbox, and unsettled Done chats join Focus",
       [idleChat("launcher"), launched("h1"), launched("h2")],
-      { status: "done", folds: false, tiles: [] }],
+      { status: "done", folds: false, tiles: ["launcher", "h1", "h2"] }],
     ["a peer that names the launcher as its orchestration parent is deferred the same way",
       [busyChat("launcher"), { ...finished("h1"), orchestrationParentSessionId: "launcher" }],
       { status: "working", folds: true, tiles: [] }],
@@ -318,7 +325,7 @@ describe("launched helpers — the busy launcher owns their lane", () => {
     const tiles = workFocusQueue({
       sessions,
       filingBuckets: NO_BUCKETS,
-      foldedLaneIds: new Set(),
+      foldedLaneIds: summary.folds ? new Set(["lane-1"]) : new Set(),
       laneWaiting: () => false,
       seenAtBySessionId: {},
       nestedSessionIds: new Set(),

@@ -824,7 +824,7 @@ html[data-scene="image"] .ade-home-line { font-weight: 500; }
 /* ── machines chip ────────────────────────────────────────────────── */
 
 .ade-welcome-machines { position: relative; flex: none; }
-/* The computers chip (.ade-welcome-machines-chip) lives in index.css: the project sidebar uses it too. */
+/* The computers chip (.ade-welcome-machines-chip) lives in index.css. */
 /* Placed by AnchoredMenu (position, offset and stacking). */
 .ade-welcome-machines-menu {
   min-width: 220px;

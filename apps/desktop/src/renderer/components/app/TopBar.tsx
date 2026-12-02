@@ -12,6 +12,7 @@ import {
   ArrowLineRight,
   ArrowSquareOut,
   ChatCircleDots,
+  Desktop,
   Globe,
   CircleNotch,
   Folder,
@@ -2291,6 +2292,7 @@ export function TopBar({
 
   const {
     copiesMenu,
+    openCopiesMenu,
     closeCopiesMenu,
     copiesMenuModel,
     startCopyForRepo,
@@ -2653,6 +2655,13 @@ export function TopBar({
       ...sections.open,
       { kind: "separator", key: "sep-project" },
       ...sections.project,
+      {
+        kind: "item",
+        key: "computers-with-copy",
+        label: "Computers with a copy…",
+        icon: Desktop,
+        onSelect: () => openCopiesMenu({ x: tabMenu.x, y: tabMenu.y }, group.id),
+      },
       { kind: "separator", key: "sep-copy" },
       ...sections.copy,
       {
@@ -2707,6 +2716,7 @@ export function TopBar({
     addLocalCopyFromTab,
     closeTabGroups,
     cloneTargetForGroup,
+    openCopiesMenu,
     openRemoveDialog,
     handleMoveTabToNewWindow,
     hostIconByKey,

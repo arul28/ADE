@@ -51,6 +51,11 @@ describe("ProjectSidebar footer", () => {
     delete (window as { __adeWebClient?: boolean }).__adeWebClient;
   });
 
+  it("does not render a computers chip in the project sidebar tabs", () => {
+    renderSidebar("/work");
+    expect(screen.queryByRole("button", { name: /Show computers with a copy/i })).toBeNull();
+  });
+
   it("opens Help and toggles the detailed-tooltip preference", () => {
     const initialPreference = useAppStore.getState().smartTooltipsEnabled;
     renderSidebar("/work");

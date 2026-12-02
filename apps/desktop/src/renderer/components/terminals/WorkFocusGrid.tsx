@@ -50,21 +50,19 @@ export function WorkFocusGridEmpty({
         </span>
         {workingCount > 0 ? (
           <>
-            <div className="text-[15px] font-medium text-fg">Nothing needs your attention right now</div>
+            <div className="text-[15px] font-medium text-fg">Nothing waiting on you right now</div>
             <div className="text-[12px] leading-relaxed text-fg/80">
               <span className="font-semibold tabular-nums text-fg">
                 {workingCount} {workingCount === 1 ? "session is" : "sessions are"} working.
               </span>{" "}
-              {workingCount === 1 ? "It shows" : "They show"} up here when {workingCount === 1 ? "it needs" : "they need"} you.
-              Finished work stays in the sidebar.
+              {workingCount === 1 ? "It shows" : "They show"} up here when {workingCount === 1 ? "it finishes or needs" : "they finish or need"} you.
             </div>
           </>
         ) : (
           <>
             <div className="text-[15px] font-medium text-fg">All quiet for now</div>
             <div className="text-[12px] leading-relaxed text-fg/80">
-              No sessions are working. A chat shows up here when it asks you something, a run fails, or a scheduled
-              wake never starts.
+              No sessions are waiting or working. Any chat that isn’t working, snoozed, or settled shows up here.
             </div>
           </>
         )}
@@ -231,7 +229,7 @@ export function WorkFocusRoster({
       {multiPage ? (
         <RosterArrow direction="previous" disabled={page === 0} attention={newBefore} onClick={() => onPage(page - 1)} />
       ) : null}
-      <div ref={stripRef} className="ade-focus-roster-strip" role="tablist" aria-label="Chats waiting for you">
+      <div ref={stripRef} className="ade-focus-roster-strip" role="tablist" aria-label="Chats in Focus">
         {pages.map((entries, index) => (
           <div
             key={index}
@@ -264,7 +262,7 @@ export function WorkFocusRoster({
             <span className="text-muted-fg/70">Page {page + 1} of {pages.length}</span>
           </>
         ) : (
-          <span className="text-fg/85">{total} waiting</span>
+          <span className="text-fg/85">{total} in Focus</span>
         )}
       </div>
       {multiPage ? (
@@ -424,14 +422,14 @@ export function WorkFocusPill({
           label: on ? "Turn Focus off" : "Focus",
           description: disabled
             ? "Focus works in the list. The board already has a Working column."
-            : "Fold lanes where agents are busy into a Working section. They come back when something needs you.",
+            : "Fold lanes where agents are busy into a Working section. Unsettled chats stay here and come back when work finishes or needs you.",
         }}
       >
         <button
           type="button"
           className="ade-work-focus-pill-main"
           aria-pressed={on}
-          aria-label={on ? `Focus on, ${waitingCount} waiting for you` : "Focus"}
+          aria-label={on ? `Focus on, ${waitingCount} in Focus` : "Focus"}
           disabled={disabled}
           onClick={onToggle}
           data-testid="work-focus-toggle"
@@ -449,7 +447,7 @@ export function WorkFocusPill({
             label: grid ? "Show one chat" : "Focus grid",
             description: grid
               ? "Go back to one open chat with the tools pane."
-              : "Show every chat that waits for you side by side.",
+              : "Show every chat in Focus side by side.",
           }}
         >
           <button

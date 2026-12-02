@@ -577,7 +577,7 @@ const TIP_LIST = [
     id: "grid-view", group: "yours", icon: GridFour, title: "Grid view",
     size: "screen", shot: { src: gridShot, alt: "Two chats side by side in the grid view" },
     sentence: "Watch several chats work side by side in Work.",
-    action: page("/work", spot("work-focus", "Turn on Focus, then its grid button shows every chat that needs you, side by side.")),
+    action: page("/work", spot("work-focus", "Turn on Focus, then its grid button shows every unsettled chat that isn’t working, side by side.")),
   },
   {
     id: "music", group: "yours", icon: MusicNotes, title: "Music", size: "wide",

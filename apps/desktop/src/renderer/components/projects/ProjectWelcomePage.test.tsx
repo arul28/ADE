@@ -393,8 +393,10 @@ describe("ProjectWelcomePage multi-machine recents", () => {
 
     renderWelcome();
 
-    // One card, carrying both machines behind its count chip.
-    fireEvent.click(await screen.findByRole("button", { name: /^On 2 / }));
+    // One card, carrying both machines behind its count chip ("On 2 computers").
+    const computersChip = await screen.findByRole("button", { name: /^On 2 / });
+    expect(computersChip.textContent?.trim()).toBe("On 2 computers");
+    fireEvent.click(computersChip);
     const menu = screen.getByRole("menu", { name: /^Computers with a copy/ });
     expect(within(menu).getAllByRole("menuitem")).toHaveLength(2);
     expect(within(menu).getByText("Mac Studio", { exact: true })).toBeTruthy();

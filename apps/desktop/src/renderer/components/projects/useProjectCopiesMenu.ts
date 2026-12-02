@@ -110,6 +110,9 @@ export function useProjectCopiesMenu(args: {
   // chip, or where the tab's context menu was opened.
   const [copiesMenu, setCopiesMenu] = useState<(FixedAnchor & { groupId: string }) | null>(null);
   const closeCopiesMenu = useCallback(() => setCopiesMenu(null), []);
+  const openCopiesMenu = useCallback((anchor: FixedAnchor, groupId: string) => {
+    setCopiesMenu({ ...anchor, groupId });
+  }, []);
 
   /**
    * Starts a copy of a tab's repository on one machine. The clone goes to
@@ -367,6 +370,7 @@ export function useProjectCopiesMenu(args: {
 
   return {
     copiesMenu,
+    openCopiesMenu,
     closeCopiesMenu,
     copiesMenuModel,
     startCopyForRepo,

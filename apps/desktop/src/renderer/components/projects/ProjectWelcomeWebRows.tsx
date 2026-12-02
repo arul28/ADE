@@ -258,7 +258,7 @@ function ProjectMachineStack({
         }}
       >
         <span className="kit-dot" data-state={reachable ? "ok" : undefined} aria-hidden />
-        {computerCountLabel(count)}
+        {`On ${computerCountLabel(count)}`}
       </button>
       {/* Portalled so the recents list's scroll area cannot clip it; closes on
           an outside press or Escape. */}

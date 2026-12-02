@@ -78,7 +78,8 @@ import {
   EMPTY_WORK_SEEN_AT,
   floatReturnedLanes,
   summarizeLaneFocus,
-  workFocusQueue,
+  workFocusQueueBuckets,
+  type WorkFocusQueueBuckets,
   type WorkLaneFocus,
   type WorkLaneFocusStatus,
 } from "./workLaneFocus";
@@ -161,6 +162,7 @@ import { BRAND } from "../../../shared/brand";
 const EMPTY_GRID_SETS: WorkGridSet[] = [];
 const EMPTY_SESSIONS: TerminalSessionSummary[] = [];
 const EMPTY_LANE_IDS: string[] = [];
+const EMPTY_FOCUS_BUCKETS: WorkFocusQueueBuckets = { urgent: [], done: [] };
 
 const WORK_LANE_SORT_LABELS: Record<WorkLaneSortMode, string> = {
   activity: "Recent",
@@ -2068,13 +2070,14 @@ export const SessionListPane = React.memo(function SessionListPane({
   }, [foldBusyLanesActive, laneFocusByLaneId, workPinnedLaneIdSet]);
 
   /**
-   * The Focus grid's chats: the rows that hold a lane out and so wait on the
-   * user, after the user's own filters. Empty while Focus is off.
+   * The Focus grid's chats: every unsettled, unsnoozed, non-working agent chat
+   * in lanes Focus left unfolded, partitioned into urgent rows and Done rows
+   * after the user's own filters. Empty while Focus is off.
    */
-  const focusQueueIds = useMemo(() => {
-    if (!foldBusyLanesActive) return EMPTY_LANE_IDS;
+  const focusQueueBuckets = useMemo(() => {
+    if (!foldBusyLanesActive) return EMPTY_FOCUS_BUCKETS;
     const filingBuckets = effectiveFilingBucketsProp ?? effectiveSessionFilingBuckets(allSessionsUnfiltered);
-    return workFocusQueue({
+    return workFocusQueueBuckets({
       sessions: allSessions,
       filingBuckets,
       foldedLaneIds,
@@ -2365,7 +2368,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   const focusQueueCount = useWorkFocusQueueReport({
     active: foldBusyLanesActive,
     localSessions: allSessions,
-    localIds: focusQueueIds,
+    localBuckets: focusQueueBuckets,
     foreignRows: visibleForeignRows,
     foldedForeignLaneIds,
     filingBucketsFor: filingBucketsForForeignSessions,
