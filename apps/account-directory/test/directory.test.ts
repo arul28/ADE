@@ -1428,10 +1428,10 @@ describe("Remove signs the computer out, Forget hides it", () => {
     ] as const) {
       expect((await h.keep(token, key, refresh)).status).toBe(204);
     }
-    // Sealed at rest: the token itself is never in the table.
+    // Sealed at rest: the token itself is never in the table. (Whole tokens: the sealed base64url text can hold "rt-" by chance.)
     const stored = h.data.rows("select sealed_refresh_token from machine_grants").map((row) => String(row.sealed_refresh_token));
     expect(stored).toHaveLength(4);
-    expect(stored.some((value) => value.includes("rt-"))).toBe(false);
+    expect(stored.filter((value) => ["rt-a-1", "rt-a-2", "rt-b-1", "rt-theirs"].some((token) => value.includes(token)))).toEqual([]);
     // An unknown key keeps nothing.
     expect((await h.keep(mine, "machine-z", "rt-z")).status).toBe(404);
 
