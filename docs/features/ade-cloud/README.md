@@ -2095,12 +2095,14 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   caches and the simulators default to the system disk, which a stop erases
   and which is not the 20 GB, so they are skipped.
   Stage B: when the drive still has under 10% free after all of stage A, the
-  same run removes every folder of this session's DerivedData (each project's
-  folder and the module caches beside them; the next build is a full one),
+  same run removes this session's DerivedData but each project's package
+  checkouts (`SourcePackages`) and plist: its build products, logs and index,
+  and the module caches beside the projects (the next build is a full one),
   with the same checks (Xcode's programs not running, path rules). The
-  report's `stage` is then `B`. When the build data went, each chat on the
-  Mac used in the last 2 hours (at most 5 per project, and not one with no
-  use since its last drive note) gets a notice with the freed space and what
+  report's `stage` is then `B`. When the build data went (or left for the
+  trash, when the trash's delete failed), each chat on the Mac used in the
+  last 2 hours (at most 5 per project, and not one with no use since its last
+  notice; warnings keep their own record) gets a notice with the freed space and what
   went (`cloudMacDriveCareNotice`) and a note its agent reads on its next
   turn. Any other run tells no chat. Agent CLI sessions in a
   terminal get no notice.

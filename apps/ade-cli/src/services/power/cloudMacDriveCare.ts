@@ -436,11 +436,16 @@ export function createCloudMacDriveCare(options: {
       label: "Xcode build data of the projects in use",
       family: "xcode",
       stageB: true,
-      // All of this session's DerivedData: each project's folder and the module caches beside them.
-      // Xcode builds it again in full; the sources, packages and Simulator data stay.
+      // All of this session's DerivedData but each project's package checkouts (`SourcePackages`, git
+      // clones a build would fetch again) and its plist: the build products, logs and index, and the
+      // module caches beside the projects. Xcode builds it again in full; sources and Simulator data stay.
       targets: () => {
         const { current } = derivedDataRoots();
-        return current ? childDirs(current).map((folder) => ({ path: folder, recreate: false })) : [];
+        if (!current) return [];
+        return childDirs(current).flatMap((folder) => (fs.existsSync(path.join(folder, "info.plist"))
+          ? childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages")
+          : [folder]))
+          .map((target) => ({ path: target, recreate: false }));
       },
     },
   ];
@@ -461,21 +466,26 @@ export function createCloudMacDriveCare(options: {
     return trash;
   };
 
-  /** Renames the folder into the drive's trash, makes it again when asked, then removes the trash. */
-  const empty = async (real: string, recreate: boolean): Promise<boolean> => {
-    let mode = 0o755;
+  /**
+   * Renames the folder into the drive's trash, makes it again when asked, then
+   * removes the trash. "moved": it left its place, but the trash stayed (the
+   * next run's sweep removes it).
+   */
+  const empty = async (real: string, recreate: boolean): Promise<"removed" | "moved" | "failed"> => {
+    let moved = false;
     try {
-      mode = fs.statSync(real).mode & 0o7777;
+      const mode = fs.statSync(real).mode & 0o7777;
       trashDir();
       const aside = path.join(trash, `${path.basename(real)}-${now()}-${Math.random().toString(16).slice(2, 10)}`);
       fs.renameSync(real, aside);
+      moved = true;
       // A tool may have made it again already: that one stays as it is.
       if (recreate) fs.mkdirSync(real, { recursive: true, mode });
       await removeTreeOffProcess(aside);
-      return true;
+      return "removed";
     } catch (error) {
-      options.logger?.warn("cloud.mac_drive_care_remove_failed", { path: real, error: error instanceof Error ? error.message : String(error) });
-      return false;
+      options.logger?.warn("cloud.mac_drive_care_remove_failed", { path: real, moved, error: error instanceof Error ? error.message : String(error) });
+      return moved ? "moved" : "failed";
     }
   };
 
@@ -555,8 +565,8 @@ export function createCloudMacDriveCare(options: {
           const real = safeTarget(target.path);
           if (!real) continue;
           const emptied = await empty(real, target.recreate);
-          if (emptied) removed += 1;
-          ok = emptied && ok;
+          if (emptied !== "failed") removed += 1;
+          ok = emptied === "removed" && ok;
         }
       } else if ("command" in item) {
         ok = await item.command().then(() => true, (error: unknown) => {
