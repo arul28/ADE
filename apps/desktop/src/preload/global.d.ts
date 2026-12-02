@@ -5851,12 +5851,20 @@ declare global {
           observationPath: string,
           pin: OpenProjectBinding,
         ) => Promise<WorkToolsObservationPreview | null>;
-        /** A browser tab's newest frame on the pinned machine; renews a short watch there. */
+        /**
+         * A browser tab's newest frame on the pinned machine; renews a short
+         * watch there. `viewport`: lay the page out at the viewer's size while
+         * it watches (an older machine ignores it).
+         */
         readBrowserTabFrame: (
-          args: { tabId: string; maxWidth?: number | null },
+          args: {
+            tabId: string;
+            maxWidth?: number | null;
+            viewport?: import("../shared/types").BuiltInBrowserRemoteViewport | null;
+          },
           pin?: OpenProjectBinding | null,
         ) => Promise<import("../shared/types").BuiltInBrowserRemoteTabFrame | null>;
-        /** A person's click, scroll or typing into that tab (Take control). */
+        /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
         sendBrowserTabInput: (
           args: { tabId: string; event: import("../shared/types").BuiltInBrowserRemoteInputEvent },
           pin?: OpenProjectBinding | null,

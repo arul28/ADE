@@ -41109,6 +41109,16 @@ function formatBrowserStatus(value: unknown): string {
     const failure = isRecord(tab?.loadError) ? tab.loadError : null;
     return failure ? asString(failure.description) ?? "the page did not load" : null;
   };
+  // An HTTP sign-in (Basic auth) the page waits on: only a person answers it.
+  const httpSignInForTab = (tab: Record<string, unknown> | null | undefined): string | null => {
+    const challenge = isRecord(tab?.pendingHttpAuth) ? tab.pendingHttpAuth : null;
+    if (!challenge) return null;
+    const target = challenge.isProxy === true
+      ? `proxy ${asString(challenge.host) ?? "?"}`
+      : asString(challenge.origin) ?? asString(challenge.host) ?? "this page";
+    const realm = asString(challenge.realm);
+    return `${target}${realm ? ` (realm "${realm}")` : ""} waits for a person to sign in; ask the user, or open another page to cancel`;
+  };
   // `close` says whose tab it closed, so a close of another chat's tab is
   // never silent.
   const closedTab = isRecord(status.closedTab) ? status.closedTab : null;
@@ -41137,6 +41147,7 @@ function formatBrowserStatus(value: unknown): string {
         ["title", targetTab?.title],
         ["loading", targetTab?.isLoading ?? targetTab?.loading],
         ["load failed", loadFailureForTab(targetTab)],
+        ["sign-in needed", httpSignInForTab(targetTab)],
         ["owner", targetTab ? ownerForTab(targetTab) : null],
         ["sign-in", targetTab ? signInForTab(targetTab) : null],
         ["other tabs", otherTabs > 0 ? `${otherTabs} (daex browser status lists them)` : null],
@@ -41160,6 +41171,7 @@ function formatBrowserStatus(value: unknown): string {
       ["title", status.title],
       ["loading", status.isLoading ?? status.loading],
       ["load failed", loadFailureForTab(ownTabs.find((tab) => asString(tab.id) === activeTabId))],
+      ["sign-in needed", httpSignInForTab(ownTabs.find((tab) => asString(tab.id) === activeTabId))],
       ["back", status.canGoBack],
       ["forward", status.canGoForward],
       ["inspecting", status.isInspecting ?? status.inspecting],

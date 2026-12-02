@@ -1862,7 +1862,7 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
       throw fileBackedCredentialWriteError(normalized);
     }
     await this.withLockAsync(() => {
-      const values = this.readAll({ safeLockHeld: true });
+      const values = this.readAll({ safeLockHeld: true, forWrite: true });
       values[normalized] = nextValue;
       this.writeAll(values);
     });
@@ -1871,7 +1871,7 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
   async delete(key: string): Promise<void> {
     const normalized = normalizeCredentialKey(key);
     await this.withLockAsync(() => {
-      const values = this.readAll({ safeLockHeld: true });
+      const values = this.readAll({ safeLockHeld: true, forWrite: true });
       if (!(normalized in values)) return;
       delete values[normalized];
       this.writeAll(values);
@@ -1905,7 +1905,7 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
       throw fileBackedCredentialWriteError(normalized);
     }
     this.withLock(() => {
-      const values = this.readAll({ safeLockHeld: true });
+      const values = this.readAll({ safeLockHeld: true, forWrite: true });
       values[normalized] = nextValue;
       this.writeAll(values);
     });
@@ -1914,7 +1914,7 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
   deleteSync(key: string): void {
     const normalized = normalizeCredentialKey(key);
     this.withLock(() => {
-      const values = this.readAll({ safeLockHeld: true });
+      const values = this.readAll({ safeLockHeld: true, forWrite: true });
       if (!(normalized in values)) return;
       delete values[normalized];
       this.writeAll(values);
@@ -1923,7 +1923,7 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
 
   updateSync(updater: (values: Record<string, string>) => boolean | void): void {
     this.withLock(() => {
-      const values = this.readAll({ safeLockHeld: true });
+      const values = this.readAll({ safeLockHeld: true, forWrite: true });
       const before = { ...values };
       const shouldWrite = updater(values);
       if (shouldWrite === false) return;
@@ -1937,7 +1937,14 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
     });
   }
 
-  private readAll(args: { safeLockHeld?: boolean } = {}): Record<string, string> {
+  /**
+   * `forWrite` is for a caller that holds the lock and writes next. When
+   * safeStorage works but cannot open this store (the OS key was lost or
+   * reset), such a read sets the ciphertext aside and returns `{}`, so the
+   * write can start a fresh store. Without it, every later sign-in write
+   * failed on the same undecryptable file. A plain read still throws.
+   */
+  private readAll(args: { safeLockHeld?: boolean; forWrite?: boolean } = {}): Record<string, string> {
     if (!this.safeStorage.isEncryptionAvailable()) {
       throw new Error("Electron safeStorage is unavailable.");
     }
@@ -1969,12 +1976,46 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
       const decrypted = this.safeStorage.decryptString(payload.encrypted);
       return this.recordRead(normalizeStoredCredentialValues(JSON.parse(decrypted)), "available");
     } catch (error: unknown) {
-      if (!payload.hasMagic && isStoredCredentialEnvelopeBuffer(payload.encrypted)) {
+      const isLegacyFileStore = !payload.hasMagic && isStoredCredentialEnvelopeBuffer(payload.encrypted);
+      if (isLegacyFileStore) {
         const legacyValues = this.migrateLegacyStore(args.safeLockHeld === true);
         if (legacyValues) return this.recordRead(legacyValues, "available");
       }
       this.recordRead({}, "unreadable", "decrypt_failure");
-      throw error;
+      // A legacy AES store on the shared path also belongs to the brain and
+      // the CLI, and a peer may still hold its key. Never replace it here.
+      if (!args.forWrite || isLegacyFileStore) throw error;
+      // The state stays "unreadable" until the caller's write succeeds, so the
+      // UI can say "saved sign-ins could not be read", not "not connected".
+      this.setAsideUndecryptableStore();
+      return {};
+    }
+  }
+
+  /**
+   * Copies the undecryptable store aside once, before a write replaces it.
+   * The copy keeps the original bytes in case the OS key comes back. If the
+   * copy fails, this throws and the write does not happen, so the ciphertext
+   * is never lost. A copy of the same bytes already set aside (a write that
+   * failed, or a delete that wrote nothing) is not made again.
+   */
+  private setAsideUndecryptableStore(): void {
+    if (this.isUndecryptableStoreSetAside()) return;
+    quarantineCredentialFile({
+      credentialsPath: this.credentialsPath,
+      reason: "decrypt_failure",
+      recoverable: false,
+    });
+  }
+
+  private isUndecryptableStoreSetAside(): boolean {
+    const record = readCredentialStoreQuarantine(this.credentialsPath);
+    if (!record) return false;
+    try {
+      const kept = fs.readFileSync(path.join(path.dirname(this.credentialsPath), record.file));
+      return kept.equals(fs.readFileSync(this.credentialsPath));
+    } catch {
+      return false;
     }
   }
 
@@ -2084,6 +2125,9 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
         this.safeStorage.encryptString(JSON.stringify(values)),
       ]),
     );
+    // The file now holds exactly `values`, readable with today's key. This
+    // ends an "unreadable" state left by a store that was set aside.
+    this.recordRead(values, "available");
   }
 
   /**

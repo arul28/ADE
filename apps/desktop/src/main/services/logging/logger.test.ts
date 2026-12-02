@@ -151,4 +151,86 @@ describe("createFileLogger", () => {
 
     expect(fs.existsSync(logPath)).toBe(false);
   });
+
+  // Windows: antivirus, an editor or `tail` holding the active log makes its
+  // rename fail with EPERM/EBUSY. Rotation used to delete `.1` first and then
+  // drop the batch, and every later flush failed the same way.
+  describe("rotation while the active log is locked", () => {
+    const locked = (code: string) => Object.assign(new Error(code), { code });
+
+    function setup(rotationRetryBackoffMs: number) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-logger-"));
+      const logPath = path.join(dir, "test.log");
+      const rotatedPath = path.join(dir, "test.1.log");
+      fs.writeFileSync(rotatedPath, "older history\n");
+      fs.writeFileSync(logPath, `${"x".repeat(300)}\n`);
+      const logger = createFileLogger(logPath, {
+        maxFileBytes: 200,
+        flushIntervalMs: 1,
+        rotationCheckWriteInterval: 1,
+        rotationRetryBackoffMs,
+      });
+      return { dir, logPath, rotatedPath, logger };
+    }
+
+    it("keeps `.1` and writes the batch when the log cannot be moved, then rotates once the lock clears", async () => {
+      const { dir, logPath, rotatedPath, logger } = setup(0);
+      const realRename = fs.renameSync;
+      let lockHeld = true;
+      vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (lockHeld && from === logPath) throw locked("EPERM");
+        realRename(from, to);
+      });
+      const realTruncate = fs.truncateSync;
+      vi.spyOn(fs, "truncateSync").mockImplementation((file, len) => {
+        if (lockHeld && file === logPath) throw locked("EBUSY");
+        realTruncate(file, len);
+      });
+
+      logger.info("while.locked");
+      await vi.waitFor(() => expect(fs.readFileSync(logPath, "utf8")).toContain("while.locked"));
+      expect(fs.readFileSync(logPath, "utf8")).toContain("x".repeat(300));
+      expect(fs.readFileSync(rotatedPath, "utf8")).toBe("older history\n");
+      expect(fs.readdirSync(dir).sort()).toEqual(["test.1.log", "test.log"]);
+
+      lockHeld = false;
+      logger.info("after.unlock");
+      await vi.waitFor(() => expect(fs.readFileSync(logPath, "utf8")).toContain("after.unlock"));
+      expect(fs.readFileSync(logPath, "utf8")).not.toContain("while.locked");
+      expect(fs.readFileSync(rotatedPath, "utf8")).toContain("while.locked");
+      expect(fs.readdirSync(dir).sort()).toEqual(["test.1.log", "test.log"]);
+    });
+
+    it("does not retry a locked rotation on every flush", async () => {
+      const { logPath, logger } = setup(60_000);
+      const rename = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+        throw locked("EBUSY");
+      });
+      vi.spyOn(fs, "copyFileSync").mockImplementation(() => {
+        throw locked("EBUSY");
+      });
+
+      logger.info("first.locked");
+      await vi.waitFor(() => expect(fs.readFileSync(logPath, "utf8")).toContain("first.locked"));
+      const attempts = rename.mock.calls.length;
+      logger.info("second.locked");
+      await vi.waitFor(() => expect(fs.readFileSync(logPath, "utf8")).toContain("second.locked"));
+      expect(rename.mock.calls.length).toBe(attempts);
+    });
+
+    it("rotates by copy and truncate when only the rename is refused", async () => {
+      const { dir, logPath, rotatedPath, logger } = setup(0);
+      const realRename = fs.renameSync;
+      vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (from === logPath) throw locked("EPERM");
+        realRename(from, to);
+      });
+
+      logger.info("after.rotation");
+      await vi.waitFor(() => expect(fs.readFileSync(logPath, "utf8")).toContain("after.rotation"));
+      expect(fs.readFileSync(logPath, "utf8")).not.toContain("x".repeat(300));
+      expect(fs.readFileSync(rotatedPath, "utf8")).toContain("x".repeat(300));
+      expect(fs.readdirSync(dir).sort()).toEqual(["test.1.log", "test.log"]);
+    });
+  });
 });

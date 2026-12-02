@@ -297,6 +297,98 @@ describe("apiKeyStore", () => {
     });
   });
 
+  describe("after the safeStorage key is lost", () => {
+    const storePath = () => path.join(tempRoot, ".daex", "secrets", "api-keys.v1.bin");
+    const backups = () => fs.readdirSync(path.dirname(storePath())).filter((name) => name.includes(".undecryptable"));
+    const lostKeyStorage = (available: () => boolean) => ({
+      isEncryptionAvailable: available,
+      encryptString: (text: string) => Buffer.from(`new:${text}`),
+      decryptString: (data: Buffer) => {
+        const text = data.toString();
+        if (!text.startsWith("new:")) throw new Error("Error while decrypting the ciphertext");
+        return text.slice("new:".length);
+      },
+    });
+    let original: Buffer;
+
+    beforeEach(() => {
+      process.env.ADE_API_KEY_STORE_DISABLE_KEYCHAIN = "1";
+      fs.mkdirSync(path.dirname(storePath()), { recursive: true });
+      original = Buffer.from("ciphertext sealed with the lost key");
+      fs.writeFileSync(storePath(), original);
+    });
+
+    it("keeps the unreadable store once, then saves keys that read back", async () => {
+      // Overwriting with no copy threw away every saved key for good, even if
+      // the OS key came back later.
+      const store = await loadStoreModule();
+      store.__setSafeStorageForTests(lostKeyStorage(() => true) as never);
+      store.initApiKeyStore(tempRoot);
+
+      expect(store.getApiKey("openai")).toBeNull();
+      expect(store.getApiKeyStoreStatus().decryptionFailed).toBe(true);
+
+      store.storeApiKey("openai", "sk-new");
+      expect(backups()).toEqual(["api-keys.v1.bin.undecryptable"]);
+      expect(fs.readFileSync(`${storePath()}.undecryptable`).equals(original)).toBe(true);
+      expect(fs.readFileSync(storePath()).toString()).toContain("sk-new");
+      expect(store.getApiKeyStoreStatus().decryptionFailed).toBe(false);
+
+      store.storeApiKey("anthropic", "sk-ant-new");
+      expect(backups()).toEqual(["api-keys.v1.bin.undecryptable"]);
+      expect(fs.readFileSync(`${storePath()}.undecryptable`).equals(original)).toBe(true);
+
+      const reopened = await loadStoreModule();
+      reopened.__setSafeStorageForTests(lostKeyStorage(() => true) as never);
+      reopened.initApiKeyStore(tempRoot);
+      expect(reopened.getApiKey("openai")).toBe("sk-new");
+      expect(reopened.getApiKey("anthropic")).toBe("sk-ant-new");
+      expect(reopened.getApiKeyStoreStatus().decryptionFailed).toBe(false);
+    });
+
+    it("never replaces an earlier copy of different bytes", async () => {
+      const earlier = Buffer.from("an older unreadable store");
+      fs.writeFileSync(`${storePath()}.undecryptable`, earlier);
+      const store = await loadStoreModule();
+      store.__setSafeStorageForTests(lostKeyStorage(() => true) as never);
+      store.initApiKeyStore(tempRoot);
+
+      store.storeApiKey("openai", "sk-new");
+
+      expect(fs.readFileSync(`${storePath()}.undecryptable`).equals(earlier)).toBe(true);
+      expect(fs.readFileSync(`${storePath()}.undecryptable-1`).equals(original)).toBe(true);
+    });
+
+    it.each([
+      {
+        name: "secure storage is unavailable",
+        available: false,
+        arrange: () => {},
+        error: /secure storage is unavailable/,
+        expectedBackups: [] as string[],
+      },
+      {
+        name: "the copy cannot be made",
+        available: true,
+        // A folder in the copy's place: the copy fails, so the write must too.
+        arrange: () => fs.mkdirSync(`${storePath()}.undecryptable`),
+        error: /./,
+        expectedBackups: ["api-keys.v1.bin.undecryptable"],
+      },
+    ])("leaves the store untouched when $name", async ({ available, arrange, error, expectedBackups }) => {
+      arrange();
+      const store = await loadStoreModule();
+      store.__setSafeStorageForTests(lostKeyStorage(() => available) as never);
+      store.initApiKeyStore(tempRoot);
+
+      expect(() => store.storeApiKey("openai", "sk-new")).toThrow(error);
+
+      expect(fs.readFileSync(storePath()).equals(original)).toBe(true);
+      expect(backups()).toEqual(expectedBackups);
+      expect(store.getApiKeyStoreStatus().decryptionFailed).toBe(true);
+    });
+  });
+
   it("uses the Keychain provider index instead of probing every known provider on cold load", async () => {
     keychain.set("__ade_provider_index__", JSON.stringify(["cursor"]));
     keychain.set("cursor", "crsr_keychain_key");

@@ -10,6 +10,22 @@ import { captureError } from "../../../shared/sentry/capture";
 type ResolutionSource = "path" | "known-dir";
 const PATH_MARKER_START = "__ADE_PATH_START__";
 const PATH_MARKER_END = "__ADE_PATH_END__";
+const ENV_MARKER_START = "__ADE_ENV_START__";
+const ENV_MARKER_END = "__ADE_ENV_END__";
+/** Separates the env values in a shell probe's answer (ASCII unit separator). */
+const ENV_VALUE_SEPARATOR = "\u001f";
+
+/**
+ * Variables a GUI launch (Dock, Finder, a desktop launcher) misses when the
+ * user sets them in a shell profile, read by the same shell probe as PATH.
+ * The source-control CLIs keep their sign-in and defaults under these.
+ */
+export const SHELL_CONFIG_ENV_NAMES = ["GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "AZURE_CONFIG_DIR"] as const;
+export type ShellConfigEnvName = (typeof SHELL_CONFIG_ENV_NAMES)[number];
+export type ShellConfigEnv = Partial<Record<ShellConfigEnvName, string>>;
+
+/** One shell's answer: its PATH and the non-empty config variables it sets. */
+type ShellProbeAnswer = { path: string; env: ShellConfigEnv };
 
 export type ResolvedExecutable = {
   path: string;
@@ -134,7 +150,7 @@ function parseNpmPrefix(line: string, homeDir: string): string | null {
 const ENVIRONMENT_PROBE_TTL_MS = 60_000;
 const ENVIRONMENT_PROBE_CACHE_MAX = 32;
 const npmPrefixBinDirsCache = new Map<string, { at: number; value: string[] }>();
-const shellPathCache = new Map<string, { at: number; value: string }>();
+const shellPathCache = new Map<string, { at: number; value: ShellProbeAnswer }>();
 
 function rememberProbe<T>(cache: Map<string, { at: number; value: T }>, key: string, value: T): void {
   if (cache.size >= ENVIRONMENT_PROBE_CACHE_MAX && !cache.has(key)) cache.clear();
@@ -591,6 +607,10 @@ export function augmentPathWithKnownCliDirs(
   );
 }
 
+function shellProbeKey(shellPath: string, shellFlag: "-lc" | "-ic", home: string): string {
+  return [shellPath, shellFlag, home].join(SHELL_PATH_KEY_SEPARATOR);
+}
+
 function readShellPath(
   shellPath: string,
   shellFlag: "-lc" | "-ic",
@@ -603,7 +623,7 @@ function readShellPath(
   // spawned a login shell synchronously. The inherited PATH is still merged in
   // fresh by augmentProcessPathWithShellAndKnownCliDirs, so a PATH change shows
   // up at once; only what the shell itself adds waits for the TTL.
-  const key = [shellPath, shellFlag, source.HOME ?? ""].join(SHELL_PATH_KEY_SEPARATOR);
+  const key = shellProbeKey(shellPath, shellFlag, source.HOME ?? "");
   // Once a shell has answered, never wait on it again: an expired answer is
   // returned as is while one background probe replaces it. Re-probing
   // synchronously at expiry spawned a login (and interactive) shell on the
@@ -614,7 +634,7 @@ function readShellPath(
     if (Date.now() - cached.at >= ENVIRONMENT_PROBE_TTL_MS) {
       refreshShellPathInBackground(key, shellPath, shellFlag, timeoutMs, env);
     }
-    return cached.value;
+    return cached.value.path;
   }
   // A null is a timeout or a broken rc file -- most likely under exactly the
   // load this cache is for. It is not kept as an answer, but for a short while
@@ -637,7 +657,7 @@ function readShellPath(
     if (shellPathFailedAt.size >= ENVIRONMENT_PROBE_CACHE_MAX && !shellPathFailedAt.has(key)) shellPathFailedAt.clear();
     shellPathFailedAt.set(key, Date.now());
   }
-  return resolved;
+  return resolved?.path ?? null;
 }
 
 /** How long after a failed synchronous shell probe its retries run in the background only. */
@@ -652,6 +672,8 @@ export type PersistedShellPath = {
   flag: "-lc" | "-ic";
   home: string;
   value: string;
+  /** The shell's config variables; absent in files saved before they were read. */
+  env?: ShellConfigEnv;
 };
 
 const SHELL_PATH_KEY_SEPARATOR = "\u0000";
@@ -664,8 +686,10 @@ const SHELL_PATH_KEY_SEPARATOR = "\u0000";
  */
 export function primeShellPathCache(entries: readonly PersistedShellPath[]): void {
   for (const entry of entries) {
-    const key = [entry.shell, entry.flag, entry.home].join(SHELL_PATH_KEY_SEPARATOR);
-    if (!shellPathCache.has(key)) shellPathCache.set(key, { at: 0, value: entry.value });
+    const key = shellProbeKey(entry.shell, entry.flag, entry.home);
+    if (!shellPathCache.has(key)) {
+      shellPathCache.set(key, { at: 0, value: { path: entry.value, env: sanitizeShellConfigEnv(entry.env) } });
+    }
   }
 }
 
@@ -675,7 +699,13 @@ export function shellPathCacheEntries(): PersistedShellPath[] {
   for (const [key, { value }] of shellPathCache) {
     const [shell, flag, home] = key.split(SHELL_PATH_KEY_SEPARATOR);
     if (flag !== "-lc" && flag !== "-ic") continue;
-    entries.push({ shell: shell ?? "", flag, home: home ?? "", value });
+    entries.push({
+      shell: shell ?? "",
+      flag,
+      home: home ?? "",
+      value: value.path,
+      ...(Object.keys(value.env).length > 0 ? { env: value.env } : {}),
+    });
   }
   return entries;
 }
@@ -696,7 +726,13 @@ export function readSavedShellPaths(cacheFile: string): PersistedShellPath[] {
       && (entry.flag === "-lc" || entry.flag === "-ic")
       && typeof entry.home === "string"
       && typeof entry.value === "string"
-      && entry.value.length > 0);
+      && entry.value.length > 0)
+      .map((entry) => {
+        // A malformed `env` drops only the env, never the PATH answer.
+        const env = sanitizeShellConfigEnv(entry.env);
+        const { env: _ignored, ...rest } = entry;
+        return Object.keys(env).length > 0 ? { ...rest, env } : rest;
+      });
   } catch (error) {
     // No file yet is the first launch; anything else is worth a line.
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
@@ -763,7 +799,7 @@ function refreshShellPathInBackground(
         // A shell that never answers keeps its retries in the background
         // instead of earning a synchronous probe again after each window.
         else if (shellPathFailedAt.has(key)) shellPathFailedAt.set(key, Date.now());
-        if (resolved !== null && resolved !== entry?.value) {
+        if (resolved !== null && !sameShellProbeAnswer(resolved, entry?.value)) {
           for (const listener of shellPathRefreshListeners) {
             try {
               listener();
@@ -784,15 +820,51 @@ function refreshShellPathInBackground(
 }
 
 function shellPathProbeArgs(shellFlag: "-lc" | "-ic"): string[] {
-  return [shellFlag, `printf '${PATH_MARKER_START}%s${PATH_MARKER_END}' "$PATH"`];
+  // One printf, one spawn: PATH, then the config variables split by \037.
+  const envFormat = SHELL_CONFIG_ENV_NAMES.map(() => "%s").join("\\037");
+  const envArgs = SHELL_CONFIG_ENV_NAMES.map((name) => `"$${name}"`).join(" ");
+  return [
+    shellFlag,
+    `printf '${PATH_MARKER_START}%s${PATH_MARKER_END}${ENV_MARKER_START}${envFormat}${ENV_MARKER_END}' "$PATH" ${envArgs}`,
+  ];
 }
 
-function parseShellPathProbeOutput(raw: string): string | null {
+function sanitizeShellConfigEnv(raw: unknown): ShellConfigEnv {
+  const env: ShellConfigEnv = {};
+  if (raw == null || typeof raw !== "object") return env;
+  for (const name of SHELL_CONFIG_ENV_NAMES) {
+    const value = (raw as Record<string, unknown>)[name];
+    if (typeof value === "string" && value.trim().length > 0) env[name] = value;
+  }
+  return env;
+}
+
+function sameShellProbeAnswer(a: ShellProbeAnswer, b: ShellProbeAnswer | undefined): boolean {
+  if (!b || a.path !== b.path) return false;
+  return SHELL_CONFIG_ENV_NAMES.every((name) => a.env[name] === b.env[name]);
+}
+
+function parseShellPathProbeOutput(raw: string): ShellProbeAnswer | null {
   const startIdx = raw.indexOf(PATH_MARKER_START);
   const endIdx = raw.indexOf(PATH_MARKER_END, startIdx + PATH_MARKER_START.length);
   if (startIdx === -1 || endIdx === -1) return null;
   const resolved = raw.slice(startIdx + PATH_MARKER_START.length, endIdx).trim();
-  return resolved.length > 0 ? resolved : null;
+  if (resolved.length === 0) return null;
+  const env: ShellConfigEnv = {};
+  const envStart = raw.indexOf(ENV_MARKER_START, endIdx);
+  const envEnd = envStart === -1 ? -1 : raw.indexOf(ENV_MARKER_END, envStart + ENV_MARKER_START.length);
+  const values = envStart !== -1 && envEnd !== -1
+    ? raw.slice(envStart + ENV_MARKER_START.length, envEnd).split(ENV_VALUE_SEPARATOR)
+    : [];
+  // A shell whose printf does not turn \037 into a separator answers one
+  // unsplit string; its env is dropped rather than misassigned.
+  if (values.length === SHELL_CONFIG_ENV_NAMES.length) {
+    SHELL_CONFIG_ENV_NAMES.forEach((name, index) => {
+      const value = values[index];
+      if (value && value.trim().length > 0) env[name] = value;
+    });
+  }
+  return { path: resolved, env };
 }
 
 function readShellPathUncached(
@@ -800,7 +872,7 @@ function readShellPathUncached(
   shellFlag: "-lc" | "-ic",
   timeoutMs: number,
   env?: NodeJS.ProcessEnv,
-): string | null {
+): ShellProbeAnswer | null {
   try {
     const raw = execFileSync(
       shellPath,
@@ -868,6 +940,53 @@ export function augmentProcessPathWithShellAndKnownCliDirs(args?: {
       : mergePathEntries(getPathEnvValue(env), loginPath, interactivePath),
     env,
   );
+}
+
+/**
+ * The config variables (`SHELL_CONFIG_ENV_NAMES`) the user's shells set, from
+ * the answers `augmentProcessPathWithShellAndKnownCliDirs` already holds. It
+ * never spawns a shell. The interactive shell's value wins, as it runs after
+ * the login profile in a terminal. Empty on Windows and before any answer.
+ */
+export function readCachedShellConfigEnv(args?: {
+  env?: NodeJS.ProcessEnv;
+  includeInteractiveShell?: boolean;
+}): ShellConfigEnv {
+  if (process.platform !== "darwin" && process.platform !== "linux") return {};
+  const env = args?.env ?? process.env;
+  const shellPath = env.SHELL?.trim() || "/bin/sh";
+  const home = env.HOME ?? "";
+  const login = shellPathCache.get(shellProbeKey(shellPath, "-lc", home))?.value.env;
+  const interactive = args?.includeInteractiveShell
+    ? shellPathCache.get(shellProbeKey(shellPath, "-ic", home))?.value.env
+    : undefined;
+  return { ...login, ...interactive };
+}
+
+/**
+ * Puts the shell's config variables into `target` (the process env), except
+ * one `launchEnv` set: an explicit launch value always wins. `applied` keeps
+ * what earlier calls set, so a variable the profile no longer sets is taken
+ * back only if it still holds the value this set.
+ */
+export function applyShellConfigEnv(args: {
+  target: NodeJS.ProcessEnv;
+  launchEnv: NodeJS.ProcessEnv;
+  shellEnv: ShellConfigEnv;
+  applied: ShellConfigEnv;
+}): void {
+  const { target, launchEnv, shellEnv, applied } = args;
+  for (const name of SHELL_CONFIG_ENV_NAMES) {
+    if (launchEnv[name]?.trim()) continue;
+    const value = shellEnv[name];
+    if (value) {
+      target[name] = value;
+      applied[name] = value;
+    } else if (applied[name] !== undefined) {
+      if (target[name] === applied[name]) delete target[name];
+      delete applied[name];
+    }
+  }
 }
 
 export function resolveExecutableFromKnownLocations(

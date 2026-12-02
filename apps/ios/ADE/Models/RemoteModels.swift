@@ -9947,6 +9947,39 @@ struct WorkToolsBrowserTab: Codable, Identifiable, Equatable {
   /// the sign-in has to happen in the real browser, so the phone can only say
   /// that the lane is waiting on it.
   var handoffReason: String?
+  /// An HTTP sign-in (Basic auth) the page waits on. Nil from an older host.
+  var pendingHttpAuth: WorkToolsHttpAuthChallenge?
+}
+
+/// An HTTP sign-in (Basic or Digest auth, or a proxy) a desktop browser tab
+/// waits on. Holds no credentials. `id` names this one challenge: the answer
+/// (`WorkToolsBrowserTabInputEvent.httpAuth`) must carry it, and the desktop
+/// refuses an answer for an older one. The host also sends `requestedAt`;
+/// nothing here shows it, so it is not decoded.
+struct WorkToolsHttpAuthChallenge: Codable, Equatable, Identifiable {
+  var id: String
+  var url: String
+  var origin: String?
+  var host: String
+  var port: Int
+  var realm: String?
+  var scheme: String
+  var isProxy: Bool
+
+  /// What the sign-in is for, as a person reads it: the site's host, or the proxy.
+  var target: String {
+    if isProxy { return "the proxy \(host)" }
+    if let origin, let parsed = URL(string: origin), let originHost = parsed.host {
+      if let port = parsed.port { return "\(originHost):\(port)" }
+      return originHost
+    }
+    return host
+  }
+
+  /// A site (not a proxy) on plain HTTP: the password would cross the network in the clear.
+  var isInsecure: Bool {
+    !isProxy && url.lowercased().hasPrefix("http:")
+  }
 }
 
 /// A screenshot the desktop already wrote to disk. `path` is opaque: it is
@@ -10013,6 +10046,9 @@ struct WorkToolsBrowserTabFrame: Codable, Equatable {
   /// for phone size (the tab has its own device setting, someone is looking at
   /// it there, it records). A sentence to show as is.
   var viewportNote: String?
+  /// An HTTP sign-in the page waits on. The phone shows a sign-in sheet and
+  /// answers with `WorkToolsBrowserTabInputEvent.httpAuth`. Nil from an older host.
+  var pendingHttpAuth: WorkToolsHttpAuthChallenge?
 }
 
 /// The phone's picture of a tab, in points, and the screen scale. Sent with
@@ -10062,6 +10098,11 @@ enum WorkToolsBrowserTabInputEvent: Equatable {
   /// One of Enter, Backspace, Tab, Delete, Up, Down, Left, Right.
   case key(String)
   case text(String)
+  /// The answer to the tab's pending HTTP sign-in (`challengeId`). The desktop
+  /// passes the credentials to the page and never stores or logs them.
+  case httpAuth(challengeId: String, username: String, password: String)
+  /// Cancels the tab's pending HTTP sign-in: the page shows what the site sends without one.
+  case cancelHttpAuth(challengeId: String)
 
   var payload: [String: Any] {
     switch self {
@@ -10073,6 +10114,10 @@ enum WorkToolsBrowserTabInputEvent: Equatable {
       return ["type": "key", "key": key]
     case .text(let text):
       return ["type": "text", "text": text]
+    case .httpAuth(let challengeId, let username, let password):
+      return ["type": "httpAuth", "challengeId": challengeId, "username": username, "password": password]
+    case .cancelHttpAuth(let challengeId):
+      return ["type": "httpAuth", "challengeId": challengeId, "cancel": true]
     }
   }
 }

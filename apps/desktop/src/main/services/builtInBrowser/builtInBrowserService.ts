@@ -5,6 +5,7 @@ import { Menu, WebContentsView, app, clipboard, nativeImage, screen, session } f
 import type { BrowserWindow, WebContents } from "electron";
 import type { BuiltInBrowserLoginSubmission } from "../../../shared/types/builtInBrowserLoginCapture";
 import { createBuiltInBrowserLoginOffers, loginOfferTarget } from "./builtInBrowserLoginOffers";
+import { applyOsSpellCheckerLanguages } from "../window/spellCheckerLanguages";
 import { passwordFillTarget } from "../../../shared/passwordFillTarget";
 import { generateSitePassword } from "../../../../../ade-cli/src/services/passwords/passwordCrypto";
 import type { MessagesIntegrationService } from "../messagesIntegration/messagesIntegrationService";
@@ -37,6 +38,7 @@ import type {
   BuiltInBrowserHandoffWaitResult,
   BuiltInBrowserStartHandoffArgs,
   BuiltInBrowserTabHandoff,
+  BuiltInBrowserHttpAuthChallenge,
   BuiltInBrowserWaitForHandoffArgs,
   BuiltInBrowserFrame,
   BuiltInBrowserListSessionsArgs,
@@ -212,6 +214,7 @@ import {
 } from "./builtInBrowserTabCapabilities";
 import { evaluateInTab } from "./builtInBrowserCdp";
 import {
+  createBrowserFocusedFrameInput,
   createBrowserFrameInspector,
   createBrowserHitTester,
   INSPECT_FRAME_BINDING_NAME,
@@ -248,7 +251,10 @@ import {
   createBuiltInBrowserSettingsController,
   type BuiltInBrowserSettingsStore,
 } from "./builtInBrowserSettings";
-import { configureBuiltInBrowserAuthentication } from "./builtInBrowserAuthentication";
+import {
+  configureBuiltInBrowserAuthentication,
+  type BuiltInBrowserHttpAuthController,
+} from "./builtInBrowserAuthentication";
 import {
   certificateProblemFor,
   createBuiltInBrowserCertificateTrust,
@@ -785,6 +791,15 @@ function normalizeRemoteInputEvent(value: unknown): BuiltInBrowserRemoteInputEve
   }
   if (type === "key" && typeof record.key === "string") return { type, key: record.key };
   if (type === "text" && typeof record.text === "string") return { type, text: record.text };
+  if (type === "httpAuth" && typeof record.challengeId === "string" && record.challengeId.trim()) {
+    const challengeId = record.challengeId.trim();
+    if (record.cancel === true) return { type, challengeId, cancel: true };
+    // An empty user name is a real answer (some servers take a password alone).
+    if (typeof record.username !== "string" || typeof record.password !== "string") return null;
+    // Longer than any real credential: refused rather than cut, so a cut password is never sent.
+    if (record.username.length > 1_024 || record.password.length > 4_096) return null;
+    return { type, challengeId, username: record.username, password: record.password };
+  }
   return null;
 }
 
@@ -2828,6 +2843,7 @@ function createBuiltInBrowserWindowService(args: {
     // Before the status is built: a claim, release or recording edge that got
     // us here may have to pin or free the tab's layout, and re-park it.
     reconcileRecordingViewports();
+    promptHttpAuthOnScreen();
     const status = getStatus();
     if (!restoringTabs && args.onStateChange) {
       // An isolated tab's sign-in lives only in memory, so restoring its URL
@@ -3061,6 +3077,26 @@ function createBuiltInBrowserWindowService(args: {
     pruneDestroyedTabs();
     return tabs.find((entry) => entry.webContents.id === wc.id) ?? null;
   };
+
+  /** The pane shows this tab in a window the person can see (focused or not). */
+  function tabShownLocally(tabId: string): boolean {
+    return Boolean(
+      tabId === activeTabId
+      && visible
+      && win
+      && !win.isDestroyed()
+      && win.isVisible()
+      && !win.isMinimized(),
+    );
+  }
+
+  /** The person switched to a tab whose page waits on an HTTP sign-in: open the sign-in window now. */
+  function promptHttpAuthOnScreen(): void {
+    if (!activeTabId || !tabShownLocally(activeTabId)) return;
+    const tab = tabs.find((entry) => entry.id === activeTabId);
+    if (!tab || tab.webContents.isDestroyed()) return;
+    HTTP_AUTH_BY_WEB_CONTENTS.get(tab.webContents)?.promptLocally();
+  }
 
   /**
    * Favicon URL -> inlined `data:` URL, for the life of this service.
@@ -3782,10 +3818,15 @@ function createBuiltInBrowserWindowService(args: {
    * accept (OK / leave, because the agent did ask to go), `confirm` and
    * `prompt` dismiss (cancel / null), because a page must not get a yes it did
    * not earn. Every answer is logged with its text.
+   *
+   * An HTTP sign-in (`login`) is not a dialog the guard may answer: only a
+   * person signs in. When one starts during the action, the action stops
+   * waiting and fails with what the page asks for and what to do, and the
+   * sign-in stays open for the person (`withHttpAuthGuard`).
    */
   const withDialogGuard = async <T>(tab: BrowserTabState, fn: () => Promise<T>): Promise<T> => {
     const wc = tab.webContents;
-    return withTemporaryDebugger(wc, async () => {
+    return withTemporaryDebugger(wc, async () => withHttpAuthGuard(tab, async () => {
       await sendDebuggerCommand(wc, "Page.enable");
       const dispose = onDebuggerMessage(wc, (method, params) => {
         if (method !== "Page.javascriptDialogOpening") return;
@@ -3811,7 +3852,41 @@ function createBuiltInBrowserWindowService(args: {
       } finally {
         dispose();
       }
+    }));
+  };
+
+  /**
+   * Runs an agent action, but stops waiting on it when the tab's page starts
+   * an HTTP sign-in meanwhile: the action would otherwise wait on a load that
+   * waits on a person. The action itself finishes in the background.
+   */
+  const withHttpAuthGuard = async <T>(tab: BrowserTabState, fn: () => Promise<T>): Promise<T> => {
+    const controller = HTTP_AUTH_BY_WEB_CONTENTS.get(tab.webContents);
+    if (!controller) return fn();
+    const before = controller.pending()?.id ?? null;
+    let dispose: () => void = () => {};
+    const challenged = new Promise<BuiltInBrowserHttpAuthChallenge>((resolve) => {
+      dispose = controller.subscribe((challenge) => {
+        if (challenge && challenge.id !== before) resolve(challenge);
+      });
     });
+    const running = fn();
+    try {
+      const outcome = await Promise.race([
+        running.then((value) => ({ kind: "done" as const, value })),
+        challenged.then((challenge) => ({ kind: "auth" as const, challenge })),
+      ]);
+      if (outcome.kind === "done") return outcome.value;
+      running.catch(() => undefined);
+      logger()?.info("built_in_browser.agent_action_waits_on_http_auth", {
+        tabId: tab.id,
+        origin: outcome.challenge.origin,
+        isProxy: outcome.challenge.isProxy,
+      });
+      throw new AdeExpectedError(httpAuthAgentMessage(outcome.challenge), "user");
+    } finally {
+      dispose();
+    }
   };
 
   const runTracedAgentAction = async (
@@ -4041,14 +4116,27 @@ function createBuiltInBrowserWindowService(args: {
       if (tab && !(visible && tab.id === activeTabId)) applyTabLifecycle(tab, false);
     });
     announceBuiltInBrowserWebContents(wc);
-    configureBuiltInBrowserAuthentication({
+    const httpAuth = configureBuiltInBrowserAuthentication({
       webContents: wc,
       resolveParentWindow: () => (win && !win.isDestroyed() ? win : null),
+      // The desktop's sign-in window opens only over a tab the person sees.
+      // Any other tab's challenge waits for a viewer on another machine, or
+      // for the person to switch to it (`promptHttpAuthOnScreen`).
+      isShownLocally: () => {
+        const tab = tabForWebContents(wc);
+        return Boolean(tab && tabShownLocally(tab.id));
+      },
       getAgentIdentity: () => tabForWebContents(wc)?.agentNavigationGuard ?? null,
       recordAuthenticatedOrigin: (url, identity) => {
         args.agentAccessController.recordHumanAuthentication(url, identity);
       },
       getLogger: args.getLogger,
+    });
+    HTTP_AUTH_BY_WEB_CONTENTS.set(wc, httpAuth);
+    httpAuth.subscribe((challenge) => {
+      // A navigation stops waiting for a load that waits on a person.
+      if (challenge) urlLoader.noteHttpAuthRequested(wc);
+      emitStatus();
     });
     wc.on("certificate-error", (event, url, error, certificate, callback, isMainFrame) => {
       // Not handled means refused: Electron denies an error nobody prevents.
@@ -5144,6 +5232,7 @@ function createBuiltInBrowserWindowService(args: {
     registerBrowserMediaPreload(browserSession, logger);
     args.permissionController.configureSession(browserSession);
     args.networkRouter.configureSession(browserSession);
+    applyOsSpellCheckerLanguages(browserSession);
   };
 
   const isolatedSessions = createBuiltInBrowserIsolatedSessions({
@@ -5890,6 +5979,7 @@ function createBuiltInBrowserWindowService(args: {
       isLoading: status.isLoading,
       frame,
       ...viewport,
+      pendingHttpAuth: status.pendingHttpAuth ?? null,
     };
   }
 
@@ -5903,6 +5993,18 @@ function createBuiltInBrowserWindowService(args: {
     if (!tab) return { ok: false };
     const wc = tab.webContents;
     const event = input.event;
+    if (event.type === "httpAuth") {
+      // Only the pending challenge's own id is answered: a viewer that saw an
+      // older one (answered on the desktop, or replaced by a retry) is refused.
+      const controller = HTTP_AUTH_BY_WEB_CONTENTS.get(wc);
+      const answered = controller?.answer(
+        event.challengeId,
+        event.cancel ? null : { username: event.username ?? "", password: event.password ?? "" },
+      );
+      if (!answered?.ok) return { ok: false };
+      keepTabForPerson(tab, "input");
+      return { ok: true };
+    }
     // The frame is the page as drawn, so a fraction of it is a fraction of the
     // page's viewport. Under a device preset or the recording viewport
     // Chromium draws the page smaller (the override's `scale`) and reads input
@@ -5948,17 +6050,54 @@ function createBuiltInBrowserWindowService(args: {
     } else if (event.type === "key") {
       const key = typeof event.key === "string" ? event.key.slice(0, 32) : "";
       if (!key) return { ok: false };
-      wc.sendInputEvent({ type: "keyDown", keyCode: key });
-      wc.sendInputEvent({ type: "keyUp", keyCode: key });
+      const keyEvents = remoteKeyEvents(key);
+      const routed = keyEvents
+        ? await sendRemoteInputToFocusedFrame(wc, async (sessionId) => {
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", keyEvents.down, sessionId);
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", keyEvents.up, sessionId);
+        })
+        : "tab";
+      if (routed === "failed") return { ok: false };
+      if (routed === "tab") {
+        wc.sendInputEvent({ type: "keyDown", keyCode: key });
+        wc.sendInputEvent({ type: "keyUp", keyCode: key });
+      }
     } else if (event.type === "text") {
       const text = typeof event.text === "string" ? event.text.slice(0, 2_000) : "";
       if (!text) return { ok: false };
-      wc.insertText(text);
+      const routed = await sendRemoteInputToFocusedFrame(wc, (sessionId) =>
+        sendDebuggerCommand(wc, "Input.insertText", { text }, sessionId).then(() => undefined));
+      if (routed === "failed") return { ok: false };
+      if (routed === "tab") wc.insertText(text);
     } else {
       return { ok: false };
     }
     keepTabForPerson(tab, "input");
     return { ok: true };
+  }
+
+  /**
+   * A remote viewer's typing into a tab the desktop has not focused, whose
+   * focus is inside a cross-site iframe (Stripe card fields, embedded SSO):
+   * the tab's own input path drops it, so it goes to that frame's session,
+   * as an agent's typing does (`createBrowserFocusedFrameInput`).
+   * `tab`: send it the usual way. `failed`: the frame went away mid-input.
+   */
+  async function sendRemoteInputToFocusedFrame(
+    wc: WebContents,
+    send: (sessionId: string) => Promise<void>,
+  ): Promise<"frame" | "tab" | "failed"> {
+    if (typeof wc.isFocused === "function" && wc.isFocused()) return "tab";
+    try {
+      return await withTemporaryDebugger(wc, () => focusedFrameInput.withInputSession(wc, async (sessionId) => {
+        if (!sessionId) return "tab" as const;
+        await send(sessionId);
+        return "frame" as const;
+      }));
+    } catch (error) {
+      logger()?.warn("built_in_browser.remote_frame_input_failed", { err: errorMessage(error) });
+      return "failed";
+    }
   }
 
   /** The tab strip's Keep: renderer-only, never an agent command. */
@@ -7117,10 +7256,26 @@ function createBuiltInBrowserWindowService(args: {
     });
   }
 
-  /** All at once, or (while the tab records) a few characters at a time, as a person types. */
-  async function insertTextForAction(tab: BrowserTabState, text: string, typing: ReturnType<typeof demoTypingPlan> | null): Promise<void> {
-    await withTemporaryDebugger(tab.webContents, () =>
-      typeDemoText(text, typing, (piece) => sendDebuggerCommand(tab.webContents, "Input.insertText", { text: piece })));
+  /**
+   * All at once, or (while the tab records) a few characters at a time, as a person types.
+   *
+   * `followFocusIntoFrames` lets an agent's typing reach a field inside a
+   * cross-site iframe of an unfocused tab (`createBrowserFocusedFrameInput`).
+   * Saved-password fills leave it off: they focus a field of the tab's own
+   * page and must never follow a page script's focus into another origin.
+   */
+  async function insertTextForAction(
+    tab: BrowserTabState,
+    text: string,
+    typing: ReturnType<typeof demoTypingPlan> | null,
+    options: { followFocusIntoFrames?: boolean } = {},
+  ): Promise<void> {
+    const wc = tab.webContents;
+    await withTemporaryDebugger(wc, () => {
+      const type = (sessionId: string | undefined) =>
+        typeDemoText(text, typing, (piece) => sendDebuggerCommand(wc, "Input.insertText", { text: piece }, sessionId));
+      return options.followFocusIntoFrames ? focusedFrameInput.withInputSession(wc, type) : type(undefined);
+    });
   }
 
   async function typeText(input: BuiltInBrowserTypeTextArgs): Promise<BuiltInBrowserAgentActionResult> {
@@ -7132,7 +7287,7 @@ function createBuiltInBrowserWindowService(args: {
       // No label: what had focus is unknown, so the text may be a secret.
       const typing = demoTypingPlan(text);
       const recording = await noteDemoAction(tab, input, "type", { seconds: typing.seconds });
-      await insertTextForAction(tab, text, recording ? typing : null);
+      await insertTextForAction(tab, text, recording ? typing : null, { followFocusIntoFrames: true });
       emitStatus();
       return actionResult(tab, input);
     });
@@ -7152,10 +7307,12 @@ function createBuiltInBrowserWindowService(args: {
         await captureActionBaseline(tab, input);
       }
       await noteDemoAction(tab, input, "key", { element, label: key });
-      await withTemporaryDebugger(tab.webContents, async () => {
-        await sendDebuggerCommand(tab.webContents, "Input.dispatchKeyEvent", events.down);
-        await sendDebuggerCommand(tab.webContents, "Input.dispatchKeyEvent", events.up);
-      });
+      const wc = tab.webContents;
+      await withTemporaryDebugger(wc, () =>
+        focusedFrameInput.withInputSession(wc, async (sessionId) => {
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", events.down, sessionId);
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", events.up, sessionId);
+        }));
       emitStatus();
       return actionResult(tab, input);
     });
@@ -7198,7 +7355,7 @@ function createBuiltInBrowserWindowService(args: {
       const element = await focusElementTarget(tab, input, { select: true, clear: true });
       const typing = demoTypingPlan(text);
       const recording = await noteDemoAction(tab, input, "type", { element, label: demoTypedLabel(text, element), seconds: typing.seconds });
-      await insertTextForAction(tab, text, recording ? typing : null);
+      await insertTextForAction(tab, text, recording ? typing : null, { followFocusIntoFrames: true });
       emitStatus();
       return actionResult(tab, input);
     });
@@ -7811,6 +7968,8 @@ function createBuiltInBrowserWindowService(args: {
     readObjectMetadata: (wc, objectId, point) => readObjectMetadata(wc, objectId, point),
     logger,
   });
+
+  const focusedFrameInput = createBrowserFocusedFrameInput({ sendDebuggerCommand, logger });
 
   const frameInspector = createBrowserFrameInspector({
     sendDebuggerCommand,
@@ -8898,7 +9057,53 @@ function tabStatus(tab: BrowserTabState): BuiltInBrowserTab {
       ? { startedAt: tab.recording.startedAt, fps: tab.recording.fps }
       : null,
     handoff: handoffSnapshot(tab.handoff),
+    pendingHttpAuth: pendingHttpAuthFor(tab),
   };
+}
+
+/** A remote viewer's key names (Electron's) as the agent key names CDP events are built from. */
+const REMOTE_KEY_TO_AGENT_KEY: Record<string, string> = {
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+};
+
+/** CDP key events for a remote viewer's key; null for a key CDP has no name for (it goes the native way only). */
+function remoteKeyEvents(key: string): ReturnType<typeof keyEventsForAgentInput> | null {
+  try {
+    return keyEventsForAgentInput(REMOTE_KEY_TO_AGENT_KEY[key] ?? key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Each tab page's HTTP sign-ins, by its `WebContents`: set when the page is
+ * configured, before its tab state exists, and gone with the page.
+ */
+const HTTP_AUTH_BY_WEB_CONTENTS = new WeakMap<WebContents, BuiltInBrowserHttpAuthController>();
+
+function pendingHttpAuthFor(tab: BrowserTabState): BuiltInBrowserHttpAuthChallenge | null {
+  if (tab.webContents.isDestroyed()) return null;
+  const pending = HTTP_AUTH_BY_WEB_CONTENTS.get(tab.webContents)?.pending() ?? null;
+  return pending ? { ...pending } : null;
+}
+
+/**
+ * What an agent is told when a page it drives stops on an HTTP sign-in. Only
+ * a person answers one; the agent asks them, or moves the tab on, which
+ * cancels it.
+ */
+function httpAuthAgentMessage(challenge: BuiltInBrowserHttpAuthChallenge): string {
+  const target = challenge.isProxy
+    ? `The proxy ${challenge.host}:${challenge.port}`
+    : (challenge.origin ?? `${challenge.host}:${challenge.port}`);
+  const realm = challenge.realm ? ` (realm "${challenge.realm}")` : "";
+  return `${target}${realm} asks for an HTTP sign-in (${challenge.scheme}), and the page waits on it. `
+    + `Only a person can sign in: ask the user to sign in on this tab in the ${BRAND.NAME} browser, `
+    + "on this computer or from another device that watches the tab. "
+    + "To cancel the sign-in, open another page or go back in this tab.";
 }
 
 /** Strip the runtime-only timer/waiter fields before the state crosses a wire. */

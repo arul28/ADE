@@ -206,6 +206,7 @@ import {
   STALE_RUNNING_SESSION_RESCAN_DELAY_MS,
 } from "./services/sessions/sessionService";
 import { createLateBoundSettle, createSettleWiring } from "./services/sessions/settleWiring";
+import { configureAppChromeUserAgentFallback } from "./services/builtInBrowser/builtInBrowserChromeIdentity";
 import { createSessionDeltaService } from "./services/sessions/sessionDeltaService";
 import { terminalShellPreferenceStoreFor } from "./services/pty/terminalShells";
 import { createSupervisedPtyLoader } from "./services/pty/supervisedPtyHost";
@@ -261,11 +262,15 @@ import {
   mergePathEntries,
   onShellPathRefreshed,
   primeShellPathCache,
+  applyShellConfigEnv,
+  readCachedShellConfigEnv,
   readSavedShellPaths,
   saveShellPaths,
   setPathEnvValue,
   SHELL_PATH_CACHE_FILE,
+  type ShellConfigEnv,
 } from "./services/ai/cliExecutableResolver";
+import { applyOsSpellCheckerLanguages } from "./services/window/spellCheckerLanguages";
 import { disposeAllCursorSdkConnections } from "./services/chat/cursorSdkPool";
 import { recoverCursorSdkWorkerOrphans } from "./services/chat/cursorSdkWorkerOrphans";
 import { createChatRuntimeBudget } from "./services/chat/chatRuntimeBudget";
@@ -859,6 +864,7 @@ function fixElectronShellPath(): void {
   const cacheFile = path.join(app.getPath("userData"), SHELL_PATH_CACHE_FILE);
   primeShellPathCache(readSavedShellPaths(cacheFile));
   const launchEnv = { ...process.env };
+  const appliedShellConfigEnv: ShellConfigEnv = {};
   const apply = (): void => {
     const nextPath = augmentProcessPathWithShellAndKnownCliDirs({
       env: launchEnv,
@@ -871,6 +877,14 @@ function fixElectronShellPath(): void {
       // stale `Path` behind that later readers pick up instead).
       setPathEnvValue(process.env, nextPath);
     }
+    // GH_CONFIG_DIR and friends from the same shell answers (no extra spawn).
+    // A value the launch env set always wins.
+    applyShellConfigEnv({
+      target: process.env,
+      launchEnv,
+      shellEnv: readCachedShellConfigEnv({ env: launchEnv, includeInteractiveShell: true }),
+      applied: appliedShellConfigEnv,
+    });
   };
   apply();
   saveShellPaths(cacheFile);
@@ -2027,6 +2041,18 @@ app.whenReady().then(async () => {
   // that need the key wait for the answer.
   startSecureStorageCheck(safeStorage);
   markMainBoot("appReadyMs");
+  // Off macOS, spellcheck in the OS languages instead of Electron's en-US default.
+  applyOsSpellCheckerLanguages(session.defaultSession);
+  // Web workers read only the app-wide fallback UA, so browser tabs' workers
+  // need Chrome's identity there; the app window's session keeps its native UA.
+  // Before any window or browser session exists. See builtInBrowserChromeIdentity.ts.
+  try {
+    configureAppChromeUserAgentFallback(app, session.defaultSession);
+  } catch (error) {
+    logMachineEvent("warn", "built_in_browser.chrome_ua_fallback_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   // Perf run init — must come first so subsequent IPC + sampler hooks can see the active run.
   const perfRun = initPerfRunFromEnv();
   if (perfRun) {

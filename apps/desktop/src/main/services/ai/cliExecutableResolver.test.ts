@@ -3,10 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyShellConfigEnv,
   augmentPathWithKnownCliDirs,
   augmentProcessPathWithShellAndKnownCliDirs,
   getPathEnvValue,
   onShellPathRefreshed,
+  primeShellPathCache,
+  readCachedShellConfigEnv,
+  readSavedShellPaths,
+  saveShellPaths,
   refreshWindowsPersistedPathDirs,
   resolveExecutableCandidatesFromKnownLocations,
   resolveExecutableFromKnownLocations,
@@ -265,6 +270,83 @@ describe("cliExecutableResolver", () => {
     // The next call's env carries the PATH the last one produced; it must not re-probe the shell.
     augmentProcessPathWithShellAndKnownCliDirs({ env: { ...env, PATH: first } });
     expect(spawns()).toBe(spawnsAfterFirst);
+  });
+
+  it.skipIf(process.platform === "win32")("reads the source-control config dirs in the same shell probe as PATH", () => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cli-shell-config-env-"));
+    const spawnLog = path.join(tempRoot, "spawns.log");
+    const fakeShell = path.join(tempRoot, "fake-shell");
+    // The login profile sets all three (GLab empty); the interactive rc overrides GH.
+    fs.writeFileSync(
+      fakeShell,
+      `#!/bin/sh\necho spawn >> "${spawnLog}"\nexport GH_CONFIG_DIR="/login/gh dir" GLAB_CONFIG_DIR="" AZURE_CONFIG_DIR=/login/azure\n`
+        + `[ "$1" = "-ic" ] && export GH_CONFIG_DIR=/interactive/gh\nexec /bin/sh "$@"\n`,
+      "utf8",
+    );
+    fs.chmodSync(fakeShell, 0o755);
+    const env: NodeJS.ProcessEnv = { SHELL: fakeShell, HOME: tempRoot, PATH: `/usr/bin${currentPathDelimiter()}/bin` };
+
+    augmentProcessPathWithShellAndKnownCliDirs({ env, includeInteractiveShell: true, timeoutMs: 15_000 });
+    const spawns = fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).length;
+    expect(spawns).toBe(2);
+    expect(readCachedShellConfigEnv({ env })).toEqual({ GH_CONFIG_DIR: "/login/gh dir", AZURE_CONFIG_DIR: "/login/azure" });
+    expect(readCachedShellConfigEnv({ env, includeInteractiveShell: true })).toEqual({
+      GH_CONFIG_DIR: "/interactive/gh",
+      AZURE_CONFIG_DIR: "/login/azure",
+    });
+    // Reading them never spawns a shell.
+    expect(fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).length).toBe(spawns);
+
+    const cacheFile = path.join(tempRoot, "shell-path-cache.json");
+    saveShellPaths(cacheFile);
+    const saved = readSavedShellPaths(cacheFile).filter((entry) => entry.shell === fakeShell);
+    expect(saved.map((entry) => [entry.flag, entry.env])).toEqual(expect.arrayContaining([
+      ["-lc", { GH_CONFIG_DIR: "/login/gh dir", AZURE_CONFIG_DIR: "/login/azure" }],
+      ["-ic", { GH_CONFIG_DIR: "/interactive/gh", AZURE_CONFIG_DIR: "/login/azure" }],
+    ]));
+  });
+
+  it("reads shell PATH cache files from before config dirs were saved, and drops a malformed env only", () => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cli-shell-cache-compat-"));
+    const cacheFile = path.join(tempRoot, "shell-path-cache.json");
+    const shell = path.join(tempRoot, "zsh");
+    fs.writeFileSync(cacheFile, JSON.stringify([
+      { shell, flag: "-lc", home: tempRoot, value: "/old/bin" },
+      { shell, flag: "-ic", home: tempRoot, value: "/new/bin", env: { GH_CONFIG_DIR: 42, AZURE_CONFIG_DIR: "/az", EVIL: "/x" } },
+    ]), "utf8");
+
+    const entries = readSavedShellPaths(cacheFile);
+    expect(entries).toEqual([
+      { shell, flag: "-lc", home: tempRoot, value: "/old/bin" },
+      { shell, flag: "-ic", home: tempRoot, value: "/new/bin", env: { AZURE_CONFIG_DIR: "/az" } },
+    ]);
+    primeShellPathCache(entries);
+    setPlatform("linux");
+    expect(readCachedShellConfigEnv({ env: { SHELL: shell, HOME: tempRoot }, includeInteractiveShell: true }))
+      .toEqual({ AZURE_CONFIG_DIR: "/az" });
+    // Windows runs no POSIX shell probe, so it never takes these from a cache.
+    setPlatform("win32");
+    expect(readCachedShellConfigEnv({ env: { SHELL: shell, HOME: tempRoot }, includeInteractiveShell: true })).toEqual({});
+  });
+
+  it("applies shell config dirs unless the launch env set them, and takes back only its own", () => {
+    const target: NodeJS.ProcessEnv = { GH_CONFIG_DIR: "/launch/gh", GLAB_CONFIG_DIR: "" };
+    const launchEnv: NodeJS.ProcessEnv = { ...target };
+    const applied = {};
+
+    applyShellConfigEnv({
+      target,
+      launchEnv,
+      shellEnv: { GH_CONFIG_DIR: "/shell/gh", GLAB_CONFIG_DIR: "/shell/glab", AZURE_CONFIG_DIR: "/shell/az" },
+      applied,
+    });
+    // An explicit launch value wins; an empty one does not count as set.
+    expect(target).toEqual({ GH_CONFIG_DIR: "/launch/gh", GLAB_CONFIG_DIR: "/shell/glab", AZURE_CONFIG_DIR: "/shell/az" });
+
+    // The profile drops both; something else changed Azure's meanwhile and keeps it.
+    target.AZURE_CONFIG_DIR = "/someone/else";
+    applyShellConfigEnv({ target, launchEnv, shellEnv: {}, applied });
+    expect(target).toEqual({ GH_CONFIG_DIR: "/launch/gh", AZURE_CONFIG_DIR: "/someone/else" });
   });
 
   it("augments PATH with known CLI dirs on Windows", () => {
