@@ -598,8 +598,8 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   },
   machine_stats: {
     live: "all",
-    read: ["get"],
-    write: [],
+    read: ["get", "getMemoryPressure", "listMemoryHogs"],
+    write: ["stopProcessGroup"],
   },
   work_tools: {
     live: "all",

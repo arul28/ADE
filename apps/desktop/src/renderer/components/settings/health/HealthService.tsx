@@ -15,6 +15,7 @@ import {
 } from "../storage/storageView";
 import { CompareBars, MemoryBar } from "./healthCharts";
 import { useHealthData, type HealthData } from "./useHealthData";
+import { MachineMemoryPanel } from "../../machineStress/MachineStressHeaderButton";
 import "./health.css";
 import { BRAND } from "../../../../shared/brand";
 
@@ -37,24 +38,41 @@ export function ServiceStatusSection() {
  * holds in memory against the computer's memory, how loaded the computer is,
  * and Repair.
  *
- * Everything here is read over plain IPC, which only reaches this computer,
- * so another machine's page says so instead of showing this one's numbers.
+ * The service numbers are read over plain IPC, which only reaches this
+ * computer, so another machine's page says so instead of showing this one's.
+ * Memory (pressure, the biggest users, Close) is a runtime action read
+ * through the page's pin, so it shows for every machine.
  */
 export function HealthService({ data }: { data: HealthData }) {
-  const { isThisMachine, machineName } = useSettingsMachineScope();
+  const { isThisMachine, machineName, pin, target } = useSettingsMachineScope();
   const { loadDiagnostics } = data;
   const repair = useBrainRepair(() => void loadDiagnostics());
   const [refreshing, setRefreshing] = React.useState(false);
   const responsiveness = useWindowResponsiveness();
 
+  // With no route to the machine (no target), an unpinned call would reach the tab's machine instead.
+  const memorySection = target ? (
+    <ModernSection
+      group="Background service"
+      anchor="memory"
+      title="Memory"
+      hint={`What uses memory on ${machineName}. ${BRAND.NAME} never closes an app on its own.`}
+    >
+      <MachineMemoryPanel pin={pin} machineName={machineName} />
+    </ModernSection>
+  ) : null;
+
   if (!isThisMachine) {
     return (
-      <ModernSection group="Background service" anchor="diagnostics" title="Service status" hint={`On ${machineName}.`}>
-        <div className="ade-modern-note">
-          <Desktop size={14} />
-          <span>Only on this computer. Open Settings on {machineName} to see its background service.</span>
-        </div>
-      </ModernSection>
+      <div className="ade-modern-sections">
+        <ModernSection group="Background service" anchor="diagnostics" title="Service status" hint={`On ${machineName}.`}>
+          <div className="ade-modern-note">
+            <Desktop size={14} />
+            <span>Only on this computer. Open Settings on {machineName} to see its background service.</span>
+          </div>
+        </ModernSection>
+        {memorySection}
+      </div>
     );
   }
 
@@ -165,6 +183,8 @@ export function HealthService({ data }: { data: HealthData }) {
           </div>
         </div>
       </ModernSection>
+
+      {memorySection}
 
       {repair.available ? (
         <ModernSection group="Background service" title="Repair" hint={`When chats won't start or ${BRAND.NAME} can't reach its service.`}>

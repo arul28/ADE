@@ -7,7 +7,8 @@
  */
 
 import { registryMcpSupport, type CallerMcpServers } from "../../../shared/callerMcpServers";
-import { mcpRegistryToCallerServers } from "../../../shared/mcpRegistry";
+import { BRAND } from "../../../shared/brand";
+import { mcpRegistryToCallerServers, type McpRegistryWithheld } from "../../../shared/mcpRegistry";
 import type { AgentChatProvider } from "../../../shared/types/chat";
 import { readCachedMcpRegistry } from "../mcp/mcpRegistryCache";
 
@@ -18,11 +19,15 @@ export type McpRegistryLaunch = {
   missing: string[];
   /** Servers left out because this provider has no client for their transport. */
   unsupported: string[];
-  /** Servers whose browser sign-in has run out: they start signed out. */
-  signInExpired: string[];
+  /**
+   * Servers held back because they want a browser sign-in this account does
+   * not have (or that ran out): never handed over bare, since some agent CLIs
+   * open a browser tab on every 401.
+   */
+  withheld: McpRegistryWithheld[];
 };
 
-const NONE: McpRegistryLaunch = { servers: null, missing: [], unsupported: [], signInExpired: [] };
+const NONE: McpRegistryLaunch = { servers: null, missing: [], unsupported: [], withheld: [] };
 
 export function resolveMcpRegistryForLaunch(args: {
   adeHome: string;
@@ -42,7 +47,7 @@ export function resolveMcpRegistryForLaunch(args: {
   const unsupported = all.filter((server) => blockedTransports.includes(server.transport)).map((server) => server.name);
   const deliverable = all.filter((server) => !blockedTransports.includes(server.transport));
   const resolved = mcpRegistryToCallerServers(deliverable, off, args.readSecret);
-  return { servers: resolved.servers, missing: resolved.missing, unsupported, signInExpired: resolved.signInExpired };
+  return { servers: resolved.servers, missing: resolved.missing, unsupported, withheld: resolved.withheld };
 }
 
 /**
@@ -57,8 +62,8 @@ export function mcpRegistryLaunchNotices(registry: McpRegistryLaunch): string[] 
     ...(registry.unsupported.length
       ? [`This provider cannot connect to these MCP servers, so they were left out: ${registry.unsupported.join(", ")}.`]
       : []),
-    ...(registry.signInExpired.length
-      ? [`The sign-in for these MCP servers has run out, so they started signed out (sign in again in Settings > Integrations > MCP servers): ${registry.signInExpired.join(", ")}.`]
+    ...(registry.withheld.length
+      ? [`${BRAND.NAME} held these MCP servers back from this chat until you sign in to them (Settings > Integrations > MCP servers): ${registry.withheld.map((entry) => entry.reason === "sign_in_expired" ? `${entry.server} (sign-in ran out)` : entry.server).join(", ")}.`]
       : []),
   ];
 }

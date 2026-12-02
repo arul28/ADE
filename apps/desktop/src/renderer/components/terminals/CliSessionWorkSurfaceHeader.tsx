@@ -6,6 +6,7 @@ import { openLaneInLanesTabPath } from "../../lib/laneNavigation";
 import { shouldShowClaudeCacheTtl } from "../../lib/claudeCacheTtl";
 import { formatToolTypeLabel, primarySessionLabel, sessionGoalTitle, truncateSessionLabel } from "../../lib/sessions";
 import { SessionCloudLaneButton } from "../cloudLane/CloudLaneHeaderButton";
+import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
 import { getLaneAccent } from "../lanes/laneColorPalette";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
@@ -309,6 +310,11 @@ export function CliSessionWorkSurfaceHeader({
           {leadingTrailingAction}
           <ClaudeLoginHeaderAction session={session} runtimePin={runtimePin} />
           <SessionCloudLaneButton session={session} runtimePin={runtimePin} />
+          {/* The session's machine short of memory; nothing while it is healthy. */}
+          <MachineStressHeaderButton
+            pin={runtimePin}
+            machineName={runtimePin?.kind === "remote" ? runtimePin.runtimeName : null}
+          />
           <CliSurfaceTrailingActions
             session={session}
             stopping={stopping}

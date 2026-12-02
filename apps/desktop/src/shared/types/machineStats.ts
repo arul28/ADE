@@ -71,3 +71,92 @@ export function isMachinePlacementRecord(value: unknown): value is MachinePlacem
     && isMachinePlacementPreference((value as { preference?: unknown }).preference)
     && typeof (value as { updatedAt?: unknown }).updatedAt === "string";
 }
+
+/* ---------- memory stress (`machine_stats.getMemoryPressure`, `listMemoryHogs`, `stopProcessGroup`) ---------- */
+
+export type MachineMemoryStressLevel = "ok" | "warn" | "critical";
+
+/**
+ * What made the level: `commit` (Windows' commit charge near its limit),
+ * `available` (little RAM left), `os` (the OS's own pressure verdict),
+ * `swap` (swap nearly full, or heavy on a Mac with little left).
+ */
+export type MachineMemoryStressReason = "commit" | "available" | "os" | "swap";
+
+/**
+ * How short of memory one machine is, as its own brain reads it
+ * (`main/services/machineStats/memoryPressure.ts`). A reading that could not
+ * be taken is null, never zero.
+ */
+export type MachineMemoryPressure = {
+  at: number;
+  platform: NodeJS.Platform;
+  level: MachineMemoryStressLevel;
+  reasons: MachineMemoryStressReason[];
+  totalBytes: number;
+  availableBytes: number | null;
+  /** Windows only. */
+  commitUsedBytes: number | null;
+  commitLimitBytes: number | null;
+  swapUsedBytes: number | null;
+  swapTotalBytes: number | null;
+  /** The OS's own verdict where it has one (macOS; Linux PSI). */
+  osPressure: "normal" | "warn" | "critical" | null;
+};
+
+/**
+ * `user_app`: an app the person runs (a browser, a chat app); `dev_tool`: a
+ * developer tool (Node.js, an editor, Docker); `daex`: DAEX itself and the
+ * chats and terminals it runs; `system`: the OS, security software and
+ * anything another user owns.
+ */
+export type MemoryHogCategory = "user_app" | "dev_tool" | "daex" | "system";
+
+/**
+ * One app's processes on a machine, summed. Process names leave the machine
+ * only in this answer, to the machine's owner over `machine_stats.*`: never
+ * in logs, Sentry or analytics.
+ */
+export type MemoryHogGroup = {
+  /** Stable for the same app on the same machine; what `stopProcessGroup` takes. */
+  groupKey: string;
+  displayName: string;
+  processCount: number;
+  /** Resident memory (working set on Windows), bytes. */
+  memoryBytes: number;
+  /** Windows: the private commit, bytes. Null elsewhere. */
+  commitBytes: number | null;
+  category: MemoryHogCategory;
+  /** Whether Close is offered. The brain checks again on every stop. */
+  canStop: boolean;
+  /** Why not, in a sentence for the person. Null when `canStop`. */
+  cannotStopReason: string | null;
+};
+
+export type MachineMemoryHogs = {
+  at: number;
+  platform: NodeJS.Platform;
+  /** The biggest groups first, at most `limit` (default 6). */
+  groups: MemoryHogGroup[];
+};
+
+export type StopProcessGroupArgs = {
+  groupKey: string;
+  /** Kill instead of asking to quit. Only after the person confirms Force close. */
+  force?: boolean;
+};
+
+export type StopProcessGroupResult = {
+  groupKey: string;
+  displayName: string;
+  force: boolean;
+  /** The group was no longer running when the stop came. */
+  notFound: boolean;
+  stoppedCount: number;
+  remainingCount: number;
+  stillRunning: boolean;
+  /** The memory of the processes that exited, bytes. */
+  freedBytesEstimate: number;
+  memoryBefore: MachineMemoryPressure | null;
+  memoryAfter: MachineMemoryPressure | null;
+};

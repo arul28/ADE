@@ -1412,6 +1412,33 @@ describe("RemoteConnectionPool", () => {
     expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(2);
   });
 
+  // A cloud computer dialed while it slept: the wake must not wait out that dial's backoff.
+  it("ends a timed dial backoff when the machine wakes, but keeps a stop only the person can fix", async () => {
+    bootstrapRemoteRuntimeMock.mockRejectedValueOnce(
+      new Error("kex_exchange_identification: read: Connection reset by peer"),
+    );
+    const pool = new RemoteConnectionPool({} as RemoteTargetRegistry, "1.0.0");
+    await expect(pool.connect(target, { initiatedBy: "background" })).rejects.toThrow(/kex_exchange_identification/i);
+    await expect(pool.connect(target, { initiatedBy: "background" })).rejects.toThrow(/Retrying in \d+s/i);
+    pool.clearRetryConnectFailure(target.id);
+    bootstrapRemoteRuntimeMock.mockResolvedValueOnce({
+      client: createClient(),
+      ssh: createSsh(),
+      result: connectResult("1.0.1"),
+    });
+    await expect(pool.connect(target, { initiatedBy: "background" })).resolves.toMatchObject({ version: "1.0.1" });
+
+    bootstrapRemoteRuntimeMock.mockRejectedValueOnce(
+      new RemoteRuntimeConnectError({ kind: "ssh_auth", message: "refused (ssh_auth)" }),
+    );
+    const stopped = new RemoteConnectionPool({} as RemoteTargetRegistry, "1.0.0");
+    await expect(stopped.connect(target, { initiatedBy: "background" })).rejects.toThrow(/refused \(ssh_auth\)/);
+    stopped.clearRetryConnectFailure(target.id);
+    expect(stopped.needsUserAction(target.id)).toBe(true);
+    await expect(stopped.connect(target, { initiatedBy: "background" })).rejects.toThrow(/failed recently/);
+    expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["ssh_auth", "host_key"] as const)(
     "stops dialing an SSH machine after a %s refusal until Try again or an edit",
     async (kind) => {

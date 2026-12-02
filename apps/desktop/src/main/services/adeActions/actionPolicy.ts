@@ -400,6 +400,9 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   android_emulator: ANDROID_PERSON_ONLY_ACTIONS,
   // Another machine's chat owns each copy; only a person deletes one for it.
   remote_work: ["list", "delete"],
+  // Closing an app on a machine is the person's call, made after a confirm;
+  // no agent or automation closes the person's apps.
+  machine_stats: ["stopProcessGroup"],
   // Which sign-ins ADE Cloud uses, removing one from the account, and the one OS keyring read on the person's desktop (P5).
   provider_logins: [...PROVIDER_LOGIN_ACCOUNT_WRITES, "allowKeychain", "allowGitHubCli"],
   // What the person chose to stop seeing in Settings. An agent that hid a
@@ -1550,8 +1553,9 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   // Work copies here for chats on other machines (`ade shell start --machine`).
   // Listed in Settings › Machines; a chat deletes its own with `ade shell clean`.
   remote_work: ["list", "delete"],
-  // This machine's load and capabilities (Settings › Machines, "Least loaded").
-  machine_stats: ["get"],
+  // This machine's load and capabilities (Settings › Machines, "Least loaded"),
+  // its memory stress, the biggest memory users, and Close for one of them.
+  machine_stats: ["get", "getMemoryPressure", "listMemoryHogs", "stopProcessGroup"],
   // Read-only for everyone except the desktop that owns the pane:
   // `setActiveTool` is how a desktop renderer publishes which tool it has open
   // so phones and the hosted web client can mirror it. `show` is an agent

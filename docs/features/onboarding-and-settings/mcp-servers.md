@@ -142,7 +142,14 @@ The sign-in always runs in this desktop's main process (the browser and the
 redirect listener must share a computer), even when the tab is bound to another
 machine; the vault makes every computer signed in. At launch
 `mcpRegistryToCallerServers` adds `Authorization: Bearer <token>` unless the
-person set that header. Tokens with a refresh token renew under 15 minutes left,
+person set that header. When a server needs browser sign-in (detected via a
+`401` probe or a runtime auth request such as Copilot's `onMcpAuthRequest` and
+recorded account-wide in `mcp/<server>/oauth/required` keyed to its URL) or its
+stored token has expired without renewal and no hand-set header is present,
+DAEX withholds that server from launched chats and tracked CLIs across all
+providers instead of passing an unauthenticated URL that can trigger surprise
+browser tabs. Settings shows a **Sign in required** badge and new chats note
+the withheld server names until the person signs in once. Tokens with a refresh token renew under 15 minutes left,
 every five minutes while the desktop runs, one renewal per server at a time
 (rotating refresh tokens break on reuse). Discovery refuses metadata for another
 resource, requires HTTPS (except loopback) and never follows redirects.

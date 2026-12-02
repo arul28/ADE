@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getChatLaunchEntry } from "../../state/chatLaunchStore";
 import { isChatLaunchPending } from "../../../shared/chatLaunch";
 import { cancelChatLaunch } from "../chat/launch/chatLaunchActions";
+import { clearAgentChatSessionViewCacheForSessions } from "../chat/AgentChatPane";
+import { releaseRetainedChatSession } from "../chat/chatSessionRetention";
 import { LaneShareGuestView } from "../laneShare/guest/LaneShareGuestView";
 import { clearLaneShareWorkSelection, selectLaneShareInWork, useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import { Trash } from "@phosphor-icons/react";
@@ -962,6 +964,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
           if (pin) {
             cancelCrossMachineOptimisticChatSession(pin, session.id);
           }
+          clearAgentChatSessionViewCacheForSessions([session.id]);
+          releaseRetainedChatSession(session.id);
           work.removeSessionFromList(session.id);
           work.closeTab(session.id);
           setContextMenu((current) => (current?.session.id === session.id ? null : current));
@@ -1112,6 +1116,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       if (isChatToolType(session.toolType)) {
         await (window.ade.agentChat.delete({ sessionId: session.id }, requireChatPin(pin)));
         if (pin) cancelCrossMachineOptimisticChatSession(pin, session.id);
+        clearAgentChatSessionViewCacheForSessions([session.id]);
+        releaseRetainedChatSession(session.id);
         return;
       }
       if (isTrackedAgentCliSession(session)) {

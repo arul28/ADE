@@ -58,7 +58,13 @@ import type {
   PasswordsProject,
   PasswordsStatus,
 } from "../shared/types/passwords";
-import type { MachineStats } from "../shared/types/machineStats";
+import type {
+  MachineMemoryHogs,
+  MachineMemoryPressure,
+  MachineStats,
+  StopProcessGroupArgs,
+  StopProcessGroupResult,
+} from "../shared/types/machineStats";
 import type { NewLaneDefaults } from "../shared/laneStart";
 import type { UpdateTrack } from "../shared/updateTrack";
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
@@ -4513,6 +4519,12 @@ declare global {
       /** A machine's load and capabilities, read by its own brain (Settings › Machines, "Least loaded"). */
       machineStats?: {
         get: (pin?: OpenProjectBinding | null) => Promise<MachineStats | null>;
+        /** How short of memory the machine is; null without a runtime. */
+        getMemoryPressure?: (pin?: OpenProjectBinding | null) => Promise<MachineMemoryPressure | null>;
+        /** The biggest memory users by app. Process names stay between the machine and its owner. */
+        listMemoryHogs?: (args?: { limit?: number }, pin?: OpenProjectBinding | null) => Promise<MachineMemoryHogs>;
+        /** Closes one app (person-only; confirm first). The brain re-checks the group. */
+        stopProcessGroup?: (args: StopProcessGroupArgs, pin?: OpenProjectBinding | null) => Promise<StopProcessGroupResult>;
       };
       terminal: {
         list: (

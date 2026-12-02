@@ -11,6 +11,7 @@ import {
 import { createMcpRegistryService, type McpRegistryVault } from "./mcpRegistryService";
 import {
   mcpOAuthVaultKey,
+  mcpOAuthRequiredVaultKey,
   mcpRegistryToCallerServers,
   mcpSecretVaultKey,
   type McpOAuthToken,
@@ -328,27 +329,40 @@ describe("MCP OAuth sign-in", () => {
 });
 
 describe("MCP launch authorization headers", () => {
+  const URL_NOW = "https://mcp.example/mcp";
+  const expiredToken = tokenFor(URL_NOW, { expiresAt: "2000-01-01T00:00:00.000Z" });
   it.each([
-    ["valid sign-in", "Docs", "https://mcp.example/mcp", tokenFor("https://mcp.example/mcp"), {}, "Bearer launch-secret", []],
-    ["user authorization wins case-insensitively", "Docs", "https://mcp.example/mcp", tokenFor("https://mcp.example/mcp"), { aUtHoRiZaTiOn: "Basic user-value" }, "Basic user-value", []],
-    ["different URL", "Docs", "https://mcp.example/changed", tokenFor("https://mcp.example/old"), {}, undefined, []],
-    ["expired sign-in", "Docs", "https://mcp.example/mcp", tokenFor("https://mcp.example/mcp", { expiresAt: "2000-01-01T00:00:00.000Z" }), {}, undefined, ["Docs"]],
-    ["stdio server", "Tool", undefined, tokenFor("https://mcp.example/mcp"), {}, undefined, []],
-  ] as const)("hands off the right credentials for %s", (_label, name, url, token, configuredHeaders, authorization, expired) => {
+    ["valid sign-in", "Docs", URL_NOW, tokenFor(URL_NOW), null, {}, "Bearer launch-secret", []],
+    ["user authorization wins case-insensitively", "Docs", URL_NOW, tokenFor(URL_NOW), null, { aUtHoRiZaTiOn: "Basic user-value" }, "Basic user-value", []],
+    ["different URL", "Docs", "https://mcp.example/changed", tokenFor("https://mcp.example/old"), null, {}, undefined, []],
+    ["open server, no sign-in", "Docs", URL_NOW, null, null, {}, undefined, []],
+    // Withheld: a bare URL makes some agent CLIs open a browser tab on every 401.
+    ["expired sign-in", "Docs", URL_NOW, expiredToken, null, {}, undefined, [{ server: "Docs", reason: "sign_in_expired" }]],
+    ["sign-in required, none held", "Docs", URL_NOW, null, URL_NOW, {}, undefined, [{ server: "Docs", reason: "needs_sign_in" }]],
+    ["sign-in required, signed in", "Docs", URL_NOW, tokenFor(URL_NOW), URL_NOW, {}, "Bearer launch-secret", []],
+    ["sign-in required for an old URL", "Docs", URL_NOW, null, "https://mcp.example/old", {}, undefined, []],
+    ["sign-in required, but a hand-set header is held", "Docs", URL_NOW, expiredToken, URL_NOW, { aUtHoRiZaTiOn: "Bearer key" }, "Bearer key", []],
+    ["stdio server", "Tool", undefined, tokenFor(URL_NOW), URL_NOW, {}, undefined, []],
+  ] as const)("hands off the right credentials for %s", (_label, name, url, token, requiredFor, configuredHeaders, authorization, withheld) => {
     const server = serverConfig(name, url ?? "", {
       transport: url ? "http" : "stdio",
       command: url ? undefined : "tool",
       headerNames: Object.keys(configuredHeaders),
     });
     const result = mcpRegistryToCallerServers([server], { machine: [], project: [] }, (key) => {
-      if (key === mcpOAuthVaultKey(name)) return JSON.stringify(token);
+      if (key === mcpOAuthVaultKey(name)) return token ? JSON.stringify(token) : null;
+      if (key === mcpOAuthRequiredVaultKey(name)) return requiredFor;
       if (key === mcpSecretVaultKey(name, "header", "aUtHoRiZaTiOn")) return (configuredHeaders as { aUtHoRiZaTiOn?: string }).aUtHoRiZaTiOn ?? null;
       return null;
     });
     const config = result.servers?.[name];
+    expect(result.withheld).toEqual(withheld);
+    if (withheld.length) {
+      expect(config).toBeUndefined();
+      return;
+    }
     expect(config?.type).toBe(url ? "http" : "stdio");
     expect(config && "headers" in config ? config.headers?.Authorization ?? config.headers?.aUtHoRiZaTiOn : undefined).toBe(authorization);
-    expect(result.signInExpired).toEqual(expired);
   });
 });
 
@@ -380,6 +394,22 @@ describe("MCP registry OAuth service", () => {
     expect(vault.values.has(key)).toBe(false);
     await service.signIn(docs);
     expect((await service.signOut("Docs")).ok).toBe(true);
+    expect(vault.values.has(key)).toBe(false);
+    service.dispose();
+  });
+
+  it("marks a server that asks for a sign-in so launches hold it back, keeps the mark on edit, and clears it once the server stops asking", async () => {
+    const asking = await fakeServer();
+    const open = await fakeServer({ probeStatus: 200 });
+    const vault = memoryVault();
+    const service = createMcpRegistryService({ vault, adeHome: "/tmp/ade-mcp-oauth-test", commandExists: () => true });
+    const key = mcpOAuthRequiredVaultKey("Docs");
+    await service.check([serverConfig("Docs", asking.mcpUrl)]);
+    expect(vault.values.get(key)).toBe(asking.mcpUrl);
+    expect((await service.pruneSecrets("Docs", serverConfig("Docs", asking.mcpUrl))).ok).toBe(true);
+    expect(vault.values.get(key)).toBe(asking.mcpUrl);
+    const reopened = await service.check([serverConfig("Docs", open.mcpUrl)]);
+    expect(reopened.ok && reopened.value.signIns).toEqual([]);
     expect(vault.values.has(key)).toBe(false);
     service.dispose();
   });
@@ -496,6 +526,15 @@ describe("MCP sign-in renewal across machines", () => {
   }));
 
   afterEach(() => { vi.useRealTimers(); });
+
+  it("marks a registry server a provider's runtime met a sign-in challenge for, when the account has no sign-in", async () => {
+    const vault = sharedVault(() => Date.now());
+    const resolve = await machine("device-a", vault, (() => { throw new Error("no network"); }) as unknown as typeof fetch);
+    const result = await resolve(URL_);
+    expect(result).toMatchObject({ registryConfigured: true, serverName: "Docs" });
+    expect(result.accessToken).toBeUndefined();
+    expect(vault.rows.get(mcpOAuthRequiredVaultKey("Docs"))?.value).toBe(URL_);
+  });
 
   it("lets only the owner renew, and the other machine reads what the owner published", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-11-03T12:00:00Z") });

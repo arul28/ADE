@@ -1454,6 +1454,96 @@ describe("cloud idle sleep freeze", () => {
     }
   });
 
+  // The server sleeps the computer before its yes arrives: the ask's connection
+  // is dead and stays open until its 3-minute timeout. Waiting for it kept the
+  // relay link closed (no live updates on any device) and the checks stopped
+  // for minutes after every wake.
+  it.each([
+    ["a wake half an hour after the sleep (the wall clock ran ahead)", 30 * minute, "wall", 2_000],
+    ["a wake half an hour after a pause that both clocks counted", 30 * minute, "both", 2_000],
+    ["a wake 34 s after the sleep", 34_000, "wall", 26_000],
+  ] as const)("lifts the freeze at %s with the ask still open, once the server reads it running, and stops waiting on the ask", async (_name, asleepMs, clocks, liftWithinMs) => {
+    let state: "running" | "sleeping" = "sleeping";
+    const asks: Array<{ reject: (error: Error) => void }> = [];
+    const computer = idleComputer({
+      readSleepState: async () => state,
+      // The first ask's answer is lost to the sleep; a later one is answered.
+      ask: () => (asks.length > 0 ? Promise.resolve() : new Promise<void>((_resolve, reject) => { asks.push({ reject }); })),
+    });
+    try {
+      const idleStep = computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      if (clocks === "both") computer.pauseFor(asleepMs);
+      else computer.sleepFor(asleepMs);
+      state = "running";
+      await computer.passAwake(liftWithinMs);
+      expect(computer.holds()).toBe(false);
+      expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
+      // The check no longer waits on the dead ask: the next check runs.
+      await idleStep;
+      const looks = computer.looks();
+      await computer.keepAwake.tick();
+      expect(computer.looks()).toBe(looks + 1);
+      // The dead ask times out later: no second wake, no failed sleep, no second resume.
+      asks[0]!.reject(new Error("The operation was aborted due to timeout"));
+      await computer.passAwake(1_000);
+      expect(computer.steps().filter((step) => step.startsWith("woke"))).toHaveLength(1);
+      expect(computer.steps().filter((step) => step.startsWith("relay resume"))).toHaveLength(1);
+      expect(computer.events).not.toContain("cloud.idle_sleep_failed");
+      // Idle again for three minutes: the next sleep is asked for as usual.
+      for (let i = 0; i < 5 && computer.steps().filter((step) => step.startsWith("ask")).length < 2; i += 1) {
+        await computer.passAwake(minute);
+        await computer.keepAwake.tick();
+      }
+      expect(computer.steps().filter((step) => step.startsWith("ask"))).toEqual(["ask frozen=true", "ask frozen=true"]);
+      expect(computer.holds()).toBe(true);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it("with the ask still open, asks the server again while it reads the wake as a sleep still coming", async () => {
+    let state: "running" | "sleeping" = "sleeping";
+    const computer = idleComputer({
+      readSleepState: async () => state,
+      ask: () => new Promise<void>(() => {}),
+    });
+    try {
+      void computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      computer.sleepFor(30 * minute);
+      // The provider reads the wake late: the first read says the sleep is still coming.
+      await computer.passAwake(4_000);
+      expect(computer.steps().filter((step) => step === "server read")).toHaveLength(1);
+      expect(computer.holds()).toBe(true);
+      state = "running";
+      await computer.passAwake(32_000);
+      expect(computer.holds()).toBe(false);
+      expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it("on a Mac, never asks the server about a drift while the ask is open: its idle stop ends the brain", async () => {
+    const computer = idleComputer({
+      instanceId: MAC,
+      readSleepState: async () => "running",
+      ask: () => new Promise<void>(() => {}),
+    });
+    try {
+      void computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      computer.sleepFor(5 * minute);
+      await computer.passAwake(40_000);
+      expect(computer.steps()).not.toContain("server read");
+      expect(computer.steps().some((step) => step.startsWith("relay resume"))).toBe(false);
+      expect(computer.holds()).toBe(true);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
   it.each([
     ["a drift", "wall"],
     // A stall's time is not time awake: it does not count toward the settle.

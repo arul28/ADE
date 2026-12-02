@@ -32458,7 +32458,7 @@ async function runServe(
         requestIdleSleep: async (instanceId, extras) => {
           const client = await (await getCloudBrainAccess()).client();
           if (!client) throw new Error(`no ${BRAND.CLOUD_NAME} access`);
-          await client.requestIdleSleep(instanceId, { backupReportId: extras?.backupReportId ?? null });
+          await client.requestIdleSleep(instanceId, { backupReportId: extras?.backupReportId ?? null, signal: extras?.signal });
         },
         // Past the freeze's limit after the server's yes: the sleep failed only when the
         // server reads this computer running again. A Mac reads "stopped" from the 200 on,

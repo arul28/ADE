@@ -247,6 +247,19 @@ export function mcpOAuthVaultKey(serverName: string): string {
   return `mcp/${serverName}/oauth/token`;
 }
 
+/**
+ * Where the account remembers that a server wants a browser sign-in: one vault
+ * item holding the server URL it was seen for. Written when a probe or a
+ * provider's runtime meets the server's sign-in challenge (HTTP 401), so every
+ * launch on every computer can hold that server back until it is signed in,
+ * instead of handing a bare URL to an agent CLI that opens a browser tab on
+ * each 401. Not a secret, but it sits under the server's vault prefix so it
+ * goes with the server. A server whose URL changed is unknown again.
+ */
+export function mcpOAuthRequiredVaultKey(serverName: string): string {
+  return `mcp/${serverName}/oauth/required`;
+}
+
 /** A browser sign-in ADE did for a server, as the vault keeps it. */
 export type McpOAuthToken = {
   v: 1;
@@ -325,6 +338,31 @@ export function mcpRegistryState(
   return "on";
 }
 
+/** Why a registry server was held back from a launch. */
+export type McpRegistryWithheldReason = "needs_sign_in" | "sign_in_expired";
+export type McpRegistryWithheld = { server: string; reason: McpRegistryWithheldReason };
+
+/**
+ * Why an HTTP or SSE server must not be handed to an agent here, or null when
+ * it may be. A server is held back when it is known to want a browser sign-in
+ * (a stored sign-in for its URL, or the account's sign-in-required mark) and
+ * has no sign-in still in date. `headersHeld` says whether this machine holds
+ * any header value the user set for it: a hand-set header (an API key, a
+ * Bearer token) is the user's own way in and always wins.
+ */
+export function mcpRegistrySignInGap(
+  server: Pick<McpRegistryServer, "name" | "transport" | "url">,
+  secret: (vaultKey: string) => string | null,
+  headersHeld: boolean,
+  now: number = Date.now(),
+): McpRegistryWithheldReason | null {
+  if (server.transport === "stdio" || !server.url || headersHeld) return null;
+  const state = mcpOAuthTokenState(parseMcpOAuthToken(secret(mcpOAuthVaultKey(server.name))), server, now);
+  if (state === "valid") return null;
+  if (state === "expired") return "sign_in_expired";
+  return sameMcpServerUrl(secret(mcpOAuthRequiredVaultKey(server.name)), server.url) ? "needs_sign_in" : null;
+}
+
 /**
  * The registry as a provider adapter takes servers: the same shape an SDK
  * embedder injects, so every provider's existing conversion applies.
@@ -333,15 +371,21 @@ export function mcpRegistryState(
  * value. A server with a missing value is still returned, without that field:
  * a public server whose optional header was never filled in must keep working,
  * and `missing` names what was left out so the caller can say so.
+ *
+ * A server that wants a browser sign-in this account does not have (or whose
+ * sign-in ran out) is never returned, on any provider or surface: a bare URL
+ * makes some agent CLIs open a new browser tab on every 401. `withheld` names
+ * those, so the caller can say why.
  */
 export function mcpRegistryToCallerServers(
   servers: readonly McpRegistryServer[],
   off: { machine: readonly string[]; project: readonly string[] },
   secret: (vaultKey: string) => string | null,
-): { servers: CallerMcpServers | null; missing: string[]; signInExpired: string[] } {
+  now: number = Date.now(),
+): { servers: CallerMcpServers | null; missing: string[]; withheld: McpRegistryWithheld[] } {
   const out: Record<string, AgentChatMcpServerConfig> = {};
   const missing: string[] = [];
-  const signInExpired: string[] = [];
+  const withheld: McpRegistryWithheld[] = [];
   for (const server of servers) {
     if (mcpRegistryState(server, off) !== "on") continue;
     if (server.transport === "stdio") {
@@ -360,19 +404,24 @@ export function mcpRegistryToCallerServers(
       continue;
     }
     const headers: Record<string, string> = {};
+    const missingHere: string[] = [];
     for (const name of server.headerNames) {
       const value = secret(mcpSecretVaultKey(server.name, "header", name));
-      if (value == null) missing.push(`${server.name}: ${name}`);
+      if (value == null) missingHere.push(`${server.name}: ${name}`);
       else headers[name] = value;
     }
+    const gap = mcpRegistrySignInGap(server, secret, Object.keys(headers).length > 0, now);
+    if (gap) {
+      withheld.push({ server: server.name, reason: gap });
+      continue;
+    }
+    missing.push(...missingHere);
     // ADE's own browser sign-in, as the header every provider understands. A
     // header the user set by hand wins: it is the more deliberate choice.
     const signIn = parseMcpOAuthToken(secret(mcpOAuthVaultKey(server.name)));
-    const signInState = mcpOAuthTokenState(signIn, server);
-    if (signIn && signInState === "valid" && !Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) {
+    if (signIn && mcpOAuthTokenState(signIn, server, now) === "valid"
+      && !Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) {
       headers.Authorization = `Bearer ${signIn.accessToken}`;
-    } else if (signInState === "expired") {
-      signInExpired.push(server.name);
     }
     out[server.name] = {
       type: server.transport,
@@ -382,5 +431,5 @@ export function mcpRegistryToCallerServers(
   }
   // The embedder path's own validation is the last word on what a provider
   // can be handed (reserved names, URL shape, the server cap).
-  return { servers: Object.keys(out).length ? normalizeCallerMcpServers(out) : null, missing, signInExpired };
+  return { servers: Object.keys(out).length ? normalizeCallerMcpServers(out) : null, missing, withheld };
 }

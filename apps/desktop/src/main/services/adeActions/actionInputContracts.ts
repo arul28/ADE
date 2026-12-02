@@ -1304,6 +1304,35 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run budget.checkBudget --args-json '[\"project\",\"my-project\",\"any\"]' --json",
     },
   },
+  machine_stats: {
+    get: {
+      description: "Read this machine's load and capabilities: CPU, memory, disk, battery, running builds, signed-in CLIs, Xcode.",
+      input: "no input",
+      example: "daex actions run machine_stats.get --json",
+    },
+    getMemoryPressure: {
+      description:
+        "Read how short of memory this machine is: level ok | warn | critical, the reasons (commit, available, os, swap), "
+        + "and the numbers (RAM available, Windows commit charge and limit, swap). Shared 15 s cache per machine.",
+      input: "no input",
+      example: "daex actions run machine_stats.getMemoryPressure --json",
+    },
+    listMemoryHogs: {
+      description:
+        "List the apps using the most memory on this machine, by app (process count, memory, Windows commit), "
+        + "with whether the person may close each and why not. Names stay between the machine and its owner.",
+      input: "object { limit?: number } (1-20, default 6)",
+      example: "daex actions run machine_stats.listMemoryHogs --input-json '{\"limit\":6}' --json",
+    },
+    stopProcessGroup: {
+      description:
+        "Close one app's processes by its groupKey from listMemoryHogs: graceful first, force only when asked. "
+        + "Refuses the OS, security software, remote access, WSL, Docker, other users' processes and DAEX itself. "
+        + "Person-only: the desktop asks the person to confirm first; agents cannot call it.",
+      input: "object { groupKey: string, force?: boolean }",
+      example: "daex actions run machine_stats.stopProcessGroup --input-json '{\"groupKey\":\"user_app:chrome\"}' --json",
+    },
+  },
   project_config: {
     get: {
       description: "Read the project's DAEX configuration: shared config, local overrides, and the merged effective result.",

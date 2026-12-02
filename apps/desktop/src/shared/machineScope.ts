@@ -159,7 +159,7 @@ const MACHINE_SCOPE_ACTIONS: Readonly<Record<string, MachineScopeRule>> = {
   lane: { only: ["list"] },
   usage: { only: ["getAdeUsageStats", "getUsageSnapshot"] },
   chat: { only: ["listCodexPlugins", "listCodexHooks"] },
-  machine_stats: { only: ["get"] },
+  machine_stats: { only: ["get", "getMemoryPressure", "listMemoryHogs", "stopProcessGroup"] },
   keep_awake: { only: ["getSnapshot", "setLevel", "migrateLegacyPreference", "fixSystemSleep"] },
   android_emulator: { only: ANDROID_MACHINE_ACTIONS },
   passwords: { only: PASSWORDS_PAGE_ACTIONS },

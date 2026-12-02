@@ -355,9 +355,9 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       }
     },
 
-    async requestIdleSleep(id: string, options?: { backupReportId?: string | null }): Promise<string> {
+    async requestIdleSleep(id: string, options?: { backupReportId?: string | null; signal?: AbortSignal }): Promise<string> {
       const body = options?.backupReportId ? { backupReportId: options.backupReportId } : {};
-      return statusOf(await request("POST", instancePath(id, "idle"), { body, timeoutMs: LIFECYCLE_TIMEOUT_MS }), "sleeping");
+      return statusOf(await request("POST", instancePath(id, "idle"), { body, timeoutMs: LIFECYCLE_TIMEOUT_MS, signal: options?.signal }), "sleeping");
     },
 
     async startInstance(id: string, options?: CloudStartOptions): Promise<string> {

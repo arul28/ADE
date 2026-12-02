@@ -34,6 +34,7 @@ import { osLabel, platformWord, type MachineFacts } from "./machineFacts";
 import { useSettingsMachines } from "./settingsMachinesContext";
 import type { useThisComputerFacts } from "./useThisComputerFacts";
 import { MachineCapabilitiesArea, MachinePreferenceRow } from "./machineSeams";
+import { MachineMemoryPanel } from "../../machineStress/MachineStressHeaderButton";
 import { MachineWorkCopies } from "./MachineWorkCopies";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
@@ -182,6 +183,14 @@ export function MachineSettings({
       {/* How busy the machine is and what it can run, from its own brain,
           and the copies of other machines' work it holds. */}
       <MachineCapabilitiesArea pin={machineRowScope.pin} reach={machineReach || (reach && isThis)} isThisMachine={isThis} />
+      {machineReach || (reach && isThis) ? (
+        <section id="memory" className="ade-mx-group">
+          <h2 className="kit-eyebrow ade-mx-group-title">Memory</h2>
+          <div className="ade-mx-group-rows p-3">
+            <MachineMemoryPanel pin={machineRowScope.pin} machineName={name} />
+          </div>
+        </section>
+      ) : null}
       <MachineWorkCopies pin={scope.pin} reach={reach} isThisMachine={isThis} />
     </div>
   );
