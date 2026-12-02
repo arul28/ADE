@@ -7,7 +7,7 @@ import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
 import { registerQuickPrompt, type QuickPromptProjectTarget } from "./services/quickPrompt/registerQuickPrompt";
 import { QUICK_PROMPT_ROUTE_HASH } from "../shared/quickPromptRoute";
-import { focusedProjectWindow, focusedWindowExceptBox, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
+import { focusedProjectWindow, focusedWindowExceptPopup, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
 import { createLocalPasswordsAccess, registerBrowserTabPasswordsIpc } from "./services/passwords/localPasswordsBridge";
 import { createMessagesIntegrationService } from "./services/messagesIntegration/messagesIntegrationService";
@@ -635,9 +635,9 @@ import { currentProjectAdeDir, resolveDefaultAdeHome, resolveProjectAdeDir } fro
 
 /**
  * ADE's own windows: every BrowserWindow but the hidden offscreen ones that
- * paint a cloud iPhone and the quick prompt box. For counting and picking
+ * paint a cloud iPhone, and the quick prompt pop-up. For counting and picking
  * windows ("the last window", "a window to show this in"); broadcasts may
- * still reach every window. The box is left out so it can never be "another
+ * still reach every window. The pop-up is left out so it can never be "another
  * window" that keeps DAEX running after the last project window closes.
  */
 function adeWindows(): BrowserWindow[] {
@@ -5584,7 +5584,7 @@ app.whenReady().then(async () => {
       failureEvent: string;
     }): void => {
       if (!Notification.isSupported()) return;
-      // The quick prompt box having the keyboard is not DAEX in front.
+      // The quick prompt pop-up having the keyboard is not DAEX in front.
       if (focusedProjectWindow()) return;
       try {
         const notification = new Notification({ title: args.title, body: args.body });
@@ -7885,7 +7885,7 @@ app.whenReady().then(async () => {
   };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
-    // A project window, never the quick prompt box: the box shows no toasts.
+    // A project window, never the quick prompt pop-up: it shows no toasts.
     isAppFocused: () => Boolean(focusedProjectWindow()),
     getDeviceId: () => ipcBridge?.getLocalMachineIdentity().deviceId ?? null,
     getAccountOwnerId: () => readAccountOwnerId(),
@@ -9377,7 +9377,7 @@ app.whenReady().then(async () => {
   let lastFocusedAdeWindowId: number | null = focusedProjectWindow()?.id ?? null;
   app.on("browser-window-focus", (_event, window) => {
     // Project windows only: every reader wants the app shell the person used
-    // last. Never the quick prompt box, a sign-in window or the recovery screen.
+    // last. Never the quick prompt pop-up, a sign-in window or the recovery screen.
     if (isProjectWindow(window)) lastFocusedAdeWindowId = window.id;
   });
 
@@ -9693,7 +9693,11 @@ app.whenReady().then(async () => {
       });
 
       enterShutdownStep("window_drafts_save");
-      await saveWindowDraftsBeforeQuit(adeWindows(), (event, meta) => logMachineEvent("warn", event, meta));
+      // The quick prompt pop-up holds a Work draft too.
+      await saveWindowDraftsBeforeQuit(
+        [...adeWindows(), ...BrowserWindow.getAllWindows().filter(isQuickPromptWindow)],
+        (event, meta) => logMachineEvent("warn", event, meta),
+      );
 
       // Deliver any staged board move before teardown starts. This is the only
       // awaited drain: `staged.dispatch()` sends a chat message, so it needs a
@@ -10182,7 +10186,7 @@ app.whenReady().then(async () => {
     const parentWindow =
       ownerWindow && !ownerWindow.isDestroyed()
         ? ownerWindow
-        : focusedWindowExceptBox() ?? liveProjectWindows()[0];
+        : focusedWindowExceptPopup() ?? liveProjectWindows()[0];
     const choice = parentWindow
       ? dialog.showMessageBoxSync(parentWindow, dialogOptions)
       : dialog.showMessageBoxSync(dialogOptions);
@@ -11246,7 +11250,7 @@ app.whenReady().then(async () => {
     nativeUpdateLabel = label;
     if (process.platform === "darwin" && applicationMenuInstalled) installApplicationMenu();
   });
-  requestNativeUpdateInstall = () => runUpdateFromNativeUi(focusedWindowExceptBox());
+  requestNativeUpdateInstall = () => runUpdateFromNativeUi(focusedWindowExceptPopup());
   if (nativeUpdateInstallPending) {
     nativeUpdateInstallPending = false;
     requestNativeUpdateInstall();
@@ -11615,7 +11619,7 @@ app.whenReady().then(async () => {
    */
   const captureGestureWindow = (): BrowserWindow | null => {
     const liveWindows = liveProjectWindows().filter((win) => !win.webContents.isDestroyed());
-    // Never the quick prompt box, even while it has the keyboard.
+    // Never the quick prompt pop-up, even while it has the keyboard.
     const focused = focusedProjectWindow();
     const candidate = pickCaptureGestureWindow({
       liveWindows,
@@ -11713,7 +11717,8 @@ app.whenReady().then(async () => {
     popupWebPreferences: adeWindowWebPreferences,
     decoratePopup: installEditableContextMenu,
     projectWindows: liveProjectWindows,
-    target: () => quickPromptWindowTarget(quickPromptOwnerWindow()),
+    ownerWindow: quickPromptOwnerWindow,
+    windowTarget: quickPromptWindowTarget,
     bindPopupSession: (popupWindowId, target) => {
       const remote = target.binding?.kind === "remote" ? target.binding : null;
       const root = remote || !target.project ? null : normalizeProjectRoot(target.project.rootPath);
@@ -11728,15 +11733,13 @@ app.whenReady().then(async () => {
     releasePopupSession: (popupWindowId) => {
       quickPromptPopupSessions.delete(popupWindowId);
     },
-    windowForOpen: (projectKey) => {
-      const owner = quickPromptOwnerWindow();
-      if (!projectKey) return owner;
-      if (owner && quickPromptWindowTarget(owner).key === projectKey) return owner;
-      return liveProjectWindows().find((win) => quickPromptWindowTarget(win).key === projectKey) ?? owner;
-    },
     bringForward: (win) => {
       activateAdeApp();
       foregroundAttentionWindow(win);
+    },
+    openProjectWindow: () => {
+      activateAdeApp();
+      void openAdeWindow().catch(() => undefined);
     },
   });
   // The account bridge is available on the welcome screen, before any project

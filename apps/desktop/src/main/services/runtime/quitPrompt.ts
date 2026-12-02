@@ -250,7 +250,7 @@ export function createQuitPrompt(deps: QuitPromptDeps): QuitPrompt {
     const parentWindow =
       ownerWindow && !ownerWindow.isDestroyed()
         ? ownerWindow
-        // A project window shows the prompt; the quick prompt box cannot.
+        // A project window shows the prompt; the quick prompt pop-up cannot.
         : focusedProjectWindow() ?? liveProjectWindows()[0] ?? null;
     if (parentWindow) {
       if (parentWindow.isMinimized()) parentWindow.restore();

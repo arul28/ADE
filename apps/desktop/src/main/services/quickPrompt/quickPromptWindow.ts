@@ -22,6 +22,49 @@ export function isQuickPromptWindow(win: BrowserWindow): boolean {
 }
 
 /**
+ * macOS, DAEX hidden (⌘H) at a press: ordering any DAEX window in unhides the
+ * whole app, so every project window would come back with the pop-up. They
+ * are ordered out first and kept here until the person brings DAEX forward
+ * (`activate`, `did-become-active`) or something opens in it, even after the
+ * pop-up is gone: closing the pop-up (its idle timer, ten minutes on) never
+ * puts them over the app the person is in. DAEX is never hidden again by the
+ * pop-up (`app.hide` would also hide windows the person brought up meanwhile).
+ * The two app listeners exist only while a window is kept.
+ */
+const keptHiddenWindows = new Set<BrowserWindow>();
+
+function anyQuickPromptWindowVisible(): boolean {
+  return BrowserWindow.getAllWindows().some((win) => isQuickPromptWindow(win) && !win.isDestroyed() && win.isVisible());
+}
+
+function onDaexActivated(): void {
+  // The pop-up showing is not the person bringing DAEX forward.
+  if (anyQuickPromptWindowVisible()) return;
+  restoreKeptHiddenWindows();
+}
+
+function keepHidden(windows: BrowserWindow[]): void {
+  if (windows.length === 0) return;
+  if (keptHiddenWindows.size === 0) {
+    app.on("activate", onDaexActivated);
+    app.on("did-become-active", onDaexActivated);
+  }
+  for (const win of windows) {
+    keptHiddenWindows.add(win);
+    win.hide();
+  }
+}
+
+function restoreKeptHiddenWindows(): void {
+  if (keptHiddenWindows.size === 0) return;
+  const windows = [...keptHiddenWindows];
+  keptHiddenWindows.clear();
+  app.removeListener("activate", onDaexActivated);
+  app.removeListener("did-become-active", onDaexActivated);
+  for (const win of windows) if (!win.isDestroyed()) win.showInactive();
+}
+
+/**
  * Everything that differs by platform, in one place.
  *
  * - macOS: a non-activating panel over every Space, full-screen ones too, so
@@ -119,38 +162,14 @@ export function createQuickPromptPopupWindow(args: {
 
   let daexWasActive = false;
   let ignoringMouse = false;
-  /**
-   * macOS, DAEX hidden (⌘H) at the press: ordering any DAEX window in unhides
-   * the whole app, so every project window would come back with the pop-up.
-   * They are ordered out first and come back when the person brings DAEX
-   * forward (`activate`, `did-become-active`) or opens something in it. DAEX
-   * is never hidden again by the pop-up (`app.hide` would also hide windows
-   * the person brought up meanwhile).
-   */
-  let keptHidden: BrowserWindow[] = [];
-  const restoreKeptHidden = (): void => {
-    const windows = keptHidden;
-    keptHidden = [];
-    for (const other of windows) if (!other.isDestroyed()) other.showInactive();
-  };
-  const onActivate = (): void => {
-    if (keptHidden.length > 0 && !win.isDestroyed() && !win.isVisible()) restoreKeptHidden();
-  };
-  if (mac) {
-    app.on("activate", onActivate);
-    app.on("did-become-active", onActivate);
-  }
-  win.once("closed", () => {
-    if (mac) {
-      app.removeListener("activate", onActivate);
-      app.removeListener("did-become-active", onActivate);
-      restoreKeptHidden();
-    }
-    onGone();
-  });
+  // The windows a hidden DAEX keeps off screen stay so when it closes (above).
+  win.once("closed", onGone);
 
+  // A page that fails to load can never show: the window goes, and the next
+  // press makes a new one.
   void win.loadURL(args.url).catch((error: unknown) => {
     log("quick_prompt.popup_load_failed", { error: error instanceof Error ? error.message : String(error) });
+    if (!win.isDestroyed()) win.destroy();
   });
 
   return {
@@ -166,10 +185,7 @@ export function createQuickPromptPopupWindow(args: {
       const focused = BrowserWindow.getFocusedWindow();
       daexWasActive = Boolean(focused && focused !== win);
       const appHidden = mac && typeof app.isHidden === "function" && app.isHidden();
-      if (appHidden) {
-        keptHidden = args.projectWindows().filter((other) => !other.isDestroyed() && !other.isMinimized());
-        for (const other of keptHidden) other.hide();
-      }
+      if (appHidden) keepHidden(args.projectWindows().filter((other) => !other.isDestroyed() && !other.isMinimized()));
       // Placed while hidden, so a move between displays of different scale
       // never draws at the wrong size.
       win.setBounds(bounds);
@@ -183,7 +199,7 @@ export function createQuickPromptPopupWindow(args: {
         win.focus();
       }
       win.webContents.focus();
-      log("quick_prompt.popup_window_shown", { daexWasActive, appHidden, keptHidden: keptHidden.length });
+      log("quick_prompt.popup_window_shown", { daexWasActive, appHidden, keptHidden: keptHiddenWindows.size });
     },
     hide(options: { opening: boolean }): void {
       if (win.isDestroyed()) return;
@@ -194,7 +210,7 @@ export function createQuickPromptPopupWindow(args: {
       win.hide();
       // Something opens in a project window: the windows a hidden DAEX kept
       // off screen come back with it.
-      if (options.opening) restoreKeptHidden();
+      if (options.opening) restoreKeptHiddenWindows();
     },
     destroy(): void {
       if (!win.isDestroyed()) win.destroy();

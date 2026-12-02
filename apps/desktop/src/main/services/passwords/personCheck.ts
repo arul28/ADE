@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { captureProblem } from "../../../shared/sentry/capture";
 import { dialog, systemPreferences } from "electron";
-import { focusedWindowExceptBox } from "../../projectWindows";
+import { focusedWindowExceptPopup } from "../../projectWindows";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -58,7 +58,7 @@ function windowsHello(reason: string): Promise<"verified" | "denied" | "unavaila
 
 async function confirmDialog(reason: string, actionLabel: string): Promise<boolean> {
   // The window the person is in, never the quick prompt pop-up (it hides on blur).
-  const parent = focusedWindowExceptBox() ?? undefined;
+  const parent = focusedWindowExceptPopup() ?? undefined;
   const options = {
     type: "question" as const,
     buttons: [actionLabel, "Cancel"],
@@ -78,7 +78,7 @@ async function confirmDialog(reason: string, actionLabel: string): Promise<boole
 export async function chooseAccount(site: string, accounts: string[]): Promise<number | null> {
   const shown = accounts.slice(0, 8);
   // The window the person is in, never the quick prompt pop-up (it hides on blur).
-  const parent = focusedWindowExceptBox() ?? undefined;
+  const parent = focusedWindowExceptPopup() ?? undefined;
   const options = {
     type: "question" as const,
     buttons: [...shown, "Cancel"],

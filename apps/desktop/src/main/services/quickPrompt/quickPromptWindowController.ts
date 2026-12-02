@@ -16,23 +16,16 @@
  *   with its reason.
  * - Hidden: one timer, nothing else. After `idleDestroyMs` hidden (and no
  *   launch under way in it) the window and its renderer go; the next press
- *   makes a new one.
+ *   makes a new one. A press undone before its page loaded parks the window
+ *   on the same timer, so a page that never loads never keeps it.
  * - Never a project window: with no project window left it goes too, so it
  *   can never be the window that keeps DAEX running.
  */
 
-export type QuickPromptBounds = { x: number; y: number; width: number; height: number };
+import type { QuickPromptHideReason } from "../../../shared/quickPrompt";
+import { DEFAULT_ZOOM, zoomFactorForDisplay } from "../../../shared/displayZoom";
 
-/**
- * Why the pop-up is hiding.
- * - `escape`: Escape in the box with nothing else open in it.
- * - `toggle`: the key pressed again while the box is on screen.
- * - `sent-timeout`: the "Started" row's few seconds ran out.
- * - `blur`: another app took the keyboard (a click outside the box).
- * - `other-window`: another DAEX window took the keyboard.
- * - `open`: something opens in a project window, which comes forward.
- */
-export type QuickPromptHideReason = "escape" | "toggle" | "sent-timeout" | "blur" | "other-window" | "open";
+export type QuickPromptBounds = { x: number; y: number; width: number; height: number };
 
 /** Where a press starts the chat: the project window in use, and what it shows. */
 export type QuickPromptTarget<Project, Binding> = {
@@ -90,14 +83,14 @@ export type QuickPromptWindowControllerDeps<Project, Binding> = {
 
 export const QUICK_PROMPT_IDLE_DESTROY_MS = 10 * 60_000;
 export const QUICK_PROMPT_READY_TIMEOUT_MS = 3_000;
-/** The zoom a page that never answered is shown at (DAEX's default display zoom, 100%). */
-const DEFAULT_ZOOM_FACTOR = 1.1;
+/** The zoom a page that never answered is shown at (DAEX's default display zoom). */
+const DEFAULT_ZOOM_FACTOR = zoomFactorForDisplay(DEFAULT_ZOOM);
 
 type Phase =
   /** Nothing: no window. */
   | { kind: "none" }
-  /** Made or asked to show; on screen once its page answers `ready(seq)`. `seq` null: made, not wanted. */
-  | { kind: "pending"; handle: QuickPromptPopupHandle; seq: number | null; pressedAt: number; cold: boolean; loaded: boolean; readyTimer: unknown }
+  /** Asked to show (show `seq`); on screen once its page answers `ready(seq)`. */
+  | { kind: "pending"; handle: QuickPromptPopupHandle; seq: number; pressedAt: number; cold: boolean; readyTimer: unknown }
   | { kind: "shown"; handle: QuickPromptPopupHandle }
   | { kind: "hidden"; handle: QuickPromptPopupHandle; idleTimer: unknown };
 
@@ -110,8 +103,10 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
   let seqCounter = 0;
   /** The project key the window is bound to now. */
   let boundKey: string | null = null;
-  /** The pending show's project key, sent once the page has loaded. */
-  let pendingKey: string | null = null;
+  /** The window's page listens for its show (`onLoaded`); a show sent before that would be lost. */
+  let listening = false;
+  /** The last show asked for, and whether its page has it yet. */
+  let lastShow: { seq: number; projectKey: string | null; sent: boolean } | null = null;
   /**
    * The page whose own dialog (attach files) has the keyboard: losing it to
    * that dialog is not the person leaving. Kept per page, so a pop-up that
@@ -134,7 +129,15 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     heldBy = null;
     busyBy = null;
     boundKey = null;
-    pendingKey = null;
+    listening = false;
+    lastShow = null;
+  };
+
+  /** The page gets the last show asked for, once it listens and only once. */
+  const sendLastShow = (handle: QuickPromptPopupHandle): void => {
+    if (!listening || !lastShow || lastShow.sent) return;
+    lastShow.sent = true;
+    deps.sendShow(handle, { seq: lastShow.seq, projectKey: lastShow.projectKey });
   };
 
   const destroy = (reason: string): void => {
@@ -173,12 +176,13 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
 
   const hide = (reason: QuickPromptHideReason): void => {
     if (phase.kind === "pending") {
-      // Pressed again (or dismissed) before the box painted: it is not wanted after all.
-      if (phase.seq == null) return;
-      if (phase.readyTimer != null) deps.clearTimer(phase.readyTimer);
-      phase = { ...phase, seq: null, readyTimer: null };
+      // Pressed again (or dismissed) before the box painted: not wanted after
+      // all. Parked on the idle clock even if its page never loads.
+      const handle = phase.handle;
+      clearTimers();
+      if (lastShow?.sent) deps.sendHidden(handle);
+      park(handle);
       deps.log?.("quick_prompt.popup_show_cancelled", { reason });
-      if (phase.loaded) park(phase.handle);
       return;
     }
     if (phase.kind !== "shown") return;
@@ -195,7 +199,6 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     target: QuickPromptTarget<Project, Binding>,
     pressedAt: number,
     cold: boolean,
-    loaded: boolean,
   ): void => {
     clearTimers();
     const seq = ++seqCounter;
@@ -206,12 +209,14 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     }
     const readyTimer = deps.setTimer(() => {
       if (phase.kind !== "pending" || phase.handle !== handle || phase.seq !== seq) return;
-      deps.log?.("quick_prompt.popup_ready_timeout", { seq, loaded: phase.loaded });
+      // Shown anyway, so the key never looks dead; a page still loading gets
+      // this show when it listens (`onLoaded`).
+      deps.log?.("quick_prompt.popup_ready_timeout", { seq, listening });
       showNow(handle, phase, "ready-timeout", DEFAULT_ZOOM_FACTOR);
     }, readyTimeoutMs);
-    phase = { kind: "pending", handle, seq, pressedAt, cold, loaded, readyTimer };
-    pendingKey = target.key;
-    if (loaded) deps.sendShow(handle, { seq, projectKey: target.key });
+    phase = { kind: "pending", handle, seq, pressedAt, cold, readyTimer };
+    lastShow = { seq, projectKey: target.key, sent: false };
+    sendLastShow(handle);
   };
 
   const onGone = (handle: QuickPromptPopupHandle): void => {
@@ -232,7 +237,7 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     /** The key was pressed. */
     press(): QuickPromptPressOutcome {
       const pressedAt = deps.now();
-      if (phase.kind === "shown" || (phase.kind === "pending" && phase.seq != null)) {
+      if (phase.kind === "shown" || phase.kind === "pending") {
         hide("toggle");
         return "hidden";
       }
@@ -242,22 +247,18 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
       }
       const target = deps.target();
       if (phase.kind === "hidden" && !phase.handle.isDestroyed()) {
-        requestShow(phase.handle, target, pressedAt, false, true);
-        return "opening";
-      }
-      if (phase.kind === "pending") {
-        // Made, not wanted yet: wanted now, with this press's project.
-        requestShow(phase.handle, target, pressedAt, phase.cold, phase.loaded);
+        requestShow(phase.handle, target, pressedAt, !listening);
         return "opening";
       }
       let created: QuickPromptPopupHandle | null = null;
       boundKey = target.key;
       created = deps.create(target, {
         onLoaded: () => {
-          if (phase.kind !== "pending" || phase.handle !== created) return;
-          phase = { ...phase, loaded: true };
-          if (phase.seq != null) deps.sendShow(phase.handle, { seq: phase.seq, projectKey: pendingKey });
-          else park(phase.handle);
+          if (!created || handleOf() !== created) return;
+          listening = true;
+          // A show asked for before the page listened (shown by the ready
+          // timeout or still waiting) goes now; a hidden one is not wanted.
+          if (phase.kind === "pending" || phase.kind === "shown") sendLastShow(created);
         },
         onBlur: () => {
           if (created) autoHide(created, "blur");
@@ -266,7 +267,7 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
           if (created) onGone(created);
         },
       });
-      requestShow(created, target, pressedAt, true, false);
+      requestShow(created, target, pressedAt, true);
       return "opening";
     },
     /** The page says the box for show `seq` is on screen and takes typing, at this zoom. */

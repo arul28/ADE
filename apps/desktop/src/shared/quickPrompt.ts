@@ -24,11 +24,11 @@ export const QUICK_PROMPT_ON_BY_DEFAULT: Readonly<Record<KeyboardPlatform, boole
  * The key Settings offers. Option+Space on a Mac. Windows keeps Alt+Space for
  * the window menu, and Ctrl+Alt is AltGr on many layouts, so Windows is
  * offered Ctrl+Shift+Space as a one-click pick, never registered unasked.
+ * None on Linux, which can't have the quick prompt (`quickPromptSupport`).
  */
-export const QUICK_PROMPT_SUGGESTED_ACCELERATOR: Readonly<Record<KeyboardPlatform, string>> = {
+export const QUICK_PROMPT_SUGGESTED_ACCELERATOR: Readonly<Partial<Record<KeyboardPlatform, string>>> = {
   mac: "Alt+Space",
   windows: "Control+Shift+Space",
-  linux: "Control+Shift+Space",
 };
 
 /** "Check it" listens this long for a press, then stops on its own (main and Settings). */
@@ -92,10 +92,11 @@ export function sanitizeQuickPromptSettings(raw: unknown, platform: KeyboardPlat
 export type QuickPromptSupport = { supported: true } | { supported: false; reason: string };
 
 /**
- * Whether this computer can have the quick prompt. macOS and Windows only.
- * The box is a see-through window that lets clicks through its empty part;
- * Linux (X11) can't do that, and Wayland lets no app take a key for the whole
- * desktop or place a window. The hosted web client has no desktop process.
+ * Whether this computer can have the quick prompt: macOS and Windows only.
+ * The pop-up is a see-through window that lets clicks through its empty part,
+ * which DAEX has not built or checked on Linux; Wayland also lets no app take
+ * a key for the whole desktop or place a window. The hosted web client has no
+ * desktop process.
  */
 export function quickPromptSupport(input: {
   platform: string;
@@ -112,7 +113,7 @@ export function quickPromptSupport(input: {
       || Boolean(input.waylandDisplay?.trim());
     return wayland
       ? { supported: false, reason: "Your desktop (Wayland) doesn't let apps use a key across the whole system." }
-      : { supported: false, reason: "Not on Linux yet: the box needs a see-through window that lets clicks pass, which Linux doesn't offer." };
+      : { supported: false, reason: "The quick prompt isn't on Linux yet." };
   }
   return { supported: false, reason: "The quick prompt isn't available on this computer." };
 }
@@ -143,7 +144,8 @@ export type QuickPromptStatus = {
   platform: KeyboardPlatform;
   support: QuickPromptSupport;
   settings: QuickPromptSettings;
-  suggestedAccelerator: string;
+  /** The key Settings offers here; null where none is offered. */
+  suggestedAccelerator: string | null;
   keyState: QuickPromptKeyState;
   /** The key registered with the OS now; after a refused change, the old one. */
   activeAccelerator: string | null;
@@ -163,23 +165,44 @@ export type QuickPromptStatus = {
  */
 export type QuickPromptShow = {
   seq: number;
-  /** The project's key (its binding's key, else its folder); null when no project window shows a project. */
+  /**
+   * The project's key as main keys a project window (its binding's key); null
+   * when no project window shows a project. Main alone derives it: the page
+   * hands it back as it came with an open (`QuickPromptOpenInMain`).
+   */
   projectKey: string | null;
 };
 
 /** The page's answer to a show: its box is on screen at this zoom (main sizes the window by it). */
 export type QuickPromptReady = { seq: number; zoomFactor: number };
 
-/** Hides the pop-up asks for (main adds a click elsewhere, the key again, another DAEX window taking the keyboard, an open). */
-export type QuickPromptPopupHideReason = "escape" | "sent-timeout";
+/**
+ * Why the pop-up hides. Main logs each hide with its reason.
+ * - `escape`: Escape in the box with nothing else open in it.
+ * - `sent-timeout`: the "Started" card's few seconds ran out.
+ * - `toggle`: the key pressed again while the box is on screen.
+ * - `blur`: another app took the keyboard (a click outside the box).
+ * - `other-window`: another DAEX window took the keyboard.
+ * - `open`: something opens in a project window, which comes forward.
+ */
+export type QuickPromptHideReason = "escape" | "sent-timeout" | "toggle" | "blur" | "other-window" | "open";
+
+/** The hides the pop-up's page asks for; main sees the others itself. */
+export type QuickPromptPopupHideReason = Extract<QuickPromptHideReason, "escape" | "sent-timeout">;
+
+/** A hide the page asked for, read as sent (it crosses a process); null for anything else. */
+export function readQuickPromptPopupHideReason(value: unknown): QuickPromptPopupHideReason | null {
+  return value === "escape" || value === "sent-timeout" ? value : null;
+}
 
 /**
  * Something the pop-up hands to a project window, which comes forward with it:
- * the chat it started (on the machine of `pin`, the chat's own pin), or a route
- * of the app the pop-up can't show (Settings, from the voice setup).
+ * the chat it started (on the machine of `pin`, the one its launch was sent
+ * to; never left out), or a route of the app the pop-up can't show (Settings,
+ * from the voice setup).
  */
 export type QuickPromptOpenInMain =
-  | { kind: "chat"; sessionId: string; laneId: string; pin: OpenProjectBinding | null; projectKey: string | null }
+  | { kind: "chat"; sessionId: string; laneId: string; pin: OpenProjectBinding; projectKey: string | null }
   | { kind: "route"; route: string; projectKey: string | null };
 
 /** The longest route the pop-up may ask a project window to open. */
@@ -200,10 +223,10 @@ export function readQuickPromptOpenInMain(value: unknown): QuickPromptOpenInMain
     const sessionId = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
     const laneId = typeof record.laneId === "string" ? record.laneId.trim() : "";
     if (!sessionId || !laneId || sessionId.length > 200 || laneId.length > 200) return null;
-    const pin = record.pin && typeof record.pin === "object" && typeof (record.pin as { key?: unknown }).key === "string"
-      ? record.pin as OpenProjectBinding
-      : null;
-    return { kind: "chat", sessionId, laneId, pin, projectKey };
+    // A chat opens on its own machine or not at all: never on whichever
+    // machine the window happens to show.
+    if (!record.pin || typeof record.pin !== "object" || typeof (record.pin as { key?: unknown }).key !== "string") return null;
+    return { kind: "chat", sessionId, laneId, pin: record.pin as OpenProjectBinding, projectKey };
   }
   return null;
 }
@@ -217,6 +240,7 @@ export const QUICK_PROMPT_COPY = {
   startedWhere: (laneName: string, machineName: string | null) =>
     machineName ? `In ${laneName} on ${machineName}` : `In ${laneName}`,
   startedOpen: "Open",
+  startedMachineUnknown: `It's in the Work tab. ${BRAND.NAME} can't tell which machine it's on, so it can't open it from here.`,
   newPrompt: "New prompt",
   saveFailed: `${BRAND.NAME} couldn't save the key.`,
   recording: "Press the new keys. Esc cancels.",

@@ -177,7 +177,7 @@ export function registerAdeProtocolHandler(options: {
   app.on("second-instance", (_event, argv) => {
     // Focus an existing window first so the user sees the action visually: a
     // project window, else one already on screen (the startup recovery
-    // screen). Never a hidden helper window (the quick prompt box, a cloud
+    // screen). Never a hidden helper window (the quick prompt pop-up, a cloud
     // phone's offscreen view): showing it here would bypass its owner.
     const focusable = liveProjectWindows()[0]
       ?? BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win.isVisible());
