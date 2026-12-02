@@ -126,7 +126,6 @@ import type {
   RemoteRuntimeConnectionState,
   RemoteRuntimeTarget,
   SyncRoleSnapshot,
-  AppResourceUsageSnapshot,
 } from "../../../shared/types";
 import { AutoUpdateControl } from "./AutoUpdateControl";
 import { AccountBalanceIndicator } from "./AccountBalanceIndicator";
@@ -148,7 +147,8 @@ import { HeaderUsageControl } from "../usage/HeaderUsageControl";
 import { useUsageHeaderPreferences } from "../usage/usageHeaderPreferences";
 import { GlobalVoiceCaptureIndicator } from "../voice/GlobalVoiceCaptureIndicator";
 import { CloudIphoneTopBarButton } from "./CloudIphoneTopBarButton";
-import { appResourcePressureLevel, getAppResourceUsageCoalesced, resourcePressureDescription, type ResourcePressureLevel } from "../../lib/resourcePressure";
+import { useAppResourcePressureSampling } from "../../lib/resourcePressure";
+import { ResponsivenessIndicator } from "./ResponsivenessIndicator";
 import { ShellNavTab } from "./ShellNavTab";
 import { StoragePressureIndicator } from "./StoragePressureIndicator";
 import {
@@ -200,15 +200,8 @@ function adeCloudProjectForCopy(tabId: string, displayName: string, copy: Remote
 
 const RECENT_PROJECTS_CACHE_TTL_MS = 2_500;
 const PHONE_SYNC_STARTUP_DELAY_MS = 5_000;
-const RESOURCE_PRESSURE_SAMPLE_MS = 2_000;
 /** How long a connected computer's list must lack an open tab's copy before the tab moves off it. */
 const COPY_REMOVED_SETTLE_MS = 3_000;
-// While the indicator is hidden, a sample only decides whether to show it.
-// Each one reads every Electron process's metrics and the running sessions in
-// Electron main, and main reuses a calm `ps` of the brain and terminals for
-// 30 s anyway, so a calm app checks at that same period and speeds up once
-// there is load to track. Focus and showing the window still sample at once.
-const RESOURCE_PRESSURE_CALM_SAMPLE_MS = 30_000;
 let recentProjectsCache:
   | { rows: RecentProjectSummary[]; fetchedAtMs: number }
   | null = null;
@@ -330,189 +323,6 @@ function useHeaderStatusCompactLayout(): boolean {
   }, []);
 
   return compact;
-}
-
-/**
- * Samples in a row below the shown level before the indicator steps down. A
- * load near a threshold crossed it on most samples, and each step repainted
- * the chip and the blurred top bar behind it. A rise still shows at once.
- */
-const RESOURCE_PRESSURE_STEP_DOWN_SAMPLES = 3;
-
-/** The sample the indicator draws, and the level it shows for it. */
-type ResourcePressureSample = {
-  usage: AppResourceUsageSnapshot | null;
-  level: ResourcePressureLevel;
-};
-
-const NO_RESOURCE_PRESSURE_SAMPLE: ResourcePressureSample = { usage: null, level: 0 };
-
-/** Everything `ResourcePressureIndicator` draws from a sample; null when it is hidden. */
-function resourcePressureView({ usage, level }: ResourcePressureSample) {
-  if (level === 0) return null;
-  return {
-    level,
-    description: resourcePressureDescription(usage),
-    attributes: {
-      "data-ade-resource-pressure-level": level,
-      "data-ade-resource-pressure-active-ptys": usage?.activePtyCount ?? 0,
-      "data-ade-resource-pressure-pty-processes": usage?.ptyProcessCount ?? 0,
-      "data-ade-resource-pressure-pty-cpu": usage?.ptyCpuPercent ?? "",
-      "data-ade-resource-pressure-pty-memory-mb": usage?.ptyMemoryMB ?? "",
-      "data-ade-resource-pressure-sample-status": usage?.processSample?.status ?? "",
-    },
-  };
-}
-
-/**
- * What a new sample must change before the chip draws it. While the person
- * reads the tooltip (`detailed`), that is every figure. Otherwise it is the
- * level, the counts and the sample status: the CPU and memory figures change
- * on every sample and are shown only in the tooltip, so they wait until the
- * pointer or the focus comes to the chip.
- */
-function resourcePressureIndicatorKey(sample: ResourcePressureSample, detailed: boolean): string {
-  if (detailed) return JSON.stringify(resourcePressureView(sample));
-  if (sample.level === 0) return "hidden";
-  return JSON.stringify([
-    sample.level,
-    sample.usage?.activePtyCount ?? 0,
-    sample.usage?.ptyProcessCount ?? 0,
-    sample.usage?.processSample?.status ?? "",
-  ]);
-}
-
-function useResourcePressureSample(enabled: boolean, detailed: boolean): ResourcePressureSample {
-  const [sample, setSample] = useState<ResourcePressureSample>(NO_RESOURCE_PRESSURE_SAMPLE);
-  const latestRef = useRef<ResourcePressureSample>(NO_RESOURCE_PRESSURE_SAMPLE);
-  const detailedRef = useRef(detailed);
-  detailedRef.current = detailed;
-
-  // The pointer or the focus came to the chip: show the newest figures.
-  useEffect(() => {
-    if (!detailed) return;
-    const latest = latestRef.current;
-    setSample((previous) => (
-      resourcePressureIndicatorKey(previous, true) === resourcePressureIndicatorKey(latest, true) ? previous : latest
-    ));
-  }, [detailed]);
-
-  useEffect(() => {
-    if (!enabled) {
-      latestRef.current = NO_RESOURCE_PRESSURE_SAMPLE;
-      setSample(NO_RESOURCE_PRESSURE_SAMPLE);
-      return;
-    }
-
-    let cancelled = false;
-    let requestVersion = 0;
-    let timer: number | undefined;
-    let shownLevel: ResourcePressureLevel = 0;
-    let samplesBelowShown = 0;
-    // A hidden window schedules nothing; showing or focusing it samples again.
-    const refresh = () => {
-      window.clearTimeout(timer);
-      if (cancelled || document.visibilityState !== "visible") return;
-      const version = ++requestVersion;
-      void getAppResourceUsageCoalesced()
-        .then((snapshot) => {
-          if (cancelled || version !== requestVersion) return;
-          const sampledLevel = appResourcePressureLevel(snapshot);
-          if (sampledLevel >= shownLevel) {
-            shownLevel = sampledLevel;
-            samplesBelowShown = 0;
-          } else if (++samplesBelowShown >= RESOURCE_PRESSURE_STEP_DOWN_SAMPLES) {
-            shownLevel = sampledLevel;
-            samplesBelowShown = 0;
-          }
-          const next: ResourcePressureSample = { usage: snapshot, level: shownLevel };
-          latestRef.current = next;
-          // Every sample is a new object with fresh CPU numbers. Keep the old
-          // one unless the indicator would draw something different.
-          const detailedNow = detailedRef.current;
-          setSample((previous) => (
-            resourcePressureIndicatorKey(previous, detailedNow) === resourcePressureIndicatorKey(next, detailedNow)
-              ? previous
-              : next
-          ));
-          // A shown chip samples fast, also while a step down is pending.
-          timer = window.setTimeout(
-            refresh,
-            shownLevel > 0 ? RESOURCE_PRESSURE_SAMPLE_MS : RESOURCE_PRESSURE_CALM_SAMPLE_MS,
-          );
-        });
-    };
-
-    refresh();
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") refresh();
-    };
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
-  }, [enabled]);
-
-  return sample;
-}
-
-/**
- * Samples on its own: under load its numbers change every sample, and only
- * this chip needs to redraw for that, not the whole top bar. At rest it
- * writes to the page only when its level or its counts change.
- */
-function ResourcePressureIndicator({ enabled }: { enabled: boolean }) {
-  const [pointerOver, setPointerOver] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const sample = useResourcePressureSample(enabled, pointerOver || focused);
-  const view = resourcePressureView(sample);
-  if (!view) return null;
-  const { level, description } = view;
-  const color =
-    level >= 4 ? "#F87171" : level === 3 ? "#FB7185" : level === 2 ? "#FB923C" : "#FBBF24";
-  return (
-    <SmartTooltip
-      forceEnabled
-      side="bottom"
-      content={{
-        label: `${BRAND.NAME} is under load`,
-        description,
-      }}
-      wrapperStyle={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-    >
-      <button
-        type="button"
-        role="status"
-        aria-label={`${BRAND.NAME} resource pressure level ${level}`}
-        title={description}
-        {...view.attributes}
-        className={cn(
-          "ade-shell-control inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-md",
-          "border transition-[background-color,color,border-color,box-shadow] duration-150",
-        )}
-        style={{
-          color,
-          borderColor: `${color}80`,
-          background: `${color}1f`,
-          boxShadow: `0 0 0 1px ${color}22, 0 0 16px -10px ${color}`,
-          outline: "none",
-        }}
-        onPointerEnter={() => setPointerOver(true)}
-        onPointerLeave={() => setPointerOver(false)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onClick={() => {
-          window.location.hash = `#${settingsRouteFor("storage.diagnostics")}`;
-        }}
-      >
-        <WarningCircle size={14} weight="fill" />
-      </button>
-    </SmartTooltip>
-  );
 }
 
 const HEADER_STATUS_MENU_ROW_CLASS =
@@ -1018,6 +828,7 @@ export function TopBar({
     isNewTabOpen !== true &&
     Boolean(project?.rootPath) &&
     !remoteBinding;
+  useAppResourcePressureSampling(!webMode && workspaceProjectOpen);
   // The sidebar toggle only shows while a project surface is on screen: not on
   // the welcome page, a new tab, Chats, or the account page.
   const projectSurfaceVisible =
@@ -3512,7 +3323,7 @@ export function TopBar({
       <div className="flex min-w-0 items-center gap-2 overflow-hidden">
         {!webMode ? <AutoUpdateControl /> : null}
         {!webMode ? <AccountBalanceIndicator /> : null}
-        <ResourcePressureIndicator enabled={workspaceProjectOpen} />
+        {!webMode ? <ResponsivenessIndicator /> : null}
         <StoragePressureIndicator enabled={workspaceProjectOpen} />
 
         {/* App-global voice capture — visible from any tab while recording. */}

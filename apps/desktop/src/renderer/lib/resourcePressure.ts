@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { AppResourceRoleUsage, AppResourceUsageSnapshot } from "../../shared/types";
 import { BRAND } from "../../shared/brand";
 
@@ -5,6 +6,38 @@ export type ResourcePressureLevel = 0 | 1 | 2 | 3 | 4;
 
 const resourceUsageRequests = new Map<"fresh" | "calm-ok", Promise<AppResourceUsageSnapshot | null>>();
 let latestPressureLevel: ResourcePressureLevel = 0;
+
+/**
+ * Keep the CPU and memory signal for animation decisions. Slowdown notices use
+ * the window's own responsiveness instead of these process metrics.
+ */
+export function useAppResourcePressureSampling(enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    let requestVersion = 0;
+    let timer: number | undefined;
+    const refresh = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
+      const version = ++requestVersion;
+      void getAppResourceUsageCoalesced().then((snapshot) => {
+        if (cancelled || version !== requestVersion || document.visibilityState !== "visible") return;
+        timer = window.setTimeout(refresh, appResourcePressureLevel(snapshot) > 0 ? 2_000 : 30_000);
+      });
+    };
+
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [enabled]);
+}
 
 /**
  * The pressure level of the most recent resource sample (the top bar samples
@@ -16,8 +49,8 @@ export function latestAppResourcePressureLevel(): ResourcePressureLevel {
 
 /**
  * One request at a time per kind. `fresh` (Settings > Health, which shows the
- * numbers) always gets a new process sample; the default (the top bar's
- * pressure check) may get one Electron main reused while the app was calm.
+ * numbers) always gets a new process sample; the default may get one Electron
+ * main reused while the app was calm.
  */
 export function getAppResourceUsageCoalesced(options?: { fresh?: boolean }): Promise<AppResourceUsageSnapshot | null> {
   const kind = options?.fresh === true ? "fresh" : "calm-ok";
@@ -170,12 +203,7 @@ function legacyDetails(usage: AppResourceUsageSnapshot | null): string[] {
   ].filter((part): part is string => Boolean(part));
 }
 
-export function resourcePressureDescription(usage: AppResourceUsageSnapshot | null): string {
-  const details = (usage ? roleUsageDetails(usage) : null) ?? legacyDetails(usage);
-  const fallbackDetails = details.length > 0 ? details : [formatSystemMemory(usage)].filter((part): part is string => Boolean(part));
-  const detailText = fallbackDetails.length > 0 ? ` (${fallbackDetails.join(", ")})` : "";
-  const staleNote = usage?.processSample?.status === "unavailable"
-    ? " Terminal process metrics are temporarily unavailable."
-    : "";
-  return `${BRAND.NAME} is under load${detailText}.${staleNote} Background live refreshes are slowed; selected chats and terminals stay full speed.`;
+export function resourceUsageDetails(usage: AppResourceUsageSnapshot): string[] {
+  const details = roleUsageDetails(usage) ?? legacyDetails(usage);
+  return details.length > 0 ? details : [formatSystemMemory(usage)].filter((part): part is string => Boolean(part));
 }

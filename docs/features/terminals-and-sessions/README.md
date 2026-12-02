@@ -41,7 +41,7 @@ changing it.
 | `pty/ptyOutputFlowControl.ts` | Pauses PTYs when a brain connection falls behind. |
 | `pty/terminalWatchService.ts`, `pty/terminalWatchOutput.ts` | `daex terminal watch`. |
 | `pty/terminalShells.ts` | Default shell discovery and setting. |
-| `pty/resourceUsageSampling.ts` | Process sampler behind the TopBar pressure indicator ([attribution](./pty-and-sessions.md#resource-pressure-attribution)). |
+| `pty/resourceUsageSampling.ts` | CPU and memory sampling for Service status and animation decisions ([attribution](./pty-and-sessions.md#resource-pressure-attribution)). |
 | `main/utils/terminalPreview.ts` | The one-line preview: a column-cursor model over cells, not an ANSI stripper. |
 | `sessions/sessionService.ts` | `terminal_sessions` CRUD, resume metadata, reconcile, stranded-row close, settle/snooze/attention/failure marks, `reopen` and stale-detach repair. |
 | `sessions/chatSessionProjection.ts` | Projects chat summaries onto session rows for every list/detail read; hydration failure reads quiet. |

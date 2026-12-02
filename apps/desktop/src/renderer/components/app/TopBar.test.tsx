@@ -1116,61 +1116,78 @@ describe("TopBar", () => {
     expect(globalThis.window.ade.github.getStatus).not.toHaveBeenCalled();
   });
 
-  it("shows a header warning when ADE-spawned terminals create resource pressure", async () => {
+  it("shows sustained window slowdowns and hides only the current incident", async () => {
     useAppStore.setState({ projectHydrated: true, showWelcome: false } as any);
-    resourceUsageMock.mockResolvedValue({
-      sampledAt: "2026-04-22T00:00:00.000Z",
-      processCount: 24,
-      cpuPercent: 92,
-      mainCpuPercent: 8,
-      rendererCpuPercent: 14,
-      memoryMB: 5_800,
-      mainMemoryMB: 320,
-      rendererMemoryMB: 640,
-      activePtyCount: 12,
-      ptyProcessCount: 19,
-      ptyCpuPercent: 91,
-      ptyMemoryMB: 4_900,
-      freeMemoryMB: 900,
-      totalMemoryMB: 16_000,
+    const usage = await resourceUsageMock();
+    resourceUsageMock.mockResolvedValue({ ...usage, cpuPercent: 152, ptyCpuPercent: 150 });
+
+    let reportEntries: PerformanceObserverCallback | undefined;
+    const observer = {
+      observe: () => {},
+      disconnect: () => {},
+      takeRecords: () => [],
+    };
+    vi.stubGlobal("PerformanceObserver", class {
+      static supportedEntryTypes = ["longtask"];
+      constructor(callback: PerformanceObserverCallback) {
+        reportEntries = callback;
+        Object.assign(this, observer);
+      }
     });
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
 
-    render(<TopBar />);
+    const advance = (ms: number) => {
+      now += ms;
+      act(() => vi.advanceTimersByTime(ms));
+    };
+    const stall = () => {
+      const startTime = now;
+      advance(300);
+      act(() => reportEntries?.({
+        getEntries: () => [{ startTime, duration: 300 }],
+      } as PerformanceObserverEntryList, observer as unknown as PerformanceObserver));
+    };
+    const sustainedStalls = () => {
+      for (let i = 0; i < 10; i += 1) {
+        stall();
+        advance(2_700);
+      }
+    };
+    const badge = () => screen.queryByRole("button", { name: /responding slowly/i });
 
-    const indicator = await screen.findByLabelText("DAEX resource pressure level 4");
-    expect(indicator.getAttribute("data-ade-resource-pressure-active-ptys")).toBe("12");
-    expect(indicator.getAttribute("data-ade-resource-pressure-pty-cpu")).toBe("91");
-    expect(indicator.getAttribute("title")).toContain("Background live refreshes are slowed");
-    expect(indicator.getAttribute("title")).toContain("selected chats and terminals stay full speed");
-  });
+    try {
+      render(<TopBar />);
+      await act(async () => {});
+      advance(30_000);
+      expect(badge()).toBeNull();
 
-  it("surfaces role attribution and staleness on the pressure indicator without mislabeling", async () => {
-    useAppStore.setState({ projectHydrated: true, showWelcome: false } as any);
-    resourceUsageMock.mockResolvedValue({
-      sampledAt: "2026-04-22T00:00:00.000Z",
-      processCount: 24,
-      cpuPercent: 92,
-      mainCpuPercent: 8,
-      rendererCpuPercent: 14,
-      memoryMB: 5_800,
-      mainMemoryMB: 320,
-      rendererMemoryMB: 640,
-      activePtyCount: 12,
-      ptyProcessCount: 0,
-      ptyCpuPercent: null,
-      ptyMemoryMB: null,
-      freeMemoryMB: 900,
-      totalMemoryMB: 16_000,
-      processSample: { status: "unavailable", reason: "timeout", sampledAt: "2026-04-22T00:00:00.000Z", durationMs: 1_000 },
-      roleUsage: null,
-    });
+      stall();
+      advance(30_000);
+      expect(badge()).toBeNull();
 
-    render(<TopBar />);
+      sustainedStalls();
+      expect(badge()).toBeNull();
+      stall();
+      fireEvent.click(screen.getByRole("button", { name: /responding slowly/i }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: /responding slowly/i })).getByRole("button", { name: "Hide" }));
+      expect(badge()).toBeNull();
 
-    const indicator = await screen.findByLabelText("DAEX resource pressure level 4");
-    expect(indicator.getAttribute("data-ade-resource-pressure-sample-status")).toBe("unavailable");
-      expect(indicator.getAttribute("title")).toMatch(/process metrics.*unavailable/i);
-    expect(indicator.getAttribute("title")).not.toContain("agent process");
+      advance(59_000);
+      sustainedStalls();
+      sustainedStalls();
+      expect(badge()).toBeNull();
+
+      advance(60_000);
+      sustainedStalls();
+      stall();
+      expect(badge()).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not render the active remote project as a local project tab", async () => {

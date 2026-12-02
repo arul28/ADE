@@ -502,6 +502,15 @@ Each run appends a `MaintenanceRunReport` to
 `extras` adds the DB breakdown (from `dbstat`), recent runs, policy chips and
 **slow responses (24 h)** from `LocalRuntimeConnectionPool.getRuntimeHealth()`.
 
+On desktop, the top bar flags a slowdown in the visible DAEX window after
+at least 30 seconds of sustained stalls. The window measures how long it is
+blocked from drawing or handling input, including when it shows a project on
+another machine. A busy terminal alone does not raise the badge. Click the badge
+for details or choose **Hide** to dismiss it for the current incident. A full
+minute without a stall while the window is visible clears the incident and
+allows a new warning. **Settings → Advanced → Service status** shows active
+slowdowns, including hidden ones, and the local CPU and memory breakdown.
+
 ### Backup and retention bounds
 
 | State | Bound |
