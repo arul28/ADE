@@ -2063,8 +2063,37 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   read's `disk` and the list's `mac.drive.live`; a stopped Mac or a new run
   before its first report shows the saved number. The lane menu (desktop, web,
   iPhone) and `daex cloud status` show "Drive 17 of 20 GB used"; from 80% used
-  it is a warning with one line on what happens next (the agent keeps the drive
-  small; new agent work pauses at 5% free).
+  it is a warning with one line on what happens next (download caches go at
+  15% free; new agent work pauses at 5% free).
+- **A Mac's drive care, stage A** (`cloudMacDriveCare.ts`): on the
+  keep-awake's minute check (no timer of its own), below 15% free and at most
+  once an hour (also across restarts: the last report's time), the brain
+  removes download caches in a fixed order (what is usually biggest and
+  quickest first; nothing is measured before) until 20% is free: Xcode build
+  data of an earlier Mac session (only while Xcode's DerivedData link is
+  there), and project folders of a gone project or unused for 3 days (not
+  Xcode's shared caches beside them), then Xcode index data, then the npm,
+  Yarn, CocoaPods, SwiftPM, Carthage, Homebrew, pip, Cargo, Gradle and Bun
+  caches, then `pnpm store prune` (never a plain delete: `node_modules` may be
+  hard links) and `git maintenance` (loose objects, incremental repack; no
+  prune). Each cache is found where its tool keeps it; only a real path inside
+  `~/drive/.cache` (or the pnpm store at the drive's root), on the drive's
+  device, with no repository at it or above it, goes, so a cache that links
+  anywhere else (a repository, `src`, DAEX's data, a person's folder) stays.
+  The process list and the path are read again right before each folder
+  moves, and a tool's caches wait while one of its programs runs (the program
+  or its interpreter's script, never a word in a command line); a tool that
+  starts between that read and the move can still lose a folder it just
+  opened. A setup in progress skips the run. A folder is renamed into
+  `~/drive/.daex-drive-care-trash` (never followed when it is a link) and then
+  removed off the event loop; a folder a link may point at is made again,
+  empty. The report is `<adeHome>/cloud/mac-drive-care.json` (written when a
+  run starts, then with what each cache freed, or `skipped` with the program's
+  name) and the log event `cloud.mac_drive_care`. On a Mac, Xcode's DerivedData
+  and the npm cache are on the drive (NoMac links them there), and pnpm keeps a
+  store at the drive's root for projects on it; the Yarn, pip and Homebrew
+  caches and the simulators default to the system disk, which a stop erases
+  and which is not the 20 GB, so they are skipped.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).
