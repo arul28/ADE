@@ -176,6 +176,7 @@ function resetStore() {
     closeProject: vi.fn(async () => undefined),
     openRepo: vi.fn(async () => ({ rootPath: "/Users/arul/ADE", name: "ADE" })),
     isNewTabOpen: false,
+    standaloneSettingsOpen: false,
     openNewTab: vi.fn(),
     cancelNewTab: vi.fn(),
     personalChatsTabOpen: false,
@@ -272,6 +273,7 @@ function getConnectionsControl() {
 describe("TopBar", () => {
   const originalAde = globalThis.window.ade;
   const originalWebClientMode = globalThis.window.__adeWebClient;
+  const cancelNewTab = useAppStore.getState().cancelNewTab;
 
   beforeEach(() => {
     delete globalThis.window.__adeWebClient;
@@ -1156,9 +1158,10 @@ describe("TopBar", () => {
       }
     };
     const badge = () => screen.queryByRole("button", { name: /responding slowly/i });
+    const navigate = vi.fn();
 
     try {
-      render(<TopBar />);
+      render(<TopBar onNavigate={navigate} />);
       await act(async () => {});
       advance(30_000);
       expect(badge()).toBeNull();
@@ -1171,8 +1174,20 @@ describe("TopBar", () => {
       expect(badge()).toBeNull();
       stall();
       fireEvent.click(screen.getByRole("button", { name: /responding slowly/i }));
-      fireEvent.click(within(screen.getByRole("dialog", { name: /responding slowly/i })).getByRole("button", { name: "Hide" }));
+      const hide = within(screen.getByRole("dialog", { name: /responding slowly/i })).getByRole("button", { name: "Hide" });
+      hide.focus();
+      fireEvent.click(hide);
       expect(badge()).toBeNull();
+      expect(screen.getByRole("banner").contains(document.activeElement)).toBe(true);
+
+      act(() => useAppStore.setState({
+        project: null,
+        projectBinding: null,
+        showWelcome: true,
+        isNewTabOpen: true,
+        standaloneSettingsOpen: false,
+        cancelNewTab,
+      }));
 
       advance(59_000);
       sustainedStalls();
@@ -1182,7 +1197,11 @@ describe("TopBar", () => {
       advance(60_000);
       sustainedStalls();
       stall();
-      expect(badge()).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /responding slowly/i }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: /responding slowly/i })).getByRole("button", { name: "Service status" }));
+      expect(useAppStore.getState().isNewTabOpen).toBe(false);
+      expect(useAppStore.getState().standaloneSettingsOpen).toBe(true);
+      expect(navigate).toHaveBeenCalledWith("/settings?tab=advanced#diagnostics");
     } finally {
       cleanup();
       vi.useRealTimers();

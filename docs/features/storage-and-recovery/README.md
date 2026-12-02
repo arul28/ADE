@@ -80,6 +80,9 @@ Storage (`apps/desktop/src/main/services/storage/`):
 
 Diagnostics:
 
+- `renderer/lib/windowResponsiveness.ts` tracks stalls in the desktop window.
+  `renderer/components/app/ResponsivenessIndicator.tsx` shows the warning and
+  dismisses it for the current incident.
 - `apps/ade-cli/src/services/diagnostics/diagnosticReport.ts` (pure builder and
   `redactDiagnosticText`), `diagnosticSources.ts`
   (`collectMachineDiagnosticSources`), `storageEnvironmentProbe.ts`,
