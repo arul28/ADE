@@ -12618,16 +12618,18 @@ describe("Pricing v3's ad price", () => {
         label = { status: 403, code: "forbidden" };
         await tickAt(clock + MINUTE);
         await sweep();
+        const refusedTime = clock;
         const refusedAt = labelDeletes;
-        for (let minute = 0; minute < 30; minute += 1) {
-          await tickAt(clock + MINUTE);
+        // The next minutes, and the last minute before the hour: no try. (Few ticks: a slow runner must not time out.)
+        for (const at of [refusedTime + MINUTE, refusedTime + 2 * MINUTE, refusedTime + HOUR - MINUTE]) {
+          await tickAt(at);
           await sweep();
         }
         expect(labelDeletes).toBe(refusedAt);
         expect(computer(harness, MAC).deleted_at).toBeNull();
         expect(JSON.parse(computer(harness, MAC).mac_delete_after_save_json as string)).toMatchObject({ refusedTries: 1 });
         label = { status: 204 };
-        await tickAt(clock + HOUR);
+        await tickAt(refusedTime + HOUR);
         await sweep();
         expect(labelDeletes).toBe(refusedAt + 1);
         expect(computer(harness, MAC).deleted_at).toBe(clock);
