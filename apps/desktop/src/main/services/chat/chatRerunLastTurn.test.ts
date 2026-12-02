@@ -46,6 +46,31 @@ describe("chat rerun history", () => {
     expect(last?.envelope.sequence).toBe(4);
   });
 
+  it("reruns a queued message delivered as its own turn, never a mid-turn shell row", () => {
+    // Rerun cuts the transcript at the message it picks: the wrong pick drops a
+    // turn the person sent and its reply.
+    const queuedThenDelivered = [
+      envelope(1, { type: "user_message", text: "first" }),
+      envelope(2, { type: "status", turnStatus: "started", turnId: "turn-a" }),
+      envelope(3, { type: "user_message", text: "queued one", steerId: "q1", turnId: "turn-a", deliveryState: "queued" }),
+      envelope(4, { type: "done", status: "completed", turnId: "turn-a" }),
+      envelope(5, { type: "user_message", text: "queued one", steerId: "q1", deliveryState: "delivered" }),
+      envelope(6, { type: "status", turnStatus: "started", turnId: "turn-b" }),
+    ];
+    const rerun = findLastTurnUserMessage(queuedThenDelivered);
+    expect(rerun?.event.text).toBe("queued one");
+    expect(rerun?.envelope.sequence).toBe(5);
+    expect(rerun?.turnId).toBe("turn-b");
+
+    // A `delivered` row carrying the open turn's id ran inside it (Codex `!`).
+    const midTurnShell = findLastTurnUserMessage([
+      ...queuedThenDelivered.slice(0, 2),
+      envelope(3, { type: "user_message", text: "!ls", steerId: "s1", turnId: "turn-a", deliveryState: "delivered" }),
+    ]);
+    expect(midTurnShell?.event.text).toBe("first");
+    expect(midTurnShell?.envelope.sequence).toBe(1);
+  });
+
   it("cuts a transcript line spanning the reverse-read chunk boundary", () => {
     const previous = `${JSON.stringify({ sequence: 1, event: "kept" })}\n`;
     const target = `${JSON.stringify({ sequence: 2, payload: "x".repeat(300_000) })}\n`;

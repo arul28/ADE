@@ -5930,6 +5930,17 @@ describe("correlated parent turn messages", () => {
       steerId: "idle-steer-correlation",
       messageId: "durable-parent-message",
     });
+
+    // Codex writes a queued message delivered as its own turn with neither a
+    // messageId nor a turn id; it is still that turn's message to retry.
+    const codexDelivered: AgentChatEventEnvelope[] = [
+      ...events,
+      { sessionId: "session-parent", timestamp: "2026-07-12T12:00:02.000Z", sequence: 3, event: { type: "done", turnId: "turn-parent", status: "completed" } as any },
+      { sessionId: "session-parent", timestamp: "2026-07-12T12:00:03.000Z", sequence: 4, event: { type: "user_message", text: "Queued follow-up", steerId: "queued-follow-up", deliveryState: "delivered" } },
+      { sessionId: "session-parent", timestamp: "2026-07-12T12:00:04.000Z", sequence: 5, event: { type: "status", turnStatus: "started", turnId: "turn-queued" } as any },
+    ];
+    expect(parentUserMessageAt(codexDelivered, 3)?.text).toBe("Queued follow-up");
+    expect(findUserMessageForTurn(codexDelivered, "turn-queued")?.text).toBe("Queued follow-up");
   });
 });
 

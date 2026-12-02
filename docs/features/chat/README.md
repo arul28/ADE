@@ -1095,6 +1095,17 @@ modes per provider are in
   yet. Qwen and Kimi stay queue-only.
 - `steer()` returns `{ steerId, queued, reason?: "queue_full" }`. Immediate
   modes are one atomic call. Each steer settles once (`settledSteerIds`).
+- **A queued message sent at the turn boundary** (`deliverNextQueuedSteer`)
+  writes "Delivering your queued message…", then its turn writes the message on
+  the steer's id as `delivered` (every provider through its turn's `steerId`;
+  Muse stamps its own turn id). Its `queued` row settles, its bubble moves to
+  that turn and reads "Sent after turn", and the notice hides once the row
+  follows it (`deliveredQueueNoticeSteerIds`; iOS
+  `workDeliveredQueueNoticeIds`). A turn end first means the delivery failed,
+  and the notice stays. `userMessageOpensOwnTurn` (`shared/chatTranscript.ts`)
+  says whether a message opened its own turn, for retry, rerun and the MCP turn
+  trigger: a `delivered` row inside a turn opened earlier is a mid-turn
+  command (Codex's `!` shell).
 - **The CTO thread's queue cap is zero:** deliveries without a mode use the
   provider's first non-queue mode; the CTO runs only on
   `CTO_LIVE_REDIRECT_PROVIDERS` (`shared/types/chat.ts`).
