@@ -147,7 +147,7 @@ private enum WorkApprovalScalar {
 /// True when the text holds a character a screen would not draw, outside an
 /// emoji. For compact rows that cannot show the named text: they show a mark
 /// instead. Stops at the first such character.
-func hasHiddenApprovalChars(_ text: String?) -> Bool {
+func workHasHiddenApprovalChars(_ text: String?) -> Bool {
   guard let text, !text.isEmpty else { return false }
   let view = text.unicodeScalars
   var before: Unicode.Scalar?

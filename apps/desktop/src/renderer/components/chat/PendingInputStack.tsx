@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Warning } from "@phosphor-icons/react";
 import type { PendingInputRequest } from "../../../shared/types";
 import { hasHiddenApprovalChars } from "../../../shared/approvalText";
 import { redactCommandLine } from "../../../shared/secretRedaction";
@@ -83,10 +84,10 @@ export function PendingInputStack({
                     role="img"
                     aria-label={PENDING_INPUT_HIDDEN_CHARS_HINT}
                     title={PENDING_INPUT_HIDDEN_CHARS_HINT}
-                    className="shrink-0 text-warning"
+                    className="inline-flex shrink-0 self-center text-warning"
                     data-testid="pending-input-hidden-chars"
                   >
-                    ⚠
+                    <Warning size={12} weight="fill" aria-hidden />
                   </span>
                 ) : null}
                 <span className="min-w-0 truncate text-fg/50">{pendingInputSummary(entry.request)}</span>

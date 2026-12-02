@@ -2,7 +2,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fallbackBackdrop, renderTablePng, TABLE_PNG_MARGIN, tablePngScale } from "./tablePng";
+import { renderTablePng } from "./tablePng";
+
+/** The space the image leaves around the table, in CSS pixels. */
+const TABLE_PNG_MARGIN = 16;
 
 /*
  * jsdom has no layout and no canvas. The browser boundary is stubbed: element
@@ -239,7 +242,6 @@ describe("renderTablePng", () => {
     await renderTablePng(table);
 
     expect(fills()[0]).toMatchObject({ x: 0, y: 0, color: backdrop });
-    expect(fallbackBackdrop(color)).toBe(backdrop);
   });
 
   it.each([
@@ -266,14 +268,30 @@ describe("renderTablePng", () => {
   });
 });
 
-describe("tablePngScale", () => {
+describe("the image's scale", () => {
   it.each([
     ["the screen's density", 400, 200, 2, 2],
     ["at least 1 on a low-density screen", 400, 200, 0.5, 1],
     ["at most 3", 400, 200, 4, 3],
-    ["inside the 16,384 px side limit", 20_000, 100, 2, 16_384 / 20_000],
-    ["inside Safari's canvas area limit", 5_000, 5_000, 3, Math.sqrt(16_777_216 / 25_000_000)],
-  ])("keeps %s", (_label, width, height, density, scale) => {
-    expect(tablePngScale(width, height, density)).toBeCloseTo(scale, 6);
+    ["inside the 16,384 px side limit", 20_000, 100, 2, 16_384 / (20_000 + 2 * TABLE_PNG_MARGIN)],
+    ["inside Safari's canvas area limit", 5_000, 5_000, 3, 4_096 / (5_000 + 2 * TABLE_PNG_MARGIN)],
+  ])("keeps %s", async (_label, width, height, density, scale) => {
+    vi.stubGlobal("devicePixelRatio", density);
+    const table = mount(`<table style="background-color: rgb(0, 0, 0)"><tbody><tr><td></td></tr></tbody></table>`);
+    place(table, 0, 0, width, height);
+
+    await renderTablePng(table);
+
+    const expected = {
+      width: (width + 2 * TABLE_PNG_MARGIN) * scale,
+      height: (height + 2 * TABLE_PNG_MARGIN) * scale,
+    };
+    // Rounded down to whole device pixels.
+    expect(expected.width - canvasSize.width).toBeGreaterThanOrEqual(0);
+    expect(expected.width - canvasSize.width).toBeLessThan(1.001);
+    expect(expected.height - canvasSize.height).toBeGreaterThanOrEqual(0);
+    expect(expected.height - canvasSize.height).toBeLessThan(1.001);
+    expect(canvasSize.width * canvasSize.height).toBeLessThanOrEqual(16_777_216);
+    expect(Math.max(canvasSize.width, canvasSize.height)).toBeLessThanOrEqual(16_384);
   });
 });

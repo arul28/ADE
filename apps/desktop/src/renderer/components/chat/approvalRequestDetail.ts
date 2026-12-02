@@ -1,6 +1,6 @@
 import type { PendingInputRequest } from "../../../shared/types";
 import { redactCommandLine } from "../../../shared/secretRedaction";
-import { hasHiddenApprovalChars } from "../../../shared/approvalText";
+import { approvalTextParts, hasHiddenApprovalChars } from "../../../shared/approvalText";
 
 /**
  * The thing an approval is actually about, pulled out of the request.
@@ -29,8 +29,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/**
+ * Only plain spaces, tabs and line feeds make a string empty. `.trim()` would
+ * also drop a command of only `\r` or a BOM, which the card must name.
+ */
 function nonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value : null;
+  return typeof value === "string" && !/^[ \t\n]*$/.test(value) ? value : null;
 }
 
 export function approvalRequestDetail(
@@ -66,6 +70,9 @@ export function approvalDescriptionText(description: string | null | undefined):
  * override, a zero-width space) is never redundant: the exact command keeps
  * its own box, where each such character is named, and a match inside prose
  * that a screen draws differently is no proof the two read alike.
+ *
+ * Prose too long to show in full is never proof either: the card leaves out
+ * its middle, and the command could stand there.
  */
 export function approvalDetailIsRedundant(
   detail: ApprovalRequestDetail | null,
@@ -75,5 +82,6 @@ export function approvalDetailIsRedundant(
   const shown = approvalDescriptionText(description);
   if (!shown) return false;
   if (hasHiddenApprovalChars(detail.text)) return false;
+  if (approvalTextParts(shown).hiddenLength > 0) return false;
   return shown.includes(detail.text);
 }

@@ -31,7 +31,7 @@ final class WorkApprovalTextTests: XCTestCase {
     ]
     for (input, expected) in cases {
       XCTAssertEqual(shown(input), expected, input.debugDescription)
-      XCTAssertEqual(hasHiddenApprovalChars(input), input != "ls\n\tcafé naïve", input.debugDescription)
+      XCTAssertEqual(workHasHiddenApprovalChars(input), input != "ls\n\tcafé naïve", input.debugDescription)
     }
   }
 
@@ -49,7 +49,7 @@ final class WorkApprovalTextTests: XCTestCase {
     ]
     for text in drawn {
       XCTAssertEqual(shown(text), text, text.debugDescription)
-      XCTAssertFalse(hasHiddenApprovalChars(text), text.debugDescription)
+      XCTAssertFalse(workHasHiddenApprovalChars(text), text.debugDescription)
     }
 
     let named: [(String, String)] = [
@@ -69,7 +69,7 @@ final class WorkApprovalTextTests: XCTestCase {
     ]
     for (input, expected) in named {
       XCTAssertEqual(shown(input), expected, input.debugDescription)
-      XCTAssertTrue(hasHiddenApprovalChars(input), input.debugDescription)
+      XCTAssertTrue(workHasHiddenApprovalChars(input), input.debugDescription)
     }
   }
 

@@ -473,7 +473,7 @@ struct WorkMarkdownTable: View {
       // The reply's own long-press menu carries the copy items.
       grid
     } else {
-      grid.contextMenu {
+      grid.adeContextMenu {
         WorkMarkdownTableCopyMenuItems(headers: headers, rows: rows, alignments: alignments)
       }
     }
@@ -531,28 +531,42 @@ struct WorkMarkdownTableCopyMenuItems: View {
       .padding(12)
       .background(workChatCanvasBackground)
       .environment(\.colorScheme, colorScheme)
+    // Layout only, no bitmap: the table's size in points, so the scale is
+    // capped before anything is drawn and the image is rendered once.
+    let pointSize = UIHostingController(rootView: content).sizeThatFits(
+      in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    )
     let renderer = ImageRenderer(content: content)
-    let scale = min(max(displayScale, 1), 3)
-    renderer.scale = scale
-    guard var image = renderer.uiImage else { return }
-    // A very large table drops below the screen's scale, so it stays within a
-    // size the pasteboard and the apps it is pasted into take.
-    let reduced = workMarkdownTableImageScale(scale, pointSize: image.size)
-    if reduced < scale {
-      renderer.scale = reduced
-      image = renderer.uiImage ?? image
+    renderer.scale = workMarkdownTableImageScale(
+      width: pointSize.width,
+      height: pointSize.height,
+      displayScale: displayScale
+    )
+    guard let png = renderer.uiImage?.pngData() else {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      return
     }
-    guard let png = image.pngData() else { return }
     UIPasteboard.general.setData(png, forPasteboardType: "public.png")
     ADEHaptics.light()
   }
 }
 
-private func workMarkdownTableImageScale(_ scale: CGFloat, pointSize: CGSize) -> CGFloat {
-  let maxPixels: CGFloat = 16_000_000
-  let pixels = pointSize.width * pointSize.height * scale * scale
-  guard pixels > maxPixels else { return scale }
-  return max(0.5, scale * (maxPixels / pixels).squareRoot())
+/// The screen's scale (at most 3x), lowered until the image fits the pixel
+/// budget and the longest side a bitmap may have, whatever the table's shape.
+/// Same limits as desktop `tablePngScale`. A table too big to draw even
+/// at the floor scale is still capped, never drawn past the budget's order.
+private func workMarkdownTableImageScale(width: CGFloat, height: CGFloat, displayScale: CGFloat) -> CGFloat {
+  let maxPixels: CGFloat = 16_777_216
+  let maxSide: CGFloat = 16_384
+  let width = max(1, width.isFinite ? width : maxSide)
+  let height = max(1, height.isFinite ? height : maxSide)
+  let scale = min(
+    min(max(displayScale, 1), 3),
+    maxSide / width,
+    maxSide / height,
+    (maxPixels / (width * height)).squareRoot()
+  )
+  return max(0.05, scale)
 }
 
 /// The table's grid and surface: drawn in the transcript and, unscrolled, into
@@ -672,7 +686,7 @@ struct WorkMarkdownTableLayout: Layout {
 /// How deep a Markdown fence's Preview may nest another Markdown fence's
 /// Preview. A reply that quotes Markdown inside Markdown stops offering a
 /// Preview past this depth instead of rendering without bound.
-private let workMarkdownPreviewMaxDepth = 2
+private let workMarkdownPreviewMaxDepth = 1
 
 private struct WorkMarkdownPreviewDepthKey: EnvironmentKey {
   static let defaultValue = 0
@@ -736,7 +750,7 @@ struct WorkCodeBlockView: View {
               .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel(previewShown ? "Show markdown source" : "Show rendered markdown")
+          .accessibilityLabel(previewShown ? "Show Markdown source" : "Show rendered Markdown")
         }
         WorkOpenFullOutputButton(
           title: "Code · \(label.lowercased())",

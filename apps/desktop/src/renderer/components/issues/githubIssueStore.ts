@@ -3,7 +3,8 @@ import type { AgentChatContextAttachment, GitHubIssueTypeOption, GitHubIssueWrit
 import type { GitHubIssueTemplateSet } from "../../../shared/githubIssueTemplates";
 import { makeGitHubIssueContextAttachment } from "../../../shared/chatContextAttachments";
 import { githubIssueId, type GitHubIssueCommentLike, type GitHubIssueLike, type GitHubIssuePatch } from "../../../shared/laneGitHubIssue";
-import { browserIsOnline, createIssueEntryCache, errorMessage, type IssueEntry } from "./issueEntryCache";
+import { createIssueEntryCache, errorMessage, type IssueEntry } from "./issueEntryCache";
+import { browserIsOnline } from "../../lib/browserOnline";
 import { useActiveProjectRoot } from "../../state/appStore";
 import { useActiveRepositoryReader, useActiveRepositoryTab } from "../../state/repositoryScope";
 import { cacheScopePin } from "../../lib/tabBindingKey";

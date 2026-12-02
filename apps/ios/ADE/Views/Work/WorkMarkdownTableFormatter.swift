@@ -97,24 +97,31 @@ func workMonospaceWidth(_ text: String) -> Int {
   text.reduce(0) { $0 + (workIsWideGrapheme($1) ? 2 : 1) }
 }
 
+/// CJK, Hangul, full-width forms, emoji, flags and keycaps take two columns.
+/// A pictograph that defaults to text (`©`, `®`, `↔`) takes one unless an
+/// emoji selector (U+FE0F) asks for the emoji form. Mirrors desktop
+/// `WIDE_GRAPHEME` in `tableClipboard.ts`.
 private func workIsWideGrapheme(_ character: Character) -> Bool {
-  for scalar in character.unicodeScalars {
+  let scalars = Array(character.unicodeScalars)
+  for (index, scalar) in scalars.enumerated() {
     let value = scalar.value
     if value < 0x80 { continue }
     // A keycap's combining mark and the regional indicators of a flag.
     if value == 0x20E3 || (value >= 0x1F1E6 && value <= 0x1F1FF) { return true }
     if (0x1100...0x115F).contains(value)
-      || (0x2E80...0xA4CF).contains(value)
+      || (0x2E80...0x303E).contains(value)
+      || (0x3041...0xA4CF).contains(value)
       || (0xAC00...0xD7A3).contains(value)
       || (0xF900...0xFAFF).contains(value)
       || (0xFE30...0xFE4F).contains(value)
       || (0xFF00...0xFF60).contains(value)
-      || (0xFFE0...0xFFE6).contains(value) {
+      || (0xFFE0...0xFFE6).contains(value)
+      || (0x20000...0x3FFFD).contains(value) {
       return true
     }
-    // An emoji (Extended_Pictographic on desktop; Swift exposes `Emoji`, whose
-    // non-pictographic members are the ASCII keycap bases skipped above).
-    if scalar.properties.isEmoji { return true }
+    let properties = scalar.properties
+    if properties.isEmojiPresentation { return true }
+    if properties.isEmoji, index + 1 < scalars.count, scalars[index + 1].value == 0xFE0F { return true }
   }
   return false
 }

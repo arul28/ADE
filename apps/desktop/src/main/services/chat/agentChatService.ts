@@ -1584,7 +1584,9 @@ import {
   readTranscriptHistoryPageAfterOffset,
   readTranscriptHistoryPageBeforeSequence,
   readTranscriptHistoryWindowAroundSequence,
+  type TranscriptHistoryNewerPageRead,
   type TranscriptHistoryPageRead,
+  type TranscriptHistoryWindowRead,
 } from "./chatTranscriptHistoryPager";
 import { extractLeadingSlashCommand, isProviderSlashCommandInput } from "../../../shared/chatSlashCommands";
 import {
@@ -19377,39 +19379,15 @@ export function createAgentChatService(args: {
     const visibleToClient = (entry: AgentChatEventEnvelope): boolean => !isCodexSubagentTranscriptEnvelope(entry);
     const readPage = async (
       readPath: string,
-    ): Promise<TranscriptHistoryPageRead & { endOffset?: number; hasNewer?: boolean; anchorOffset?: number }> =>
-      aroundSequence != null
-        ? await readTranscriptHistoryWindowAroundSequence({
-          transcriptPath: readPath,
-          sessionId: trimmedId,
-          aroundSequence,
-          maxBytes: options?.maxBytes,
-          signal: options.signal,
-        })
-        : afterOffset != null
-        ? await readTranscriptHistoryPageAfterOffset({
-          transcriptPath: readPath,
-          sessionId: trimmedId,
-          afterOffset,
-          maxBytes: options?.maxBytes,
-          signal: options.signal,
-        })
-        : beforeSequence != null
-        ? await readTranscriptHistoryPageBeforeSequence({
-          transcriptPath: readPath,
-          sessionId: trimmedId,
-          beforeSequence,
-          maxBytes: options?.maxBytes,
-          signal: options.signal,
-          isVisible: visibleToClient,
-        })
-        : await readTranscriptHistoryPage({
-          transcriptPath: readPath,
-          sessionId: trimmedId,
-          beforeOffset,
-          maxBytes: options?.maxBytes,
-          signal: options.signal,
-        });
+    ): Promise<TranscriptHistoryPageRead | TranscriptHistoryNewerPageRead | TranscriptHistoryWindowRead> => {
+      const common = { transcriptPath: readPath, sessionId: trimmedId, maxBytes: options?.maxBytes, signal: options.signal };
+      if (aroundSequence != null) return await readTranscriptHistoryWindowAroundSequence({ ...common, aroundSequence });
+      if (afterOffset != null) return await readTranscriptHistoryPageAfterOffset({ ...common, afterOffset });
+      if (beforeSequence != null) {
+        return await readTranscriptHistoryPageBeforeSequence({ ...common, beforeSequence, isVisible: visibleToClient });
+      }
+      return await readTranscriptHistoryPage({ ...common, beforeOffset });
+    };
 
     let page: Awaited<ReturnType<typeof readPage>>;
     try {
@@ -19442,8 +19420,7 @@ export function createAgentChatService(args: {
       sessionFound: true,
       // Newer-direction cursors: present only on a window or newer page, so a
       // client can tell this host answered the request it sent.
-      ...(typeof page.endOffset === "number" ? { endOffset: page.endOffset, hasNewer: page.hasNewer === true } : {}),
-      ...(typeof page.anchorOffset === "number" ? { anchorOffset: page.anchorOffset } : {}),
+      ...("endOffset" in page ? { endOffset: page.endOffset, hasNewer: page.hasNewer } : {}),
     };
   };
 

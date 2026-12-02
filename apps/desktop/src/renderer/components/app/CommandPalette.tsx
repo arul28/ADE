@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,6 +64,8 @@ import {
 import { nextSnoozeDeadlineMs } from "../../lib/sessionSnooze";
 import {
   ENTITY_SECTION_PREVIEW,
+  SearchResultRow,
+  ShowMoreRow,
   relativeFilePathForResult,
   useUniversalSearch,
 } from "./commandPaletteSearch";
@@ -87,6 +90,7 @@ import {
 import {
   THREAD_RESULT_LIMIT,
   ThreadOverflowNote,
+  ThreadResultRow,
   rankThreads,
   useThreadIndex,
   type ThreadIndexEntry,
@@ -94,10 +98,7 @@ import {
 import { settingsPaletteCaption } from "./commandPaletteMarks";
 import {
   PaletteCommandRow,
-  PaletteSearchResultRow,
   PaletteSelectionScroller,
-  PaletteShowMoreRow,
-  PaletteThreadResultRow,
   usePaletteSelection,
 } from "./CommandPaletteRows";
 import {
@@ -684,9 +685,15 @@ export function CommandPalette({
     setMode("default");
     setQ("");
     setFilterMenuKey(null);
+    // Written here so this render reads row 0; the rows still mounted from the
+    // last open (a reopen during the close animation) hear it in the layout
+    // effect below, since a store notification here would update them mid-render.
     selection.setQuietly(0);
     setBrowseError(null);
   }
+  useLayoutEffect(() => {
+    if (open) selection.notify();
+  }, [intent, open, selection]);
 
   useEffect(() => {
     if (!open || mode !== "project-browse") return;
@@ -2902,7 +2909,7 @@ export function CommandPalette({
                                           const index = startIndex + rowIndex;
                                           if (result.type === "content") {
                                             return (
-                                              <PaletteSearchResultRow
+                                              <SearchResultRow
                                                 key={result.item.id}
                                                 item={result.item}
                                                 query={entityQuery}
@@ -2913,7 +2920,7 @@ export function CommandPalette({
                                             );
                                           }
                                           return (
-                                            <PaletteThreadResultRow
+                                            <ThreadResultRow
                                               key={
                                                 result.match.entry.session.id
                                               }
@@ -2932,7 +2939,7 @@ export function CommandPalette({
                                               matchFields={
                                                 result.match.matchFields
                                               }
-                                              onActivateThread={activateThreadResult}
+                                              onActivate={activateThreadResult}
                                               onAction={handleThreadAction}
                                             />
                                           );
@@ -3016,7 +3023,7 @@ export function CommandPalette({
                                         {visible.map((item, rowIndex) => {
                                           const index = start + rowIndex;
                                           return (
-                                            <PaletteSearchResultRow
+                                            <SearchResultRow
                                               key={item.id}
                                               item={item}
                                               query={entityQuery}
@@ -3027,7 +3034,7 @@ export function CommandPalette({
                                           );
                                         })}
                                         {showMore ? (
-                                          <PaletteShowMoreRow
+                                          <ShowMoreRow
                                             key={`more:${section.kind}`}
                                             kind={section.kind}
                                             hiddenCount={hiddenCount}

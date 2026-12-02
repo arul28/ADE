@@ -519,6 +519,7 @@ import type {
   AgentChatDeleteResult,
   AgentChatGetSummaryArgs,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatHandoffArgs,
   AgentChatHandoffResult,
@@ -10694,7 +10695,7 @@ export function registerIpc({
 
   handle(IPC.agentChatGetEventHistoryPage, async (
     _event,
-    arg: { sessionId?: string; beforeOffset?: number; maxBytes?: number; aroundSequence?: number; afterOffset?: number },
+    arg: Partial<AgentChatEventHistoryPageArgs>,
   ): Promise<AgentChatEventHistoryPage> => {
     const ctx = getCtx();
     const sessionId = typeof arg?.sessionId === "string" ? arg.sessionId.trim() : "";

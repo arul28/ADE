@@ -1131,26 +1131,12 @@ export const ModelPickerContent = memo(function ModelPickerContent({
   const rowFastChipChange = useLatestCallback(handleFastChipChange);
   const rowServiceTierChange = useLatestCallback(handleServiceTierChange);
   const rowCopilotContextTierChange = useLatestCallback(handleCopilotContextTierChange);
-  const rowFocusHandlersRef = useRef(new Map<number, () => void>());
-  const rowFocusHandler = useCallback((index: number) => {
-    const cache = rowFocusHandlersRef.current;
-    let handler = cache.get(index);
-    if (!handler) {
-      handler = () => setFocusedIndex(index);
-      cache.set(index, handler);
-    }
-    return handler;
-  }, []);
+  const rowFocus = useCallback((index: number) => setFocusedIndex(index), []);
   const openSignIn = useLatestCallback(onOpenSignIn);
-  const rowSignInHandlersRef = useRef(new Map<string, { model: ModelDescriptor; handler: () => void }>());
-  const rowSignInHandler = useCallback((model: ModelDescriptor) => {
-    const cache = rowSignInHandlersRef.current;
-    const cached = cache.get(model.id);
-    if (cached && cached.model === model) return cached.handler;
-    const handler = () => openSignIn?.(pickerFamilyForModel(model), model.authTypes);
-    cache.set(model.id, { model, handler });
-    return handler;
-  }, [openSignIn]);
+  const rowSignIn = useCallback(
+    (model: ModelDescriptor) => openSignIn?.(pickerFamilyForModel(model), model.authTypes),
+    [openSignIn],
+  );
 
   // The row the list scrolls to: the selection, else where the list opens.
   const activeModel = useMemo(
@@ -1542,7 +1528,8 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                         reservesSignInSlot={listReservesSignIn}
                         onSelect={rowSelect}
                         onToggleFavorite={toggleFavorite}
-                        onFocus={rowFocusHandler(virtualRow.index)}
+                        index={virtualRow.index}
+                        onFocus={rowFocus}
                         onCopyId={handleCopyId}
                         fastModeOn={!serviceTierMode && fastMode && isActive}
                         fastTier={isActive ? fastTier : null}
@@ -1563,7 +1550,7 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                         freeBadge={freeModelEntry(m)?.badge ?? null}
                         {...(adeFreeLock && isAdeFreeModelId(m.id) ? { lockedLine: adeFreeLock.line, lockedDimmed: adeFreeLock.dimmed } : {})}
                         {...(onOpenSignIn && !hideSignInFamilies?.includes(pickerFamilyForModel(m))
-                          ? { onSignIn: rowSignInHandler(m) }
+                          ? { onSignIn: rowSignIn }
                           : {})}
                       />
                     </div>

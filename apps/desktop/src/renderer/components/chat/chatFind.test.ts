@@ -10,7 +10,7 @@ import {
   computeChatFindMatches,
 } from "./chatFind";
 import { onPendingChatFind, setPendingChatFind, takePendingChatFind } from "./chatFindTargets";
-import { peekPendingSessionAnchor, setPendingSessionAnchor, takePendingSessionAnchor } from "../terminals/pendingSessionAnchors";
+import { setPendingSessionAnchor, takePendingSessionAnchor } from "../terminals/pendingSessionAnchors";
 import {
   collapseChatTranscriptEvents,
   groupChatTranscriptRows,
@@ -286,23 +286,16 @@ describe("hand-off to a chat's find bar", () => {
     stop();
   });
 
-  it("carries the hit's message to the chat, as a session anchor the chat jumps to", () => {
-    setPendingChatFind("anchored-a", "zebra", { eventSeq: 4_210 });
-    // The chat opens on the message (a window around it), not on its tail.
-    expect(peekPendingSessionAnchor("anchored-a")).toEqual({ event: 4_210 });
-    expect(takePendingChatFind("anchored-a")).toEqual({ query: "zebra", anchorEventSeq: 4_210 });
-    expect(takePendingSessionAnchor("anchored-a")).toEqual({ event: 4_210 });
-
-    // An anchor the palette already left for the hit is kept as it is.
-    setPendingSessionAnchor("anchored-b", { event: 12, offset: 99 });
-    setPendingChatFind("anchored-b", "zebra", { eventSeq: 12 });
-    expect(takePendingSessionAnchor("anchored-b")).toEqual({ event: 12, offset: 99 });
-    expect(takePendingChatFind("anchored-b")?.anchorEventSeq).toBe(12);
-
-    // A hand-off with no message leaves no anchor.
-    setPendingChatFind("anchored-c", "zebra", { eventSeq: null });
-    expect(peekPendingSessionAnchor("anchored-c")).toBeNull();
-    expect(takePendingChatFind("anchored-c")?.anchorEventSeq).toBeNull();
+  it.each<{ label: string; eventSeq: number | null; anchorEventSeq: number | null }>([
+    { label: "carries the hit's message", eventSeq: 4_210, anchorEventSeq: 4_210 },
+    { label: "carries the first message", eventSeq: 0, anchorEventSeq: 0 },
+    { label: "carries no message for a hit that names none", eventSeq: null, anchorEventSeq: null },
+    { label: "drops a message that is no sequence", eventSeq: 1.5, anchorEventSeq: null },
+  ])("$label, leaving the session anchor to the palette", ({ eventSeq, anchorEventSeq }) => {
+    setPendingSessionAnchor("anchored", { event: 12, offset: 99 });
+    setPendingChatFind("anchored", "zebra", eventSeq);
+    expect(takePendingChatFind("anchored")).toEqual({ query: "zebra", anchorEventSeq });
+    expect(takePendingSessionAnchor("anchored")).toEqual({ event: 12, offset: 99 });
   });
 
   it.each<{ label: string; ageMs: number; taken: string | null }>([

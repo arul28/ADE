@@ -57,6 +57,11 @@ regexes = [
   # Synthetic token tail in homeClipboardHistory.test.ts, used to build fake
   # ghp_/sk-proj- strings that prove clipboard history redacts them.
   '''a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8''',
+  # Synthetic fake tokens in approvalText.test.ts, approvalRequestDetail.test.ts,
+  # and PendingInputStack.test.tsx that prove approval cards redact secrets before
+  # naming hidden Unicode characters.
+  '''sk-live-0123456789abcdef''',
+  '''sk-ant-abcdefghijklmnopqrstuvwxyz0123456789''',
   # Clerk OAuth application CLIENT ID in apps/webhook-relay/wrangler.jsonc
   # (CLERK_EXTRA_OAUTH_CLIENT_IDS). Public by design: it appears in every
   # authorize URL; the client secret is never in the repo.

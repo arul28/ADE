@@ -31,15 +31,40 @@ function firstLine(text: string): string {
   return text.split(/\r?\n/, 1)[0]?.trim() ?? "";
 }
 
-async function readSmallFile(file: string): Promise<string> {
-  const handle = await fs.promises.open(file, "r");
+/** A layout this reader does not handle; the caller asks git. */
+class FsHeadFallback extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+/**
+ * Open with O_NONBLOCK (POSIX only; 0 on Windows) so a FIFO at a git path
+ * never blocks the poll, then accept only a regular file.
+ */
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+
+async function readRegularFile(file: string, maxBytes: number): Promise<string> {
+  const handle = await fs.promises.open(file, OPEN_FLAGS);
   try {
-    const buffer = Buffer.alloc(MAX_SMALL_FILE_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, MAX_SMALL_FILE_BYTES, 0);
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new FsHeadFallback("not_regular_file");
+    if (stat.size > maxBytes) throw new FsHeadFallback("file_too_big");
+    const buffer = Buffer.alloc(Math.min(maxBytes, Math.max(stat.size, 0)));
+    let totalRead = 0;
+    while (totalRead < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, totalRead, buffer.length - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    return buffer.subarray(0, totalRead).toString("utf8");
   } finally {
     await handle.close();
   }
+}
+
+function readSmallFile(file: string): Promise<string> {
+  return readRegularFile(file, MAX_SMALL_FILE_BYTES);
 }
 
 /** A safe ref name under `refs/`: no traversal, no absolute path, no NUL or backslash. */
@@ -70,13 +95,15 @@ async function resolveGitDirs(worktreePath: string): Promise<GitDirs | HeadShaFs
     }
     return { status: "fallback", reason: "dot_git_unreadable" };
   }
-  if (stat.isDirectory()) return { gitDir: dotGit, commonDir: dotGit };
-  if (!stat.isFile()) return { status: "fallback", reason: "dot_git_odd" };
-
-  const match = /^gitdir:\s*(.+)$/.exec(firstLine(await readSmallFile(dotGit)));
-  const pointer = match?.[1]?.trim();
-  if (!pointer || pointer.includes("\0")) return { status: "fallback", reason: "dot_git_file_odd" };
-  const gitDir = path.resolve(worktreePath, pointer);
+  let gitDir = dotGit;
+  if (!stat.isDirectory()) {
+    if (!stat.isFile()) return { status: "fallback", reason: "dot_git_odd" };
+    const match = /^gitdir:\s*(.+)$/.exec(firstLine(await readSmallFile(dotGit)));
+    const pointer = match?.[1]?.trim();
+    if (!pointer || pointer.includes("\0")) return { status: "fallback", reason: "dot_git_file_odd" };
+    gitDir = path.resolve(worktreePath, pointer);
+  }
+  // Git honors `commondir` in a `.git` folder too, not only in a linked worktree's admin folder.
   let commonDir = gitDir;
   try {
     const common = firstLine(await readSmallFile(path.join(gitDir, "commondir")));
@@ -87,13 +114,27 @@ async function resolveGitDirs(worktreePath: string): Promise<GitDirs | HeadShaFs
   return { gitDir, commonDir };
 }
 
-/** One loose ref file: an OID, a `ref:` link, null when absent, or "odd". */
+/**
+ * One loose ref file: its first line, or null when absent (a folder of that
+ * name holds other refs, so it is absent too). A symlink goes to git, which
+ * reads its target as a ref name, not as a file path.
+ */
 async function readLooseRef(file: string): Promise<string | null> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(file);
+  } catch (error) {
+    const code = errCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) throw new FsHeadFallback("loose_ref_symlink");
+  if (stat.isDirectory()) return null;
+  if (!stat.isFile()) throw new FsHeadFallback("loose_ref_not_regular");
   try {
     return firstLine(await readSmallFile(file));
   } catch (error) {
-    const code = errCode(error);
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return null;
+    if (errCode(error) === "ENOENT") return null;
     throw error;
   }
 }
@@ -102,11 +143,10 @@ async function readPackedRef(commonDir: string, ref: string): Promise<string | n
   const file = path.join(commonDir, "packed-refs");
   let text: string;
   try {
-    const stat = await fs.promises.stat(file);
-    if (stat.size > MAX_PACKED_REFS_BYTES) return "too_big";
-    text = await fs.promises.readFile(file, "utf8");
+    text = await readRegularFile(file, MAX_PACKED_REFS_BYTES);
   } catch (error) {
     if (errCode(error) === "ENOENT") return null;
+    if (error instanceof FsHeadFallback && error.reason === "file_too_big") return "too_big";
     throw error;
   }
   const suffix = ` ${ref}`;
@@ -168,7 +208,7 @@ export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsR
       ref = value.slice(4).trim();
     }
     return { status: "fallback", reason: "symref_too_deep" };
-  } catch {
-    return { status: "fallback", reason: "io_error" };
+  } catch (error) {
+    return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
   }
 }

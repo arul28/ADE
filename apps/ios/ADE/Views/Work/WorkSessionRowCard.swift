@@ -1149,6 +1149,11 @@ struct WorkSessionRow: View, Equatable {
     if let model = renderSignature.model, !model.isEmpty {
       parts.append(shortModelLabel(model))
     }
+    // The stack's own label is swallowed by the combined row, so the handoff
+    // history is said here, on every layout.
+    if renderSignature.providerStack.count > 1 {
+      parts.append("handed off: \(renderSignature.providerStack.map(providerLabel).joined(separator: " → "))")
+    }
     if let goal = renderSignature.activeGoal {
       parts.append(workSessionActiveGoalTitle(goal))
     }

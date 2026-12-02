@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import { Checks, CopySimple } from "@phosphor-icons/react";
 
 import { showToast } from "../app/toast/toastStore";
@@ -14,8 +14,6 @@ const FORMAT_LABEL: Record<TableCopyFormat, { short: string; full: string }> = {
   text: { short: "Text", full: "Copy table as aligned text for chat apps" },
   png: { short: "Image", full: "Copy table as an image" },
 };
-
-const FLASH_MS = 1500;
 
 /** Loaded on first use; the clipboard write still starts inside the click. */
 const renderTablePng = (table: HTMLTableElement) =>
@@ -74,23 +72,8 @@ function tableOf(button: HTMLElement): HTMLTableElement | null {
  * table has been pointed at or focused (`MarkdownTableFrame`).
  */
 function MarkdownTableToolbar() {
-  const { copy } = useCopyToClipboard();
-  const [copied, setCopied] = useState<TableCopyFormat | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const { copy, run: runCopy, isCopied } = useCopyToClipboard();
   const showImage = canCopyImage();
-
-  useEffect(() => () => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-  }, []);
-
-  const flash = (format: TableCopyFormat) => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    setCopied(format);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setCopied(null);
-    }, FLASH_MS);
-  };
 
   const fail = (format: TableCopyFormat, error: unknown) => {
     console.warn(`[chat-table] copy as ${format} failed`, error);
@@ -109,18 +92,19 @@ function MarkdownTableToolbar() {
   const run = (event: React.MouseEvent<HTMLButtonElement>, format: TableCopyFormat) => {
     const table = tableOf(event.currentTarget);
     if (!table) return;
+    // Every write starts inside the click; the hook flashes the button that ran it.
     let done: Promise<boolean>;
     if (format === "png") {
-      done = writeTablePng(table).then(() => true);
+      done = runCopy(format, () => writeTablePng(table).then(() => true));
     } else if (format === "markdown") {
-      done = copy(serializeTableToMarkdown(table));
+      done = copy(serializeTableToMarkdown(table), format);
     } else {
       const { text, html } = serializeTableForChat(table);
       // A clipboard that takes only text still gets the fenced columns.
-      done = writeTextWithHtml(text, html).then((ok) => ok || copy(text));
+      done = writeTextWithHtml(text, html).then((ok) => (ok ? runCopy(format, async () => true) : copy(text, format)));
     }
     void done.then(
-      (ok) => (ok ? flash(format) : fail(format, null)),
+      (ok) => (ok ? undefined : fail(format, null)),
       (error: unknown) => fail(format, error),
     );
   };
@@ -135,7 +119,7 @@ function MarkdownTableToolbar() {
       className="pointer-events-none absolute right-2 top-2 z-10 flex gap-1 opacity-0 transition-opacity group-hover/table:opacity-100 group-focus-within/table:opacity-100 [@media(hover:none)]:opacity-100"
     >
       {formats.map((format) => {
-        const isCopied = copied === format;
+        const copied = isCopied(format);
         return (
           <button
             key={format}
@@ -143,11 +127,11 @@ function MarkdownTableToolbar() {
             className={CODE_BLOCK_ACTION_BUTTON_CLASS}
             style={CODE_BLOCK_ACTION_BUTTON_STYLE}
             onClick={(event) => run(event, format)}
-            title={isCopied ? "Copied" : FORMAT_LABEL[format].full}
-            aria-label={isCopied ? "Copied" : FORMAT_LABEL[format].full}
+            title={copied ? "Copied" : FORMAT_LABEL[format].full}
+            aria-label={copied ? "Copied" : FORMAT_LABEL[format].full}
           >
-            {isCopied ? <Checks size={10} weight="bold" /> : <CopySimple size={10} weight="regular" />}
-            <span>{isCopied ? "Copied" : FORMAT_LABEL[format].short}</span>
+            {copied ? <Checks size={10} weight="bold" /> : <CopySimple size={10} weight="regular" />}
+            <span>{copied ? "Copied" : FORMAT_LABEL[format].short}</span>
           </button>
         );
       })}
@@ -159,7 +143,8 @@ function MarkdownTableToolbar() {
  * A chat table and its copy toolbar. The toolbar mounts the first time the
  * table is pointed at or something inside it takes focus, so a long transcript
  * of tables costs one flag each until a reader reaches for one (the same rule
- * as a shell block's Run control).
+ * as a shell block's Run control). The scroll frame is a tab stop, so a
+ * keyboard reaches a table with no link in it (and can scroll it sideways).
  */
 export function MarkdownTableFrame({
   className,
@@ -182,7 +167,14 @@ export function MarkdownTableFrame({
       onPointerEnter={arm}
       onFocus={arm}
     >
-      <div className={scrollClassName}>{children}</div>
+      <div
+        role="region"
+        aria-label="Table"
+        tabIndex={0}
+        className={cn(scrollClassName, "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/60")}
+      >
+        {children}
+      </div>
       {armed ? <MarkdownTableToolbar /> : null}
     </div>
   );

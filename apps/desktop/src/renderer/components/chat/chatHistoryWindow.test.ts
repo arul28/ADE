@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatEventEnvelope } from "../../../shared/types";
+import { deriveRuntimeState } from "./chatRuntimeState";
 import {
   appendNewerChatHistoryPage,
+  detachedLiveBufferSeed,
   isChatHistoryWindowPage,
   mergeOlderChatHistoryPageWithCap,
   newerHistoryCursorAfterTailTrim,
@@ -139,6 +141,30 @@ describe("planChatHistoryWindowJump", () => {
     expect(plan.hitResidentCap).toBe(true);
     expect(plan.events).toHaveLength(200);
     expect(plan.events[0]!.sequence).toBe(700);
+    // The dropped live-tail rows carry no offsets: newer paging starts at the
+    // newest kept row with one, so no dropped row is skipped.
+    expect(plan.newerCursor).toBe(offsetOf(899));
+    const next = appendNewerChatHistoryPage({
+      page: page(899, 1_000, 1_000),
+      held: plan.events,
+      heldOlderCursor: plan.olderCursor,
+      ...CAPS,
+    });
+    expect(sequences(next.events)).toEqual(sequences(rows(700, 1_000)));
+  });
+
+  it("pages newer from the first row a capped detach dropped, not past them", () => {
+    const plan = planChatHistoryWindowJump({
+      window: page(100, 400, 1_000),
+      held: rows(900, 1_000),
+      heldOlderCursor: offsetOf(900),
+      heldDetached: false,
+      maxEvents: 100,
+      maxBytes: Number.POSITIVE_INFINITY,
+    });
+    expect(plan.kind).toBe("detach");
+    expect(sequences(plan.events)).toEqual(sequences(rows(100, 199)));
+    expect(plan.newerCursor).toBe(offsetOf(200));
   });
 });
 
@@ -213,6 +239,45 @@ describe("appendNewerChatHistoryPage", () => {
     });
     expect(next.trimmedHead).toBe(true);
     expect(next.events[0]).toBe(approval);
+  });
+});
+
+describe("detachedLiveBufferSeed", () => {
+  it("keeps the open cards, the queued steers and the turn state of the rows a detach replaces", () => {
+    let sequence = 0;
+    const at = (event: Record<string, unknown>): AgentChatEventEnvelope => {
+      sequence += 1;
+      return {
+        sessionId: "session-1",
+        timestamp: new Date(Date.UTC(2026, 5, 10, 10, 0, sequence)).toISOString(),
+        sequence,
+        event,
+      } as AgentChatEventEnvelope;
+    };
+    const approval = (itemId: string, turnId: string) => at({
+      type: "approval_request", itemId, kind: "command", description: "Run it?", turnId,
+    });
+    const held = [
+      at({ type: "status", turnStatus: "started", turnId: "turn-1" }),
+      approval("answered", "turn-1"),
+      at({ type: "pending_input_resolved", itemId: "answered", resolution: "accepted" }),
+      approval("swept", "turn-1"),
+      at({ type: "tool_result", itemId: "swept", tool: "shell", result: "ok" }),
+      approval("open", "turn-1"),
+      at({ type: "user_message", text: "later, please", steerId: "steer-open", deliveryState: "queued" }),
+      at({ type: "user_message", text: "now", steerId: "steer-sent", deliveryState: "queued" }),
+      at({ type: "user_message", text: "now", steerId: "steer-sent", deliveryState: "delivered" }),
+      ...rows(1_000, 1_040),
+    ];
+    const state = deriveRuntimeState(held);
+    const seed = detachedLiveBufferSeed(held, state);
+    const fromSeed = deriveRuntimeState(seed);
+
+    expect(fromSeed.turnActive).toBe(state.turnActive);
+    expect(fromSeed.pendingInputs).toEqual(state.pendingInputs);
+    expect(fromSeed.pendingSteers).toEqual(state.pendingSteers);
+    expect(state.pendingSteers.map((entry) => entry.steerId)).toEqual(["steer-open"]);
+    expect(seed.length).toBeLessThan(15);
   });
 });
 

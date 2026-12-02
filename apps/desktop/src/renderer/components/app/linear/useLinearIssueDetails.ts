@@ -13,46 +13,115 @@ import {
   getBrowserCacheEntry,
   trimMap,
 } from "./linearIssueBrowserData";
-import { browserIsOnline } from "../../issues/issueEntryCache";
+import { browserIsOnline } from "../../../lib/browserOnline";
+import { deleteAccountOwnedKeys, isReadStillOwned, registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../../state/accountScopedStorage";
 
 /**
- * Detail reads in flight, per browser cache and issue, shared by every
- * Linear window on that cache: a row rested on and then clicked sends one
- * read, not two.
+ * Detail-read bookkeeping per browser cache (`browserCacheKey`): reads in
+ * flight, shared by every Linear window on that cache so a row rested on and
+ * then clicked sends one read; when a read last failed, so a rested-on row does
+ * not retry it soon; and an edit count per issue, so a read that was in flight
+ * when an edit started never writes its older copy over the edit; and a
+ * refresh count, so a read from before a Refresh press is never reused,
+ * cached or shown after it.
  */
-const detailReadsInFlight = new Map<string, Promise<NormalizedLinearIssue | null>>();
-/** When a detail read last failed; a rested-on row does not retry it soon. */
-const detailReadFailedAt = new Map<string, number>();
+type DetailReadState = {
+  inFlight: Map<string, Promise<NormalizedLinearIssue | null>>;
+  failedAt: Map<string, number>;
+  edits: Map<string, number>;
+  refreshGeneration: number;
+};
+const detailReadStates = new Map<string, DetailReadState>();
 const PREFETCH_RETRY_AFTER_MS = 60_000;
+const MAX_TRACKED_FAILURES = LINEAR_BROWSER_CACHE_MAX_DETAILS;
 
-function detailReadKey(cacheKey: string, issueId: string): string {
-  return `${cacheKey}\u0000${issueId}`;
+/** The reader machine's pin key inside a `browserCacheKey`. */
+function readerKeyOfCacheKey(cacheKey: string): string | null {
+  const match = /::reader:(.*)::cto:[^:]*$/.exec(cacheKey);
+  return match?.[1] && match[1] !== "none" ? match[1] : null;
 }
 
-/** Read one issue through `pin` into the browser cache; concurrent reads share one request. */
+// Reads through another machine's copy belong to the signed-in account.
+registerAccountOwnedCache("linear browser: issue detail reads", () => {
+  deleteAccountOwnedKeys(detailReadStates, readerKeyOfCacheKey);
+});
+
+function detailReadState(cacheKey: string): DetailReadState {
+  let state = detailReadStates.get(cacheKey);
+  if (!state) {
+    state = { inFlight: new Map(), failedAt: new Map(), edits: new Map(), refreshGeneration: 0 };
+    detailReadStates.set(cacheKey, state);
+  }
+  return state;
+}
+
+/** An edit of `issueId` started or landed: reads already in flight must not write over it. */
+function noteDetailEdit(cacheKey: string, issueId: string): void {
+  const { edits } = detailReadState(cacheKey);
+  edits.set(issueId, (edits.get(issueId) ?? 0) + 1);
+  trimMap(edits, LINEAR_BROWSER_CACHE_MAX_DETAILS);
+}
+
+/** A Refresh press: reads already in flight answer nothing, and the next asks read again. */
+function noteDetailRefresh(cacheKey: string): void {
+  const state = detailReadState(cacheKey);
+  state.refreshGeneration += 1;
+  state.inFlight.clear();
+  state.failedAt.clear();
+}
+
+/** Whether a read of `issueId` failed within the retry window (an expired entry is dropped). */
+function detailReadFailedRecently(cacheKey: string, issueId: string): boolean {
+  const failedAt = detailReadStates.get(cacheKey)?.failedAt;
+  const at = failedAt?.get(issueId);
+  if (at === undefined) return false;
+  if (Date.now() - at < PREFETCH_RETRY_AFTER_MS) return true;
+  failedAt!.delete(issueId);
+  return false;
+}
+
+/**
+ * Read one issue through `pin` into the browser cache; concurrent reads share
+ * one request. A read that an edit overtook keeps the edit's copy: it answers
+ * the copy the edit wrote, or null while the edit is still in flight. A read
+ * that a Refresh press overtook answers null and caches nothing.
+ */
 function readIssueDetail(cacheKey: string, issueId: string, pin: OpenProjectBinding): Promise<NormalizedLinearIssue | null> {
-  const key = detailReadKey(cacheKey, issueId);
-  const pending = detailReadsInFlight.get(key);
+  const state = detailReadState(cacheKey);
+  const pending = state.inFlight.get(issueId);
   if (pending) return pending;
   const fn = window.ade?.cto?.getLinearIssue;
   if (!fn) return Promise.resolve(null);
+  const editsAtStart = state.edits.get(issueId) ?? 0;
+  const refreshAtStart = state.refreshGeneration;
+  const startedAt = Date.now();
+  const stamp = accountReadStamp();
   const promise = fn({ issueId }, pin)
     .then((issue) => {
-      detailReadFailedAt.delete(key);
+      if (state.refreshGeneration !== refreshAtStart) return null;
+      state.failedAt.delete(issueId);
+      if (!isReadStillOwned(pin.key, stamp)) return null;
+      const entry = getBrowserCacheEntry(cacheKey);
+      if ((state.edits.get(issueId) ?? 0) !== editsAtStart) {
+        const edited = entry.details.get(issueId);
+        return edited && edited.fetchedAt >= startedAt ? edited.issue : null;
+      }
       if (issue) {
-        const entry = getBrowserCacheEntry(cacheKey);
         entry.details.set(issue.id, { issue, fetchedAt: Date.now() });
         trimMap(entry.details, LINEAR_BROWSER_CACHE_MAX_DETAILS);
       }
       return issue ?? null;
     }, (error: unknown) => {
-      detailReadFailedAt.set(key, Date.now());
+      if (state.refreshGeneration !== refreshAtStart) throw error;
+      state.failedAt.set(issueId, Date.now());
+      trimMap(state.failedAt, MAX_TRACKED_FAILURES);
       throw error;
     })
     .finally(() => {
-      detailReadsInFlight.delete(key);
+      if (state.inFlight.get(issueId) === promise) state.inFlight.delete(issueId);
     });
-  detailReadsInFlight.set(key, promise);
+  state.inFlight.set(issueId, promise);
   return promise;
 }
 
@@ -144,8 +213,7 @@ export function useLinearIssueDetails({
     if (!readPin || !browserIsOnline() || pendingEditIdsRef.current.has(issueId)) return;
     const cached = getBrowserCacheEntry(cacheKey).details.get(issueId);
     if (cached && cacheIsFresh(cached.fetchedAt)) return;
-    const failedAt = detailReadFailedAt.get(detailReadKey(cacheKey, issueId));
-    if (failedAt !== undefined && Date.now() - failedAt < PREFETCH_RETRY_AFTER_MS) return;
+    if (detailReadFailedRecently(cacheKey, issueId)) return;
     void readIssueDetail(cacheKey, issueId, readPin).catch((error: unknown) => {
       console.debug("[linear] issue detail prefetch failed", error);
     });
@@ -162,6 +230,7 @@ export function useLinearIssueDetails({
 
   /** A refresh press: drop every detail read so the next selection reads Linear again. */
   const refreshDetails = useCallback(() => {
+    noteDetailRefresh(cacheKey);
     getBrowserCacheEntry(cacheKey).details.clear();
     setDetailIssues(new Map());
   }, [cacheKey]);
@@ -245,8 +314,11 @@ export function useLinearIssueDetails({
     snapshot.list = patchLocal((current) => applyIssueEdit(current, edit, catalog));
     setPendingEditIds((current) => new Set(current).add(issueId));
     const entry = getBrowserCacheEntry(cacheKey);
+    // A detail read already in flight carries the pre-edit copy: when it lands
+    // after this edit started (or landed), it must not overwrite the edit.
+    noteDetailEdit(cacheKey, issueId);
     try {
-      const updated = await update({ issueId, ...edit }, writePin);
+      const updated = await update({ issueId, ...edit }, writePin).finally(() => noteDetailEdit(cacheKey, issueId));
       entry.searches.clear();
       entry.counts.clear();
       if (!isLatest()) return;

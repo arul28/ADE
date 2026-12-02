@@ -1067,6 +1067,13 @@ final class WorkMarkdownTableCopyTests: XCTestCase {
       headers: ["Key", "Note"],
       rows: [["1\u{FE0F}\u{20E3}"], ["7", "`a ``` b`"]]
     )
+    // A pictograph that defaults to text is one column; asking for the emoji
+    // form with U+FE0F makes it two, as an emoji-presentation one always is.
+    XCTAssertEqual(workMonospaceWidth("©"), 1)
+    XCTAssertEqual(workMonospaceWidth("™"), 1)
+    XCTAssertEqual(workMonospaceWidth("©\u{FE0F}"), 2)
+    XCTAssertEqual(workMonospaceWidth("👍"), 2)
+    XCTAssertEqual(workMonospaceWidth("🇺🇸"), 2)
     XCTAssertEqual(fenced, """
     ````
     Key  Note

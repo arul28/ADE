@@ -23,11 +23,6 @@ export type IssueEntry<T> = {
 
 type InternalEntry<T> = IssueEntry<T> & { promise: Promise<T | null> | null; editSequence: number };
 
-/** False when the browser knows it is offline; a hover prefetch then reads nothing. */
-export function browserIsOnline(): boolean {
-  return typeof navigator === "undefined" || navigator.onLine !== false;
-}
-
 export function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }

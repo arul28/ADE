@@ -2074,7 +2074,7 @@ describe("createAgentChatService", () => {
         maxBytes: 64 * 1024,
       });
       expect(sequences(window.events)).toContain(120);
-      expect(window.anchorOffset).toBe(119 * 1_000);
+      expect(window.envelopeStartOffsets).toContain(119 * 1_000);
       expect(window.hasMore).toBe(true);
       expect(window.hasNewer).toBe(true);
       expect(window.envelopeStartOffsets).toHaveLength(window.events.length);

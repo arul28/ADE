@@ -8,6 +8,7 @@ import { INTENT_DWELL_MS, useIntentTarget } from "../../../hooks/useIntentTarget
 import { LinearBrowserIssueRow, type LinearRowLayout } from "../LinearIssueBrowserRows";
 import type { LinearListIssueRow } from "./linearListModel";
 import { useLinearIssueDetails } from "./useLinearIssueDetails";
+import { getBrowserCacheEntry } from "./linearIssueBrowserData";
 
 // Resting on a Linear row reads its detail into the cache the selection reads,
 // through the reader machine: a sweep reads nothing, a 250 ms rest reads once,
@@ -84,6 +85,8 @@ function Harness({ cacheKey, pin }: { cacheKey: string; pin: OpenProjectBinding 
           />
         );
       })}
+      <button type="button" onClick={details.refreshDetails}>refresh</button>
+      <button type="button" onClick={() => void details.editIssue(ISSUES[0]!, { title: "Edited" }).catch(noop)}>edit</button>
       <output data-testid="detail">{selected ? details.detailIssues.get(selected)?.title ?? "" : ""}</output>
     </>
   );
@@ -171,6 +174,41 @@ describe("Linear row hover prefetch", () => {
     fireEvent.click(row("lin-1"));
     await act(async () => {});
     expect(readsOf("lin-1")).toHaveLength(2);
+  });
+
+  it("a read in flight when an edit starts never writes its older copy over the edit", async () => {
+    const cacheKey = `cache-${Math.random()}`;
+    let landEdit!: (value: NormalizedLinearIssue) => void;
+    (window as any).ade.cto.updateLinearIssue = vi.fn(() => new Promise((resolve) => { landEdit = resolve; }));
+    render(<Harness cacheKey={cacheKey} pin={pin} />);
+
+    rest("lin-1", INTENT_DWELL_MS);
+    expect(readsOf("lin-1")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "edit" }));
+    await act(async () => { landEdit(issue("lin-1", "Edited")); });
+    await act(async () => { replies[0]!.resolve(issue("lin-1", "Before the edit")); });
+
+    expect(getBrowserCacheEntry(cacheKey).details.get("lin-1")?.issue.title).toBe("Edited");
+  });
+
+  it("a read from before Refresh is not reused, cached or shown after it", async () => {
+    const cacheKey = `cache-${Math.random()}`;
+    render(<Harness cacheKey={cacheKey} pin={pin} />);
+
+    rest("lin-2", INTENT_DWELL_MS);
+    fireEvent.click(screen.getByRole("button", { name: "refresh" }));
+    // The selection after Refresh sends its own read instead of joining the old one.
+    fireEvent.click(row("lin-2"));
+    await act(async () => {});
+    expect(readsOf("lin-2")).toHaveLength(2);
+
+    await act(async () => { replies[0]!.resolve(issue("lin-2", "Before refresh")); });
+    expect(getBrowserCacheEntry(cacheKey).details.has("lin-2")).toBe(false);
+    expect(screen.getByTestId("detail").textContent).toBe("");
+
+    await act(async () => { replies[1]!.resolve(issue("lin-2", "After refresh")); });
+    expect(getBrowserCacheEntry(cacheKey).details.get("lin-2")?.issue.title).toBe("After refresh");
+    expect(screen.getByTestId("detail").textContent).toBe("After refresh");
   });
 
   it("reads nothing while the browser is offline", () => {

@@ -6665,6 +6665,65 @@ function writeTranscriptCollapseCache(
 /** How far back from the tail we look for the streaming text row. */
 const PACED_TEXT_ROW_SCAN_DEPTH = 8;
 
+/**
+ * The quiet slot at one end of a paged transcript: earlier messages above,
+ * newer ones below a window detached from the tail. Healthy paging shows
+ * nothing in a fixed-height slot; a load still running after 400 ms fades in
+ * a note, and the slot stays opaque for 300 ms after it so the next step of
+ * the same walk shows it again at once. A latched failure offers a retry. The
+ * height is constant either way, so the transcript never shifts.
+ */
+function HistoryPagingSlot({
+  label,
+  loading,
+  error,
+  onRetry,
+  sentinelRef,
+}: {
+  label: "earlier" | "newer";
+  loading: boolean;
+  error: string | null;
+  onRetry?: () => void;
+  sentinelRef?: React.Ref<HTMLDivElement>;
+}) {
+  const loadingText = `loading ${label} messages…`;
+  return (
+    <div
+      ref={sentinelRef}
+      className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45"
+      role="status"
+      aria-live="polite"
+    >
+      {error ? (
+        <button
+          type="button"
+          onClick={() => onRetry?.()}
+          disabled={loading}
+          className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+          aria-label={loading ? `Loading ${label} messages` : `Retry loading ${label} messages`}
+          aria-busy={loading}
+          title={error}
+        >
+          {loading ? loadingText : `couldn’t load ${label} messages · retry`}
+        </button>
+      ) : (
+        // Kept mounted so its opacity outlives a gap of a frame or two.
+        // Hidden from screen readers: the background fill loads pages all
+        // along, and each one would be read out.
+        <span
+          aria-hidden="true"
+          style={{
+            opacity: loading ? 1 : 0,
+            transition: `opacity 150ms ease-out ${loading ? 400 : 300}ms`,
+          }}
+        >
+          {loading ? loadingText : null}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function AgentChatMessageListMain({
   events,
   chatSources = null,
@@ -7181,20 +7240,28 @@ function AgentChatMessageListMain({
     stickToBottomRef.current = false;
     setStickToBottom(false);
   }, [hasNewerHistory]);
-  /** Find asked for the whole chat while the window was detached: page newer wherever the reader is. */
+  /**
+   * Find asked for the whole chat while the window was detached: page newer
+   * wherever the reader is, as fill pages. Disarmed when the reader scrolls
+   * down on their own (noteReaderScrollDirection): their pages may trim.
+   */
   const newerFillArmedRef = useRef(false);
   if (!hasNewerHistory) newerFillArmedRef.current = false;
   /**
-   * Page newer history in once the reader is within two viewports of the
-   * window's end, or anywhere while find fills the chat (a fill page never
-   * drops rows from the window's top; the reader's own page may).
+   * Page newer history in anywhere while find fills the chat, else once the
+   * reader is within two viewports of the window's end. A fill page never
+   * drops rows from the window's top (matches find counted); the reader's
+   * own page may.
    */
   const maybeRequestNewerHistory = useCallback((el: HTMLDivElement | null) => {
     if (!hasNewerHistoryRef.current || newerHistoryBlockedRef.current) return;
+    if (newerFillArmedRef.current) {
+      onLoadNewerHistoryRef.current?.({ fill: true });
+      return;
+    }
     const nearEnd = el != null
       && el.scrollHeight - el.scrollTop - el.clientHeight <= resolveOlderHistoryPrefetchTriggerPx(el.clientHeight);
     if (nearEnd) onLoadNewerHistoryRef.current?.();
-    else if (newerFillArmedRef.current) onLoadNewerHistoryRef.current?.({ fill: true });
   }, []);
 
   /**
@@ -8818,7 +8885,7 @@ function AgentChatMessageListMain({
   const scrollToRowKeyRef = useRef(scrollToRowKey);
   scrollToRowKeyRef.current = scrollToRowKey;
   const revealRowForFind = useCallback((rowKey: string) => scrollToRowKeyRef.current(rowKey), []);
-  const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasOlderHistory: false });
+  const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasUnloadedHistory: false });
   const findListenersRef = useRef(new Set<() => void>());
   // Find counts what is loaded: the older history above, and below a window
   // detached from the tail, the newer history down to it.
@@ -8842,8 +8909,7 @@ function AgentChatMessageListMain({
       excludedKeys: answerKeyByDuplicateKeyRef.current.size
         ? new Set(answerKeyByDuplicateKeyRef.current.keys())
         : EMPTY_FIND_EXCLUDED_KEYS,
-      // Counts can still grow while either side has rows left to load.
-      hasOlderHistory: hasOlderHistory || hasNewerHistory,
+      hasUnloadedHistory: hasOlderHistory || hasNewerHistory,
     };
     for (const listener of findListenersRef.current) listener();
   }, [presentedRows, turnFolds, hasOlderHistory, hasNewerHistory]);
@@ -9646,6 +9712,9 @@ function AgentChatMessageListMain({
   /** The reader scrolled up (true) or down (false): starts or ends the re-pin hold. */
   const noteReaderScrollDirection = useCallback((up: boolean) => {
     userScrollUpAtRef.current = up ? performance.now() : null;
+    // Reading down on their own: the reader's pages, not find's fill, load
+    // what is below.
+    if (!up) newerFillArmedRef.current = false;
     if (up) {
       releaseBottomStickinessForUserScroll();
       armOlderHistoryBackfill();
@@ -10115,40 +10184,20 @@ function AgentChatMessageListMain({
     </div>
   ) : null;
 
-  // Jump-to-latest pill is only meaningful during an active turn — if nothing
-  // is streaming there's no "latest" to catch up to.
   // The end of a window detached from the tail: newer pages load here as the
-  // reader nears it (quiet unless a load runs long or fails), like the older
-  // history slot at the top. The live rows (stream, proof, turn divider)
-  // belong to the tail, not to this window, so they wait for it.
+  // reader nears it, like the older history slot at the top. The live rows
+  // (stream, proof, turn divider) belong to the tail, not to this window, so
+  // they wait for it.
   const newerHistorySlot = (
-    <div className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45" role="status" aria-live="polite">
-      {newerHistoryError ? (
-        <button
-          type="button"
-          onClick={() => onLoadNewerHistory?.()}
-          disabled={loadingNewerHistory}
-          className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-          aria-label={loadingNewerHistory ? "Loading newer messages" : "Retry loading newer messages"}
-          aria-busy={loadingNewerHistory}
-          title={newerHistoryError}
-        >
-          {loadingNewerHistory ? "loading newer messages…" : "couldn’t load newer messages · retry"}
-        </button>
-      ) : (
-        <span
-          aria-hidden="true"
-          style={{
-            opacity: loadingNewerHistory ? 1 : 0,
-            transition: `opacity 150ms ease-out ${loadingNewerHistory ? 400 : 300}ms`,
-          }}
-        >
-          {loadingNewerHistory ? "loading newer messages…" : null}
-        </span>
-      )}
-    </div>
+    <HistoryPagingSlot
+      label="newer"
+      loading={loadingNewerHistory}
+      error={newerHistoryError}
+      onRetry={onLoadNewerHistory}
+    />
   );
-  // A window detached from the tail always offers the way back to it.
+  // Jump-to-latest is only meaningful while something streams below the
+  // reader; a window detached from the tail always offers the way back to it.
   const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
@@ -10194,48 +10243,16 @@ function AgentChatMessageListMain({
           {hasOlderHistory ? (
             /* Older history backfills silently: the IntersectionObserver on this
                sentinel (and the underfill effect) page it in without ever asking
-               the reader to do anything, so the healthy path renders a quiet
-               fixed-height slot. A load still running after 400 ms (a reader
-               at the top waits on it, e.g. a remote chat's walk to the rows
-               above a trimmed window) fades in a note. It goes when the load
-               ends, but the next step of the same walk shows it again at once
-               (the slot stays opaque for 300 ms). A latched failure earns a
-               retry. The height is constant either way, so toggling never
-               shifts the transcript.
-               Unmounts entirely once the head of the transcript is reached. */
-            <div
-              ref={olderHistorySentinelRef}
-              className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45"
-              role="status"
-              aria-live="polite"
-            >
-              {olderHistoryError ? (
-                <button
-                  type="button"
-                  onClick={onRetryOlderHistory}
-                  disabled={loadingOlderHistory}
-                  className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-                  aria-label={loadingOlderHistory ? "Loading earlier messages" : "Retry loading earlier messages"}
-                  aria-busy={loadingOlderHistory}
-                  title={olderHistoryError}
-                >
-                  {loadingOlderHistory ? "loading earlier messages…" : "couldn’t load earlier messages · retry"}
-                </button>
-              ) : (
-                // Kept mounted so its opacity outlives a gap of a frame or two.
-                // Hidden from screen readers: the background fill loads pages
-                // all along, and each one would be read out.
-                <span
-                  aria-hidden="true"
-                  style={{
-                    opacity: loadingOlderHistory ? 1 : 0,
-                    transition: `opacity 150ms ease-out ${loadingOlderHistory ? 400 : 300}ms`,
-                  }}
-                >
-                  {loadingOlderHistory ? "loading earlier messages…" : null}
-                </span>
-              )}
-            </div>
+               the reader to do anything (a remote chat's walk to the rows above
+               a trimmed window may show its note). Unmounts entirely once the
+               head of the transcript is reached. */
+            <HistoryPagingSlot
+              label="earlier"
+              loading={loadingOlderHistory}
+              error={olderHistoryError}
+              onRetry={onRetryOlderHistory}
+              sentinelRef={olderHistorySentinelRef}
+            />
           ) : null}
           {/* Proof with no following turn completion is a chronological tail
               row, not the old permanently pinned footer. */}

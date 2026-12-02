@@ -89,6 +89,16 @@ describe("chat table copy toolbar", () => {
     expect(screen.getAllByRole("toolbar")).toHaveLength(2);
   });
 
+  it("is a tab stop, so a keyboard reaches a table with no link in it", () => {
+    installClipboard({ images: true });
+    render(<MarkdownBlock markdown={TABLE} />);
+    const frame = screen.getByRole("region", { name: "Table" });
+
+    expect(frame.tabIndex).toBe(0);
+    act(() => frame.focus());
+    expect(screen.getByRole("toolbar", { name: "Copy table" })).toBeTruthy();
+  });
+
   it("offers no image copy where the clipboard cannot take one", () => {
     installClipboard({ images: false });
     const { container } = render(<MarkdownBlock markdown={TABLE} />);
@@ -188,6 +198,25 @@ describe("Markdown fence preview", () => {
     expect(screen.queryByRole("heading", { name: "Release notes" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("# Release notes\n\n- one"));
+  });
+
+  it("tells the reader when the preview's source could not be copied", async () => {
+    installClipboard({ images: false });
+    writeText.mockRejectedValue(new Error("Document is not focused."));
+    // The textarea fallback fails too.
+    const execCommand = document.execCommand;
+    document.execCommand = () => false;
+    try {
+      render(<MarkdownBlock markdown={FENCE} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Show rendered Markdown" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+
+      await waitFor(() => expect(getToasts()).toHaveLength(1));
+      expect(getToasts()[0]).toMatchObject({ tone: "error", title: "Couldn't copy the Markdown" });
+    } finally {
+      document.execCommand = execCommand;
+    }
   });
 
   it.each([

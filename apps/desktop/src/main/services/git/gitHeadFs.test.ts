@@ -78,6 +78,33 @@ describe("readHeadShaViaFs", () => {
     await expect(readHeadShaViaFs(path.join(root, "wt"))).resolves.toEqual({ status: "ok", sha: SHA_B });
   });
 
+  it("honors commondir in a .git folder", async () => {
+    write("shared/refs/heads/main", `${SHA_A}\n`);
+    write("repo/.git/HEAD", "ref: refs/heads/main\n");
+    write("repo/.git/commondir", "../../shared\n");
+    await expect(readHeadShaViaFs(path.join(root, "repo"))).resolves.toEqual({ status: "ok", sha: SHA_A });
+  });
+
+  it("asks git for a symlinked loose ref", async () => {
+    write("repo/.git/HEAD", "ref: refs/heads/main\n");
+    write("repo/.git/refs/heads/other", `${SHA_A}\n`);
+    fs.symlinkSync("other", path.join(root, "repo/.git/refs/heads/main"));
+    const result = await readHeadShaViaFs(path.join(root, "repo"));
+    expect(result.status).toBe("fallback");
+  });
+
+  it.skipIf(process.platform === "win32").each(["HEAD", "refs/heads/main", "packed-refs"])(
+    "asks git, without blocking, when %s is a FIFO",
+    async (name) => {
+      write("repo/.git/HEAD", "ref: refs/heads/main\n");
+      fs.rmSync(path.join(root, "repo/.git", name), { force: true });
+      fs.mkdirSync(path.dirname(path.join(root, "repo/.git", name)), { recursive: true });
+      execFileSync("mkfifo", [path.join(root, "repo/.git", name)]);
+      const result = await readHeadShaViaFs(path.join(root, "repo"));
+      expect(result.status).toBe("fallback");
+    },
+  );
+
   it("answers unborn when the branch has no loose or packed ref", async () => {
     write("repo/.git/HEAD", "ref: refs/heads/main\n");
     write("repo/.git/packed-refs", `${SHA_A} refs/heads/other\n`);
@@ -104,11 +131,14 @@ describe("readHeadShaViaFs", () => {
   });
 
   it("matches git rev-parse HEAD on a real repository and linked worktree", async () => {
+    // An empty global config and no system config: a user's init.defaultRefFormat=reftable must not change the repo.
+    const globalConfig = path.join(root, "gitconfig");
+    fs.writeFileSync(globalConfig, "");
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", args, {
         cwd,
         encoding: "utf8",
-        env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: globalConfig, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
       }).trim();
     const repo = path.join(root, "real");
     fs.mkdirSync(repo);

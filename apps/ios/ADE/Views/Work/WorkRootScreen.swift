@@ -1079,8 +1079,9 @@ struct WorkRootListScreen: View, Equatable {
       }
     }
     // `objectWillChange` fires before the write; reading on the next main
-    // run-loop turn sees the new value.
-    .onReceive(PushNotificationService.shared.objectWillChange.receive(on: RunLoop.main)) { _ in
+    // queue turn sees the new value (and, unlike RunLoop.main, still runs
+    // while the list is scrolling).
+    .onReceive(PushNotificationService.shared.objectWillChange.receive(on: DispatchQueue.main)) { _ in
       let next = PushNotificationService.shared.mutedSessionIdsSnapshot
       if next != mutedSessionIds { mutedSessionIds = next }
     }
@@ -1922,18 +1923,16 @@ struct WorkRootListScreen: View, Equatable {
     // The chat's ⋯ is the list row's own menu (Select aside), wired to the
     // same actions, so the two can never offer different things.
     .environment(\.workSessionActionsMenu, WorkSessionActionsMenuProvider { session in
-      var row = sessionListRow(
+      sessionListRow(
         mergedSessions.first(where: { $0.id == session.id }) ?? session,
         compact: false,
         showsLaneIdentity: true,
-        transitionNamespace: nil
+        transitionNamespace: nil,
+        // Read live, not from the list's copy: the open chat observes the push
+        // service itself and rebuilds its ⋯ the moment a mute flips, which can
+        // run before the list's copy catches up.
+        mutedSessionIds: PushNotificationService.shared.mutedSessionIdsSnapshot
       )
-      // Read live, not from the list's copy: the open chat observes the push
-      // service itself and rebuilds its ⋯ the moment a mute flips, which can
-      // run before the list's copy catches up.
-      row.isMuted = isChatSession(row.session)
-        && PushNotificationService.shared.isSessionMuted(row.session.id)
-      return row
     })
     .environmentObject(syncService)
     .environmentObject(dictationController)
@@ -3046,7 +3045,8 @@ struct WorkRootListScreen: View, Equatable {
     compact: Bool,
     showsLaneIdentity: Bool,
     transitionNamespace: Namespace.ID?,
-    boardCard: Bool = false
+    boardCard: Bool = false,
+    mutedSessionIds: Set<String>? = nil
   ) -> WorkSessionListRow {
     return WorkSessionListRow(
       session: session,
@@ -3122,7 +3122,7 @@ struct WorkRootListScreen: View, Equatable {
       autoHandoffAvailable: syncService.autoHandoffRulesAvailable(sessionId: session.id),
       autoHandoffRuleCount: autoHandoffRuleIdsBySession[session.id]?.count,
       onHandoff: handleSessionHandoff,
-      isMuted: isChatSession(session) && mutedSessionIds.contains(session.id)
+      isMuted: isChatSession(session) && (mutedSessionIds ?? self.mutedSessionIds).contains(session.id)
     )
   }
 

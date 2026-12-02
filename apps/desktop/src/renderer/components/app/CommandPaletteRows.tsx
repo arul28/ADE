@@ -1,10 +1,7 @@
-import React, { memo, useCallback, useEffect, useState, useSyncExternalStore, type SetStateAction } from "react";
+import React, { memo, useEffect, useState, useSyncExternalStore, type SetStateAction } from "react";
 import { ArrowRight } from "@phosphor-icons/react";
-import type { SearchResultItem } from "../../../shared/types/search";
 import { cn } from "../ui/cn";
 import { CommandPaletteGlyph, paletteCaption } from "./commandPaletteMarks";
-import { SearchResultRow, ShowMoreRow } from "./commandPaletteSearch";
-import { ThreadResultRow, type ThreadIndexEntry } from "./commandPaletteThreads";
 
 /**
  * The palette's highlighted row, kept outside React state.
@@ -24,6 +21,8 @@ export type PaletteSelection = {
    * away and the rows that mount next read the new value.
    */
   setQuietly: (next: number) => void;
+  /** Tell every row to re-check, after a `setQuietly` the mounted rows must see. */
+  notify: () => void;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -40,6 +39,9 @@ export function createPaletteSelection(initial = 0): PaletteSelection {
     },
     setQuietly: (next) => {
       current = next;
+    },
+    notify: () => {
+      for (const listener of listeners) listener();
     },
     subscribe: (listener) => {
       listeners.add(listener);
@@ -141,52 +143,3 @@ function PaletteCommandRowImpl<C extends PaletteCommand>({
 }
 
 export const PaletteCommandRow = memo(PaletteCommandRowImpl) as typeof PaletteCommandRowImpl;
-
-type SearchResultRowProps = React.ComponentProps<typeof SearchResultRow>;
-
-export const PaletteSearchResultRow = memo(function PaletteSearchResultRow({
-  selection,
-  ...props
-}: Omit<SearchResultRowProps, "isSelected" | "onHover"> & { selection: PaletteSelection }) {
-  const isSelected = usePaletteRowSelected(selection, props.index);
-  return <SearchResultRow {...props} isSelected={isSelected} onHover={selection.set} />;
-});
-
-type ThreadResultRowProps = React.ComponentProps<typeof ThreadResultRow>;
-
-export const PaletteThreadResultRow = memo(function PaletteThreadResultRow({
-  selection,
-  contentHit,
-  onActivateThread,
-  ...props
-}: Omit<ThreadResultRowProps, "isSelected" | "onHover" | "onActivate" | "contentHit"> & {
-  selection: PaletteSelection;
-  contentHit: SearchResultItem | null;
-  /** Opens the thread; a content hit opens it at the matching message. */
-  onActivateThread: (entry: ThreadIndexEntry, contentHit: SearchResultItem | null) => void;
-}) {
-  const isSelected = usePaletteRowSelected(selection, props.index);
-  const onActivate = useCallback(
-    (entry: ThreadIndexEntry) => onActivateThread(entry, contentHit),
-    [contentHit, onActivateThread],
-  );
-  return (
-    <ThreadResultRow
-      {...props}
-      contentHit={contentHit}
-      isSelected={isSelected}
-      onHover={selection.set}
-      onActivate={onActivate}
-    />
-  );
-});
-
-type ShowMoreRowProps = React.ComponentProps<typeof ShowMoreRow>;
-
-export const PaletteShowMoreRow = memo(function PaletteShowMoreRow({
-  selection,
-  ...props
-}: Omit<ShowMoreRowProps, "isSelected" | "onHover"> & { selection: PaletteSelection }) {
-  const isSelected = usePaletteRowSelected(selection, props.index);
-  return <ShowMoreRow {...props} isSelected={isSelected} onHover={selection.set} />;
-});

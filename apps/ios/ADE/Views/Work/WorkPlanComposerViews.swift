@@ -346,7 +346,7 @@ struct WorkApprovalComposerStrip: View {
   /// The one line cannot name every character, so it carries a mark instead;
   /// the detail sheet names them in place.
   private var hasHiddenChars: Bool {
-    hasHiddenApprovalChars(approval.description) || hasHiddenApprovalChars(approval.detail)
+    workHasHiddenApprovalChars(approval.description) || workHasHiddenApprovalChars(approval.detail)
   }
 
   var body: some View {

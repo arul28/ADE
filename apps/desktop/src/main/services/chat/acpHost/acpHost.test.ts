@@ -1382,13 +1382,18 @@ describe("permission round trip", () => {
     await ask({ rawInput: { command: "\u200Dls -la\u200D" } });
     await ask({ kind: "read", rawInput: { file_path: "\u202E/repo/a.txt\u202E" } });
     await ask({ kind: "edit", rawInput: { path: " /repo/b.txt\r\n" } });
-    // Only whitespace is still no subject.
-    await ask({ rawInput: { command: "   " } });
+    // A command of only a carriage return or a BOM is still a command.
+    await ask({ rawInput: { command: "\r" } });
+    await ask({ rawInput: { command: "\uFEFF" } });
+    // Only plain spaces, tabs and line feeds are no subject.
+    await ask({ rawInput: { command: " \t\n" } });
     expect(descriptions).toEqual([
       "Run `\rgit status\r`",
       "Run `\u200Dls -la\u200D`",
       "Read `\u202E/repo/a.txt\u202E`",
       "Change ` /repo/b.txt\r\n`",
+      "Run `\r`",
+      "Run `\uFEFF`",
       "Tool call",
     ]);
   });

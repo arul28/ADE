@@ -730,6 +730,10 @@ export async function readTranscriptHistoryPageAfterOffset(args: {
     // No whole row in the window. At the end of the file that is a row still
     // being written: the live stream delivers it.
     if (reachedEnd) return emptyAt(startOffset);
+    // The cursor sat inside a row and the window spent its bytes reaching the
+    // next line start: read the next row with a full budget from there, so
+    // the leftover bytes never make a normal row look too large.
+    if (startOffset > afterOffset) return await readTranscriptHistoryPageAfterOffset({ ...args, afterOffset: startOffset });
     if (readBytes >= CHAT_EVENT_HISTORY_PAGE_MAX_BYTES) {
       const rowEnd = await findRowEndAfter({ transcriptPath, from: readStart + slice.length, size, signal });
       if (rowEnd == null) return emptyAt(startOffset);

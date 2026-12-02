@@ -6,7 +6,7 @@
  * names each such character in place (`\r`, `\b`, `\e`, `U+202E`) so a card
  * can tint it.
  *
- * Ported from T3 Code #43049 (`approvalTextParts`). The iPhone app keeps a
+ * Ported from T3 Code #43049 (`approvalTextParts`) (MIT). The iPhone app keeps a
  * Swift copy of the same rules; change both together.
  *
  * Callers mask secrets first (`redactCommandLine`), then split the masked text

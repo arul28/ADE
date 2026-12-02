@@ -877,6 +877,21 @@ function PendingApprovalDetail({
 }
 
 /**
+ * The card's prose, masked, with each character a screen would not draw named.
+ */
+function PendingInputProse({ request }: { request: PendingInputRequest }) {
+  return (
+    <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
+      <ApprovalText
+        as="div"
+        text={approvalDescriptionText(request.description ?? request.questions[0]?.question) ?? "The agent is waiting for input."}
+        className="max-h-40 overflow-auto"
+      />
+    </div>
+  );
+}
+
+/**
  * Drafts set aside while a question card holds the editor, by chat. Module
  * state on purpose: it has to outlive a switch to another chat, and it is only
  * ever a handful of short strings.
@@ -9531,13 +9546,7 @@ function AgentChatComposerImpl({
             </div>
             {pendingInput.kind === "approval" || pendingInput.kind === "permissions" ? (
               <>
-                <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  <ApprovalText
-                    as="div"
-                    text={approvalDescriptionText(pendingInput.description ?? pendingInput.questions[0]?.question) ?? "The agent is waiting for input."}
-                    className="max-h-40 overflow-auto"
-                  />
-                </div>
+                <PendingInputProse request={pendingInput} />
                 {/* The card's prose can be a policy's reason ("This command
                     requires approval"), which names no command. You cannot
                     approve what you cannot read, so the argument itself is
@@ -9580,13 +9589,7 @@ function AgentChatComposerImpl({
                  "answer in the card above" copy is what we wanted gone, not the
                  button. */
               <>
-                <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  <ApprovalText
-                    as="div"
-                    text={approvalDescriptionText(pendingInput.description ?? pendingInput.questions[0]?.question) ?? "The agent is waiting for input."}
-                    className="max-h-40 overflow-auto"
-                  />
-                </div>
+                <PendingInputProse request={pendingInput} />
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"

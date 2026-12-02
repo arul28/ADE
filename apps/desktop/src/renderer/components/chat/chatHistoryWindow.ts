@@ -17,6 +17,7 @@ import { retainUnresolvedApprovalRequests } from "../../../shared/chatPendingInp
 import { steerNoticeResolvesSteer } from "../../../shared/steerOrder";
 import { isSteerDeliveringNotice } from "../../../shared/chatTranscript";
 import { isQueuedSteer } from "../../../shared/chatUserMessageStatus";
+import type { DerivedRuntimeState } from "./chatRuntimeState";
 
 const chatEventResidentSizeCache = new WeakMap<AgentChatEventEnvelope, number>();
 
@@ -470,17 +471,22 @@ function olderCursorForWindowHead(events: readonly AgentChatEventEnvelope[]): nu
 /**
  * The newer-history cursor of a window whose newest rows a trim dropped
  * (`trimmed` keeps the row objects of `untrimmed` it held): the first
- * dropped row's offset, or null when it is not known. Approvals the trim kept
- * are not dropped rows.
+ * dropped row's offset. When that row has no known offset (a live-tail row),
+ * the offset of the last kept row before it: a newer page from there reads
+ * kept rows again (the merge dedupes them), but it never skips a dropped row.
+ * Null when nothing was dropped or no position is known.
+ * Approvals the trim kept are not dropped rows.
  */
 export function newerHistoryCursorAfterTailTrim(
   untrimmed: readonly AgentChatEventEnvelope[],
   trimmed: readonly AgentChatEventEnvelope[],
 ): number | null {
   const kept = new Set(trimmed);
+  let lastKnown: number | null = null;
   for (const entry of untrimmed) {
-    if (kept.has(entry)) continue;
-    return chatHistoryRowOffsets.get(entry) ?? null;
+    const offset = chatHistoryRowOffsets.get(entry);
+    if (!kept.has(entry)) return offset ?? lastKnown;
+    if (offset !== undefined) lastKnown = offset;
   }
   return null;
 }
@@ -539,7 +545,7 @@ export function planChatHistoryWindowJump(args: {
     : null;
   const reachesHeld = !window.hasNewer || (heldByteCursor != null && window.endOffset >= heldByteCursor);
   if (!args.heldDetached && held.length > 0 && reachesHeld) {
-    const { events, hitResidentCap } = mergeOlderChatHistoryPageWithCap({
+    const { events, hitResidentCap, droppedNewerCursor } = mergeOlderChatHistoryPageWithCap({
       older: window.events,
       existing: held,
       maxEvents: args.maxEvents,
@@ -555,9 +561,9 @@ export function planChatHistoryWindowJump(args: {
       kind: "join",
       events,
       olderCursor,
-      // A capped join dropped held live-tail rows, which carry no offsets:
-      // the view leaves the tail as an older page at the cap does.
-      newerCursor: null,
+      // A capped join dropped the newest rows: the view leaves the tail as an
+      // older page at the cap does, and pages down to them from here.
+      newerCursor: hitResidentCap ? (droppedNewerCursor ?? olderCursor) : null,
       hitResidentCap,
     };
   }
@@ -573,11 +579,16 @@ export function planChatHistoryWindowJump(args: {
       hitResidentCap: false,
     };
   }
+  const events = trimChatEventHistoryFromStart(window.events, args.maxEvents, args.maxBytes);
   return {
     kind: "detach",
-    events: trimChatEventHistoryFromStart(window.events, args.maxEvents, args.maxBytes),
+    events,
     olderCursor: windowOlderCursor,
-    newerCursor: window.endOffset,
+    // A window over the caps keeps its oldest rows; newer paging starts at
+    // the first row it dropped, not past them.
+    newerCursor: events.length < window.events.length
+      ? (newerHistoryCursorAfterTailTrim(window.events, events) ?? window.startOffset)
+      : window.endOffset,
     hitResidentCap: false,
   };
 }
@@ -619,6 +630,64 @@ export function appendNewerChatHistoryPage(args: {
     olderCursor: trimmedHead ? olderCursorForWindowHead(events) : (args.heldOlderCursor ?? null),
     trimmedHead,
   };
+}
+
+/**
+ * The rows of the live window `held` that its open state needs, in order: the
+ * last turn status, the requests nobody answered yet (with the rows that
+ * swept them), and the queued steers (with the queue rows that order or
+ * restore them). A view that detaches from the tail starts its live buffer
+ * with these rows, so the composer keeps the cards and the steer queue while
+ * the reader is in old history. On rejoin they dedupe against the transcript.
+ */
+export function detachedLiveBufferSeed(
+  held: readonly AgentChatEventEnvelope[],
+  state: Pick<DerivedRuntimeState, "pendingInputs" | "pendingSteers">,
+): AgentChatEventEnvelope[] {
+  const pendingItemIds = new Set(state.pendingInputs.map((entry) => entry.itemId));
+  const pendingTurnIds = new Set(state.pendingInputs.map((entry) => entry.request.turnId ?? null));
+  const steerIds = new Set(state.pendingSteers.map((entry) => entry.steerId));
+  let lastTurnStatusIndex = -1;
+  let lastReorderIndex = -1;
+  const recoveryIndexes: number[] = [];
+  held.forEach(({ event }, index) => {
+    if (event.type === "status" || event.type === "done") lastTurnStatusIndex = index;
+    else if (event.type === "queue_reordered") lastReorderIndex = index;
+    else if (event.type === "queue_recovery" && event.state === "restored") {
+      const restored = event.restoredSteers ?? [];
+      if (!restored.some((steer) => steerIds.has(steer.steerId))) return;
+      recoveryIndexes.push(index);
+      // A steer this row restores that later settled needs its settling rows.
+      for (const steer of restored) steerIds.add(steer.steerId);
+    }
+  });
+  if (!steerIds.size) lastReorderIndex = -1;
+  const keep = new Set<number>(recoveryIndexes);
+  if (lastTurnStatusIndex >= 0) keep.add(lastTurnStatusIndex);
+  if (lastReorderIndex >= 0) keep.add(lastReorderIndex);
+  held.forEach(({ event }, index) => {
+    switch (event.type) {
+      case "approval_request":
+      case "structured_question":
+      case "tool_result":
+      case "command":
+      case "file_change":
+        if (pendingItemIds.has(event.itemId)) keep.add(index);
+        break;
+      case "done":
+        // A done row can sweep a request: it stays so the card's state holds.
+        if (pendingItemIds.size && (event.status !== "completed" || pendingTurnIds.has(event.turnId))) keep.add(index);
+        break;
+      case "user_message":
+      case "system_notice":
+      case "command_lifecycle":
+        if (event.steerId && steerIds.has(event.steerId)) keep.add(index);
+        break;
+      default:
+        break;
+    }
+  });
+  return held.filter((_, index) => keep.has(index));
 }
 
 export function resolveSnapshotHistoryCursor(snapshot: {

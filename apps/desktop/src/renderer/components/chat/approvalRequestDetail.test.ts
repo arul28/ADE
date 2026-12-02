@@ -33,6 +33,11 @@ describe("approvalRequestDetail", () => {
   it("returns nothing rather than guessing", () => {
     expect(approvalRequestDetail(request({ tool: "WebFetch", input: { url: "https://example.com" } }))).toBeNull();
     expect(approvalRequestDetail(request({ tool: "Bash", input: { command: "   " } }))).toBeNull();
+    expect(approvalRequestDetail(request({ tool: "Bash", input: { command: " \t\n" } }))).toBeNull();
+  });
+
+  it.each(["\r", "\uFEFF", "\u2028"])("keeps a command made only of %j, so the card names it", (command) => {
+    expect(approvalRequestDetail(request({ tool: "Bash", input: { command } }))).toEqual({ text: command, kind: "command" });
     expect(approvalRequestDetail({ providerMetadata: undefined })).toBeNull();
     expect(approvalRequestDetail(null)).toBeNull();
   });
@@ -55,6 +60,11 @@ describe("approvalDetailIsRedundant", () => {
     ["ls\u200B", "Run command: ls\u200B"],
   ])("keeps a detail with hidden characters in its own box: %j", (text, description) => {
     expect(approvalDetailIsRedundant({ text, kind: "command" }, description)).toBe(false);
+  });
+
+  it("keeps the detail when the prose is cut and the command stands in its left-out middle", () => {
+    const detail = { text: "npm test", kind: "command" as const };
+    expect(approvalDetailIsRedundant(detail, `${"x".repeat(96_000)}npm test${"y".repeat(5_000)}`)).toBe(false);
   });
 
   it("compares the detail with the prose as shown, masked", () => {

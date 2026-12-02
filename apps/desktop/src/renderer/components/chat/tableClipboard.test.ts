@@ -45,6 +45,14 @@ describe("serializeTableToMarkdown", () => {
     ].join("\n"));
   });
 
+  it("escapes literal Markdown characters but keeps real formatting and code as they are", () => {
+    const table = mountTable(`<tr><th>Role</th></tr><tr><td>*admin* <em>italic</em> <code>*raw*</code> a_b [x] ~y~ \\ <a href="https://x.dev/a_b">https://x.dev/a_b</a> <a href="https://x.dev">see *docs*</a></td></tr>`);
+
+    expect(serializeTableToMarkdown(table).split("\n")[2]).toBe(
+      "| \\*admin\\* *italic* `*raw*` a\\_b \\[x\\] \\~y\\~ \\\\ https://x.dev/a_b [see \\*docs\\*](https://x.dev) |",
+    );
+  });
+
   it("returns nothing for a table with no cells", () => {
     expect(serializeTableToMarkdown(mountTable(""))).toBe("");
     expect(serializeTableForChat(mountTable("<tbody><tr></tr></tbody>"))).toEqual({ text: "", html: "" });

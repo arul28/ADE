@@ -8,11 +8,11 @@
  * Loaded on first use (`MarkdownTable` imports it on click), so a transcript
  * never pays for it.
  *
- * Adapted from T3 Code's table painter (pingdotgg/t3code#43435).
+ * Adapted from T3 Code's table painter (pingdotgg/t3code#43435, MIT).
  */
 
 /** Space around the table, in CSS pixels, so the outer columns are not cut at the image edge. */
-export const TABLE_PNG_MARGIN = 16;
+const TABLE_PNG_MARGIN = 16;
 const MAX_SCALE = 3;
 /** iOS Safari's canvas area limit. A larger table is drawn at a lower scale to fit. */
 const MAX_CANVAS_AREA = 16_777_216;
@@ -92,7 +92,7 @@ function encodePng(canvas: HTMLCanvasElement): Promise<Blob | null> {
   });
 }
 
-export function isTransparentColor(color: string): boolean {
+function isTransparentColor(color: string): boolean {
   return !color
     || color === "transparent"
     || /^rgba\(.*,\s*0(?:\.0+)?\)$/.test(color)
@@ -116,7 +116,7 @@ function brightness(color: string): number | null {
  * opposite of its text, so light text (a dark theme) lands on dark and dark
  * text (a light theme) on white.
  */
-export function fallbackBackdrop(textColor: string): string {
+function fallbackBackdrop(textColor: string): string {
   const light = brightness(textColor);
   return light !== null && light > 0.5 ? "#16171a" : "#ffffff";
 }
@@ -237,7 +237,7 @@ function paintOps(
 }
 
 /** The output scale: the screen's density, lowered until the canvas fits every browser's limits. */
-export function tablePngScale(width: number, height: number, devicePixelRatio: number): number {
+function tablePngScale(width: number, height: number, devicePixelRatio: number): number {
   return Math.min(
     Math.max(devicePixelRatio || 1, 1),
     MAX_SCALE,
@@ -247,25 +247,30 @@ export function tablePngScale(width: number, height: number, devicePixelRatio: n
   );
 }
 
-/**
- * Copies a rendered `<table>` (and the backdrop behind it) into a PNG. The
- * whole table is drawn, including columns scrolled out of its frame.
- */
-export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
-  // A detached table measures 0 x 0 and would copy an empty image over the clipboard.
-  if (!table.isConnected) throw new Error("The table left the page before it was drawn.");
-  const bounds = table.getBoundingClientRect();
-  if (bounds.width <= 0 || bounds.height <= 0) throw new Error("The table has no size to draw.");
-  const width = bounds.width + TABLE_PNG_MARGIN * 2;
-  const height = bounds.height + TABLE_PNG_MARGIN * 2;
-  const scale = tablePngScale(width, height, window.devicePixelRatio);
-  // Rounding down keeps the canvas inside both caps; at most a pixel of margin is lost.
-  const surface = createSurface(Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale)));
-  if (!surface) throw new Error("A canvas is unavailable for the table image.");
-  const { canvas, context } = surface;
+/** What one read pass over a table yields: the draws, and the colours behind it. */
+interface TableDrawOps {
+  /** Block backgrounds and borders: CSS paints them before inline content, whatever the tree order. */
+  readonly blockOps: DrawOp[];
+  readonly contentOps: DrawOp[];
+  /** Blob URLs of rasterized icons; the caller revokes them once the images are drawn. */
+  readonly objectUrls: string[];
+  /** Backgrounds behind the table, nearest first. */
+  readonly backdrops: string[];
+  /** Whether the last backdrop is opaque; when not, the page colour must be guessed. */
+  readonly reachedOpaque: boolean;
+}
 
-  const originX = bounds.left - TABLE_PNG_MARGIN;
-  const originY = bounds.top - TABLE_PNG_MARGIN;
+/**
+ * The read pass: computed styles and client rects of the table and every node
+ * inside it, turned into draw ops in table space (`origin` is the image's
+ * top-left corner in viewport coordinates). No DOM writes. `context` only
+ * measures text; `scale` is the output scale, so icons rasterize sharp.
+ */
+function collectTableDrawOps(
+  table: HTMLTableElement,
+  origin: { x: number; y: number; scale: number; context: Context2D },
+): TableDrawOps {
+  const { x: originX, y: originY, scale, context } = origin;
   const toBox = (rect: DOMRect): Box => ({
     x: rect.left - originX,
     y: rect.top - originY,
@@ -273,7 +278,6 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
     height: rect.height,
   });
 
-  // CSS paints block backgrounds and borders before inline content, whatever the tree order.
   const blockOps: DrawOp[] = [];
   const contentOps: DrawOp[] = [];
   const objectUrls: string[] = [];
@@ -649,7 +653,38 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
     }
   }
 
-  visitElement(table, null);
+  try {
+    visitElement(table, null);
+  } catch (error) {
+    for (const url of objectUrls) URL.revokeObjectURL(url);
+    throw error;
+  }
+  return { blockOps, contentOps, objectUrls, backdrops, reachedOpaque };
+}
+
+/**
+ * Copies a rendered `<table>` (and the backdrop behind it) into a PNG. The
+ * whole table is drawn, including columns scrolled out of its frame.
+ */
+export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
+  // A detached table measures 0 x 0 and would copy an empty image over the clipboard.
+  if (!table.isConnected) throw new Error("The table left the page before it was drawn.");
+  const bounds = table.getBoundingClientRect();
+  if (bounds.width <= 0 || bounds.height <= 0) throw new Error("The table has no size to draw.");
+  const width = bounds.width + TABLE_PNG_MARGIN * 2;
+  const height = bounds.height + TABLE_PNG_MARGIN * 2;
+  const scale = tablePngScale(width, height, window.devicePixelRatio);
+  // Rounding down keeps the canvas inside both caps; at most a pixel of margin is lost.
+  const surface = createSurface(Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale)));
+  if (!surface) throw new Error("A canvas is unavailable for the table image.");
+  const { canvas, context } = surface;
+
+  const { blockOps, contentOps, objectUrls, backdrops, reachedOpaque } = collectTableDrawOps(table, {
+    x: bounds.left - TABLE_PNG_MARGIN,
+    y: bounds.top - TABLE_PNG_MARGIN,
+    scale,
+    context,
+  });
   try {
     const images = await Promise.all(contentOps.map((op) => (op.kind === "image" ? op.image : null)));
 

@@ -725,6 +725,27 @@ describe("anchored history window and newer pages", () => {
     expect(page.envelopeStartOffsets).toEqual(lineOffsets.slice(2));
   });
 
+  it("reads the row after a large row a cursor sat inside in full, not as a stand-in", async () => {
+    // Reaching the large row's end uses all but ~110 bytes of the widest read.
+    const lines = [
+      envelopeLine({ text: "r1", sequence: 1 }),
+      envelopeLine({ text: "large", sequence: 2, exactLineBytes: CHAT_EVENT_HISTORY_PAGE_MAX_BYTES - 100 }),
+      envelopeLine({ text: "r3", sequence: 3, exactLineBytes: 300 }),
+      envelopeLine({ text: "r4", sequence: 4, exactLineBytes: 300 }),
+    ];
+    const { lineOffsets, size } = writeTranscript(lines);
+    const page = await readTranscriptHistoryPageAfterOffset({
+      transcriptPath,
+      sessionId: SESSION_ID,
+      afterOffset: lineOffsets[1]! + 10,
+      maxBytes: CHAT_EVENT_HISTORY_PAGE_MIN_BYTES,
+    });
+    expect(page.envelopes.map(sequenceOf)).toEqual([3, 4]);
+    expect(page.envelopeStartOffsets).toEqual(lineOffsets.slice(2));
+    expect(page.endOffset).toBe(size);
+    expect(page.hasNewer).toBe(false);
+  });
+
   it("steps over a row too large to page with a stand-in, and never stalls", async () => {
     const lines = [
       envelopeLine({ text: "r1", sequence: 1 }),

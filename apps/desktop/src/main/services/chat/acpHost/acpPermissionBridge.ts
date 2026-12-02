@@ -193,9 +193,10 @@ export function createAcpPermissionBridge(args: CreateAcpPermissionBridgeArgs): 
  */
 function permissionSubject(toolCall: AcpPendingPermission["toolCall"]): string | null {
   // Kept exactly as the agent sent it: a trim would drop a `\r` or a direction
-  // mark at either edge, and the card exists to show what will run. Text that
-  // is only whitespace still counts as missing.
-  const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
+  // mark at either edge, and the card exists to show what will run. Only plain
+  // spaces, tabs and line feeds count as missing: `.trim()` would also call a
+  // command of only `\r` or a BOM empty, and hide it from the card.
+  const text = (value: unknown): string | null => (typeof value === "string" && !/^[ \t\n]*$/.test(value) ? value : null);
   const meta = toolCall._meta && typeof toolCall._meta === "object" ? toolCall._meta as Record<string, unknown> : null;
   const input = toolCall.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput)
     ? toolCall.rawInput as Record<string, unknown>

@@ -8,7 +8,7 @@
  * still takes a row), and each spanned slot is left empty.
  */
 
-export type TableColumnAlign = "left" | "center" | "right" | "";
+type TableColumnAlign = "left" | "center" | "right" | "";
 
 export type TableChatClipboard = {
   /** A code fence of space-aligned columns: WhatsApp, Slack and Teams show it monospaced. */
@@ -131,14 +131,27 @@ function markdownHref(href: string | null): string | null {
   return /^(?:https?:|mailto:)/i.test(href) ? href : null;
 }
 
+/**
+ * Backslash-escapes what Markdown would read as syntax in a cell's literal
+ * text, so `*admin*` shown on screen copies as `\*admin\*`, not italics.
+ * Pipes are left to `markdownCellText`, which escapes every one once (code
+ * spans included).
+ */
+function escapeMarkdownText(text: string): string {
+  return text.replace(/[\\`*_[\]~<]/g, "\\$&");
+}
+
 function collectText(node: Node, markdown: boolean): string {
-  if (node.nodeType === 3) return (node as Text).data;
+  if (node.nodeType === 3) return markdown ? escapeMarkdownText((node as Text).data) : (node as Text).data;
   if (node.nodeType !== 1) return "";
   const element = node as Element;
   if (isSkipped(element)) return "";
   const tag = element.tagName;
   if (tag === "BR") return " ";
-  if (tag === "IMG") return element.getAttribute("alt") ?? "";
+  if (tag === "IMG") {
+    const alt = element.getAttribute("alt") ?? "";
+    return markdown ? escapeMarkdownText(alt) : alt;
+  }
   const inner = Array.from(element.childNodes).map((child) => collectText(child, markdown)).join("");
   if (CELL_BLOCK_TAGS.has(tag)) return ` ${inner} `;
   if (!markdown) return inner;
@@ -146,6 +159,7 @@ function collectText(node: Node, markdown: boolean): string {
   if (!text) return inner;
   switch (tag) {
     case "CODE":
+      // A code span's contents are literal: its own backtick fence keeps them so.
       return inlineCode(element.textContent?.replace(/\s+/g, " ").trim() ?? text);
     case "STRONG":
     case "B":
@@ -158,7 +172,10 @@ function collectText(node: Node, markdown: boolean): string {
       return `~~${text}~~`;
     case "A": {
       const href = markdownHref(element.getAttribute("href"));
-      return href && href !== text ? `[${text}](${href})` : text;
+      const label = element.textContent?.replace(/\s+/g, " ").trim() ?? "";
+      if (!href) return text;
+      // A bare URL stays a bare URL (an autolink): escapes would break it.
+      return href === label ? href : `[${text}](${href})`;
     }
     default:
       return inner;
@@ -199,7 +216,7 @@ function padToWidth(text: string, width: number, align: TableColumnAlign): strin
 }
 
 /** A backtick fence longer than any backtick run inside `text`, so the text cannot close it. */
-export function codeFenceFor(text: string): string {
+function codeFenceFor(text: string): string {
   return "`".repeat(Math.max(3, longestBacktickRun(text) + 1));
 }
 
@@ -238,7 +255,7 @@ export function serializeTableToMarkdown(table: Element): string {
   const widths = Array.from({ length: columns }, (_, column) =>
     Math.max(3, ...texts.map((row) => monospaceWidth(row[column] ?? ""))));
   const line = (cells: string[]) =>
-    `| ${widths.map((width, column) => padToWidth(cells[column] ?? "", width, aligns[column] === "right" ? "right" : aligns[column] === "center" ? "center" : "left")).join(" | ")} |`;
+    `| ${widths.map((width, column) => padToWidth(cells[column] ?? "", width, aligns[column] ?? "")).join(" | ")} |`;
   const rule = widths.map((width, column) => {
     const align = aligns[column];
     if (align === "center") return `:${"-".repeat(width - 2)}:`;

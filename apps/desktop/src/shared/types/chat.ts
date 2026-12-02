@@ -3254,11 +3254,6 @@ export type AgentChatEventHistoryPage = {
   endOffset?: number;
   /** Whole rows exist past `endOffset`. Set with `endOffset`. */
   hasNewer?: boolean;
-  /**
-   * For `aroundSequence`: byte offset of the first row whose sequence is at or
-   * after the requested one (the transcript's end when none is).
-   */
-  anchorOffset?: number;
 };
 
 /**

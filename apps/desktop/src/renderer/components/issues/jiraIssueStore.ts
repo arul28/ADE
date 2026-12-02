@@ -21,7 +21,8 @@ import { makeJiraIssueContextAttachment } from "../../../shared/chatContextAttac
 import { jiraIssueToLaneIssue } from "../../../shared/laneJiraIssue";
 import { getProjectConfigCached } from "../../lib/projectConfigCache";
 import { useActiveProjectRoot } from "../../state/appStore";
-import { browserIsOnline, createIssueEntryCache, type IssueEntry } from "./issueEntryCache";
+import { createIssueEntryCache, type IssueEntry } from "./issueEntryCache";
+import { browserIsOnline } from "../../lib/browserOnline";
 import { cacheScopePin } from "../../lib/tabBindingKey";
 import { BRAND } from "../../../shared/brand";
 

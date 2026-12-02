@@ -29,6 +29,7 @@ import { HighlightedCode } from "./CodeHighlighter";
 import { MarkdownTableFrame } from "./MarkdownTable";
 import { CODE_BLOCK_ACTION_BUTTON_CLASS, CODE_BLOCK_ACTION_BUTTON_STYLE } from "./codeBlockActionButton";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { showToast } from "../app/toast/toastStore";
 import { keepWindowsPathBackslashes, normalizeMathDelimiters } from "./chatMath";
 import { MathFormula } from "./MathFormula";
 import { ProofCitationFigure, ProofCompareFigure } from "./ChatProofCitation";
@@ -286,7 +287,17 @@ function MarkdownFencePreview({
         data-thread-comment-ignore=""
         className={`${CODE_BLOCK_ACTION_BUTTON_CLASS} absolute right-2 top-2 z-10 opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100 [@media(hover:none)]:opacity-100`}
         style={CODE_BLOCK_ACTION_BUTTON_STYLE}
-        onClick={() => void copy(source)}
+        onClick={() => {
+          void copy(source).then((ok) => {
+            if (ok) return;
+            showToast({
+              tone: "error",
+              title: "Couldn't copy the Markdown",
+              message: "The clipboard didn't take it. Click the window and try again.",
+              report: { surface: "chat_markdown_fence_copy", code: "chat_markdown_fence_copy_failed" },
+            });
+          });
+        }}
         title={copied ? "Copied" : "Copy code"}
         aria-label={copied ? "Copied" : "Copy code"}
       >
