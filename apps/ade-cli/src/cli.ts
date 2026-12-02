@@ -12129,6 +12129,9 @@ function buildTerminalPlan(args: string[]): CliPlan {
     const terminal = readValue(args, ["--terminal", "--terminal-id"]);
     const ptyId = readValue(args, ["--pty", "--pty-id"]);
     const chat = chatSessionId();
+    // The target comes off the arguments before the text is read, so
+    // `write <id> --submit` sends only Enter and `write <id> <text>` only the text.
+    const target = terminal ?? (ptyId || chat ? null : firstPositional(args));
     const { data, submit } = readTerminalWriteData(args);
     return {
       kind: "execute",
@@ -12139,7 +12142,7 @@ function buildTerminalPlan(args: string[]): CliPlan {
           "terminal",
           "write",
           collectGenericObjectArgs(args, {
-            terminalId: terminal ?? firstPositional(args),
+            terminalId: target,
             ptyId,
             chatSessionId: chat,
             data,
