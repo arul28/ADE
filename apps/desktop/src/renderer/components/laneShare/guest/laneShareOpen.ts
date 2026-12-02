@@ -58,16 +58,27 @@ export function laneShareOpenPlace(
 
 let openSeq = 0;
 
+type OpenToken = {
+  /** No newer share open started. */
+  newest: () => boolean;
+  /** The newest open, and the page address is the one it started on. */
+  samePage: () => boolean;
+};
+
 /**
- * One share open at a time, and never over a page the person moved to while
- * it waited (a project switch or the received list can take seconds). The
- * newest open wins; an open whose page address changed since it started
- * does nothing more. A project switch does not change the address.
+ * One share open at a time: the newest open wins. While the received list
+ * loads, a page the person moves to also stops the open. A project switch
+ * restores that tab's own page, so after a switch only `newest` counts; a
+ * tab the person pressed meanwhile fails the repository check instead.
  */
-function beginOpen(): () => boolean {
+function beginOpen(): OpenToken {
   const seq = ++openSeq;
   const startHref = typeof window === "undefined" ? "" : window.location.href;
-  return () => seq === openSeq && (typeof window === "undefined" || window.location.href === startHref);
+  const newest = () => seq === openSeq;
+  return {
+    newest,
+    samePage: () => newest() && (typeof window === "undefined" || window.location.href === startHref),
+  };
 }
 
 /** Opens a share where it belongs (see `laneShareOpenPlace`). */
@@ -83,7 +94,7 @@ async function openLaneShareGuarded(
   entry: Pick<LaneShareReceivedEntry, "grantId" | "state" | "repoKey">,
   navigate: (path: string) => void,
   sessionId: string | null,
-  stillCurrent: () => boolean,
+  token: OpenToken,
 ): Promise<void> {
   const state = useAppStore.getState();
   const place = laneShareOpenPlace(entry, state);
@@ -96,7 +107,7 @@ async function openLaneShareGuarded(
     if (place.kind === "remote_tab") await state.switchRemoteProject(place.targetId, place.projectId);
     else if (place.kind === "local_tab") await state.switchProjectToPath(place.rootPath);
   } catch (error) {
-    if (!stillCurrent()) return;
+    if (!token.newest()) return;
     // The tab did not open: the share's own tab still shows the lane.
     logRendererDebugEvent("lane_share.open_project_switch_failed", {
       grantId: entry.grantId,
@@ -107,7 +118,7 @@ async function openLaneShareGuarded(
     navigate(laneShareGuestPath(entry.grantId, sessionId));
     return;
   }
-  if (!stillCurrent()) return;
+  if (!token.newest()) return;
   // A tab the person pressed meanwhile supersedes the switch without an
   // error: that choice stands, so the open stops here.
   if (place.kind !== "active_tab" && (!entry.repoKey || !matchesShareRepo(repoKeyOfBinding(useAppStore.getState().projectBinding), entry.repoKey))) {
@@ -133,14 +144,14 @@ export async function openLaneShareByGrantId(
   grantId: string,
   navigate: (path: string) => void,
 ): Promise<void> {
-  const stillCurrent = beginOpen();
+  const token = beginOpen();
   if (useLaneShareGuestStore.getState().received == null) {
     await loadLaneShareReceived();
-    if (!stillCurrent()) return;
+    if (!token.samePage()) return;
   }
   const known = useLaneShareGuestStore.getState().received?.find((entry) => entry.grantId === grantId) ?? null;
   if (known?.state === "active") {
-    await openLaneShareGuarded(known, navigate, null, stillCurrent);
+    await openLaneShareGuarded(known, navigate, null, token);
     return;
   }
   navigate(laneShareGuestPath(grantId));
