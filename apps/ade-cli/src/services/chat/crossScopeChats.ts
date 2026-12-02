@@ -227,8 +227,9 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
    * Take over reports nobody else will deliver: the shared file older builds
    * wrote (only the machine's own brain, the one those builds were), and the
    * file of a brain that has not written for the give-up age (it never came
-   * back: a dev brain on its own socket, a renamed endpoint). Taken entries
-   * are tried once more and then given up with the usual note. Returns the
+   * back: a dev brain on its own socket, a renamed endpoint). A taken entry
+   * still inside the give-up age is tried once more; one past it is given up
+   * with the usual note, never delivered late (`attempt`). Returns the
    * files taken from; they are deleted only once this brain's file holds
    * their entries, so a restart in between loses nothing.
    */
@@ -561,7 +562,11 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     try {
       let result: ExternalWakeDeliveryResult;
       try {
-        result = await deliver(entry);
+        // Past the give-up age the report is given up, never delivered: an
+        // outbox taken over from a brain silent that long (a stopped dev
+        // brain) would otherwise post day-old reports, often about chats
+        // deleted since, into the parent as if they had just finished.
+        result = now() - entry.firstQueuedAt >= GIVE_UP_AFTER_MS ? "failed" : await deliver(entry);
       } catch (error) {
         logger?.warn("cross_scope_chats.delivery_error", { key: entry.key, error: errorMessage(error) });
         result = "failed";

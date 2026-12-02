@@ -166,21 +166,28 @@ describe("cross-scope chat wakes", () => {
   });
 
   it.each([
-    ["the parent is gone", "parent_gone", 0, "parent_gone"],
-    ["the parent's machine refuses it", "refused", 0, "refused"],
-    ["a day of retries fails", "failed", 25 * 60 * 60_000, "gave_up"],
-  ] as const)("tells the child when %s", async (_label, answer, waitMs, reason) => {
+    ["the parent is gone", "parent_gone", 0, null, "parent_gone"],
+    ["the parent's machine refuses it", "refused", 0, null, "refused"],
+    ["a day of retries fails", "failed", 25 * 60 * 60_000, null, "gave_up"],
+    // A day-old report (an outbox taken over from a stopped brain) is given
+    // up, never delivered late, even when the parent would take it now.
+    ["a report is a day old by the time the parent answers", "failed", 25 * 60 * 60_000, "delivered", "gave_up"],
+  ] as const)("tells the child when %s", async (_label, answer, waitMs, laterAnswer, reason) => {
     const project = fakeRuntime(["child-1"]);
-    const deliverRemote = vi.fn(async () => answer as never);
+    let current: string = answer;
+    const deliverRemote = vi.fn(async () => current as never);
     const { service, advance, stateDir } = setup({ project, deliverRemote });
     rememberExternalChat("remote:device-a:parent-a", { scope: null, machineKey: "machine-a", machineName: "Mac mini", permissionLevel: null });
     rememberChildWakeToken("child-1", "token");
     service.router.route(wake("remote:device-a:parent-a"));
     await service.pump();
+    const attemptsBeforeWait = deliverRemote.mock.calls.length;
     if (waitMs) {
+      if (laterAnswer) current = laterAnswer;
       advance(waitMs);
       await service.pump();
     }
+    if (laterAnswer) expect(deliverRemote).toHaveBeenCalledTimes(attemptsBeforeWait);
     expect(project.chats.noteExternalParentUnreachable).toHaveBeenCalledWith(
       expect.objectContaining({ childSessionId: "child-1", reason, parentMachineName: "Mac mini" }),
     );
