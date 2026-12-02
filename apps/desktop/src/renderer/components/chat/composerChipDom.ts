@@ -115,11 +115,14 @@ export function serializedComposerOffsetAt(
 /**
  * Return the DOM point for an offset in the serialized draft text.
  *
- * The inverse of `serializedComposerOffsetAt`, for the one case that needs it:
- * the composer switches from the plain textarea to the rich editor and must put
- * the caret back where it was. A chip counts as its serialized text, and an
- * offset inside or at the end of a chip resolves to the point after the chip,
- * because the caret cannot stand inside a contentEditable="false" node.
+ * The inverse of `serializedComposerOffsetAt`, for every caller that has to put
+ * the caret back where it was after rewriting the editor's DOM. A chip counts
+ * as its serialized `data-composer-chip-text` and a context card as the one
+ * space `serializeComposerDom` writes for it; a line break and a block's
+ * trailing newline count one each. Inside a chip resolves to the point after
+ * it, because the caret cannot stand inside a contentEditable="false" node,
+ * while an offset at the chip's start stays before it. Anything else would let
+ * a caret typed after a pasted link land to the left of the link's chip.
  */
 export function composerDomPointAtSerializedOffset(
   root: HTMLElement,
@@ -128,10 +131,11 @@ export function composerDomPointAtSerializedOffset(
   let remaining = Math.max(0, offset);
   let found: { node: Node; offset: number } | null = null;
 
-  const pointAfter = (node: Node): { node: Node; offset: number } => {
+  const pointAt = (node: Node, after: boolean): { node: Node; offset: number } => {
     const parent = node.parentNode ?? root;
-    return { node: parent, offset: Array.prototype.indexOf.call(parent.childNodes, node) + 1 };
+    return { node: parent, offset: Array.prototype.indexOf.call(parent.childNodes, node) + (after ? 1 : 0) };
   };
+  const pointAfter = (node: Node) => pointAt(node, true);
 
   const visit = (node: Node) => {
     if (found) return;
@@ -147,6 +151,10 @@ export function composerDomPointAtSerializedOffset(
     if (!(node instanceof HTMLElement)) return;
     const chipText = node.dataset.composerChipText;
     if (chipText != null) {
+      if (remaining === 0) {
+        found = pointAt(node, false);
+        return;
+      }
       if (remaining <= chipText.length) {
         found = pointAfter(node);
         return;
@@ -154,15 +162,41 @@ export function composerDomPointAtSerializedOffset(
       remaining -= chipText.length;
       return;
     }
+    if (
+      node.dataset.iosContextId
+      || node.dataset.appControlContextId
+      || node.dataset.builtInBrowserContextId
+    ) {
+      if (remaining === 0) {
+        found = pointAt(node, false);
+        return;
+      }
+      if (remaining <= 1) {
+        found = pointAfter(node);
+        return;
+      }
+      remaining -= 1;
+      return;
+    }
     if (node.tagName === "BR") {
       if (remaining === 0) {
-        found = { node: node.parentNode ?? root, offset: Array.prototype.indexOf.call((node.parentNode ?? root).childNodes, node) };
+        found = pointAt(node, false);
         return;
       }
       remaining -= 1;
       return;
     }
     node.childNodes.forEach(visit);
+    // `serializeComposerDom` ends every block with a newline. A caret at that
+    // newline is the block's own end, so it stays inside the block (after the
+    // last chip on the line), not on a fresh line below it.
+    if (!found && (node.tagName === "DIV" || node.tagName === "P")) {
+      if (remaining <= 1) {
+        found = { node, offset: node.childNodes.length };
+        return;
+      }
+      remaining -= 1;
+    }
   };
   root.childNodes.forEach(visit);
   return found ?? { node: root, offset: root.childNodes.length };
