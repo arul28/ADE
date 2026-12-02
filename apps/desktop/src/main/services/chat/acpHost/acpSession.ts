@@ -425,6 +425,28 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
   let turnPhase: "idle" | "preparing" | "prompting" | "answered" = "idle";
   /** Set once the agent refused a mid-turn message on this session. */
   let midTurnRefused = false;
+  /**
+   * Answers still owed for `prompt`-style messages sent into the running turn,
+   * oldest first. A refused one resolves null. The turn ends only once each
+   * has answered: agy answers the running prompt `end_turn` the moment a
+   * steer arrives and carries the rest of the turn on the steer's prompt
+   * (agy 1.5.20, checked live 2026-12-02), and Devin settles both with the
+   * turn, so waiting costs it nothing.
+   */
+  let steerAnswers: Array<Promise<AcpPromptResponse | null>> = [];
+  /** Wait out every steer sent into the turn; the last answer is the turn's. */
+  const followSteers = async (first: AcpPromptResponse): Promise<AcpPromptResponse> => {
+    let response = first;
+    while (steerAnswers.length) {
+      const next = steerAnswers.shift()!;
+      const steered = await next;
+      if (!steered) continue;
+      // agy's superseded answer carries no usage and the steer's carries the
+      // whole turn's, so the last report wins rather than adding up.
+      response = { ...steered, usage: steered.usage ?? response.usage };
+    }
+    return response;
+  };
   const midTurnOffered = (): boolean => Boolean(
     dialect.midTurnMessage
     && !midTurnRefused
@@ -885,15 +907,16 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         }
       }
       // A concurrent `session/prompt`: the agent folds it into the running
-      // turn, and its answer comes when that turn ends. Not awaited; written
-      // now, so a refusal the agent sends later is the only failure left.
-      void connection.request<AcpPromptResponse>(
+      // turn, and the turn now ends when this answers (`followSteers`). Not
+      // awaited; written now, so a refusal the agent sends later is the only
+      // failure left.
+      steerAnswers.push(connection.request<AcpPromptResponse>(
         ACP_METHOD.sessionPrompt,
         { sessionId, prompt: blocks },
         { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
       ).catch((error: unknown) => {
         // A Stop ends the turn the message joined; nothing to restage.
-        if (cancelRequested) return;
+        if (cancelRequested) return null;
         if (error instanceof AcpRpcError) midTurnRefused = true;
         args.logger?.warn("agent_chat.acp_mid_turn_refused", {
           provider: dialect.providerId,
@@ -901,7 +924,8 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
           error: getErrorMessage(error),
         });
         onLateRefusal?.(getErrorMessage(error));
-      });
+        return null;
+      }));
       return { delivered: true };
     },
 
@@ -912,6 +936,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         blocks = [{ ...lead, text: lead.text.trim().replace(/^\/compact/i, `/${compactCommand}`) }, ...blocks.slice(1)];
       }
       cancelRequested = false;
+      steerAnswers = [];
       translator.beginTurn(turnId);
       telemetry.beginTurn(turnId);
       try {
@@ -940,11 +965,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
           if (cancelRequested) {
             interrupted = true;
           } else {
-            response = await connection.request<AcpPromptResponse>(
+            response = await followSteers(await connection.request<AcpPromptResponse>(
               ACP_METHOD.sessionPrompt,
               { sessionId, prompt: blocks },
               { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-            );
+            ));
             turnPhase = "answered";
             // The verdict, taken once, the moment the agent answered. Client-side
             // accounting: an agent can report `end_turn` for a turn ADE cancelled,
@@ -977,11 +1002,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
           try {
             permissionBridge.setTurnId(turnId);
             turnPhase = "prompting";
-            const resumed = await connection.request<AcpPromptResponse>(
+            const resumed = await followSteers(await connection.request<AcpPromptResponse>(
               ACP_METHOD.sessionPrompt,
               { sessionId, prompt: [textPromptBlock(failure.resumeWith)] },
               { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-            );
+            ));
             turnPhase = "answered";
             interrupted = cancelRequested || resumed?.stopReason === "cancelled" || isInterrupted?.() === true;
             // The resumed prompt's tokens belong to the same turn.
@@ -1029,6 +1054,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         // On every exit, a failed prompt included: nothing that arrives
         // between turns may carry this turn's id.
         if (turnPhase === "answered" || turnPhase === "preparing") turnPhase = "idle";
+        steerAnswers = [];
         returnUndrained();
         translator.endTurn();
         telemetry.endTurn();
