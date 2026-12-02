@@ -6143,14 +6143,21 @@ export function readRepeatedValues(args: string[], names: readonly string[]): st
  * input took the Enter as a line break (live pass 20). The data still ends in
  * the Enter, so a brain that predates `submit` presses it as before.
  */
-function readTerminalWriteData(args: string[]): { data: string; submit: boolean } {
+function readTerminalWriteData(
+  args: string[],
+  options: { takeTarget?: boolean } = {},
+): { data: string; submit: boolean; target: string | null } {
   const value = readValue(args, ["--data", "--value", "--text"]);
   const raw = readFlag(args, ["--raw"]);
   const submit = readFlag(args, ["--submit"]);
+  // The target comes off after the flags and their values and before the
+  // text, so `write <id> --submit` sends only Enter and `write <id> <text>`
+  // only the text.
+  const target = options.takeTarget ? firstPositional(args) : null;
   const text = value ?? args.join(" ");
   if (!text.length && !submit) throw new CliUsageError("data is required (--data <text>, or --submit to press Enter).");
   const decoded = raw ? text : decodeTerminalInputEscapes(text);
-  return { data: submit ? `${decoded}\r` : decoded, submit };
+  return { data: submit ? `${decoded}\r` : decoded, submit, target };
 }
 
 export function readFlag(args: string[], names: readonly string[]): boolean {
@@ -12129,10 +12136,10 @@ function buildTerminalPlan(args: string[]): CliPlan {
     const terminal = readValue(args, ["--terminal", "--terminal-id"]);
     const ptyId = readValue(args, ["--pty", "--pty-id"]);
     const chat = chatSessionId();
-    // The target comes off the arguments before the text is read, so
-    // `write <id> --submit` sends only Enter and `write <id> <text>` only the text.
-    const target = terminal ?? (ptyId || chat ? null : firstPositional(args));
-    const { data, submit } = readTerminalWriteData(args);
+    // A positional id names the terminal even from an agent's shell, where
+    // the chat comes from ADE_CHAT_SESSION_ID: a named terminal wins on the server.
+    const { data, submit, target: positionalTarget } = readTerminalWriteData(args, { takeTarget: !terminal && !ptyId });
+    const target = terminal ?? positionalTarget;
     return {
       kind: "execute",
       label: "terminal write",
