@@ -146,6 +146,7 @@ import { useLifecycleDecoratedSlices } from "../../state/sessionLifecycleOptimis
 import { writeClientLayout } from "../ui/clientLayoutStore";
 import { requireChatPin, withChatPin } from "../chat/chatMachinePin";
 import { plainErrorText } from "../../lib/plainError";
+import { takePendingWorkSessionSelection } from "../../lib/workSessionRequests";
 import { BRAND } from "../../../shared/brand";
 import { markFoundHere } from "../../onboarding/foundFeatures";
 
@@ -738,6 +739,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       // not on the machine of the child that asked.
       const sessionId = parentChatRowId(requestedId);
       if (!sessionId) return;
+      // Heard: `focusWorkSession` keeps no copy for a later mount.
+      event.preventDefault();
       const binding = sessionId !== requestedId
         ? resolveSessionRuntimePin({ id: sessionId, sessionId, laneId: null })
         : detail.binding ?? null;
@@ -770,6 +773,10 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       }
     };
     window.addEventListener("ade:work:select-session", handler as EventListener);
+    // A request sent before this tab first mounted (a window on Settings
+    // opening a chat): taken once, on the first run.
+    const pendingSelection = takePendingWorkSessionSelection();
+    if (pendingSelection) handler(new CustomEvent("ade:work:select-session", { detail: pendingSelection }));
     return () => window.removeEventListener("ade:work:select-session", handler as EventListener);
   }, [applySessionFocus, machineRouter, refreshLanes, resolveSessionRuntimePin, work]);
 
