@@ -98,10 +98,24 @@ describe("caret offsets beside chips and context cards", () => {
 
     const blocks = document.createElement("div");
     blocks.innerHTML = "<div>line one</div><div>line two</div>";
-    const endOfFirstBlock = composerCursorOffsetAt(blocks, blocks.firstElementChild!, 1);
-    expect(endOfFirstBlock).toBe(9);
-    const blockPoint = composerPointAtCursorOffset(blocks, endOfFirstBlock);
-    expect(blockPoint.node).toBe(blocks.firstElementChild);
-    expect(blockPoint.offset).toBe(1);
+    const firstBlock = blocks.firstElementChild as HTMLElement;
+    const secondBlock = blocks.lastElementChild as HTMLElement;
+    // A caret inside a block's text picks up only the blocks before it, never the
+    // ending newline of the block it is still inside.
+    const insideSecondBlock = composerCursorOffsetAt(blocks, secondBlock.firstChild!, 3);
+    expect(insideSecondBlock).toBe("line one".length + 1 + 3);
+    expect(composerPointAtCursorOffset(blocks, insideSecondBlock)).toEqual({ node: secondBlock.firstChild, offset: 3 });
+    const loneBlock = document.createElement("div");
+    loneBlock.innerHTML = "<div>second</div>";
+    expect(composerCursorOffsetAt(loneBlock, loneBlock.firstElementChild!.firstChild!, 3)).toBe(3);
+    expect(composerPointAtCursorOffset(loneBlock, 3)).toEqual({ node: loneBlock.firstElementChild!.firstChild, offset: 3 });
+    // The end of the first block stays at its text end...
+    const endOfFirstBlock = composerCursorOffsetAt(blocks, firstBlock.firstChild!, "line one".length);
+    expect(endOfFirstBlock).toBe("line one".length);
+    expect(composerPointAtCursorOffset(blocks, endOfFirstBlock)).toEqual({ node: firstBlock.firstChild, offset: "line one".length });
+    // ...and the start of the second block is after that block's newline.
+    const startOfSecondBlock = composerCursorOffsetAt(blocks, secondBlock.firstChild!, 0);
+    expect(startOfSecondBlock).toBe("line one".length + 1);
+    expect(composerPointAtCursorOffset(blocks, startOfSecondBlock)).toEqual({ node: blocks, offset: 1 });
   });
 });

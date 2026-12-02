@@ -131,12 +131,53 @@ export function composerCursorOffsetAt(
   offset: number,
 ): number {
   if (container !== root && !root.contains(container)) return composerCursorLength(root);
-  const range = document.createRange();
-  range.selectNodeContents(root);
-  range.setEnd(container, offset);
-  return composerCursorLength(range.cloneContents());
+  let total = 0;
+  let stopped = false;
+  const visit = (node: Node): void => {
+    if (stopped) return;
+    if (node === container) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        total += Math.min(offset, node.textContent?.length ?? 0);
+      } else {
+        Array.prototype.slice.call(node.childNodes, 0, offset).forEach(visit);
+      }
+      stopped = true;
+      return;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      total += node.textContent?.length ?? 0;
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    const chipText = node.dataset.composerChipText;
+    if (chipText != null) {
+      total += chipText.length;
+      return;
+    }
+    if (
+      node.dataset.iosContextId
+      || node.dataset.appControlContextId
+      || node.dataset.builtInBrowserContextId
+    ) return;
+    if (node.tagName === "BR") {
+      total += 1;
+      return;
+    }
+    node.childNodes.forEach(visit);
+    // The block's ending newline belongs to a caret that has passed the block,
+    // not to one still inside it (a partial clone used to add it too early and
+    // move the caret one character right).
+    if (!stopped && (node.tagName === "DIV" || node.tagName === "P")) total += 1;
+  };
+  if (container === root) {
+    Array.prototype.slice.call(root.childNodes, 0, offset).forEach(visit);
+  } else {
+    root.childNodes.forEach(visit);
+  }
+  return total;
 }
 
+/** The caret space's length for the whole editor (a selection outside it). */
 function composerCursorLength(node: Node): number {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent?.length ?? 0;
   if (node instanceof HTMLElement) {
@@ -226,11 +267,11 @@ export function composerPointAtCursorOffset(
       return;
     }
     node.childNodes.forEach(visit);
-    // A block's edge is the newline its serialized form ends with; a caret there
-    // is the block's own end (after the last chip on the line).
+    // The block's newline is the boundary after it; a caret there is the start
+    // of the next line, not the end of this one.
     if (!found && (node.tagName === "DIV" || node.tagName === "P")) {
       if (remaining <= 1) {
-        found = { node, offset: node.childNodes.length };
+        found = pointAt(node, true);
         return;
       }
       remaining -= 1;
