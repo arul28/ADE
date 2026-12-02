@@ -148,6 +148,34 @@ export function quarantineCredentialFile(args: {
 }
 
 /**
+ * Copies an undecryptable store aside once, before a write replaces it. The
+ * copy keeps the original bytes in case the OS key comes back. If the copy
+ * fails, this throws, so the caller does not destroy the ciphertext. When the
+ * marker already names a copy with the same bytes (a write that failed, or a
+ * delete that wrote nothing), no new copy is made. Old copies expire through
+ * {@link pruneExpiredQuarantineFiles}.
+ */
+export function setAsideUndecryptableOnce(credentialsPath: string): void {
+  if (isAlreadySetAside(credentialsPath)) return;
+  quarantineCredentialFile({
+    credentialsPath,
+    reason: "decrypt_failure",
+    recoverable: false,
+  });
+}
+
+function isAlreadySetAside(credentialsPath: string): boolean {
+  const record = readCredentialStoreQuarantine(credentialsPath);
+  if (!record) return false;
+  try {
+    const kept = fs.readFileSync(path.join(path.dirname(credentialsPath), record.file));
+    return kept.equals(fs.readFileSync(credentialsPath));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Records — or updates — the marker. Best effort: it only drives recovery and
  * reporting, so losing it must never fail the write the quarantine unblocked.
  */

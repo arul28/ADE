@@ -21,7 +21,10 @@ const CHALLENGE = {
   requestedAt: "2026-12-02T00:00:00.000Z",
 };
 
-function frameWith(pendingHttpAuth: BuiltInBrowserRemoteTabFrame["pendingHttpAuth"]): BuiltInBrowserRemoteTabFrame {
+function frameWith(
+  pendingHttpAuth: BuiltInBrowserRemoteTabFrame["pendingHttpAuth"],
+  host: { supportsDesktopViewport?: boolean } = { supportsDesktopViewport: true },
+): BuiltInBrowserRemoteTabFrame {
   return {
     tabId: "tab-1",
     url: "https://intranet.test/",
@@ -29,6 +32,7 @@ function frameWith(pendingHttpAuth: BuiltInBrowserRemoteTabFrame["pendingHttpAut
     isLoading: true,
     frame: { dataUrl: "data:image/jpeg;base64,AA==", width: 1200, height: 760, capturedAt: "t1" },
     pendingHttpAuth,
+    ...host,
   };
 }
 
@@ -70,8 +74,10 @@ describe("RemoteBrowserTabViewer — HTTP sign-in", () => {
     renderViewer();
     const username = await screen.findByLabelText("Username");
     await waitFor(() => expect(document.activeElement).toBe(username));
-    expect(screen.getByText(/Sign in to intranet\.test/)).toBeTruthy();
-    expect(screen.getByText(/Staff only/)).toBeTruthy();
+    // The dialog's title stays static (it shows in session replay); the host,
+    // realm and machine are in its masked body.
+    expect(screen.getByRole("dialog", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getByText(/https:\/\/intranet\.test asks you to sign in\. The site says: Staff only\..*open on Studio/)).toBeTruthy();
 
     fireEvent.change(username, { target: { value: "alice" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pw" } });
@@ -104,6 +110,27 @@ describe("RemoteBrowserTabViewer — HTTP sign-in", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByLabelText("Username")).toBeTruthy();
   });
+
+  it("closes the form when the link to that machine is lost", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      renderViewer();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByLabelText("Username")).toBeTruthy();
+
+      readBrowserTabFrame.mockRejectedValue(new Error("link dropped"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+
+      expect(screen.getByText(/Lost the link to Studio/)).toBeTruthy();
+      expect(screen.queryByLabelText("Username")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("RemoteBrowserTabViewer — page size", () => {
@@ -115,6 +142,9 @@ describe("RemoteBrowserTabViewer — page size", () => {
     } as DOMRect);
     try {
       renderViewer();
+      // The first read cannot know whether that machine lays out desktop pages yet.
+      await waitFor(() => expect(readBrowserTabFrame).toHaveBeenCalled());
+      expect(readBrowserTabFrame.mock.calls[0]![0]).toEqual({ tabId: "tab-1", maxWidth: 1_440 });
       // Quantized to 16 px steps, the device scale as the screen reports it.
       await waitFor(() => expect(readBrowserTabFrame).toHaveBeenCalledWith(
         { tabId: "tab-1", maxWidth: 1_440, viewport: { width: 1_200, height: 752, deviceScaleFactor: window.devicePixelRatio || 1, mobile: false } },
@@ -130,6 +160,21 @@ describe("RemoteBrowserTabViewer — page size", () => {
         expect.objectContaining({ viewport: expect.objectContaining({ width: 640, height: 480, mobile: false }) }),
         PIN,
       ), { timeout: 2_000 });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("never sends a viewport to an older machine, which would lay the page out as a phone's", async () => {
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    readBrowserTabFrame.mockResolvedValue(frameWith(null, {}));
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 1_210, height: 765, top: 0, left: 0, right: 1_210, bottom: 765, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      renderViewer();
+      await waitFor(() => expect(readBrowserTabFrame.mock.calls.length).toBeGreaterThanOrEqual(3), { timeout: 2_000 });
+      for (const [args] of readBrowserTabFrame.mock.calls) expect(args).not.toHaveProperty("viewport");
     } finally {
       rect.mockRestore();
     }

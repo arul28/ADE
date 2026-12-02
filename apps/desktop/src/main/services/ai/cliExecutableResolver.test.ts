@@ -289,8 +289,8 @@ describe("cliExecutableResolver", () => {
     augmentProcessPathWithShellAndKnownCliDirs({ env, includeInteractiveShell: true, timeoutMs: 15_000 });
     const spawns = fs.readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).length;
     expect(spawns).toBe(2);
-    expect(readCachedShellConfigEnv({ env })).toEqual({ GH_CONFIG_DIR: "/login/gh dir", AZURE_CONFIG_DIR: "/login/azure" });
-    expect(readCachedShellConfigEnv({ env, includeInteractiveShell: true })).toEqual({
+    // The interactive shell's value wins over the login shell's.
+    expect(readCachedShellConfigEnv({ env })).toEqual({
       GH_CONFIG_DIR: "/interactive/gh",
       AZURE_CONFIG_DIR: "/login/azure",
     });
@@ -322,11 +322,11 @@ describe("cliExecutableResolver", () => {
     ]);
     primeShellPathCache(entries);
     setPlatform("linux");
-    expect(readCachedShellConfigEnv({ env: { SHELL: shell, HOME: tempRoot }, includeInteractiveShell: true }))
+    expect(readCachedShellConfigEnv({ env: { SHELL: shell, HOME: tempRoot } }))
       .toEqual({ AZURE_CONFIG_DIR: "/az" });
     // Windows runs no POSIX shell probe, so it never takes these from a cache.
     setPlatform("win32");
-    expect(readCachedShellConfigEnv({ env: { SHELL: shell, HOME: tempRoot }, includeInteractiveShell: true })).toEqual({});
+    expect(readCachedShellConfigEnv({ env: { SHELL: shell, HOME: tempRoot } })).toEqual({});
   });
 
   it("applies shell config dirs unless the launch env set them, and takes back only its own", () => {

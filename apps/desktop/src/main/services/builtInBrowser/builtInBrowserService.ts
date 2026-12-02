@@ -38,7 +38,6 @@ import type {
   BuiltInBrowserHandoffWaitResult,
   BuiltInBrowserStartHandoffArgs,
   BuiltInBrowserTabHandoff,
-  BuiltInBrowserHttpAuthChallenge,
   BuiltInBrowserWaitForHandoffArgs,
   BuiltInBrowserFrame,
   BuiltInBrowserListSessionsArgs,
@@ -253,7 +252,9 @@ import {
 } from "./builtInBrowserSettings";
 import {
   configureBuiltInBrowserAuthentication,
-  type BuiltInBrowserHttpAuthController,
+  httpAuthControllerFor,
+  pendingHttpAuthFor,
+  raceHttpAuthChallenge,
 } from "./builtInBrowserAuthentication";
 import {
   certificateProblemFor,
@@ -3095,7 +3096,7 @@ function createBuiltInBrowserWindowService(args: {
     if (!activeTabId || !tabShownLocally(activeTabId)) return;
     const tab = tabs.find((entry) => entry.id === activeTabId);
     if (!tab || tab.webContents.isDestroyed()) return;
-    HTTP_AUTH_BY_WEB_CONTENTS.get(tab.webContents)?.promptLocally();
+    httpAuthControllerFor(tab.webContents)?.promptLocally();
   }
 
   /**
@@ -3855,39 +3856,15 @@ function createBuiltInBrowserWindowService(args: {
     }));
   };
 
-  /**
-   * Runs an agent action, but stops waiting on it when the tab's page starts
-   * an HTTP sign-in meanwhile: the action would otherwise wait on a load that
-   * waits on a person. The action itself finishes in the background.
-   */
-  const withHttpAuthGuard = async <T>(tab: BrowserTabState, fn: () => Promise<T>): Promise<T> => {
-    const controller = HTTP_AUTH_BY_WEB_CONTENTS.get(tab.webContents);
-    if (!controller) return fn();
-    const before = controller.pending()?.id ?? null;
-    let dispose: () => void = () => {};
-    const challenged = new Promise<BuiltInBrowserHttpAuthChallenge>((resolve) => {
-      dispose = controller.subscribe((challenge) => {
-        if (challenge && challenge.id !== before) resolve(challenge);
-      });
-    });
-    const running = fn();
-    try {
-      const outcome = await Promise.race([
-        running.then((value) => ({ kind: "done" as const, value })),
-        challenged.then((challenge) => ({ kind: "auth" as const, challenge })),
-      ]);
-      if (outcome.kind === "done") return outcome.value;
-      running.catch(() => undefined);
+  /** An agent action that fails, rather than waits, when the page starts an HTTP sign-in (`raceHttpAuthChallenge`). */
+  const withHttpAuthGuard = <T>(tab: BrowserTabState, fn: () => Promise<T>): Promise<T> =>
+    raceHttpAuthChallenge(tab.webContents, fn, (challenge) => {
       logger()?.info("built_in_browser.agent_action_waits_on_http_auth", {
         tabId: tab.id,
-        origin: outcome.challenge.origin,
-        isProxy: outcome.challenge.isProxy,
+        origin: challenge.origin,
+        isProxy: challenge.isProxy,
       });
-      throw new AdeExpectedError(httpAuthAgentMessage(outcome.challenge), "user");
-    } finally {
-      dispose();
-    }
-  };
+    });
 
   const runTracedAgentAction = async (
     tab: BrowserTabState,
@@ -4132,7 +4109,6 @@ function createBuiltInBrowserWindowService(args: {
       },
       getLogger: args.getLogger,
     });
-    HTTP_AUTH_BY_WEB_CONTENTS.set(wc, httpAuth);
     httpAuth.subscribe((challenge) => {
       // A navigation stops waiting for a load that waits on a person.
       if (challenge) urlLoader.noteHttpAuthRequested(wc);
@@ -5606,7 +5582,11 @@ function createBuiltInBrowserWindowService(args: {
         // A platform without one of these events is not a failure.
       }
     }
-    winRevealListener = () => repaintAttendedTab();
+    winRevealListener = () => {
+      repaintAttendedTab();
+      // A sign-in that waited while the window was hidden or minimized opens now.
+      promptHttpAuthOnScreen();
+    };
     for (const event of WINDOW_REVEAL_EVENTS) {
       try {
         windowEmitter.on?.(event, winRevealListener);
@@ -5940,6 +5920,9 @@ function createBuiltInBrowserWindowService(args: {
   const staleSweepTimer = setInterval(sweepStaleAgentTabs, STALE_SWEEP_INTERVAL_MS);
   (staleSweepTimer as { unref?: () => void }).unref?.();
 
+  /** Each tab's queued remote input (`sendRemoteHumanInput`); an entry lives only while input runs. */
+  const remoteInputChains = new Map<string, Promise<void>>();
+
   /** The person keeps a tab: ADE will not close it on its own. */
   function keepTabForPerson(tab: BrowserTabState, reason: "input" | "keep"): void {
     if (tab.keptByPerson) return;
@@ -5980,6 +5963,8 @@ function createBuiltInBrowserWindowService(args: {
       frame,
       ...viewport,
       pendingHttpAuth: status.pendingHttpAuth ?? null,
+      // Tells a desktop or web viewer it may send `viewport.mobile: false`.
+      supportsDesktopViewport: true,
     };
   }
 
@@ -5996,15 +5981,36 @@ function createBuiltInBrowserWindowService(args: {
     if (event.type === "httpAuth") {
       // Only the pending challenge's own id is answered: a viewer that saw an
       // older one (answered on the desktop, or replaced by a retry) is refused.
-      const controller = HTTP_AUTH_BY_WEB_CONTENTS.get(wc);
-      const answered = controller?.answer(
+      const answered = httpAuthControllerFor(wc)?.answer(
         event.challengeId,
-        event.cancel ? null : { username: event.username ?? "", password: event.password ?? "" },
+        event.cancel ? null : { username: event.username, password: event.password },
       );
       if (!answered?.ok) return { ok: false };
       keepTabForPerson(tab, "input");
       return { ok: true };
     }
+    // One event at a time per tab, in arrival order: a keystroke routed into
+    // a cross-site frame waits on the debugger, and the next one must not
+    // overtake it (characters dropped or swapped). The chain removes itself
+    // once it drains, so a closed tab leaves nothing behind.
+    const previous = remoteInputChains.get(tab.id) ?? Promise.resolve();
+    const run = previous.then(() => dispatchRemoteHumanInput(tab, event));
+    const tail = run.then(() => undefined, () => undefined);
+    remoteInputChains.set(tab.id, tail);
+    void tail.then(() => {
+      if (remoteInputChains.get(tab.id) === tail) remoteInputChains.delete(tab.id);
+    });
+    return run;
+  }
+
+  /** One remote click, scroll, key or text, after every earlier one for this tab finished. */
+  async function dispatchRemoteHumanInput(
+    tab: BrowserTabState,
+    event: Exclude<BuiltInBrowserRemoteInputEvent, { type: "httpAuth" }>,
+  ): Promise<{ ok: boolean }> {
+    // The tab may have closed while earlier input ran.
+    if (tab.webContents.isDestroyed() || !tabs.includes(tab)) return { ok: false };
+    const wc = tab.webContents;
     // The frame is the page as drawn, so a fraction of it is a fraction of the
     // page's viewport. Under a device preset or the recording viewport
     // Chromium draws the page smaller (the override's `scale`) and reads input
@@ -7674,6 +7680,12 @@ function createBuiltInBrowserWindowService(args: {
     removeTabCdpListener(tab);
     // Inspect mode owns its own attach/detach lifecycle; never yank it here.
     if (inspecting && inspectListenerWebContents === tab.webContents) return;
+    // A temporary borrow is still running: the last one detaches when it ends.
+    const borrow = temporaryDebuggerBorrows.get(tab.webContents);
+    if (borrow) {
+      borrow.attachedHere = true;
+      return;
+    }
     try {
       if (!tab.webContents.isDestroyed() && tab.webContents.debugger.isAttached()) {
         tab.webContents.debugger.detach();
@@ -7896,6 +7908,9 @@ function createBuiltInBrowserWindowService(args: {
     }
   };
 
+  /** Overlapping `withTemporaryDebugger` calls per page; an entry lives only while one runs. */
+  const temporaryDebuggerBorrows = new WeakMap<WebContents, { depth: number; attachedHere: boolean }>();
+
   const ensureDebuggerAttached = async (
     wc: WebContents,
     owner: "inspect" | "screenshot" | "hold",
@@ -7910,8 +7925,13 @@ function createBuiltInBrowserWindowService(args: {
     detachDebuggerListeners(wc);
     if (!debuggerAttachedForInspect) return;
     debuggerAttachedForInspect = false;
+    const borrow = temporaryDebuggerBorrows.get(wc);
+    if (borrow) {
+      borrow.attachedHere = true;
+      return;
+    }
     try {
-      if (wc.debugger.isAttached()) wc.debugger.detach();
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
     } catch {
       // ignore debugger detach races
     }
@@ -8205,19 +8225,39 @@ function createBuiltInBrowserWindowService(args: {
     }
   };
 
+  /**
+   * Keep the tab's debugger attached for `fn`. Calls overlap (two remote
+   * keystrokes, an observation during an action), so borrows are counted per
+   * page: the first one attaches if nothing has, and the debugger detaches
+   * only when the last one ends, and only if a borrow attached it, no hold
+   * (`acquireDebuggerHold`) needs it and inspect mode does not own it.
+   */
   const withTemporaryDebugger = async <T>(
     wc: WebContents,
     fn: () => Promise<T>,
   ): Promise<T> => {
-    const attachedHere = await ensureDebuggerAttached(wc, "screenshot");
+    let borrow = temporaryDebuggerBorrows.get(wc);
+    if (!borrow) {
+      // Synchronous, so a second caller in the same tick joins this borrow.
+      const attachedHere = !wc.debugger.isAttached();
+      if (attachedHere) wc.debugger.attach("1.3");
+      borrow = { depth: 0, attachedHere };
+      temporaryDebuggerBorrows.set(wc, borrow);
+    }
+    borrow.depth += 1;
     try {
       return await fn();
     } finally {
-      if (attachedHere && !inspecting) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // ignore debugger detach races
+      borrow.depth -= 1;
+      if (borrow.depth === 0) {
+        temporaryDebuggerBorrows.delete(wc);
+        const held = (tabForWebContents(wc)?.debuggerHolds.size ?? 0) > 0;
+        if (borrow.attachedHere && !inspecting && !held) {
+          try {
+            if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+          } catch {
+            // ignore debugger detach races
+          }
         }
       }
     }
@@ -9057,7 +9097,7 @@ function tabStatus(tab: BrowserTabState): BuiltInBrowserTab {
       ? { startedAt: tab.recording.startedAt, fps: tab.recording.fps }
       : null,
     handoff: handoffSnapshot(tab.handoff),
-    pendingHttpAuth: pendingHttpAuthFor(tab),
+    pendingHttpAuth: pendingHttpAuthFor(tab.webContents),
   };
 }
 
@@ -9076,34 +9116,6 @@ function remoteKeyEvents(key: string): ReturnType<typeof keyEventsForAgentInput>
   } catch {
     return null;
   }
-}
-
-/**
- * Each tab page's HTTP sign-ins, by its `WebContents`: set when the page is
- * configured, before its tab state exists, and gone with the page.
- */
-const HTTP_AUTH_BY_WEB_CONTENTS = new WeakMap<WebContents, BuiltInBrowserHttpAuthController>();
-
-function pendingHttpAuthFor(tab: BrowserTabState): BuiltInBrowserHttpAuthChallenge | null {
-  if (tab.webContents.isDestroyed()) return null;
-  const pending = HTTP_AUTH_BY_WEB_CONTENTS.get(tab.webContents)?.pending() ?? null;
-  return pending ? { ...pending } : null;
-}
-
-/**
- * What an agent is told when a page it drives stops on an HTTP sign-in. Only
- * a person answers one; the agent asks them, or moves the tab on, which
- * cancels it.
- */
-function httpAuthAgentMessage(challenge: BuiltInBrowserHttpAuthChallenge): string {
-  const target = challenge.isProxy
-    ? `The proxy ${challenge.host}:${challenge.port}`
-    : (challenge.origin ?? `${challenge.host}:${challenge.port}`);
-  const realm = challenge.realm ? ` (realm "${challenge.realm}")` : "";
-  return `${target}${realm} asks for an HTTP sign-in (${challenge.scheme}), and the page waits on it. `
-    + `Only a person can sign in: ask the user to sign in on this tab in the ${BRAND.NAME} browser, `
-    + "on this computer or from another device that watches the tab. "
-    + "To cancel the sign-in, open another page or go back in this tab.";
 }
 
 /** Strip the runtime-only timer/waiter fields before the state crosses a wire. */

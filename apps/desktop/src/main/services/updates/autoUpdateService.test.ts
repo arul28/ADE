@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -3968,6 +3969,28 @@ describe.skipIf(process.platform === "win32")("background .deb install", () => {
     vi.unstubAllEnvs();
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not load electron-updater at construction on Linux with the default updater", () => {
+    // Reading a DebUpdater field on the lazy updater loaded electron-updater on
+    // every Linux launch, before the first window.
+    const nodeRequire = createRequire(import.meta.url);
+    const electronUpdaterMain = nodeRequire.resolve("electron-updater");
+    delete nodeRequire.cache[electronUpdaterMain];
+    const dir = makeTempDir("ade-deb-lazy-");
+    const autoUpdate = createAutoUpdateService({
+      logger: makeLogger(),
+      currentVersion: "1.0.0",
+      globalStatePath: path.join(dir, "global-state.json"),
+      platform: "linux",
+      autoCheckEnabled: false,
+      autoApplyEnabled: false,
+    });
+    try {
+      expect(nodeRequire.cache[electronUpdaterMain]).toBeUndefined();
+    } finally {
+      autoUpdate.dispose();
     }
   });
 

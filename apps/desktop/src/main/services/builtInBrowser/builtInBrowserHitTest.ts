@@ -558,8 +558,6 @@ function isFrameGoneError(error: unknown): boolean {
 export type BrowserFocusedFrameInputDeps = {
   sendDebuggerCommand: SendDebuggerCommand;
   logger: () => Logger | null;
-  /** Override for tests; defaults to FOCUSED_FRAME_ROUTE_DEADLINE_MS. */
-  deadlineMs?: number;
 };
 
 /**
@@ -583,7 +581,6 @@ export type BrowserFocusedFrameInputDeps = {
  */
 export function createBrowserFocusedFrameInput(deps: BrowserFocusedFrameInputDeps) {
   const { sendDebuggerCommand, logger } = deps;
-  const deadlineMs = deps.deadlineMs ?? FOCUSED_FRAME_ROUTE_DEADLINE_MS;
 
   const detachAll = async (wc: WebContents, sessionIds: string[]): Promise<void> => {
     for (const sessionId of sessionIds.slice().reverse()) {
@@ -634,7 +631,7 @@ export function createBrowserFocusedFrameInput(deps: BrowserFocusedFrameInputDep
       timer = setTimeout(() => {
         timedOut = true;
         resolveDeadline(null);
-      }, deadlineMs);
+      }, FOCUSED_FRAME_ROUTE_DEADLINE_MS);
     });
     try {
       const found = await Promise.race([
@@ -644,7 +641,7 @@ export function createBrowserFocusedFrameInput(deps: BrowserFocusedFrameInputDep
         }),
         deadline,
       ]);
-      if (timedOut) logger()?.warn("built_in_browser.focused_frame_route_timed_out", { deadlineMs });
+      if (timedOut) logger()?.warn("built_in_browser.focused_frame_route_timed_out", { deadlineMs: FOCUSED_FRAME_ROUTE_DEADLINE_MS });
       return timedOut ? null : found;
     } finally {
       if (timer) clearTimeout(timer);

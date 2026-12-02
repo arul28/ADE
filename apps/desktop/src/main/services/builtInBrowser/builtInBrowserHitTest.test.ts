@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createBrowserFocusedFrameInput,
   FOCUSED_FRAME_GONE_MESSAGE,
+  FOCUSED_FRAME_ROUTE_DEADLINE_MS,
   type SendDebuggerCommand,
 } from "./builtInBrowserHitTest";
 
@@ -97,10 +98,10 @@ describe("createBrowserFocusedFrameInput", () => {
         chain: ["card"],
         fail: (call) => call.method === "DOM.describeNode" ? "hang" : null,
       });
-      const router = createBrowserFocusedFrameInput({ sendDebuggerCommand: tab.send, logger: () => null, deadlineMs: 50 });
+      const router = createBrowserFocusedFrameInput({ sendDebuggerCommand: tab.send, logger: () => null });
 
       const done = router.withInputSession(tab.wc, typeHello(tab.send, tab.wc));
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(FOCUSED_FRAME_ROUTE_DEADLINE_MS);
       await done;
 
       expect(inputSessions(tab.calls)).toEqual([undefined]);

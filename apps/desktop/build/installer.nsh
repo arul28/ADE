@@ -25,6 +25,7 @@ Var adePowerShell
 !define ADE_PS_SHORTCUT_TIMEOUT_MS 15000
 !define ADE_PS_FIREWALL_TIMEOUT_MS 60000
 !define ADE_PS_SETUP_TIMEOUT_MS 300000
+!define ADE_PS_HOLDERS_TIMEOUT_MS 60000
 
 ; nsExec::ExecToLog, not ExecToStack, on every PowerShell step below.
 ;
@@ -154,7 +155,7 @@ Var adePowerShell
     DetailPrint "Looking for what kept the old DAEX files in use..."
     !insertmacro adeResolvePowerShell
     ; Bounded: nothing may hold a silent update that nobody is watching.
-    nsExec::Exec /TIMEOUT=60000 '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\ade-update-holders.ps1" -InstallDir "$INSTDIR" -PackageChannel "$1" -TargetVersion "${VERSION}"'
+    nsExec::Exec /TIMEOUT=${ADE_PS_HOLDERS_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\ade-update-holders.ps1" -InstallDir "$INSTDIR" -PackageChannel "$1" -TargetVersion "${VERSION}"'
     Pop $1
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
     ${If} ${isUpdated}

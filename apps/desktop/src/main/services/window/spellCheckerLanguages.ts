@@ -65,21 +65,13 @@ export type SpellCheckerSession = {
  * Electron's untouched en-US default is replaced: a list someone already
  * changed is kept. Never throws; a failure is logged and the default stays.
  */
-export function applyOsSpellCheckerLanguages(
-  targetSession: SpellCheckerSession,
-  options: { platform?: NodeJS.Platform; preferredLanguages?: readonly string[] } = {},
-): void {
-  if ((options.platform ?? process.platform) === "darwin") return;
-  if (
-    typeof targetSession?.getSpellCheckerLanguages !== "function"
-    || typeof targetSession?.setSpellCheckerLanguages !== "function"
-    || !Array.isArray(targetSession.availableSpellCheckerLanguages)
-  ) return;
+export function applyOsSpellCheckerLanguages(targetSession: SpellCheckerSession): void {
+  if (process.platform === "darwin") return;
   try {
     const current = targetSession.getSpellCheckerLanguages();
     if (current.length > 1 || (current[0] ?? ELECTRON_DEFAULT_LANGUAGE) !== ELECTRON_DEFAULT_LANGUAGE) return;
     const resolved = resolveSpellCheckerLanguages(
-      options.preferredLanguages ?? app.getPreferredSystemLanguages(),
+      app.getPreferredSystemLanguages(),
       targetSession.availableSpellCheckerLanguages,
     );
     if (resolved) targetSession.setSpellCheckerLanguages(resolved);

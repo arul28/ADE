@@ -393,7 +393,7 @@ function createAuthenticationHarness(options: { shownLocally?: () => boolean } =
   const controller = configureBuiltInBrowserAuthentication({
     webContents: webContents as never,
     resolveParentWindow: () => null,
-    ...(options.shownLocally ? { isShownLocally: options.shownLocally } : {}),
+    isShownLocally: options.shownLocally ?? (() => true),
     getAgentIdentity: () => ({ laneId: "lane-1", chatSessionId: "chat-1" }),
     recordAuthenticatedOrigin,
     getLogger: () => logger as never,
@@ -580,6 +580,17 @@ describe("built-in browser HTTP and client-certificate authentication", () => {
     expect(harness.controller.pending() === null).toBe(cancelled);
     if (cancelled) expect(callback).toHaveBeenCalledWith();
     else expect(callback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "control characters and runs of whitespace become one space", realm: "Staff\u0000\n\t  only\u007f ", expected: "Staff only" },
+    { name: "a long realm is cut to 120 characters", realm: "x".repeat(500), expected: `${"x".repeat(119)}…` },
+    { name: "a realm of only whitespace is none", realm: " \n\t ", expected: null },
+  ])("shows a server's realm as one short line: $name", ({ realm, expected }) => {
+    const harness = createAuthenticationHarness({ shownLocally: () => false });
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), { ...authInfo(), realm }, vi.fn());
+
+    expect(harness.controller.pending()?.realm).toBe(expected);
   });
 
   it("answers every request for one protected area with one answer, and queues another area behind it", () => {

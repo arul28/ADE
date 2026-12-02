@@ -821,11 +821,13 @@ function refreshShellPathInBackground(
 
 function shellPathProbeArgs(shellFlag: "-lc" | "-ic"): string[] {
   // One printf, one spawn: PATH, then the config variables split by \037.
+  // Use `${VAR:-}` so profiles with `set -u` (`nounset`) do not abort before
+  // printf runs when an optional config variable is unset.
   const envFormat = SHELL_CONFIG_ENV_NAMES.map(() => "%s").join("\\037");
-  const envArgs = SHELL_CONFIG_ENV_NAMES.map((name) => `"$${name}"`).join(" ");
+  const envArgs = SHELL_CONFIG_ENV_NAMES.map((name) => `"\${${name}:-}"`).join(" ");
   return [
     shellFlag,
-    `printf '${PATH_MARKER_START}%s${PATH_MARKER_END}${ENV_MARKER_START}${envFormat}${ENV_MARKER_END}' "$PATH" ${envArgs}`,
+    `printf '${PATH_MARKER_START}%s${PATH_MARKER_END}${ENV_MARKER_START}${envFormat}${ENV_MARKER_END}' "\${PATH:-}" ${envArgs}`,
   ];
 }
 
@@ -948,18 +950,13 @@ export function augmentProcessPathWithShellAndKnownCliDirs(args?: {
  * never spawns a shell. The interactive shell's value wins, as it runs after
  * the login profile in a terminal. Empty on Windows and before any answer.
  */
-export function readCachedShellConfigEnv(args?: {
-  env?: NodeJS.ProcessEnv;
-  includeInteractiveShell?: boolean;
-}): ShellConfigEnv {
+export function readCachedShellConfigEnv(args?: { env?: NodeJS.ProcessEnv }): ShellConfigEnv {
   if (process.platform !== "darwin" && process.platform !== "linux") return {};
   const env = args?.env ?? process.env;
   const shellPath = env.SHELL?.trim() || "/bin/sh";
   const home = env.HOME ?? "";
   const login = shellPathCache.get(shellProbeKey(shellPath, "-lc", home))?.value.env;
-  const interactive = args?.includeInteractiveShell
-    ? shellPathCache.get(shellProbeKey(shellPath, "-ic", home))?.value.env
-    : undefined;
+  const interactive = shellPathCache.get(shellProbeKey(shellPath, "-ic", home))?.value.env;
   return { ...login, ...interactive };
 }
 

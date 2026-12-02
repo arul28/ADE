@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import type { SafeStorage } from "electron";
 import { isSecureStorageAvailable as hasSecureStorage, isSecureStorageCheckPending, onSecureStorageAnswered } from "../shared/secureStorage";
 import type { SyncCredentialStore } from "../../../../../ade-cli/src/services/credentials/credentialStore";
+import { setAsideUndecryptableOnce } from "../../../../../ade-cli/src/services/credentials/credentialStoreQuarantine";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { isSafeIdentifier } from "../../../shared/safeIdentifier";
 import {
@@ -1175,46 +1176,6 @@ function purgeForeignAccountApiKeys(scope: ApiKeyScopeState): Set<string> {
   );
 }
 
-/** Upper bound on numbered backups, so a broken folder cannot loop forever. */
-const MAX_UNDECRYPTABLE_BACKUPS = 100;
-
-/**
- * Keeps a copy of an API key store that safeStorage cannot open (the OS key
- * was lost or reset) before the first write replaces it. The copy goes to
- * `<store>.undecryptable`, or to `<store>.undecryptable-<n>` when that name
- * holds different bytes, and never overwrites an earlier copy. The same
- * bytes already kept count as done. If no copy can be made, this throws, so
- * the caller does not destroy the ciphertext.
- */
-function backUpUndecryptableStore(storePath: string): void {
-  let original: Buffer;
-  try {
-    original = fs.readFileSync(storePath);
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return;
-    throw error;
-  }
-  for (let attempt = 0; attempt < MAX_UNDECRYPTABLE_BACKUPS; attempt += 1) {
-    const target = attempt === 0 ? `${storePath}.undecryptable` : `${storePath}.undecryptable-${attempt}`;
-    try {
-      // `wx` fails when the file exists, so an earlier copy is never replaced.
-      fs.writeFileSync(target, original, { flag: "wx", mode: 0o600 });
-      return;
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException | null)?.code !== "EEXIST") {
-        throw new Error(
-          `${BRAND.NAME} could not keep a copy of the API key store it cannot read, so it did not overwrite it.`,
-          { cause: error },
-        );
-      }
-      if (fs.readFileSync(target).equals(original)) return;
-    }
-  }
-  throw new Error(
-    `${BRAND.NAME} could not keep a copy of the API key store it cannot read, so it did not overwrite it.`,
-  );
-}
-
 function persistEncryptedStore(scope: ApiKeyScopeState, nextStore: StoredKeys = scope.cache ?? {}): void {
   if (!scope.storePath) return;
   if (!isSecureStorageAvailable()) {
@@ -1224,7 +1185,7 @@ function persistEncryptedStore(scope: ApiKeyScopeState, nextStore: StoredKeys = 
   // Secure storage works but could not open the file this scope read. The
   // write below replaces that file, so keep its bytes first: the OS key can
   // come back. A failed copy throws here and leaves the file as it is.
-  if (scope.decryptionFailed) backUpUndecryptableStore(scope.storePath);
+  if (scope.decryptionFailed) setAsideUndecryptableOnce(scope.storePath);
   const payload: Record<string, unknown> = { ...nextStore };
   if (scope.summaries !== null) payload[API_CREDENTIALS_INDEX_KEY] = scope.summaries;
   const encrypted = safeStorage!.encryptString(JSON.stringify(payload));

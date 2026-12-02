@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, dialog } from "electron";
 import type {
-  AuthInfo,
   BrowserWindowConstructorOptions,
   Certificate,
   AuthenticationResponseDetails,
@@ -9,7 +8,11 @@ import type {
 } from "electron";
 import type { Logger } from "../logging/logger";
 import { BRAND } from "../../../shared/brand";
-import type { BuiltInBrowserHttpAuthChallenge } from "../../../shared/types/builtInBrowser";
+import { AdeExpectedError } from "../../../shared/expectedError";
+import {
+  httpAuthChallengeTarget,
+  type BuiltInBrowserHttpAuthChallenge,
+} from "../../../shared/types/builtInBrowser";
 
 type AgentIdentity = {
   laneId?: string | null;
@@ -23,8 +26,8 @@ export type HttpAuthCredentials = {
 
 type HttpAuthPrompt = (input: {
   parent: BrowserWindow | null;
+  challenge: BuiltInBrowserHttpAuthChallenge;
   details: AuthenticationResponseDetails;
-  authInfo: AuthInfo;
   /** Aborted when the challenge was answered elsewhere: the prompt closes itself. */
   signal: AbortSignal;
 }) => Promise<HttpAuthCredentials | null>;
@@ -63,7 +66,6 @@ export type BuiltInBrowserHttpAuthController = {
 type ChallengeEntry = {
   challenge: BuiltInBrowserHttpAuthChallenge;
   details: AuthenticationResponseDetails;
-  authInfo: AuthInfo;
   identity: AgentIdentity | null;
   /** Chromium's answers for every request this challenge covers (same host, realm and scheme). */
   callbacks: Array<(username?: string, password?: string) => void>;
@@ -72,6 +74,88 @@ type ChallengeEntry = {
   settled: boolean;
 };
 
+/**
+ * Each tab page's HTTP sign-ins, by its `WebContents`: set when the page is
+ * configured (before its tab state exists), and gone with the page.
+ */
+const HTTP_AUTH_BY_WEB_CONTENTS = new WeakMap<WebContents, BuiltInBrowserHttpAuthController>();
+
+/** The page's HTTP sign-in controller, or null for a page this module never configured. */
+export function httpAuthControllerFor(wc: WebContents): BuiltInBrowserHttpAuthController | null {
+  return HTTP_AUTH_BY_WEB_CONTENTS.get(wc) ?? null;
+}
+
+/** A copy of the sign-in the page waits on, or null (none, or the page is gone). */
+export function pendingHttpAuthFor(wc: WebContents): BuiltInBrowserHttpAuthChallenge | null {
+  if (wc.isDestroyed()) return null;
+  const pending = HTTP_AUTH_BY_WEB_CONTENTS.get(wc)?.pending() ?? null;
+  return pending ? { ...pending } : null;
+}
+
+/**
+ * What an agent is told when a page it drives stops on an HTTP sign-in. Only
+ * a person answers one; the agent asks them, or moves the tab on, which
+ * cancels it.
+ */
+export function httpAuthAgentMessage(challenge: BuiltInBrowserHttpAuthChallenge): string {
+  const realm = challenge.realm ? ` (realm "${challenge.realm}")` : "";
+  return `${httpAuthChallengeTarget(challenge)}${realm} asks for an HTTP sign-in (${challenge.scheme}), and the page waits on it. `
+    + `Only a person can sign in: ask the user to sign in on this tab in the ${BRAND.NAME} browser, `
+    + "on this computer or from another device that watches the tab. "
+    + "To cancel the sign-in, open another page or go back in this tab.";
+}
+
+/**
+ * Runs an agent action, but stops waiting on it when the page starts an HTTP
+ * sign-in meanwhile: the action would otherwise wait on a load that waits on
+ * a person. The action itself finishes in the background, and the call fails
+ * with `httpAuthAgentMessage` after `onChallenge` runs (for the log line).
+ */
+export async function raceHttpAuthChallenge<T>(
+  wc: WebContents,
+  fn: () => Promise<T>,
+  onChallenge?: (challenge: BuiltInBrowserHttpAuthChallenge) => void,
+): Promise<T> {
+  const controller = HTTP_AUTH_BY_WEB_CONTENTS.get(wc);
+  if (!controller) return fn();
+  const before = controller.pending()?.id ?? null;
+  let dispose: () => void = () => {};
+  const challenged = new Promise<BuiltInBrowserHttpAuthChallenge>((resolve) => {
+    dispose = controller.subscribe((challenge) => {
+      if (challenge && challenge.id !== before) resolve(challenge);
+    });
+  });
+  const running = fn();
+  try {
+    const outcome = await Promise.race([
+      running.then((value) => ({ kind: "done" as const, value })),
+      challenged.then((challenge) => ({ kind: "auth" as const, challenge })),
+    ]);
+    if (outcome.kind === "done") return outcome.value;
+    running.catch(() => undefined);
+    onChallenge?.(outcome.challenge);
+    throw new AdeExpectedError(httpAuthAgentMessage(outcome.challenge), "user");
+  } finally {
+    dispose();
+  }
+}
+
+/** The longest realm shown anywhere: the server writes it, so it is cut, not trusted. */
+const MAX_REALM_LENGTH = 120;
+
+/**
+ * A server's realm as one short line: no control characters, runs of
+ * whitespace as one space, at most `MAX_REALM_LENGTH` characters. Null when
+ * nothing is left.
+ */
+export function sanitizeHttpAuthRealm(realm: string | null | undefined): string | null {
+  if (!realm) return null;
+  // eslint-disable-next-line no-control-regex
+  const clean = realm.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!clean) return null;
+  return clean.length > MAX_REALM_LENGTH ? `${clean.slice(0, MAX_REALM_LENGTH - 1)}…` : clean;
+}
+
 export function configureBuiltInBrowserAuthentication(args: {
   webContents: WebContents;
   resolveParentWindow: () => BrowserWindow | null;
@@ -79,9 +163,8 @@ export function configureBuiltInBrowserAuthentication(args: {
    * The person at the desktop has this tab in front of them, so the sign-in
    * window may open now. Otherwise the challenge waits for a viewer on
    * another machine, or for the tab to come on screen (`promptLocally`).
-   * Defaults to always.
    */
-  isShownLocally?: () => boolean;
+  isShownLocally: () => boolean;
   getAgentIdentity: () => AgentIdentity | null;
   recordAuthenticatedOrigin: (url: string, identity: AgentIdentity | null) => void;
   getLogger?: () => Logger | null;
@@ -151,15 +234,16 @@ export function configureBuiltInBrowserAuthentication(args: {
 
   function promptLocally(): void {
     const entry = queue[0];
-    if (!entry || entry.settled || entry.closePrompt) return;
+    // A settled challenge leaves the queue at once, so the head is never settled.
+    if (!entry || entry.closePrompt) return;
     if (args.webContents.isDestroyed?.()) return;
-    if (args.isShownLocally && !args.isShownLocally()) return;
+    if (!args.isShownLocally()) return;
     const closePrompt = new AbortController();
     entry.closePrompt = closePrompt;
     void (args.promptHttpAuth ?? showHttpAuthPrompt)({
       parent: args.resolveParentWindow(),
+      challenge: entry.challenge,
       details: entry.details,
-      authInfo: entry.authInfo,
       signal: closePrompt.signal,
     }).then((credentials) => {
       // Answered elsewhere first: the window closing is not a cancel.
@@ -181,7 +265,7 @@ export function configureBuiltInBrowserAuthentication(args: {
     event.preventDefault();
     const identity = args.getAgentIdentity();
     const origin = safeOrigin(details.url);
-    const realm = authInfo.realm?.trim() || null;
+    const realm = sanitizeHttpAuthRealm(authInfo.realm);
     logger()?.info("built_in_browser.http_auth_requested", {
       origin,
       isProxy: authInfo.isProxy,
@@ -213,7 +297,6 @@ export function configureBuiltInBrowserAuthentication(args: {
         requestedAt: new Date().toISOString(),
       },
       details,
-      authInfo,
       identity,
       callbacks: [callback],
       closePrompt: null,
@@ -227,13 +310,9 @@ export function configureBuiltInBrowserAuthentication(args: {
 
   // A new page replaces whatever the old one waited on, and Chromium drops
   // those requests. Same-document moves (a hash, pushState) keep it.
-  args.webContents.on("did-start-navigation", (details: unknown) => {
+  args.webContents.on("did-start-navigation", (details) => {
     if (queue.length === 0) return;
-    const record = (details && typeof details === "object" ? details : {}) as {
-      isMainFrame?: boolean;
-      isSameDocument?: boolean;
-    };
-    if (record.isMainFrame === false || record.isSameDocument === true) return;
+    if (!details.isMainFrame || details.isSameDocument) return;
     settleAll("navigation");
   });
   args.webContents.on("destroyed", () => settleAll("closed"));
@@ -268,11 +347,11 @@ export function configureBuiltInBrowserAuthentication(args: {
     });
   });
 
-  return {
+  const controller: BuiltInBrowserHttpAuthController = {
     pending: () => queue[0]?.challenge ?? null,
     answer: (challengeId, credentials) => {
       const entry = queue[0];
-      if (!entry || entry.settled || entry.challenge.id !== challengeId) return { ok: false, reason: "stale" };
+      if (!entry || entry.challenge.id !== challengeId) return { ok: false, reason: "stale" };
       settle(entry, credentials, "remote");
       return { ok: true };
     },
@@ -284,19 +363,20 @@ export function configureBuiltInBrowserAuthentication(args: {
       };
     },
   };
+  HTTP_AUTH_BY_WEB_CONTENTS.set(args.webContents, controller);
+  return controller;
 }
 
 async function showHttpAuthPrompt(input: {
   parent: BrowserWindow | null;
+  challenge: BuiltInBrowserHttpAuthChallenge;
   details: AuthenticationResponseDetails;
-  authInfo: AuthInfo;
   signal: AbortSignal;
 }): Promise<HttpAuthCredentials | null> {
   if (input.signal.aborted) return null;
-  const origin = safeOrigin(input.details.url) ?? input.authInfo.host;
-  const target = input.authInfo.isProxy ? `proxy ${input.authInfo.host}` : origin;
-  const realm = input.authInfo.realm?.trim();
-  const secure = input.authInfo.isProxy || isSecureUrl(input.details.url);
+  const target = httpAuthChallengeTarget(input.challenge);
+  const realm = input.challenge.realm;
+  const secure = input.challenge.isProxy || isSecureUrl(input.details.url);
   const detail = [
     realm ? `Realm: ${realm}` : null,
     secure ? null : "Warning: this connection is not encrypted.",

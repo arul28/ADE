@@ -1031,7 +1031,7 @@ export function createHeadlessAdeCliAgentEnv(
   applyShellConfigEnv({
     target: next,
     launchEnv: baseEnv,
-    shellEnv: readCachedShellConfigEnv({ env: next, includeInteractiveShell: true }),
+    shellEnv: readCachedShellConfigEnv({ env: next }),
     applied: {},
   });
   const cliEntry = options.cliEntry === undefined ? resolveCurrentAdeCliEntry() : options.cliEntry;

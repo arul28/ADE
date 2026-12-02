@@ -882,7 +882,7 @@ function fixElectronShellPath(): void {
     applyShellConfigEnv({
       target: process.env,
       launchEnv,
-      shellEnv: readCachedShellConfigEnv({ env: launchEnv, includeInteractiveShell: true }),
+      shellEnv: readCachedShellConfigEnv({ env: launchEnv }),
       applied: appliedShellConfigEnv,
     });
   };
@@ -1160,6 +1160,9 @@ function buildDesktopPrimaryCredentialStore(
         secretsDir,
         safeStorage,
         legacyStore,
+        // A dev build or a custom userData folder has its own safeStorage key,
+        // so it cannot open the installed app's store. Never replace that store.
+        allowKeyLossRecovery: app.isPackaged && !process.env.ADE_DESKTOP_USER_DATA_PATH?.trim(),
       });
       // Credentials the ADE brain and the CLI co-own live in the shared machine
       // file, so the desktop app must READ them there too — the Electron-only

@@ -230,8 +230,14 @@ export function createFileLogger(
     }
   };
 
+  // Never throws: a failed rotation backs off and leaves the active log in
+  // place, so the caller still writes its batch there.
   const rotateIfNeeded = async (upcomingWriteBytes: number): Promise<void> => {
-    refreshEstimatedFileSizeIfNeeded();
+    try {
+      refreshEstimatedFileSizeIfNeeded();
+    } catch {
+      return; // The size is unknown; try again on a later flush.
+    }
     const currentFileSize = estimatedFileSize ?? 0;
     if (currentFileSize < maxFileBytes && currentFileSize + upcomingWriteBytes <= maxFileBytes) return;
     if (Date.now() < rotationBlockedUntil) return;
@@ -242,13 +248,13 @@ export function createFileLogger(
       // History a failed or interrupted rotation left staged goes to `.1`
       // first; if that fails, the active log is not staged over it.
       promoteStagedLog();
-      if (stageActiveLog()) estimatedFileSize = 0;
+      stageActiveLog();
       promoteStagedLog();
-    } catch (err) {
+    } catch {
       // Back off so a log that stays locked is not retried on every flush;
       // lines keep going to the (oversized) active log until then.
       rotationBlockedUntil = Date.now() + rotationRetryBackoffMs;
-      throw err;
+      return;
     }
 
     rotationBlockedUntil = 0;
@@ -305,12 +311,7 @@ export function createFileLogger(
 
     try {
       if (!ensureLogDir()) return;
-      try {
-        await rotateIfNeeded(bytes);
-      } catch {
-        // A failed rotation must not drop the batch: write it to the active
-        // log, which rotateIfNeeded left in place.
-      }
+      await rotateIfNeeded(bytes);
       await writePayload(payload);
       estimatedFileSize = (estimatedFileSize ?? 0) + bytes;
     } catch {

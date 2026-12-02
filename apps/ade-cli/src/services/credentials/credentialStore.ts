@@ -32,6 +32,7 @@ import {
   readCredentialStoreQuarantine,
   readCredentialStoreQuarantineAsync,
   readQuarantinedStoreFile,
+  setAsideUndecryptableOnce,
   writeQuarantineRecord,
   type CredentialStoreQuarantineRecord,
 } from "./credentialStoreQuarantine";
@@ -1821,9 +1822,18 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
    */
   private lastReadState: CredentialStoreReadState = "missing";
   private lastReadFailureReason: CredentialStoreReadFailureReason | null = null;
+  /** See the constructor option. */
+  private readonly allowKeyLossRecovery: boolean;
 
   constructor(args: {
     safeStorage: SafeStorageLike;
+    /**
+     * When safeStorage works but cannot open the store, a write sets the old
+     * file aside and starts a fresh store. Default `true`. Pass `false` from a
+     * build whose OS key may differ from the owner's (a dev or custom-userData
+     * build): then a write throws and leaves the file as it is.
+     */
+    allowKeyLossRecovery?: boolean;
     credentialsPath?: string;
     secretsDir?: string;
     legacyCredentialsPath?: string;
@@ -1834,6 +1844,7 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
     keyMaterial?: CredentialKeyMaterialSource;
   }) {
     this.safeStorage = args.safeStorage;
+    this.allowKeyLossRecovery = args.allowKeyLossRecovery ?? true;
     const secretsDir = args.secretsDir ?? resolveMachineAdeLayout().secretsDir;
     this.credentialsPath = args.credentialsPath ?? path.join(secretsDir, DEFAULT_SAFE_STORAGE_CREDENTIALS_FILE);
     this.legacyCredentialsPath = args.legacyCredentialsPath ?? path.join(secretsDir, DEFAULT_CREDENTIALS_FILE);
@@ -1924,9 +1935,14 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
   updateSync(updater: (values: Record<string, string>) => boolean | void): void {
     this.withLock(() => {
       const values = this.readAll({ safeLockHeld: true, forWrite: true });
+      const recoveredFromUnreadable = this.lastReadState === "unreadable";
       const before = { ...values };
       const shouldWrite = updater(values);
       if (shouldWrite === false) return;
+      // After key loss, a housekeeping update that leaves the recovered empty
+      // map empty must not overwrite the file with `{}` and flip `unreadable`
+      // to `available` ("not connected").
+      if (recoveredFromUnreadable && Object.keys(values).length === 0) return;
       // Same guard as setSync(), scoped to what the updater actually changed so
       // a pre-existing legacy entry can still be read back and rewritten as-is.
       for (const [key, value] of Object.entries(values)) {
@@ -1984,38 +2000,14 @@ export class ElectronSafeStorageCredentialStore implements SyncCredentialStore {
       this.recordRead({}, "unreadable", "decrypt_failure");
       // A legacy AES store on the shared path also belongs to the brain and
       // the CLI, and a peer may still hold its key. Never replace it here.
-      if (!args.forWrite || isLegacyFileStore) throw error;
+      // A build that does not own this store (a dev build, or a custom
+      // userData folder) has a different OS key, so it must never replace the
+      // installed app's store. See `allowKeyLossRecovery`.
+      if (!args.forWrite || isLegacyFileStore || !this.allowKeyLossRecovery) throw error;
       // The state stays "unreadable" until the caller's write succeeds, so the
       // UI can say "saved sign-ins could not be read", not "not connected".
-      this.setAsideUndecryptableStore();
+      setAsideUndecryptableOnce(this.credentialsPath);
       return {};
-    }
-  }
-
-  /**
-   * Copies the undecryptable store aside once, before a write replaces it.
-   * The copy keeps the original bytes in case the OS key comes back. If the
-   * copy fails, this throws and the write does not happen, so the ciphertext
-   * is never lost. A copy of the same bytes already set aside (a write that
-   * failed, or a delete that wrote nothing) is not made again.
-   */
-  private setAsideUndecryptableStore(): void {
-    if (this.isUndecryptableStoreSetAside()) return;
-    quarantineCredentialFile({
-      credentialsPath: this.credentialsPath,
-      reason: "decrypt_failure",
-      recoverable: false,
-    });
-  }
-
-  private isUndecryptableStoreSetAside(): boolean {
-    const record = readCredentialStoreQuarantine(this.credentialsPath);
-    if (!record) return false;
-    try {
-      const kept = fs.readFileSync(path.join(path.dirname(this.credentialsPath), record.file));
-      return kept.equals(fs.readFileSync(this.credentialsPath));
-    } catch {
-      return false;
     }
   }
 

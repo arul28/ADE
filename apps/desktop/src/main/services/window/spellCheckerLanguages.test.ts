@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ app: { getPreferredSystemLanguages: () => ["en-GB"] } }));
+const electron = vi.hoisted(() => ({ preferredLanguages: ["en-GB"] as string[] }));
+vi.mock("electron", () => ({ app: { getPreferredSystemLanguages: () => electron.preferredLanguages } }));
 vi.mock("../logging/machineLogger", () => ({ logMachineEvent: vi.fn() }));
 
 import { applyOsSpellCheckerLanguages, resolveSpellCheckerLanguages } from "./spellCheckerLanguages";
@@ -44,16 +45,23 @@ describe("resolveSpellCheckerLanguages", () => {
 });
 
 describe("applyOsSpellCheckerLanguages", () => {
-  it.each(["win32", "linux"] as const)("replaces the en-US default with the OS languages on %s", (platform) => {
-    const session = fakeSession(["en-US"]);
-    applyOsSpellCheckerLanguages(session, { platform, preferredLanguages: ["en-GB", "fr-CA"] });
-    expect(session.setSpellCheckerLanguages).toHaveBeenCalledWith(["en-GB", "fr"]);
+  const originalPlatform = process.platform;
+
+  function runOn(platform: NodeJS.Platform, preferredLanguages: string[], session: ReturnType<typeof fakeSession>) {
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    electron.preferredLanguages = preferredLanguages;
+    applyOsSpellCheckerLanguages(session);
+  }
+
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    electron.preferredLanguages = ["en-GB"];
   });
 
-  it("reads the OS languages from Electron when none are passed", () => {
+  it.each(["win32", "linux"] as const)("replaces the en-US default with the OS languages on %s", (platform) => {
     const session = fakeSession(["en-US"]);
-    applyOsSpellCheckerLanguages(session, { platform: "linux" });
-    expect(session.setSpellCheckerLanguages).toHaveBeenCalledWith(["en-GB"]);
+    runOn(platform, ["en-GB", "fr-CA"], session);
+    expect(session.setSpellCheckerLanguages).toHaveBeenCalledWith(["en-GB", "fr"]);
   });
 
   it.each([
@@ -62,15 +70,15 @@ describe("applyOsSpellCheckerLanguages", () => {
     { name: "a user-chosen list", current: ["en-US", "fr"], platform: "linux" as const },
   ])("leaves the session alone for $name", ({ current, platform }) => {
     const session = fakeSession(current);
-    applyOsSpellCheckerLanguages(session, { platform, preferredLanguages: ["en-GB"] });
+    runOn(platform, ["en-GB"], session);
     expect(session.setSpellCheckerLanguages).not.toHaveBeenCalled();
   });
 
   it("keeps the default when no dictionary matches or none are available", () => {
     const unmatched = fakeSession(["en-US"]);
-    applyOsSpellCheckerLanguages(unmatched, { platform: "linux", preferredLanguages: ["tlh"] });
+    runOn("linux", ["tlh"], unmatched);
     const empty = fakeSession(["en-US"], []);
-    applyOsSpellCheckerLanguages(empty, { platform: "win32", preferredLanguages: ["en-GB"] });
+    runOn("win32", ["en-GB"], empty);
     expect(unmatched.setSpellCheckerLanguages).not.toHaveBeenCalled();
     expect(empty.setSpellCheckerLanguages).not.toHaveBeenCalled();
   });
@@ -80,6 +88,6 @@ describe("applyOsSpellCheckerLanguages", () => {
     session.setSpellCheckerLanguages.mockImplementation(() => {
       throw new Error("dictionary download failed");
     });
-    expect(() => applyOsSpellCheckerLanguages(session, { platform: "win32", preferredLanguages: ["de-DE"] })).not.toThrow();
+    expect(() => runOn("win32", ["de-DE"], session)).not.toThrow();
   });
 });

@@ -683,8 +683,11 @@ struct WorkToolsSheet: View {
     }
   }
 
-  /// Frames stopped: back to the last observation, and out of control.
+  /// Frames stopped: back to the last observation, and out of control. The
+  /// frame's info goes too, so a pending sign-in's sheet closes rather than
+  /// waiting on a desktop this phone cannot reach.
   private func dropLiveFrame() {
+    liveFrameInfo = nil
     guard liveFrame != nil else { return }
     liveFrame = nil
     liveFrameTabId = nil
@@ -1047,12 +1050,12 @@ private struct WorkToolsHttpAuthSheet: View {
             .disabled(sending)
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Sign In") { send(signIn: true) }
+          Button("Sign in") { send(signIn: true) }
             .disabled(sending)
         }
       }
     }
-    // Only Cancel or Sign In closes it: a swipe would leave the page waiting.
+    // Only Cancel or Sign in closes it: a swipe would leave the page waiting.
     .interactiveDismissDisabled()
     .onAppear { focusedField = .username }
   }

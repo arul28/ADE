@@ -161,6 +161,19 @@ export type BuiltInBrowserHttpAuthChallenge = {
   requestedAt: string;
 };
 
+/**
+ * What asks for an HTTP sign-in, worded the same on every surface (the
+ * desktop's sign-in window, a viewer's form, an agent's error, the CLI):
+ * `proxy host:port` for a proxy, otherwise the request's origin.
+ */
+export function httpAuthChallengeTarget(
+  challenge: Pick<BuiltInBrowserHttpAuthChallenge, "isProxy" | "origin" | "host" | "port">,
+): string {
+  const hostPort = challenge.port ? `${challenge.host}:${challenge.port}` : challenge.host;
+  if (challenge.isProxy) return `proxy ${hostPort}`;
+  return challenge.origin ?? hostPort;
+}
+
 export type BuiltInBrowserTab = {
   id: string;
   url: string | null;
@@ -2115,6 +2128,13 @@ export type BuiltInBrowserRemoteTabFrame = {
    * answers with an `httpAuth` input event. Absent on an older desktop.
    */
   pendingHttpAuth?: BuiltInBrowserHttpAuthChallenge | null;
+  /**
+   * This machine honors `viewport.mobile: false` (a desktop page at the
+   * viewer's size). Absent on an older machine, which reads any viewport as a
+   * phone or tablet, so a desktop or web viewer sends one only once a frame
+   * says this is true.
+   */
+  supportsDesktopViewport?: boolean;
 };
 
 /**
@@ -2149,7 +2169,8 @@ export type BuiltInBrowserRemoteInputEvent =
    * Without `cancel`, `username` and `password` go to Chromium and are never
    * stored or logged.
    */
-  | { type: "httpAuth"; challengeId: string; cancel?: boolean; username?: string; password?: string };
+  | { type: "httpAuth"; challengeId: string; cancel: true }
+  | { type: "httpAuth"; challengeId: string; cancel?: false; username: string; password: string };
 
 export type BuiltInBrowserPreviewStreamResult = {
   tabId: string;

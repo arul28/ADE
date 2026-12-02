@@ -4849,6 +4849,53 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
     }
   });
 
+  it("a remote viewer's fast typing into a cross-site frame lands in order, with the debugger attached throughout", async () => {
+    let wc: { debugger: { isAttached: () => boolean } } | null = null;
+    const steps: string[] = [];
+    let releaseFirst: () => void = () => {};
+    fakes.setSendCommand(async (method, params, sessionId) => {
+      const expression = typeof params?.expression === "string" ? params.expression : "";
+      if (method === "Runtime.evaluate" && expression.includes("contentDocument") && expression.startsWith("(() =>")) {
+        return sessionId ? { result: { type: "object" } } : { result: { objectId: "focused-iframe" } };
+      }
+      if (method === "DOM.describeNode") return { node: { frameId: "CARD-FRAME" } };
+      if (method === "Target.attachToTarget") return { sessionId: "CARD-SESSION" };
+      if (method === "Input.insertText") {
+        steps.push(`send ${String(params?.text)}${wc?.debugger.isAttached() ? "" : " (detached)"}`);
+        // The first keystroke is slow to land; the second arrives meanwhile.
+        if (params?.text === "4") {
+          return new Promise((resolve) => {
+            releaseFirst = () => {
+              steps.push("landed 4");
+              resolve({});
+            };
+          });
+        }
+      }
+      return {};
+    });
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://checkout.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      wc = fakes.webContentsInstances.at(-1)! as unknown as { debugger: { isAttached: () => boolean } };
+
+      const first = service.sendTabInputForRuntime({ tabId, event: { type: "text", text: "4" } });
+      const second = service.sendTabInputForRuntime({ tabId, event: { type: "text", text: "2" } });
+      await vi.waitFor(() => expect(steps).toContain("send 4"));
+      // A turn of the event loop: room for the second keystroke to overtake, if it could.
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseFirst();
+
+      await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+      expect(steps).toEqual(["send 4", "landed 4", "send 2"]);
+      // The last borrow let the debugger go.
+      expect(wc.debugger.isAttached()).toBe(false);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it("fills, clears, presses, and waits through a located browser element", async () => {
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-browser-actionable-"));
     try {

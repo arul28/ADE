@@ -1357,19 +1357,32 @@ describe("ElectronSafeStorageCredentialStore", () => {
     expect(fs.readFileSync(safePath).equals(original)).toBe(true);
   });
 
-  it("neither sets aside nor overwrites the store while safeStorage is unavailable", async () => {
-    // A locked keyring is not a lost key: once it unlocks, the store opens.
+  it.each([
+    {
+      // A locked keyring is not a lost key: once it unlocks, the store opens.
+      name: "safeStorage is unavailable",
+      options: (base: typeof safeStorage) => ({ safeStorage: { ...base, isEncryptionAvailable: () => false } }),
+      error: /unavailable/,
+    },
+    {
+      // A dev or custom-userData build has its own key and must never replace
+      // the installed app's store.
+      name: "key-loss recovery is off",
+      options: (base: typeof safeStorage) => ({
+        safeStorage: { ...base, decryptString: () => { throw new Error("key lost"); } },
+        allowKeyLossRecovery: false,
+      }),
+      error: /key lost/,
+    },
+  ])("neither sets aside nor overwrites the store when $name", async ({ options, error }) => {
     const safePath = path.join(tempDir, "credentials.safe.enc");
     new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage }).setSync("linear.token.v1", "lin_old");
     const original = fs.readFileSync(safePath);
-    const locked = new ElectronSafeStorageCredentialStore({
-      secretsDir: tempDir,
-      safeStorage: { ...safeStorage, isEncryptionAvailable: () => false },
-    });
+    const blocked = new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, ...options(safeStorage) });
 
-    expect(() => locked.setSync("github.token.v1", "ghp_new")).toThrow(/unavailable/);
-    expect(() => locked.deleteSync("linear.token.v1")).toThrow(/unavailable/);
-    await expect(locked.set("github.token.v1", "ghp_new")).rejects.toThrow(/unavailable/);
+    expect(() => blocked.setSync("github.token.v1", "ghp_new")).toThrow(error);
+    expect(() => blocked.deleteSync("linear.token.v1")).toThrow(error);
+    await expect(blocked.set("github.token.v1", "ghp_new")).rejects.toThrow(error);
 
     expect(fs.readFileSync(safePath).equals(original)).toBe(true);
     expect(readCredentialStoreQuarantine(safePath)).toBeNull();

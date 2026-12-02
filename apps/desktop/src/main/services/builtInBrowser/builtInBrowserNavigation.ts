@@ -122,30 +122,30 @@ export function createUrlLoader(deps: { logger: () => Logger | null; onLoadSettl
       budgetTimer.unref?.();
     });
     // Registered before the load starts: a challenge fires before `loadURL` settles.
-    let authWaiter: (() => void) | null = null;
+    // The executor runs at once, so the no-op is replaced before anything can call it.
+    let authWaiter: () => void = () => {};
     const authRequested = new Promise<"auth">((resolve) => {
       authWaiter = () => resolve("auth");
     });
     const waiters = authWaiters.get(wc) ?? new Set<() => void>();
     authWaiters.set(wc, waiters);
-    waiters.add(authWaiter!);
+    waiters.add(authWaiter);
     const loading = wc.loadURL(url);
     try {
       const outcome = await Promise.race([loading.then(() => "loaded" as const), budgetElapsed, authRequested]);
-      if (outcome === "budget" || outcome === "auth") {
-        if (outcome === "budget") {
-          deps.logger()?.warn("built_in_browser.load_still_running", {
-            origin: urlForBrowserLog(url),
-            waitedMs: BROWSER_LOAD_WAIT_BUDGET_MS,
-          });
-        } else {
-          deps.logger()?.info("built_in_browser.load_waits_on_http_auth", { origin: urlForBrowserLog(url) });
-        }
-        // The late outcome is the tab's business now; it must not become an
-        // unhandled rejection.
-        loading.catch(() => undefined).finally(() => deps.onLoadSettled());
-        deps.onLoadSettled();
+      if (outcome === "loaded") return;
+      if (outcome === "budget") {
+        deps.logger()?.warn("built_in_browser.load_still_running", {
+          origin: urlForBrowserLog(url),
+          waitedMs: BROWSER_LOAD_WAIT_BUDGET_MS,
+        });
+      } else {
+        deps.logger()?.info("built_in_browser.load_waits_on_http_auth", { origin: urlForBrowserLog(url) });
       }
+      // The late outcome is the tab's business now; it must not become an
+      // unhandled rejection.
+      loading.catch(() => undefined).finally(() => deps.onLoadSettled());
+      deps.onLoadSettled();
     } catch (error) {
       const errorCode = loadErrorCodeOf(error);
       if (errorCode == null) throw error;
@@ -162,7 +162,7 @@ export function createUrlLoader(deps: { logger: () => Logger | null; onLoadSettl
       deps.onLoadSettled();
     } finally {
       if (budgetTimer) clearTimeout(budgetTimer);
-      waiters.delete(authWaiter!);
+      waiters.delete(authWaiter);
     }
   };
   return {

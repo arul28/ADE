@@ -1179,6 +1179,9 @@ import type {
   BuiltInBrowserNetworkLogArgs,
   BuiltInBrowserNetworkLoggingResult,
   BuiltInBrowserNetworkLogResult,
+  BuiltInBrowserRemoteInputEvent,
+  BuiltInBrowserRemoteTabFrame,
+  BuiltInBrowserRemoteViewport,
   BuiltInBrowserSetDevToolsArgs,
   BuiltInBrowserSetEmulationArgs,
   BuiltInBrowserSetNetworkLoggingArgs,
@@ -5860,13 +5863,13 @@ declare global {
           args: {
             tabId: string;
             maxWidth?: number | null;
-            viewport?: import("../shared/types").BuiltInBrowserRemoteViewport | null;
+            viewport?: BuiltInBrowserRemoteViewport | null;
           },
           pin?: OpenProjectBinding | null,
-        ) => Promise<import("../shared/types").BuiltInBrowserRemoteTabFrame | null>;
+        ) => Promise<BuiltInBrowserRemoteTabFrame | null>;
         /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
         sendBrowserTabInput: (
-          args: { tabId: string; event: import("../shared/types").BuiltInBrowserRemoteInputEvent },
+          args: { tabId: string; event: BuiltInBrowserRemoteInputEvent },
           pin?: OpenProjectBinding | null,
         ) => Promise<{ ok: boolean }>;
         /** Dev servers on the lane's machine, for the Browser on any machine. */

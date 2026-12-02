@@ -445,6 +445,7 @@ import { DEFAULT_BUILT_IN_BROWSER_HANDOFF_TIMEOUT_MS } from "../../desktop/src/m
 import {
   BUILT_IN_BROWSER_APPROVAL_PENDING_CODE,
   BUILT_IN_BROWSER_APPROVAL_WAIT_MS,
+  httpAuthChallengeTarget,
   parseBuiltInBrowserApprovalPending,
 } from "../../desktop/src/shared/types/builtInBrowser";
 import { parseLinearGraphQLInput } from "../../desktop/src/main/services/cto/linearGraphQLInput";
@@ -41113,9 +41114,12 @@ function formatBrowserStatus(value: unknown): string {
   const httpSignInForTab = (tab: Record<string, unknown> | null | undefined): string | null => {
     const challenge = isRecord(tab?.pendingHttpAuth) ? tab.pendingHttpAuth : null;
     if (!challenge) return null;
-    const target = challenge.isProxy === true
-      ? `proxy ${asString(challenge.host) ?? "?"}`
-      : asString(challenge.origin) ?? asString(challenge.host) ?? "this page";
+    const target = httpAuthChallengeTarget({
+      isProxy: challenge.isProxy === true,
+      origin: asString(challenge.origin) ?? null,
+      host: asString(challenge.host) ?? "this page",
+      port: typeof challenge.port === "number" ? challenge.port : 0,
+    });
     const realm = asString(challenge.realm);
     return `${target}${realm ? ` (realm "${realm}")` : ""} waits for a person to sign in; ask the user, or open another page to cancel`;
   };
