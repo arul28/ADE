@@ -26,9 +26,13 @@ import type {
 } from "./cursorSdkProtocol";
 import {
   CURSOR_SDK_COMPACT_SKIPPED_KEY,
+  CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
   CURSOR_SDK_SHELL_OUTPUT_EVENT,
   type CursorSdkCompactSkipped,
+  type CursorSdkInlineMcpOmittedWireEvent,
   type CursorSdkShellOutputWireEvent,
+  cursorSdkOmittedInlineMcpPromptNote,
+  sendCursorSdkSkippingBlockedInlineMcp,
   type CursorSdkGoalReading,
   cursorSdkGoalFromCheckpoint,
   isCursorSdkBusyErrorText,
@@ -128,6 +132,13 @@ let lastLocalPermissionFingerprint: string | null = null;
  * so the first one-shot on a fresh worker skips the close/create round trip.
  */
 let localAgentPrompted = false;
+/**
+ * Inline MCP servers this worker's Cursor team policy blocked. Kept once a
+ * turn started without them, so later turns leave them out up front.
+ */
+const blockedInlineMcpServers = new Set<string>();
+/** The local agent last told which inline MCP servers were left out. */
+let omittedInlineMcpNoteAgentId: string | null = null;
 /** Compaction and account facts for the local run in flight. */
 const runTelemetry = createCursorSdkRunTelemetry();
 /**
@@ -276,6 +287,74 @@ async function sendExpiringDeadRun(
   }
 }
 
+type CursorSdkSendMessage = Awaited<ReturnType<typeof cursorSdkSendMessage>>;
+
+function withPromptNote(message: CursorSdkSendMessage, note: string): CursorSdkSendMessage {
+  return typeof message === "string"
+    ? `${note}
+
+${message}`
+    : { ...message, text: `${note}
+
+${message.text}` };
+}
+
+/**
+ * Sends with the chat's inline MCP servers, minus the ones the Cursor team
+ * policy is known to block. When the policy refuses this start, it retries
+ * once without the servers it names (`sendCursorSdkSkippingBlockedInlineMcp`),
+ * then tells the main process, which shows the chat's one notice. The agent is
+ * told which servers it lost once per local agent, so instructions that name
+ * their tools do not send it looking for them.
+ */
+async function sendWithInlineMcpServers(
+  target: SdkAgent,
+  message: CursorSdkSendMessage,
+  options: SendOptionsWithAdeMode,
+  skipFromHost: readonly string[] | undefined,
+): Promise<void> {
+  for (const name of skipFromHost ?? []) blockedInlineMcpServers.add(name);
+  const configured = initState?.mcpServers;
+  const agentId = target.agentId;
+  const { newlyBlocked } = await sendCursorSdkSkippingBlockedInlineMcp({
+    servers: configured,
+    skip: blockedInlineMcpServers,
+    send: async (servers, retry) => {
+      if (retry) {
+        post({
+          type: "log",
+          level: "warn",
+          message: "Cursor team MCP policy blocked inline MCP servers; retrying the send without them.",
+          detail: { servers: retry.omitted },
+        });
+      }
+      const omitted = configured
+        ? Object.keys(configured).filter((name) => !servers || !Object.hasOwn(servers, name))
+        : [];
+      const noted = omitted.length > 0 && omittedInlineMcpNoteAgentId !== agentId;
+      await sendExpiringDeadRun(
+        target,
+        noted ? withPromptNote(message, cursorSdkOmittedInlineMcpPromptNote(omitted)) : message,
+        {
+          ...options,
+          ...(servers ? { mcpServers: servers as SendOptions["mcpServers"] } : {}),
+          // A refused start may have kept the first key; a distinct one keeps
+          // the retry from being deduped into that failure.
+          ...(retry && options.idempotencyKey ? { idempotencyKey: `${options.idempotencyKey}:mcp-policy` } : {}),
+        },
+      );
+      if (noted) omittedInlineMcpNoteAgentId = agentId;
+    },
+  });
+  if (!newlyBlocked.length) return;
+  for (const name of newlyBlocked) blockedInlineMcpServers.add(name);
+  const event: CursorSdkInlineMcpOmittedWireEvent = {
+    type: CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
+    servers: newlyBlocked,
+  };
+  post({ type: "sdk_event", event, runtime: "local" });
+}
+
 function isCursorSdkBackoffError(error: unknown): boolean {
   return isCursorSdkBackoffErrorText(errorMessage(error)) || isCursorSdkBackoffErrorText(errorCode(error));
 }
@@ -408,7 +487,10 @@ function buildLocalAgentOptions(init: CursorSdkWorkerInit): AgentOptionsWithAdeM
       // Not saved by the SDK; this builder serves create and resume alike.
       onConnectionStateChange: postConnectionState,
     },
-    ...(init.mcpServers ? { mcpServers: init.mcpServers as AgentOptions["mcpServers"] } : {}),
+    // No `mcpServers` here: they go with each send (`sendWithInlineMcpServers`).
+    // Cursor checks an agent's own servers against the team MCP policy on every
+    // run, even when a send replaces them, so one left on the agent could never
+    // be dropped after the policy refused it.
   };
 }
 
@@ -448,6 +530,7 @@ async function resetLocalAgent(): Promise<void> {
   const previous = agent;
   agent = null;
   localAgentPrompted = false;
+  omittedInlineMcpNoteAgentId = null;
   lastLocalPermissionFingerprint = null;
   if (initState) initState.agentId = null;
   await closeSdkAgent(previous);
@@ -844,7 +927,7 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
     const skipped = await summarizeOrSkip(agent);
     if (skipped) return { status: "finished", [CURSOR_SDK_COMPACT_SKIPPED_KEY]: skipped };
   } else {
-    await sendExpiringDeadRun(agent, message, sendOptions);
+    await sendWithInlineMcpServers(agent, message, sendOptions, payload.skipInlineMcpServers);
   }
   if (!currentRun) throw new Error("Cursor SDK run did not start.");
   localAgentPrompted = true;

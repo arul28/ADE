@@ -682,6 +682,18 @@ export type AcpSubagentTranscript = (args: {
   signal?: AbortSignal;
 }) => Promise<AgentChatSubagentTranscriptMessage[]>;
 
+/**
+ * A subagent's own transcript read from what the agent stores on the chat's
+ * machine (Antigravity's conversation logs), with no session to ask. It reads
+ * the same while the subagent runs, after it finished, and with the chat's
+ * agent process closed. `subagentId` is the row's agent or task id; `[]` when
+ * it names nothing this reader serves.
+ */
+export type AcpStoredSubagentTranscript = (args: {
+  subagentId: string;
+  signal?: AbortSignal;
+}) => Promise<AgentChatSubagentTranscriptMessage[]>;
+
 /** The session's goal as the agent reads it back; `null`: no goal is set. */
 export type AcpGoalReading = {
   objective: string;
@@ -917,6 +929,14 @@ export type AcpDialectBase = {
    * `subagents.canViewFullTranscript` states the same decision for the UI.
    */
   readonly subagentTranscript?: AcpSubagentTranscript;
+
+  /**
+   * A subagent's own transcript read from the agent's stored files, not a
+   * session (`AcpStoredSubagentTranscript`). Asked before `subagentTranscript`
+   * and with no live runtime too. The profile's
+   * `subagents.canViewFullTranscript` states the same decision for the UI.
+   */
+  readonly storedSubagentTranscript?: AcpStoredSubagentTranscript;
 
   /**
    * Rewind to an earlier prompt through the agent's own checkpoints

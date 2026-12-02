@@ -307,6 +307,59 @@ describe("createAgentChatService", () => {
         }),
       ]));
     });
+
+    it("lists OpenCode's own command and skill files for an OpenCode lane before its server starts", async () => {
+      const skillDir = path.join(tmpRoot, ".opencode", "skills", "audit");
+      const commandDir = path.join(tmpRoot, ".opencode", "command");
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.mkdirSync(commandDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, "SKILL.md"), ["---", "name: audit", "description: Audit the lane", "---", "", "Audit.", ""].join("\n"));
+      fs.writeFileSync(path.join(commandDir, "triage.md"), ["---", "description: Triage the inbox", "---", "", "Triage.", ""].join("\n"));
+      const { service } = createService();
+
+      const commands = await service.getSlashCommands({ laneId: "lane-1", provider: "opencode" });
+
+      expect(commands).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "/audit", description: "Audit the lane", kind: "skill", origin: "project" }),
+        expect.objectContaining({ name: "/triage", description: "Triage the inbox", kind: "command", origin: "project" }),
+        expect.objectContaining({ name: "/clear", source: "local" }),
+      ]));
+    });
+
+    it("merges a live OpenCode server's commands and skills, and lists a skill added after the first read once OpenCode announces it", async () => {
+      mockState.openCodeCommands = ["goal"];
+      mockState.openCodeSkills = [{ id: "mcp_docs", name: "docs", description: "Docs from an MCP server" }];
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+
+      const first = await service.getSlashCommands({ sessionId: session.id });
+      expect(first).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "/goal", kind: "command", origin: "provider" }),
+        expect.objectContaining({ name: "/docs", description: "Docs from an MCP server", kind: "skill", origin: "provider" }),
+      ]));
+
+      // A SKILL.md written while the chat is open: listed only after OpenCode
+      // says the directory's skills changed.
+      const reviewPath = path.join(path.dirname(tmpRoot), "opencode-user-config", "skills", "review", "SKILL.md");
+      mockState.openCodeSkills = [...mockState.openCodeSkills, { id: "review", name: "review", path: reviewPath }];
+      expect((await service.getSlashCommands({ sessionId: session.id })).map((command) => command.name)).not.toContain("/review");
+      mockState.openCodePublish?.({ type: "skill.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        expect(await service.getSlashCommands({ sessionId: session.id })).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: "/review", kind: "skill", origin: "user" }),
+        ]));
+      });
+    });
   });
 
   describe("Claude output styles", () => {
@@ -738,7 +791,16 @@ describe("createAgentChatService", () => {
         openCodeCommands: ["init", "ship"],
         command: { name: "ship", text: "resume for lane x" },
       },
-    ])("$label", async ({ text, prompt, command, openCodeCommands }) => {
+      {
+        // OpenCode's own composer attaches a skill to the prompt; DAEX does
+        // the same for a skill the server lists, over its own expansion.
+        label: "attaches a skill OpenCode lists to the prompt",
+        text: "/ship resume for lane x",
+        prompt: "/ship resume for lane x",
+        openCodeSkills: [{ id: "skill_ship", name: "ship" }],
+        skills: [{ id: "skill_ship" }],
+      },
+    ])("$label", async ({ text, prompt, command, openCodeCommands, openCodeSkills, skills }) => {
       const skillDir = path.join(tmpRoot, ".claude", "skills", "ship");
       fs.mkdirSync(skillDir, { recursive: true });
       fs.writeFileSync(path.join(skillDir, "SKILL.md"), [
@@ -753,6 +815,7 @@ describe("createAgentChatService", () => {
         "",
       ].join("\n"));
       mockState.openCodeCommands = openCodeCommands ?? ["init"];
+      mockState.openCodeSkills = openCodeSkills ?? [];
 
       const events: AgentChatEventEnvelope[] = [];
       const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
@@ -774,6 +837,7 @@ describe("createAgentChatService", () => {
       } else {
         expect(mockState.openCodeCommandCalls).toEqual([]);
         expect(mockState.openCodePromptCalls).toEqual([expect.objectContaining({ text: prompt })]);
+        expect((mockState.openCodePromptCalls[0] as { skills?: unknown }).skills).toEqual(skills);
       }
     });
 

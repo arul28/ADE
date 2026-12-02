@@ -141,7 +141,8 @@ export function CodexPlanCard({ event, onOpenInfo }: CodexPlanCardProps) {
             aria-expanded={liveOpen}
           >
             <span aria-hidden>{liveOpen ? "▾" : "▸"}</span>
-            <span>{event.state === "complete" ? "details" : "live"}</span>
+            {/* A plan its turn stopped mid-stream is partial, not live. */}
+            <span>{event.state === "complete" ? "details" : event.state === "interrupted" ? "stopped" : "live"}</span>
           </button>
         </div>
       ) : null}

@@ -27,7 +27,7 @@
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { homedir } from "node:os";
+import os from "node:os";
 import path from "node:path";
 import {
   ANTIGRAVITY_AUTH_METHODS,
@@ -93,7 +93,7 @@ export function isAntigravityAuthMethod(value: unknown): value is AntigravityAut
 
 /** The CLI's own directory. GEMINI_HOME does not move it. */
 export function antigravityCliDir(): string {
-  return path.join(homedir(), ".gemini", "antigravity-cli");
+  return path.join(os.homedir(), ".gemini", "antigravity-cli");
 }
 
 /** The CLI's file store for the Google sign-in (used when no OS keyring works). */
@@ -166,7 +166,7 @@ export function readAntigravitySettings(_env: NodeJS.ProcessEnv = process.env): 
  * Lives under ADE's home on the machine that runs the agent.
  */
 function adeAntigravityConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  const adeHome = env.ADE_HOME?.trim() ? path.resolve(env.ADE_HOME.trim()) : resolveDefaultAdeHome(null, homedir());
+  const adeHome = env.ADE_HOME?.trim() ? path.resolve(env.ADE_HOME.trim()) : resolveDefaultAdeHome(null, os.homedir());
   return path.join(adeHome, "providers", "antigravity.json");
 }
 

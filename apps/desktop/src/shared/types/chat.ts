@@ -1270,7 +1270,12 @@ export type AgentChatPlanStep = {
   cancelled?: true;
 };
 
-export type CodexPlanState = "active" | "delta" | "updated" | "complete";
+/**
+ * `interrupted`: the turn stopped (Stop, a failure, the process ending) while
+ * the plan was still streaming. The text is the partial plan; it is no longer
+ * live and was never proposed for approval.
+ */
+export type CodexPlanState = "active" | "delta" | "updated" | "complete" | "interrupted";
 
 export type CodexWebSearchAction = {
   type: string;

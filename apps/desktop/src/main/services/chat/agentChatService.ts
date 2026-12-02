@@ -352,6 +352,13 @@ import {
   mcpElicitationSessionPersistScope,
 } from "./codexMcpElicitation";
 import { discoverCursorSlashCommandsAsync } from "./cursorSlashCommandDiscovery";
+import {
+  buildOpenCodeSlashCommands,
+  discoverOpenCodeSlashCommandsAsync,
+  openCodeListedSkillId,
+  type OpenCodeListedCommand,
+  type OpenCodeListedSkill,
+} from "./opencodeSlashCommandDiscovery";
 import { nativeBundledSkillInvocation, resolveProviderSlashCommandPrompt } from "./slashCommandPromptExpansion";
 import { resolveSmartLinkPreview } from "./smartLinkPreviewService";
 import { buildCanonicalAgentChatRuntimeEvent } from "./runtimeEvents";
@@ -2007,6 +2014,7 @@ import {
   resolveCursorSdkPolicy,
 } from "./cursorSdkPolicy";
 import {
+  CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
   CURSOR_SDK_STALE_ACCESS_TOKEN_TEXT,
   classifyCursorSdkErrorText,
   isCursorSdkUsageExhaustedText,
@@ -3506,6 +3514,13 @@ type CodexRuntime = {
   stallReconcileInFlight: Set<string>;
   mcpStartupNoticeKeys: Set<string>;
   acceptedSteersByTurnId: Map<string, Map<string, AcceptedCodexSteer>>;
+  /**
+   * The message that opened the current turn, until Codex shows it read it
+   * (any item of the turn: its `userMessage` item comes first). A Stop that
+   * ends the turn before then leaves a bubble Codex never saw; the turn's end
+   * gives the message back as unprocessed instead (`restoreUnreadCodexOpeningPrompt`).
+   */
+  openingPrompt?: CodexOpeningPrompt | null;
   acceptedSteersHydrationReady: Promise<void>;
   turnDiagnosticStateByTurnId: Map<string, {
     moderationChecks: number;
@@ -3587,6 +3602,16 @@ type SteerUserRowFields = Pick<
 
 /** One `ManagedChatSession.acceptedSteerRows` entry. */
 type AcceptedSteerRow = { turnId: string | undefined; shown: "accepted" | "queued" };
+
+type CodexOpeningPrompt = {
+  /** Null until `turn/start` answers with the turn's id. */
+  turnId: string | null;
+  text: string;
+  displayText: string;
+  attachments: AgentChatFileRef[];
+  contextAttachments: AgentChatContextAttachment[];
+  metadata?: AgentChatEventMetadata | null | undefined;
+};
 
 type AcceptedCodexSteer = {
   steerId: string;
@@ -4407,6 +4432,16 @@ type OpenCodeRuntime = {
    * with "Command not found" for a name it does not know.
    */
   commandNames: ReadonlySet<string> | null;
+  /**
+   * OpenCode's commands and skills as the server last listed them, for the
+   * `/` menu and for sending a skill natively. Null until read, and dropped on
+   * `command.updated` / `skill.updated` (a new `SKILL.md`, an MCP server's
+   * skills once it connects, a plugin's commands) and after a gap in the
+   * event stream, so the next read lists what changed.
+   */
+  slashCatalog: { commands: OpenCodeListedCommand[]; skills: OpenCodeListedSkill[] } | null;
+  /** Bumped on each drop of `slashCatalog`, so a read that raced one does not refill it. */
+  slashCatalogGeneration: number;
   stopListening: () => void;
 };
 
@@ -6531,6 +6566,14 @@ type ManagedChatSession = {
    * agent rotation, which by definition produces an agent with no stale run.
    */
   cursorSdkForceExpireNextSend?: boolean;
+  /**
+   * Inline MCP servers this chat's Cursor team policy blocks, learned once a
+   * turn started without them. Each send asks the worker to skip them, so a
+   * new worker does not fail a start on them again, and the chat's notice
+   * names each one once. In memory: after a restart the first turn finds the
+   * block again.
+   */
+  cursorSdkBlockedInlineMcpServers?: string[];
   /** A cloud request key is durable until the remote send is acknowledged. */
   cursorCloudPendingRequest?: PersistedCursorCloudPendingRequest | null;
   /**
@@ -6952,6 +6995,19 @@ const CURSOR_COMPACT_SKIPPED_NOTICE: Record<CursorSdkCompactSkipped, string> = {
   empty: "Nothing to compact yet. Send a message first.",
   cut_off_run: "Your last turn was cut off, so Cursor can't compact yet. Send a message, then try again.",
 };
+
+/** The chat's notice for inline MCP servers a Cursor team policy blocked. */
+function cursorInlineMcpOmittedNotice(servers: readonly string[]): string {
+  const others = servers.filter((name) => name !== CTO_MCP_SERVER_NAME);
+  return [
+    ...(servers.includes(CTO_MCP_SERVER_NAME)
+      ? [`Your Cursor team's MCP policy blocks ${BRAND.NAME}'s CTO tools (${CTO_MCP_SERVER_NAME}), so Cursor runs this chat without them. A Cursor team admin can allow that server.`]
+      : []),
+    ...(others.length
+      ? [`Your Cursor team's MCP policy blocks ${others.join(", ")}, so Cursor runs this chat without ${others.length === 1 ? "that server" : "those servers"}.`]
+      : []),
+  ].join(" ");
+}
 
 /** Where a Cursor turn runs: the turn's own choice, then the chat's default. */
 function effectiveCursorRuntime(
@@ -21932,6 +21988,8 @@ export function createAgentChatService(args: {
         isLive: () => managed.runtime === runtime,
       }),
       commandNames: null,
+      slashCatalog: null,
+      slashCatalogGeneration: 0,
       stopListening: () => {},
     };
     runtime.stopListening = handle.lease.listen({
@@ -21940,6 +21998,8 @@ export function createAgentChatService(args: {
         void reconcileOpenCodeRuntime(managed, runtime);
         // A goal change published in the gap is gone with the stream.
         void readOpenCodeGoal(managed, runtime);
+        // So is a `skill.updated` or `command.updated`.
+        invalidateOpenCodeSlashCatalog(runtime);
       },
       onServerExit: (error) => handleOpenCodeServerExit(managed, runtime, error),
     });
@@ -34788,6 +34848,14 @@ export function createAgentChatService(args: {
       const daybreakArgs = await codexDaybreakTurnArgs(managed, runtime);
       runtime.awaitingTurnStart = true;
       runtime.pendingTurnPlanningApprovalGuarded = planningApprovalGuarded;
+      runtime.openingPrompt = {
+        turnId: null,
+        text: userText,
+        displayText,
+        attachments,
+        contextAttachments,
+        ...(args.metadata ? { metadata: args.metadata } : {}),
+      };
       result = await runtime.request<{ turn?: { id?: string } }>("turn/start", {
         threadId: managed.session.threadId,
         input,
@@ -34820,6 +34888,7 @@ export function createAgentChatService(args: {
       runtime.turnStartContextConsumed = false;
       runtime.pendingTurnPlanningApprovalGuarded = null;
       runtime.effectiveCollaborationMode = null;
+      runtime.openingPrompt = null;
       if (contextToRestore) restoreConsumedTurnContext(managed, contextToRestore);
       throw error;
     }
@@ -34833,6 +34902,7 @@ export function createAgentChatService(args: {
     persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
 
     const turnId = typeof result?.turn?.id === "string" ? result.turn.id : null;
+    if (runtime.openingPrompt && !runtime.openingPrompt.turnId) runtime.openingPrompt.turnId = turnId;
     if (turnId) {
       managed.runtime.awaitingTurnStart = false;
       rememberCodexPlanningApprovalGuard(managed.runtime, turnId, planningApprovalGuarded);
@@ -44279,9 +44349,17 @@ export function createAgentChatService(args: {
     // OpenCode loads plugin commands (2.4's `/goal`) after the server is up and
     // says so with a bare `command.updated`; a waiting send re-reads the list.
     if (event.type === "command.updated") {
+      invalidateOpenCodeSlashCatalog(runtime);
       openCodeCommandListVersions.set(runtime, (openCodeCommandListVersions.get(runtime) ?? 0) + 1);
       const waiters = openCodeCommandListWaiters.get(runtime);
       if (waiters) for (const wake of [...waiters]) wake();
+      return;
+    }
+    // A skill that appears after the server loaded the directory (a new
+    // `SKILL.md`, the skills an MCP server publishes once it connects) is
+    // announced with another `skill.updated`; the next `/` read lists it.
+    if (event.type === "skill.updated") {
+      invalidateOpenCodeSlashCatalog(runtime);
       return;
     }
     const parentId = runtime.handle.sessionId;
@@ -44502,6 +44580,73 @@ export function createAgentChatService(args: {
     teardownRuntime(managed, "shutdown");
   };
 
+
+  const invalidateOpenCodeSlashCatalog = (runtime: OpenCodeRuntime): void => {
+    runtime.slashCatalog = null;
+    runtime.slashCatalogGeneration += 1;
+  };
+
+  /**
+   * OpenCode's commands and skills for this session's directory, from the
+   * server (`command.list`, `skill.list`), kept until an update drops them.
+   * Bounded like the send's list read; a failed or slow read keeps the last
+   * good list (null if none), and the menu falls back to the files on disk.
+   */
+  const readOpenCodeSlashCatalog = async (
+    managed: ManagedChatSession,
+    runtime: OpenCodeRuntime,
+  ): Promise<OpenCodeRuntime["slashCatalog"]> => {
+    if (runtime.slashCatalog) return runtime.slashCatalog;
+    const generation = runtime.slashCatalogGeneration;
+    const location = { location: { directory: runtime.handle.directory } };
+    // A thunk, so a read that throws before it returns a promise settles as a
+    // failure here rather than escaping `allSettled`.
+    const bounded = <T,>(read: () => Promise<T>, what: string): Promise<T> => withTimeout(
+      Promise.resolve().then(read),
+      OPENCODE_COMMAND_LIST_TIMEOUT_MS,
+      `OpenCode ${what} list timed out after ${OPENCODE_COMMAND_LIST_TIMEOUT_MS}ms.`,
+    );
+    const [commands, skills] = await Promise.allSettled([
+      bounded(() => runtime.handle.client.command.list(location), "command"),
+      bounded(() => runtime.handle.client.skill.list(location), "skill"),
+    ]);
+    for (const failed of [commands, skills]) {
+      if (failed.status === "rejected") {
+        logger.warn("agent_chat.opencode_slash_catalog_failed", {
+          sessionId: managed.session.id,
+          error: boundedLogText(failed.reason instanceof Error ? failed.reason.message : String(failed.reason)),
+        });
+      }
+    }
+    if (commands.status === "rejected" && skills.status === "rejected") return null;
+    const catalog = {
+      commands: commands.status === "fulfilled"
+        ? (commands.value?.data ?? []).map((command) => ({ name: command.name, description: command.description }))
+        : [],
+      skills: skills.status === "fulfilled"
+        ? (skills.value?.data ?? []).map((skill) => ({
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            path: skill.path,
+          }))
+        : [],
+    };
+    if (commands.status === "fulfilled") {
+      runtime.commandNames = new Set(catalog.commands.map((command) => slashCommandKey(`/${command.name.replace(/^\//, "")}`)));
+    }
+    // Keep it only when both reads answered and no update landed meanwhile;
+    // an update during the read means the list may already be old.
+    if (
+      commands.status === "fulfilled"
+      && skills.status === "fulfilled"
+      && managed.runtime === runtime
+      && runtime.slashCatalogGeneration === generation
+    ) {
+      runtime.slashCatalog = catalog;
+    }
+    return catalog;
+  };
 
   /**
    * Re-read the commands OpenCode runs for this session's directory. A failed
@@ -44768,15 +44913,29 @@ export function createAgentChatService(args: {
           ...(files.length ? { files } : {}),
         });
       } else {
+        // A skill OpenCode lists (its `.opencode/skills`, a config-dir or
+        // MCP server's skill) is attached the way OpenCode's own composer
+        // attaches one, with what the person typed, so OpenCode loads it
+        // itself rather than read DAEX's expansion of the file.
+        const nativeSkillId = slash && !compactCall
+          ? openCodeListedSkillId((await readOpenCodeSlashCatalog(managed, runtime))?.skills, slash[1]!)
+          : null;
         // The reverse of the clash above: a cached list named this an OpenCode
         // command, so the send was left unexpanded, and the server no longer
         // lists it. Expand it now rather than send the bare `/name`.
         const sentRaw = slash != null && args.promptText.trim() === slash[0].trim();
-        const body = (sentRaw ? expandAdeSlashCommand(managed, slash[0].trim()) : null) ?? args.promptText;
+        const body = nativeSkillId && slash
+          ? slash[0].trim()
+          : (sentRaw ? expandAdeSlashCommand(managed, slash[0].trim()) : null) ?? args.promptText;
         const text = [pendingContext, `${body}${attachmentHint}`]
           .filter((section): section is string => Boolean(section))
           .join("\n\n");
-        const admitted = await client.session.prompt({ sessionID, text, ...(files.length ? { files } : {}) });
+        const admitted = await client.session.prompt({
+          sessionID,
+          text,
+          ...(files.length ? { files } : {}),
+          ...(nativeSkillId ? { skills: [{ id: nativeSkillId }] } : {}),
+        });
         // The prompt's message id, the point a file rewind restores to
         // (`session.revert.stage`).
         if (typeof admitted?.id === "string" && admitted.id) {
@@ -45009,6 +45168,9 @@ export function createAgentChatService(args: {
     // subagent; the card still lives on, and is answered from, this chat.
     const subagent = subagentForCard(managed, stringOrNull(asRecord(payload.params)?.threadId));
     const subagentField = subagent ? { subagent } : {};
+    // An approval or a question for the turn means the model already ran.
+    const requestTurnId = subagent ? null : extractCodexTurnId(payload.params);
+    if (requestTurnId) noteCodexOpeningPromptRead(runtime, requestTurnId);
 
     // Codex 0.171 removed this request (openai/codex#61382: the server reads
     // its own clock); kept for the previous pin, which may still ask.
@@ -45659,6 +45821,31 @@ export function createAgentChatService(args: {
     });
   };
 
+  /**
+   * A plan still streaming when its turn ends without completing (Stop, a
+   * failure, the process exiting) would stay "live" forever: nothing else
+   * finishes it once the buffer is cleared. Each buffered partial plan gets a
+   * terminal `interrupted` event, with its text kept, and no approval card.
+   */
+  const emitCodexInterruptedPlans = (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    fallbackTurnId: string | null | undefined,
+  ): void => {
+    for (const [planItemId, planText] of runtime.planTextByItemId) {
+      const planTurnId = runtime.itemTurnIdByItemId.get(planItemId) ?? fallbackTurnId ?? undefined;
+      emitChatEvent(managed, {
+        type: "plan",
+        steps: [],
+        streamingText: planText,
+        state: "interrupted",
+        ...(planTurnId ? { turnId: planTurnId } : {}),
+        itemId: planItemId,
+      });
+    }
+    runtime.planTextByItemId.clear();
+  };
+
   const emitCodexPlanTextApproval = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
@@ -45863,6 +46050,8 @@ export function createAgentChatService(args: {
     // Output of the turn goes out before its per-command state clears.
     flushBufferedCommandOutput(managed);
     markAcceptedCodexSteersUnprocessed(managed, runtime, interruptedTurnId);
+    // Codex never answered the Stop, so whether it read the message is unknown.
+    runtime.openingPrompt = null;
     rememberInterruptedCodexTurn(runtime, interruptedTurnId);
     rememberTerminalCodexTurn(runtime, interruptedTurnId, managed);
     runtime.awaitingTurnStart = false;
@@ -45873,6 +46062,7 @@ export function createAgentChatService(args: {
     runtime.pendingTurnPlanningApprovalGuarded = null;
     runtime.ignoredTurnIds.delete(interruptedTurnId);
     resetAssistantMessageStream(managed);
+    emitCodexInterruptedPlans(managed, runtime, interruptedTurnId);
     runtime.itemTurnIdByItemId.clear();
     runtime.commandOutputByItemId.clear();
     runtime.commandOutputStorageClosedItemIds.clear();
@@ -47826,6 +48016,52 @@ export function createAgentChatService(args: {
     return true;
   };
 
+  /** Any item of the opening turn (or of a turn not yet named) means Codex read its message. */
+  const noteCodexOpeningPromptRead = (runtime: CodexRuntime, itemTurnId: string | null | undefined): void => {
+    const opening = runtime.openingPrompt;
+    if (!opening) return;
+    const normalized = itemTurnId?.trim();
+    if (!opening.turnId || !normalized || normalized === opening.turnId) runtime.openingPrompt = null;
+  };
+
+  /**
+   * A turn ended. Stopped before Codex read the message that opened it (no
+   * item of the turn arrived), the message never reached the thread: its
+   * bubble comes back as unprocessed, with Run next / Dismiss, as Muse's
+   * retracted turn and Codex's unread steers do. The steer id is the turn's
+   * own id, so every client still reads it as a message that opened a turn.
+   * Any other ending only forgets it.
+   */
+  const restoreUnreadCodexOpeningPrompt = (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    turnId: string | null | undefined,
+    stopped: boolean,
+  ): void => {
+    const opening = runtime.openingPrompt;
+    runtime.openingPrompt = null;
+    const normalizedTurnId = turnId?.trim();
+    if (!opening || !stopped || !normalizedTurnId) return;
+    if (opening.turnId && opening.turnId !== normalizedTurnId) return;
+    emitChatEvent(managed, {
+      type: "user_message",
+      text: opening.text,
+      ...(opening.displayText.trim() && opening.displayText.trim() !== opening.text.trim()
+        ? { displayText: opening.displayText.trim() }
+        : {}),
+      attachments: opening.attachments,
+      ...(opening.contextAttachments.length ? { contextAttachments: opening.contextAttachments } : {}),
+      ...(opening.metadata ? { metadata: opening.metadata } : {}),
+      turnId: normalizedTurnId,
+      steerId: normalizedTurnId,
+      deliveryState: "unprocessed",
+    });
+    logger.info("agent_chat.codex_opening_prompt_unread", {
+      sessionId: managed.session.id,
+      turnId: normalizedTurnId,
+    });
+  };
+
   const markAcceptedCodexSteersUnprocessed = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
@@ -48468,6 +48704,9 @@ export function createAgentChatService(args: {
     const itemType = String(item.type ?? "");
     const explicitTurnId = turnIdHint ?? extractCodexTurnId(item);
     const trackedTurnId = runtime.itemTurnIdByItemId.get(itemId) ?? null;
+    // Before the Stop filter below: an item that lands after Stop still
+    // proves Codex read the turn's opening message.
+    noteCodexOpeningPromptRead(runtime, explicitTurnId ?? trackedTurnId ?? runtime.activeTurnId);
     if (
       isInterruptedCodexTurn(runtime, explicitTurnId ?? trackedTurnId)
       && itemType !== "contextCompaction"
@@ -49719,6 +49958,9 @@ export function createAgentChatService(args: {
   ): Promise<void> {
     const turnId = stringOrNull(turn.id) ?? fallbackTurnId;
     markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
+    // Read back from the thread, not seen live: whether the message reached
+    // it is unknown here, so nothing is taken back.
+    runtime.openingPrompt = null;
     rememberTerminalCodexTurn(runtime, turnId, managed);
     runtime.awaitingTurnStart = false;
     runtime.turnStartContextConsumed = false;
@@ -49735,6 +49977,8 @@ export function createAgentChatService(args: {
         emitCodexPlanComplete(managed, planText, planTurnId, planItemId);
         emitCodexPlanTextApproval(managed, runtime, planText, planTurnId);
       }
+    } else {
+      emitCodexInterruptedPlans(managed, runtime, turnId);
     }
     runtime.planTextByItemId.clear();
     runtime.webSearchActionsByItemId.clear();
@@ -50064,6 +50308,17 @@ export function createAgentChatService(args: {
       return;
     }
 
+    // An item, a plan, a diff or token usage for the turn: the model ran, so
+    // it read the message that opened the turn.
+    if (
+      method.startsWith("item/")
+      || method === "turn/plan/updated"
+      || method === "turn/diff/updated"
+      || method === "thread/tokenUsage/updated"
+    ) {
+      noteCodexOpeningPromptRead(runtime, turnIdFromParams ?? runtime.activeTurnId);
+    }
+
     if (method.startsWith("thread/realtime/")) {
       codexVoice.handleNotification(managed, method, params);
       return;
@@ -50302,6 +50557,7 @@ export function createAgentChatService(args: {
       }
       const turnId = resolvedTurnId ?? randomUUID();
       markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
+      restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedTurnId, mapCodexTurnStatus(turn?.status) === "interrupted");
       rememberTerminalCodexTurn(runtime, turnId, managed);
       runtime.awaitingTurnStart = false;
       runtime.turnStartContextConsumed = false;
@@ -50328,6 +50584,8 @@ export function createAgentChatService(args: {
             planTurnId,
           );
         }
+      } else {
+        emitCodexInterruptedPlans(managed, runtime, turnId);
       }
       runtime.planTextByItemId.clear();
       runtime.webSearchActionsByItemId.clear();
@@ -50567,6 +50825,7 @@ export function createAgentChatService(args: {
       const turnId = resolvedAbortTurnId ?? randomUUID();
       flushBufferedCommandOutput(managed);
       markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
+      restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedAbortTurnId, true);
       rememberInterruptedCodexTurn(runtime, turnId);
       rememberTerminalCodexTurn(runtime, turnId, managed);
       runtime.awaitingTurnStart = false;
@@ -50577,6 +50836,7 @@ export function createAgentChatService(args: {
       runtime.pendingTurnPlanningApprovalGuarded = null;
       runtime.ignoredTurnIds.delete(turnId);
       resetAssistantMessageStream(managed);
+      emitCodexInterruptedPlans(managed, runtime, turnId);
       runtime.itemTurnIdByItemId.clear();
       runtime.commandOutputByItemId.clear();
       runtime.commandOutputStorageClosedItemIds.clear();
@@ -51688,6 +51948,7 @@ export function createAgentChatService(args: {
         forgetThisRuntimeIfStillCurrent("process_error");
         return;
       }
+      emitCodexInterruptedPlans(managed, runtime, runtime.activeTurnId ?? runtime.startedTurnId);
       keepChatSessionOpen(managed, {
         message,
         turnId: runtime.activeTurnId,
@@ -51716,6 +51977,7 @@ export function createAgentChatService(args: {
         forgetThisRuntimeIfStillCurrent("exited");
         return;
       }
+      emitCodexInterruptedPlans(managed, runtime, runtime.activeTurnId ?? runtime.startedTurnId);
       keepChatSessionOpen(managed, {
         message,
         turnId: runtime.activeTurnId,
@@ -64502,6 +64764,7 @@ export function createAgentChatService(args: {
       managed.runtime.turnStartContextConsumed = false;
       managed.runtime.canAttachResumedTurnStart = false;
       managed.runtime.pendingTurnPlanningApprovalGuarded = null;
+      emitCodexInterruptedPlans(managed, managed.runtime, requestedTurnId);
       managed.runtime.itemTurnIdByItemId.clear();
       managed.runtime.commandOutputByItemId.clear();
       managed.runtime.commandOutputStorageClosedItemIds.clear();
@@ -66423,6 +66686,28 @@ export function createAgentChatService(args: {
     runtime.sdk.bridge.onEvent = (event, meta) => {
       if (!managed.runtime || managed.runtime !== runtime) return;
       const isCloud = meta?.runtime === "cloud";
+      // The worker started this turn without inline MCP servers the Cursor team
+      // policy blocked. Not stream activity: the run has not streamed yet.
+      const eventRecord = asRecord(event);
+      if (eventRecord?.type === CURSOR_SDK_INLINE_MCP_OMITTED_EVENT) {
+        const known = managed.cursorSdkBlockedInlineMcpServers ?? [];
+        const fresh = (Array.isArray(eventRecord.servers) ? eventRecord.servers : [])
+          .filter((name): name is string => typeof name === "string" && name.length > 0 && !known.includes(name));
+        if (!fresh.length) return;
+        managed.cursorSdkBlockedInlineMcpServers = [...known, ...fresh];
+        logger.warn("agent_chat.cursor_sdk_inline_mcp_blocked", {
+          sessionId: managed.session.id,
+          servers: fresh,
+        });
+        emitChatEvent(managed, {
+          type: "system_notice",
+          noticeKind: "warning",
+          severity: "warning",
+          message: cursorInlineMcpOmittedNotice(fresh),
+          ...(runtime.activeTurnId ? { turnId: runtime.activeTurnId } : {}),
+        });
+        return;
+      }
       if (!isCloud && !isCursorSdkTerminalErrorEvent(event)) {
         noteCursorSdkStreamActivity(runtime, runtime.activeTurnId, meta?.runId ?? null);
       }
@@ -67783,6 +68068,9 @@ export function createAgentChatService(args: {
           ? `${cursorLocalIdempotencyKey(managed, turnId)}:recovery`
           : cursorLocalIdempotencyKey(managed, turnId),
         mode: cursorSdkModeForPolicy(policy),
+        ...(managed.cursorSdkBlockedInlineMcpServers?.length
+          ? { skipInlineMcpServers: [...managed.cursorSdkBlockedInlineMcpServers] }
+          : {}),
       });
       let result: unknown;
       try {
@@ -88570,8 +88858,26 @@ export function createAgentChatService(args: {
         : mergeSlashCommands([await filesystemBackedCommands(), localCommands, copilotSlashCommandRows(null)]);
     }
 
-    // Droid and OpenCode can both use the same filesystem-backed prompt and
-    // skill list even when their native runtimes do not auto-list it.
+    if (provider === "opencode") {
+      // OpenCode's own commands and skills: its `.opencode` and config-dir
+      // files (listed before the chat's server is up), then what a live server
+      // lists, which adds plugin commands and MCP servers' skills. An embedded
+      // personal chat gets no DAEX skills: neither DAEX's skill files nor a
+      // bundled skill the server happens to list.
+      const noAdeSkills = managed != null && adeSkillCatalogFor(managed.session) === "none";
+      const rt = managed?.runtime?.kind === "opencode" ? managed.runtime : null;
+      const [files, live, adeRows] = await Promise.all([
+        discoverOpenCodeSlashCommandsAsync(laneWorktreePath, { env: managed ? sessionProviderLookupEnv(managed) : process.env }),
+        rt && managed ? readOpenCodeSlashCatalog(managed, rt) : Promise.resolve(null),
+        noAdeSkills ? Promise.resolve([]) : filesystemBackedCommands(),
+      ]);
+      const openCodeRows = buildOpenCodeSlashCommands({ files, live, laneWorktreePath })
+        .filter((command) => !noAdeSkills || !isAdeBundledSkillSlashCommand(command));
+      return mergeSlashCommands([adeRows, localCommands, openCodeRows]);
+    }
+
+    // Droid uses the same filesystem-backed prompt and skill list even when
+    // its native runtime does not auto-list it.
     return mergeSlashCommands([await filesystemBackedCommands(), localCommands]);
   };
 
@@ -89320,6 +89626,8 @@ export function createAgentChatService(args: {
    * - **Cursor**: Task tool lifecycle envelopes use the returned child
    *   `agentId` when present and always retain the Task call `taskId`; we
    *   match either identity because startup failures may not return an agent.
+   * - **ACP with `storedSubagentTranscript`** (Antigravity): the dialect
+   *   reads the child's own log on this machine, live session or not.
    * - **ACP with `subagentTranscript`** (Qwen): the dialect asks the live
    *   session and maps the agent's own record.
    * - **Everything else (droid, lmstudio, …)**: `null`.
@@ -89364,6 +89672,36 @@ export function createAgentChatService(args: {
         ...(normalizedLimit !== undefined ? { limit: normalizedLimit } : {}),
         ...(normalizedOffset !== undefined ? { offset: normalizedOffset } : {}),
       });
+    }
+
+    // An ACP agent whose subagents' transcripts sit in its own files on this
+    // machine (`AcpDialect.storedSubagentTranscript`, Antigravity's
+    // conversation logs): read while the child runs, after it ended, and with
+    // the chat's agent process closed alike. Nothing is opened or resumed.
+    const storedAcpTranscript = provider && isAcpChatProvider(provider)
+      ? acpDialectFor(provider).storedSubagentTranscript
+      : undefined;
+    if (provider && storedAcpTranscript) {
+      for (const id of new Set([normalizedAgentId, normalizedTaskId].filter((value): value is string => Boolean(value)))) {
+        if (signal?.aborted) break;
+        let transcript: AgentChatSubagentTranscriptMessage[];
+        try {
+          transcript = await storedAcpTranscript({ subagentId: id, ...(signal ? { signal } : {}) });
+        } catch (error) {
+          logger.debug("agent_chat.acp_subagent_transcript_failed", {
+            sessionId: normalizedSessionId,
+            provider,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        }
+        if (!transcript.length) continue;
+        return sliceTranscriptMessages(transcript, {
+          ...(normalizedLimit !== undefined ? { limit: normalizedLimit } : {}),
+          ...(normalizedOffset !== undefined ? { offset: normalizedOffset } : {}),
+        });
+      }
+      return [];
     }
 
     // An ACP agent that serves a subagent's own transcript (`AcpDialect.subagentTranscript`,

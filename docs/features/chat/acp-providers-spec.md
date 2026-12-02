@@ -39,6 +39,11 @@ pinned CLI when a pin moves.
   synthesize when missing.
 - **Suppress `session/load` replay** when DAEX has the transcript; prefer
   `session/resume` when advertised.
+- **A stored session the agent cannot give back opens a new one** (with the
+  earlier turns summarized and a notice): -32002 on the rejoin, -32603 on
+  `session/load`, or the agent's process exiting during the rejoin. That last
+  opens the new session on a fresh process, once; its failure fails the open,
+  and the dead id is never tried again (`openAcpSession`).
 - **Cancel is decided once, client-side,** when the `session/prompt` result
   arrives (DAEX's cancel, a `cancelled` stopReason, or `isInterrupted()`). A Stop
   during turn-end telemetry finds `AcpSession.turnAnswered` true and sends no

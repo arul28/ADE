@@ -221,6 +221,22 @@ struct WorkChatMessageFold {
         consumedSettledSteerIds.insert(steerId)
         if hiddenSteerIds.contains(steerId) { return }
       }
+      // Codex writes a turn's opening message before the turn has an id. A
+      // Stop that ends the turn before Codex read it gives the message back
+      // as unprocessed on the turn's own id; that takes over the opening
+      // bubble (desktop `unreadOpeningMessageRowIndex`).
+      if deliveryState == "unprocessed", let steerId, steerId == turnId,
+         !messages.contains(where: { $0.role == "user" && $0.steerId == steerId }),
+         let openingIndex = workUnreadOpeningMessageIndex(in: messages, text: text) {
+        messages[openingIndex].steerId = steerId
+        mergeWorkUserMessageMetadata(
+          into: &messages[openingIndex],
+          attachments: attachments,
+          deliveryState: deliveryState,
+          processed: processed
+        )
+        return
+      }
       if let lastIndex = messages.indices.last,
          messages[lastIndex].role == "user",
          messages[lastIndex].turnId == turnId,
@@ -475,6 +491,15 @@ private func assistantTurnIdsAllowStableItemMerge(_ lhs: String?, _ rhs: String?
   let left = lhs?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   let right = rhs?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   return left.isEmpty || right.isEmpty || left == right
+}
+
+/// The newest person's message with no steer id (steers sent during the turn
+/// are skipped), when it has the same words.
+private func workUnreadOpeningMessageIndex(in messages: [WorkChatMessage], text: String) -> Int? {
+  let normalizedText = normalizedWorkLocalEchoText(text)
+  guard !normalizedText.isEmpty else { return nil }
+  guard let index = messages.lastIndex(where: { $0.role == "user" && ($0.steerId ?? "").isEmpty }) else { return nil }
+  return normalizedWorkLocalEchoText(messages[index].markdown) == normalizedText ? index : nil
 }
 
 private func duplicateUserMessageVariantIndex(

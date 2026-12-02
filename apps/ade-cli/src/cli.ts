@@ -111,7 +111,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CURSOR_HOOK_RUNNER_COMMAND, runCursorHookScript } from "../../desktop/src/main/services/chat/cursorSdkHooks";
-import { SDK_WORKER_COMMANDS, type SdkWorkerName } from "../../desktop/src/main/services/chat/sdkWorkerProcess";
+import {
+  extendSdkWorkerConnectAttemptTimeout,
+  SDK_WORKER_COMMANDS,
+  type SdkWorkerName,
+} from "../../desktop/src/main/services/chat/sdkWorkerProcess";
 import { PROXY_HEALTH_PROBE_COMMAND, probeProxyHealthOnce } from "./services/proxy/cliProxyApiSupervisor";
 import { computeRuntimeBuildHash, computeRuntimeBuildStamp } from "./services/runtime/runtimeBuildIdentity";
 import YAML from "yaml";
@@ -46210,6 +46214,8 @@ async function runParsedCli(
       return { output: "", exitCode: 0 };
     }
     if (plan.kind === "sdk-worker") {
+      // Before the worker opens any connection: a SEA spawn takes no Node flags.
+      extendSdkWorkerConnectAttemptTimeout();
       // Each worker module serves its IPC channel as soon as it loads.
       await SDK_WORKER_MODULES[plan.worker]();
       await new Promise<void>((resolve) => {

@@ -20,6 +20,7 @@ import { hasNonEmptyRecord } from "../../../../shared/agentObservationNormalizer
 import { stripDevinCloudBranchPin } from "../../../../shared/devinCloud";
 import type { AgentChatEvent, AgentChatPlanStep, ChatSourceRef } from "../../../../shared/types";
 import { boundChatSourceRefs } from "../../../../shared/chatSources";
+import { markdownEndsInsideCode } from "../../../../shared/markdownOpenCode";
 import { acpResourceLinkSourceRef, acpToolSourceRefs } from "../chatSourceAdapters";
 import {
   assertNever,
@@ -274,13 +275,44 @@ export function buildUnifiedDiff(path: string, oldText: string, newText: string)
 
   const removed = oldLines.slice(prefix, oldLines.length - suffix);
   const added = newLines.slice(prefix, newLines.length - suffix);
-  const header = [`--- a/${path}`, `+++ b/${path}`];
+  const header = [`--- ${diffHeaderPath("a/", path)}`, `+++ ${diffHeaderPath("b/", path)}`];
   const hunk = `@@ -${prefix + 1},${removed.length} +${prefix + 1},${added.length} @@`;
   const body = [
     ...removed.flatMap((line) => diffBodyLine("-", line)),
     ...added.flatMap((line) => diffBodyLine("+", line)),
   ];
   return [...header, hunk, ...body].join("\n");
+}
+
+const DIFF_PATH_C_ESCAPES: Readonly<Record<string, string>> = {
+  "\"": "\\\"",
+  "\\": "\\\\",
+  "\u0007": "\\a",
+  "\b": "\\b",
+  "\t": "\\t",
+  "\n": "\\n",
+  "\u000b": "\\v",
+  "\f": "\\f",
+  "\r": "\\r",
+};
+
+// eslint-disable-next-line no-control-regex
+const DIFF_PATH_NEEDS_QUOTE = /["\\\u0000-\u001f\u007f]/g;
+
+/**
+ * A path as git writes it on a `---` / `+++` line. A name with a double quote,
+ * a backslash or a control character (a tab, a newline) is C-quoted with its
+ * prefix (`"a/tab\there"`); a name with a space ends with a tab, so a reader
+ * knows where it stops. Other characters, non-ASCII included, are written as
+ * they are (git's `core.quotePath=false`).
+ */
+function diffHeaderPath(prefix: "a/" | "b/", path: string): string {
+  const name = `${prefix}${path}`;
+  const quoted = name.replace(DIFF_PATH_NEEDS_QUOTE, (character) =>
+    DIFF_PATH_C_ESCAPES[character] ?? `\\${character.charCodeAt(0).toString(8).padStart(3, "0")}`,
+  );
+  if (quoted !== name) return `"${quoted}"`;
+  return name.includes(" ") ? `${name}\t` : name;
 }
 
 /** The exit code an execute tool's structured result names, if it names one. */
@@ -519,17 +551,47 @@ export function createAcpEventTranslator(options: AcpEventTranslatorOptions = {}
     }
   };
 
+  /**
+   * A block other than reply text ends the text block before it, unless that
+   * text stops inside an open code span or fence: a break there (a paragraph,
+   * or a new message after a tool row) would split `` `0 `` from `` 640` ``
+   * and invert every code span after it. Then the reply goes on as one text.
+   */
+  let openCodeCheck: { text: string; inside: boolean } | null = null;
+  const breakTextBlock = (): void => {
+    if (textBlockBroken) return;
+    const activeText = activeTextMessageId ? textByMessageId.get(activeTextMessageId) ?? "" : "";
+    // Thought chunks arrive many to a sentence; the reply text has not moved.
+    if (openCodeCheck?.text !== activeText) {
+      openCodeCheck = { text: activeText, inside: markdownEndsInsideCode(activeText) };
+    }
+    if (openCodeCheck.inside) return;
+    textBlockBroken = true;
+  };
+
   const translate = (update: AcpSessionUpdate): AgentChatEvent[] => {
-    // A block other than reply text ends the text block before it.
     if (
-      update.sessionUpdate === "tool_call"
-      || update.sessionUpdate === "tool_call_update"
-      || update.sessionUpdate === "agent_thought_chunk"
+      update.sessionUpdate === "agent_thought_chunk"
       || update.sessionUpdate === "plan"
       || update.sessionUpdate === "plan_update"
     ) {
-      textBlockBroken = true;
+      breakTextBlock();
     }
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+      return translateUpdate(update);
+    }
+    // Only a tool row that appears now breaks the text: progress, output and
+    // completion of a row already on screen (a background command reporting
+    // mid-reply) sit in that row, not between two halves of the reply. A call
+    // that has no row yet (an execute still `pending`) breaks it when its row
+    // opens.
+    const rowWasOpen = toolCalls.get(update.toolCallId)?.opened === true;
+    const events = translateUpdate(update);
+    if (!rowWasOpen && toolCalls.get(update.toolCallId)?.opened === true) breakTextBlock();
+    return events;
+  };
+
+  const translateUpdate = (update: AcpSessionUpdate): AgentChatEvent[] => {
     switch (update.sessionUpdate) {
       case "user_message_chunk": {
         // ADE already owns the user's message inside its own turn; echoing it

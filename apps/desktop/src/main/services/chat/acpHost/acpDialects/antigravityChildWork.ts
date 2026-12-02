@@ -14,7 +14,10 @@
  * - When a turn ends, ADE reads the steps the turn added: each launch (a
  *   tool step named `invoke_subagent`, whose result names the child's
  *   conversation id) becomes a subagent card; a message from a child already
- *   finished settles its card.
+ *   finished settles its card once the child's own log is done: it ends on
+ *   a finished reply, or stays unchanged for a poll (30 s at most), since agy
+ *   can write the child's closing reply just after its result. The child's
+ *   transcript is read from that log (`antigravitySubagentTranscript.ts`).
  * - While a child is open, a poll (every 2 s, only then, skipped when neither
  *   log changed) reads the child's log for progress and the parent's for the
  *   child's result and any later launch. The agent's own replies are never
@@ -53,6 +56,13 @@ const POLL_MS = 2_000;
 const REPLY_GRACE_MS = 90_000;
 /** A child with no new step this long is let go. */
 const SILENCE_MS = 30 * 60_000;
+/**
+ * After a child reports back, its card stays open until its own log goes
+ * quiet or ends on a closing reply: agy can write the child's last reply (and
+ * settle its `send_message` step) just after the result reaches the parent,
+ * and the card's end is when its transcript is read again. At most this long.
+ */
+const TRAILING_MAX_MS = 30_000;
 /** A command still running after the turn is let go this long after it was seen. */
 const COMMAND_MAX_MS = SESSION_STALE_AFTER_MS;
 const DESCRIPTION_LIMIT = 400;
@@ -70,6 +80,10 @@ type Child = {
   lastTool: string | null;
   lastActivityAt: number;
   signature: string;
+  /** The child's newest step is a reply with text and no tool call: its run ended. */
+  endedOnReply: boolean;
+  /** The result the child sent its parent, once it did; the card settles after the trailing window. */
+  result: { summary: string; at: number } | null;
 };
 
 type ToolStep = Extract<AntigravityStep, { kind: "tool" }>;
@@ -162,6 +176,8 @@ export function createAntigravityBackgroundWork(args: {
         lastTool: null,
         lastActivityAt: now(),
         signature: "",
+        endedOnReply: false,
+        result: null,
       });
       const label = ids.length > 1 ? `${info.role} ${index + 1}` : info.role;
       events.push({
@@ -212,38 +228,64 @@ export function createAntigravityBackgroundWork(args: {
         else if (step.status === "running" && !commands.has(step.idx)) commands.set(step.idx, now());
         continue;
       }
-      if (step.kind === "message" && step.senderId && children.has(step.senderId)) {
-        settle(step.senderId, "completed", step.content || step.title, events);
+      const child = step.kind === "message" && step.senderId ? children.get(step.senderId) : undefined;
+      if (step.kind === "message" && child && !child.result) {
+        child.result = { summary: step.content || step.title, at: now() };
+        // Settles now when the child's log already ends on its closing reply.
+        readChild(child, events);
       }
     }
     return ok;
   };
 
-  const readChildren = (events: AcpBackgroundEvent[]) => {
-    for (const [childId, child] of children) {
-      const signature = logSignature(child.file);
-      const steps = signature !== child.signature && child.file ? readAntigravitySteps(child.file, child.cursor) : undefined;
-      // A failed read keeps the old signature, so the next tick tries again.
-      if (steps) {
-        child.signature = signature;
-        let lastTool = child.lastTool;
-        for (const step of steps) {
-          child.cursor = Math.max(child.cursor, step.idx);
-          child.lastActivityAt = now();
-          if (step.kind === "reply") {
-            const call = step.toolCalls.at(-1);
-            if (call) lastTool = call.name;
-          }
-        }
-        if (lastTool && lastTool !== child.lastTool) {
-          child.lastTool = lastTool;
-          events.push({ kind: "subagent_progress", taskId: child.taskId, summary: `Running ${lastTool}`, lastToolName: lastTool });
+  /**
+   * New steps in one child's log: progress while it runs, and the card's end
+   * once it reported back and its log is done (`TRAILING_MAX_MS`).
+   */
+  const readChild = (child: Child, events: AcpBackgroundEvent[]) => {
+    const signature = logSignature(child.file);
+    const changed = signature !== child.signature;
+    const steps = changed && child.file ? readAntigravitySteps(child.file, child.cursor, READ_BATCH) : undefined;
+    // A failed read keeps the old signature, so the next tick tries again; so
+    // does a full batch, so the next tick reads on to the log's end.
+    if (steps) {
+      const caughtUp = steps.length < READ_BATCH;
+      if (caughtUp) child.signature = signature;
+      let lastTool = child.lastTool;
+      for (const step of steps) {
+        child.cursor = Math.max(child.cursor, step.idx);
+        child.lastActivityAt = now();
+        child.endedOnReply = step.kind === "reply"
+          && step.status === "done"
+          && !step.toolCalls.length
+          && Boolean(step.text.trim());
+        if (step.kind === "reply") {
+          const call = step.toolCalls.at(-1);
+          if (call) lastTool = call.name;
         }
       }
-      if (now() - child.lastActivityAt > SILENCE_MS) {
-        settle(childId, "stopped", "No result came back from the subagent.", events);
+      // A reply partway through the log is not its end.
+      if (!caughtUp) child.endedOnReply = false;
+      if (lastTool && lastTool !== child.lastTool && !child.result) {
+        child.lastTool = lastTool;
+        events.push({ kind: "subagent_progress", taskId: child.taskId, summary: `Running ${lastTool}`, lastToolName: lastTool });
       }
     }
+    if (child.result) {
+      const at = now();
+      const quiet = !changed && at - child.result.at >= POLL_MS;
+      if (child.endedOnReply || quiet || at - child.result.at >= TRAILING_MAX_MS) {
+        settle(child.taskId, "completed", child.result.summary, events);
+      }
+      return;
+    }
+    if (now() - child.lastActivityAt > SILENCE_MS) {
+      settle(child.taskId, "stopped", "No result came back from the subagent.", events);
+    }
+  };
+
+  const readChildren = (events: AcpBackgroundEvent[]) => {
+    for (const child of [...children.values()]) readChild(child, events);
   };
 
   /** Drops the commands that ended. False when a read failed: they are read again next tick. */
@@ -313,8 +355,9 @@ export function createAntigravityBackgroundWork(args: {
       if (disposed) return;
       // agy's process is going away, and its subagents and commands with it.
       const events: AcpBackgroundEvent[] = [];
-      for (const childId of [...children.keys()]) {
-        settle(childId, "stopped", "The chat's Antigravity process closed before the subagent reported back.", events);
+      for (const [childId, child] of [...children]) {
+        if (child.result) settle(childId, "completed", child.result.summary, events);
+        else settle(childId, "stopped", "The chat's Antigravity process closed before the subagent reported back.", events);
       }
       commands.clear();
       disposed = true;

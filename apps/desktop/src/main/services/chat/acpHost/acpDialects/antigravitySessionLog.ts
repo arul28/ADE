@@ -57,7 +57,16 @@ export type AntigravityToolCall = { id: string; name: string; args: string };
 
 export type AntigravityStep =
   | { kind: "user"; idx: number; text: string }
-  | { kind: "reply"; idx: number; text: string; thinking: string; toolCalls: AntigravityToolCall[]; atMs: number | null }
+  | {
+    kind: "reply";
+    idx: number;
+    text: string;
+    thinking: string;
+    toolCalls: AntigravityToolCall[];
+    atMs: number | null;
+    /** "running" while agy still writes it (generating). */
+    status: AntigravityStepStatus;
+  }
   | { kind: "message"; idx: number; senderId: string | null; title: string; content: string }
   | { kind: "tool"; idx: number; toolCall: AntigravityToolCall; text: string; atMs: number | null; status: AntigravityStepStatus }
   | { kind: "error"; idx: number; text: string }
@@ -196,7 +205,15 @@ export function parseAntigravityStep(
   if (type === 15) {
     const reply = sub(payload, 20);
     const toolCalls = all(reply, 7).map(toolCall).filter((call): call is AntigravityToolCall => call !== null);
-    return { kind: "reply", idx, text: text(reply, 1), thinking: text(reply, 3), toolCalls, atMs: stepTime(payload) };
+    return {
+      kind: "reply",
+      idx,
+      text: text(reply, 1),
+      thinking: text(reply, 3),
+      toolCalls,
+      atMs: stepTime(payload),
+      status: stepStatus(status),
+    };
   }
   if (type === 17) return { kind: "error", idx, text: decoder.decode(payload).slice(0, 4_000) };
   if (type === STEP_TYPE_MESSAGE) {

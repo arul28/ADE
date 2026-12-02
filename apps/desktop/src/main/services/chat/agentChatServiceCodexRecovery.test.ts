@@ -363,6 +363,69 @@ describe("createAgentChatService", () => {
       });
     });
 
+    // Stop can end a Codex turn before Codex records the message that opened
+    // it. Only an item, output or request of the turn proves it was read;
+    // without one the bubble comes back unprocessed, on the turn's own id.
+    it.each([
+      { name: "a Stop before Codex read the message", stop: true, frames: [], end: "interrupted", restored: true },
+      { name: "an abort before Codex read the message", stop: true, frames: [], end: "aborted", restored: true },
+      {
+        name: "a Stop after Codex read the message (its item lands after the Stop)",
+        stop: true,
+        frames: [{ method: "item/started", params: { item: { id: "opening-user", type: "userMessage", content: [{ type: "text", text: "Open the turn." }] } } }],
+        end: "interrupted",
+        restored: false,
+      },
+      {
+        name: "a Stop after output",
+        stop: false,
+        frames: [{ method: "item/agentMessage/delta", params: { itemId: "reply-1", delta: "Looking" } }],
+        end: "interrupted",
+        restored: false,
+      },
+      { name: "a completed turn with no items", stop: false, frames: [], end: "completed", restored: false },
+      { name: "a failed turn with no items", stop: false, frames: [], end: "failed", restored: false },
+    ])("gives the opening message back only after $name", async ({ stop, frames, end, restored }) => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Open the turn." }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "status" && event.event.turnId === "turn-1")).toBe(true);
+      });
+
+      if (stop) await service.interrupt({ sessionId: session.id });
+      for (const frame of frames) {
+        mockState.emitCodexPayload({ method: frame.method, params: { ...frame.params, turnId: "turn-1" } });
+      }
+      mockState.emitCodexPayload(end === "aborted"
+        ? { method: "turn/aborted", params: { turnId: "turn-1" } }
+        : { method: "turn/completed", params: { turn: { id: "turn-1", status: end } } });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-1")).toBe(true);
+      });
+
+      const restoredMessages = events.filter((event) =>
+        event.event.type === "user_message" && event.event.deliveryState === "unprocessed");
+      if (!restored) {
+        expect(restoredMessages).toEqual([]);
+        return;
+      }
+      expect(restoredMessages.map((event) => event.event)).toEqual([expect.objectContaining({
+        type: "user_message",
+        text: "Open the turn.",
+        turnId: "turn-1",
+        steerId: "turn-1",
+        deliveryState: "unprocessed",
+      })]);
+      // It comes back before the turn's end, so it shows with that turn.
+      const restoredIndex = events.indexOf(restoredMessages[0]!);
+      const doneIndex = events.findIndex((event) => event.event.type === "done" && event.event.turnId === "turn-1");
+      expect(restoredIndex).toBeLessThan(doneIndex);
+    });
+
     // The bug: a message a PERSON sent through `chat.messageSession` (the CLI's
     // `ade chat send`, the phone, the hosted web client, drafts) reached the
     // chat but never took the "Needs you" hand down, because the clear lived

@@ -55,6 +55,7 @@ import type { AgentChatEvent } from "../../../../shared/types";
 import type { Logger } from "../../logging/logger";
 import { getErrorMessage, settleWithin } from "../../shared/utils";
 import {
+  AcpConnectionClosedError,
   AcpRpcError,
   type AcpConnection,
 } from "./acpConnection";
@@ -394,7 +395,53 @@ export type OpenAcpSessionArgs = {
   settledUsageWaitMs?: number;
 };
 
+/** JSON-RPC "internal error": the agent failed the call itself. */
+const ACP_RPC_INTERNAL_ERROR = -32603;
+
+/**
+ * The agent's process exited while it rejoined the stored session: that
+ * session takes the agent down with it, so it is not tried again.
+ */
+class AcpRejoinCrashedError extends Error {
+  readonly mode: AcpSessionEntryMode;
+
+  constructor(mode: AcpSessionEntryMode, cause: unknown) {
+    super(`The agent exited during session/${mode}: ${getErrorMessage(cause)}`);
+    this.name = "AcpRejoinCrashedError";
+    this.mode = mode;
+  }
+}
+
+/**
+ * Open a session: rejoin the stored one when there is one, else a new one.
+ *
+ * A stored session the agent cannot give back opens a new session, which
+ * `entryPlan.mode === "new"` tells the caller (it then carries the earlier
+ * turns over and stores the new id): the agent has no such session (-32002),
+ * its `session/load` failed with an internal error (a session it cannot
+ * read), or its process exited during the rejoin. That last one leaves no
+ * process, so the new session opens on a fresh one, once: a failure there is
+ * the open's failure, and the dead id is never tried again.
+ */
 export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSession> {
+  try {
+    return await openAcpSessionOnce(args, null);
+  } catch (error) {
+    if (!(error instanceof AcpRejoinCrashedError)) throw error;
+    args.logger?.warn("agent_chat.acp_rejoin_crashed_opening_new", {
+      provider: args.dialect.providerId,
+      mode: error.mode,
+      error: error.message,
+    });
+    // No stored id: this open can only be `session/new`, so it cannot land here again.
+    return openAcpSessionOnce(
+      { ...args, existingSessionId: null },
+      `agent exited during session/${error.mode}; opened a new session on a fresh process`,
+    );
+  }
+}
+
+async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string | null): Promise<AcpSession> {
   const { dialect, callbacks } = args;
   const pool = args.pool ?? acpSessionPool;
 
@@ -677,8 +724,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     );
   }
 
+  /** The agent's process exited (not a connection DAEX closed). */
+  let processExited = false;
   unsubscribers.push(
     connection.onExit((exit) => {
+      processExited = true;
       permissionBridge.rejectAll("the agent process exited");
       callbacks.onProcessExit?.({ code: exit.code, signal: exit.signal, stderrTail: exit.stderrTail });
     }),
@@ -690,6 +740,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     adeHasTranscript: args.adeHasTranscript ?? false,
     agentCapabilities,
   });
+  if (freshReason) entryPlan = { ...entryPlan, reason: freshReason };
 
   let initialConfigOptions: AcpSessionConfigOption[] = [];
   let initialModeId: string | null = null;
@@ -737,10 +788,22 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         initialModeId = response.modes?.currentModeId ?? null;
         break;
       } catch (error) {
+        // The process died on the stored session (a crash, or the transport
+        // broke with it). Rejoining again would crash again: give up the id.
+        if (error instanceof AcpConnectionClosedError && processExited) {
+          throw new AcpRejoinCrashedError(mode, error);
+        }
         // The agent has no such session: it never persisted one that did not
         // finish a turn, or its store was cleared. There is nothing left to
         // rejoin, so open a new session rather than leave the chat unopenable.
-        if (isAcpRejoinSessionMissing(error)) {
+        // A load that failed inside the agent (-32603) is the last rejoin
+        // method and reads the same: a session it cannot read gives the same
+        // answer every time, and keeping its id would fail every send.
+        const loadUnreadable = mode === "load"
+          && error instanceof AcpRpcError
+          && error.code === ACP_RPC_INTERNAL_ERROR
+          && connection.isAlive();
+        if (isAcpRejoinSessionMissing(error) || loadUnreadable) {
           args.logger?.warn("agent_chat.acp_rejoin_session_missing", {
             provider: dialect.providerId,
             mode,
