@@ -270,7 +270,6 @@ import { eventKeyCandidates, type LayoutKeyEvent } from "../../lib/keybindings";
 import { canOpenInAdeBrowser, openUrlInAdeBrowser, openLinkFromUi } from "../../lib/openExternal";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { fixedMenuAboveAnchorStyle } from "../../lib/fixedMenuPlacement";
-import { composerMenusOpenBelow } from "../../lib/composerMenuSide";
 import {
   deriveSmartLinkPreview,
   findSmartLinks,
@@ -1429,7 +1428,7 @@ function ComposerIdleSendButton({
       {menuOpen && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-idle-send-menu
               role="menu"
               aria-label="Send options"
@@ -1438,7 +1437,7 @@ function ComposerIdleSendButton({
                 requestAnimationFrame(() => caretRef.current?.focus());
               })}
               className={cn("pointer-events-auto absolute overflow-hidden", POPOVER_SURFACE_CLASS)}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
               {rows.map((row, index) => (
                 <button
@@ -1470,7 +1469,7 @@ function ComposerIdleSendButton({
                   </span>
                 </button>
               ))}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -1626,7 +1625,7 @@ function ComposerOverflowMenu({
       {open && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-composer-overflow-menu
               role="menu"
               aria-label="More composer controls"
@@ -1635,7 +1634,7 @@ function ComposerOverflowMenu({
                 requestAnimationFrame(() => caretRef.current?.focus());
               })}
               className={cn("pointer-events-auto absolute flex flex-col overflow-hidden", POPOVER_SURFACE_CLASS, "p-1")}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
                 {items.map((item) => (
                   <button
@@ -1670,7 +1669,7 @@ function ComposerOverflowMenu({
                     ) : null}
                   </button>
                 ))}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -2008,13 +2007,39 @@ function useComposerSplitMenu(menuSelector: string) {
   return { caretRef, menuOpen, setMenuOpen };
 }
 
-function composerSplitMenuPosition(anchor: HTMLElement): React.CSSProperties {
-  return fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), {
-    width: COMPOSER_COMPACT_MENU_WIDTH,
-    align: "end",
-    // The quick prompt pop-up has its box at the top of the window.
-    below: composerMenusOpenBelow(),
+/** A composer menu whose top edge lands closer than this to the window's top opens below its anchor instead. */
+const COMPOSER_MENU_VIEWPORT_PAD = 8;
+
+/**
+ * One of the composer's own menus (More controls, Send and Stop options,
+ * scheduling), fixed to its trigger. It opens above, and below instead when
+ * its top would be cut off by the window and there is more room below (the
+ * quick prompt pop-up puts the box at the top of its window). Measured after
+ * layout and before paint, as `PermissionModePicker` and `AnchoredMenu` do, so
+ * a box low in a DAEX window keeps its menus above.
+ */
+function ComposerFixedMenu({ anchor, style, children, ...rest }: React.HTMLAttributes<HTMLDivElement> & { anchor: HTMLElement }) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [below, setBelow] = useState(false);
+  useLayoutEffect(() => {
+    if (below) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const rect = anchor.getBoundingClientRect();
+    if (menu.getBoundingClientRect().top < COMPOSER_MENU_VIEWPORT_PAD && window.innerHeight - rect.bottom > rect.top) setBelow(true);
   });
+  return (
+    <div
+      ref={menuRef}
+      {...rest}
+      style={{
+        ...fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), { width: COMPOSER_COMPACT_MENU_WIDTH, align: "end", below }),
+        ...style,
+      }}
+    >
+      {children}
+    </div>
+  );
 }
 
 
@@ -2111,12 +2136,12 @@ function ActiveTurnSendButton({
       {menuOpen && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-active-send-menu
               role="menu"
               aria-label="Send options"
               className={cn("pointer-events-auto absolute overflow-hidden", POPOVER_SURFACE_CLASS)}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
               {offeredModes.map((option, index) => {
                 const copy = activeTurnSendCopy(option, capability);
@@ -2162,7 +2187,7 @@ function ActiveTurnSendButton({
                   {inlineBlockedReason}
                 </div>
               ) : null}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -2242,12 +2267,12 @@ function ActiveTurnStopButton({
       {menuOpen && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-active-stop-menu
               role="menu"
               aria-label="Stop options"
               className={cn("pointer-events-auto absolute overflow-hidden", POPOVER_SURFACE_CLASS)}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
               {visibleModes.map((option, index) => {
                 const copy = chatStopModeCopy(option, backgroundJobCount, childChatCount);
@@ -2288,7 +2313,7 @@ function ActiveTurnStopButton({
                   </button>
                 );
               })}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -9948,7 +9973,7 @@ function AgentChatComposerImpl({
             }}
           />
           {attachmentPickerOpen ? (
-            <div className={cn("ade-chat-drawer-glass absolute left-3 z-10 w-80 overflow-hidden", composerMenusOpenBelow() ? "top-full mt-3" : "bottom-full mb-3")}>
+            <div className="ade-chat-drawer-glass absolute bottom-full left-3 z-10 mb-3 w-80 overflow-hidden">
               <div className="flex items-center gap-2 border-b border-fg/[0.04] px-3 py-2.5">
                 <At size={11} weight="bold" className="text-muted-fg/30" />
                 <input
@@ -10062,7 +10087,7 @@ function AgentChatComposerImpl({
             if (!anchor) return null;
             return (
               <ViewportOverlayPortal layer="popover">
-                <div className="pointer-events-auto absolute" style={composerSplitMenuPosition(anchor)}>
+                <ComposerFixedMenu className="pointer-events-auto absolute" anchor={anchor}>
                   <DraftSchedulePopover
                     targets={scheduleTargets}
                     config={scheduleConfig}
@@ -10072,7 +10097,7 @@ function AgentChatComposerImpl({
                     onSubmit={(input) => { void submitSchedule(input); }}
                     onClose={() => setScheduleRequest(null)}
                   />
-                </div>
+                </ComposerFixedMenu>
               </ViewportOverlayPortal>
             );
           })() : null}
