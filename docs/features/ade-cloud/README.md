@@ -1288,8 +1288,8 @@ the only caller of `inference.trygravity.ai`.
   one per process, desktop main and the brain): OpenCode's `ade-free` provider
   talks to `127.0.0.1` with a per-chat key; the relay adds a fresh account
   token and `X-ADE-Chat-Id` and streams the answer back. It sends a request
-  again only twice: once with a refreshed token after the server's 401, and
-  once, after 1 s, when the request never connected (lookup, TCP or TLS
+  again in two cases only: once with a refreshed token after the server's
+  401, and once, after 1 s, when the request never connected (lookup, TCP or TLS
   failed or took over 30 s: nothing left the machine, so nothing was
   counted). A failure after connecting is final. A socket silent for 10
   minutes is dead. The request's `timeout` option replaces Node's keep-alive
