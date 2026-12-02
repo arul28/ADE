@@ -6,6 +6,7 @@ import { BranchIcon, LaneIcon } from "../ui/vcsIcons";
 import { Z_LAYERS } from "../ui/zLayers";
 import type { CommitRefBadge } from "./commitRowModel";
 import { PR_STATE_COLOR } from "./commitRowModel";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 export type RefBadgeActions = {
   /** Lanes tab, with the lane selected. */
@@ -18,7 +19,7 @@ export type RefBadgeActions = {
 };
 
 function BadgeFace({ badge, laneColor }: { badge: CommitRefBadge; laneColor: string | null }) {
-  const label = badge.lane ? badge.lane.name : badge.branch;
+  const label = badge.lane ? laneDisplayName(badge.lane) : badge.branch;
   return (
     <>
       {badge.lane ? (
@@ -42,7 +43,7 @@ function BadgeFace({ badge, laneColor }: { badge: CommitRefBadge; laneColor: str
 
 function badgeTitle(badge: CommitRefBadge): string {
   const parts: string[] = [];
-  if (badge.lane) parts.push(`Lane ${badge.lane.name}`);
+  if (badge.lane) parts.push(`Lane ${laneDisplayName(badge.lane)}`);
   parts.push(badge.kind === "remote" ? `Remote branch ${badge.branch}` : `Branch ${badge.branch}`);
   if (badge.isCurrent) parts.push("checked out");
   if (badge.synced) parts.push("in sync with remote");
@@ -118,7 +119,7 @@ function RefBadge({
               ) : null}
               <DropdownMenu.Item className={MENU_ITEM} onSelect={() => actions.onOpenLane(badge.lane!.id)}>
                 <LaneIcon size={13} style={{ color: laneColor ?? undefined }} />
-                Open {badge.lane.name} in Lanes
+                Open {laneDisplayName(badge.lane)} in Lanes
               </DropdownMenu.Item>
             </>
           ) : null}
@@ -174,7 +175,7 @@ export const CommitRefBadges = React.memo(function CommitRefBadges({
       {hidden.length > 0 ? (
         <span
           className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-fg/[0.05] px-1.5 text-[11px] font-medium tabular-nums text-muted-fg"
-          title={hidden.map((badge) => (badge.lane ? `${badge.lane.name} (${badge.branch})` : badge.branch)).join("\n")}
+          title={hidden.map((badge) => (badge.lane ? `${laneDisplayName(badge.lane)} (${badge.branch})` : badge.branch)).join("\n")}
         >
           +{hidden.length}
         </span>
