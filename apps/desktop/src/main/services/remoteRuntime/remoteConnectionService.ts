@@ -230,16 +230,21 @@ type RemoteConnectionServiceOptions = {
 };
 
 const WOKEN_MACHINE_RETRY_MS = 1_500;
+/** What a connect's "connecting" cap adds to a wait: the last attempt's initialize and projects list, and 45 s for the account token, the socket and the hello. */
+const CONNECT_HANDSHAKES_MS = 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
+/** How long a connect that woke nothing waits for its route. */
+const CONNECT_ROUTE_WAIT_MS = 45_000;
 /**
- * The longest a connect may show "connecting": a cloud computer's wake and its woken-machine wait
- * (WOKEN_MACHINE_CONNECT_WAIT_MS), the last attempt's initialize and projects list
- * (PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS each), and 45 s for the account token, the socket and the hello.
- * Every step has its own timer; this caps their sum, so no path (an account read, a wake, a route that opens and
- * never answers) leaves a machine "connecting" for good. 150 s. A Mac a connect starts gets its own:
- * its start request (`CLOUD_WAKE_START_MS`) and its minutes to come up (`wokenMachineConnectWaitMs`),
- * armed as the start goes out, so a slow start request never reads as a failure first.
+ * The longest a connect may show "connecting": `CONNECT_ROUTE_WAIT_MS` plus
+ * `CONNECT_HANDSHAKES_MS`. Every step has its own timer; this caps their sum, so no path (an account read, a wake,
+ * a route that opens and never answers) leaves a machine "connecting" for good. A cloud computer the connect wakes
+ * gets its own, armed as the wake answers: its minutes to come up (`wokenMachineConnectWaitMs`). A Mac also gets
+ * its start request (`CLOUD_WAKE_START_MS`), armed as the start goes out, so a slow start request never reads as a
+ * failure first.
  */
-const connectingStatusDeadlineMs = (mac: boolean): number => wokenMachineConnectWaitMs(mac) + 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
+const CONNECTING_STATUS_DEADLINE_MS = CONNECT_ROUTE_WAIT_MS + CONNECT_HANDSHAKES_MS;
+/** The same cap from a wake's answer: the woken computer's wait plus the handshakes. */
+const wokenConnectingDeadlineMs = (mac: boolean): number => wokenMachineConnectWaitMs(mac) + CONNECT_HANDSHAKES_MS;
 /**
  * How long a person's write to a DAEX Cloud computer in its idle sleep's
  * freeze waits for the freeze to end (`waitOutCloudFreeze`): a Mac's stop
@@ -1523,14 +1528,20 @@ export class RemoteConnectionService {
       timer.unref?.();
       return timer;
     };
-    let connectingDeadline = quietRedial || reusesOpenLink ? null : armConnectingDeadline(connectingStatusDeadlineMs(false));
+    let connectingDeadline = quietRedial || reusesOpenLink ? null : armConnectingDeadline(CONNECTING_STATUS_DEADLINE_MS);
     // A Mac this connect starts: "connecting" holds for its start request and its minutes to come up.
-    let macDeadline = false;
+    let macStartDeadline = false;
     const holdForMacStart = () => {
-      if (macDeadline || !connectingDeadline) return;
-      macDeadline = true;
+      if (macStartDeadline || !connectingDeadline) return;
+      macStartDeadline = true;
       clearTimeout(connectingDeadline);
-      connectingDeadline = armConnectingDeadline(connectingStatusDeadlineMs(true) + CLOUD_WAKE_START_MS - (Date.now() - connectingSince));
+      connectingDeadline = armConnectingDeadline(wokenConnectingDeadlineMs(true) + CLOUD_WAKE_START_MS - (Date.now() - connectingSince));
+    };
+    // A Linux computer this connect woke: "connecting" holds for its minutes to come up, from the wake's answer.
+    const holdForWokenComputer = () => {
+      if (macStartDeadline || !connectingDeadline) return;
+      clearTimeout(connectingDeadline);
+      connectingDeadline = armConnectingDeadline(wokenConnectingDeadlineMs(false));
     };
     try {
       // Asked even with a pool entry: a sleeping box's relay tunnel can look
@@ -1541,6 +1552,7 @@ export class RemoteConnectionService {
         : false;
       // A Mac already coming up (no start request of ours) is told only here.
       if (woke !== true && woke !== false && woke.mac) holdForMacStart();
+      else if (woke === true) holdForWokenComputer();
       // An explicit connect counts as the person asking for this machine
       // (Connect, Test, Try again, and opening or switching to one of its
       // projects), so it may start the machine's brain. Unattended
@@ -2318,10 +2330,11 @@ export class RemoteConnectionService {
       } else if (sleeping && this.asleepChecks.isResting(targetId)) {
         // Not woken by this app: another device woke it, or the provider
         // already says "running" while ADE there is still starting. Its link
-        // comes back a few seconds after that, so the call waits for it as for
-        // its own wake, instead of failing on the first dial ("Can't reach").
+        // comes back a few seconds after that, so the call waits for it, if
+        // not as long as for its own wake: the wake may also have failed,
+        // and the computer still sleeps.
         this.clearAutomaticReconnectState(targetId);
-        wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(sleeping));
+        wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(sleeping, true, { waitMs: CONNECT_ROUTE_WAIT_MS }));
       }
     }
     const target = await this.requireTargetForImplicitUse(targetId);
@@ -3187,9 +3200,9 @@ export class RemoteConnectionService {
    * answer was lost, so it may have run; out of time, that unknown outcome
    * is the answer (`RemoteActionOutcomeUnknownError`), not "nothing was run".
    */
-  private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true, options: { outcomeUnknown?: boolean } = {}): Promise<RemoteRuntimeConnectResult> {
+  private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true, options: { outcomeUnknown?: boolean; waitMs?: number } = {}): Promise<RemoteRuntimeConnectResult> {
     const mac = woke !== true && woke !== false && woke.mac;
-    const waitMs = wokenMachineConnectWaitMs(mac);
+    const waitMs = options.waitMs ?? wokenMachineConnectWaitMs(mac);
     const deadline = Date.now() + waitMs;
     for (;;) {
       try {

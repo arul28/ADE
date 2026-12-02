@@ -6,8 +6,11 @@ import { isCloudMacInstanceId } from "./cloudMac";
  * How long a woken machine gets to come back online. Main's connect waits this
  * long for the woken machine's link (`remoteConnectionService.ts`); a surface
  * that woke a machine waits the same for it to read online, then says so.
+ * A DAEX Cloud Linux computer's DAEX can take minutes to answer after the
+ * provider says it runs: 45 s and 190 s measured (2026-12-01/02). A wait of
+ * 45 s gave up on the slow one, so a send woke it and still failed.
  */
-export const WOKEN_MACHINE_CONNECT_WAIT_MS = 45_000;
+export const WOKEN_MACHINE_CONNECT_WAIT_MS = 4 * 60_000;
 
 /**
  * The same wait for a DAEX Cloud Mac: NoMac's session, its boot job and the

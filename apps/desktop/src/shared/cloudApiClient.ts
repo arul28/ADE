@@ -18,6 +18,8 @@ import {
   CLOUD_CAPSULE_UPLOAD_HEADER,
   CLOUD_CHAT_PROOF_MIME,
   CLOUD_CHAT_PROOF_SOURCE_HEADER,
+  CLOUD_COMPUTER_FEATURES,
+  CLOUD_COMPUTER_FEATURES_HEADER,
   CLOUD_INSTANCE_HEADER,
   CLOUD_MODELS_FREE_QUERY,
   CLOUD_PATHS,
@@ -194,6 +196,8 @@ export function cloudSponsoredRefusalOf(error: unknown): CloudSponsoredRefusal |
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** What this DAEX can do, on a cloud computer's queue reads (`CLOUD_COMPUTER_FEATURES`). */
+const COMPUTER_FEATURE_HEADERS: Record<string, string> = { [CLOUD_COMPUTER_FEATURES_HEADER]: CLOUD_COMPUTER_FEATURES.join(",") };
 /** Sleep, wake, resize and update: the server waits on its provider, and a move between hosts takes minutes. */
 const LIFECYCLE_TIMEOUT_MS = 3 * 60_000;
 const BACKUP_TIMEOUT_MS = 15 * 60_000;
@@ -683,12 +687,16 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     },
 
     /* ---- From a cloud computer: the queue, use, copies and capsules ---- */
-    /** This computer's queued messages, oldest first. */
+    /**
+     * This computer's queued messages, oldest first. Each read names what this
+     * DAEX can do (`CLOUD_COMPUTER_FEATURES_HEADER`): the server holds back a
+     * message this computer could not send as the person asked.
+     */
     computerMessages: async (instanceId: string) =>
-      (await request<{ messages: CloudComputerQueuedMessage[] }>("GET", cloudInstanceMessagesPath(instanceId))).messages,
+      (await request<{ messages: CloudComputerQueuedMessage[] }>("GET", cloudInstanceMessagesPath(instanceId), { headers: COMPUTER_FEATURE_HEADERS })).messages,
     /** Takes one message to send it (409 `message_taken` once another claim has it). */
     claimComputerMessage: (instanceId: string, messageId: string, claimId: string) =>
-      request<CloudComputerQueuedMessage>("POST", cloudInstanceMessagesPath(instanceId, messageId, true), { body: { claimId } }),
+      request<CloudComputerQueuedMessage>("POST", cloudInstanceMessagesPath(instanceId, messageId, true), { body: { claimId }, headers: COMPUTER_FEATURE_HEADERS }),
     reportComputerMessage: (instanceId: string, messageId: string, report: CloudChatMessageReport) =>
       request<CloudComputerQueuedMessage>("PUT", cloudInstanceMessagesPath(instanceId, messageId), { body: report }),
     /** A person used the computer while an idle save may hold it; 409 `computer_deleting` when the delete is claimed. */
