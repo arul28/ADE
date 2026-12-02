@@ -2099,6 +2099,7 @@ describe("cloud Mac drive care", () => {
     put(path.join(dd, "App-abc", "Build", "Products", "App.app"));
     put(path.join(dd, "App-abc", "Index.noindex", "DataStore", "v5"));
     put(path.join(dd, "App-abc", "SourcePackages", "checkouts", "pkg", ".git", "HEAD"));
+    put(path.join(dd, "NoPlist-xyz", "SourcePackages", "checkouts", "pkg", ".git", "HEAD"));
     put(path.join(dd, "Gone-def", "info.plist"), plist(path.join(drive, "src", "gone", "Gone.xcodeproj"), new Date()));
     // A project whose path holds "&": Xcode's plist writes it "&amp;".
     put(path.join(drive, "src", "R&D", "Lab.xcodeproj", "project.pbxproj"));
@@ -2153,6 +2154,7 @@ describe("cloud Mac drive care", () => {
     ["a repository's own .cache", "drive/src/app/.cache/local.bin"],
     ["DAEX's database", "drive/.ade/ade.db"],
     ["a package checkout's git in the build data in use", "drive/.cache/DerivedData/ROOT/App-abc/SourcePackages/checkouts/pkg/.git/HEAD"],
+    ["a package checkout's git in a project folder with no plist", "drive/.cache/DerivedData/ROOT/NoPlist-xyz/SourcePackages/checkouts/pkg/.git/HEAD"],
     ["DAEX's agent settings", "drive/.daex/home/.claude/settings.json"],
     ["a cache NoMac keeps that is not on the list", "drive/.cache/ms-playwright/chromium/x"],
     ["a cache off the drive", "home/Library/Caches/Homebrew/x"],

@@ -281,29 +281,37 @@ export function createCloudMacDriveCare(options: {
   let lastRunAt: number | null = null;
   /** How many warning steps the agents heard (in memory: a restart may say the deepest one again, once). */
   let warned = 0;
-  let warning = false;
+  /** The note on its way, with the step it counts as once a chat got it. */
+  let pending: { depth: number } | null = null;
   /** After a note no chat got: the next try, so an idle Mac doesn't list its chats every minute. */
   let warnRetryAt = 0;
 
   const warnIfLower = (space: Space): void => {
-    if (!options.warnAgents || warning) return;
+    if (!options.warnAgents) return;
     const share = space.freeBytes / space.totalBytes;
-    while (warned > 0 && share >= WARN_STEPS[warned - 1]!.below + WARN_STEP_MARGIN) warned -= 1;
+    // The steps the share is not yet back above (by the margin): a recovery clears the rest, also while a note is on its way.
+    const held = WARN_STEPS.filter((step) => share < step.below + WARN_STEP_MARGIN).length;
+    warned = Math.min(warned, held);
+    if (pending) {
+      pending.depth = Math.min(pending.depth, held);
+      return;
+    }
     const deepest = WARN_STEPS.filter((step) => share < step.below).length;
     if (deepest <= warned || now() < warnRetryAt) return;
     const free = `${Math.round(share * 100)}% (${sizeText(space.freeBytes)})`;
-    warning = true;
+    const mine = { depth: deepest };
+    pending = mine;
     void Promise.resolve()
       .then(() => options.warnAgents!(WARN_STEPS[deepest - 1]!.note(free)))
       .then((told) => {
-        if (told > 0) warned = deepest;
+        if (told > 0) warned = Math.max(warned, mine.depth);
         else warnRetryAt = now() + WARN_RETRY_MS;
       }, (error: unknown) => {
         warnRetryAt = now() + WARN_RETRY_MS;
         options.logger?.warn("cloud.mac_drive_warn_failed", { error: error instanceof Error ? error.message : String(error) });
       })
       .finally(() => {
-        warning = false;
+        pending = null;
       });
   };
 
@@ -442,7 +450,9 @@ export function createCloudMacDriveCare(options: {
       targets: () => {
         const { current } = derivedDataRoots();
         if (!current) return [];
-        return childDirs(current).flatMap((folder) => (fs.existsSync(path.join(folder, "info.plist"))
+        // A project's folder has Xcode's plist or package checkouts; the shared module caches have neither.
+        const isProject = (folder: string) => fs.existsSync(path.join(folder, "info.plist")) || fs.existsSync(path.join(folder, "SourcePackages"));
+        return childDirs(current).flatMap((folder) => (isProject(folder)
           ? childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages")
           : [folder]))
           .map((target) => ({ path: target, recreate: false }));
