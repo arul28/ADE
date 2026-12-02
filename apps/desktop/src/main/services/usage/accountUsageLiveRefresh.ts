@@ -30,6 +30,7 @@ import type {
   AdeUsageRollupRow,
   UsageAccount,
   UsageResetCreditResult,
+  UsageResetCreditKind,
   UsageResetCreditStatus,
   UsageWindow,
 } from "../../../shared/types";
@@ -571,6 +572,8 @@ export type AccountResetCreditSpender = (args: {
    * holds another login (a new sign-in in the same folder keeps the id).
    */
   email: string;
+  /** The kind the person confirmed; the peer spends nothing if its next differs. */
+  kind?: UsageResetCreditKind;
   timeoutMs: number;
 }) => Promise<UsageResetCreditResult>;
 
@@ -587,7 +590,7 @@ const AGENT_METHOD_REFUSED = /isn't available to agents on another machine/i;
  * is paired but not connected right now is still dialled.
  */
 export function createAccountResetCreditSpender(transport: AccountPeerTransport): AccountResetCreditSpender {
-  return async ({ machineKey, label, accountId, email, timeoutMs }) => {
+  return async ({ machineKey, label, accountId, email, kind, timeoutMs }) => {
     const failure = (message: string): UsageResetCreditResult => ({ ok: false, status: "failure", message });
     const targetId = transport.resolveTargetIdForMachineKey(machineKey);
     if (!targetId) return failure(`This reset is banked on ${label}, which is not paired with this computer. Spend it there.`);
@@ -595,7 +598,7 @@ export function createAccountResetCreditSpender(transport: AccountPeerTransport)
       const answer = await transport.callMachineMethod<unknown>(
         targetId,
         PEER_RESET_CREDIT_METHOD,
-        { accountId, email },
+        { accountId, email, ...(kind ? { kind } : {}) },
         { timeoutMs },
       );
       if (!answer || typeof answer !== "object") return failure(`${label} did not answer the reset.`);

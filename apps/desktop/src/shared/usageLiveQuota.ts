@@ -181,8 +181,16 @@ function peerCreditHolders(peers: readonly PeerLiveQuota[]): Map<string, PeerCre
  * or its login expired or signed out, so a cached count here is not spendable.
  */
 function withPeerCredits(account: UsageAccount, holder: PeerCreditHolder | undefined): UsageAccount {
-  if (!holder || holder.credits.availableCount <= 0) return account;
-  if (loginUsable(account) && (account.resetCredits?.availableCount ?? 0) > 0) return account;
+  // Resets that wait count too: the person holds them and must see why.
+  const holds = (credits: UsageAccount["resetCredits"]) =>
+    Boolean(credits && (credits.availableCount > 0 || (credits.groups?.length ?? 0) > 0));
+  if (!holder || !holds(holder.credits)) return account;
+  const own = account.resetCredits;
+  // A working login here keeps its own resets when it can spend them, or when
+  // the peer cannot spend any either.
+  if (loginUsable(account) && ((own?.availableCount ?? 0) > 0 || (holds(own) && holder.credits.availableCount <= 0))) {
+    return account;
+  }
   return { ...account, resetCredits: holder.credits, resetCreditsOn: holder.on };
 }
 

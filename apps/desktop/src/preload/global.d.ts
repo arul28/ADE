@@ -2496,6 +2496,7 @@ declare global {
          */
         consumeResetCredit?: (args: {
           accountId: string;
+          kind?: import("../shared/types").UsageResetCreditKind;
         }, pin?: OpenProjectBinding | null) => Promise<import("../shared/types").UsageResetCreditResult>;
         /**
          * Spend by chat, lane, or account, and one model's detail and price.

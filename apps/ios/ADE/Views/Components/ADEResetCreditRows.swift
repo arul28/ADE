@@ -500,7 +500,7 @@ struct ADEResetCreditRows: View {
     resetOutcomes[accountId] = nil
     defer { spendingAccountIds.remove(accountId) }
     do {
-      let result = try await syncService.consumeUsageResetCredit(accountId: accountId)
+      let result = try await syncService.consumeUsageResetCredit(accountId: accountId, kind: kind)
       resetOutcomes[accountId] = workResetCreditOutcomeText(result, kind: kind)
     } catch {
       ADEHaptics.error()

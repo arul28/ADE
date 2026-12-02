@@ -182,6 +182,11 @@ export function resetCreditPreview(
 }
 
 const RESET_KINDS = new Set<UsageResetCreditKind>(RESET_KIND_ORDER);
+
+/** A kind a caller sent over the wire, or undefined for anything else. */
+export function resetKindOf(value: unknown): UsageResetCreditKind | undefined {
+  return RESET_KINDS.has(value as UsageResetCreditKind) ? value as UsageResetCreditKind : undefined;
+}
 const RESET_BLOCKS = new Set<UsageResetCreditBlock>(Object.keys(RESET_BLOCK_TEXT) as UsageResetCreditBlock[]);
 const MAX_RESET_GROUPS = RESET_KINDS.size;
 const MAX_RESET_COUNT = 99;

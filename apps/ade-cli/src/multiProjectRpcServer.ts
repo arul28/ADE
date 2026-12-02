@@ -34,6 +34,7 @@ import { githubExtraHeaderGitEnv } from "../../desktop/src/main/services/git/git
 import type { SyncHostRecoveryResult } from "../../desktop/src/shared/types/syncHostRecovery";
 import type { Logger } from "../../desktop/src/main/services/logging/logger";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION, isSearchDocKind } from "../../desktop/src/shared/types";
+import type { UsageResetCreditKind } from "../../desktop/src/shared/types";
 import type {
   AttentionPreferences,
   AttentionPresence,
@@ -4286,7 +4287,9 @@ export function createMultiProjectRpcRequestHandler(
         return { ok: false, status: "failure", message: "Usage tracking has not started on this computer yet." };
       }
       const email = typeof params.email === "string" ? params.email.trim() : "";
-      return await service.consumeOwnResetCredit({ accountId, ...(email ? { email } : {}) });
+      // The kind the person confirmed; the service checks it and drops junk.
+      const kind = typeof params.kind === "string" ? params.kind as UsageResetCreditKind : undefined;
+      return await service.consumeOwnResetCredit({ accountId, ...(email ? { email } : {}), ...(kind ? { kind } : {}) });
     }
 
     if (method === "providerAccounts.call" || method === "credentials.call" || method === "presets.call") {

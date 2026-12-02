@@ -653,8 +653,9 @@ describe("usage components", () => {
       fireEvent.click(screen.getAllByRole("button", { name: "Use one" })[0]!);
       fireEvent.click(screen.getByRole("button", { name: "Use now" }));
       await waitFor(() => {
-        // The popover reads the tab's own machine, so the spend goes there (no pin).
-        expect(consumeResetCredit).toHaveBeenCalledWith({ accountId: "claude:dev@example.com" }, null);
+        // The popover reads the tab's own machine, so the spend goes there (no
+        // pin), naming the confirmed kind so the host can refuse a changed one.
+        expect(consumeResetCredit).toHaveBeenCalledWith({ accountId: "claude:dev@example.com", kind: "fable" }, null);
       });
       expect(consumeResetCredit).toHaveBeenCalledTimes(1);
       // A Fable reset gives back only Fable's share; the line never says the week cleared.

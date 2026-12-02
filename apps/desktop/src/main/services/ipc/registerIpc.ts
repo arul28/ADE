@@ -812,6 +812,7 @@ import type {
   AdeUsageCostBreakdown,
   AdeUsageModelDetail,
   AdeUsagePriceOverrides,
+  UsageResetCreditKind,
   UsageResetCreditResult,
   UsageSnapshot,
   BudgetCheckResult,
@@ -8071,7 +8072,7 @@ export function registerIpc({
    */
   handle(
     IPC.usageConsumeResetCredit,
-    async (_event, arg: { accountId: string }): Promise<UsageResetCreditResult> => {
+    async (_event, arg: { accountId: string; kind?: UsageResetCreditKind }): Promise<UsageResetCreditResult> => {
       const accountId = typeof arg?.accountId === "string" ? arg.accountId.trim() : "";
       if (!accountId) {
         return { ok: false, status: "failure", message: "Pick an account to reset." };
@@ -8083,7 +8084,8 @@ export function registerIpc({
           message: "Reset credits are not available on this host yet.",
         };
       }
-      return service.consumeResetCredit({ accountId });
+      // The service checks the kind; anything else it ignores.
+      return service.consumeResetCredit({ accountId, ...(arg?.kind ? { kind: arg.kind } : {}) });
     }
   );
 

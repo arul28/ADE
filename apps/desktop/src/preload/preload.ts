@@ -1123,6 +1123,7 @@ import type {
   AdeUsageCostBreakdown,
   AdeUsageModelDetail,
   AdeUsagePriceOverrides,
+  UsageResetCreditKind,
   UsageResetCreditResult,
   UsageSnapshot,
   BudgetCheckResult,
@@ -8195,6 +8196,8 @@ const adeBridge = {
     // page or chat on another machine); without it, the tab's binding answers.
     consumeResetCredit: async (args: {
       accountId: string;
+      /** The kind the person confirmed; the host spends nothing if its next differs. */
+      kind?: UsageResetCreditKind;
     }, pin?: OpenProjectBinding | null): Promise<UsageResetCreditResult> =>
       callPinnedOrBoundRuntimeActionOr(pin, "usage", "consumeResetCredit", { args }, () =>
         ipcRenderer.invoke(IPC.usageConsumeResetCredit, args),

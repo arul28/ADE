@@ -87,7 +87,9 @@ export function useResetSpend(accountId: string | null, pin: OpenProjectBinding 
     setOutcome(null);
     try {
       const consume = window.ade?.usage?.consumeResetCredit;
-      const result = isAdeAvailable(consume) ? await consume({ accountId }, pin) : null;
+      // The kind lets the host refuse a spend whose next reset changed since
+      // the person confirmed this one.
+      const result = isAdeAvailable(consume) ? await consume({ accountId, ...(kind ? { kind } : {}) }, pin) : null;
       if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
     } catch (error) {
       // The host logs its own failures; this catches a bridge or IPC throw.
