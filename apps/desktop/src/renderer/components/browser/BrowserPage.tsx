@@ -461,7 +461,7 @@ function DockMachineChoice() {
     { id: THIS_MACHINE_ID, name: THIS_MACHINE_NAME },
     ...(snapshot?.connections ?? [])
       .filter((connection) => connection.state === "connected"
-        && !isAdeCloudComputer({ hostname: connection.target.hostname, machineKey: connection.target.pairedMachine?.machineKey ?? null }, cloudIndex))
+        && !isAdeCloudComputer({ hostname: connection.target.hostname, machineKey: connection.target.pairedMachine?.machineKey ?? null, targetId: connection.target.id }, cloudIndex))
       .map((connection) => {
         const name = connection.target.name || connection.target.hostname;
         return {

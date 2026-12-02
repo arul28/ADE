@@ -62,19 +62,38 @@ export function WorkspacePicker({
       options: workspaces.map((ws) => ({ value: ws.id, label: laneOptionLabel(ws) })),
     };
     if (!multiMachine) return [current];
-    return [
-      current,
-      ...otherMachines.map((group) => ({
+    const result: MachineLaneSelectGroup[] = [current];
+    for (const group of otherMachines) {
+      const options = group.lanes.map((lane) => {
+        const label = laneOptionLabel({ name: lane.name, branchRef: lane.branchRef, kind: "worktree" });
+        return { value: lane.value, label, title: `${label} · ${group.machine.machineName}` };
+      });
+      // When the current view and another group are the same person-machine
+      // (two DAEX Cloud lane computers), merge into one group so "DAEX Cloud"
+      // never shows twice as two headings or emits duplicate group keys.
+      if (group.machine.machineId === current.key) {
+        if (group.disabledReason == null) {
+          current.options.push(...options);
+        } else if (current.options.length === 0) {
+          result[0] = {
+            key: group.machine.machineId,
+            machineName: group.machine.machineName,
+            online: group.machine.online,
+            disabledReason: group.disabledReason,
+            options,
+          };
+        }
+        continue;
+      }
+      result.push({
         key: group.machine.machineId,
         machineName: group.machine.machineName,
         online: group.machine.online,
         disabledReason: group.disabledReason,
-        options: group.lanes.map((lane) => {
-          const label = laneOptionLabel({ name: lane.name, branchRef: lane.branchRef, kind: "worktree" });
-          return { value: lane.value, label, title: `${label} · ${group.machine.machineName}` };
-        }),
-      })),
-    ];
+        options,
+      });
+    }
+    return result;
   }, [machine, multiMachine, otherMachines, workspaces]);
   return (
     <div

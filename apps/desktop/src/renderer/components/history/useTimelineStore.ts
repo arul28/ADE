@@ -26,7 +26,7 @@ import {
 } from "./historyActivitySources";
 import { withMachineTimeout } from "../../state/projectMachines";
 import { rootAppStoreApi } from "../../state/appStore";
-import { foreignLaneKey, machineBlockedReason, shouldShowMachineChips } from "../../state/laneMachineRouting";
+import { foreignLaneKey, machineBlockedReason, personMachineCount, shouldShowMachineChips } from "../../state/laneMachineRouting";
 import { machineScopedId, type MachineReadLoad } from "../../state/foreignMachineReads";
 
 // ── Machines ─────────────────────────────────────────────────────
@@ -397,7 +397,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => {
           name: e.laneName,
           // Same chip rule as the rows: every lane names its machine once the
           // timeline spans more than one.
-          machineName: e.machine && shouldShowMachineChips(get().machines.length) ? e.machine.machineName : null,
+          machineName: e.machine && shouldShowMachineChips(personMachineCount(get().machines)) ? e.machine.machineName : null,
         });
       }
       catSet.add(e.category);
