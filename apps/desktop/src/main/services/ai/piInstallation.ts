@@ -14,7 +14,7 @@ import {
 import type { AiPiProviderAuthSource, AiPiProviderStatus } from "../../../shared/types/config";
 import { getPinnedToolStatus, resolvePinnedTool } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import { pinnedToolBlocker } from "./pinnedProviderTools";
-import { piSignInRefusedProviders } from "./piSignInRefusals";
+import { piExpiredSignIns, piSignInRefusedProviders } from "./piSignInRefusals";
 import { BRAND } from "../../../shared/brand";
 
 export { PI_SDK_MIN_NODE } from "../chat/piSdkProtocol";
@@ -68,8 +68,21 @@ export type PiProfileInventory = {
   modelsFileDetected: boolean;
   settingsFileDetected: boolean;
   error?: string | null;
-  /** Names of the providers whose saved sign-in their server refused (`withPiSignInRefusals`). */
+  /** Names of the providers whose saved sign-in their server refused or that expired with nothing to renew it (`withPiSignInRefusals`). */
   signInRefused?: string[];
+  /**
+   * Those providers' models, taken out of `availableModelIds` so no picker or
+   * count offers them. Kept here so their descriptors stay known: a chat on
+   * one still resolves its model and fails into the sign-in card.
+   */
+  signInRefusedModelIds?: string[];
+  /**
+   * A profile-file reading served while Pi's worker is still listing the
+   * models: it knows only `models.json`'s, not the ones a signed-in provider
+   * gets from Pi's own catalog. No model count from it means "not known yet",
+   * never "none" (`buildProviderConnections`).
+   */
+  modelsPending?: boolean;
 };
 
 function nonEmpty(value: unknown): string | null {
@@ -308,22 +321,49 @@ export function readPiProfileInventory(installation = resolvePiInstallation()): 
 }
 
 /**
- * The inventory with each provider whose saved sign-in its server refused
- * (`piSignInRefusals`) marked not configured. Pi lists it as signed in while
- * the dead credential is on disk; with no other provider left, Pi reads as
- * signed out. Its models stay listed, so a chat on one fails into the sign-in
- * card instead of losing its model.
+ * The Pi providers (by id) whose saved sign-in is dead: refused by their
+ * server (`piSignInRefusals`) or an OAuth sign-in past its expiry with no
+ * refresh token to renew it. Pi itself still lists them as signed in.
+ */
+export function piDeadSignInProviderIds(authPath: string): ReadonlySet<string> {
+  const refused = piSignInRefusedProviders(authPath);
+  const expired = piExpiredSignIns(authPath);
+  if (refused.size === 0) return expired;
+  return new Set([...refused.keys(), ...expired]);
+}
+
+/**
+ * The inventory with each provider whose saved sign-in is dead
+ * (`piDeadSignInProviderIds`) marked not configured. Pi lists it as signed in
+ * while the dead credential is on disk; with no other provider left, Pi reads
+ * as signed out. Its models leave `availableModelIds` (no picker or count
+ * offers them) for `signInRefusedModelIds`, so their descriptors stay known
+ * and a chat on one fails into the sign-in card instead of losing its model.
  */
 export function withPiSignInRefusals(inventory: PiProfileInventory): PiProfileInventory {
   const refused = piSignInRefusedProviders(inventory.authPath);
-  if (refused.size === 0) return inventory;
+  const dead = piDeadSignInProviderIds(inventory.authPath);
+  if (dead.size === 0) return inventory;
   const names: string[] = [];
   const providers = inventory.providers.map((provider) => {
-    if (!refused.has(provider.id)) return provider;
+    if (!dead.has(provider.id)) return provider;
     names.push(provider.name !== provider.id ? provider.name : refused.get(provider.id) ?? provider.id);
-    return { ...provider, configured: false };
+    return { ...provider, configured: false, availableModelCount: 0 };
   });
-  return names.length ? { ...inventory, providers, signInRefused: names } : inventory;
+  const availableModelIds: string[] = [];
+  const signInRefusedModelIds: string[] = [];
+  for (const id of inventory.availableModelIds) {
+    const providerId = decodePiRegistryId(id)?.providerId;
+    (providerId && dead.has(providerId) ? signInRefusedModelIds : availableModelIds).push(id);
+  }
+  if (!names.length && !signInRefusedModelIds.length) return inventory;
+  return {
+    ...inventory,
+    providers,
+    availableModelIds,
+    ...(names.length ? { signInRefused: names } : {}),
+    ...(signInRefusedModelIds.length ? { signInRefusedModelIds } : {}),
+  };
 }
 
 function providerAuthSourcePath(
@@ -377,10 +417,15 @@ function piReasoningTiers(levels: readonly string[] | undefined): string[] | und
   return tiers.some((tier) => tier !== "off") ? tiers : [];
 }
 
-/** Build one canonical set of picker descriptors from the Pi inventory. */
+/**
+ * Build one canonical set of model descriptors from the Pi inventory. A dead
+ * sign-in's models are included (after the usable ones, so none is the
+ * default): a chat on one must still resolve it. The catalog leaves them out
+ * of the picker (`piDeadSignInProviderIds`).
+ */
 export function piModelDescriptorsFromInventory(inventory: PiProfileInventory) {
   const providersById = new Map(inventory.providers.map((provider) => [provider.id, provider] as const));
-  return inventory.availableModelIds.flatMap((modelId) => {
+  return [...inventory.availableModelIds, ...(inventory.signInRefusedModelIds ?? [])].flatMap((modelId) => {
     const decoded = decodePiRegistryId(modelId);
     if (!decoded) return [];
     const provider = providersById.get(decoded.providerId);

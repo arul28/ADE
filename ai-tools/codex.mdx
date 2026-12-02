@@ -1,0 +1,75 @@
+---
+title: "Codex"
+description: "Run OpenAI's Codex in DAEX as a chat or as its own CLI, with your ChatGPT plan or an OpenAI API key, scoped to a lane."
+icon: "openai"
+---
+
+Codex is OpenAI's coding agent. DAEX runs its own pinned copy of Codex for each machine, downloaded the first time it is needed, and drives it through `codex app-server`.
+
+<Frame caption="Codex CLI in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-codex.jpg" alt="The Codex CLI page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+<Steps>
+  <Step title="Open Settings › Providers › Codex CLI">
+    Pick the machine at the top. A sign-in you already have in your own `codex` CLI on that machine is reused.
+  </Step>
+  <Step title="Sign in or add a key">
+    Sign in with ChatGPT (Plus, Pro or another plan that includes Codex), or add an OpenAI API key (`OPENAI_API_KEY`) in the **API keys** panel.
+  </Step>
+  <Step title="Pick a Codex model in a chat">
+    The picker lists only the models your account can use.
+  </Step>
+</Steps>
+
+- **Several accounts.** One machine can hold several Codex logins. Use **Add account**.
+- **Another machine or the web.** When the browser cannot reach the machine running Codex, the sign-in uses a device code instead of a local callback.
+- **DAEX Cloud.** Sign-ins from your computers reach your cloud computers. You can also save an OpenAI API key for DAEX Cloud on the DAEX Cloud side of **Settings › Providers**.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | `codex app-server` (JSON-RPC) in the lane's worktree. | Typed events: turns, tool calls, plans, subagents, approvals, token usage. |
+| **CLI** | The `codex` program in a DAEX terminal. | The screen, plus Codex's own state signal (OSC 7501), so working, done, idle and "waiting on an approval" are exact. |
+
+## Permission modes
+
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Plan** | Read-only sandbox. Codex reads and answers; writes need approval. | Yes | Yes |
+| **Default** | Workspace-write sandbox; asks before editing outside the workspace. | Yes | Yes |
+| **Edit** | Workspace-write; trusted changes run, untrusted ones still ask. | Yes | Yes |
+| **Full access** | No sandbox and no approvals. | Yes | Yes |
+| **Config** | DAEX passes no flags; your `~/.codex/config.toml` decides. | Yes | Yes |
+
+Codex has no **Auto** mode. A plan you approve in Plan moves the chat to full access. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker shows the models Codex reports for your account, with reasoning effort. Where your account offers them, **Fast** and **Ultrafast** service tiers appear on the model row once Fast mode is allowed in **Settings › Chat**.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Codex is signed in, but DAEX says it is not (macOS)">
+    DAEX does not read a Codex login kept in the macOS Keychain, because reading it would prompt you. The launch explains how to switch Codex to file storage.
+  </Accordion>
+  <Accordion title="A model I expect is missing">
+    Codex lists only the models your plan includes. Older models still open saved chats but are not offered for new ones.
+  </Accordion>
+  <Accordion title="Sign-in never finishes on a remote machine">
+    Use the device-code sign-in the sheet offers, and approve the code in any browser.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

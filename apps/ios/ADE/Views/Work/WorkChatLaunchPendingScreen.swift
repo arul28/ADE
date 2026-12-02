@@ -16,6 +16,8 @@ struct WorkChatLaunchPendingScreen: View {
   var navigationChrome: WorkSessionNavigationChrome = .pushedDetail
   /// Called after the user deleted the launch; the gate pops the screen.
   var onDeleted: () -> Void = {}
+  /// Called after the user discarded a start this phone ran.
+  var onDiscarded: () -> Void = {}
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var draft = ""
@@ -73,6 +75,15 @@ struct WorkChatLaunchPendingScreen: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
           promptBubble(snapshot)
+          // The desktop thread's order (`buildChatLaunchThreadEvents`): the
+          // first message, the setup card, then the messages queued after it.
+          WorkChatLaunchSetupCard(
+            launch: snapshot,
+            actions: cardActions,
+            busyAction: busyAction,
+            wakingName: store.localState(launchId: launchId).wakingName
+          )
+          .id("launch-card")
           ForEach(snapshot.queuedMessages) { message in
             WorkChatLaunchQueuedMessageView(message: message)
               .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -89,23 +100,13 @@ struct WorkChatLaunchPendingScreen: View {
               .transition(.opacity)
             }
           }
-          WorkChatLaunchSetupCard(
-            launch: snapshot,
-            actions: WorkChatLaunchCardActions(
-              onDelete: { Task { await perform(.delete) } },
-              onRetry: { Task { await perform(.retry) } },
-              onStartNow: { Task { await perform(.startNow) } }
-            ),
-            busyAction: busyAction,
-            wakingName: store.localState(launchId: launchId).wakingName
-          )
-          .id("launch-card")
           if let errorMessage {
             Text(errorMessage)
               .font(.caption)
               .foregroundStyle(ADEColor.warning)
               .frame(maxWidth: .infinity, alignment: .leading)
           }
+          Color.clear.frame(height: 0).id("launch-end")
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -118,7 +119,7 @@ struct WorkChatLaunchPendingScreen: View {
       .scrollDismissesKeyboard(.interactively)
       .onChange(of: snapshot.queuedMessages.count) { _, _ in
         withAnimation(ADEMotion.standard(reduceMotion: reduceMotion)) {
-          proxy.scrollTo("launch-card", anchor: .bottom)
+          proxy.scrollTo("launch-end", anchor: .bottom)
         }
       }
     }
@@ -131,6 +132,14 @@ struct WorkChatLaunchPendingScreen: View {
   }
 
   private func promptBubble(_ snapshot: ChatLaunchSnapshot) -> some View {
+    VStack(alignment: .trailing, spacing: 4) {
+      openingBubble(snapshot)
+      WorkChatLaunchIssueChips(issues: snapshot.prompt.contextAttachments)
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+
+  private func openingBubble(_ snapshot: ChatLaunchSnapshot) -> some View {
     WorkChatMessageBubble(
       message: WorkChatMessage(
         id: "launch-prompt-\(snapshot.launchId)",
@@ -153,7 +162,8 @@ struct WorkChatLaunchPendingScreen: View {
       draft: $draft,
       focused: $composerFocused,
       hint: composerHint(snapshot),
-      canType: snapshot.phase != .cancelled,
+      // A start the phone runs has no host queue to hold a second message.
+      canType: snapshot.phase != .cancelled && !snapshot.runByPhone,
       sending: sending,
       dictationTargetId: "chat-launch-\(launchId)",
       onSend: { Task { await sendQueuedMessage() } }
@@ -161,6 +171,11 @@ struct WorkChatLaunchPendingScreen: View {
   }
 
   private func composerHint(_ snapshot: ChatLaunchSnapshot) -> String {
+    if snapshot.runByPhone {
+      // The chat exists; only its first message is in doubt.
+      if snapshot.phase == .failed, snapshot.kind != .cli, snapshot.sessionCreated { return "Open the chat to type." }
+      return snapshot.kind == .cli ? "You can type once the CLI starts." : "You can type once the chat starts."
+    }
     switch snapshot.phase {
     case .failed:
       return "Setup failed. Messages you send now wait for Retry or Start anyway."
@@ -206,29 +221,63 @@ struct WorkChatLaunchPendingScreen: View {
 
   // MARK: Card actions
 
+  /// What the card's buttons do. A start this phone runs answers from its
+  /// own record, with no machine command; a machine's launch asks it.
+  private var cardActions: WorkChatLaunchCardActions {
+    if let run = WorkPhoneLaunches.shared.run(launchId: launchId) {
+      // The card offers no Delete or Start now for a start this phone runs.
+      return WorkChatLaunchCardActions(
+        onDelete: {},
+        onRetry: { run.retry() },
+        onStartNow: {},
+        onOpenChat: { Task { await perform(.openChat) { await run.openChatAfterFailedSend() } } },
+        onDiscard: {
+          guard WorkPhoneLaunches.shared.discard(launchId: launchId, store: store) else { return }
+          ADEHaptics.medium()
+          onDiscarded()
+        },
+        onOpenLane: { openLane(of: run) }
+      )
+    }
+    return WorkChatLaunchCardActions(
+      onDelete: {
+        Task {
+          await perform(.delete) {
+            // A refusal (the agent already started) shows below in the
+            // machine's own words; the launch is read again by then.
+            try await syncService.cancelChatLaunch(launchId: launchId)
+            ADEHaptics.medium()
+            onDeleted()
+          }
+        }
+      },
+      onRetry: { Task { await perform(.retry) { try await syncService.retryChatLaunch(launchId: launchId) } } },
+      onStartNow: { Task { await perform(.startNow) { try await syncService.startChatLaunchNow(launchId: launchId) } } }
+    )
+  }
+
+  /// Runs one button's work, one at a time, with its spinner.
   @MainActor
-  private func perform(_ action: WorkChatLaunchCardAction) async {
+  private func perform(_ action: WorkChatLaunchCardAction, _ work: @MainActor () async throws -> Void) async {
     guard busyAction == nil else { return }
     busyAction = action
     errorMessage = nil
     defer { busyAction = nil }
     do {
-      switch action {
-      case .cancel, .delete:
-        // A host refusal (the agent already started) surfaces below with the
-        // host's own words; the service has re-read the launch by then.
-        try await syncService.cancelChatLaunch(launchId: launchId)
-        ADEHaptics.medium()
-        onDeleted()
-      case .retry:
-        try await syncService.retryChatLaunch(launchId: launchId)
-      case .startNow, .startAnyway:
-        try await syncService.startChatLaunchNow(launchId: launchId)
-      }
+      try await work()
     } catch {
       ADEHaptics.error()
       errorMessage = error.localizedDescription
     }
+  }
+
+  /// The lane a start may have left its agent in, on the start's machine.
+  private func openLane(of run: WorkPhoneLaunchRun) {
+    guard let laneId = run.openableLaneId(
+      focusedMachineKey: syncService.focusedMachineKey,
+      target: WorkPhoneLaunches.shared.target(launchId: launchId)
+    ) else { return }
+    syncService.requestedLaneNavigation = LaneNavigationRequest(laneId: laneId)
   }
 
   /// Pushed launch events reach peers of the ACTIVE project. A launch started
@@ -236,6 +285,8 @@ struct WorkChatLaunchPendingScreen: View {
   /// screen is on screen; the active project needs none.
   @MainActor
   private func refreshWhileForeign() async {
+    // A start this phone runs moves by its own calls: nothing to read.
+    if store.snapshot(launchId: launchId)?.runByPhone == true { return }
     while !Task.isCancelled {
       guard let entry = store.entry(launchId: launchId), entry.hostAccepted else {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -337,16 +388,22 @@ func workChatLaunchGateCanHandOver(launch: ChatLaunchSnapshot?, launchesHydrated
 /// then on — or when there is no launch at all — the ordinary chat destination
 /// for the same session id. Once handed over (see
 /// `workChatLaunchGateCanHandOver`) it never flips back.
+///
+/// A start this phone ran (`WorkPhoneLaunch.swift`) learns its chat's or
+/// terminal's id only when the start ends: `content` then gets that hand-over
+/// and shows the real chat or terminal in place of the page, with no push.
 struct WorkChatLaunchGate<Content: View>: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
   @Environment(\.dismiss) private var dismiss
   let sessionId: String
   var navigationChrome: WorkSessionNavigationChrome = .pushedDetail
-  @ViewBuilder let content: () -> Content
+  @ViewBuilder let content: (_ phoneHandOver: WorkPhoneLaunchHandOver?) -> Content
 
   @State private var handedOver = false
   @State private var deleted = false
+  /// Kept once read, so the record going away later never changes the page.
+  @State private var phoneHandOver: WorkPhoneLaunchHandOver?
 
   var body: some View {
     if deleted {
@@ -365,19 +422,27 @@ struct WorkChatLaunchGate<Content: View>: View {
         onDeleted: {
           deleted = true
           dismiss()
-        }
+        },
+        onDiscarded: { dismiss() }
       )
       .transition(.opacity)
     } else if !handedOver, let entry = syncService.chatLaunchEntry(sessionId: sessionId), entry.snapshot.phase == .cancelled {
-      ADEEmptyStateView(
-        symbol: "trash",
-        title: "Lane and chat deleted",
-        message: "This launch was cancelled, so its lane and chat were removed."
-      )
-      .adeScreenBackground()
-      .workSessionNavigationChrome(mode: navigationChrome, title: "Deleted", trailingControls: { EmptyView() })
+      if entry.snapshot.runByPhone {
+        ADEEmptyStateView(symbol: "xmark", title: "Discarded", message: "Nothing was started.")
+          .adeScreenBackground()
+          .workSessionNavigationChrome(mode: navigationChrome, title: "Discarded", trailingControls: { EmptyView() })
+      } else {
+        ADEEmptyStateView(
+          symbol: "trash",
+          title: "Lane and chat deleted",
+          message: "This launch was cancelled, so its lane and chat were removed."
+        )
+        .adeScreenBackground()
+        .workSessionNavigationChrome(mode: navigationChrome, title: "Deleted", trailingControls: { EmptyView() })
+      }
     } else {
-      content()
+      content(phoneHandOver ?? WorkPhoneLaunches.shared.handOver(launchId: sessionId))
+        .transition(.opacity)
         .onAppear { lockHandOverIfSettled() }
         .onChange(of: canHandOver) { _, _ in lockHandOverIfSettled() }
     }
@@ -390,13 +455,20 @@ struct WorkChatLaunchGate<Content: View>: View {
     )
   }
 
+  /// A start this phone ran hands over only on its own page (the route's
+  /// id is its launch id); a route under the real chat or terminal id
+  /// already is that session. Once shown, its record goes.
   private func lockHandOverIfSettled() {
+    if phoneHandOver == nil, let handOver = WorkPhoneLaunches.shared.handOver(launchId: sessionId) {
+      phoneHandOver = handOver
+      WorkPhoneLaunches.shared.finish(launchId: sessionId, store: syncService.chatLaunchStore)
+    }
     if !handedOver && canHandOver { handedOver = true }
   }
 
   private var pendingEntry: ChatLaunchEntry? {
     guard let entry = syncService.chatLaunchEntry(sessionId: sessionId),
-          entry.snapshot.kind == .chat,
+          entry.snapshot.kind == .chat || entry.snapshot.runByPhone,
           isChatLaunchPending(entry.snapshot)
     else { return nil }
     return entry

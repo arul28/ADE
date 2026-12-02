@@ -428,6 +428,8 @@ export class WebMachineSessionManager {
         // What the machine's brain said in its hello: "Update & restart"
         // compares it with the newest build on its track.
         version: state === "live" ? session?.client?.getBrainAppVersion() ?? null : null,
+        // The install the machine announced, kept through the restart it causes.
+        hostUpdating: session?.client?.getHostUpdating() ?? null,
         route: status?.endpoint
           ? {
               kind: status.endpoint.startsWith("wss://") ? "relay" : "lan",

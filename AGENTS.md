@@ -183,6 +183,11 @@ session, a lane, a terminal, a sign-in) has to be sent to **that** machine:
    while `isReadStillOwned(copyKey, stamp)` holds for the stamp taken when the
    read started. Never save one on the hosted web client.
 
+You can use those machines too. When a check needs another operating system
+or real hardware, list them (`daex machines list --projects --text`, `daex
+devices --text`) and ask once with `daex chat ask` for that machine. Wait for a yes, then
+run the check there with `--machine` before you call it unverified.
+
 ## Account-wide features live on the account server
 
 Some things belong to the person, not to a machine: the plan, DAEX Cloud credits

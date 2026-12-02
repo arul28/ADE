@@ -472,7 +472,7 @@ struct CloudFreeModelsCard: View {
     saving = true
     failure = nil
     Task { @MainActor in
-      if case .failure(let error) = await cloudSaveFreeModelsConsent(CloudSponsoredState.declined) {
+      if case .failure(let error) = await cloudSaveFreeModelsConsent(CloudSponsoredState.declined, termsVersion: nil) {
         failure = error.message
       }
       saving = false

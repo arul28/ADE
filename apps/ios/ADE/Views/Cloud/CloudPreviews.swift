@@ -298,6 +298,24 @@ enum CloudPreviews {
   /// server sends). Variants: `why` ("Why?" open), `nolane` (a computer with
   /// no lane), `machine` (the computer's page), `old` (a reason stored before
   /// the rename, ignored files not read yet).
+  /// The account with one computer kept after a failed save (the status
+  /// sheet's Delete anyway fixture).
+  @MainActor static func seedHeldIdleAccount(instanceId: String, laneName: String) {
+    let held: [String: Any] = [
+      "at": nowMs - 3_600_000, "kind": "staged_only", "retryAt": nowMs + 20 * 3_600_000,
+      "reason": "\(Brand.name) couldn't save this lane's work. \(laneName): This lane has staged changes that aren't committed.",
+    ]
+    let entry: [String: Any] = [
+      "instanceId": instanceId, "name": "\(Brand.cloudName) computer", "laneName": laneName,
+      "deletesAt": nowMs - 3_600_000, "idleDays": 10, "held": held,
+    ]
+    guard let entryData = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]),
+          let entryJSON = String(data: entryData, encoding: .utf8) else { return }
+    let json = listJSON().replacingOccurrences(of: #""dueForDeletion":[]"#, with: #""dueForDeletion":[\#(entryJSON)]"#)
+    guard let list = try? JSONDecoder().decode(CloudPhoneList.self, from: Data(json.utf8)) else { return }
+    AccountCloudStore.shared.seedPreview(access: nil, account: list.account)
+  }
+
   @MainActor private static func idleHeldView(_ name: String) -> AnyView? {
     let rest = String(name.dropFirst("duo-cloud-held-".count))
     let variants = ["-why", "-nolane", "-machine", "-old"]

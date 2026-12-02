@@ -512,6 +512,8 @@ struct WorkChatSummaryRenderContext: Equatable {
   let contextWindowFallback: Int?
   let claudeGoal: AgentChatClaudeGoal?
   let codexGoal: AgentChatCodexGoal?
+  /// The shared goal record (`ChatGoal`) of every other provider with goals.
+  var chatGoal: ChatGoal? = nil
   /// Copilot's context tier, Auto profile, and whether a profile change is still pending.
   let copilotContextTier: String
   let copilotAutoTier: String?
@@ -620,6 +622,7 @@ struct WorkChatSummaryRenderContext: Equatable {
     self.contextWindowFallback = workContextWindowFallback(modelId: summary.modelId, model: summary.model)
     self.claudeGoal = summary.claudeGoal
     self.codexGoal = summary.codexGoal
+    self.chatGoal = summary.chatGoal
     self.copilotContextTier = workCopilotContextTier(summary.copilotContextTier)
     self.copilotAutoTier = summary.copilotAutoTier
     self.copilotAutoTierPending = summary.copilotAutoTierPending == true
@@ -1002,7 +1005,8 @@ struct WorkChatSessionView: View {
   /// its own queue or the host predates `chat.moveSteer`.
   let onMoveSteer: (@MainActor (String, Int) async -> Void)?
   /// True when the chat now runs on the model.
-  let onSelectModel: @MainActor (String) async -> Bool
+  /// The model id, and its provider when the picker named it.
+  let onSelectModel: @MainActor (String, String?) async -> Bool
   let onSelectRuntimeMode: @MainActor (String) async -> Bool
   let onSelectEffort: @MainActor (String) async -> Void
   let onSelectCodexFastMode: @MainActor (Bool) async -> Bool
@@ -1044,7 +1048,15 @@ struct WorkChatSessionView: View {
   /// through `/goal` as a message and need none of these.
   var onSetCodexGoal: ((String) -> Void)? = nil
   var onSetCodexGoalPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkCodexGoalOutcome: ((String) -> Void)? = nil
   var onClearCodexGoal: (() -> Void)? = nil
+  /// Goal controls for every other provider with goals (`chat.editGoal`,
+  /// `pauseGoal` / `resumeGoal`, `clearGoal`), sent to the chat's machine. Nil
+  /// when that brain lacks the command.
+  var onEditChatGoal: ((String) -> Void)? = nil
+  var onSetChatGoalPaused: ((Bool) -> Void)? = nil
+  var onClearChatGoal: (() -> Void)? = nil
   var compactComposer = false
   /// The CTO identity session, which may never queue: the host rewrites a
   /// queued delivery on that session into the provider's first live-redirect
@@ -1052,6 +1064,9 @@ struct WorkChatSessionView: View {
   /// wait the brain never honors. Deliberately its own flag rather than a
   /// second meaning for `showsLaneActions`, which only governs lane/PR chrome.
   var liveRedirectOnlySends = false
+  /// The chat's brain takes every steer mode its provider profile lists
+  /// (`WorkActiveSendCapability.forProfileHost`).
+  var hostHasProviderProfiles = false
   var isPersonalChat: Bool = false
   var attachmentsAvailable: Bool = true
   var personalModelCatalogAvailable: Bool = true
@@ -1441,7 +1456,7 @@ struct WorkChatSessionView: View {
       defer { signInFreeModelSwitching = false }
       // A switch that failed shows its error and keeps the card: a resend
       // would run on the signed-out model again.
-      guard await onSelectModel(modelId) else { return }
+      guard await onSelectModel(modelId, nil) else { return }
       dismissedSignInFailureId = signIn.key
       providerSignedOutBeforeSendKey = nil
       if signIn.reason == .failedTurn { resendAfterSignIn() }
@@ -1528,7 +1543,8 @@ struct WorkChatSessionView: View {
         cursorRuntime: chatSummaryContext.cursorRuntime,
         cursorCloudAgentId: chatSummaryContext.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false
+      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 
@@ -2307,11 +2323,17 @@ struct WorkChatSessionView: View {
     return sponsoredInstanceId
   }
 
-  /// The ADE Free Models state of a chat that shows their cards: never a
-  /// subagent's view. Personal chats count: they are on any machine too.
+  /// The ADE Free Models state of a chat that shows their cards: a chat of
+  /// its own, also one under a parent it does not report to (the desktop's
+  /// rule, `chatReportsToParent`). Never a chat that reports to its parent:
+  /// the brain refuses its turns, so it sends no "seen" report and shows no
+  /// card. Personal chats count: they are on any machine too.
   var sponsoredChatFreeModels: CloudFreeModelsState? {
     guard let sponsoredFreeModels, chatSummaryContext.isAvailable,
-          chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
+          !workChatReportsToParent(
+            spawnKind: chatSummaryContext.spawnKind,
+            parentSessionId: chatSummaryContext.orchestrationParentSessionId
+          ) else { return nil }
     return sponsoredFreeModels
   }
 
@@ -2439,6 +2461,36 @@ struct WorkChatSessionView: View {
     isStreamingTurn || cloudHeld?.isWorking == true
   }
 
+  /// No turn runs yet, but a message DAEX Cloud holds is on its way (the
+  /// computer wakes for it): the composer offers Stop, as the desktop's
+  /// starting state does.
+  var cloudHeldStartingOnly: Bool {
+    !isStreamingTurn && cloudHeld?.isWorking == true
+  }
+
+  /// Stop. While only held messages are on their way, it takes back the ones
+  /// still queued; when one already reached the computer, it also stops the
+  /// turn that message starts (none started yet is not an error).
+  @MainActor
+  func interruptOrTakeBackCloudHeld(_ mode: AgentChatStopMode) async {
+    guard cloudHeldStartingOnly, let held = cloudHeld else {
+      await onInterrupt(mode)
+      return
+    }
+    let priorError = errorMessage
+    let takeBack = await held.takeBackQueued()
+    if !takeBack.nothingReachedComputer {
+      await onInterrupt(mode)
+      if let nextError = errorMessage, nextError != priorError,
+         nextError.range(of: #"no active turn|nothing to (stop|interrupt)|not running"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        $errorMessage.wrappedValue = priorError
+      }
+    }
+    if let failure = takeBack.failure, errorMessage == priorError {
+      $errorMessage.wrappedValue = "\(Brand.name) couldn't take the message back. \(failure)"
+    }
+  }
+
   /// One stand-in user message at the held send's time, so the working
   /// line's clock starts at the send, not at the transcript's last row.
   var cloudHeldWorkingAnchor: [WorkChatEnvelope] {
@@ -2543,11 +2595,45 @@ struct WorkChatSessionView: View {
   /// wins over the summary's, and a Codex chat reads its `thread/goal`.
   var composerGoal: WorkChatGoalModel? {
     let claude: AgentChatClaudeGoal? = frame.map(\.claudeGoal) ?? chatSummaryContext.claudeGoal
+    let shared: ChatGoal? = frame.map(\.chatGoal) ?? chatSummaryContext.chatGoal
     return workChatGoalModel(
       provider: chatSummaryContext.provider,
       claudeGoal: claude,
-      codexGoal: chatSummaryContext.codexGoal
+      codexGoal: chatSummaryContext.codexGoal,
+      chatGoal: shared
     )
+  }
+
+  /// The goal chip's controls per engine: Claude's `/goal` message, Codex's
+  /// `thread/goal` actions, or the shared `chat.*Goal` actions gated by the
+  /// provider's goal row.
+  func goalEditAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    switch goal.provider {
+    case .claude: return { condition in sendClaudeGoalCommand(condition) }
+    case .codex: return onSetCodexGoal
+    case .chat: return goal.controls?.edit == true ? onEditChatGoal : nil
+    }
+  }
+
+  func goalClearAction(_ goal: WorkChatGoalModel) -> (() -> Void)? {
+    switch goal.provider {
+    case .claude: return { sendClaudeGoalCommand("clear") }
+    case .codex: return onClearCodexGoal
+    case .chat: return goal.controls?.clear == true ? onClearChatGoal : nil
+    }
+  }
+
+  func goalPauseAction(_ goal: WorkChatGoalModel) -> ((Bool) -> Void)? {
+    switch goal.provider {
+    case .claude: return nil
+    case .codex: return onSetCodexGoalPaused
+    case .chat: return goal.controls?.pauseResume == true ? onSetChatGoalPaused : nil
+    }
+  }
+
+  /// Marking the goal reached or blocked by hand: Codex's `markOutcome` only.
+  func goalOutcomeAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    goal.provider == .codex ? onMarkCodexGoalOutcome : nil
   }
 
   /// Claude's goal lives in its own `/goal` command, sent like a typed one
@@ -2607,13 +2693,10 @@ struct WorkChatSessionView: View {
         WorkChatGoalChip(
           goal: goal,
           turnActive: sessionStatus == "active" || isStreamingTurn,
-          onEdit: goal.provider == .claude
-            ? { condition in sendClaudeGoalCommand(condition) }
-            : onSetCodexGoal,
-          onClear: goal.provider == .claude
-            ? { sendClaudeGoalCommand("clear") }
-            : onClearCodexGoal,
-          onSetPaused: goal.provider == .codex ? onSetCodexGoalPaused : nil
+          onEdit: goalEditAction(goal),
+          onClear: goalClearAction(goal),
+          onSetPaused: goalPauseAction(goal),
+          onMarkOutcome: goalOutcomeAction(goal)
         )
         .workChatGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2875,13 +2958,13 @@ struct WorkChatSessionView: View {
             // Show Stop while a live turn has current transcript activity. The
             // broader live hint can lag after `done`; this stricter gate keeps the
             // composer from showing Stop after the completed-turn separator appears.
-            showInterrupt: shouldShowInterruptControl,
+            showInterrupt: shouldShowInterruptControl || cloudHeldStartingOnly,
             activeSendModesAvailable: activeSendModesAvailable,
             queueAwareStopAvailable: queueAwareStopAvailable,
             interruptInFlight: actionInFlight,
             onInterrupt: { mode in
               await runSessionAction {
-                await onInterrupt(mode)
+                await interruptOrTakeBackCloudHeld(mode)
               }
             },
             onOpenModelPicker: !chatSummaryContext.isAvailable
@@ -2906,7 +2989,8 @@ struct WorkChatSessionView: View {
               transcriptScroller.scrollToLatest(animated: true, reason: "composer-sent")
             },
             hasSendableThreadComments: hasSendableThreadComments,
-            sendGate: crossMachineSendGate
+            sendGate: crossMachineSendGate,
+            hostHasProviderProfiles: hostHasProviderProfiles
           )
         }
         .overlay(alignment: .topTrailing) {
@@ -2991,6 +3075,10 @@ struct WorkChatSessionView: View {
         await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
+        // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).
+        if let service = syncServiceReference.service {
+          await cloudNotePersonStart(fleetKey: service.chatThreadKey(for: sessionId)?.machineKey, sync: service)
+        }
         await syncServiceReference.service?.wakeSavedCloudChatComputer(sessionId: sessionId)
       },
       // Live and reachable: a link that drops turns this false, and the citations ask the account again.
@@ -3351,6 +3439,8 @@ struct WorkChatSessionView: View {
     Text(text)
       .font(.caption2)
       .lineLimit(inline ? 1 : nil)
+      // Stops with the prompt box under it, not at twice its size.
+      .dynamicTypeSize(...workComposerMaxDynamicType)
       .foregroundStyle(sessionStatus == "awaiting-input" ? ADEColor.warning : ADEColor.textMuted)
       .multilineTextAlignment(.leading)
       .padding(.horizontal, 10)
@@ -3721,7 +3811,11 @@ struct WorkChatSessionView: View {
             cloudCatalog: modelPickerCloudCatalog,
             // The chat's own machine: a chat elsewhere never downloads here.
             freeModelsMachine: isPersonalChat ? .automatic : (providerSignInHost.map { WorkFreeModelsMachine.host($0) } ?? .unreachable),
-            onSelect: { option, pickedReasoning, _, pickedFastMode in
+            adeFreeModelsBlockedInChat: workChatReportsToParent(
+              spawnKind: chatSummaryContext.spawnKind,
+              parentSessionId: chatSummaryContext.orchestrationParentSessionId
+            ),
+            onSelect: { option, pickedReasoning, pickedProvider, pickedFastMode in
               Task { @MainActor in
                 modelUpdateInFlight = true
                 defer { modelUpdateInFlight = false }
@@ -3730,7 +3824,7 @@ struct WorkChatSessionView: View {
                   // An older version picked by hand turns its newer-version pair down.
                   noteModelHandPicked(option.id)
                   // A change the machine refused is no answer.
-                  if await !onSelectModel(option.id) { modelUpgradeHandPicked = nil }
+                  if await !onSelectModel(option.id, pickedProvider) { modelUpgradeHandPicked = nil }
                 } else if (pickedReasoning ?? "") == chatSummaryContext.reasoningEffort,
                           pickedFastMode == chatSummaryContext.effectiveFastMode {
                   // The current older version picked again, no setting changed:
@@ -4033,12 +4127,14 @@ func workChatActiveSendCapability(
   provider: String,
   liveRedirectOnly: Bool,
   runsInCloud: Bool = false,
-  hostSupportsOpenCodeSteer: Bool
+  hostSupportsOpenCodeSteer: Bool,
+  hostHasProviderProfiles: Bool = false
 ) -> WorkActiveSendCapability {
   let capability = WorkActiveSendCapability.forSession(
     provider: provider,
     runsInCloud: runsInCloud,
-    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer
+    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer,
+    hostHasProviderProfiles: hostHasProviderProfiles
   )
   guard liveRedirectOnly else { return capability }
   let liveRedirectModes = capability.modes.filter { $0 != .queue }
@@ -4099,6 +4195,8 @@ private struct WorkChatComposerCard: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   var body: some View {
     WorkChatComposerDraftInput(
@@ -4136,7 +4234,8 @@ private struct WorkChatComposerCard: View {
       onSendWithCompaction: onSendWithCompaction,
       onSent: onSent,
       hasSendableThreadComments: hasSendableThreadComments,
-      sendGate: sendGate
+      sendGate: sendGate,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 }
@@ -4193,6 +4292,8 @@ private struct WorkChatComposerDraftInput: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
@@ -4315,7 +4416,8 @@ private struct WorkChatComposerDraftInput: View {
         cursorRuntime: chatSummary.cursorRuntime,
         cursorCloudAgentId: chatSummary.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer
+      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
     // A draft the live turn cannot carry (Cursor with attachments) is not
     // offered "Send during turn"; the default falls to "Send after turn".
@@ -5514,7 +5616,7 @@ private struct WorkChatComposerTextField: View {
   /// the next line across the bottom of the folded card.
   private var foldedHeight: CGFloat {
     workComposerFoldedFieldHeight(
-      lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight
+      lineHeight: workComposerBodyFont().lineHeight
     )
   }
 

@@ -6,7 +6,7 @@ durable named threads. The runtime is a guest: sync is off, it has no machine
 brain authority, and it dies with the host. This is how a *different* app embeds
 DAEX chat; DAEX's own surfaces stay first-party.
 
-Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.8.0). The old
+Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.8.1). The old
 `@ade-dev/*` names and every `Ade*` export (`createAdeChat`, `AdeError`, …) are
 deprecated aliases of the `Daex*` names. The runtime platform packages are
 `@daex-dev/runtime*`; the SDK still finds an installed `@ade-dev/runtime*`
@@ -209,12 +209,13 @@ server with withheld headers connects without them and the transcript gets a
 ## Provider honesty
 
 Each provider is told the same host options through the strongest mechanism it
-has. The levels live in four tables keyed by `ShippedProvider` (`claude`,
-`codex`, `cursor`, `droid`, `opencode`, `pi`, `muse`): `CALLER_MCP_SUPPORT`
-(`callerMcpServers.ts`), `INSTRUCTIONS_SUPPORT`, `SETTING_SOURCES_SUPPORT` and
-`PERMISSION_POLICY_SUPPORT` (`hostSessionConfig.ts`). A provider with no row
-gets a null report. Read the tables for the `mechanism` and `residual` text; the
-summary today:
+has. `CALLER_MCP_SUPPORT` (`callerMcpServers.ts`, a view of each provider
+profile's `chat.mcp` row in `shared/providerCapabilities.ts`) has a row for all
+13 providers. `INSTRUCTIONS_SUPPORT`, `SETTING_SOURCES_SUPPORT` and
+`PERMISSION_POLICY_SUPPORT` (`hostSessionConfig.ts`) are keyed by
+`ShippedProvider` (`claude`, `codex`, `cursor`, `droid`, `opencode`, `pi`,
+`muse`). A provider with no row gets a null report. Read the tables for the
+`mechanism` and `residual` text; the summary today:
 
 | Provider | Strict MCP | Instructions | settingSources | Permission policy |
 |---|---|---|---|---|
@@ -223,16 +224,20 @@ summary today:
 | cursor | best-effort (user-layer servers) | best-effort | ignored | unsupported |
 | droid | best-effort | best-effort | ignored | unsupported |
 | opencode | best-effort | applied | ignored | unsupported |
-| pi | unsupported (create refuses servers) | applied | ignored | unsupported |
+| pi | best-effort (servers a person's own Pi extension registers) | applied | ignored | unsupported |
 | muse | best-effort (user's `~/.config/muse` servers) | best-effort | `project`/`all` best-effort, `none`/`user` ignored | unsupported |
+| copilot | best-effort (Copilot's built-in servers, a server added mid-thread) | no row | no row | no row |
+| kimi | best-effort (Kimi's own `mcp.json`) | no row | no row | no row |
+| antigravity | best-effort (its own `mcp_config.json`; a web server needing a header or URL key is left out) | no row | no row | no row |
+| qwen, grok, devin | best-effort (the agent's own MCP config; Devin Cloud gets none) | no row | no row | no row |
 
 ## Strict MCP honesty
 
 `loadUserMcpServers: false` is a real guarantee only on Claude. The session
 summary's `mcpCapability` is `{ level, mechanism, residual, delivered,
 strictRequested }`: read `strictRequested`, then `level`; only `"enforced"` means
-"nothing but my servers"; `residual` names what leaks. Codex refuses `sse`
-servers. Reserved names: `computer_use`, `daex-cto` and its old name `ade-cto`.
+"nothing but my servers"; `residual` names what leaks. Codex, Pi, Muse and
+Antigravity refuse `sse` servers. Reserved names: `computer_use`, `daex-cto` and its old name `ade-cto`.
 At most 32 servers. Do not market strict mode as uniform.
 
 ## Instructions, cwd, settingSources

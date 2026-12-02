@@ -710,7 +710,7 @@ export function createMiscNamespaces(infra: AdapterInfra): MiscNamespaces {
     // The brain this client is connected to owns the chat, so a provider's
     // pinned tool status and its Download/Retry go there. Offline there is
     // nothing to report, so the card shows no download line.
-    pinnedToolStatus: async (args: { provider: string }, pin?: RuntimePinArg) => {
+    pinnedToolStatus: async (args: { provider: string; open?: boolean }, pin?: RuntimePinArg) => {
       assertWebRuntimePinRoutable("ai.pinnedToolStatus", pin, infra);
       return await call<PinnedProviderToolStatus | null>("ai.pinnedToolStatus", args, null);
     },

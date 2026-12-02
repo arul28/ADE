@@ -222,6 +222,38 @@ export function productAnalyticsScreenForPathname(pathname: string): string {
   return root?.slice(1) ?? "other";
 }
 
+/**
+ * Routes App.tsx serves without a project (machine-level, account, the
+ * standalone settings, an outside file). Every other route shows the welcome
+ * page (Home) while no project is open.
+ */
+function routeServedWithoutProject(pathname: string, search: string): boolean {
+  if (pathname === "/chats" || pathname.startsWith("/chats/")) return true;
+  if (pathname === "/account" || pathname.startsWith("/account/")) return true;
+  if (pathname === "/shared" || pathname === "/settings") return true;
+  if (isBrowserTabRoute(pathname) || isMusicTabRoute(pathname)) return true;
+  return pathname === "/files" && new URLSearchParams(search).has("externalPath");
+}
+
+/**
+ * The screen the window shows, for `ade_screen_viewed`. With no project open
+ * the welcome page (Home) sits on whatever project route the window was on,
+ * so it is recorded as `hub` instead of that route. Until the project store
+ * hydrates nothing is recorded (`other` is not a key screen), so a launch
+ * does not log a Home view on its way to the restored project.
+ */
+function productAnalyticsScreenForShell(args: {
+  pathname: string;
+  search: string;
+  projectHydrated: boolean;
+  hasProject: boolean;
+}): string {
+  if (args.hasProject || routeServedWithoutProject(args.pathname, args.search)) {
+    return productAnalyticsScreenForPathname(args.pathname);
+  }
+  return args.projectHydrated ? "hub" : "other";
+}
+
 function shouldLoadShellGithubStatus(pathname: string, isRemoteProject: boolean): boolean {
   if (!isRemoteProject) return true;
   return pathname === "/prs"
@@ -321,6 +353,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const keybindings = useAppStore((s) => s.keybindings);
   const lanes = useAppStore((s) => s.lanes);
   const project = useAppStore((s) => s.project);
+  const projectHydrated = useAppStore((s) => s.projectHydrated);
   const projectBinding = useAppStore((s) => s.projectBinding);
   // The tab's copy: the shell's AI status reads its machine, so its chat
   // events say when to read again.
@@ -435,7 +468,12 @@ ${githubReaderPin.key}`;
     location.pathname === "/account" || location.pathname.startsWith("/account/");
   const isLanesRoute = location.pathname.startsWith("/lanes");
   const isWorkRoute = location.pathname === "/work" || location.pathname.startsWith("/work/");
-  const productAnalyticsScreen = productAnalyticsScreenForPathname(location.pathname);
+  const productAnalyticsScreen = productAnalyticsScreenForShell({
+    pathname: location.pathname,
+    search: location.search,
+    projectHydrated,
+    hasProject: Boolean(project) && !showWelcome,
+  });
   useProductAnalyticsLifecycle({
     projectRoot: currentProjectRoot,
     screen: productAnalyticsScreen,

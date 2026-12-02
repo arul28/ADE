@@ -4,10 +4,11 @@
  * unknown, each with the deeplink that opens its Settings page to sign in.
  *
  * Read from `ai.getStatus`, the status Settings shows. That read never starts
- * an agent, a provider CLI, an SDK process or a login: it reads saved logins
- * from disk, and its cache serves repeat reads. A provider whose login ADE
- * cannot read without a process (an OS keychain that did not answer) is
- * "unknown", never guessed.
+ * an agent, an SDK process or a login: it reads saved logins from disk, and
+ * its cache serves repeat reads. A saved login nothing can renew past its
+ * expiry is not a sign-in. A provider whose login ADE cannot read without a
+ * process (an OS keychain that did not answer, Droid's encrypted login until
+ * `droid doctor` answers in the background) is "unknown", never guessed.
  */
 import { CHAT_PROVIDER_IDS } from "../../desktop/src/shared/types/chat";
 import { buildDeeplink } from "../../desktop/src/shared/deeplinks";

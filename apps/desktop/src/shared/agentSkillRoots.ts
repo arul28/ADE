@@ -175,6 +175,42 @@ export function canonicalBundledAgentSkillName(name: string): string {
   return LEGACY_BUNDLED_AGENT_SKILL_ALIASES[bare] ?? bare;
 }
 
+/** The bundled skill `name` names under any spelling {@link canonicalBundledAgentSkillName} takes, or null. */
+export function bundledAgentSkillNamed(name: string): BundledAgentSkillName | null {
+  const canonical = canonicalBundledAgentSkillName(name);
+  return bundledAgentSkillNameSet.has(canonical) ? canonical as BundledAgentSkillName : null;
+}
+
+/**
+ * One row per bundled skill in a `/` menu or skill list. A bundled skill
+ * reaches a listing several ways at once: by folder from each bundled root
+ * (`/daex-browser`), from Claude's plugin (`/daex:daex-browser`), and under
+ * its old name from a root or plugin an older build left behind
+ * (`/ade-browser`, `/ade:ade-browser`). Each still runs the skill, so the
+ * menu showed it two or three times. The row kept is the one a person types:
+ * the bare DAEX name, else the plugin form, else the first old spelling.
+ * Every other row is kept as it is, in order.
+ */
+export function dedupeBundledAgentSkillRows<T extends { name: string }>(rows: readonly T[]): T[] {
+  const rank = (name: string, skill: string): number => {
+    const bare = name.trim().replace(/^[/$]+/, "").toLowerCase();
+    if (bare === skill) return 0;
+    if (bare === `${BUNDLED_AGENT_SKILL_PLUGIN}:${skill}`) return 1;
+    return 2;
+  };
+  const best = new Map<string, { index: number; rank: number }>();
+  rows.forEach((row, index) => {
+    const skill = bundledAgentSkillNamed(row.name);
+    if (!skill) return;
+    const candidate = rank(row.name, skill);
+    const current = best.get(skill);
+    if (!current || candidate < current.rank) best.set(skill, { index, rank: candidate });
+  });
+  if (!best.size) return [...rows];
+  const kept = new Set([...best.values()].map((entry) => entry.index));
+  return rows.filter((row, index) => kept.has(index) || !bundledAgentSkillNamed(row.name));
+}
+
 /** True when `name` (any spelling {@link canonicalBundledAgentSkillName} takes) is one of these skills. */
 export function isAgentSkillNamed(name: string, skills: readonly string[]): boolean {
   const canonical = canonicalBundledAgentSkillName(name);

@@ -102,6 +102,8 @@ export type AndroidEmulatorService = AndroidEmulatorServiceApi & {
   streamRelaySource: AppleStreamOwningService;
   /** The machine's remote viewer cap in kbit/s: the relay's ceiling for pacing. */
   streamRemoteBitrateKbpsCap: () => number;
+  /** The chats holding an emulator's device lease now (`device/deviceLease.ts`). */
+  deviceLeaseHoldingChats: () => Array<{ chat: string; acquiredAt: string; target: string | null }>;
 };
 
 /** How old a cached "not usable" acceleration answer may be for an emulator step. */
@@ -241,15 +243,18 @@ export function createAndroidEmulatorService(deps: AndroidEmulatorServiceDeps): 
   /** The SDK with adb and the emulator, or the refusal that says what is missing. */
   const requireSdk = async (needs: { emulator: boolean }): Promise<ReadyAndroidSdk> => {
     if (unsupportedReason !== null) throw new AndroidEmulatorFailure("ANDROID_SDK_NOT_FOUND", unsupportedReason);
-    // A Linux cloud computer (never KVM); a DAEX Cloud Mac reads its own acceleration like any Mac.
+    // A Linux cloud computer: a full one has KVM, a standard one has none and
+    // can't be given it. A DAEX Cloud Mac reads its own acceleration like any Mac.
     const onCloud = Boolean(process.env.ADE_CLOUD_INSTANCE_ID?.trim()) && !isAdeCloudMac();
     // A "no acceleration" answer stays cached for minutes; an emulator step reads one older
     // than 30 s again (one check, shared by steps at the same time), so a fixed /dev/kvm works
-    // now. A cloud computer never has KVM: no recheck.
+    // now. Not on a cloud computer: its KVM (a full computer's) or its lack (a
+    // standard one's) never changes while it runs, so no recheck.
     const sdk = await readSdk(needs.emulator && !onCloud ? { recheckUnusableAccelAfterMs: ACCEL_RECHECK_MS } : {});
     const ready = requireAndroidSdkTools(sdk, platform, needs);
-    // a cloud box never has KVM. Refuse its first emulator step (making a
-    // device, or a start) with what a VM costs, not "turn on KVM".
+    // A cloud computer without usable KVM (a standard one) can't be given it:
+    // refuse its first emulator step (making a device, or a start) with what a
+    // full computer costs, not "turn on KVM".
     if (needs.emulator && !ready.sdk.acceleration.usable && onCloud) {
       throw new AndroidEmulatorFailure(
         "ANDROID_NO_ACCELERATION",
@@ -779,6 +784,7 @@ export function createAndroidEmulatorService(deps: AndroidEmulatorServiceDeps): 
   const service: AndroidEmulatorService = {
     streamRelaySource: laneStreams.relaySource,
     streamRemoteBitrateKbpsCap: laneStreams.remoteBitrateKbpsCap,
+    deviceLeaseHoldingChats: agent.leaseHoldingChats,
 
     getSdkSetupPlan: setup.getSdkSetupPlan,
     installSdk: setup.installSdk,

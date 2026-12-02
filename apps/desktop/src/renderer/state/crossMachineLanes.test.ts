@@ -16,8 +16,8 @@ import { detectPushDivergence } from "../../shared/laneDivergence";
 import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
 import { AppStoreProvider, createProjectAppStore, useAppStore } from "./appStore";
 import { buildAllMachineLanes, buildForeignSessionLanes, createLaneMachineRouter } from "./laneMachineRouting";
-import { rowShowsConnected } from "./cloudRestingRows";
-import { noteCloudLaneMachines } from "./adeCloudLaneIndex";
+import { machineCloudComputerAwake, machineIsCloudResting, rowShowsConnected } from "./cloudRestingRows";
+import { noteCloudLaneMachines, type AdeCloudLaneComputer } from "./adeCloudLaneIndex";
 import { refreshCloudSavedChats } from "./cloudSavedChatsSync";
 import { useCloudMachines } from "../components/remoteTargets/useCloudMachines";
 import {
@@ -3045,5 +3045,33 @@ describe("a chat after its ADE Cloud computer moved", () => {
     expect(holders.map((row) => (row.binding?.kind === "remote" ? row.binding.targetId : null))).toEqual([owner]);
     expect(holders[0]!.sessions.find((session) => session.id === "chat-1")!.cloudSavedCopy === true).toBe(savedCopy);
     expect(rowShowsConnected(holders[0]!)).toBe(looksConnected);
+  });
+});
+
+describe("machineCloudComputerAwake", () => {
+  // A cloud computer this window is not connected to: the resting rule holds
+  // for the lists, and the pane asks the account whether it is on.
+  const entry = { machineId: "cloud-saved:machine-key-1", online: false, sessions: [], computerGone: false, binding: null };
+  const computer = (state: AdeCloudLaneComputer["state"]) => ({
+    instanceId: "instance-1",
+    machineKey: "machine-key-1",
+    laneId: "lane-1",
+    state,
+  }) as unknown as AdeCloudLaneComputer;
+
+  it.each([
+    ["running", true],
+    ["starting", true],
+    ["asleep", false],
+    ["stopped", false],
+    ["error", false],
+  ] as const)("a computer the account reads %s: awake %s", (state, awake) => {
+    expect(machineIsCloudResting(entry, [computer(state)])).toBe(true);
+    expect(machineCloudComputerAwake(entry, [computer(state)])).toBe(awake);
+  });
+
+  it("is never awake once deleted, or when the account does not know the computer", () => {
+    expect(machineCloudComputerAwake({ ...entry, computerGone: true }, [computer("running")])).toBe(false);
+    expect(machineCloudComputerAwake({ ...entry, machineId: "cloud-saved:other-key" }, [computer("running")])).toBe(false);
   });
 });

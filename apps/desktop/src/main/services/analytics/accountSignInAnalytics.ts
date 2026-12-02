@@ -2,7 +2,7 @@ import type { ProductAnalyticsCapture } from "../../../shared/types/productAnaly
 
 export type AccountSignInSource = "browser" | "device_code";
 
-type SignInOutcome = "started" | "completed" | "failed" | "cancelled";
+type SignInOutcome = "started" | "completed" | "failed" | "cancelled" | "abandoned";
 
 type Attempt = {
   source: AccountSignInSource;
@@ -21,6 +21,9 @@ const MAX_TRACKED_SESSIONS = 32;
  * of its own: `feature: "account_sign_in"`, `action: "sign_in"`, `outcome`
  * `started`, then exactly one of `completed`, `failed` (with a coarse
  * `error_kind`) or `cancelled`, and `source` `browser` or `device_code`.
+ * `abandoned` is the end of an attempt the app quit in the middle of (closed
+ * while the browser was still open): `pending` keeps a marker on disk while an
+ * attempt is open, and the next launch reports `abandoned` for one it finds.
  *
  * Fired once per attempt, never per poll: a poll only counts when it is the
  * one that ends its session. It runs while the person is still anonymous; the
@@ -36,6 +39,14 @@ type AccountSignInAnalyticsOptions = {
   surface: ProductAnalyticsCapture["surface"];
   /** Told when a capture throws; sign-in carries on regardless. */
   onCaptureError?: (error: unknown) => void;
+  /**
+   * Remembers across launches that an attempt started and has not ended. Only
+   * the desktop passes it: `ade login` ends with its process.
+   */
+  pending?: {
+    save: (source: AccountSignInSource) => void;
+    clear: () => void;
+  };
 };
 
 /** One attempt per sign-in session: the desktop's browser and device flows. */
@@ -73,6 +84,15 @@ function createTracker(options: AccountSignInAnalyticsOptions, oneAttempt: boole
     }
   };
 
+  const runPending = (write: () => void): void => {
+    try {
+      write();
+    } catch (error) {
+      // The marker is a convenience for the funnel; sign-in carries on.
+      options.onCaptureError?.(error);
+    }
+  };
+
   const remember = (sessionId: string, attempt: Attempt, source: AccountSignInSource): void => {
     attempt.open.set(sessionId, source);
     sessions.set(sessionId, attempt);
@@ -88,6 +108,7 @@ function createTracker(options: AccountSignInAnalyticsOptions, oneAttempt: boole
     if (attempt.ended) return;
     attempt.ended = true;
     record(outcome, source, outcome === "failed" ? attempt.errorKind ?? "other" : null);
+    runPending(() => options.pending?.clear());
   };
 
   /** One session of `attempt` is over; the attempt ends with its last one. */
@@ -104,10 +125,17 @@ function createTracker(options: AccountSignInAnalyticsOptions, oneAttempt: boole
     const attempt: Attempt = { source, open: new Map(), ended: false, cancelled: false, errorKind: null };
     current = attempt;
     record("started", source);
+    runPending(() => options.pending?.save(source));
     return attempt;
   };
 
   return {
+    /** An attempt a previous launch started and never ended: the app quit while it waited. */
+    abandonedLastLaunch(source: AccountSignInSource): void {
+      record("abandoned", source);
+      runPending(() => options.pending?.clear());
+    },
+
     /** A sign-in session started; `sessionId` is what later polls name. */
     started(source: AccountSignInSource, sessionId: string | null | undefined): void {
       const attempt = openAttempt(source);

@@ -448,7 +448,7 @@ function ServerRow({
         </span>
         {signIn ? (
           <span className="kit-tag" data-tone={signIn.state === "valid" ? "ok" : "warn"} data-mcp-sign-in-state={signIn.state}>
-            {signIn.state === "valid" ? "Signed in" : signIn.state === "expired" ? "Sign-in ran out" : "Needs sign-in"}
+            {signIn.state === "valid" ? "Signed in" : signIn.state === "expired" ? "Sign-in ran out" : "Sign in required"}
           </span>
         ) : null}
         <span className="ade-mcp-head-end">
@@ -605,8 +605,8 @@ function SignInNote({
       <div className="ade-modern-note-body">
         <span>
           {signIn?.state === "expired"
-            ? `Your sign-in to ${name} ran out. Agents can't use its tools until you sign in again.`
-            : `${name} asks you to sign in before agents can use its tools. Sign in once here and every ${BRAND.NAME} agent gets it, on every computer.`}
+            ? `Your sign-in to ${name} ran out, so it is held back from agents until you sign in again.`
+            : `Sign in required — ${name} is held back from agents until you sign in. Sign in once here and every ${BRAND.NAME} agent gets it, on every computer.`}
         </span>
         <div className="ade-mcp-secret">
           <button type="button" className="ade-modern-btn" data-tone="primary" disabled={disabled} onClick={onSignIn}>
@@ -669,7 +669,7 @@ function MissingSecret({
  * is the one row here that `REGISTRY_MCP_PROVIDER_IDS` does not drive, so it changes
  * only when someone edits it.
  */
-const NOT_SERVED_YET = "Grok, Qwen, Devin, and personal chats";
+const NOT_SERVED_YET = "Devin Cloud chats and personal chats";
 
 /**
  * Which agents the registry reaches.

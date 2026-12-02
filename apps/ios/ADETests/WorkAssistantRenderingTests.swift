@@ -543,35 +543,23 @@ final class WorkChatActiveSendCapabilityTests: XCTestCase {
 
   }
 
-  /// A Cursor CLOUD run refuses every inline steer, so the mobile capability
-  /// must withhold that mode exactly as the desktop pane withholds its handler.
-  /// Otherwise the primary button names an action the host will not perform.
-  func testCursorCloudWithholdsInlineFromTheSendCapability() {
+  /// A Cursor CLOUD run steers too (SDK 1.5.2 `steerRun`; an account without
+  /// cloud steering stages the message and says so), so the phone offers the
+  /// same modes as for a local Cursor run, as the desktop pane does.
+  func testCursorCloudOffersTheSameSendModesAsLocal() {
     let local = workChatActiveSendCapability(provider: "cursor", liveRedirectOnly: false, hostSupportsOpenCodeSteer: true)
     XCTAssertEqual(local.modes, [.inline, .queue, .interrupt])
     XCTAssertEqual(local.defaultMode, .inline)
 
     let cloud = workChatActiveSendCapability(provider: "cursor", liveRedirectOnly: false, runsInCloud: true, hostSupportsOpenCodeSteer: true)
-    XCTAssertEqual(cloud.modes, [.queue, .interrupt])
-    // The primary button now names what the host will actually do.
-    XCTAssertEqual(cloud.defaultMode, .queue)
-    // Interrupt works on cloud and must survive the withholding.
-    XCTAssertTrue(cloud.modes.contains(.interrupt))
+    XCTAssertEqual(cloud.modes, local.modes)
+    XCTAssertEqual(cloud.defaultMode, .inline)
     XCTAssertTrue(cloud.interruptContinues)
 
-    // Only Cursor is affected — the rule is about `Run.steer`, not about cloud.
-    XCTAssertEqual(
-      workChatActiveSendCapability(provider: "claude", liveRedirectOnly: false, runsInCloud: true, hostSupportsOpenCodeSteer: true).modes,
-      [.inline, .queue, .interrupt]
-    )
-  }
-
-  /// On the CTO surface queue is filtered out, so a cloud Cursor thread is left
-  /// with interrupt alone rather than an empty menu.
-  func testCursorCloudCtoSurfaceFallsBackToInterrupt() {
+    // On the CTO surface queue is filtered out, leaving inline and interrupt.
     let cloudCto = workChatActiveSendCapability(provider: "cursor", liveRedirectOnly: true, runsInCloud: true, hostSupportsOpenCodeSteer: true)
-    XCTAssertEqual(cloudCto.modes, [.interrupt])
-    XCTAssertEqual(cloudCto.defaultMode, .interrupt)
+    XCTAssertEqual(cloudCto.modes, [.inline, .interrupt])
+    XCTAssertEqual(cloudCto.defaultMode, .inline)
   }
 
   /// The composer hides the picker for a single-mode provider, so the CTO on

@@ -320,12 +320,15 @@ export function ChatUserMinimap({
                 // the card would chase the pointer and reselect messages.
                 onMouseMove={(event) => event.stopPropagation()}
               >
-                <span className="block rounded-xl border border-fg/[0.08] bg-[color:rgb(12,12,16)]/95 p-3 text-left font-sans shadow-xl shadow-black/25 backdrop-blur-md">
+                <span className="block rounded-xl border border-(color:--work-popover-border) bg-(color:--work-popover-bg) p-3 text-left font-sans shadow-xl shadow-black/25 backdrop-blur-md">
                   {previewOutcomeLabel ? (
                     <span
                       className={cn(
                         "mb-1 block text-[10px] font-semibold uppercase tracking-wide",
-                        previewEntry.turnOutcome === "failed" ? "text-red-400/90" : "text-amber-400/90",
+                        // Pale shades: light themes remap them to deep ones
+                        // (theming.md, Status tints). No opacity, so 10px text
+                        // clears 4.5:1 on a light popover.
+                        previewEntry.turnOutcome === "failed" ? "text-red-300" : "text-amber-200",
                       )}
                     >
                       {previewOutcomeLabel}

@@ -55,8 +55,8 @@ const per = (unit: CloudRateUnit) => (unit === "hour" ? "an hour" : "a minute");
 const shortPer = (unit: CloudRateUnit) => (unit === "hour" ? "/h" : "/min");
 
 /**
- * A rate's shown number of credits, exact ("8", "2.5"): never rounded down
- * like a balance (`words.num`), so a rate never reads lower than it is.
+ * A rate's shown number of credits ("8", "2.5"), rounded to the nearest
+ * hundredth: not floored like a balance (`words.num`).
  */
 export function cloudRateNumber(milli: number, words: CloudUnitWords): string {
   return words.count(Math.max(0, milli) / 1000).split(" ")[0]!;
@@ -173,6 +173,8 @@ function windowWords(minutes: number): string | null {
 
 /** Why a computer has the ad price while ads read off here: an ad time that began earlier has not ended. */
 export const CLOUD_AD_TIME_HOLDS_LINE = "This computer keeps the price with ads until its current ad time ends.";
+/** `CLOUD_AD_TIME_HOLDS_LINE` for the cloud iPhone. */
+export const CLOUD_PHONE_AD_TIME_HOLDS_LINE = "The phone keeps the price with ads until its current ad time ends.";
 
 /**
  * Why a computer's price is not the one the switch suggests, in one line: why
@@ -260,7 +262,7 @@ export const CLOUD_ADS_WORDS = {
   confirmTitle: "Turn on ads?",
   howItWorks: "How it works",
   fineLine: `One ad under a finished reply. You can turn ads off any time in Settings › ${BRAND.CLOUD_NAME}.`,
-  whereShown: `Ads show under replies in chats that use ${BRAND.CLOUD_NAME}. CLI sessions, automations and work an outside agent starts always use the full price.`,
+  whereShown: `Ads show under replies in chats that use ${BRAND.CLOUD_NAME}. Starting or waking a computer yourself counts as use, so it gets the price with ads from its first minute. CLI sessions, automations and work an outside agent starts always use the full price.`,
   /** What Gravity gets: the same facts as the consent copy before Pricing v3 (`SponsoredReplySlot`). */
   sends: `To pick an ad, ${BRAND.NAME} sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older.`,
   openAsChat: "Open as a chat",
@@ -334,6 +336,26 @@ export function cloudHoursBothText(leftMilli: number, pair: CloudRatePair, view:
 }
 
 /**
+ * `cloudFullPriceReasonLine` for the iPhone. The phone has the price with ads
+ * only while a message or a finished reply in the chat that drives it is
+ * recent (the server's proof for the phone), so "not in use" says what brings
+ * that price back, not "no chat in use": a chat can drive the phone all
+ * through a long turn and still bring no proof.
+ */
+export function cloudPhoneFullPriceReasonLine(
+  price: Pick<CloudPrice, "now" | "reason"> & Partial<Pick<CloudPrice, "rateMilli" | "otherRateMilli">>,
+  view: CloudAdsView | null,
+): string | null {
+  const line = cloudFullPriceReasonLine(price, view);
+  // Ads off, yet the ad price: the phone's own words, not "This computer".
+  if (line === CLOUD_AD_TIME_HOLDS_LINE) return CLOUD_PHONE_AD_TIME_HOLDS_LINE;
+  if (!line || price.reason !== "not_in_use" || !view) return line;
+  // Says what brings the price with ads back, never a claim about the past:
+  // a message sent before this chat took the phone brought no proof for it.
+  return "Full price until the next message or reply in its chat";
+}
+
+/**
  * The cloud iPhone's price under Pricing v3: while a phone runs, what it costs
  * now (`pricing.phone`) and the full-price reason; otherwise the catalog's two
  * prices a minute. Null without Pricing v3 (today's words stay).
@@ -347,8 +369,60 @@ export function cloudPhonePriceWords(
   if (!pricing) return null;
   const view = cloudAdsViewOf(account);
   const now = live ? pricing.phone : null;
-  if (now) return { text: cloudPriceNowText(now, view, words, "minute"), reason: cloudFullPriceReasonLine(now, view) };
+  if (now) return { text: cloudPriceNowText(now, view, words, "minute"), reason: cloudPhoneFullPriceReasonLine(now, view) };
   const phone = account?.catalog?.phone;
   if (!phone) return null;
   return { text: cloudRateText({ fullMilli: phone.milliPerMinute, adMilli: phone.adMilliPerMinute }, view, words, "minute"), reason: null };
+}
+
+/* ── A lane computer's menu: the price now and one sentence why ───────────
+   Kept apart from the words above: the chat header's computer menu reads
+   only these two. */
+
+/** "4 credits a minute", "8 credits an hour", "Free": only the price paid now. */
+export function cloudPriceNowRate(price: Pick<CloudPrice, "rateMilli">, words: CloudUnitWords, unit: CloudRateUnit = "hour"): string {
+  return price.rateMilli <= 0 ? "Free" : creditsPer(price.rateMilli, words, unit);
+}
+
+/**
+ * Why a computer has the price it has now, in one sentence, from the
+ * server's fields only (`now`, `reason`, `adUntil`). The price with ads says
+ * until when; the full price says the server's reason, ads off included.
+ * Null where there are no ads (nothing about ads shows there) or one price.
+ * `timeText` words a time ("3:40 PM"); the caller picks the clock.
+ * `chat`: the menu sits in a chat, so with ads on, a computer at the full
+ * price for want of use says the next message brings the price with ads, in
+ * its unit. Without it (a CLI session) the sentence says no chat used it.
+ */
+export function cloudPriceWhyLine(
+  price: Pick<CloudPrice, "now" | "reason" | "adUntil" | "rateMilli" | "otherRateMilli">,
+  view: CloudAdsView | null,
+  timeText: (ms: number) => string,
+  chat: { words: CloudUnitWords; unit: CloudRateUnit } | null = null,
+): string | null {
+  if (!view || !view.available) return null;
+  if (price.rateMilli === price.otherRateMilli) return null;
+  if (price.now === "ad") {
+    const until = price.adUntil != null && Number.isFinite(price.adUntil) ? timeText(price.adUntil) : null;
+    if (!view.on) return until ? `Price with ads until ${until}.` : CLOUD_AD_TIME_HOLDS_LINE;
+    return until ? `Price with ads until ${until}, or later while you keep chatting.` : "Price with ads.";
+  }
+  switch (price.reason as CloudFullPriceReason | null) {
+    case "ads_off":
+      return "Full price: ads are off in Settings.";
+    case "no_ads_here":
+      return null;
+    case "not_in_use": {
+      if (chat && view.on) {
+        const adRate = price.otherRateMilli <= 0 ? "free" : cloudPriceNowRate({ rateMilli: price.otherRateMilli }, chat.words, chat.unit);
+        return `Full price until your next message. Then ${adRate} with ads.`;
+      }
+      const span = windowWords(view.windowMinutes);
+      return span ? `Full price: no chat used it ${span}.` : "Full price: no chat used it lately.";
+    }
+    default: {
+      const line = cloudFullPriceReasonLine({ ...price, now: "full" }, { ...view, on: true });
+      return line ? `${line}.` : "Full price.";
+    }
+  }
 }

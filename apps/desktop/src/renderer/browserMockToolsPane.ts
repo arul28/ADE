@@ -76,7 +76,10 @@ export function applyBrowserMockToolsPane(
   for (const row of deps.sessions) {
     if (!isChatRow(row)) continue;
     row.remoteWork = live ? [studioUse] : leftover ? [buildBoxUse] : [];
-    row.remoteWorkActiveMachineKeys = live ? [STUDIO.machineKey] : [];
+    // The turn drives the simulator on Studio Mac (`sessionToolUseRecord.ts`).
+    row.toolUse = live
+      ? [{ tool: "ios-simulator", machineKey: STUDIO.machineKey, machineName: STUDIO.name, machinePlatform: "darwin", since: studioUse.lastStartedAt, lastUsedAt: new Date().toISOString(), held: false }]
+      : [];
     // `live` has a side chat too: eleven tiles, the last one on a row of its own.
     if (live) row.sideChatSessionId = `${row.id}-side`;
     if (live) {

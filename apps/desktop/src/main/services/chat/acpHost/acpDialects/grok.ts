@@ -83,7 +83,11 @@ import {
   capability,
   capabilityAbsent,
   defineAcpDialect,
+  type AcpBackgroundReportTurn,
   type AcpExtensionNotificationReader,
+  type AcpRewind,
+  type AcpStopAllBackground,
+  type AcpSubagentStop,
   type AcpSpawnContext,
   type AcpSpawnPlan,
 } from "../acpHostTypes";
@@ -105,9 +109,11 @@ import {
   GROK_MODELS_UPDATE_METHOD,
   GROK_SESSION_NOTIFICATION_METHOD,
   GROK_SESSION_UPDATE_METHOD,
+  GROK_TASK_BACKGROUNDED_METHOD,
   readGrokModelsUpdate,
   readGrokPromptUsage,
   readGrokSessionNotification,
+  readGrokTaskBackgroundedNotification,
 } from "./grokTelemetry";
 import { grokSupervisionEnv } from "../../../../../shared/grokSupervision";
 import { GROK_NO_AUTO_UPDATE_ARG, pinnedToolSelfUpdateEnv } from "../../../../../shared/pinnedToolSpawnEnv";
@@ -122,6 +128,7 @@ const GROK_EXTENSION_NOTIFICATIONS: Record<string, AcpExtensionNotificationReade
   ...extensionMethodVariants(GROK_SESSION_NOTIFICATION_METHOD, readGrokSessionNotification),
   ...extensionMethodVariants(GROK_SESSION_UPDATE_METHOD, readGrokSessionNotification),
   ...extensionMethodVariants(GROK_MODELS_UPDATE_METHOD, readGrokModelsUpdate),
+  ...extensionMethodVariants(GROK_TASK_BACKGROUNDED_METHOD, readGrokTaskBackgroundedNotification),
 };
 
 /**
@@ -132,12 +139,14 @@ const GROK_EXTENSION_NOTIFICATIONS: Record<string, AcpExtensionNotificationReade
  * because Grok evaluates mode flags AFTER the rules it merged from the user's
  * Claude settings — which is why `grokSupervisionEnv` rides alongside it.
  * `--no-plan` already disables Grok's native plan mode, so ADE's plan posture
- * maps onto `default` rather than Grok's hanging `plan` value.
+ * maps onto `default` rather than Grok's hanging `plan` value. Full access
+ * also passes `--sandbox off` (1.0.92): the flag outranks `GROK_SANDBOX` and
+ * the user's config, so no sandbox profile confines a Full access chat.
  */
 export function grokPermissionModeFlags(permissionMode: string | null | undefined): string[] {
   switch (permissionMode) {
     case "yolo":
-      return ["--permission-mode", "bypassPermissions"];
+      return ["--permission-mode", "bypassPermissions", "--sandbox", "off"];
     case "auto":
       return ["--permission-mode", "auto"];
     case "auto-edit":
@@ -146,6 +155,192 @@ export function grokPermissionModeFlags(permissionMode: string | null | undefine
       return ["--permission-mode", "default"];
   }
 }
+
+const grokRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const grokNumber = (...values: unknown[]): number | null => {
+  for (const value of values) if (typeof value === "number" && Number.isFinite(value)) return value;
+  return null;
+};
+const grokString = (...values: unknown[]): string | null => {
+  for (const value of values) if (typeof value === "string" && value.trim()) return value.trim();
+  return null;
+};
+
+/**
+ * Stop one background task: `_x.ai/task/kill { sessionId, taskId }` (1.0.92;
+ * the bare `x.ai/` spelling is -32601). Probed 2026-11-29 on a fresh session
+ * with an unknown id: `{ result: { taskId, outcome: "not_found" } }`; the
+ * binary's outcome words are `killed`, `already_exited` and `not_found`. The
+ * id is the `task_id` of Grok's `task_backgrounded` (`grokTelemetry.ts`). An
+ * answer in another shape is a refusal that says so, never a claimed stop.
+ */
+const grokTaskKillOutcome = (result: unknown): string | null => {
+  const outer = grokRecord(result);
+  return grokString(grokRecord(outer?.result)?.outcome, outer?.outcome);
+};
+
+export const grokBackgroundTaskStop: AcpSubagentStop = {
+  method: "_x.ai/task/kill",
+  params: ({ sessionId, subagentId }) => ({ sessionId, taskId: subagentId }),
+  refusal: (result) => {
+    const outcome = grokTaskKillOutcome(result);
+    if (outcome === "killed") return null;
+    if (outcome === "already_exited") return "That command already finished.";
+    if (outcome === "not_found") return "Grok has no running background task with that id.";
+    return outcome
+      ? `Grok did not stop the task (${outcome}).`
+      : "Grok answered the stop in an unknown shape, so the task may still be running.";
+  },
+};
+
+/**
+ * Stop every command Grok moved to the background: `_x.ai/task/kill` for each
+ * task this chat saw backgrounded (`task_backgrounded`) and not finished. Grok
+ * has no "list tasks" or "kill all" call over ACP, so a task it backgrounded
+ * before this runtime started is not reached. A task that already exited or is
+ * unknown has nothing left running, so it counts as stopped.
+ */
+export const grokStopAllBackground: AcpStopAllBackground = async ({ sessionId, trackedTaskIds, request, stopping }) => {
+  stopping?.(trackedTaskIds);
+  const stopped: string[] = [];
+  const failed: Array<{ taskId: string; reason: string }> = [];
+  await Promise.all(trackedTaskIds.map(async (taskId) => {
+    try {
+      const result = await request(
+        grokBackgroundTaskStop.method,
+        grokBackgroundTaskStop.params({ sessionId, subagentId: taskId, found: null }),
+      );
+      const outcome = grokTaskKillOutcome(result);
+      if (outcome === "killed" || outcome === "already_exited" || outcome === "not_found") stopped.push(taskId);
+      else failed.push({ taskId, reason: grokBackgroundTaskStop.refusal(result) ?? "not stopped" });
+    } catch (error) {
+      failed.push({ taskId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }));
+  return { stopped, failed };
+};
+
+/**
+ * Grok's turn of its own for a finished background task (auto-wake, on by
+ * default; `GROK_AUTO_WAKE` / `features.auto_wake` turns off every wake, so
+ * DAEX leaves it on). Captured on 1.0.92 over stdio (2026-11-30): a
+ * `_x.ai/task/kill` on an idle session is followed about 2 s later by
+ * `_x.ai/queue/changed { runningPromptId: "task-completed-<taskId>",
+ * runningKind: "prompt", runningText: "<system-reminder> Background task …
+ * killed by the user — do not restart it." }`, then `task_completed
+ * { will_wake: true, task_snapshot.explicitly_killed: true }`, and the model
+ * answers. The kill takes no parameter that spares the wake (unknown fields
+ * are ignored). A `session/cancel` sent on that `queue/changed` ended the turn
+ * before any model output (`turn_completed { stop_reason: "cancelled",
+ * elapsed_ms: 0 }`).
+ */
+const GROK_REPORT_PROMPT_PREFIX = "task-completed-";
+export const grokBackgroundReportTurn: AcpBackgroundReportTurn = {
+  methods: ["_x.ai/queue/changed", "x.ai/queue/changed"],
+  read: (_method, params) => {
+    const running = grokString(grokRecord(params)?.runningPromptId);
+    return running?.startsWith(GROK_REPORT_PROMPT_PREFIX)
+      ? running.slice(GROK_REPORT_PROMPT_PREFIX.length) || null
+      : null;
+  },
+};
+
+/** A Grok rewind time: RFC 3339 text or epoch seconds/milliseconds. */
+const grokTimeMs = (value: unknown): number | null => {
+  if (typeof value === "number" && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** The path of one changed or conflicting file in a Grok rewind answer. */
+const grokFilePaths = (...values: unknown[]): string[] => {
+  for (const value of values) {
+    if (!Array.isArray(value)) continue;
+    return value.flatMap((entry) => {
+      if (typeof entry === "string") return entry.trim() ? [entry.trim()] : [];
+      const file = grokRecord(entry);
+      const path = grokString(file?.path, file?.file, file?.filePath, file?.file_path);
+      return path ? [path] : [];
+    });
+  }
+  return [];
+};
+
+/**
+ * Grok's rewind on the stdio route (1.0.92; `initialize` `_meta.cancelRewind`),
+ * the same `/rewind` its own TUI runs. Shapes read from the 1.0.92 binary's
+ * serde tables (`xai-grok-shell/src/extensions/rewind.rs`):
+ *
+ * - `_x.ai/rewind/points { sessionId }` → `RewindPointsResponse
+ *   { rewind_points: [RewindPointInfo { prompt_index, created_at,
+ *   num_file_snapshots, has_file_changes, prompt_preview, messageId }] }`.
+ *   Snapshots are per file, so `num_file_snapshots` is the file count; Grok
+ *   reports no line counts.
+ * - `_x.ai/rewind/execute { sessionId, targetPromptIndex | targetResponseId,
+ *   messageId?, force? }`. `targetResponseId` is for chat/bridge sessions
+ *   only ("use targetPromptIndex for local"), so DAEX's local session sends
+ *   the prompt index. → `RewindResponse { success, targetPromptIndex,
+ *   revertedFiles, cleanFiles, conflicts: [{ path, conflict_type }], mode,
+ *   promptText, error }`. A conflict is a file Grok left alone.
+ *
+ * Captured live from 1.0.92 over stdio (2026-11-30, two prompts that each
+ * wrote a file): without `force` the execute answers `{ success: false,
+ * mode: "conversation_only", reverted_files: [], error: null }` and changes
+ * nothing; with `force: true` it answers `success: true` and cuts the
+ * conversation, but still `mode: "conversation_only"` with no reverted files,
+ * and the file stays as the later prompt left it. Grok's own docs say the
+ * same ("`/rewind` does not restore files on disk"). So the rewind is
+ * conversation only (`restoresFiles: false`): DAEX sends `force`, then
+ * restores the files itself from Git, as it does after a Codex rewind
+ * (`rewindAcpChat`, `planGitFileRewind`), and its confirm dialog lists them.
+ *
+ * Each field is read under its camelCase and snake_case names, since the
+ * binary carries both spellings.
+ */
+export const grokRewind: AcpRewind = {
+  restoresFiles: false,
+  listMethod: "_x.ai/rewind/points",
+  listParams: ({ sessionId }) => ({ sessionId }),
+  readPoints: (result) => {
+    const record = grokRecord(result);
+    const list = Array.isArray(result) ? result : record?.rewind_points ?? record?.rewindPoints ?? record?.points;
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((entry) => {
+      const point = grokRecord(entry);
+      if (!point) return [];
+      const promptIndex = grokNumber(point.prompt_index, point.promptIndex, point.targetPromptIndex);
+      if (promptIndex == null) return [];
+      const fileCount = grokNumber(point.num_file_snapshots, point.numFileSnapshots);
+      const hasFileChanges = point.has_file_changes ?? point.hasFileChanges;
+      return [{
+        ref: { targetPromptIndex: promptIndex },
+        startedAtMs: grokTimeMs(point.created_at ?? point.createdAt),
+        promptIndex,
+        filesChanged: fileCount ?? (hasFileChanges === false ? 0 : null),
+        insertions: null,
+        deletions: null,
+      }];
+    });
+  },
+  executeMethod: "_x.ai/rewind/execute",
+  executeParams: ({ sessionId, point }) => ({ sessionId, ...point.ref, force: true }),
+  readResult: (result) => {
+    const record = grokRecord(result);
+    const error = grokString(record?.error, record?.reason, record?.message);
+    const failed = grokFilePaths(record?.conflicts);
+    return {
+      restored: grokFilePaths(record?.revertedFiles, record?.reverted_files),
+      failed,
+      error: record?.success !== true || error
+        ? error ?? (failed.length
+          ? `Grok did not rewind: ${failed.length} file${failed.length === 1 ? "" : "s"} changed since then.`
+          : "Grok did not rewind the chat and gave no reason.")
+        : null,
+    };
+  },
+};
 
 /** Config option ids Grok 1.0.40 advertises at `session/new` and `session/resume`. */
 export const GROK_CONFIG_OPTION_IDS = ["model", "reasoning_effort"] as const;
@@ -197,6 +392,51 @@ export const grokDialect = defineAcpDialect({
 
   // A `session/cancel` REQUEST answers -32601. The notification form works.
   cancelStyle: "notification",
+  // Grok's TUI "interject" over its undocumented ACP extension. Not
+  // advertised at initialize; the shape `{ sessionId, text }` was read from
+  // 1.0.92's own param errors ("missing field `sessionId`", then "`text`").
+  // Grok delivers it at the running turn's next safe point. Tried once per
+  // message; any error stages the message, and "method not found" stops the
+  // tries for the session (`AcpSession.sendMidTurn`).
+  midTurnMessage: {
+    style: "ext",
+    method: "_x.ai/interject",
+    params: ({ sessionId, text }) => ({ sessionId, text }),
+    advertised: () => true,
+  },
+  // `_x.ai/subagent/cancel { sessionId, subagentId }` answers
+  // `{ subagentId, cancelled, outcome: { kind } }` (1.0.92, probed with an
+  // unknown id: `cancelled: false, outcome.kind: "not_found"`). The id is the
+  // `subagent_id` of the spawn update (`grokTelemetry.ts`). Grok has no
+  // request to message a subagent from the client (`_x.ai/subagent/message`
+  // is "method not found").
+  subagentStop: {
+    method: "_x.ai/subagent/cancel",
+    params: ({ sessionId, subagentId }) => ({ sessionId, subagentId }),
+    refusal: (result) => {
+      const record = result && typeof result === "object" ? result as Record<string, unknown> : null;
+      if (record?.cancelled === true) return null;
+      const outcome = record?.outcome && typeof record.outcome === "object" ? record.outcome as Record<string, unknown> : null;
+      const kind = typeof outcome?.kind === "string" ? outcome.kind : null;
+      if (kind === "not_found") return "Grok has no running subagent with that id.";
+      if (kind === "already_finished") return "That subagent already finished.";
+      return kind ? `Grok did not stop the subagent (${kind}).` : "Grok did not stop the subagent.";
+    },
+  },
+  backgroundTaskStop: grokBackgroundTaskStop,
+  stopAllBackground: grokStopAllBackground,
+  backgroundReportTurn: grokBackgroundReportTurn,
+  rewind: grokRewind,
+  // DAEX's bundled skills as a plugin for this session only. Grok 1.0.92's
+  // plugin guide: "`_meta.pluginDirs` (`session/new`, and `session/load` on
+  // the native shell route) | Session, that session only | Trusted
+  // automatically"; a plugin folder may carry `.claude-plugin/plugin.json`,
+  // whose `skills` path the bundled root sets to `./`. DAEX runs Grok as a
+  // `--no-leader` stdio agent, which is that native route.
+  nativeSkillDirs: {
+    mechanism: "grok-plugin-dirs",
+    meta: (dirs) => ({ pluginDirs: [...dirs] }),
+  },
   poolEnvKeys: ["GROK_HOME", "XAI_API_KEY"],
   oneProcessPerSession: false,
   // Grok corrupts binary assets when it proxies reads through the client text
@@ -247,7 +487,9 @@ export const grokDialect = defineAcpDialect({
   // Tool kinds from `_meta`, command output as text (`grokSessionUpdates.ts`).
   normalizeSessionUpdate: normalizeGrokSessionUpdate,
 
-  degradationNotes: ["Grok does not accept audio attachments."],
+  degradationNotes: [],
+  // Only on a send that carries an audio file: Grok takes no audio prompt.
+  audioAttachmentNote: "Grok does not accept audio attachments.",
   // Only grok-4.5 drops images (rule 11); 4.6 and newer see them, so the note
   // shows only on a chat that runs 4.5, from the first send on it.
   degradationNoteForModel: (modelToken) => (

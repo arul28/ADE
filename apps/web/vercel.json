@@ -59,6 +59,15 @@
       ]
     }
   ],
+  "redirects": [
+    { "source": "/docs/", "destination": "/docs/welcome", "permanent": false },
+    { "source": "/welcome", "destination": "/docs/welcome", "permanent": false },
+    { "source": "/quickstart", "destination": "/docs/quickstart", "permanent": false },
+    { "source": "/key-concepts", "destination": "/docs/key-concepts", "permanent": false },
+    { "source": "/changelog", "destination": "/docs/changelog", "permanent": false },
+    { "source": "/lanes/overview", "destination": "/docs/lanes/overview", "permanent": false },
+    { "source": "/sdk/overview", "destination": "/docs/sdk/overview", "permanent": false }
+  ],
   "rewrites": [
     {
       "source": "/_t/static/:path(.*)",
@@ -79,6 +88,10 @@
     {
       "source": "/docs/:match*",
       "destination": "https://ade-ac1c6011.mintlify.dev/docs/:match*"
+    },
+    {
+      "source": "/media/current/:match*",
+      "destination": "https://ade-ac1c6011.mintlify.dev/docs/media/current/:match*"
     },
     {
       "source": "/open",

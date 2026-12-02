@@ -36,11 +36,11 @@ describe("chat stop matrix", () => {
   it("offers a mode only when the provider can do it, and child-chat modes only with child chats", () => {
     expect(stopModeAvailable("claude", "stop_everything_and_children", 2)).toBe(true);
     expect(stopModeAvailable("claude", "stop_everything_and_children", 0)).toBe(false);
-    // Cursor cannot stop background work; Pi drops its queue on interrupt.
+    // Cursor cannot stop background work; a provider with no row keeps no queue.
     const cursor = providerStopModeSupport("cursor", "stop_and_background");
     expect(cursor.supported).toBe(false);
     expect(stopModeAvailable("cursor", "stop_and_clear_and_children", 1)).toBe(true);
-    expect(providerStopModeSupport("pi", "stop_only").supported).toBe(false);
+    expect(providerStopModeSupport("some-future-provider", "stop_only").supported).toBe(false);
     expect(stopModeAvailable("codex", "stop_and_clear_and_background", 0)).toBe(true);
   });
 

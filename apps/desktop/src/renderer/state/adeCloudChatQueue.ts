@@ -39,7 +39,7 @@ import type { CloudChatSendAnswer } from "../../shared/adeCloudMachine";
 import type { CloudTierId } from "../../shared/cloudTiers";
 import type { AgentChatSendArgs } from "../../shared/types/chat";
 import type { OpenProjectBinding } from "../../shared/types/core";
-import { noteQueuedChatPicksSent, peekQueuedChatPicks, savedChatLocation, savedChatLocationForSession, type SavedChatQueueTarget } from "./cloudSavedChats";
+import { noteQueuedChatPicksSent, pickedChatProvider, queuedSendSettings, savedChatLocation, savedChatLocationForSession, type SavedChatQueueTarget } from "./cloudSavedChats";
 import { BRAND } from "../../shared/brand";
 import { cloudMachineWakeSettled, refreshCloudMachines } from "../components/remoteTargets/useCloudMachines";
 import { useDocumentVisible } from "../lib/useDocumentVisible";
@@ -292,15 +292,19 @@ export const sendThroughAdeCloudQueue: SavedChatQueueSend = async (location, arg
   // Longer than the queue takes: the direct send carries it.
   if (text.length > CLOUD_CHAT_MESSAGE_MAX_CHARS) return "unsupported";
   const messageId = args.clientSendId && /^[A-Za-z0-9_-]{1,64}$/.test(args.clientSendId) ? args.clientSendId : newClientSendId();
-  const provider = location.row.provider ?? null;
-  // Settings picked since the last send (`updateSession` kept them): the
-  // computer applies them before the message. They stay for a direct send
-  // until the queue took this one.
-  // A model goes only when the person picked one: the computer applies a sent
-  // model as a pick, and a gone computer's launch falls back to the saved model.
-  const { modelId: pickedModel, ...picks } = peekQueuedChatPicks(location.chatId) ?? {};
-  // "Compact first" is this message's own choice, not a pick: it rides with it.
-  const settings = typeof args.compactFirst === "boolean" ? { ...picks, compactFirst: args.compactFirst } : picks;
+  // The settings the composer shows (`shownChatPicks`: picks since the last
+  // send, and those earlier sends carried that the computer hasn't saved
+  // yet): the computer applies them before the message, the agent's controls
+  // among them, required when they change the chat's access level
+  // (`queuedSendSettings`). The new ones stay for a direct send until the
+  // queue took this one. A model goes only when the person picked one: the
+  // computer applies a sent model as a pick, and a gone computer's launch
+  // falls back to the saved model. "Compact first" is this message's own choice.
+  const pickedAtMs = Date.now();
+  const { modelId: pickedModel, settings, carried } = queuedSendSettings(location, null, args.compactFirst);
+  // A picked model names the agent it runs on: the message shows as that agent's, and a gone computer's
+  // launch starts the chat on it, not on the saved one.
+  const provider = pickedChatProvider(location.row, { modelId: pickedModel });
   const answer = await send({
     machineKey: location.machineKey,
     chatId: location.chatId,
@@ -308,11 +312,11 @@ export const sendThroughAdeCloudQueue: SavedChatQueueSend = async (location, arg
     text,
     provider,
     ...(pickedModel ? { modelId: pickedModel } : {}),
-    ...(Object.keys(settings).length > 0 ? { settings } : {}),
+    ...(settings ? { settings } : {}),
   });
   if (answer.state === "unsupported") return "unsupported";
   if (answer.state === "refused") throw new Error(answer.message);
-  noteQueuedChatPicksSent(location.chatId);
+  noteQueuedChatPicksSent(location.chatId, carried, pickedAtMs);
   noteAdeCloudQueuedSend({ machineKey: location.machineKey, chatId: location.chatId }, answer, { text, provider, modelId: pickedModel ?? location.row.model ?? null });
   return "sent";
 };

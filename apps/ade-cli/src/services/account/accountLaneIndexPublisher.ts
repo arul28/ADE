@@ -46,6 +46,8 @@ export type AccountLaneIndexPublisherDeps = {
 export type AccountLaneIndexPublisher = {
   /** A project's lanes or PRs changed (or it opened): publish 30 s from now. */
   note: (projectId: string, read: AccountLaneReader) => void;
+  /** Sends the whole set again even when it matches the last write (the server dropped it). */
+  resend: () => void;
   /** Publishes now (tests, and a brain that stops). */
   flush: () => Promise<void>;
   dispose: () => void;
@@ -65,6 +67,14 @@ export function noteAccountLanesChanged(projectId: string, read: AccountLaneRead
   installed?.note(projectId, read);
 }
 
+/**
+ * This computer is listed on the account again after "Forget", which dropped
+ * its lanes from the account index: send them again, unchanged or not.
+ */
+export function resendAccountLanes(): void {
+  installed?.resend();
+}
+
 /** The hash of a lane set: the same lanes in any order hash the same. */
 export function accountLaneIndexHash(lanes: readonly AccountLaneIndexEntry[]): string {
   const sorted = [...lanes].sort((a, b) => (a.laneId < b.laneId ? -1 : a.laneId > b.laneId ? 1 : 0));
@@ -79,6 +89,7 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running: Promise<void> | null = null;
   let disposed = false;
+  let resendNext = false;
 
   const readCache = (): CacheFile => {
     try {
@@ -111,6 +122,10 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
       cache.machineKey = machineKey;
       cache.hash = null;
       cache.projects = {};
+    }
+    if (resendNext) {
+      resendNext = false;
+      cache.hash = null;
     }
     const reads = [...pending.entries()];
     pending.clear();
@@ -178,6 +193,11 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
     note(projectId, read) {
       if (disposed || !projectId) return;
       pending.set(projectId, read);
+      schedule();
+    },
+    resend() {
+      if (disposed) return;
+      resendNext = true;
       schedule();
     },
     async flush() {

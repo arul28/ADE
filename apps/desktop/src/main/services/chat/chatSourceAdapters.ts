@@ -268,10 +268,12 @@ export function acpResourceLinkSourceRef(block: unknown): ChatSourceRef | null {
   let path: string | null = null;
   if (uri.startsWith("file://")) {
     try {
-      // Keep platform-specific drive and UNC semantics intact on Windows.
+      // Read the URL as the OS it names, whatever OS reads it: a drive or UNC URL
+      // is a Windows path, any other a POSIX path (Node's default throws on a
+      // drive-less URL on Windows).
       const fileUrl = new URL(uri);
       const windowsUrl = Boolean(fileUrl.hostname) || /^\/[a-zA-Z]:\//.test(fileUrl.pathname);
-      path = fileURLToPath(fileUrl, windowsUrl ? { windows: true } : undefined);
+      path = fileURLToPath(fileUrl, { windows: windowsUrl });
     } catch {
       path = null;
     }

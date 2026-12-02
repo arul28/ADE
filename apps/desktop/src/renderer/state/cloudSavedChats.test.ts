@@ -4,7 +4,7 @@ import type { CloudSavedChatPage, CloudSavedChatRow } from "../../shared/cloudSa
 import type { AgentChatEventEnvelope, OpenProjectBinding } from "../../shared/types";
 import type { AgentChatApi } from "../components/chat/agentChatApi";
 import { prependOlderChatHistoryPage, readOlderHistoryBatch, resolveMergedSnapshotHistoryCursor, resolveSnapshotHistoryCursor } from "../components/chat/chatHistoryWindow";
-import { CLOUD_SEND_ANSWER_WAIT_MS, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
+import { CLOUD_SEND_ANSWER_WAIT_MS, clearQueuedChatPicks, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
 
 const PIN = {
   kind: "remote",
@@ -229,5 +229,83 @@ describe("a chat's saved rows and the live rows they were copied from", () => {
     },
   ])("$seam: each event shows once, as the computer wrote it when it has it", ({ merge, shows }) => {
     expect(merge()).toEqual(shows);
+  });
+});
+
+describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
+  // A Codex chat at full access. A model change carries the new agent's access fields with it.
+  const RESTING = {
+    machineKey: "machine-key-1", readMachineKey: "machine-key-1", chatId: "chat-1", machineId: "env-cloud", computerGone: false,
+    row: {
+      provider: "codex", model: "openai/gpt-6.2-sol", title: "Chat", updatedAt: 1, lastActivityAt: null, laneId: "lane-1",
+      settings: { codexApprovalPolicy: "never", codexSandbox: "danger-full-access", permissionMode: "full-auto" },
+    } as unknown as CloudSavedChatRow,
+  };
+  const CLAUDE = "anthropic/claude-opus-5-5";
+
+  it.each([
+    // The level the chat has: the computer's own model switch keeps it, so any computer may send it.
+    { pick: { modelId: CLAUDE, interactionMode: "default", claudePermissionMode: "bypassPermissions", permissionMode: "full-auto" }, required: false, shows: "claude" },
+    // Another level: only a computer that applies the controls may send the message.
+    { pick: { modelId: CLAUDE, interactionMode: "default", claudePermissionMode: "default", permissionMode: "default" }, required: true, shows: "claude" },
+    // A model this window can't place on an agent: its access can't be judged, so it is treated as a change.
+    { pick: { modelId: "nobody/unknown-model", claudePermissionMode: "bypassPermissions" }, required: true, shows: "codex" },
+  ] as const)("$pick.modelId at $pick.claudePermissionMode rides the queue, controls required: $required", async ({ pick, required, shows }) => {
+    replaceSavedChatLocations([{ pinKey: PIN.key, location: RESTING }]);
+    clearQueuedChatPicks("chat-1");
+    const updateSession = vi.fn(async () => ({}));
+    const queueSend = vi.fn(async () => "sent" as const);
+    const api = withSavedChatReads(
+      { updateSession, send: vi.fn(async () => undefined) } as unknown as AgentChatApi,
+      {} as never,
+      () => false,
+      { pinFor: async () => null, reached: () => {}, queueSend },
+    );
+    // The pick never wakes the computer: it waits for the send.
+    await api.updateSession({ sessionId: "chat-1", ...pick }, PIN);
+    expect(updateSession).not.toHaveBeenCalled();
+    // The chat reads as the picked model's agent until the computer saves its own row.
+    expect((await api.getSummary({ sessionId: "chat-1" }, PIN))?.provider).toBe(shows);
+    // The message carries the model and every control, and says whether the computer must apply them.
+    const { modelId, settings } = queuedSendSettings(RESTING, null);
+    expect(modelId).toBe(pick.modelId);
+    const { modelId: _model, ...controls } = pick;
+    expect(settings?.controls).toEqual(controls);
+    expect(settings?.controlsRequired === true).toBe(required);
+    await api.send(ARGS, PIN);
+    expect(queueSend).toHaveBeenCalledTimes(1);
+    expect(updateSession).not.toHaveBeenCalled();
+  });
+
+  // The queue took a send at a lowered level, but the computer hasn't saved it. A later send the queue can't
+  // take (`update_needed`, files) goes straight to the computer: it must carry that level too.
+  it.each([
+    { apply: "applies", sent: true },
+    { apply: "refuses", sent: false },
+  ] as const)("a direct send after a queued lowered level: the chat $apply it, message sent: $sent", async ({ apply, sent }) => {
+    replaceSavedChatLocations([{ pinKey: PIN.key, location: RESTING }]);
+    clearQueuedChatPicks("chat-1");
+    const lowered = { modelId: CLAUDE, claudePermissionMode: "default", permissionMode: "default" } as const;
+    const updateSession = vi.fn(async () => {
+      if (apply === "refuses") throw new Error("no such mode");
+      return {};
+    });
+    const send = vi.fn(async () => undefined);
+    const api = withSavedChatReads(
+      { updateSession, send } as unknown as AgentChatApi,
+      {} as never,
+      () => false,
+      { pinFor: async () => null, reached: () => {}, queueSend: vi.fn(async () => "unsupported" as const) },
+    );
+    await api.updateSession({ sessionId: "chat-1", ...lowered }, PIN);
+    // The account's queue took the first send with these picks.
+    noteQueuedChatPicksSent("chat-1", peekQueuedChatPicks("chat-1"), Date.now());
+    expect(peekQueuedChatPicks("chat-1")).toBeNull();
+
+    const outcome = api.send(ARGS, PIN);
+    if (sent) await expect(outcome).resolves.toBeUndefined();
+    else await expect(outcome).rejects.toThrow("no such mode");
+    expect(updateSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat-1", ...lowered }), PIN);
+    expect(send).toHaveBeenCalledTimes(sent ? 1 : 0);
   });
 });

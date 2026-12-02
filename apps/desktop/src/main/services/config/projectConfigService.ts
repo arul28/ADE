@@ -95,6 +95,7 @@ import type { AutomationRuleAccountStore } from "../automations/automationRuleAc
 import { createAutomationRuleAccountSync, type AutomationRuleAccountSync, type CloudHomesView } from "../automations/automationRuleAccountSync";
 import { createProjectConfigAccountLayer, type ProjectConfigAccountBackend, type ProjectConfigAccountLayer } from "./projectConfigAccountLayer";
 import { BRAND } from "../../../shared/brand";
+import { normalizeBudgetCapConfig } from "../../../shared/spendCap";
 
 const VERSION = 1;
 const AUTOMATION_TOOL_FAMILIES: AutomationToolFamily[] = [
@@ -2236,6 +2237,9 @@ function coerceConfigFile(value: unknown): ProjectConfigFile {
   const linearSync = coerceLinearSync(value.linearSync);
   const ui = coerceProjectUiConfig(value.ui);
   const browser = coerceProjectBrowserConfig(value.browser);
+  // This computer's spend cap (`shared/spendCap.ts`): the old fields as
+  // written, and the new shape for a folder with no GitHub repository.
+  const usage = normalizeBudgetCapConfig(value.usage);
 
   if (providersRaw) {
     delete providersRaw.mode;
@@ -2260,7 +2264,8 @@ function coerceConfigFile(value: unknown): ProjectConfigFile {
     ...(providersRaw && Object.keys(providersRaw).length ? { providers: providersRaw } : {}),
     ...(linearSync ? { linearSync } : {}),
     ...(ui ? { ui } : {}),
-    ...(browser ? { browser } : {})
+    ...(browser ? { browser } : {}),
+    ...(usage ? { usage } : {})
   };
 }
 
@@ -2314,7 +2319,8 @@ function toCanonicalYaml(config: ProjectConfigFile): string {
     ...(config.providers ? { providers: config.providers } : {}),
     ...(config.linearSync ? { linearSync: config.linearSync } : {}),
     ...(config.ui ? { ui: config.ui } : {}),
-    ...(config.browser ? { browser: config.browser } : {})
+    ...(config.browser ? { browser: config.browser } : {}),
+    ...(config.usage ? { usage: config.usage } : {})
   };
   return YAML.stringify(normalized, { indent: 2 });
 }

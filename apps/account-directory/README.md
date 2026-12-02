@@ -56,6 +56,30 @@ computer's state from the server's row (`cloudComputerTruth` in
 `sleepState: "asleep"` and `cloud: { state, stateAt }`. A failed read logs
 `directory.cloud_truth_read_failed` and leaves the fields out.
 
+## A machine stopping to install an update
+
+A machine register (heartbeat) may send `updateState: "installing"` and
+`updateTargetVersion` in the last beat before its app stops to install an
+update. Migration `0093_machine_update_state.sql` stores them with
+`update_state_at`, which is the server's own clock at that beat, never the
+machine's. Any other `updateState` word is stored as null.
+
+- **Cleared by any normal beat.** The upsert always writes all three columns,
+  so the next heartbeat from a running brain (no `updateState`) sets them back
+  to null.
+- **Read with a platform limit.** The machine list and the single read return
+  `updateState`, `updateTargetVersion` and `updateStateAt` only while
+  `update_state_at` is younger than the platform's limit
+  (`machineUpdateRecord` in `src/directory.ts`): 180 s for Windows, 90 s for
+  macOS and Linux, 150 s for anything else. Past it, all three read null. The
+  Worker imports these limits from `machineUpdateDisconnectMaskMs` in
+  `apps/desktop/src/shared/machineUpdating.ts`, so desktop and the directory
+  cannot drift (the Swift copy in `SyncMachineWake.swift` still mirrors them).
+- Clients still decide through `resolveMachineUpdatingState` (Swift:
+  `resolveSyncMachineUpdatingState`), which drops the field when the row's
+  `lastSeenAt` is more than 5 s after `updateStateAt` or the machine announced
+  sleep after it.
+
 ## Removing a machine
 
 `DELETE /account/machines/:machineKey` also clears the machine's Activity in
@@ -72,6 +96,33 @@ the push relay (another Worker and D1), whose rows have no expiry.
 
 A relay failure is retried once, then answers `502`
 `activity_purge_failed` with `machineRemoved: true`.
+
+Remove also signs the computer out: the revocation is written with
+`reason = 'removed'` and `sign_out = 1`, the relay purge goes with
+`?signOut=1`, any forget marker is deleted, and the grants the server keeps
+for that key (`machine_grants`, `src/machineGrants.ts`) are handed to Clerk's
+revoke endpoint, with failures retried by the minute cron. The answer adds
+`grantsRevoked` and `grantsUnknown`. A live DAEX Cloud computer answers `409
+cloud_computer`.
+
+The other machine routes:
+
+| Route | What it does |
+|---|---|
+| `POST /account/machines/:key/forget` | Forget: hides the machine from every list (`forgotten_machines`), deletes the row, purges the relay with `?revoke=0`. No revocation; the computer stays signed in. `404 not_found`, `409 cloud_computer` |
+| `DELETE /account/machines/:key/forget` | Show again (idempotent) |
+| `GET /account/machines` | Adds `forgotten: [{ machineKey, name, forgottenAt }]`, newest first, up to 100 |
+| `POST /account/machines/:key/sign-out` | The computer's own sign-out: ends its kept grants, keeps the row. `X-ADE-Machine-Key` must name `:key` |
+| `PUT /account/machines/:key/grant` | `{ refreshToken }`, once per grant, from a computer signed in before this shipped or through loopback sign-in. Device-flow sign-ins are kept at `/device/token` |
+
+A forgotten key's heartbeat answers `200` with `forgotten: true` and writes
+nothing; `pairing: true` from it clears the marker. Any account route called
+with `X-ADE-Machine-Key` naming a key revoked with `sign_out = 1` answers `403
+machine_signed_out` (`refuseSignedOutMachine`). Needs migration
+`0088_machine_signout_forget.sql`, the push relay's
+`0015_machine_sign_out.sql` (deploy the relay first), and the secrets
+`MACHINE_GRANT_SEAL_KEY` and `CLERK_OAUTH_APPLICATION_ID` (with
+`CLERK_SECRET_KEY`).
 
 ## Re-pairing a removed machine
 
@@ -961,7 +1012,7 @@ every rule: `docs/features/ade-cloud/README.md` (DAEX Free Models).
 
 | Route | What it does |
 | --- | --- |
-| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined" }`, per account, with the hashed email and the terms version. Answers `CloudFreeModelsState`. |
+| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined", termsVersion? }`, per account, with the hashed email and, for a yes, the terms version the app showed (held to the newest; none or not a whole number: 1; never lowers a newer yes). Answers `CloudFreeModelsState`. |
 | `POST /cloud/free-models/seen` | `{ chatId, device }`: someone has the chat open (their address from `cf-connecting-ip`). |
 | `GET /cloud/free-models/v1/models` | The aliases, in OpenAI's list shape. |
 | `POST /cloud/free-models/v1/chat/completions` | One model call, chat in `X-ADE-Chat-Id`; refusals are OpenAI errors with a `CloudFreeModelsErrorCode`. |
@@ -980,6 +1031,24 @@ off, `testers`, `all`), `GRAVITY_INFERENCE_COUNTRIES` (default `US,CA`) and
 Missing any key, the account state leaves `freeModels` out and the routes
 answer `free_models_off`.
 
+The paid fallback (`src/cloud/freeModelsFallback.ts`, migration `0090`)
+serves `deepseek-v4.1-flash` only, and only for an account whose yes is to
+terms version 2 or newer (they name other model providers); a
+`glm-5.3-flash` call Gravity's capacity refuses, or an older yes's, gets the
+answer it gets without it. Tried first (`only`, or a chat inside its
+stretch), any refusal there sends the call on to Gravity; after Gravity's
+capacity refused the call, only a refusal of the request itself (400, 413,
+422) reaches the person. A call it never answered counts nowhere. Configuration: the
+secret `OPENROUTER_FREE_MODELS_KEY` (`wrangler secret put
+OPENROUTER_FREE_MODELS_KEY [--env production]`) and the var
+`FREE_MODELS_FALLBACK` (the highest the instant `free_models_fallback`
+setting may go: unset or `off` is a hard off, then `on`, then `only`, which
+sends every call it serves there first). Its spend is bounded a
+UTC day by the instant settings `free_models_fallback_daily_usd` (every
+account, default $20) and `free_models_fallback_account_daily_usd` (one
+account, default $5), kept in `cloud_free_model_spend`. It is not part of
+the month's cost estimate; the daily report has its own line.
+
 ## The account lane index
 
 `GET/PUT /account/lanes` (`src/accountLanes/routes.ts`, migration `0039`)
@@ -994,6 +1063,39 @@ them as mentions with no computer awake.
   Cloud computer.
 - The rows go when the machine leaves the account (`dropAccountLanes`, best
   effort; a failure logs `account_lanes.machine_lanes_delete_failed`).
+
+## Spend cap totals
+
+`GET/POST /account/spend` (`src/spendCap/routes.ts`, migration `0090`) keeps
+what pay-per-use chat turns cost, so the spend cap (ADE-233) counts every
+computer the same way. The cap's rules are account settings (push relay,
+`usage.spendCap` under the repository scope and `all`); this route only counts.
+The machine side is `apps/desktop/src/main/services/usage/spendCapAccount.ts`.
+
+- **POST** (machines only; a browser Origin answers 403): `{ turns, machineKey? }`,
+  at most 100 turns. A turn is `{ turnKey, repoKey, provider, costUsd,
+  estimated, finishedAt }`. The key is `(account, turnKey)`: a re-send is
+  `unchanged`, a changed cost `replaced` (never added), a new one `inserted`.
+  The first report's finish time and machine stay.
+- **Clock skew:** `finished_at` is the machine's time clamped to the server's
+  now. A turn older than 8 days answers `too_old`; an unreadable one `invalid`
+  (a cost below 0 or above $10,000, a repo key that is not `repo:host/owner/name`).
+- **Daily bound:** 5,000 rows added or changed per account per UTC day
+  (`ACCOUNT_SPEND_MAX_WRITES_PER_DAY`), claimed in one conditional upsert on
+  `account_spend_days` (`count + n <= bound`, `changes === 1`) before the
+  writes; a write that changed nothing gives its slot back. Past it, a turn
+  answers `daily_limit` and the machine retries an hour later. Requests also
+  count against the `spend` bucket (120 a minute).
+- **GET** `?repo=&day=&week=`: dollars since the caller's day and week start
+  (epoch ms, computed in the cap's time zone; a day start more than 27 hours
+  back or a week start more than 8 days back answers 400). `project` sums every
+  address the account project list has for the repository, so a renamed
+  repository keeps its turns; `allProjects` sums the account. Each sum has
+  `byProvider`, `estimated` and `machines`. The web client's exact origin may
+  read.
+- **Retention:** rows go 15 days after their finish (the minute cron, 500 a
+  tick), day counts after a week, and both with the account
+  (`accountDeletion.ts`).
 
 ## Lane sharing
 

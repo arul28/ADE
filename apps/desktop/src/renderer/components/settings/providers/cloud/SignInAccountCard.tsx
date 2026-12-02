@@ -87,6 +87,8 @@ export function SignInAccountCard({
         <span style={line}>{card.sourceLine}</span>
         {card.renewedLine ? <span style={line}>{card.renewedLine}</span> : null}
         {card.renewsNowLine ? <span style={{ ...line, color: COLORS.textSecondary }}>{card.renewsNowLine}</span> : null}
+        {/* The sync no longer copies an expired copy to other computers: say so, and where to sign in again. */}
+        {card.expiredLine ? <span style={{ ...line, color: COLORS.warning }}>{card.expiredLine}.</span> : null}
         {/* K8: only the account's sign-in in use comes down, and only where none is; for the others, how to use them there. */}
         {where.kind === "own-computer" && !inUseHere ? (
           <span style={{ ...line, color: COLORS.textSecondary }}>To use it here, sign in on {where.machineWords}.</span>

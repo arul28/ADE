@@ -1,6 +1,6 @@
 ---
 title: "Subagents"
-description: "Delegate work inside one provider, or hand it to another provider entirely — with the parent staying in charge."
+description: "Delegate work inside one provider, or hand it to another provider entirely, with the parent staying in charge."
 icon: "users"
 ---
 
@@ -9,20 +9,20 @@ A subagent is an agent another agent started. DAEX supports two kinds, and they 
 | | **Provider-native** | **DAEX child chat** |
 |---|---|---|
 | Started by | The provider's own subagent tool | `daex new chat`, or the parent's shell |
-| Same provider? | Always | No — any of DAEX's providers |
+| Same provider? | Always | No: any of DAEX's providers |
 | Visible as | Nested transcript entries | A real Work session with its own row |
 | Reports to parent | Provider-managed | DAEX-managed wake and summary |
-| Survives a client restart | Provider-dependent | Yes — it is a normal persisted chat |
+| Survives a client restart | Provider-dependent | Yes: it is a normal persisted chat |
 
 Most work uses one kind. The interesting cases use both.
 
 <Frame caption="A Claude parent delegates to GPT, Claude Haiku, and DeepSeek at once; each child reports back into the parent.">
-  <img src="/assets/readme/machines.gif" alt="Three subagents reporting back into one parent chat" />
+  <img src="/media/current/work-chat.jpg" alt="A parent chat with three subagent cards, GPT-6 Luna, Claude Haiku 5.5 and DeepSeek V4.1 Flash, that reported back" />
 </Frame>
 
 ## Provider-native subagents
 
-Claude Code has its own subagent tool. Codex has its own delegation. When a provider starts one of these, DAEX does not intercept it — it normalizes the activity into the transcript and preserves the parent/child relationship.
+Claude Code has its own subagent tool. Codex has its own delegation. When a provider starts one of these, DAEX does not intercept it: it normalizes the activity into the transcript and preserves the parent/child relationship.
 
 The result: nested tool activity you can expand, collapsed by default so a deep delegation does not bury the parent's work, and no second chat cluttering Work. This is the right choice for short, parallel research or a narrowly scoped edit.
 
@@ -30,7 +30,7 @@ When one of these subagents needs an approval, its card shows in the parent chat
 
 ## DAEX child chats
 
-A DAEX child is a full session — its own lane-scoped context, its own tools, its own permissions — that records the parent it came from. Any chat can start one:
+A DAEX child is a full session (its own lane-scoped context, its own tools, its own permissions) that records the parent it came from. Any chat can start one:
 
 ```bash
 daex new chat --mode chat --lane auto --parent <session> --type subagent --prompt "Run the auth tests and report failures"
@@ -38,10 +38,10 @@ daex new chat --mode chat --lane auto --parent <session> --type subagent --promp
 
 A child either reports back or does not:
 
-- **Reports back** (the default) — the parent needs the result. The child wakes the parent when it finishes, with a bounded summary, and the parent can join, read, or review the work.
-- **Does not report back** (`--no-report`) — a side task. The child stays linked to the parent, but nothing is posted to the parent when it finishes, and it never wakes the parent.
+- **Reports back** (the default): the parent needs the result. The child wakes the parent when it finishes, with a bounded summary, and the parent can join, read, or review the work.
+- **Does not report back** (`--no-report`): a side task. The child stays linked to the parent, but nothing is posted to the parent when it finishes, and it never wakes the parent.
 
-The child can run a **different provider and model** from the parent. That is the cross-product case: a Claude parent can hand a mechanical refactor to a fast model, visual review to a model with vision, and a second opinion to a different vendor — then reconcile all three.
+The child can run a **different provider and model** from the parent. That is the cross-product case: a Claude parent can hand a mechanical refactor to a fast model, visual review to a model with vision, and a second opinion to a different vendor, then reconcile all three.
 
 <Note>
 The child is a normal agent, not a restricted helper. It gets the same runtime, tools, and permissions as any other chat in that lane. Reporting back is a coordination contract, not a permission ceiling.

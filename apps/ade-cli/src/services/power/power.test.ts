@@ -49,6 +49,7 @@ import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/
 import { cloudChatStoppedForRest } from "../cloudChats/cloudChatUploader";
 import { pushCloudComputerWork } from "./cloudPushWork";
 import { checkPushForSecrets } from "./cloudPushSecretCheck";
+import { createCloudMacDriveCare } from "./cloudMacDriveCare";
 
 // The brain's power surface as one contract: reading what the hardware says
 // (machinePowerReader), noticing a suspend nobody announced (suspendGapDetector),
@@ -1144,7 +1145,7 @@ describe("cloud idle sleep freeze", () => {
   /** A computer idle since its start; `ask` answers its idle-sleep ask. */
   function idleComputer(options: {
     instanceId?: string;
-    ask?: () => Promise<void>;
+    ask?: (signal?: AbortSignal) => Promise<void>;
     busyAtLastLook?: boolean;
     duringSave?: (keepAwake: ReturnType<typeof createCloudKeepAwake>) => void;
     duringLastLook?: (keepAwake: ReturnType<typeof createCloudKeepAwake>) => void;
@@ -1173,9 +1174,9 @@ describe("cloud idle sleep freeze", () => {
         options.duringSave?.(keepAwake);
         return "report-1";
       },
-      requestIdleSleep: async () => {
+      requestIdleSleep: async (_instanceId, extras) => {
         events.push(`ask frozen=${holds()}`);
-        await (options.ask?.() ?? Promise.resolve());
+        await (options.ask?.(extras?.signal) ?? Promise.resolve());
       },
       relayLink: {
         pause: (reason) => events.push(`relay pause ${reason} frozen=${holds()}`),
@@ -1448,6 +1449,106 @@ describe("cloud idle sleep freeze", () => {
       expect(computer.steps()).not.toContain("server read");
       expect(computer.holds()).toBe(true);
       answer();
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  // The server sleeps the computer before its yes arrives: the ask's connection
+  // is dead and stays open until its 3-minute timeout. Waiting for it kept the
+  // relay link closed (no live updates on any device) and the checks stopped
+  // for minutes after every wake.
+  // The ask that rejects as soon as it is let go (as `fetch` does on abort)
+  // must read as left open, never as a failed sleep.
+  it.each([
+    ["a wake half an hour after the sleep (the wall clock ran ahead)", 30 * minute, "wall", 2_000, false],
+    ["a wake half an hour after a pause that both clocks counted", 30 * minute, "both", 2_000, false],
+    ["a wake 34 s after the sleep", 34_000, "wall", 26_000, false],
+    ["a wake half an hour after the sleep, with an ask that rejects on abort", 30 * minute, "wall", 2_000, true],
+  ] as const)("lifts the freeze at %s with the ask still open, once the server reads it running, and stops waiting on the ask", async (_name, asleepMs, clocks, liftWithinMs, rejectsOnAbort) => {
+    let state: "running" | "sleeping" = "sleeping";
+    const asks: Array<{ reject: (error: Error) => void; signal: AbortSignal | undefined }> = [];
+    const computer = idleComputer({
+      readSleepState: async () => state,
+      // The first ask's answer is lost to the sleep; a later one is answered.
+      ask: (signal) => (asks.length > 0 ? Promise.resolve() : new Promise<void>((_resolve, reject) => {
+        asks.push({ reject, signal });
+        if (rejectsOnAbort) signal?.addEventListener("abort", () => reject(new Error("This operation was aborted")));
+      })),
+    });
+    try {
+      const idleStep = computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      if (clocks === "both") computer.pauseFor(asleepMs);
+      else computer.sleepFor(asleepMs);
+      state = "running";
+      await computer.passAwake(liftWithinMs);
+      expect(computer.holds()).toBe(false);
+      expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
+      // The check no longer waits on the dead ask: the next check runs.
+      await idleStep;
+      expect(computer.events).toContain("cloud.idle_sleep_ask_left_open");
+      expect(computer.events).not.toContain("cloud.idle_sleep_failed");
+      // The dead ask's request is cancelled, so its connection is not held for minutes.
+      expect(asks[0]!.signal?.aborted).toBe(true);
+      const looks = computer.looks();
+      await computer.keepAwake.tick();
+      expect(computer.looks()).toBe(looks + 1);
+      // The dead ask times out later: no second wake, no failed sleep, no second resume.
+      asks[0]!.reject(new Error("The operation was aborted due to timeout"));
+      await computer.passAwake(1_000);
+      expect(computer.steps().filter((step) => step.startsWith("woke"))).toHaveLength(1);
+      expect(computer.steps().filter((step) => step.startsWith("relay resume"))).toHaveLength(1);
+      expect(computer.events).not.toContain("cloud.idle_sleep_failed");
+      // Idle again for three minutes: the next sleep is asked for as usual.
+      for (let i = 0; i < 5 && computer.steps().filter((step) => step.startsWith("ask")).length < 2; i += 1) {
+        await computer.passAwake(minute);
+        await computer.keepAwake.tick();
+      }
+      expect(computer.steps().filter((step) => step.startsWith("ask"))).toEqual(["ask frozen=true", "ask frozen=true"]);
+      expect(computer.holds()).toBe(true);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it("with the ask still open, asks the server again while it reads the wake as a sleep still coming", async () => {
+    let state: "running" | "sleeping" = "sleeping";
+    const computer = idleComputer({
+      readSleepState: async () => state,
+      ask: () => new Promise<void>(() => {}),
+    });
+    try {
+      void computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      computer.sleepFor(30 * minute);
+      // The provider reads the wake late: the first read says the sleep is still coming.
+      await computer.passAwake(4_000);
+      expect(computer.steps().filter((step) => step === "server read")).toHaveLength(1);
+      expect(computer.holds()).toBe(true);
+      state = "running";
+      await computer.passAwake(32_000);
+      expect(computer.holds()).toBe(false);
+      expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it("on a Mac, never asks the server about a drift while the ask is open: its idle stop ends the brain", async () => {
+    const computer = idleComputer({
+      instanceId: MAC,
+      readSleepState: async () => "running",
+      ask: () => new Promise<void>(() => {}),
+    });
+    try {
+      void computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      computer.sleepFor(5 * minute);
+      await computer.passAwake(40_000);
+      expect(computer.steps()).not.toContain("server read");
+      expect(computer.steps().some((step) => step.startsWith("relay resume"))).toBe(false);
+      expect(computer.holds()).toBe(true);
     } finally {
       computer.keepAwake.dispose();
     }
@@ -2057,5 +2158,232 @@ describe("cloud push-work tally reasons", () => {
     const check = await checkPushForSecrets(work, [], what);
 
     expect(check.ok ? [] : "files" in check ? check.files : check.error).toEqual(files);
+  });
+});
+
+// A DAEX Cloud Mac's drive care removes download caches when the drive runs
+// low. What it must never remove is the contract: a repository, DAEX's data, a
+// cache that is a link into either, or a cache its tool uses right now.
+describe("cloud Mac drive care", () => {
+  const LOW = { type: 0, bsize: 4096, blocks: 5_000_000, bfree: 250_000, bavail: 250_000, files: 0, ffree: 0 };
+  const realStatfs = fs.statfsSync;
+  let root: string;
+  let drive: string;
+  let home: string;
+  let adeHome: string;
+  /** The process list each `ps` read returns, in order; the last one repeats. */
+  let psReads: string[];
+  const put = (file: string, body = "x") => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  };
+  const link = (target: string, at: string) => {
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.symlinkSync(target, at);
+  };
+  const plist = (workspace: string, lastUsed: Date) => `<?xml version="1.0"?><plist><dict><key>LastAccessedDate</key><date>${lastUsed.toISOString()}</date><key>WorkspacePath</key><string>${workspace}</string></dict></plist>`;
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ade-mac-drive-care-")));
+    drive = path.join(root, "drive");
+    home = path.join(root, "home");
+    adeHome = path.join(home, ".ade");
+    const dd = path.join(drive, ".cache", "DerivedData", "ROOT");
+    link(dd, path.join(home, "Library", "Developer", "Xcode", "DerivedData"));
+    // The lane's repository, with an Xcode project built today and one whose project is gone.
+    put(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"));
+    put(path.join(drive, "src", "app", ".git", "objects", "ab", "cdef"));
+    put(path.join(drive, "src", "app", "node_modules", "dep", "index.js"));
+    put(path.join(drive, "src", "app", ".cache", "local.bin"));
+    put(path.join(dd, "App-abc", "info.plist"), plist(path.join(drive, "src", "app", "App.xcodeproj"), new Date()));
+    put(path.join(dd, "App-abc", "Build", "Products", "App.app"));
+    put(path.join(dd, "App-abc", "Index.noindex", "DataStore", "v5"));
+    put(path.join(dd, "App-abc", "SourcePackages", "checkouts", "pkg", ".git", "HEAD"));
+    put(path.join(dd, "NoPlist-xyz", "SourcePackages", "checkouts", "pkg", ".git", "HEAD"));
+    put(path.join(dd, "Gone-def", "info.plist"), plist(path.join(drive, "src", "gone", "Gone.xcodeproj"), new Date()));
+    // A project whose path holds "&": Xcode's plist writes it "&amp;".
+    put(path.join(drive, "src", "R&D", "Lab.xcodeproj", "project.pbxproj"));
+    put(path.join(dd, "Lab-ghi", "info.plist"), plist(path.join(drive, "src", "R&amp;D", "Lab.xcodeproj"), new Date()));
+    put(path.join(dd, "Lab-ghi", "Build", "Products", "Lab.app"));
+    put(path.join(drive, ".cache", "DerivedData", "EARLIER", "Old-123", "Build", "x"));
+    // DAEX's own data.
+    put(path.join(drive, ".ade", "ade.db"));
+    put(path.join(drive, ".daex", "home", ".claude", "settings.json"));
+    // Caches: real ones, a named one NoMac keeps, links into the repository and into DAEX's data, one off the drive.
+    put(path.join(drive, ".cache", "npm", "_cacache", "index-v5", "x"));
+    link(path.join(drive, ".cache", "npm"), path.join(home, ".npm"));
+    put(path.join(drive, ".cache", "CocoaPods", "Pods", "x"));
+    put(path.join(drive, ".cache", "ms-playwright", "chromium", "x"));
+    link(path.join(drive, "src", "app"), path.join(drive, ".cache", "Yarn"));
+    link(path.join(drive, ".ade"), path.join(drive, ".cache", "swiftpm"));
+    // A clone outside src (an agent made it) that a cache links to whole, a person's notes another links to,
+    // and a clone inside the cache folder whose git folder a third links into.
+    put(path.join(drive, "elsewhere", ".git", "HEAD"));
+    put(path.join(drive, "elsewhere", "work.txt"));
+    fs.rmSync(path.join(drive, ".cache", "Homebrew"), { recursive: true, force: true });
+    link(path.join(drive, "elsewhere"), path.join(drive, ".cache", "Homebrew"));
+    put(path.join(drive, "notes", "todo.txt"));
+    link(path.join(drive, "notes"), path.join(drive, ".cache", "Carthage"));
+    put(path.join(drive, ".cache", "clone", ".git", "objects", "12", "3456"));
+    put(path.join(drive, ".cache", "clone", "work.txt"));
+    link(path.join(drive, ".cache", "clone"), path.join(drive, ".cache", "pip"));
+    link(path.join(drive, ".cache", "clone", ".git", "objects"), path.join(home, ".cargo", "registry", "cache"));
+    put(path.join(home, "Library", "Caches", "Homebrew", "x"));
+    psReads = [""];
+    vi.spyOn(fs, "statfsSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => (
+      path.resolve(String(target)) === drive ? LOW : (realStatfs as (...args: unknown[]) => unknown)(target, ...rest)
+    )) as typeof fs.statfsSync);
+    execFileOverride.current = (file: string, _args: string[], _options: unknown, callback: (error: Error | null, stdout: string) => void) => {
+      if (file === "ps") callback(null, psReads.length > 1 ? psReads.shift()! : psReads[0]!);
+      else callback(null, "");
+      return new EventEmitter();
+    };
+  });
+  afterEach(() => {
+    execFileOverride.current = null;
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const care = () => createCloudMacDriveCare({ drive, home, adeHome, env: { PATH: "" }, now: () => Date.now() });
+
+  it.each([
+    ["the repository's project", "drive/src/app/App.xcodeproj/project.pbxproj"],
+    ["the repository's git objects", "drive/src/app/.git/objects/ab/cdef"],
+    ["the lane's node_modules", "drive/src/app/node_modules/dep/index.js"],
+    ["a repository's own .cache", "drive/src/app/.cache/local.bin"],
+    ["DAEX's database", "drive/.ade/ade.db"],
+    ["a package checkout's git in the build data in use", "drive/.cache/DerivedData/ROOT/App-abc/SourcePackages/checkouts/pkg/.git/HEAD"],
+    ["a package checkout's git in a project folder with no plist", "drive/.cache/DerivedData/ROOT/NoPlist-xyz/SourcePackages/checkouts/pkg/.git/HEAD"],
+    ["DAEX's agent settings", "drive/.daex/home/.claude/settings.json"],
+    ["a cache NoMac keeps that is not on the list", "drive/.cache/ms-playwright/chromium/x"],
+    ["a cache off the drive", "home/Library/Caches/Homebrew/x"],
+    ["a clone outside src that a cache links to", "drive/elsewhere/work.txt"],
+    ["a person's folder that a cache links to", "drive/notes/todo.txt"],
+    ["git objects inside a cache folder that a cache links into", "drive/.cache/clone/.git/objects/12/3456"],
+    ["a clone inside the cache folder that a cache links to whole", "drive/.cache/clone/work.txt"],
+  ])("a very low drive's care, stage B included, keeps %s", async (_name, kept) => {
+    const before = fs.readFileSync(path.join(root, kept), "utf8");
+
+    const report = await care().check([]);
+
+    expect(report?.stage).toBe("B");
+    expect(fs.readFileSync(path.join(root, kept), "utf8")).toBe(before);
+  });
+
+  // The build data of the projects in use goes only below 10% free (stage B); a project used today keeps it in stage A.
+  it.each<[string, number, string, boolean]>([
+    ["12% free keeps the build of a project used today", 600_000, "drive/.cache/DerivedData/ROOT/App-abc/Build/Products/App.app", true],
+    ["12% free keeps the build of a project whose path holds &", 600_000, "drive/.cache/DerivedData/ROOT/Lab-ghi/Build/Products/Lab.app", true],
+    ["5% free removes the build of a project used today", 250_000, "drive/.cache/DerivedData/ROOT/App-abc/Build/Products/App.app", false],
+  ])("%s", async (_name, bavail, relative, kept) => {
+    vi.mocked(fs.statfsSync).mockReturnValue({ ...LOW, bavail, bfree: bavail } as never);
+
+    const report = await care().check([]);
+
+    expect({ stage: report?.stage, kept: fs.existsSync(path.join(root, relative)) }).toEqual({ stage: kept ? "A" : "B", kept });
+    expect(fs.existsSync(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"))).toBe(true);
+  });
+
+  it("a low drive's care removes the download caches and old Xcode data, and keeps a cache that links into the repository or DAEX's data", async () => {
+    const report = await care().check([]);
+
+    const exists = (relative: string) => fs.existsSync(path.join(root, relative));
+    expect({
+      goneProject: exists("drive/.cache/DerivedData/ROOT/Gone-def"),
+      earlierSession: exists("drive/.cache/DerivedData/EARLIER"),
+      index: exists("drive/.cache/DerivedData/ROOT/App-abc/Index.noindex"),
+      npm: exists("drive/.cache/npm/_cacache"),
+      cocoapods: exists("drive/.cache/CocoaPods/Pods"),
+      cocoapodsFolder: exists("drive/.cache/CocoaPods"),
+      linkedIntoRepo: exists("drive/.cache/Yarn/node_modules/dep/index.js"),
+      linkedIntoAde: exists("drive/.cache/swiftpm/ade.db"),
+      linkedIntoGit: exists("drive/.cache/clone/.git/objects/12/3456"),
+      trashLeft: fs.readdirSync(path.join(drive, ".daex-drive-care-trash")).length,
+    }).toEqual({
+      goneProject: false, earlierSession: false, index: false, npm: false, cocoapods: false, cocoapodsFolder: true,
+      linkedIntoRepo: true, linkedIntoAde: true, linkedIntoGit: true, trashLeft: 0,
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(adeHome, "cloud", "mac-drive-care.json"), "utf8")).stage).toBe(report?.stage);
+  });
+
+  // The list is read before each cache: a build that starts after the first cache keeps the caches it uses.
+  it.each<[string, string[], { index: boolean; npm: boolean }]>([
+    ["nothing runs", [""], { index: false, npm: false }],
+    ["xcodebuild runs", ["/usr/bin/xcodebuild -scheme App build"], { index: true, npm: false }],
+    ["npm starts after the Xcode caches went", ["", "", "node /usr/local/lib/node_modules/npm/bin/npm-cli.js ci"], { index: false, npm: true }],
+    // NoMac's job runner and agents carry tool names in their arguments: only what runs counts.
+    ["a node process only names xcodebuild and npm", ["/usr/local/nomac/node/bin/node /usr/local/nomac/job.js bash -lc 'xcodebuild build && npm ci'"], { index: false, npm: false }],
+  ])("a tool's caches wait while it runs: %s", async (_name, reads, kept) => {
+    psReads = [...reads];
+
+    const report = await care().check([]);
+
+    expect({
+      index: fs.existsSync(path.join(drive, ".cache", "DerivedData", "ROOT", "App-abc", "Index.noindex")),
+      npm: fs.existsSync(path.join(drive, ".cache", "npm", "_cacache")),
+    }).toEqual(kept);
+    expect(report?.items.filter((item) => "skipped" in item).map((item) => item.id)).toEqual([
+      ...(kept.index ? ["xcode_old_build_data", "xcode_index"] : []),
+      ...(kept.npm ? ["npm"] : []),
+      ...(kept.index ? ["xcode_build_data"] : []),
+    ]);
+  });
+
+  // The process list again before each folder: a build that starts between two folders keeps the rest.
+  it("a build that starts between two Xcode folders keeps the folders after it", async () => {
+    psReads = ["", "/usr/bin/xcodebuild -scheme App build"];
+
+    const report = await care().check([]);
+
+    expect({
+      earlier: fs.existsSync(path.join(drive, ".cache", "DerivedData", "EARLIER")),
+      goneProject: fs.existsSync(path.join(drive, ".cache", "DerivedData", "ROOT", "Gone-def")),
+    }).toEqual({ earlier: false, goneProject: true });
+    expect(report?.items.find((item) => item.id === "xcode_old_build_data" && "skipped" in item)).toMatchObject({ skipped: "in_use", by: "xcodebuild" });
+  });
+
+  it("a trash that is a link is never followed", async () => {
+    link(path.join(drive, "src"), path.join(drive, ".daex-drive-care-trash"));
+
+    await care().check([]);
+
+    expect(fs.existsSync(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"))).toBe(true);
+    expect(fs.lstatSync(path.join(drive, ".daex-drive-care-trash")).isSymbolicLink()).toBe(false);
+  });
+
+  it("with no Xcode link, no DerivedData root counts as an earlier session's", async () => {
+    fs.unlinkSync(path.join(home, "Library", "Developer", "Xcode", "DerivedData"));
+
+    await care().check([]);
+
+    expect({
+      current: fs.existsSync(path.join(drive, ".cache", "DerivedData", "ROOT", "App-abc", "Build")),
+      earlier: fs.existsSync(path.join(drive, ".cache", "DerivedData", "EARLIER")),
+    }).toEqual({ current: true, earlier: true });
+  });
+
+  it.each<[string, string[], boolean, { minutesAgo: number; held: boolean } | null]>([
+    ["a drive with room", [], false, null],
+    ["a setup in progress", ["setup"], false, null],
+    ["a low drive", ["chat"], true, null],
+    // The last run, from its report on the drive (a restart keeps it): an hour apart, or 10 minutes after one a running tool held.
+    ["a low drive 11 minutes after a run that left nothing", ["chat"], false, { minutesAgo: 11, held: false }],
+    ["a low drive 11 minutes after a run a running tool held", ["chat"], true, { minutesAgo: 11, held: true }],
+    ["a low drive 9 minutes after a run a running tool held", ["chat"], false, { minutesAgo: 9, held: true }],
+  ])("a check starts a run only on a low drive with no setup, when due: %s", async (name, reasons, runs, last) => {
+    if (name === "a drive with room") vi.mocked(fs.statfsSync).mockReturnValue({ ...LOW, bavail: 4_000_000, bfree: 4_000_000 } as never);
+    if (last) {
+      fs.mkdirSync(path.join(adeHome, "cloud"), { recursive: true });
+      fs.writeFileSync(path.join(adeHome, "cloud", "mac-drive-care.json"), JSON.stringify({
+        v: 1, stage: "A", at: Date.now() - last.minutesAgo * 60_000, totalBytes: 1, freeBefore: 0, freeAfter: 0,
+        items: last.held ? [{ id: "xcode_index", label: "Xcode index data", skipped: "in_use", by: "Xcode" }] : [],
+      }));
+    }
+
+    const started = care().check(reasons);
+
+    expect(started != null).toBe(runs);
+    await started;
   });
 });

@@ -544,6 +544,9 @@ function lastAndroidEmulatorLogError(logPath: string): string | null {
   return null;
 }
 
+/** Windows' STATUS_CONTROL_C_EXIT as an unsigned exit code: the process was closed (Ctrl+C, its console closed, shutdown). */
+const WINDOWS_CONTROL_C_EXIT = 0xc000013a;
+
 function exitedFailure(launch: AndroidEmulatorLaunch, info: AndroidEmulatorExit): AndroidEmulatorFailure {
   const how = info.error ? info.error : info.signal ? `signal ${info.signal}` : `code ${info.code}`;
   const reason = lastAndroidEmulatorLogError(launch.logPath);
@@ -558,8 +561,11 @@ function exitedFailure(launch: AndroidEmulatorLaunch, info: AndroidEmulatorExit)
   // Exit code 0 with no error line is the emulator ending itself on purpose
   // (its window closed, or it gave up on the machine, ADE-BRAIN-91 at critical
   // memory pressure on Windows), not a crash. A signal, an error or a non-zero
-  // code stays unmarked and is reported.
-  return !info.error && !info.signal && info.code === 0 && !reason ? markExpected(failure, "environment") : failure;
+  // code stays unmarked and is reported. On Windows, 0xC000013A
+  // (STATUS_CONTROL_C_EXIT, 3221225786) is the same: its window or console was
+  // closed, or Windows was shutting down.
+  const endedOnPurpose = info.code === 0 || info.code === WINDOWS_CONTROL_C_EXIT;
+  return !info.error && !info.signal && endedOnPurpose && !reason ? markExpected(failure, "environment") : failure;
 }
 
 /**

@@ -154,7 +154,8 @@ The brain owns the machine's project catalog at `$ADE_HOME/projects.json` (`Proj
 ```bash
 ade projects list --text           # hides projects whose folder is gone; --include-missing shows them
 ade projects add /path/to/project
-ade projects clone owner/repo      # clone with this computer's GitHub sign-in, then register it
+ade projects add <path|project-id> --account   # put this computer's project on the signed-in DAEX account
+ade projects clone owner/repo      # clone with this computer's GitHub sign-in, register it, and add it to the account (--no-account skips)
 ade projects clone <url> --path '~/work' --machine "Mac Studio"   # on another computer; quote ~ so your shell leaves it for that computer
 ade projects prune --dry-run       # registry entries whose folder is gone (never folders)
 ade projects remove project_abc123…
@@ -166,6 +167,7 @@ ade init /path/to/project          # adds an explicit path
 
 - A folder on a drive that is not connected (an unplugged `/Volumes/…` disk, a missing drive letter or share, an unmounted `/mnt` point) is unknown, never gone, so `prune` keeps it.
 - `projects clone` without `--path` clones beside the other projects; a `--path` for another computer must be absolute there (a leading `~` is that computer's home).
+- The account's project list lives on the account server. A machine's copies join it after each heartbeat, but after the first fill a copy only links to a project already on the account: the server answers `not_on_account` for the rest. `projects add --account` (`projects.addToAccount`) asks the server to add the project (`POST /account/projects`, idempotent; a removed project comes back), then sends a heartbeat so this folder links as its copy. It needs a GitHub origin and `daex login`. `projects clone` does the same for what it clones, as the desktop's Add project does; signed out, the clone still succeeds with a note.
 - `ade projects remove` removes only the entry. Deleting the folder is the person's act: the desktop **Remove project** dialog calls `projects.inspectRemoval` (changed files, unpushed commits, stashes, what runs), then `projects.removeCopy` with `deleteFolder` and the `stateToken` it saw. `projects.removeCopy` refuses agents and any role below cto, so no `ade` command wraps it.
 - A project with a git origin shows the account's shared name and icon (`project.name` / `project.icon` under `repo:<origin>` in account settings, or `.ade/project-record.json` with sync off) on every machine.
 
@@ -360,6 +362,7 @@ ade lanes share --lane lane-id --text                      # the lane's shares: 
 ade lanes share --lane lane-id --add guest@example.com --ends 1w   # a Watch share (see, never act); the only kind the CLI, an agent or ADE MCP can make, at most 5 an hour
 ade lanes share --lane lane-id --remove guest@example.com  # stop a share of this lane (or pass its grant id)
 ade chat update [<session>] --title "Fix login" --tag review-ready   # also --model, --effort, --permissions, --fast/--ultrafast; defaults to $ADE_CHAT_SESSION_ID
+ade chat fallback set [<session>] --step openai/gpt-6.2-sol:high --step anthropic/claude-sonnet-5-5@auto --end wait   # backup models at a usage limit; also show / clear
 ade chat attach-linear-issue <session> --issue-id ENG-431
 ade chat create --from-linear-issue ENG-431
 ade chat list --personal --text
@@ -391,6 +394,9 @@ ade jira transition PROJ-123 --to Done
 ade linear attach --this-session --issue-id ENG-431   # attach to the current CLI session ($ADE_CHAT_SESSION_ID)
 ade linear comment "Pushed a fix; CI running"          # write back through the attached runtime
 ade linear set-state ENG-431 <state-id>
+ade linear archive ENG-431                             # also restore, delete (Linear's trash), cancel, reopen, duplicate --of <id>
+ade linear comment-edit <comment-id> "New text"        # and comment-delete <comment-id>
+ade linear issue ENG-431 --images --text               # saves its Linear pictures under .ade/cache/linear/ENG-431/ and prints the paths
 ade --role cto linear quick-view --text
 ade --role cto linear search-issues --query "auth" --state-type started,unstarted --first 50
 ade --role cto linear issue-comments --issue-id <linear-issue-uuid>
@@ -443,6 +449,7 @@ ade devices current                                                # this chat's
 ade devices use ios@cloud                                          # the ADE Cloud iPhone (any machine; when the account has it), then ade apple … drives it
 ade terminal list --lane lane-id --text
 ade terminal resume --terminal session-id --text
+ade terminal write --terminal session-id --data "y" --submit   # type keys, then Enter; --data reads \n, \r, \t, \\ and \xNN (\x03 is Ctrl+C); --raw sends the text as given
 ade new chat --mode chat --lane lane-id --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto --prompt "fix failing tests"
 ade new chat --mode cli --lane lane-id --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto --prompt "fix failing tests"
 ade new chat --mode chat --lane auto --lane-name fix-checkout-flow --prompt "fix failing tests"
@@ -460,6 +467,7 @@ ade actions run chat.retryLaunch --input-json '{"launchId":"launch-id"}'   # als
 ade chat read session-id --limit 20 --max-chars 8000 --text
 ade chat read session-id --page --cursor 4096 --limit 20 --max-chars 8000 --text
 ade chat status session-id --text                            # live turn phase (exit 0 running or waiting on background work / 1 idle / 2 blocked; `phase` in --json says `waiting`); adds a `resume` line while a usage limit is live and a `pending` line while an effort/fast-mode change waits for background work
+ade chat goal session-id --objective "Ship it"               # set the chat's goal, for every provider that has goals; --status paused|active pauses or resumes, --clear clears; --status blocked|complete is Codex only
 ade chat resume-now session-id --text                        # alias `resume`: send the usage-limit continue prompt now instead of waiting for the reset
 ade chat switch-account session-id --account work --text     # move a Claude/Codex chat to another account; same thread; refused while a turn runs
                                                              # exit 1 when the host refuses (no live usage limit, or a resume already in flight); --json carries { ok, reason, message }

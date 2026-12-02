@@ -251,7 +251,12 @@ credits when that switch is on. Out of credits with extra off, a start answers
   `toolchains` makes the brain build on the phone. Each project keeps its last
   good build in memory (12 hours, 50 projects, keyed by the source's paths,
   sizes and change times), so a `launch` of the same source installs it
-  without building. NoMac always builds with the phone up.
+  without building. NoMac always builds with the phone up. The brain decides
+  before it packs (`mayBuildBeforePhone`), as the server routes: the route's
+  first stop, or for a Metal project the first stop not found without the
+  Metal Toolchain (`toolchains[].lacks`). The busy fallback later in the route
+  never takes a build the first stop can do, so on an auto route that starts
+  with NoMac `daex apple build` refuses at once (exit 1) with nothing packed.
 - **Path caches.** Each Revyl build caches its Swift packages
   (`spm-<cache_key>`) and `Pods` beside a `Podfile.lock` (`pods-<cache_key>`),
   saved only after a build that worked and only when a lockfile changed.
@@ -350,7 +355,13 @@ daex apple launch --machine cloud   # one command on the phone
 - `start [--device iphone|iphone-pro-max|ipad]`, `stop`, `status` (lists
   abilities, this period's phones under `recent`, each route stop's Xcode and
   whether it builds before the phone under `builds:`, and for a chat what its
-  phones used, `chatUse`; `stop` prints that line too).
+  phones used, `chatUse`; `stop` prints that line too). For a tester (on the
+  beta list) each phone under `recent` names its provider (`CloudPhoneUse.provider`,
+  sent to no one else).
+- `daex cloud phone-provider` with no pick reads a tester's choice from the
+  account (`phone.providerChoice`) and, for `auto`, the usual order (NoMac, and
+  on paid plans Revyl when NoMac is busy; the server decides each start);
+  with a pick it changes it (the account's, for every phone: an agent never does).
 - `snapshot`, `tap-element --label/--id [--hold-ms]`, `tap x y`,
   `long-press x y`, `type "text" [--submit]`, `key return|escape|delete|tab|space`,
   `swipe`/`scroll`, `button home`, `wait-for-element` (up to 30 s).

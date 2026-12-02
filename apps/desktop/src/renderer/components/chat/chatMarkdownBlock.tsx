@@ -26,7 +26,7 @@ import {
   type WorkspacePathLocation,
 } from "./chatWorkspacePaths";
 import { HighlightedCode } from "./CodeHighlighter";
-import { normalizeMathDelimiters } from "./chatMath";
+import { keepWindowsPathBackslashes, normalizeMathDelimiters } from "./chatMath";
 import { MathFormula } from "./MathFormula";
 import { ProofCitationFigure, ProofCompareFigure } from "./ChatProofCitation";
 import { ChatInlineMedia } from "./ChatInlineMedia";
@@ -236,7 +236,7 @@ const SettledMarkdownSegment = React.memo(function SettledMarkdownSegment({
   components: MarkdownComponents;
   remarkPlugins: React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"];
 }) {
-  const mathMarkdown = useMemo(() => normalizeMathDelimiters(markdown), [markdown]);
+  const mathMarkdown = useMemo(() => normalizeMathDelimiters(keepWindowsPathBackslashes(markdown)), [markdown]);
   return <MarkdownBody markdown={mathMarkdown} components={components} remarkPlugins={remarkPlugins} />;
 });
 
@@ -373,8 +373,8 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
     [markdown, settledSegments],
   );
   // Memoized per body, so the settled half is rewritten once, not per tick.
-  const mathMarkdown = useMemo(() => (pieces ? "" : normalizeMathDelimiters(markdown)), [markdown, pieces]);
-  const mathTail = useMemo(() => (tailMarkdown ? normalizeMathDelimiters(tailMarkdown) : tailMarkdown), [tailMarkdown]);
+  const mathMarkdown = useMemo(() => (pieces ? "" : normalizeMathDelimiters(keepWindowsPathBackslashes(markdown))), [markdown, pieces]);
+  const mathTail = useMemo(() => (tailMarkdown ? normalizeMathDelimiters(keepWindowsPathBackslashes(tailMarkdown)) : tailMarkdown), [tailMarkdown]);
   // A tail that is one code fence still open draws the code block the parser
   // would, without parsing it on every reveal frame (a 300-line fence costs
   // about 1 ms a frame to parse).

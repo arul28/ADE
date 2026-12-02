@@ -11,8 +11,19 @@ import type { MacDesktopAnalyticsProperties } from "../macDesktop/macDesktopServ
 import type { ProductAnalyticsService } from "./productAnalyticsService";
 import { derivedEventId } from "./analyticsEventId";
 import { detectInstallSource } from "./installSource";
-import { classifyProviderAccountRefusal } from "../../../shared/providerAccountRefusal";
 import { isFreeModelId } from "../../../shared/freeModels";
+import { isRestartResumeScheduleId } from "../../../shared/chatScheduledWork";
+import type { AgentChatEventMetadata } from "../../../shared/types/chat";
+import { turnErrorCategoryKind, type TurnFailureKind } from "../chat/turnFailure";
+
+// The failed turn's kind lives with the chat (the fallback chain moves on it too).
+export {
+  TURN_FAILURE_KINDS,
+  turnBusyReason,
+  turnFailureKind,
+  type TurnBusyReason,
+  type TurnFailureKind,
+} from "../chat/turnFailure";
 
 type AgentTurnAnalytics = Pick<ProductAnalyticsService, "captureInternal">;
 
@@ -453,96 +464,35 @@ export function captureClaudePluginsIgnoredAnalytics(args: {
   });
 }
 
-/** A failed turn's `error_kind`: its error's category, in the policy's buckets. */
-const TURN_ERROR_KIND: Readonly<Record<AgentChatTurnErrorCategory, TurnFailureKind>> = {
-  auth: "permission",
-  agent_cli_auth: "permission",
-  rate_limit: "rate_limit",
-  budget: "budget",
-  network: "network",
-  busy: "busy",
-  agent_cli_missing: "cli_missing",
-  unknown: "other",
-};
+/**
+ * What started a turn, as a closed `trigger` on its turn events: a person's
+ * message, DAEX continuing a chat a restart cut off, a scheduled wake (the
+ * agent's own wake, a routine, a usage-limit auto-resume), an automation run,
+ * or any other host-sent message (a relay, a subagent report, a recovery).
+ * Without it a restart resume that failed read as a person's failed message.
+ */
+export const TURN_TRIGGERS = ["user", "restart_resume", "scheduled_wake", "automation", "other"] as const;
+export type TurnTrigger = (typeof TURN_TRIGGERS)[number];
 
 /**
- * The closed set a failed turn's `error_kind` takes (`ade_error`, and
- * `$ai_generation`). The provider classifier's categories, plus six read off
- * the error's own words where the classifier has no category for them: most
- * failed turns were `network` or `other`, which hid the overloaded server and
- * the conversation that outgrew its model behind one bucket.
+ * The trigger of the turn a `user_message` starts, from its host-set metadata.
+ * `personAuthored` is the chat service's own reading of the same metadata
+ * (`isPersonAuthoredUserMessage`).
  */
-export const TURN_FAILURE_KINDS = [
-  "permission", "rate_limit", "budget", "network", "busy", "cli_missing",
-  "timeout", "server_overloaded", "context_too_long", "model_unavailable", "process_exited",
-  // The provider is signed in but the plan does not include this (Kimi Code,
-  // Cursor Cloud Agents). Read before the category: these refusals also say
-  // "authentication required" and carry a 403.
-  "plan",
-  "other",
-] as const;
-export type TurnFailureKind = (typeof TURN_FAILURE_KINDS)[number];
-
-/**
- * What an error's own words say, for the errors the classifier files under a
- * catch-all. The first row that matches wins, so a row sits above any row
- * whose words it can also contain.
- */
-const TEXT_KINDS: ReadonlyArray<readonly [RegExp, TurnFailureKind]> = [
-  // A turn sent while one runs. First: the message can quote the running turn's error.
-  [/turn (?:is )?already active|already has an active (?:writer|run)|is still responding/i, "busy"],
-  // A conversation or an answer the model could not fit (OpenCode's compaction
-  // too). Above the usage limit, whose "limit reached" also matches
-  // "context limit reached" and "output token limit reached".
-  [/context (?:length|window|limit)|prompt is too long|input is too long|too many (?:input )?tokens|maximum context|context_length_exceeded|exceeds? (?:the )?(?:model'?s? )?(?:maximum )?context|output token limit|compaction (?:summary|produced)|still truncated|max_context|exceeds processor budget/i, "context_too_long"],
-  // A plan's usage limit. Codex writes "You’ve hit your usage limit" with a typographic apostrophe.
-  [/usage limit|limit (?:has been )?reached|hit your (?:\w+ )?limit/i, "rate_limit"],
-  // An account with no money left.
-  [/insufficient (?:account )?(?:funds|credits?|balance)|out of credits|payment required|billing/i, "budget"],
-  // A model the provider does not serve. Above the overloaded server, which
-  // shares "unavailable" and "capacity".
-  [/model\b[^\n]{0,60}\b(?:not found|not available|unavailable|does not exist|not supported|unsupported|deprecated|retired)|model\b[^\n]{0,80}\bis not supported when using|(?:unknown|invalid|unsupported) model|model_not_found|no such model|model unavailable|not in the catalog|model is at capacity|hosted outside/i, "model_unavailable"],
-  // A local model server that is not running.
-  [/connection ?refused|ECONNREFUSED|unable to connect|no models are currently loaded|is the computer able to access/i, "network"],
-  [/overloaded|\b(?:500|502|503|529)\b|service unavailable|bad gateway|internal server error|server error|over capacity/i, "server_overloaded"],
-  // "Codex app-server exited (code=1, signal=null)", an ACP agent whose pipe closed, a dead SDK worker.
-  [/exited with (?:code|signal)|process exited|exited unexpectedly|terminated unexpectedly|was killed|\bSIG(?:KILL|TERM|SEGV|ABRT)\b|crashed|\bexited \((?:code|signal)=|worker exited|ACP connection closed|stdin is not writable|\bEPIPE\b/i, "process_exited"],
-  // Cut connections the classifier did not name.
-  [/ECONNRESET|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network (?:error|request failed)|getaddrinfo/i, "network"],
-  // Last: many of the errors above also say that something timed out. ADE's
-  // own waits say "did not answer within".
-  [/timed? ?out|timeout|deadline exceeded|ETIMEDOUT|did not answer within|did not (?:become ready|respond) in time/i, "timeout"],
-];
-
-/**
- * A failed turn's `error_kind`, from the provider classifier's category and the
- * error's message. Pure and content-free on the way out: only one of
- * {@link TURN_FAILURE_KINDS} leaves, never the text it was read from.
- */
-export function turnFailureKind(
-  category: AgentChatTurnErrorCategory | null | undefined,
-  text: string | null | undefined,
-): TurnFailureKind {
-  const words = text ?? "";
-  const refusal = classifyProviderAccountRefusal(words);
-  const fromCategory = category ? TURN_ERROR_KIND[category] : "other";
-  // A plan refusal reads as a sign-in to the classifier (a 403, "authentication
-  // required"), but signing in again does not fix it. A rate limit that also
-  // offers an upgrade stays a rate limit.
-  if (refusal === "plan" && fromCategory !== "rate_limit") return "plan";
-  // A category the classifier is sure of (a sign-in, a rate limit) wins; the
-  // words only refine its two catch-alls.
-  if (fromCategory !== "network" && fromCategory !== "other") return fromCategory;
-  // The same sign-in words provider health reads (an invalid token, a 401 in
-  // any wording), for turns whose runtime gave no category.
-  if (refusal === "auth") return "permission";
-  const fromText = TEXT_KINDS.find(([pattern]) => pattern.test(words))?.[1];
-  if (fromText) return fromText;
-  return fromCategory;
+export function turnTriggerOf(
+  metadata: AgentChatEventMetadata | null | undefined,
+  personAuthored: boolean,
+): TurnTrigger {
+  if (metadata?.automationRun) return "automation";
+  const scheduleId = metadata?.scheduledWake?.scheduleId;
+  if (scheduleId !== undefined) return isRestartResumeScheduleId(scheduleId) ? "restart_resume" : "scheduled_wake";
+  // Resume now on a usage limit is a person's press.
+  if (metadata?.usageLimitResume === "manual") return "user";
+  return personAuthored ? "user" : "other";
 }
 
 function failedTurnKind(event: AgentChatTurnSettledEvent): TurnFailureKind {
-  return event.errorKind ?? (event.errorCategory ? TURN_ERROR_KIND[event.errorCategory] : "other");
+  return event.errorKind ?? turnErrorCategoryKind(event.errorCategory);
 }
 
 export function captureAgentTurnSettledAnalytics(args: {
@@ -552,6 +502,7 @@ export function captureAgentTurnSettledAnalytics(args: {
 }): void {
   const { analytics, projectId, event } = args;
   const feature = event.sessionSurface === "automation" ? "automations" : "chat";
+  const trigger: TurnTrigger | null = event.sessionSurface === "automation" ? "automation" : event.trigger ?? null;
   const outcome = event.status === "completed"
     ? "completed"
     : event.status === "interrupted"
@@ -580,6 +531,7 @@ export function captureAgentTurnSettledAnalytics(args: {
       costUsd: event.costUsd ?? null,
       durationMs: event.durationMs ?? null,
       errorKind: event.status === "failed" ? failedTurnKind(event) : null,
+      trigger,
     },
   });
 
@@ -617,6 +569,7 @@ export function captureAgentTurnSettledAnalytics(args: {
       outcome,
       provider: event.provider,
       source: "runtime",
+      ...(trigger ? { trigger } : {}),
     },
   });
 
@@ -647,6 +600,7 @@ export function captureAgentTurnSettledAnalytics(args: {
   }
 
   if (event.status !== "failed") return;
+  const errorKind = failedTurnKind(event);
   analytics.captureInternal({
     event: "ade_error",
     surface: "api",
@@ -656,7 +610,9 @@ export function captureAgentTurnSettledAnalytics(args: {
     minimumIntervalMs: 24 * 60 * 60_000,
     properties: {
       feature,
-      error_kind: failedTurnKind(event),
+      error_kind: errorKind,
+      ...(errorKind === "busy" && event.errorBusyReason ? { busy_reason: event.errorBusyReason } : {}),
+      ...(trigger ? { trigger } : {}),
       outcome: "failure",
       recoverable: true,
       source: "runtime",

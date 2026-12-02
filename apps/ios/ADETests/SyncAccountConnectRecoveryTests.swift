@@ -2252,3 +2252,169 @@ final class CandidateTestHost: @unchecked Sendable {
     }
   }
 }
+
+/// "This machine is updating" must read the same on the phone as on the
+/// desktop (`apps/desktop/src/shared/machineUpdating.ts`), and it must fail
+/// closed: a wrong "Updating…" hides a machine that is really gone.
+final class SyncMachineUpdatingTests: XCTestCase {
+  private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+  private func directory(
+    startedAgo: TimeInterval,
+    platform: String? = "darwin",
+    target: String? = "1.2.3",
+    lastSeenAfterInstall: TimeInterval? = nil
+  ) -> SyncMachineDirectoryUpdating {
+    let startedAt = now.addingTimeInterval(-startedAgo)
+    return SyncMachineDirectoryUpdating(
+      updateState: .installing,
+      updateTargetVersion: target,
+      updateStateAt: startedAt,
+      platform: platform,
+      lastSeenAt: lastSeenAfterInstall.map { startedAt.addingTimeInterval($0) }
+    )
+  }
+
+  func testDecodesOnlyInstallingAndKeepsOlderPayloads() throws {
+    func decode(_ extra: String) throws -> AccountMachine {
+      try JSONDecoder().decode(
+        AccountMachine.self,
+        from: Data(#"{"machineKey":"m","reachableEndpoints":[]\#(extra)}"#.utf8)
+      )
+    }
+    let installing = try decode(#","updateState":"installing","updateTargetVersion":" 1.2.3 ","updateStateAt":1800000000000"#)
+    XCTAssertEqual(installing.updateState, .installing)
+    XCTAssertEqual(installing.updateTargetVersion, "1.2.3")
+    XCTAssertEqual(installing.updateStateAt, 1_800_000_000_000)
+    for raw in [#","updateState":"downloading""#, #","updateState":"rebooting""#, #","updateState":7"#] {
+      XCTAssertNil(try decode(raw).updateState, raw)
+    }
+    let older = try decode("")
+    XCTAssertNil(older.updateState)
+    XCTAssertNil(older.updateTargetVersion)
+    XCTAssertNil(older.updateStateAt)
+  }
+
+  func testPlatformWindowsAndSlowThresholds() {
+    let cases: [(String?, TimeInterval, TimeInterval)] = [
+      ("darwin", 90, 45), ("linux", 90, 45), ("macos", 90, 45), ("darwin-arm64", 90, 45), ("linux-x64", 90, 45),
+      ("win32", 180, 120), ("windows", 180, 120), ("Win32-x64", 180, 120),
+      (nil, 150, 90), ("", 150, 90), ("freebsd", 150, 90),
+    ]
+    for (platform, mask, slow) in cases {
+      XCTAssertEqual(syncMachineUpdateDisconnectMaskWindow(platform: platform), mask, platform ?? "nil")
+      XCTAssertEqual(syncMachineUpdateSlowThreshold(platform: platform), slow, platform ?? "nil")
+      // Just inside the window reads as updating; at the window it does not.
+      let inside = resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+        now: now, directory: directory(startedAgo: mask - 1, platform: platform)
+      ))
+      XCTAssertEqual(inside?.takingLonger, true, platform ?? "nil")
+      XCTAssertNil(resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+        now: now, directory: directory(startedAgo: mask, platform: platform)
+      )), platform ?? "nil")
+      XCTAssertEqual(resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+        now: now, directory: directory(startedAgo: slow - 1, platform: platform)
+      ))?.takingLonger, false, platform ?? "nil")
+    }
+  }
+
+  func testUpdatingVerdictAndCopy() throws {
+    let verdict = try XCTUnwrap(resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+      now: now, directory: directory(startedAgo: 10)
+    )))
+    XCTAssertEqual(verdict.source, .directory)
+    XCTAssertEqual(verdict.targetVersion, "1.2.3")
+    XCTAssertEqual(verdict.statusLine, "Updating to 1.2.3\u{2026}")
+    let slow = try XCTUnwrap(resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+      now: now, directory: directory(startedAgo: 60, target: nil)
+    )))
+    XCTAssertEqual(slow.statusLine, "Updating (taking longer than usual)\u{2026}")
+  }
+
+  func testFailsClosed() {
+    var base = SyncMachineUpdatingInput(now: now, directory: directory(startedAgo: 10))
+    XCTAssertNotNil(resolveSyncMachineUpdatingState(base))
+
+    var input = base
+    input.directory?.updateState = nil
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "only installing counts")
+
+    input = base
+    input.directory?.updateStateAt = nil
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "missing timestamp")
+
+    input = base
+    input.directory = directory(startedAgo: -31)
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "future beyond the clock slack")
+    input.directory = directory(startedAgo: -29)
+    XCTAssertNotNil(resolveSyncMachineUpdatingState(input), "within the clock slack")
+
+    input = base
+    input.directory = directory(startedAgo: 20, lastSeenAfterInstall: 6)
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "a heartbeat after the install beat")
+    input.directory = directory(startedAgo: 20, lastSeenAfterInstall: 5)
+    XCTAssertNotNil(resolveSyncMachineUpdatingState(input))
+
+    input = base
+    input.sleepState = .asleep
+    input.sleepStateAt = now.addingTimeInterval(-5)
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "slept after the install started")
+    input.sleepStateAt = now.addingTimeInterval(-60)
+    XCTAssertNotNil(resolveSyncMachineUpdatingState(input), "sleep from before the install")
+
+    for failure in ["auth", "revoked", "unauthorized"] {
+      input = base
+      input.errorFailure = failure
+      XCTAssertNil(resolveSyncMachineUpdatingState(input), failure)
+    }
+    for failure in ["unreachable", "timeout", "unknown"] {
+      input = base
+      input.errorFailure = failure
+      XCTAssertNotNil(resolveSyncMachineUpdatingState(input), failure)
+    }
+
+    input = base
+    input.manuallyDisconnected = true
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "manual disconnect")
+    input = base
+    input.thisComputerOffline = true
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "this phone is offline")
+
+    base.directory = nil
+    base.callerInstall = SyncMachineCallerInstall(pendingVersion: "1.2.3", startedAt: now.addingTimeInterval(-10), downloading: true)
+    XCTAssertNil(resolveSyncMachineUpdatingState(base), "a download never stops the machine")
+    base.callerInstall?.downloading = false
+    XCTAssertEqual(resolveSyncMachineUpdatingState(base)?.source, .callerInstall)
+  }
+
+  func testConnectedOnTargetOrRestartedOldBrainClears() {
+    var input = SyncMachineUpdatingInput(now: now, connected: true, directory: directory(startedAgo: 20))
+    input.currentVersion = "1.2.3"
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "back on the target")
+    input.currentVersion = "1.2.4"
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "newer than the target")
+    input.currentVersion = "1.2.2"
+    XCTAssertNotNil(resolveSyncMachineUpdatingState(input), "old brain from before the install")
+    input.hostStartedAt = now.addingTimeInterval(-5)
+    XCTAssertNil(resolveSyncMachineUpdatingState(input), "old brain restarted after the install")
+  }
+
+  func testHostHealthAnnouncementIsPinnedAndBounded() throws {
+    let live = try XCTUnwrap(parseSyncHostLiveUpdating(
+      ["updating": ["targetVersion": "1.2.3", "startedAgoMs": 4_000, "platform": "win32"]],
+      now: now
+    ))
+    XCTAssertEqual(live.startedAt, now.addingTimeInterval(-4))
+    XCTAssertEqual(live.platform, "win32")
+    XCTAssertNil(parseSyncHostLiveUpdating(["updating": ["startedAgoMs": 180_000]], now: now))
+    XCTAssertNil(parseSyncHostLiveUpdating(["updating": ["startedAgoMs": -1]], now: now))
+    XCTAssertNil(parseSyncHostLiveUpdating(["updating": NSNull()], now: now))
+    XCTAssertNil(parseSyncHostLiveUpdating(["storageWait": [:]], now: now))
+    // Windows' longer window applies to the host's own announcement.
+    let verdict = resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+      now: now.addingTimeInterval(150),
+      hostLive: live
+    ))
+    XCTAssertEqual(verdict?.source, .hostLive)
+  }
+}

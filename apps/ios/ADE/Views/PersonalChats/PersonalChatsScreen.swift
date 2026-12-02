@@ -627,16 +627,25 @@ struct PersonalChatNewScreen: View {
   @State private var busy = false
   @State private var errorMessage: String?
   @State private var createdSummary: AgentChatSessionSummary?
+  @State private var createdMachineKey: String?
   @State private var selectedMachineKey: String?
 
   private var machineOptions: [WorkNewChatMachineOption] {
-    let primary = WorkNewChatMachineOption(
-      machineKey: nil,
-      name: syncService.focusedMachineDisplayName,
-      symbol: machineSymbol(machineKey: syncService.focusedMachineKey, name: syncService.focusedMachineDisplayName),
-      isLive: syncService.canInvokeRemoteAction("personalChats.create")
-    )
-    let remote = machineFleet.machines.filter { machineFleet.isLive($0.machineKey) }.map { machine in
+    var options: [WorkNewChatMachineOption] = []
+    // A DAEX Cloud computer belongs to one lane (or a CTO): a chat with no
+    // project started there would strand when it sleeps, so it is no choice
+    // here, as on desktop and the web. Chats already on one still list.
+    if !syncService.isAccountProjectScope, !syncService.isCloudFleetKey(syncService.focusedMachineKey) {
+      options.append(WorkNewChatMachineOption(
+        machineKey: nil,
+        name: syncService.focusedMachineDisplayName,
+        symbol: machineSymbol(machineKey: syncService.focusedMachineKey, name: syncService.focusedMachineDisplayName),
+        isLive: syncService.canInvokeRemoteAction("personalChats.create")
+      ))
+    }
+    let remote = machineFleet.machines.filter {
+      machineFleet.isLive($0.machineKey) && !syncService.isCloudFleetKey($0.machineKey)
+    }.map { machine in
       WorkNewChatMachineOption(
         machineKey: machine.machineKey,
         name: machine.name,
@@ -644,26 +653,32 @@ struct PersonalChatNewScreen: View {
         isLive: machineFleet.connection(for: machine.machineKey)?.supportsAction("personalChats.create") == true
       )
     }
-    return [primary] + remote.filter(\.isLive)
+    return options + remote.filter(\.isLive)
   }
 
-  private var selectedMachine: WorkNewChatMachineOption {
-    machineOptions.first { $0.machineKey == selectedMachineKey } ?? machineOptions[0]
+  private var selectedMachine: WorkNewChatMachineOption? {
+    machineOptions.first { $0.machineKey == selectedMachineKey } ?? machineOptions.first
   }
 
   private var canCreateChat: Bool {
-    if let selectedMachineKey {
-      guard let connection = machineFleet.connection(for: selectedMachineKey) else { return false }
+    guard let target = selectedMachine else { return false }
+    if let machineKey = target.machineKey {
+      guard !syncService.isCloudFleetKey(machineKey),
+            let connection = machineFleet.connection(for: machineKey) else { return false }
       return connection.isLive && connection.supportsAction("personalChats.create")
     }
+    guard !syncService.isAccountProjectScope, !syncService.isCloudFleetKey(syncService.focusedMachineKey) else { return false }
     return syncService.canInvokeRemoteAction("personalChats.create")
   }
 
   private var canChooseModel: Bool {
-    if let selectedMachineKey {
-      guard let connection = machineFleet.connection(for: selectedMachineKey) else { return false }
+    guard let target = selectedMachine else { return false }
+    if let machineKey = target.machineKey {
+      guard !syncService.isCloudFleetKey(machineKey),
+            let connection = machineFleet.connection(for: machineKey) else { return false }
       return connection.isLive && connection.supportsAction("personalChats.modelCatalog")
     }
+    guard !syncService.isAccountProjectScope, !syncService.isCloudFleetKey(syncService.focusedMachineKey) else { return false }
     return syncService.canInvokeRemoteAction("personalChats.modelCatalog")
   }
 
@@ -680,34 +695,45 @@ struct PersonalChatNewScreen: View {
   var body: some View {
     Group {
       if let createdSummary {
-        PersonalChatDestination(summary: createdSummary, machineKey: selectedMachineKey ?? syncService.focusedMachineKey)
+        PersonalChatDestination(summary: createdSummary, machineKey: createdMachineKey ?? syncService.focusedMachineKey)
       } else {
         composerScreen
       }
     }
   }
 
+  private var hero: some View {
+    VStack(spacing: 12) {
+      ZStack {
+        Circle().fill(ADEColor.accent.opacity(0.12)).frame(width: 72, height: 72)
+        Image(systemName: "sparkles")
+          .font(.system(size: 28, weight: .semibold))
+          .foregroundStyle(ADEColor.accent)
+      }
+      Text("What’s on your mind?")
+        .font(.system(.title2, design: .rounded).weight(.bold))
+        .foregroundStyle(ADEColor.textPrimary)
+      Text("This chat isn’t linked to a project. Ask anything without choosing a repository or working directory.")
+        .font(.subheadline)
+        .foregroundStyle(ADEColor.textSecondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 360)
+    }
+    .padding(.horizontal, 24)
+  }
+
   private var composerScreen: some View {
     VStack(spacing: 0) {
-      Spacer(minLength: 28)
-      VStack(spacing: 12) {
-        ZStack {
-          Circle().fill(ADEColor.accent.opacity(0.12)).frame(width: 72, height: 72)
-          Image(systemName: "sparkles")
-            .font(.system(size: 28, weight: .semibold))
-            .foregroundStyle(ADEColor.accent)
+      // Centered while it fits; at the largest text sizes it scrolls, so the
+      // words above the prompt box are never cut.
+      GeometryReader { space in
+        ScrollView {
+          hero
+            .padding(.vertical, 28)
+            .frame(maxWidth: .infinity, minHeight: space.size.height)
         }
-        Text("What’s on your mind?")
-          .font(.system(.title2, design: .rounded).weight(.bold))
-          .foregroundStyle(ADEColor.textPrimary)
-        Text("This chat isn’t linked to a project. Ask anything without choosing a repository or working directory.")
-          .font(.subheadline)
-          .foregroundStyle(ADEColor.textSecondary)
-          .multilineTextAlignment(.center)
-          .frame(maxWidth: 360)
+        .scrollBounceBehavior(.basedOnSize)
       }
-      .padding(.horizontal, 24)
-      Spacer()
       if let errorMessage {
         Text(errorMessage)
           .font(.caption)
@@ -720,6 +746,11 @@ struct PersonalChatNewScreen: View {
     .adeScreenBackground()
     .navigationTitle("New chat")
     .navigationBarTitleDisplayMode(.inline)
+    .onChange(of: machineOptions.map(\.id)) { _, _ in
+      if !machineOptions.contains(where: { $0.machineKey == selectedMachineKey }) {
+        selectedMachineKey = machineOptions.first?.machineKey
+      }
+    }
     .sheet(isPresented: $modelPickerPresented) {
       WorkModelPickerSheet(
         currentModelId: modelId,
@@ -729,7 +760,7 @@ struct PersonalChatNewScreen: View {
         cursorAvailabilityMode: .chat,
         lanes: [],
         commandScope: .personal,
-        personalMachineKey: selectedMachineKey,
+        personalMachineKey: selectedMachine?.machineKey,
         isBusy: busy,
         onSelect: { option, pickedReasoning, runtimeProvider, pickedFastMode in
           selectedModelOption = option
@@ -789,12 +820,14 @@ struct PersonalChatNewScreen: View {
         .accessibilityLabel("Composer options")
       },
       controls: {
-        WorkNewChatMachineDropdown(
-          options: machineOptions,
-          selected: selectedMachine,
-          onSelect: { selectedMachineKey = $0.machineKey }
-        )
-        .disabled(busy)
+        if let selectedMachine {
+          WorkNewChatMachineDropdown(
+            options: machineOptions,
+            selected: selectedMachine,
+            onSelect: { selectedMachineKey = $0.machineKey }
+          )
+          .disabled(busy)
+        }
         Button { modelPickerPresented = true } label: {
           HStack(spacing: 7) {
             WorkProviderBareLogo(
@@ -828,7 +861,8 @@ struct PersonalChatNewScreen: View {
   @MainActor
   private func create() async {
     let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard canCreateChat, !prompt.isEmpty, !busy else { return }
+    guard let target = selectedMachine, canCreateChat, !prompt.isEmpty, !busy else { return }
+    let targetMachineKey = target.machineKey
     composerFocused = false
     busy = true
     errorMessage = nil
@@ -850,7 +884,7 @@ struct PersonalChatNewScreen: View {
         piProfileId: piMetadata?.profileId,
         piProviderId: piMetadata?.providerId,
         piModelId: piMetadata?.modelId,
-        permissionMode: wire.permissionMode,
+        permissionMode: wire.permissionWord,
         interactionMode: wire.interactionMode,
         claudePermissionMode: wire.claudePermissionMode,
         codexApprovalPolicy: wire.codexApprovalPolicy,
@@ -862,11 +896,13 @@ struct PersonalChatNewScreen: View {
         copilotPermissionMode: wire.copilotPermissionMode,
         copilotContextTier: wire.copilotContextTier,
         copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId,
-        machineKey: selectedMachineKey
+        machineKey: targetMachineKey
       )
       ADEHaptics.success()
-      syncService.setPersonalChatScope(sessionId: summary.sessionId, machineKey: selectedMachineKey)
+      syncService.setPersonalChatScope(sessionId: summary.sessionId, machineKey: targetMachineKey)
+      createdMachineKey = targetMachineKey ?? syncService.focusedMachineKey
       createdSummary = summary
     } catch {
       ADEHaptics.error()

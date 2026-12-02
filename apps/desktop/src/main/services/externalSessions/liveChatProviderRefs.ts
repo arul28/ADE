@@ -21,6 +21,7 @@ const PROVIDERS = new Set<ExternalSessionProvider>([
   "grok",
   "copilot",
   "antigravity",
+  "devin",
 ]);
 
 function asProvider(value: unknown): ExternalSessionProvider | null {
@@ -114,6 +115,11 @@ function pointersFromRecord(raw: unknown): ProviderPointer[] {
   pushPointer(pointers, "cursor", asId(record.cursorCloudAgentId));
   if (provider === "qwen" || provider === "kimi" || provider === "grok" || provider === "copilot" || provider === "antigravity") {
     pushPointer(pointers, provider, asId(record.acpSessionId));
+  }
+  // A local Devin chat's session. A Devin Cloud chat's session lives on
+  // Cognition's servers, so it names no local copy.
+  if (provider === "devin" && !record.devinCloud) {
+    pushPointer(pointers, "devin", asId(record.acpSessionId));
   }
   return pointers;
 }

@@ -1,6 +1,8 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsUpdate } from "../../../shared/providerMachineSettings";
 import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
@@ -19,6 +21,7 @@ import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../sh
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import type { IntegrationConnectRequestResult } from "../../../shared/integrationConnect";
 import type { AdeCardPayload } from "../../../shared/adeCard";
+import type { AgentChatSetFallbackChainArgs } from "../../../shared/chatFallbackChain";
 import { readImageFileAsDataUrl } from "../chat/imageAttachmentConverter";
 import { createAttachmentPartStore, type AttachmentPartArgs, type AttachmentPartStore } from "../chat/chatAttachmentParts";
 import { createHash } from "node:crypto";
@@ -75,7 +78,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
+import { requestAgentToolForCatalogRead, requestAgentToolForModels, requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -170,6 +173,7 @@ import {
   claimDraft,
   createDraft,
   deleteDraft,
+  draftArgsFromPerson,
   getDraft,
   listDrafts,
   updateDraft,
@@ -265,6 +269,8 @@ import {
 } from "../remoteWork/remoteWorkCopyService";
 import type { RemoteWorkCopyListing } from "../../../shared/types/remoteWork";
 import { machineStatsReader } from "../machineStats/machineStatsService";
+import { memoryPressureReader } from "../machineStats/memoryPressure";
+import { readMemoryHogs, stopProcessGroup } from "../machineStats/memoryHogs";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { parseLinearGraphQLInput } from "../cto/linearGraphQLInput";
 import type { CtoMemoryTags } from "../cto/ctoMemoryService";
@@ -379,6 +385,7 @@ import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/pro
 import { machineSecretTempFiles } from "../secrets/secretTempFiles";
 import { isClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { BRAND } from "../../../shared/brand";
+import { resolveAdeLayout } from "../../../shared/adeLayout";
 
 export { ADE_ACTION_DOMAIN_NAMES } from "./domains";
 export type { AdeActionDomain } from "./domains";
@@ -1477,7 +1484,8 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       // The service owns validation for both text and attachment-only drafts.
       // Keeping the full object intact is essential on the daemon path: this is
       // the path every runtime-backed desktop uses.
-      const created = createDraft(runtime.db, record);
+      // Marked only by the RPC server, for the desktop (`markDraftArgsFromPerson`).
+      const created = createDraft(runtime.db, record, { createdByPerson: draftArgsFromPerson(record) });
       // A newly armed send should not wait for the periodic sweep to be seen.
       // Optional on purpose: re-arming is an optimisation, and a service that
       // cannot do it still picks the row up on its next sweep.
@@ -1493,7 +1501,7 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     updateDraft: (args?: DraftUpdateArgs) => {
       const record = readObjectActionArg(args, "chat.updateDraft");
       assertDraftTargetHasAnAgent(runtime, record.schedule);
-      const updated = updateDraft(runtime.db, record);
+      const updated = updateDraft(runtime.db, record, { byPerson: draftArgsFromPerson(record) });
       agentChatService.refreshDraftScheduler?.();
       return updated;
     },
@@ -1556,7 +1564,10 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     },
     getTurnFileDiff: (args?: AgentChatGetTurnFileDiffArgs) => {
       if (!args) throw new Error("Turn file diff args are required.");
-      return getTurnFileDiffFromGit(runtime.projectRoot, args);
+      // The chat's own folder: a lane chat's files are in its worktree.
+      const cwd = (typeof args.sessionId === "string" ? agentChatService.getSessionWorkingDirectory(args.sessionId) : null)
+        ?? runtime.projectRoot;
+      return getTurnFileDiffFromGit(cwd, args);
     },
     saveTempAttachment: (args?: { data?: string; filename?: string }) =>
       saveAgentChatTempAttachment(runtime.projectRoot, args ?? {}),
@@ -1744,6 +1755,29 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       });
     };
   }
+  if (typeof base.getFallbackChain === "function") {
+    service.getFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.getFallbackChain");
+      return agentChatService.getFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+      });
+    };
+  }
+  if (typeof base.setFallbackChain === "function") {
+    service.setFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.setFallbackChain");
+      if (!("chain" in record)) {
+        throw new Error("chat.setFallbackChain needs { sessionId, chain } (chain: null clears it).");
+      }
+      // The runtime stamps `runtimeActor` (an agent's chain is checked
+      // against its permission ceiling); a caller-sent one never reaches here.
+      return agentChatService.setFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+        chain: (record.chain ?? null) as AgentChatSetFallbackChainArgs["chain"],
+        ...(record.runtimeActor ? { runtimeActor: record.runtimeActor as AgentChatSetFallbackChainArgs["runtimeActor"] } : {}),
+      });
+    };
+  }
   if (typeof base.getChatEventHistory === "function") {
     service.getChatEventHistory = (args?: unknown, positionalOptions?: unknown) => {
       const actionArgs = positionalOptions === undefined ? args : [args, positionalOptions];
@@ -1776,8 +1810,12 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     };
   }
   if (typeof agentChatService.getModelCatalog === "function") {
-    service.modelCatalog = (args?: unknown) =>
-      agentChatService.getModelCatalog(readObjectActionArg(args, "chat.modelCatalog") as never);
+    service.modelCatalog = (args?: unknown) => {
+      const catalogArgs = readObjectActionArg(args, "chat.modelCatalog");
+      // One provider's models asked for: its missing agent starts downloading here.
+      requestAgentToolForCatalogRead(catalogArgs);
+      return agentChatService.getModelCatalog(catalogArgs as never);
+    };
   }
   return service;
 }
@@ -3004,6 +3042,10 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
       writeSavedContinueAfterRestart(args.enabled);
       return { enabled: args.enabled };
     },
+    // This machine's provider behavior (Settings › Providers, scoped to the
+    // machine the page shows). The brain reads the file at each launch.
+    getProviderMachineSettings: () => getProviderMachineSettingsSnapshot(),
+    setProviderMachineSettings: (args?: ProviderMachineSettingsUpdate) => updateProviderMachineSettings(args ?? { patch: {} }),
     opencodeAuthMethods: () => listOpenCodeAuthMethods(buildOpenCodeAuthDeps()),
     opencodeOAuthStart: (args?: { providerId?: string; methodIndex?: number; inputs?: Record<string, string> }) =>
       startOpenCodeOAuth(buildOpenCodeAuthDeps(), {
@@ -3186,8 +3228,12 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
     // Settings rows and chat cards of a chat or lane that lives here.
     // `pinnedToolDownload` starts (or joins) the download and returns at
     // once; callers poll `pinnedToolStatus` for progress.
-    pinnedToolStatus: async (args?: { provider?: string }) => {
+    // `open`: a model surface opened this provider's page (the picker, its
+    // Settings page), so a missing agent the machine shows signs of using
+    // starts downloading now and the read already reports it.
+    pinnedToolStatus: async (args?: { provider?: string; open?: boolean }) => {
       const provider = requireNonEmptyString(args?.provider, "provider");
+      if (args?.open === true) requestAgentToolForModels(provider, { kind: provider === "cursor" ? "cli" : "chat" });
       const { getPinnedProviderToolStatus } = await import("../ai/pinnedProviderTools");
       return getPinnedProviderToolStatus(provider);
     },
@@ -3911,6 +3957,22 @@ function buildLinearIssueTrackerDomainService(runtime: AdeRuntime): OpaqueServic
     async getIssuePickerData() {
       return await tracker.getIssuePickerData();
     },
+    // The pictures go into this project's cache on this machine, never a
+    // folder the caller names.
+    async fetchIssueImages(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      if (!issueId) throw new Error("fetchIssueImages requires issueId.");
+      const scope = actionArgs.scope === "issue" || actionArgs.scope === "comments" ? actionArgs.scope : "all";
+      return await tracker.fetchIssueImages({ issueId, scope, cacheDir: resolveAdeLayout(runtime.projectRoot).cacheDir });
+    },
+    async markIssueDuplicate(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      const duplicateOfId = typeof actionArgs.duplicateOfId === "string" ? actionArgs.duplicateOfId.trim() : "";
+      if (!issueId || !duplicateOfId) throw new Error("markIssueDuplicate requires issueId and duplicateOfId.");
+      return await tracker.markIssueDuplicate({ issueId, duplicateOfId });
+    },
   };
 }
 
@@ -4241,7 +4303,21 @@ function buildMachineStatsDomainService(runtime: AdeRuntime) {
     keepAwake: async () => (await runtime.keepAwakeService?.getSnapshot()) ?? null,
     logger: runtime.logger,
   });
-  return { get: () => reader.get() };
+  const pressure = memoryPressureReader();
+  return {
+    get: () => reader.get(),
+    /** The early memory-stress warning (a chat header, Service status). One 15 s cache per brain. */
+    getMemoryPressure: () => pressure.get(),
+    /** The biggest memory users by app, read when a person opens the list. */
+    listMemoryHogs: (args: unknown) => readMemoryHogs({
+      limit: isRecord(args) && typeof args.limit === "number" ? args.limit : undefined,
+    }),
+    /** Person-only (`ADE_ACTION_USER_ONLY`); checks the group on this machine before any signal. */
+    stopProcessGroup: (args: unknown) => stopProcessGroup(args, {
+      readPressure: (options) => pressure.get(options),
+      logger: runtime.logger,
+    }),
+  };
 }
 
 function requireTerminalWatchService(runtime: AdeRuntime): NonNullable<AdeRuntime["terminalWatchService"]> {
@@ -4678,12 +4754,54 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
 }
 
 /**
+ * The chat that holds this brain's live cloud iPhone, or null (no phone call
+ * made the service yet, no live run, or no known chat). Read by every
+ * project's tool-use record (`sessionToolUseRecord.ts`): the chat id names a
+ * session of one of them.
+ */
+export function cloudPhoneHolder(): { chatSessionId: string; phoneId: string; since: string } | null {
+  return cloudPhoneServiceSingleton?.holder() ?? null;
+}
+
+/**
+ * The tool-use records of every open project, told when the cloud iPhone's
+ * holder may have moved. The phone is the machine's, so a call from one
+ * project's chat can take it from, or stop it under, another project's chat.
+ */
+const cloudPhoneHolderWatchers = new Set<() => void>();
+
+/** Calls `onChange` each time the cloud iPhone's holder may have moved. Answers the unwatch. */
+export function watchCloudPhoneHolder(onChange: () => void): () => void {
+  cloudPhoneHolderWatchers.add(onChange);
+  return () => cloudPhoneHolderWatchers.delete(onChange);
+}
+
+/** A cloud iPhone call ran: every open project checks which rows the holder moved off or onto. */
+export function noteCloudPhoneHolderMayHaveMoved(): void {
+  for (const onChange of cloudPhoneHolderWatchers) {
+    try {
+      onChange();
+    } catch (error) {
+      captureError(error, { level: "warning", tags: { area: "session_tool_use", step: "cloud_phone_holder_moved" }, fingerprint: ["session_tool_use", "cloud_phone_holder_moved"] });
+    }
+  }
+}
+
+/**
  * Whether this brain's live cloud iPhone keeps its cloud computer awake
  * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
  * once a minute. False with no read at all until a phone call made the service.
  */
-export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
-  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
+export async function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  const service = cloudPhoneServiceSingleton;
+  if (!service) return false;
+  const holderBefore = service.holder()?.chatSessionId ?? null;
+  try {
+    return await service.keepsComputerAwake();
+  } finally {
+    // Its read can find the phone ended and drop the run: the holder's mark goes with it.
+    if ((service.holder()?.chatSessionId ?? null) !== holderBefore) noteCloudPhoneHolderMayHaveMoved();
+  }
 }
 
 /**
@@ -4696,6 +4814,9 @@ const CLOUD_PHONE_EXPECTED_CODES: ReadonlySet<string> = new Set([
   "phone_credits_out", "phone_not_on_account", "phone_paused",
   "phone_not_running", "phone_running", "no_account", "declined", "bad_request", "out_path_outside_root",
   "device_build", "build_not_found", CLOUD_ACCESS_REFUSED,
+  // The phone can't do what was asked (`cloudPhoneLacks`), or this DAEX is too
+  // old to drive it: an answer with its own sentence, not a defect.
+  "phone_lacks", "phone_needs_update",
 ]);
 /** Waiting on a provider (its phone limit, the account's one build at a time, a slow call): a warning, not an error. */
 const CLOUD_PHONE_WARNING_CODES: ReadonlySet<string> = new Set([

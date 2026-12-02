@@ -102,6 +102,16 @@ const FREEZE_WAKE_DRIFT_MS = 2_000;
 /** After the server's yes, a drift is asked about only after this long awake, or {@link FREEZE_DRIFT_SETTLE_WALL_MS} by the wall clock. */
 const FREEZE_DRIFT_SETTLE_AWAKE_MS = 10_000;
 const FREEZE_DRIFT_SETTLE_WALL_MS = 2 * 60_000;
+/**
+ * With the ask still open, a drift (or a late look) on a Linux computer is
+ * asked about only after this long awake since the ask, or
+ * {@link FREEZE_DRIFT_SETTLE_WALL_MS} by the wall clock since it. The server
+ * can sleep the computer before its yes arrives: the answer is lost, and the
+ * dead connection holds the ask open until its timeout (minutes after the
+ * wake, with the relay link closed). The server takes seconds to sleep it, so
+ * an ask open this long awake is one the sleep already cut off.
+ */
+const FREEZE_OPEN_ASK_SETTLE_AWAKE_MS = 30_000;
 /** Past the limit, the server is asked again this often while it says the sleep is under way. */
 const FREEZE_RECHECK_MS = 30_000;
 /** The freeze's wall-clock end, past its limit: a backstop the watch never needs. */
@@ -293,7 +303,7 @@ export type CloudKeepAwakeOptions = {
   sendTimedWake?: (wake: CloudTimedWake) => Promise<void>;
   /** Asks ADE's server to sleep this machine now (three minutes idle). Rejects when it couldn't; the provider's timer is the backstop. */
   /** `backupReportId`: the save just before said every lane is saved; the computer rests with it. */
-  requestIdleSleep?: (instanceId: string, extras?: { backupReportId: string | null }) => Promise<void>;
+  requestIdleSleep?: (instanceId: string, extras?: { backupReportId: string | null; signal?: AbortSignal }) => Promise<void>;
   /** Grows the disk if it's near full (it restarts the machine). True when it did, so sleep waits for the restart. */
   growDiskIfNeeded?: (stillIdle: () => boolean | Promise<boolean>) => Promise<boolean>;
   /**
@@ -368,6 +378,12 @@ export type CloudKeepAwakeOptions = {
   onIdleFacts?: (facts: CloudIdleFacts) => void;
   /** Each check's moment and busy reasons, for the sustained-CPU watch (`cloudSustainedCpu.ts`). Never throws. */
   sampleCpu?: (at: number, reasons: readonly string[]) => void;
+  /**
+   * A DAEX Cloud Mac's drive care (`cloudMacDriveCare.ts`): each check's busy
+   * reasons, outside the idle sleep's freeze. It starts its own run when the
+   * drive is low; the check never waits for it.
+   */
+  careForDrive?: (reasons: readonly string[]) => unknown;
   fetch?: (url: string, init: { method: string; signal: AbortSignal }) => Promise<{ status: number }>;
   logger?: {
     info(event: string, data?: unknown): void;
@@ -484,6 +500,10 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
     reading: boolean;
     /** A late look or a drift of the clocks (a wake, a stall, or a step of the wall clock): the server confirms which before the freeze lifts. */
     driftSeen: boolean;
+    /** The ask still open, and the server read a drift as a sleep still coming: the time awake when it is asked again. */
+    openAskRecheckAt: number | null;
+    /** Stops the check's wait on the open ask when the freeze ends first (its answer lost to a sleep). */
+    leaveAsk: (() => void) | null;
   } | null = null;
   const freezeLimitMs = onMac ? CLOUD_MAC_IDLE_STOP_FREEZE_LIMIT_MS : CLOUD_IDLE_SLEEP_FREEZE_LIMIT_MS;
 
@@ -525,6 +545,8 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
     if (!current) return;
     freeze = null;
     if (current.watch) clearInterval(current.watch);
+    // An ask still open (its answer lost to the sleep) no longer holds the checks back.
+    current.leaveAsk?.();
     liftCloudIdleSleepFreeze(now());
     if (current.relayPaused) options.relayLink?.resume(why);
     const askedMsAgo = current.askedAt == null ? null : now() - current.askedAt;
@@ -556,7 +578,9 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
         }
         if (why === "drift") {
           current.driftSeen = false;
-          options.logger?.info("cloud.idle_sleep_clock_step", { awakeMs: current.awakeMs });
+          // The ask still open: a provider that reads the wake late is asked again, until the ask ends.
+          if (!current.answered) current.openAskRecheckAt = current.awakeMs + FREEZE_RECHECK_MS;
+          options.logger?.info("cloud.idle_sleep_clock_step", { awakeMs: current.awakeMs, askOpen: !current.answered });
           return;
         }
         options.logger?.info("cloud.idle_sleep_still_coming", { awakeMs: current.awakeMs });
@@ -606,23 +630,32 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
         }
         current.driftSeen = true;
       }
-      // A drift is asked about at every look until the server answers, once the ask was
-      // answered: while it is open the server still reads the computer running, and a sleep
-      // during it ends the ask itself (its answer lost to the sleep).
+      // A drift is asked about at every look until the server answers.
       // Right after the yes the provider can still read running for a few seconds before
       // the computer freezes: a drift is asked about only after
       // {@link FREEZE_DRIFT_SETTLE_AWAKE_MS} awake since the yes (a short sleep, seen
       // within seconds of its wake), or after {@link FREEZE_DRIFT_SETTLE_WALL_MS} by the
       // wall clock (a long one, seen at once).
+      // While the ask is open the server still reads the computer running until it sleeps
+      // it, so the wait counts from the ask and is longer
+      // ({@link FREEZE_OPEN_ASK_SETTLE_AWAKE_MS}). A Mac's idle stop ends this brain, so
+      // a drift there with the ask open is a stall or a step: the ask's own end decides.
       if (current.driftSeen) {
-        const settled = current.answered && (
-          current.awakeMs - current.answeredAwakeMs >= FREEZE_DRIFT_SETTLE_AWAKE_MS
-          || at - current.answeredAt >= FREEZE_DRIFT_SETTLE_WALL_MS
-        );
+        const settled = current.answered
+          ? current.awakeMs - current.answeredAwakeMs >= FREEZE_DRIFT_SETTLE_AWAKE_MS
+            || at - current.answeredAt >= FREEZE_DRIFT_SETTLE_WALL_MS
+          : !onMac && current.askedAt != null && (
+            current.awakeMs >= FREEZE_OPEN_ASK_SETTLE_AWAKE_MS
+            || at - current.askedAt >= FREEZE_DRIFT_SETTLE_WALL_MS
+          );
         if (settled) askServer(current, "drift");
         return;
       }
-      if (!current.answered || current.awakeMs < freezeLimitMs) return;
+      if (!current.answered) {
+        if (current.openAskRecheckAt != null && current.awakeMs >= current.openAskRecheckAt) askServer(current, "drift");
+        return;
+      }
+      if (current.awakeMs < freezeLimitMs) return;
       if (!options.readSleepState) {
         endFreeze("did_not_sleep");
         return;
@@ -786,7 +819,7 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // runs). Someone's work during the look ends the freeze at once
       // (`useEndsFreezeBeforeAsk`) and goes ahead; from the ask on, work is
       // refused at the door with `computer_sleeping`, before it changes anything.
-      freeze = { askedAt: null, answered: false, answeredAt: 0, answeredAwakeMs: 0, relayPaused: false, watch: null, lastLookAt: now(), lastLookMono: monotonicNow(), awakeMs: 0, nextReadAt: freezeLimitMs, reading: false, driftSeen: false };
+      freeze = { askedAt: null, answered: false, answeredAt: 0, answeredAwakeMs: 0, relayPaused: false, watch: null, lastLookAt: now(), lastLookMono: monotonicNow(), awakeMs: 0, nextReadAt: freezeLimitMs, reading: false, driftSeen: false, openAskRecheckAt: null, leaveAsk: null };
       freezeCloudComputerForIdleSleep(now(), Math.max(freezeLimitMs, FREEZE_ASK_TIMEOUT_MS) + FREEZE_BACKSTOP_SLACK_MS);
       // Busy is read again too: work that started during the save may not be in it.
       // A timer that changed during the save (a project done opening) is
@@ -809,9 +842,32 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // The report counts only for a sleep with no use since it: `usedSinceTick` is false here.
       sleepAskedAt = now();
       const asked = freeze;
-      await options.requestIdleSleep(instanceId, { backupReportId });
+      // The freeze can end with the ask still open: the sleep cut off its answer, and
+      // the watch saw the wake. The check stops waiting then, so the checks after it
+      // (pings, busy reads) run again, and the ask's late end is dropped.
+      const askAbort = new AbortController();
+      const left = new Promise<"left">((resolve) => {
+        asked.leaveAsk = () => {
+          // "left" settles first, so the abort's rejection can never win the race.
+          resolve("left");
+          askAbort.abort();
+        };
+      });
+      // The abort makes the ask reject. That rejection means "left", never a
+      // failed ask, and it must not reject unhandled after the race is over.
+      const answered = options.requestIdleSleep(instanceId, { backupReportId, signal: askAbort.signal })
+        .then(() => "answered" as const)
+        .catch((error: unknown) => {
+          if (askAbort.signal.aborted) return "left" as const;
+          throw error;
+        });
+      const outcome = await Promise.race([answered, left]);
+      if (outcome === "left") {
+        options.logger?.info("cloud.idle_sleep_ask_left_open", { askedMsAgo: sleepAskedAt == null ? null : now() - sleepAskedAt });
+        return;
+      }
       // Answered and still awake past the limit: the watch asks the server before it lifts.
-      if (asked && freeze === asked) {
+      if (freeze === asked) {
         asked.answered = true;
         asked.answeredAt = now();
         asked.answeredAwakeMs = asked.awakeMs;
@@ -944,6 +1000,13 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       } catch (error) {
         options.logger?.warn("cloud.cpu_sample_failed", { error: error instanceof Error ? error.message : String(error) });
       }
+      if (!freeze) {
+        try {
+          void options.careForDrive?.(state.reasons);
+        } catch (error) {
+          options.logger?.warn("cloud.mac_drive_care_call_failed", { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       emitIdleFacts();
       if (!freeze && await growDiskEarlyIfDue(state)) {
         lastBusyAt = now();
@@ -981,6 +1044,7 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
     dispose() {
       disposed = true;
       if (freeze?.watch) clearInterval(freeze.watch);
+      freeze?.leaveAsk?.();
       if (freeze) liftCloudIdleSleepFreeze(now());
       freeze = null;
       if (timer) clearInterval(timer);

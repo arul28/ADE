@@ -67,9 +67,30 @@ function main() {
     // Event mode (the CLI default): symbol sets are keyed by chunk id alone,
     // not bound to a release row. No --delete-after: the Sentry step and the
     // packaged app share these files.
-    const result = runNpxPackage(`@posthog/cli@${POSTHOG_CLI_VERSION}`, ["sourcemap", "upload", "--directory", dir], { env });
-    if (!result.ok) warn(`PostHog source map upload failed for ${dir} (exit ${result.status}).`);
+    // Captured, then echoed, so a failure's annotation carries the CLI's own
+    // words (and npm's, when the install itself failed), not just an exit code.
+    const result = runNpxPackage(`@posthog/cli@${POSTHOG_CLI_VERSION}`, ["sourcemap", "upload", "--directory", dir], {
+      env,
+      capture: true,
+    });
+    if (result.stdout) process.stdout.write(result.stdout.endsWith("\n") ? result.stdout : `${result.stdout}\n`);
+    if (result.stderr) process.stderr.write(result.stderr.endsWith("\n") ? result.stderr : `${result.stderr}\n`);
+    if (!result.ok) {
+      warn(`PostHog source map upload failed for ${dir} (exit ${result.status}): ${failureSummary(result, apiKey)}`);
+    }
   }
+}
+
+/** The last lines the CLI printed (stderr, else stdout), on one annotation line, without the key. */
+function failureSummary(result, apiKey) {
+  const text = (result.stderr.trim() || result.stdout.trim() || "no output")
+    // ANSI colors from the CLI's log lines.
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .slice(-12)
+    .join(" | ");
+  return (apiKey ? text.split(apiKey).join("[REDACTED]") : text).slice(0, 2_000);
 }
 
 try {

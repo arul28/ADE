@@ -29,6 +29,7 @@ import { KeepAwakeSection } from "./KeepAwakeSection";
 import { TerminalShellSection } from "./TerminalShellSection";
 import { AdeMcpPage } from "./AdeMcpPage";
 import { SharingSettingsPage } from "../laneShare/SharingSettingsPage";
+import { ProjectsSettingsPage } from "./projects/ProjectsSettingsPage";
 import { BackgroundServiceSection } from "./BackgroundServiceSection";
 import { CaptureGestureSection } from "./CaptureGestureSection";
 import { LinearIntegrationSection } from "./LinearIntegrationSection";
@@ -71,7 +72,7 @@ import type { MachineScopeLaterDomain } from "../../../shared/machineScope";
 import { WebSettingsSection } from "./WebScopePill";
 import { IntegrationsHome, type IntegrationsPageId } from "./integrations/IntegrationsHome";
 import { isIntegrationId } from "./integrations/integrationBrand";
-import { SettingsMachineScopeProvider, useProvidersPlace, useSettingsMachineScope } from "./SettingsMachineScope";
+import { SettingsMachineScopeProvider, useSettingsMachineScope } from "./SettingsMachineScope";
 import { NoProjectCopyNotice, ProjectCopyBar, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
 import {
   SETTINGS_ENTRIES,
@@ -175,7 +176,6 @@ function AgentsTabContent() {
   const providerId = requested && providerDescriptor(requested) ? requested : null;
   const harnessesOpen =
     searchParams.get("harnesses") === "1" || decodeSettingsHash(location.hash) === HARNESSES_ANCHOR;
-  const place = useProvidersPlace();
 
   const handleProviderChange = useCallback((next: string | null) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -222,13 +222,6 @@ function AgentsTabContent() {
           harnessesParam={harnessesOpen}
         />
       </WebSettingsSection>
-      {/* Stored in the machine's `.ade/local.yaml` and enforced by its runtime;
-          ADE Cloud is not a machine, so it has none. */}
-      {place.kind === "machine" ? (
-        <WebSettingsSection entryIds={["agents.budget"]}>
-          <BudgetCapSettings />
-        </WebSettingsSection>
-      ) : null}
     </ModernPage>
   );
 }
@@ -601,6 +594,10 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   ],
   "project-agents": [
     { entryIds: ["lanes-git.pr-chat-transcripts"], render: () => <PrChatTranscriptsSection />, machine: "routed", title: "PR chat transcripts" },
+    // The spend cap follows the account per repository (every computer, the
+    // web and the phone); a folder with no GitHub repository keeps this
+    // computer's cap through the picked copy.
+    { entryIds: ["agents.budget"], render: () => <BudgetCapSettings />, title: "Spend cap" },
   ],
   // Project → Location: where the picked copy lives (the move runs in this
   // computer's main process, and says so for a copy on another one) and
@@ -632,6 +629,9 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // Account-wide lists read through the tab's bound runtime (it asks the
   // account directory); edits of a share go to the machine that holds it.
   sharing: [{ entryIds: "tab", render: () => <SettingsColumn wide><SharingSettingsPage /></SettingsColumn> }],
+  // The account's projects. The list is the account's (no pin); each copy's
+  // size is read through that copy's own pin (`ProjectsSettingsPage`).
+  projects: [{ entryIds: "tab", render: () => <SettingsColumn wide><ProjectsSettingsPage /></SettingsColumn> }],
   // Passwords & Secrets is the account's, read on this computer: its brain
   // answers through `passwords.call`, with or without a project open, and
   // whichever machine the project tab is bound to.

@@ -65,10 +65,16 @@ import { BRAND } from "../../../shared/brand";
 
 /** The Allow line before the first read, per OS. */
 const KEYRING_ALLOW_HINT: Record<KeyringPlatform, string> = {
-  darwin: `The agy CLI keeps this sign-in in the Keychain. Allow ${BRAND.NAME} to copy it once; macOS asks you first.`,
-  win32: `The agy CLI keeps this sign-in in Credential Manager. Allow ${BRAND.NAME} to copy it once.`,
-  linux: `The agy CLI keeps this sign-in in the keyring. Allow ${BRAND.NAME} to copy it once; the keyring may ask you to unlock it.`,
+  darwin: `Antigravity keeps this sign-in in this Mac's Keychain. To use it on ${BRAND.CLOUD_NAME}, let ${BRAND.NAME} copy it into your ${BRAND.NAME} account; macOS may ask you first.`,
+  win32: `Antigravity keeps this sign-in in this computer's Credential Manager. To use it on ${BRAND.CLOUD_NAME}, let ${BRAND.NAME} copy it into your ${BRAND.NAME} account.`,
+  linux: `Antigravity keeps this sign-in in this computer's keyring. To use it on ${BRAND.CLOUD_NAME}, let ${BRAND.NAME} copy it into your ${BRAND.NAME} account; the keyring may ask you to unlock it.`,
 };
+
+/** The line once a copy is in the account. Copying again is only needed after a new sign-in here. */
+function keyringCopiedLine(allowedAt: Date): string {
+  const day = allowedAt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return `Your ${BRAND.NAME} account has a copy of this sign-in, made on ${day}. Copy it again only after you sign in to Antigravity again on this computer.`;
+}
 
 /** What the person reads when the keyring read did not give a sign-in. */
 function keyringReadMessage(platform: KeyringPlatform, reason: KeychainReadFailure): string {
@@ -167,7 +173,7 @@ export function createAllow(s: SyncShared) {
     }
     if (local === "removed_from_account") {
       // The person's own earlier choice; the sentence says what to do (ADE-DESKTOP-DT).
-      throw new AdeExpectedError("You removed this sign-in from your account. Sign in with the agy CLI again on this computer, then allow again.", "user");
+      throw new AdeExpectedError(`You removed this Antigravity sign-in from your ${BRAND.NAME} account, so ${BRAND.NAME} won't copy it again. To add one, use Sign in again on this page, then copy it.`, "user");
     }
     if (local !== "captured" || !key) throw new Error(`${BRAND.NAME} couldn't put the sign-in in your account. Try again in a moment.`);
     state.keychain = { ...(state.keychain ?? {}), antigravity: { allowedAt: now(), slot, key } };
@@ -205,9 +211,7 @@ export function createAllow(s: SyncShared) {
         canAllow: !off,
         present,
         allowedAt: allowedAt ? allowedAt.toISOString() : null,
-        message: allowedAt
-          ? `Copied from this computer on ${allowedAt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}. Allow again to update.`
-          : KEYRING_ALLOW_HINT[platform],
+        message: allowedAt ? keyringCopiedLine(allowedAt) : KEYRING_ALLOW_HINT[platform],
       },
       key: allowedAt ? allowed!.key : null,
     };

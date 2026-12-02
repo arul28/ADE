@@ -81,7 +81,7 @@ describe("OpenCode provider inventory", () => {
     try {
       __setOpenCodeInventoryPersistencePathForTests(cachePath);
       fs.writeFileSync(cachePath, JSON.stringify({
-        version: 4,
+        version: 5,
         entries: {
           [projectRoot]: {
             savedAt: Date.now(),

@@ -17,7 +17,7 @@ Captured files land under the project's `.ade/` scaffold:
   <uuid>.zip      # browser traces
 ```
 
-Each capture also writes one row to the project database (`.ade/ade.db`) with the artifact's kind, caption, storage URI, and owner link. That metadata — not the file itself — is what surfaces the proof in the chat drawer and at PR review.
+Each capture also writes one row to the project database (`.ade/ade.db`) with the artifact's kind, caption, storage URI, and owner link. That metadata, not the file itself, is what surfaces the proof in the chat drawer and at PR review.
 
 <Note>
 For a project opened on a **remote runtime**, proof is stored on the remote host, not your desktop machine. The desktop drawer fetches preview bytes over the same connection as the rest of the remote project; the raw files are not synced back, so proof is viewable while the runtime that captured it is reachable.
@@ -27,9 +27,9 @@ For a project opened on a **remote runtime**, proof is stored on the remote host
 
 <AccordionGroup>
   <Accordion title="Retention and cleanup" icon="broom">
-    There is no automatic retention policy — captures persist until the project is cleaned up. Disk is the budget; nothing ages out on its own.
+    There is no automatic retention policy: captures persist until the project is cleaned up. Disk is the budget; nothing ages out on its own.
 
-    Dismiss or remove proof through DAEX rather than deleting files directly from `.ade/artifacts/computer-use/` — deleting on disk leaves database rows pointing at missing files. Removing through DAEX clears the metadata too.
+    Dismiss or remove proof through DAEX rather than deleting files directly from `.ade/artifacts/computer-use/`: deleting on disk leaves database rows pointing at missing files. Removing through DAEX clears the metadata too.
   </Accordion>
 
   <Accordion title="Screenshots are blank" icon="image">
@@ -41,11 +41,11 @@ For a project opened on a **remote runtime**, proof is stored on the remote host
   </Accordion>
 
   <Accordion title="A capture has no owner" icon="link-slash">
-    `daex proof capture` exits non-zero when it can't resolve an owner and no `--owner-kind`/`--owner-id` flags were passed — an un-owned proof has no home in the UI. Run it from inside a DAEX chat or lane session, or pass the owner explicitly.
+    `daex proof capture` exits non-zero when it can't resolve an owner and no `--owner-kind`/`--owner-id` flags were passed: an un-owned proof has no home in the UI. Run it from inside a DAEX chat or lane session, or pass the owner explicitly.
   </Accordion>
 
   <Accordion title="Ingest is rejected" icon="triangle-exclamation">
-    Each input needs real content through `path`, `uri`, `text`, or `json`; an input with none of these is skipped. Path-based inputs must resolve inside an allowed import root — the project's `.ade/artifacts` or `.ade/tmp`, the OS temp dir, or `~/.agent-browser`. Paths outside those roots are rejected.
+    Each input needs real content through `path`, `uri`, `text`, or `json`; an input with none of these is skipped. Path-based inputs must resolve inside an allowed import root: the project's `.ade/artifacts` or `.ade/tmp`, the OS temp dir, or `~/.agent-browser`. Paths outside those roots are rejected.
   </Accordion>
 </AccordionGroup>
 

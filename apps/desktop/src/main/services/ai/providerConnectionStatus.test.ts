@@ -520,6 +520,63 @@ describe("buildProviderConnections", () => {
     expect(result.pi?.runtimeAvailable).toBe(false);
     expect(result.pi?.blocker).toContain("No Pi providers are configured yet");
   });
+
+  // A provider inside Pi whose login is dead is marked not configured
+  // (`withPiSignInRefusals`). Its models are no reason to call Pi ready: the
+  // Settings tile read "Signed in" over a signed-out word the CLI showed.
+  it.each([
+    ["only xAI, whose login expired", [["xai", false]], { runtimeAvailable: false, signInState: "signed-out" }],
+    ["xAI expired, OpenAI Codex signed in", [["xai", false], ["openai-codex", true]], { runtimeAvailable: true, signInState: "signed-in" }],
+  ] as const)("reads Pi's availability from its usable logins when %s", async (_case, providers, expected) => {
+    const agentDir = "/Users/example/.pi/agent";
+    const result = await buildProviderConnections(mergeCliStatuses([]), {
+      piInstallation: {
+        cliPath: null,
+        packageRoot: "/tools/pi",
+        packageEntry: "/tools/pi/dist/index.js",
+        version: "0.84.0",
+        nodeVersion: process.versions.node,
+        sdkAvailable: true,
+        cliAvailable: false,
+        agentDir,
+        settingsPath: `${agentDir}/settings.json`,
+        authPath: `${agentDir}/auth.json`,
+        modelsPath: `${agentDir}/models.json`,
+        modelsStorePath: `${agentDir}/models-store.json`,
+        blocker: null,
+      },
+      piInventory: {
+        installed: true,
+        sdkAvailable: true,
+        cliAvailable: false,
+        cliPath: null,
+        packageRoot: "/tools/pi",
+        version: "0.84.0",
+        agentDir,
+        settingsPath: `${agentDir}/settings.json`,
+        authPath: `${agentDir}/auth.json`,
+        modelsPath: `${agentDir}/models.json`,
+        modelsStorePath: `${agentDir}/models-store.json`,
+        blocker: null,
+        providers: providers.map(([id, configured]) => ({
+          id,
+          name: id,
+          modelCount: 1,
+          availableModelCount: 1,
+          configured,
+          authType: "oauth" as const,
+          authMethods: ["oauth" as const],
+        })),
+        availableModelIds: providers.map(([id]) => `pi/default/${id}/model-1`),
+        stale: false,
+        authFileDetected: true,
+        modelsFileDetected: false,
+        settingsFileDetected: true,
+      },
+    });
+
+    expect(result.pi).toMatchObject(expected);
+  });
   // Cursor is gated out of Windows on ARM because @cursor/sdk publishes no
   // win32-arm64 runtime. Platform/arch are forced here rather than read from the
   // host, so these assertions run identically on every CI runner — no platform

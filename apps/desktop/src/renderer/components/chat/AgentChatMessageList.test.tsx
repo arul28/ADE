@@ -2111,7 +2111,8 @@ describe("AgentChatMessageList transcript rendering", () => {
           recoveryOptions: ["restart_resume_thread"],
         },
       },
-    ], { sessionId: "session-1", onQuietTurnRecovery });
+      // The card acts only while its turn is still running.
+    ], { sessionId: "session-1", onQuietTurnRecovery, showStreamingIndicator: true });
 
     fireEvent.click(screen.getByRole("button", { name: "Restart Codex" }));
     expect((await screen.findByRole("alert")).textContent).toContain("no longer active");
@@ -6387,7 +6388,7 @@ describe("AgentChatMessageList turn fold", () => {
     // A /compact steered into a running turn belongs to that turn: its tools, proof and turn-end line stay.
     { name: "a /compact steered into a running turn", provider: "claude", message: { steerId: "steer-1", deliveryState: "inline" }, chip: false, turnEndLine: true },
     // On a provider with no compact action the text is an ordinary prompt.
-    { name: "a /compact sent to a provider with no compact action", provider: "droid", chip: false, turnEndLine: true },
+    { name: "a /compact sent to a provider with no compact action", provider: "antigravity", chip: false, turnEndLine: true },
     {
       name: "a /compact that carries an attachment",
       provider: "claude",

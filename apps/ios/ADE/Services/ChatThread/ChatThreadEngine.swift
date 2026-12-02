@@ -101,12 +101,22 @@ actor ChatThreadEngine {
     case cleared
   }
 
+  /// The shared goal record (`goal_updated` / `goal_cleared`), for every
+  /// provider without a record of its own. Same rule as `GoalState`: the
+  /// newest event wins over the summary.
+  enum ChatGoalState {
+    case untouched
+    case set(ChatGoal)
+    case cleared
+  }
+
   var subagentFilter = WorkSubagentTranscriptFilter()
   var transcript: [WorkChatEnvelope] = []
   var transcriptRevision = 0
   /// See `ChatThreadFrame.usageRevision`.
   var usageRevision = 0
   var goalState: GoalState = .untouched
+  var chatGoalState: ChatGoalState = .untouched
   var snapshot = WorkChatTimelineSnapshot.empty
   /// Resumable timeline fold: a rebuild re-folds only the envelopes after its
   /// checkpoint. Told about every transcript change below.
@@ -478,6 +488,7 @@ actor ChatThreadEngine {
     transcriptRevision &+= 1
     usageRevision &+= 1
     goalState = .untouched
+    chatGoalState = .untouched
     for envelope in transcript { advanceGoalState(with: envelope) }
   }
 
@@ -487,6 +498,10 @@ actor ChatThreadEngine {
       goalState = .set(goal)
     case .claudeGoalCleared:
       goalState = .cleared
+    case .chatGoalUpdated(let goal, _):
+      chatGoalState = goal.isLive ? .set(goal) : .cleared
+    case .chatGoalCleared:
+      chatGoalState = .cleared
     default:
       break
     }
@@ -614,6 +629,12 @@ actor ChatThreadEngine {
     case .set(let value): goal = value
     case .cleared: goal = nil
     }
+    let chatGoal: ChatGoal?
+    switch chatGoalState {
+    case .untouched: chatGoal = summary.chatGoal
+    case .set(let value): chatGoal = value
+    case .cleared: chatGoal = nil
+    }
     let latestReasoningCardId = snapshot.eventCards.last(where: { $0.kind == "reasoning" })?.id
 
     let loadState: WorkChatTranscriptLoadState
@@ -661,6 +682,7 @@ actor ChatThreadEngine {
       streamingAssistantMessageId: streamingAssistantMessageId,
       activityPresentation: activity,
       claudeGoal: goal,
+      chatGoal: chatGoal,
       latestReasoningCardId: latestReasoningCardId,
       isReasoningLive: isStreaming && latestReasoningCardId != nil,
       transcriptIndicatesActiveTurn: snapshot.transcriptIndicatesActiveTurn,

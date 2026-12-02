@@ -25,6 +25,7 @@ import { reportJobFailure, reportRequest, type PostHogLogsEnv } from "./posthogL
 import { sentryOptions, type SentryEnv } from "./sentry";
 import { scrubString } from "./sentryScrub";
 import { cleanupExpiredPairingGrants } from "./pairingGrants";
+import { runMachineGrantRevokes, type MachineGrantEnv } from "./machineGrants";
 import { cleanupExpiredDeviceAuthorizations } from "./deviceAuthorization";
 import {
   cleanupDiagnosticsUploadDays,
@@ -49,6 +50,7 @@ import { cleanupLaneShares, handleLaneShareRequest, isLaneShareRequest, type Lan
 import { handleAccountProjectRequest, isAccountProjectRequest, type AccountProjectEnv } from "./accountProjects/routes";
 import { handleAccountLanesRequest, isAccountLanesRequest } from "./accountLanes/routes";
 import { handleAccountModelFavoritesRequest, isAccountModelFavoritesRequest } from "./accountModelFavorites/routes";
+import { cleanupAccountSpend, handleAccountSpendRequest, isAccountSpendRequest } from "./spendCap/routes";
 import { handleGithubAppRequest, isGithubAppRequest, type GithubAppEnv } from "./githubApp/routes";
 import { handleLatestReleasesRequest, isLatestReleasesRequest, type LatestReleasesEnv } from "./latestReleases";
 import { handleClientMinimumRequest, isClientMinimumRequest } from "./clientMinimum";
@@ -56,6 +58,7 @@ import { handleAccountSelfDeleteRequest, isAccountSelfDeleteRequest } from "./ac
 import { runGithubAppCron } from "./githubApp/grants";
 import { runStripeBackstopCron } from "./cloud/stripeBackstop";
 import { handleUnsubscribeRequest, isUnsubscribeRequest, runWelcomeEmails, type WelcomeEmailEnv } from "./welcomeEmail";
+import { handleOwnerLifecycleRequest, isOwnerLifecycleRequest, runLifecycleEmails, type LifecycleEmailEnv } from "./lifecycleEmail/engine";
 import {
   cleanupUsageResearch,
   handleUsageResearchRequest,
@@ -65,7 +68,7 @@ import {
 
 type WorkerEnv = DiagnosticsEnv & UsageResearchEnv & ModelRegistryEnv & MusicDeveloperTokenEnv & JevBonusEnv
   & SignupAnalyticsEnv & SentryEnv & PostHogLogsEnv & CloudEnv & LaneShareEnv & AccountProjectEnv & GithubAppEnv
-  & LatestReleasesEnv & WelcomeEmailEnv;
+  & LatestReleasesEnv & WelcomeEmailEnv & MachineGrantEnv & LifecycleEmailEnv;
 
 const WORKER_NAME = "ade-account-directory";
 
@@ -119,6 +122,9 @@ function route(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promis
   // under /cloud refuses an account the owner blocked (403), except a launch's
   // join, which a new computer makes with its one-time code, and the owner's
   // block routes, which take CLOUD_OWNER_TOKEN instead (safety.ts).
+  // The owner's lifecycle emails (`lifecycleEmail/engine.ts`): CLOUD_OWNER_TOKEN
+  // only, no CORS. Matched before the rest of /cloud, which it sits beside.
+  if (isOwnerLifecycleRequest(url)) return handleOwnerLifecycleRequest(request, env);
   if (isCloudRequest(url)) return handleCloudRequest(request, env, held.waitUntil);
   // Stripe's webhook (signed, so no bearer) and the page
   // Stripe sends a person back to after Checkout or the billing portal.
@@ -146,6 +152,9 @@ function route(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promis
   // The model picker's favorites (src/accountModelFavorites): account bearer,
   // exact-origin CORS for the read and the change. Matched before the directory.
   if (isAccountModelFavoritesRequest(url)) return handleAccountModelFavoritesRequest(request, env);
+  // The spend cap's counted dollars (src/spendCap): account bearer; machines
+  // report turns, the web client's exact origin may read the totals.
+  if (isAccountSpendRequest(url)) return handleAccountSpendRequest(request, env);
   // The account's GitHub App sign-in (src/githubApp): account bearer and the
   // same exact-origin CORS, except the callback and Setup URL pages that a
   // browser opens. 503 for every bearer route until its two secrets are set.
@@ -210,6 +219,10 @@ export default Sentry.withSentry(sentryOptions, {
       await Promise.all([
         settle("device_authorizations", () => cleanupExpiredDeviceAuthorizations(env)),
         settle("pairing_grants", () => cleanupExpiredPairingGrants(env)),
+        // Sign-in grants of removed computers whose revoke at Clerk is due (a
+        // failed call's retry, a deleted DAEX Cloud computer's, a re-sign-in's
+        // old grant). One indexed read when none is due (`machineGrants.ts`).
+        settle("machine_grants", () => runMachineGrantRevokes(env, Date.now())),
         // Only today's budget row is ever read; the rest is kept for a week so a
         // support question about a fleet-wide refusal still has a row to point at.
         settle("diagnostics_upload_days", () => cleanupDiagnosticsUploadDays(env)),
@@ -222,6 +235,8 @@ export default Sentry.withSentry(sentryOptions, {
         settle("model_registry", () => runModelRegistryCron(env)),
         // Jev bonus: per-account day counts past a week.
         settle("jev_bonus_days", () => cleanupJevBonusDays(env)),
+        // Spend cap: turn rows past 15 days (500 a tick) and day counts past a week.
+        settle("account_spend", () => cleanupAccountSpend(env)),
         // Deleted accounts: the deletion runs again at 15 min, 75 min, 3 h and
         // 24 h, for writes by a sign-in token still valid (`accountErasure.ts`).
         // One indexed read when none is due.
@@ -260,6 +275,10 @@ export default Sentry.withSentry(sentryOptions, {
         // The day-2 getting-started email: minute 4 of every ten, up to 20
         // due rows. One indexed read when none is due; nothing on other ticks.
         settle("welcome_emails", () => runWelcomeEmails(env, event.scheduledTime)),
+        // Lifecycle emails (`lifecycleEmail/`): minute 7 of every ten, the
+        // campaigns the owner turned on (all start off). One read of the
+        // switches when none is on or due; nothing on other ticks.
+        settle("lifecycle_emails", () => runLifecycleEmails(env, event.scheduledTime)),
         // Sponsored cards (`cloud/gravity.ts`): minutes 23 and 53 delete where
         // people watched from (IP, user agent, device) and reply answers a day
         // old, for every account. Nothing on other ticks.

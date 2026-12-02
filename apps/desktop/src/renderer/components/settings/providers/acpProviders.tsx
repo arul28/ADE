@@ -20,6 +20,7 @@ import { listModelDescriptorsForProvider, providerTierIsPreview } from "../../..
 import { ACP_PROVIDER_METADATA } from "../../../../shared/acpProviderMetadata";
 import { SubsectionTitle } from "./providerUi";
 import { AntigravitySignIn } from "./bodies/AntigravitySignIn";
+import { QwenBody } from "./bodies/QwenBody";
 import { SettingsAgentCliSignIn } from "./CliSignInSheet";
 import { isAgentCliLoginProvider } from "../../../../shared/types/agentCliLogin";
 import type {
@@ -92,7 +93,7 @@ export const ACP_PROVIDER_SPECS: readonly AcpProviderSpec[] = [
     id: "grok",
     tagline: "Uses your grok login, or XAI_API_KEY.",
     logoFamily: "xai",
-    credentialSource: `Signed in through \`grok login\` (GROK_HOME/auth.json, default ~/.grok/auth.json), or XAI_API_KEY. ${BRAND.NAME} does not write Grok's config.`,
+    credentialSource: `Signed in through \`grok login\` (GROK_HOME/auth.json, default ~/.grok/auth.json), or XAI_API_KEY. ${BRAND.NAME} does not change your Grok settings, with one exception: on Windows, a Grok terminal adds \`program_status = "on"\` under \`[ui.notifications]\` in config.toml when you have not set it, so ${BRAND.NAME} can see when Grok is working or waiting.`,
     setup: `${BRAND.NAME} downloads the Grok CLI for this machine; sign in with \`grok login\` (Sign in runs it with ${BRAND.NAME}'s copy), or set XAI_API_KEY. ${BRAND.NAME} passes GROK_HOME through to the ACP process and defaults to ~/.grok. Permission cards in ${BRAND.NAME} chats are the ones ${BRAND.NAME} can honour; Grok's own defaultMode is not the source of truth.`,
   },
   {
@@ -274,7 +275,7 @@ function AcpAuthActions({ ctx, id }: { ctx: ProvidersViewContext; id: AcpSetting
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <button
         type="button"
-        style={outlineButton({ height: 28 })}
+        style={{ ...outlineButton({ height: 28 }), alignSelf: "flex-start" }}
         onClick={() => ctx.actions.openSignIn(id)}
       >
         Sign in
@@ -375,9 +376,15 @@ function DevinBody() {
   );
 }
 
-const ACP_EXTRA_BODIES: Partial<Record<AcpSettingsProviderId, () => React.JSX.Element>> = {
+const ACP_EXTRA_BODIES: Partial<Record<AcpSettingsProviderId, (props: { ctx: ProvidersViewContext }) => React.JSX.Element>> = {
   kimi: KimiBody,
   devin: DevinBody,
+};
+
+/** Sign-ins beside the sign-in actions (`ProviderDescriptor.SignInExtra`). */
+const ACP_SIGN_IN_EXTRAS: Partial<Record<AcpSettingsProviderId, (props: { ctx: ProvidersViewContext }) => React.JSX.Element>> = {
+  // The subscription sign-in, which only Qwen's own `/auth` menu runs.
+  qwen: QwenBody,
 };
 
 function buildAcpDescriptor(spec: AcpProviderSpec): ProviderDescriptor {
@@ -407,6 +414,7 @@ function buildAcpDescriptor(spec: AcpProviderSpec): ProviderDescriptor {
       ? { Diagnostics: ({ ctx }: { ctx: ProvidersViewContext }) => <AcpDiagnostics ctx={ctx} id={spec.id} /> }
       : {}),
     ...(ExtraBody ? { Body: ExtraBody } : {}),
+    ...(ACP_SIGN_IN_EXTRAS[spec.id] ? { SignInExtra: ACP_SIGN_IN_EXTRAS[spec.id] } : {}),
   };
 }
 

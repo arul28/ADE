@@ -35,6 +35,7 @@ import { CaretDown } from "@phosphor-icons/react";
 import { providerBrand } from "./providers/providerBrand";
 import { ProviderTileView, providerListMark } from "./providers/ProviderTileView";
 import { connectionKeyFor, providerSignIn } from "./providers/providerSignInCommands";
+import { signInMachineWords } from "./providers/signInSheetParts";
 import { invalidateAiDiscoveryCache } from "../../lib/aiDiscoveryCache";
 import { refreshRuntimeCatalogsForMachine } from "../shared/ModelPicker/sharedCatalogFetch";
 import { checkProviderSignIn } from "../../lib/providerSignInCheck";
@@ -174,11 +175,16 @@ function ProviderCard({
     ...(showModelCount ? [`${models.length} model${models.length === 1 ? "" : "s"}`] : []),
     ...(version && healthy ? [version] : []),
   ];
-  // A provider that is not set up has nothing to say yet beyond its chip.
+  const { pin, isThisMachine, machineName } = useSettingsMachineScope();
+  // A provider that is not set up has nothing to say yet beyond its chip. A
+  // sign-in whose agent is still coming to this machine says so, never a
+  // flat "Signed in" for a computer that cannot run it yet.
   const unset = status.state === "not-installed" || status.state === "disabled";
-  const fact = unset
-    ? null
-    : problem ?? (metaParts.length > 0 ? metaParts.join(" · ") : healthy ? descriptor.credentialLine?.(ctx) ?? "Signed in" : null);
+  const fact = status.settingUp
+    ? `Signed in · setting up on ${signInMachineWords(isThisMachine, machineName)}`
+    : unset
+      ? null
+      : problem ?? (metaParts.length > 0 ? metaParts.join(" · ") : healthy ? descriptor.credentialLine?.(ctx) ?? "Signed in" : null);
 
   // The providers whose login ADE runs open the sign-in sheet from the tile;
   // the rest (accounts, keys, their own pages) open the provider's page.
@@ -186,7 +192,6 @@ function ProviderCard({
   // A provider that is not set up is one whose pinned copy is not on this
   // machine yet: start (or retry) its download there and open the page,
   // which shows the progress.
-  const { pin } = useSettingsMachineScope();
   const startDownload = () => {
     void window.ade?.ai?.pinnedToolDownload?.({ provider: descriptor.id }, pin).catch(() => undefined);
     onOpen();
@@ -308,16 +313,16 @@ function ProviderGrid({
   return <div className="ade-pvl-grid">{children}</div>;
 }
 
-/** "12 coding agents — 3 ready, 2 need you", or "Checking…" before the first answer. */
+/** "12 coding agents · 3 ready, 2 need you", or "Checking…" before the first answer. */
 function providerSummary(descriptors: ProviderDescriptor[], ctx: ProvidersViewContext): string {
-  if (ctx.status == null) return `${descriptors.length} coding agents — checking…`;
+  if (ctx.status == null) return `${descriptors.length} coding agents · checking…`;
   const states = descriptors.map((descriptor) => providerStatusFor(descriptor, ctx).state);
   const ready = states.filter((state) => state === "connected").length;
   const asking = states.filter((state) => state === "sign-in" || state === "unknown" || state === "attention").length;
   return [
     `${descriptors.length} coding agents`,
     [`${ready} ready`, asking > 0 ? `${asking} need${asking === 1 ? "s" : ""} you` : null].filter(Boolean).join(", "),
-  ].join(" — ");
+  ].join(" · ");
 }
 
 function buildLocalProviderDrafts(
@@ -814,7 +819,7 @@ function MachineProvidersSection({
   const popularOpenCodeProviders = useMemo(() => {
     const popularIds = [
       ...API_KEY_PROVIDERS.map((p) => p.provider),
-      ...Object.keys(authMethods ?? {}).filter((id) => authMethods?.[id]?.some((m) => m.type !== "api")),
+      ...Object.keys(authMethods ?? {}).filter((id) => authMethods?.[id]?.some((m) => m.type === "oauth" || m.type === "cloud")),
       KIMI_PROVIDER_ID,
     ];
     const connectedIds = new Set(

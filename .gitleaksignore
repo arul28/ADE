@@ -95,3 +95,7 @@ df3bfb9abe8aac6338a9686db9e81af64e72ba8f:apps/ios/ADETests/PasswordsVaultTests.s
 df3bfb9abe8aac6338a9686db9e81af64e72ba8f:apps/ios/ADETests/PasswordsVaultTests.swift:generic-api-key:30
 4087934e2be266300a6d8a89dac15331d83db14a:apps/ade-cli/src/services/passwords/passwordTotp.test.ts:generic-api-key:35
 8862d0a24ce0597186c0e64e14a5c46da36ee52b:apps/desktop/src/main/services/secrets/projectSecretService.test.ts:generic-api-key:599
+
+# A made-up shell password in the Copilot shell-auth test (PR #2830); the test
+# now builds a plainly fake value at runtime. Scoped to the commit with the literal.
+bf19c8eb8f9162be096bdf21b226411125c47181:apps/desktop/src/main/services/chat/agentChatServiceCopilot.test.ts:generic-api-key:370

@@ -29,24 +29,29 @@ name before the DAEX rename), and a request may contain at most 32 servers.
 
 Supplying `mcpServers` turns on **strict mode** unless you set `loadUserMcpServers: true`. Strict means: withhold the user's and project's own MCP config, and try to load only the servers you supplied.
 
-Both options apply on **create only**. Reopening an existing key re-applies the tool surface that key was created with, and the SDK logs one line when the values passed differ — so do not present "only your tools are loaded" on the strength of a `loadUserMcpServers: false` passed to a resume. See [Threads](/sdk/threads).
+Both options apply on **create only**. Reopening an existing key re-applies the tool surface that key was created with, and the SDK logs one line when the values passed differ, so do not present "only your tools are loaded" on the strength of a `loadUserMcpServers: false` passed to a resume. See [Threads](/sdk/threads).
 
 The one exception is `refresh.mcpServers`, for a token or a URL that changed. See [Credentials that change](#credentials-that-change).
 
 <Warning>
-Strict mode is **enforced only on Claude**. Codex, Cursor, Droid, and OpenCode are best-effort with a named residual. Pi has no MCP surface — injected servers are refused rather than opening a tool-less thread. Do not tell your users "only your tools are loaded" without checking `thread.mcpCapability`.
+Strict mode is **enforced only on Claude**. Every other provider is best-effort with a named residual. A server whose transport the provider has no client for (SSE on Codex, Pi, Muse and Antigravity) is refused rather than opening a thread without it. Do not tell your users "only your tools are loaded" without checking `thread.mcpCapability`.
 </Warning>
 
 ## Honesty table
 
 | Provider | Strict mode | What still loads under strict |
 |---|---|---|
-| claude | enforced | nothing MCP-wise (user rules/commands/output styles still load — they are not MCP) |
+| claude | enforced | nothing MCP-wise (user rules/commands/output styles still load: they are not MCP) |
 | codex | best-effort | servers contributed by a Codex *plugin* |
 | cursor | best-effort | user-layer servers (`~/.cursor`; DAEX's own preToolUse hook lives there) |
 | droid | best-effort | tools that appear only after the first disable pass |
 | opencode | best-effort | the global OpenCode config directory (for auth) |
-| pi | unsupported | n/a — create refuses injected servers |
+| muse | best-effort | servers in `~/.config/muse` and a trusted workspace's `.mcp.json` |
+| copilot | best-effort | Copilot's built-in servers (GitHub's MCP server), and a server added after the thread opened |
+| kimi | best-effort | servers in Kimi's own `mcp.json` |
+| antigravity | best-effort | servers in its own `mcp_config.json`; a web server that needs a header or a key in its URL is left out |
+| pi | best-effort | servers a person's own Pi extension registers |
+| qwen, grok, devin | best-effort | servers in the agent's own MCP config; a Devin Cloud thread gets no servers |
 
 ## Filtering a server's tools
 
@@ -64,7 +69,7 @@ Not every provider can enforce both. A filter the provider cannot enforce is ref
 |---|---|---|
 | codex | yes (`enabled_tools`) | yes (`disabled_tools`) |
 | claude | refused: list the tools to hide in `disallowedTools` | yes, removed from the model's context |
-| cursor, droid, opencode, muse, pi | refused | refused |
+| every other provider | refused | refused |
 
 OpenCode refuses both because every personal chat shares one OpenCode server config, so a filter for one thread would hide those tools in every thread.
 
@@ -72,7 +77,7 @@ OpenCode refuses both because every personal chat shares one OpenCode server con
 
 ## `mcpCapability`
 
-Every thread that requested MCP reports what it actually got. `null` means one of two things: this thread never asked for MCP, **or** it asked and an older runtime omitted the report. The SDK logs the second case (`requested MCP but the runtime reported no capability`). Do not read `null` as "no MCP was requested" when you passed `mcpServers` or `loadUserMcpServers: false` — treat the guarantee as unverified.
+Every thread that requested MCP reports what it actually got. `null` means one of two things: this thread never asked for MCP, **or** it asked and an older runtime omitted the report. The SDK logs the second case (`requested MCP but the runtime reported no capability`). Do not read `null` as "no MCP was requested" when you passed `mcpServers` or `loadUserMcpServers: false`: treat the guarantee as unverified.
 
 ```ts
 if (!thread.mcpCapability) {
@@ -226,7 +231,7 @@ The runtime does not keep header values either. After it restarts, a server whos
 
 ### Redaction
 
-The runtime removes secrets from MCP error and notice text before it writes them to the transcript or the log: the query string, fragment and user info of a URL, `Bearer` tokens, and the exact header and stdio environment values of the server — both the live values and any queued by a mid-turn update. This covers Codex MCP startup failures, Codex stderr lines, app-server spawn errors and URL validation errors. This protects returned text from echoing a secret; it does not change the fact that stdio `env` values are stored in plaintext.
+The runtime removes secrets from MCP error and notice text before it writes them to the transcript or the log: the query string, fragment and user info of a URL, `Bearer` tokens, and the exact header and stdio environment values of the server: both the live values and any queued by a mid-turn update. This covers Codex MCP startup failures, Codex stderr lines, app-server spawn errors and URL validation errors. This protects returned text from echoing a secret; it does not change the fact that stdio `env` values are stored in plaintext.
 
 ## Resource links
 

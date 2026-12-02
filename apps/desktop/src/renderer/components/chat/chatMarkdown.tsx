@@ -5,6 +5,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { remarkBareLinkSuffix } from "./remarkBareLinkSuffix";
+import { keepWindowsPathBackslashes } from "./chatMath";
 import { openLinkFromUi } from "../../lib/openExternal";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { useChatLinkContextMenu } from "./useChatLinkContextMenu";
@@ -348,7 +349,7 @@ export function ChatMarkdown({ children, tone = "sky", componentOverrides }: Cha
       urlTransform={chatMarkdownUrlTransform}
       components={buildChatMarkdownComponents(tone, componentOverrides)}
     >
-      {children}
+      {keepWindowsPathBackslashes(children)}
     </ReactMarkdown>
   );
 }

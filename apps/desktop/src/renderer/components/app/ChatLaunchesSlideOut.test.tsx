@@ -9,6 +9,7 @@ import {
   buildOptimisticChatLaunchSnapshot,
   getChatLaunchOriginClientId,
   resetChatLaunchStoreForTests,
+  watchChatLaunch,
 } from "../../state/chatLaunchStore";
 import { CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS, ChatLaunchesSlideOut, currentSlideOutLaunchesForTests } from "./ChatLaunchesSlideOut";
 
@@ -58,22 +59,41 @@ afterEach(() => {
 });
 
 describe("ChatLaunchesSlideOut", () => {
-  it("shows background chats and CLI launches of this window, never a foreground chat", () => {
+  it("shows every launch of this window whose setup no pane on screen shows, whatever its mode", () => {
     applyChatLaunchSnapshot(BINDING, launch("fg-chat", "chat", "foreground"));
+    applyChatLaunchSnapshot(BINDING, launch("fg-chat-watched", "chat", "foreground"));
+    // A cloud computer's foreground chat reaches this window as "background".
+    applyChatLaunchSnapshot(BINDING, launch("cloud-chat-watched", "chat", "background"));
     applyChatLaunchSnapshot(BINDING, launch("bg-chat", "chat", "background"));
     applyChatLaunchSnapshot(BINDING, launch("fg-cli", "cli", "foreground"));
     applyChatLaunchSnapshot(BINDING, launch("bg-cli", "cli", "background"));
     applyChatLaunchSnapshot(BINDING, launch("elsewhere", "chat", "background", { originClientId: "phone" }));
     applyChatLaunchSnapshot(BINDING, launch("gone", "cli", "background", { phase: "cancelled" }));
+    const releaseFg = watchChatLaunch("fg-chat-watched");
+    const releaseCloud = watchChatLaunch("cloud-chat-watched");
+    // Two panes on one launch (a grid): it stays watched until both leave.
+    const releaseCloudAgain = watchChatLaunch("cloud-chat-watched");
 
-    expect(currentSlideOutLaunchesForTests().map((entry) => entry.launchId).sort()).toEqual(["bg-chat", "bg-cli", "fg-cli"]);
+    expect(currentSlideOutLaunchesForTests().map((entry) => entry.launchId).sort()).toEqual(["bg-chat", "bg-cli", "fg-chat", "fg-cli"]);
     render(<ChatLaunchesSlideOut />);
-    expect(screen.getAllByTestId("chat-launch-row")).toHaveLength(3);
-    expect(screen.getByTestId("chat-launches-headline").textContent).toBe("Setting up 3 lanes…");
+    expect(screen.getAllByTestId("chat-launch-row")).toHaveLength(4);
+    expect(screen.getByTestId("chat-launches-headline").textContent).toBe("Setting up 4 lanes…");
+
+    // The person moved to another chat: those launches' setups show here again.
+    act(() => {
+      releaseFg();
+      releaseFg();
+      releaseCloud();
+    });
+    expect(currentSlideOutLaunchesForTests().map((entry) => entry.launchId)).not.toContain("cloud-chat-watched");
+    act(() => releaseCloudAgain());
+    expect(currentSlideOutLaunchesForTests().map((entry) => entry.launchId).sort())
+      .toEqual(["bg-chat", "bg-cli", "cloud-chat-watched", "fg-chat", "fg-chat-watched", "fg-cli"]);
   });
 
   it("renders nothing when there is nothing of ours to show", () => {
     applyChatLaunchSnapshot(BINDING, launch("fg-chat", "chat", "foreground"));
+    watchChatLaunch("fg-chat");
     const { container } = render(<ChatLaunchesSlideOut />);
     expect(container.firstChild).toBeNull();
   });
@@ -97,9 +117,9 @@ describe("ChatLaunchesSlideOut", () => {
     expect(screen.queryByTestId("chat-launches-slide-out")).toBeNull();
   });
 
-  it("keeps a failed launch until it is dismissed with X", () => {
+  it("keeps a failed launch until it is dismissed with X, and brings back one that fails after it left on its own", () => {
     vi.useFakeTimers();
-    applyChatLaunchSnapshot(BINDING, launch("ok", "cli", "background", { phase: "completed", agentStarted: true }));
+    applyChatLaunchSnapshot(BINDING, launch("ok", "cli", "background", { phase: "running", agentStarted: true }));
     applyChatLaunchSnapshot(BINDING, launch("bad", "chat", "background", {
       phase: "failed",
       error: "fetch failed",
@@ -114,6 +134,14 @@ describe("ChatLaunchesSlideOut", () => {
     expect(rows.map((row) => row.getAttribute("data-launch-id"))).toEqual(["bad"]);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss launches" }));
     expect(screen.queryByTestId("chat-launches-slide-out")).toBeNull();
+    // "ok" left on its own once its agent started; its host then restarted
+    // before setup ended. It comes back for its Retry; "bad", closed by the
+    // person, stays closed.
+    act(() => {
+      applyChatLaunchSnapshot(BINDING, launch("ok", "cli", "background", { sequence: 9, phase: "failed", agentStarted: true, error: "host restarted" }));
+      applyChatLaunchSnapshot(BINDING, launch("bad", "chat", "background", { sequence: 9, phase: "failed", error: "fetch failed again" }));
+    });
+    expect(screen.getAllByTestId("chat-launch-row").map((row) => row.getAttribute("data-launch-id"))).toEqual(["ok"]);
   });
 
   it("cancels a CLI launch still fetching when the slide-out is dismissed, and leaves one past fetch alone", () => {

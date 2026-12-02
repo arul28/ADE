@@ -60,7 +60,7 @@ Pins: `apps/ade-cli/scripts/pins/<tool>.json`.
 | Provider | Pin | Older version checked | Verified scope | Date |
 |---|---|---|---|---|
 | grok | 1.0.92 | 1.0.46 | Handshake, live turns (image, write, delete), permissions (write and execute), Claude-settings kill switch, close | 2026-11-28 |
-| qwen | 0.28.7 | 0.25.0 | Handshake, config options, resume/load of a 0.25.0 session, cancel, close, fork, stdio MCP injection; no live turn (fake key on a dead loopback endpoint) | 2026-11-28 |
+| qwen | 0.29.1 | 0.28.7 | 0.29.1: handshake identical to 0.28.7 apart from the version (fixture re-captured), the same unauthenticated `session/new` error, no `session/close`, and the ACP extensions DAEX uses (`craft/drainMidTurnQueue`, rewind snapshots/rewind, goal/get, task status/cancel) present with byte-identical parsers; release notes for 0.29.0 and 0.29.1 list no breaking change. 0.28.7 (2026-11-28): config options, resume/load of a 0.25.0 session, cancel, close, fork, stdio MCP injection; no live turn | 2026-11-29 |
 | kimi | 2.8.1 | 2.3.1 | Handshake, config options, fork/close/resume/load across 2.3.1↔2.8.1 homes, stdio MCP injection (API-key provider on a dead loopback endpoint); no login, no live turn | 2026-11-28 |
 | devin | 3000.15.14 | 3000.11.3 | Handshake, methods without a prompt, set mode, unauthenticated prompt (auth error), signed-in session new/close/delete, each of the five chat modes set and read back, one Ask turn refusing an edit, terminal modes (`--permission-mode` footers, Normal asking before a write, `/ask`, `/plan`); no other signed-in chat turn | 2026-11-28 |
 | antigravity | 1.5.19 | 1.5.6 | Handshake, signed-in turns (edit and command permissions, a subagent, a background and a daemon command, a large read, a stdio MCP tool, cancel, an API error), usage, terminal modes; no resume/load ([antigravity-provider.md](antigravity-provider.md)) | 2026-11-28 |
@@ -80,8 +80,19 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
 - Caps: loadSession, list/resume, image **and audio**, MCP http/sse, slash via
   `available_commands_update` (0.22.3 through 0.28.7 agree). **No
   `session/close`** (`-32601`): DAEX ends the process (one process per
-  session). `session/cancel` as a request is `-32601` on 0.22.3, 0.25.0 and
-  0.28.7; DAEX sends the notification.
+  session), first sending Qwen's extension close
+  `qwen/control/session/close { sessionId }` (0.29.1 `closeStoredSession`:
+  flushes the session's recording, answers `{ sessionId, closed }`; 5 s bound,
+  `closeBeforeKill`). `session/cancel` as a request is `-32601` on 0.22.3,
+  0.25.0 and 0.28.7; DAEX sends the notification. Its handler
+  (`cancelPendingPrompt`) aborts the pending prompt, which answers
+  `cancelled`, so DAEX's interrupt-and-resend (cancel, then the message as the
+  next turn) works as on Kimi.
+- Startup refusal: with `tools.executionSandbox` in Qwen's settings, 0.29.1
+  refuses `--acp`, `--mcp-config` and `-i` at startup and prints one line
+  ("tools.executionSandbox does not yet support …"). DAEX shows the fix
+  instead (`qwenExecutionSandboxRefusal`): in the chat card, the provider's
+  Settings status, and the terminal as Qwen exits.
 - 0.28.7 (checked 2026-11-28 against 0.25.0 in scratch homes): `initialize` is
   the same apart from the version; it resumes and loads a 0.25.0 session in the
   same home (mode kept), and `settings.json` stays `"$version": 4`.
@@ -125,13 +136,64 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   resume flags. `--append-system-prompt` carries DAEX guidance. The flag set and
   its parse errors are the same on 0.22.3, 0.25.0 and 0.28.7 (0.28.7 only adds
   flags and subcommands). On Windows the prompt rides the PTY, not argv.
+  DAEX's MCP registry servers go in a private file passed as `--mcp-config
+  <path>` (`trackedCliUserMcp.ts`), which Qwen puts above its own settings.
+- Inline steer: Qwen 0.28.7 asks its ACP client for waiting input with the
+  reverse request `craft/drainMidTurnQueue { sessionId, promptId? }` after each
+  tool batch (2 s timeout; a `-32601` turns it off for the session). DAEX holds
+  a message typed during the turn and answers `{ items: [{ content,
+  displayText }] }` (`midTurnMessage` style `drain`); one the turn ends
+  without asking for goes after the turn. Each such send also asks
+  `craft/midTurnSendNow { sessionId }` (answered `{}`; Qwen's own web shell
+  sends it for "Send now"), so a turn streaming a reply or waiting on a shell
+  drains at once. Not yet checked in a live turn.
+- Vendor extensions over `--acp` (exact names, probed 2026-11-29 with an
+  unknown session id: each answers "Session not found", not `-32601`):
+  `qwen/status/session/tasks`, `qwen/control/session/task/cancel { taskId,
+  taskKind: agent|shell|monitor|workflow }`, `qwen/control/session/goal/get|
+  control|clear`, `qwen/status/session/rewind_snapshots`,
+  `qwen/control/session/rewind`, `qwen/status/session/agents|agent_trace`, and
+  `craft/midTurnSendNow`. DAEX uses rewind (`qwenRewind`; a point's place is
+  the snapshot's `turnIndex`, since the promptId's number runs ahead after a
+  rewind), goal/get on `qwen/notify/session/goal-changed` and after a goal
+  turn (`qwenGoalStatus`; `createdAt`/`updatedAt` are epoch ms), goal/control
+  `{ request: { action: pause|resume, expectedGoalId, expectedRevision } }`
+  and goal/clear for the goal card's pause, resume and clear, during a turn
+  too (`qwenGoalControl`), task status/cancel for Stop on a subagent row
+  (`qwenSubagentStop`; rows come from Qwen's `agent` tool calls,
+  `createQwenSubagentTracker`), and `midTurnSendNow`. A subagent row's transcript (`qwenSubagentTranscript`, read
+  from the 0.29.1 bundle, not yet on a live subagent): `agent_trace
+  { sessionId }` answers `{ nodes: [{ agentId, toolUseId?, agentType,
+  description, parentAgentId, rootAgentId, status?, createdAt }] }`, whose
+  `toolUseId` is the row's `agent` tool call; `agents { sessionId }` answers
+  `{ tasks: [{ kind: "agent", id, toolUseId?, outputFile }] }` for finished
+  and backgrounded agents (one running inside the turn is left out); DAEX
+  reads the tail of that `agent-<id>.jsonl` (`{ type, message: { parts } }`,
+  Gemini-style parts) from the live chat only. Its compact command is `/compress` (alias
+  `summarize`), which DAEX lists and sends as `/compact` (`compactCommand`).
+  `--fallback-model` is never passed: it switches models without asking.
 
 ## Kimi (`kimi acp`, MoonshotAI/kimi-code)
 
-- Spawn: `--model <alias>` and `--plan` / `--auto` / `--yolo` go before `acp`.
-  DAEX's `auto-edit` is refused (no Kimi equivalent). In ACP mode those flags do
-  not change the session's mode (verified on 2.3.1 and 2.8.1); the `mode`
-  config option set after each entry does.
+- Spawn: plain `kimi acp`. Its subcommand reads only `--login` and `--region`
+  (2.8.1 `cli/sub/acp.ts`), so the top-level `--model`, `--plan`, `--auto` and
+  `--yolo` never reach the server; the `mode` and `model` config options set
+  after each entry do. DAEX's `auto-edit` is refused (no Kimi equivalent).
+- Modes (`nativeModeValue`): Kimi's `auto` is its broadest ("Never Ask": the
+  dangerous-command guard is skipped and the agent's questions are refused),
+  `yolo` is "Ask When Needed" (dangerous commands, sensitive files and git
+  control paths still ask), and `default`/`plan` are `manual`. So Full access
+  sets `auto`, DAEX's Auto sets `yolo`, and Edit stays on `default`. The ACP
+  mode list still calls `auto` "safe operations"; the engine's policy chain
+  (`permissionPolicyService.ts`) is what DAEX reads. The terminal uses the
+  same mapping (`permissionModeToKimiFlags`).
+- Failed turns: Kimi answers a rate limit, network or provider error with
+  `end_turn` and no error (`turnEndReasonToStopReason`). DAEX reads the
+  turn's `turn.ended` line from
+  `<KIMI_CODE_HOME>/sessions/<ws>/<id>/agents/main/wire.jsonl` once the prompt
+  answers (`watchKimiTurnOutcome`, as T3 Code's `kimiAcp.ts`):
+  `provider.rate_limit` is a usage limit, any other failure fails the turn
+  with Kimi's reason.
 - Caps (the same on 0.39.1, 2.1.1, 2.3.1 and 2.8.1): loadSession, list, resume,
   `session/close`, delete, fork, additionalDirectories; images, no audio; MCP
   http/sse. `fixtures/kimi.initialize.json` is from 2.8.1. With an API-key
@@ -218,6 +280,34 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   `-w/--worktree` (collides with lanes). `--permission-mode plan` really opens
   the TUI in plan mode since 1.0.65 (1.0.46 opened in default).
 - Self-update off: `--no-auto-update` plus `GROK_DISABLE_AUTOUPDATER=1`.
+- Vendor extensions on the stdio route (1.0.92, probed 2026-11-29 with an
+  unknown session id): answered (not `-32601`) are `_x.ai/rewind/points
+  { sessionId }`, `_x.ai/rewind/execute { sessionId, targetPromptIndex |
+  targetResponseId }` (`initialize` `_meta.cancelRewind: true`),
+  `_x.ai/task/kill { sessionId, taskId }`, `_x.ai/compact_conversation`,
+  `_x.ai/session/fork { sourceSessionId }` and `_x.ai/skills/list { cwd }`;
+  `_x.ai/queue/*`, `_x.ai/subagent/list` and `_x.ai/session/turns/list` are
+  `-32601` (leader route only). DAEX uses the rewind pair (`grokRewind`, the
+  shared ACP rewind; the points' field names are read tolerantly, since no
+  signed-in session was available to capture them). Grok's rewind rolls back
+  only the conversation (`mode: "conversation_only"`), so after it succeeds
+  DAEX restores the files from Git the way it does after a Codex rewind
+  (`planGitFileRewind`: each turn's starting commit and dirty-at-start
+  snapshot, shell edits included; dirty or peer-touched files are skipped).
+  Background commands
+  (partial, not yet checked on a live task): the binary's `SessionUpdate`
+  enum has `task_backgrounded { tool_call_id, task_id, command, cwd,
+  output_file, monitor_description, background_reason }` and `task_completed
+  { task_snapshot, will_wake }` (field names from the 1.0.92 strings, not a
+  capture), and Grok also sends `x.ai/task_backgrounded` on its own; DAEX
+  opens one background row per `task_id` and closes it on `task_completed`.
+  Stop on that row is `_x.ai/task/kill { sessionId, taskId }`
+  (`grokBackgroundTaskStop`): on a fresh signed-in session (no prompt) an
+  unknown id answered `{ result: { taskId, outcome: "not_found" } }`, a
+  missing `taskId` is `-32602`, and the bare `x.ai/task/kill` is `-32601`.
+  The binary's outcomes are `killed`, `already_exited` and `not_found`; any
+  other answer reads as not stopped. Manual compaction is Grok's listed
+  `/compact` command.
 
 ### Grok supervision
 
@@ -285,8 +375,43 @@ Checks:
   `session/load` reopens it. So the dialect closes with `session/close`
   (`closeStyle: "close_request"`) and chats in one lane share a process
   (`oneProcessPerSession: false`). 3000.15.14 also advertises many
-  `cognition.ai/*` `_meta` capabilities DAEX does not use yet (mid-turn
-  prompts, rename, share, mention types).
+  `cognition.ai/*` `_meta` capabilities. DAEX uses `midTurnPrompts`: an
+  inline steer is a concurrent `session/prompt` that Devin folds into the
+  running turn and answers with it (`midTurnMessage`, as Devin's SDK
+  `postMessage` does; not yet checked in a signed-in turn). DAEX's bundled
+  skills ride `session/new` `additionalDirectories` (the lane's skill shim):
+  Devin loads the folder's `.agents/skills` and lists each skill as a
+  `/<name>` command. Rename, share and mention types are unused.
+- Vendor extensions (Devin SDK `@cognition-ai/sdk` 0.0.1-beta.9 lists them;
+  probed on local 3000.15.14 with no login, 2026-11-29): answered are
+  `_cognition.ai/subagents/list`, `_cognition.ai/goal/get` (and the
+  `goal/set|resume|clear` family), `_cognition.ai/skills/list` and
+  `_cognition.ai/terminal/killBackgroundShell`; `-32601` locally are
+  `subagent/cancel`, `revert/*`, `session/loadChildSessions` and
+  `mcp/listServers` (cloud-side). DAEX reads `goal/get` after each turn while
+  a goal is live (`devinGoalStatus`). `subagents/list { cwd,
+  additionalDirectories? }` is not a list of running subagents: the SDK's
+  generated types call its answer "the directory's custom subagent profiles"
+  (`{ subagents: [{ name, description, path, provider, providerLabel, model?,
+  scope }] }`; `{ subagents: [] }` locally, also when passed a `sessionId`), so
+  DAEX does not fill helper rows from it. Subagent runs ride the `_meta` of
+  Devin's session updates instead: `cognition.ai/subagent_started { agentId,
+  title?, task?, profile?, isBackground?, model?, runId? }`,
+  `cognition.ai/subagent_completed { agentId, success?, summary? }` and
+  `cognition.ai/subagent_paused { agentId, paused }` (SDK types; the
+  3000.15.14 binary holds the same structs). `createDevinSubagentTracker`
+  turns start and complete into subagent rows (partial: not yet seen in a
+  signed-in turn, and not wired for Devin Cloud). No Stop: `subagent/cancel`
+  is `-32601` and `initialize` does not advertise `cognition.ai/subagentControl`.
+- Shared ACP contracts (`acpHostTypes.ts`): `rewind` (list points, execute
+  one; `chat.rewindFiles` matches the message to a point by start time),
+  `goalStatus` (read back on the agent's notification or a turn end, never a
+  timer), `subagentTracker` (rows from the agent's own tool calls or update
+  `_meta`), `subagentStop.lookup` (resolve the row to the agent's task id),
+  `backgroundTaskStop` (Stop on a `background_task_started` row),
+  `subagentTranscript` (served through `chat.getSubagentTranscript`, already
+  pinned; asked on demand, from a live chat only), `compactCommand`, and
+  `midTurnMessage` style `drain`.
 - Config options: `mode` and `model` (empty choices before login). An unknown
   `mode` value is accepted and leaves the session in `accept-edits` (3000.11.3
   and 3000.15.14; the terminal's `normal` and `dangerous` land there too).

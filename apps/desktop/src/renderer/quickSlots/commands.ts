@@ -270,30 +270,38 @@ async function runApplyProfile(context: QuickSlotContext, args?: QuickSlotArgs):
     return;
   }
   const before = { modelId: snapshot.modelId, reasoningEffort: snapshot.reasoningEffort };
-  const applied = composer.setModel(profile.modelId);
+  // The model is in: set the profile's thinking level and say so.
+  const finish = () => {
+    composer.setReasoningEffort(profile.reasoningEffort);
+    showToast({
+      title: `${profile.name} is now this chat's model`,
+      message: snapshot.provider && profile.modelId !== snapshot.modelId
+        ? "Applies to your next message. If this changes harnesses, the thread's runtime context ends."
+        : "Applies to your next message.",
+      tone: "success",
+      actions: before.modelId
+        ? [{
+            label: "Undo",
+            onClick: () => {
+              const target = context.composer;
+              if (!target) return;
+              const restoreEffort = () => target.setReasoningEffort(before.reasoningEffort);
+              // A held pick (it would remove a fallback chain) restores the effort only after Continue.
+              if (target.setModel(before.modelId!, restoreEffort) !== "pending") restoreEffort();
+            },
+          }]
+        : undefined,
+    });
+  };
+  // A pending pick waits on the person (it would remove the chat's fallback
+  // chain): Continue applies the model and then `finish`; Cancel changes nothing.
+  const applied = composer.setModel(profile.modelId, finish);
+  if (applied === "pending") return;
   if (!applied) {
     toast("That model is not available here", `${profile.name} is not offered by this chat's machine.`, "warning");
     return;
   }
-  composer.setReasoningEffort(profile.reasoningEffort);
-  showToast({
-    title: `${profile.name} is now this chat's model`,
-    message: snapshot.provider && profile.modelId !== snapshot.modelId
-      ? "Applies to your next message. If this changes harnesses, the thread's runtime context ends."
-      : "Applies to your next message.",
-    tone: "success",
-    actions: before.modelId
-      ? [{
-          label: "Undo",
-          onClick: () => {
-            const target = context.composer;
-            if (!target) return;
-            target.setModel(before.modelId!);
-            target.setReasoningEffort(before.reasoningEffort);
-          },
-        }]
-      : undefined,
-  });
+  finish();
 }
 
 export const QUICK_SLOT_COMMANDS: readonly QuickSlotCommand[] = [

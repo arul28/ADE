@@ -47,4 +47,25 @@ describe("turn file diff is one implementation", () => {
     expect(diff.original).toMatchObject({ exists: true, text: "before\n" });
     expect(diff.modified).toMatchObject({ exists: true, text: "uncommitted edit\n" });
   });
+
+  // A checkout that writes CRLF has CRLF on disk where the commit has LF; the
+  // commit side takes the checkout's endings, so only the edited line differs.
+  it.each([
+    ["autocrlf=true", "true", null, "before\r\n"],
+    ["autocrlf=input", "input", null, "before\r\n"],
+    ["autocrlf=false", "false", null, "before\n"],
+    ["text=auto with autocrlf=false", "false", "* text=auto\n", "before\r\n"],
+    ["eol=crlf with autocrlf=false", "false", "*.ts eol=crlf\n", "before\r\n"],
+    ["-text with autocrlf=true", "true", "app.ts -text\n", "before\n"],
+  ] as const)("a CRLF file on disk against its commit: %s", async (_label, autocrlf, attributes, originalText) => {
+    const { cwd, head } = await makeRepo();
+    await git(cwd, ["config", "core.autocrlf", autocrlf]);
+    if (attributes) fs.writeFileSync(path.join(cwd, ".gitattributes"), attributes, "utf8");
+    fs.writeFileSync(path.join(cwd, "app.ts"), "before\r\nafter\r\n", "utf8");
+
+    const diff = await getTurnFileDiffFromGit(cwd, { sessionId: "s1", beforeSha: head, afterSha: head, filePath: "app.ts" });
+
+    expect(diff.original.text).toBe(originalText);
+    expect(diff.modified.text).toBe("before\r\nafter\r\n");
+  });
 });

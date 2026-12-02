@@ -135,6 +135,8 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
 
   let deleted = false;
   let keepChats = input.keepChats === true;
+  /** The rest the last check read the work from: the delete goes only while the computer still rests from it. */
+  let restedAt: number | undefined;
   try {
     setDeletePhase(instanceId, "checking");
     // On an awake computer the check runs while the question is up, so a yes
@@ -158,13 +160,14 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
       progress("Checking for work that isn't on GitHub…");
       checking ??= readWork();
       const work = await checking;
+      restedAt = work.restedAt;
       if (work.unpushed === false) break;
       dismissToast(toastId);
       let pushFirst = false;
       const confirmed = await confirmDialog({
         title: work.unpushed ? `${laneName} has work that isn't on GitHub` : `${BRAND.NAME} couldn't check ${laneName} for unpushed work`,
         message: work.unpushed
-          ? "Deleting the lane deletes its computer, and this work goes with it. Push it first, or delete anyway."
+          ? `Deleting the lane deletes its computer, and this work goes with it.${work.macAtRest ? "" : " Push it first, or delete anyway."}`
           : `${work.message ? `${work.message} ` : ""}Deleting the lane deletes its computer. Work that isn't pushed goes with it.`,
         icon: <CloudMark size={16} brand />,
         tone: "warning",
@@ -176,19 +179,24 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
             {work.unpushedLanes.length ? <UnpushedList lanes={work.unpushedLanes} /> : null}
             {/* The work ADE Cloud saved at its last rest: a download with no wake, also at 0 hours. */}
             {laneComputer ? <CloudLaneSavedWork laneId={laneComputer.laneId} laneName={laneName} /> : null}
-            <button
-              type="button"
-              className="kit-btn"
-              data-size="sm"
-              onClick={() => {
-                pushFirst = true;
-                dismiss();
-              }}
-            >
-              <CloudArrowUp size={13} />
-              Push all work to GitHub
-            </button>
-            <p className="adecl-delete-note">{BRAND.NAME} pushes every lane&apos;s work on this computer, then deletes the lane.</p>
+            {/* A stopped Mac can't push without a start, which this dialog never makes. */}
+            {work.macAtRest ? null : (
+              <>
+                <button
+                  type="button"
+                  className="kit-btn"
+                  data-size="sm"
+                  onClick={() => {
+                    pushFirst = true;
+                    dismiss();
+                  }}
+                >
+                  <CloudArrowUp size={13} />
+                  Push all work to GitHub
+                </button>
+                <p className="adecl-delete-note">{BRAND.NAME} pushes every lane&apos;s work on this computer, then deletes the lane.</p>
+              </>
+            )}
           </div>
         ),
       });
@@ -216,7 +224,12 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
 
     setDeletePhase(instanceId, "deleting");
     progress("Deleting its computer…");
-    const done = await deleteCloudLane(instanceId, { skipCheck: true, keepChats, ...(input.onlyChats ? { onlyChats: input.onlyChats } : {}) });
+    const done = await deleteCloudLane(instanceId, {
+      skipCheck: true,
+      keepChats,
+      ...(input.onlyChats ? { onlyChats: input.onlyChats } : {}),
+      ...(restedAt != null ? { onlyIfRestedAt: restedAt } : {}),
+    });
     if (!done.ok && done.retryLater) {
       // Nothing broke (a Mac still saving its drive): a plain notice to try again, no report.
       showToast({ id: toastId, tone: "info", title: `${laneName} isn't deleted yet`, message: done.message, durationMs: CLOUD_LANE_JOB_RESULT_MS, replayMask: { title: true } });

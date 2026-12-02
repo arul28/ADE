@@ -78,8 +78,23 @@ Storage (`apps/desktop/src/main/services/storage/`):
   `app/StoragePressureIndicator.tsx`, `settings/RecentlyDeletedSection.tsx`.
 - `apps/desktop/src/shared/types/storage.ts` — storage contracts.
 
+Memory stress (`apps/desktop/src/main/services/machineStats/`):
+
+- `memoryPressure.ts`, `hostMemorySignals.ts` — the per-OS memory-stress
+  reading (`machine_stats.getMemoryPressure`, one 15 s cache per brain).
+- `memoryHogs.ts`, `processGroups.ts` — the biggest memory users by app and
+  Close (`machine_stats.listMemoryHogs`, `machine_stats.stopProcessGroup`).
+- `apps/ade-cli/src/services/sync/machineStatsRemoteCommands.ts` — the same
+  actions for a paired phone or DAEX Web.
+- UI: `renderer/components/machineStress/` (`MachineStressHeaderButton.tsx`,
+  `MachineMemoryPanel.tsx`), `renderer/state/machineStats.ts`,
+  `renderer/webclient/adapter/machineStats.ts`.
+
 Diagnostics:
 
+- `renderer/lib/windowResponsiveness.ts` tracks stalls in the desktop window.
+  `renderer/components/app/ResponsivenessIndicator.tsx` shows the warning and
+  dismisses it for the current incident.
 - `apps/ade-cli/src/services/diagnostics/diagnosticReport.ts` (pure builder and
   `redactDiagnosticText`), `diagnosticSources.ts`
   (`collectMachineDiagnosticSources`), `storageEnvironmentProbe.ts`,
@@ -451,8 +466,9 @@ safely"); each step is isolated:
 Runs go to the journal and `storage.maintenance_completed`. Settings also shows
 provider history on this machine (DAEX deletes only its own copies of chats from
 deleted lanes), a reminder at 25 chats / 100 MB from deleted lanes, and
-**Recently deleted** chats and lanes (`deleted_chats` rows,
-`refs/ade/deleted-lanes/` for 30 days; reads every online copy of the project,
+**Recently deleted** chats and lanes (`deleted_chats` rows;
+DAEX's own copy of each chat's record and transcript in
+`.ade/cache/deleted-chats/<id>/` and `refs/ade/deleted-lanes/`, both for 30 days; reads every online copy of the project,
 never waking a resting cloud computer). See
 [Recently deleted chats](../chat/README.md#recently-deleted-chats).
 
@@ -501,6 +517,37 @@ Each run appends a `MaintenanceRunReport` to
 `.ade/cache/storage-doctor-journal.json` (last 30, atomic). The Space page's
 `extras` adds the DB breakdown (from `dbstat`), recent runs, policy chips and
 **slow responses (24 h)** from `LocalRuntimeConnectionPool.getRuntimeHealth()`.
+
+On desktop, the top bar flags a slowdown in the visible DAEX window after
+at least 30 seconds of sustained stalls. The window measures how long it is
+blocked from drawing or handling input, including when it shows a project on
+another machine. A busy terminal alone does not raise the badge. Click the badge
+for details or choose **Hide** to dismiss it for the current incident. A full
+minute without a stall while the window is visible clears the incident and
+allows a new warning. **Settings → Advanced → Service status** shows active
+slowdowns, including hidden ones, and the local CPU and memory breakdown.
+
+The desktop and web top bar also surfaces an early memory-pressure CPU-chip
+badge (`MachineStressHeaderButton`, beside `ResponsivenessIndicator` and
+`StoragePressureIndicator`) whenever this computer or any connected remote
+machine is low on memory or nearing its commit/swap limit
+(`machine_stats.getMemoryPressure`, polled at most once per minute per visible
+online machine without waking resting DAEX Cloud computers). When multiple
+machines need attention, the badge shows their count and hovering lists one
+line per stressed machine (worst first). Clicking the badge opens a sheet
+(with a machine switcher when multiple machines are stressed) showing the top
+memory-using app groups (`machine_stats.listMemoryHogs`) and letting a person
+explicitly close non-protected user apps (`machine_stats.stopProcessGroup`,
+person-only and always behind a confirmation dialog, graceful close first with
+optional force close). OS, remote-access, WSL, Docker, and DAEX processes are
+server-side protected and never closable. Choosing **Hide** dismisses that
+machine from the badge until memory stays healthy for 10 minutes; the full
+Memory panel remains available in **Settings → Advanced → Service status**
+(this computer) and **Settings → Machines → \<Machine\>** (any online
+machine). On iPhone, the matching `memorychip` badge appears in the chat
+header and on **Settings → Machines → \<Machine\>**. Process names are
+returned only over authenticated user-owned `machine_stats.*` RPCs and never
+forwarded to Sentry, PostHog, or logs.
 
 ### Backup and retention bounds
 

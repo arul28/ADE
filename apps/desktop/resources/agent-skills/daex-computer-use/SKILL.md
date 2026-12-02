@@ -10,6 +10,23 @@ DAEX was called ADE: the CLI is `daex`, and `ade …` still works the same (olde
 This is the one entry point for computer use in DAEX. Decide whether you need a
 screen at all, then pick the surface, then follow that surface's loop.
 
+## Wrong operating system or missing hardware?
+
+When the check needs a system or hardware this machine does not have (Mac
+window behaviour from Windows, a Windows installer from a Mac, an iPhone build
+with no Mac), do not stop at "cannot be verified from here". Look first:
+
+```bash
+daex machines list --projects --text   # which machines are online, and their projects
+daex devices --text                    # simulators, emulators, screens and apps on each
+```
+
+If one fits, ask the person once with `daex chat ask`, naming the machine and
+why. Asking is the next step, not the end: once they say yes, drive it there
+yourself with `--machine "<name>"` (or `daex devices use`). Some steps still
+need a person there (a system-wide shortcut on a Mac, a permission prompt);
+plan for them in the same ask. Detail and limits: `references/other-machines.md`.
+
 ## Detail files
 
 Rarely needed detail lives next to this file. Read one when its topic comes
@@ -17,7 +34,7 @@ up (or `daex skill show daex-computer-use references/<file>`):
 
 | Topic | File |
 | --- | --- |
-| Finding and using a device on another machine (`daex devices`, `--device`) | `references/other-machines.md` |
+| Finding and using a device on another machine (`daex devices`, `--device`), and what it cannot do there | `references/other-machines.md` |
 | Windows Desktop: the two seats, what needs the user, Windows specifics, proof | `references/windows-desktop.md` |
 | Linux Desktop: packages, browsers, Electron apps, stalled apps | `references/linux-desktop.md` |
 | Mac Desktop: `next:` hints, global and local points, documents and second copies, moving windows, panels, alerts and sheets | `references/mac-screen-details.md` |

@@ -10,7 +10,7 @@ There are four layers. Most questions about "what can an agent do?" are really q
 
 ## 1. Universal tools
 
-Available to every agent — regular chat, personal chat, and the CTO — in every provider.
+Available to every agent (regular chat, personal chat, and the CTO) in every provider.
 
 | Tool | What it does | Gate |
 |---|---|---|
@@ -34,7 +34,7 @@ daex lanes create "try-the-new-cache"     # start another lane
 daex prs create --lane <lane> --base main # open a pull request
 daex browser open http://localhost:5173   # drive the built-in browser
 daex proof attach ./shot.png              # file evidence
-daex linear issue view ADE-123            # read a linked issue
+daex linear issue view ENG-123            # read a linked issue
 daex chat scheduled-work create ...       # schedule its own wake-up
 ```
 
@@ -68,7 +68,7 @@ Tools exist; the permission mode decides which ones execute.
 
 | Mode | Reads | Writes and shell |
 |---|---|---|
-| **Plan** | Yes | No — proposals only |
+| **Plan** | Yes | No: proposals only |
 | **Edit** | Yes | Ask before each |
 | **Full auto** | Yes | Run, with post-hoc review when interactive |
 

@@ -8,6 +8,9 @@ import { createLaneService } from "./laneService";
 import type { LaneLifecycleEvent } from "../../../shared/types";
 import type { LaneJiraIssue } from "../../../shared/types/jira";
 import { decodeActiveDayKeys, writeLaneUsageTombstone } from "./laneUsageTombstone";
+import { resolveAdeLayout } from "../../../shared/adeLayout";
+import { createDeletedChatsService } from "../chat/deletedChats";
+import { discardKeptChatFiles, findKeptChatTranscript } from "../chat/deletedChatFiles";
 
 vi.mock("../git/git", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../git/git")>()),
@@ -1774,7 +1777,7 @@ describe("laneService delete outside .daex/worktrees", () => {
 
       await service.deleteLeftoverWorktree("lane-external");
       expect(fs.existsSync(worktreePath)).toBe(false);
-      await expect(service.deleteLeftoverWorktree("lane-external")).rejects.toThrow(/no longer waiting/i);
+      await expect(service.deleteLeftoverWorktree("lane-external")).resolves.toEqual({ removed: false });
     } finally {
       db.close();
       fs.rmSync(worktreePath, { recursive: true, force: true });
@@ -4147,6 +4150,100 @@ describe("laneService delete teardown + cancellation + streaming", () => {
     expect(decodeActiveDayKeys(tombstone.first_active_day, tombstone.active_day_bits)).toHaveLength(3);
   });
 
+  it("keeps a deleted lane's chat history through the delete and gives it back when the lane is restored", async () => {
+    // DAEX's transcript is a chat's only full history (tool cards, compaction
+    // dividers, notices); the agent's own copy holds the messages only. Losing
+    // it at the lane delete is losing the chat as it was.
+    const events: any[] = [];
+    const fake = makeFakeServices();
+    const { db, service, repoRoot } = await setupWithLane({ teardown: fake, events });
+    vi.mocked(runGit).mockImplementation(async (args: string[]) => {
+      const laneBranchGitStub = defaultLaneBranchGitStub(args);
+      if (laneBranchGitStub) return laneBranchGitStub;
+      return { exitCode: 0, stdout: "", stderr: "" } as any;
+    });
+    vi.mocked(runGitOrThrow).mockImplementation(async () => ({ exitCode: 0, stdout: "", stderr: "" }) as any);
+
+    const threadId = "11111111-2222-4333-8444-555555555555";
+    const layout = resolveAdeLayout(repoRoot);
+    fs.mkdirSync(layout.chatSessionsDir, { recursive: true });
+    fs.mkdirSync(layout.chatTranscriptsDir, { recursive: true });
+    fs.writeFileSync(path.join(layout.chatSessionsDir, "chat-kept.json"), JSON.stringify({ provider: "codex", threadId }));
+    const transcript = [
+      { sessionId: "chat-kept", timestamp: "2026-03-12T10:00:00.000Z", event: { type: "user_message", text: "Fix the build" } },
+      { sessionId: "chat-kept", timestamp: "2026-03-12T10:00:01.000Z", event: { type: "command", command: "npm test", output: "ok", itemId: "cmd-1", status: "completed" } },
+      { sessionId: "chat-kept", timestamp: "2026-03-12T10:00:02.000Z", event: { type: "context_compact", trigger: "manual", state: "completed" } },
+      { sessionId: "chat-kept", timestamp: "2026-03-12T10:00:03.000Z", event: { type: "done", turnId: "turn-1", status: "completed" } },
+    ].map((line) => JSON.stringify(line)).join("\n") + "\n";
+    fs.writeFileSync(path.join(layout.chatTranscriptsDir, "chat-kept.jsonl"), transcript);
+    db.run(
+      `insert into terminal_sessions(id, lane_id, title, status, started_at, tool_type, transcript_path)
+       values ('chat-kept', 'lane-child', 'Kept chat', 'exited', '2026-03-12T10:00:00.000Z', 'codex-chat', ?)`,
+      [path.join(layout.transcriptsDir, "chat-kept.chat.jsonl")],
+    );
+    // A chat reopened earlier as a copy: its turns since live in its own
+    // OpenCode session, and the session it was copied from stops at the copy.
+    const copyRecordPath = path.join(layout.chatSessionsDir, "chat-copy.json");
+    const copiedFrom = { provider: "opencode", sessionId: "ses_original", mode: "fork" };
+    fs.writeFileSync(copyRecordPath, JSON.stringify({ provider: "opencode", providerSessionId: "ses_own_fork", importedFrom: copiedFrom }));
+    db.run(
+      `insert into terminal_sessions(id, lane_id, title, status, started_at, tool_type)
+       values ('chat-copy', 'lane-child', 'Reopened chat', 'running', '2026-03-12T11:00:00.000Z', 'opencode-chat')`,
+    );
+    // The stop drops the copy's own session from its record (a closed chat must not resume).
+    fake.agentChatService.countActiveForLane.mockReturnValue(1);
+    fake.agentChatService.disposeForLane.mockImplementation(async () => {
+      fs.writeFileSync(copyRecordPath, JSON.stringify({ provider: "opencode", importedFrom: copiedFrom }));
+      return 1;
+    });
+
+    await service.delete({ laneId: "lane-child", deleteBranch: false });
+
+    expect(db.get("select id from terminal_sessions where id = 'chat-kept'")).toBeNull();
+    // Saved under its own session: one saved under the original would forget every turn since the reopen.
+    expect(db.get("select external_id as externalId from deleted_chats where id = 'chat-copy'")).toEqual({ externalId: "ses_own_fork" });
+    // The restore below is about the kept history; no OpenCode store is set up here.
+    db.run("update deleted_chats set hidden_at = deleted_at, hidden_reason = 'removed' where id = 'chat-copy'");
+    // The agent's copy of the conversation, in the account folder the chat ran in.
+    const codexHome = path.join(repoRoot, "codex-home");
+    const dayDir = path.join(codexHome, "sessions", "2026", "03", "12");
+    fs.mkdirSync(dayDir, { recursive: true });
+    fs.writeFileSync(path.join(dayDir, `rollout-2026-03-12T10-00-00-${threadId}.jsonl`), "{}\n");
+    db.run("update deleted_chats set config_home = ? where id = 'chat-kept'", [codexHome]);
+
+    const reopened: Array<{ fork: boolean | undefined; history: string | null; from: string | null }> = [];
+    const deletedChats = createDeletedChatsService({
+      db: () => db,
+      logger: createLogger(),
+      getLane: async (laneId) => (laneId === "lane-restored" ? { id: "lane-restored", archivedAt: null, worktreePath: path.join(repoRoot, "restored") } : null),
+      listLiveProviderRefs: async () => [],
+      instanceIdForHome: () => null,
+      importSession: async (args, reopen) => {
+        reopened.push({
+          fork: args.fork,
+          history: reopen.keptTranscript ? fs.readFileSync(reopen.keptTranscript.path, "utf8") : null,
+          from: reopen.keptTranscript?.sessionId ?? null,
+        });
+        return { chatSessionId: "chat-restored", chatSummary: null } as never;
+      },
+      loadDetail: async () => {
+        throw new Error("loadDetail should not run");
+      },
+      keptFiles: {
+        transcriptFor: (id) => findKeptChatTranscript(layout, id),
+        discard: (id) => discardKeptChatFiles(layout, id),
+      },
+    });
+
+    const restored = await deletedChats.reopenWithRestoredLane({ fromLaneId: "lane-child", toLaneId: "lane-restored" });
+
+    expect(restored).toEqual({ reopened: [{ chatSessionId: "chat-restored", title: "Kept chat" }], failed: 0 });
+    // The reopened chat gets DAEX's own history back, every event of it.
+    expect(reopened).toEqual([{ fork: true, history: transcript, from: "chat-kept" }]);
+    // The reopened chat holds it now; the kept copy is gone.
+    expect(findKeptChatTranscript(layout, "chat-kept")).toBeNull();
+  });
+
   it("drops the PR links held by a deleted lane's sessions, including cross-lane edges", async () => {
     const events: any[] = [];
     const fake = makeFakeServices();
@@ -4308,13 +4405,20 @@ describe("laneService delete teardown + cancellation + streaming", () => {
     const fake = makeFakeServices();
     const { service, db, childPath } = await setupWithLane({ teardown: fake, events });
     fs.writeFileSync(path.join(childPath, "residual.log"), "left behind by git\n", "utf8");
+    // The git subcommand, past the `-c core.longpaths=true` Windows puts first (`gitLongPathArgs`).
+    const subcommand = (args: string[]): string[] => {
+      let start = 0;
+      while (args[start] === "-c") start += 2;
+      return args.slice(start);
+    };
 
     vi.mocked(runGit).mockImplementation(async (args: string[]) => {
       const laneBranchGitStub = defaultLaneBranchGitStub(args);
       if (laneBranchGitStub) return laneBranchGitStub;
-      if (args[0] === "status") return { exitCode: 0, stdout: "", stderr: "" } as any;
-      if (args[0] === "show-ref") return { exitCode: 1, stdout: "", stderr: "" } as any;
-      if (args[0] === "worktree" && args[1] === "remove") {
+      const [command, sub] = subcommand(args);
+      if (command === "status") return { exitCode: 0, stdout: "", stderr: "" } as any;
+      if (command === "show-ref") return { exitCode: 1, stdout: "", stderr: "" } as any;
+      if (command === "worktree" && sub === "remove") {
         fake.calls.push("git_worktree_remove");
         return { exitCode: 0, stdout: "", stderr: "" } as any;
       }
@@ -4326,7 +4430,10 @@ describe("laneService delete teardown + cancellation + streaming", () => {
 
     expect(fs.existsSync(childPath)).toBe(false);
     expect(db.get<{ id: string }>("select id from lanes where id = ?", ["lane-child"])).toBeNull();
-    expect(vi.mocked(runGit).mock.calls.some(([args]) => args[0] === "worktree" && args[1] === "prune")).toBe(true);
+    expect(vi.mocked(runGit).mock.calls.some(([args]) => {
+      const [command, sub] = subcommand(args);
+      return command === "worktree" && sub === "prune";
+    })).toBe(true);
     const last = events[events.length - 1];
     expect(last.progress.steps.find((s: any) => s.name === "git_worktree_remove")?.detail).toContain("removed residual files");
   });

@@ -682,19 +682,27 @@ struct WorkActiveSendCapability: Equatable {
 
   /// The provider's modes, minus `.inline` where this session or host cannot
   /// take it:
-  /// - A Cursor run in cloud: `Run.steer()` is a local-run API, and a cloud
-  ///   run refuses every call. The desktop pane withholds the same handler.
   /// - OpenCode on a host without the `openCodeInboxSteer` feature: an older
   ///   host only queues, and an inline send would fail.
+  ///
+  /// A Cursor run in cloud keeps `.inline` (SDK 1.5.2 steers cloud runs; an
+  /// account without it, or an older brain, stages the message and says so),
+  /// matching the desktop pane. `runsInCloud` stays for callers that pass it.
+  ///
+  /// `hostHasProviderProfiles`: the chat's brain reads its steer table from the
+  /// provider profiles (`shared/providerCapabilities.ts`), so it takes every
+  /// mode `forProfileHost` lists. Read as "the chat's machine advertises
+  /// `chat.setGoal`", which shipped with that table; an older brain keeps the
+  /// narrower `forProvider` table it accepts.
   static func forSession(
     provider: String,
     runsInCloud: Bool,
-    hostSupportsOpenCodeSteer: Bool
+    hostSupportsOpenCodeSteer: Bool,
+    hostHasProviderProfiles: Bool = false
   ) -> WorkActiveSendCapability {
-    let capability = forProvider(provider)
+    let capability = hostHasProviderProfiles ? forProfileHost(provider) : forProvider(provider)
     let family = providerFamilyKey(provider)
-    let withholdInline = (runsInCloud && family == "cursor")
-      || (!hostSupportsOpenCodeSteer && family == "opencode")
+    let withholdInline = !hostSupportsOpenCodeSteer && family == "opencode"
     guard withholdInline, capability.modes.contains(.inline) else { return capability }
     return WorkActiveSendCapability(
       modes: capability.modes.filter { $0 != .inline },
@@ -735,8 +743,9 @@ struct WorkActiveSendCapability: Equatable {
     case "opencode":
       // Matches desktop's `ACTIVE_TURN_DISPATCH_MODES`: OpenCode 2.0 admits a
       // mid-turn message to its session inbox, delivered at the next step
-      // boundary ("send during turn") or after the current reply (queue). No
-      // interrupt: like Codex there is no cancel-and-resend.
+      // boundary ("send during turn") or after the current reply (queue).
+      // Desktop also offers DAEX's interrupt-and-resend; iOS leaves it off, as
+      // for Pi, because a brain from before it rejects an interrupt here.
       return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "OpenCode", interruptContinues: false)
     // Copilot is an SDK provider: `session.send` with `mode: "immediate"` joins
     // the live turn and `enqueue` waits for it. Like Codex and OpenCode there is
@@ -747,18 +756,71 @@ struct WorkActiveSendCapability: Equatable {
     // cancel-and-resend.
     case "pi":
       return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Pi", interruptContinues: false)
-    // Qwen and Grok are queue-only in `ACTIVE_TURN_DISPATCH_MODES`,
-    // which is what the default arm already gives them. They are listed anyway
-    // so the label reads with the provider's name instead of "the agent", and
-    // so the next person diffing this table against the TS one sees them here.
+    // Desktop's table gives Qwen a partial inline mode (its ACP drain, asked
+    // for at once with `craft/midTurnSendNow`) and DAEX's interrupt-and-resend.
+    // iOS keeps it queue-only for the same reason as Grok and Devin below: an
+    // older brain rejects an inline or interrupt send for it. Listed so the
+    // label reads with the provider's name instead of "the agent".
     case "qwen":
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "Qwen", interruptContinues: false)
     // Kimi adds an interrupt ADE runs itself: stop the turn, then send the
     // message as the next one, so it continues the way Cursor's does.
     case "kimi":
       return WorkActiveSendCapability(modes: [.queue, .interrupt], agentLabel: "Kimi", interruptContinues: true)
+    // Desktop's table gives Grok (`_x.ai/interject`) and Devin (mid-turn
+    // prompts) a partial inline mode. iOS keeps them queue-only: a brain from
+    // before that change rejects an inline send for them, and no host feature
+    // flag tells the phone which brain it has yet.
     case "grok":
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "Grok", interruptContinues: false)
+    default:
+      return WorkActiveSendCapability(modes: [.queue], agentLabel: "the agent", interruptContinues: false)
+    }
+  }
+
+  /// Hand mirror of desktop `ACTIVE_TURN_DISPATCH_MODES` as a brain with the
+  /// provider profiles builds it: "inline" when the profile's `steer.inline`
+  /// is supported, then "queue", then "interrupt" when `steer.interrupt` is.
+  /// `interruptContinues` is the profile's `continuesTurn`;
+  /// `inlineCarriesAttachments` is `steer.inline.attachments`.
+  static func forProfileHost(_ provider: String) -> WorkActiveSendCapability {
+    let all: [WorkActiveSendMode] = [.inline, .queue, .interrupt]
+    switch providerFamilyKey(provider) {
+    case "claude":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Claude", interruptContinues: false)
+    // `turn/steer`, and DAEX's interrupt: `turn/interrupt`, then the message
+    // as the next turn on the thread.
+    case "codex":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Codex", interruptContinues: true)
+    case "cursor":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Cursor", interruptContinues: true, inlineCarriesAttachments: false)
+    // droid-sdk `addUserMessage` into the running loop (text only), and
+    // `interruptSession` then the message as the next turn.
+    case "droid", "factory":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Droid", interruptContinues: true, inlineCarriesAttachments: false)
+    case "opencode":
+      return WorkActiveSendCapability(modes: all, agentLabel: "OpenCode", interruptContinues: true)
+    case "pi":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Pi", interruptContinues: true)
+    case "muse":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Muse", interruptContinues: true)
+    // Qwen's mid-turn drain (`craft/midTurnSendNow`), and `session/cancel`
+    // then the message as the next turn.
+    case "qwen":
+      return WorkActiveSendCapability(modes: all, agentLabel: "Qwen", interruptContinues: true)
+    // ACP has no mid-turn message for Kimi; DAEX's interrupt-and-resend only.
+    case "kimi":
+      return WorkActiveSendCapability(modes: [.queue, .interrupt], agentLabel: "Kimi", interruptContinues: true)
+    // `_x.ai/interject`, text only. No interrupt yet (checked on Kimi only).
+    case "grok":
+      return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Grok", interruptContinues: false, inlineCarriesAttachments: false)
+    case "copilot":
+      return WorkActiveSendCapability(modes: all, agentLabel: "GitHub Copilot", interruptContinues: true)
+    // A concurrent `session/prompt` folded into the running turn.
+    case "devin":
+      return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Devin", interruptContinues: false)
+    case "antigravity":
+      return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Antigravity", interruptContinues: false)
     default:
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "the agent", interruptContinues: false)
     }
@@ -885,20 +947,26 @@ struct WorkChatStopCapability: Equatable {
     case "droid": return "Droid"
     case "pi": return "Pi"
     case "muse": return "Muse"
+    // Desktop `providerDisplayLabel`.
+    case "copilot": return "GitHub Copilot"
     case "": return "This provider"
     default: return key.prefix(1).uppercased() + key.dropFirst()
     }
   }
 
   /// Mirrors desktop `providerStopModeSupport`. Background work: Claude,
-  /// OpenCode and Codex can stop it. Keeping the queue: Pi and ACP agents drop
-  /// queued messages on interrupt. Child chats are ADE chats, so every provider
-  /// can stop them. Nil reason means supported.
+  /// OpenCode, Codex, Muse, Copilot, Droid, Grok and Qwen can stop it. Keeping
+  /// the queue: every provider can (DAEX holds it for Cursor, Droid, Pi and
+  /// the ACP agents). Child chats are ADE chats, so every provider can stop
+  /// them. Nil reason means supported.
   static func unsupportedReason(provider: String?, mode: AgentChatStopMode) -> String? {
     let key = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let name = providerLabel(provider)
-    let canStopBackground = ["claude", "opencode", "codex", "muse"].contains(key)
-    let keepsQueue = ["claude", "opencode", "codex", "muse", "cursor", "droid"].contains(key)
+    let canStopBackground = ["claude", "opencode", "codex", "muse", "copilot", "droid", "grok", "qwen"].contains(key)
+    let keepsQueue = [
+      "claude", "opencode", "codex", "muse", "cursor", "droid", "copilot",
+      "pi", "qwen", "kimi", "grok", "devin", "antigravity",
+    ].contains(key)
     if stopsBackground(mode) && !canStopBackground {
       return "\(name) can't stop background work its agent started."
     }
@@ -2156,6 +2224,9 @@ struct WorkEventCardModel: Identifiable, Hashable {
   let taskList: WorkChatTaskListSnapshot?
   /// `kind == "ctoLearned"`: the CTO turn's "Learned" row, newest copy.
   let ctoLearned: WorkCtoLearnedModel?
+  /// `kind == "autoApproval"`: the Codex auto-review row's verdict and its
+  /// "Approve anyway" target. Nil for every other card.
+  var autoReview: WorkAutoApprovalReview? = nil
   /// `kind == "reasoning"`: measured thinking time in whole seconds, the
   /// desktop `Thought for 12s`. Nil when unknown (one chunk, a sub-second
   /// span, or a merged activity phase), which draws plain `Thought`. Stamped
@@ -2224,6 +2295,54 @@ struct WorkEventCardModel: Identifiable, Hashable {
     self.nextAction = nextAction
     self.taskList = taskList
     self.ctoLearned = ctoLearned
+  }
+}
+
+/// One Codex auto-review row (desktop's `auto_approval_review` row in
+/// `AgentChatMessageList.tsx`): what the reviewer looked at, its verdict and
+/// risk, its rationale behind "Why", and, for a denied action Codex lets the
+/// person override, the review id "Approve anyway" answers.
+struct WorkAutoApprovalReview: Hashable {
+  /// The reviewer is still checking (`reviewStatus: started`).
+  var started: Bool
+  /// `approved`, `denied`, `timedOut` or `aborted`; nil from an older brain,
+  /// which reads as approved once the review completed.
+  var verdict: String?
+  var riskLevel: String?
+  var action: String?
+  var rationale: String?
+  var reviewId: String?
+  var overridable: Bool = false
+
+  var blocked: Bool { !started && verdict == "denied" }
+
+  /// Desktop's label, word for word.
+  var label: String {
+    if started { return "Auto-review checking" }
+    switch verdict ?? "approved" {
+    case "denied": return "Auto-review blocked"
+    case "timedOut": return "Auto-review timed out"
+    case "aborted": return "Auto-review stopped"
+    default: return "Auto-review approved"
+    }
+  }
+
+  /// The label with the risk level, as the row's header reads.
+  var headline: String {
+    guard let riskLevel, !riskLevel.isEmpty else { return label }
+    return "\(label) · \(riskLevel) risk"
+  }
+
+  /// The `respondToInput` item id "Approve anyway" sends, or nil when this row
+  /// offers none (not denied, not overridable, or no review id).
+  var approveAnywayItemId: String? {
+    guard blocked, overridable, let reviewId, !reviewId.isEmpty else { return nil }
+    return codexAutoReviewItemId(reviewId)
+  }
+
+  /// Plain text for search, copy and the row signature.
+  var summary: String {
+    [headline, action, rationale].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
   }
 }
 
@@ -2619,7 +2738,12 @@ enum WorkChatEvent: Equatable {
   case contextCompact(summary: String, isInProgress: Bool, postTokens: Int?, turnId: String?, compactionId: String?)
   case claudeGoalUpdated(goal: AgentChatClaudeGoal, turnId: String?)
   case claudeGoalCleared(turnId: String?)
-  case autoApprovalReview(summary: String, turnId: String?)
+  /// The chat's goal for every provider without a record of its own
+  /// (`goal_updated` / `goal_cleared`). Folded into the composer's goal chip;
+  /// draws no row.
+  case chatGoalUpdated(goal: ChatGoal, turnId: String?)
+  case chatGoalCleared(turnId: String?)
+  case autoApprovalReview(review: WorkAutoApprovalReview, turnId: String?)
   case webSearch(query: String, action: String?, actions: [CodexWebSearchAction]?, results: [CodexWebSearchResult]?, status: WorkToolCardStatus, itemId: String, turnId: String?)
   case codexState(title: String, message: String, icon: String, turnId: String?)
   case turnDiagnostics(
@@ -2686,6 +2810,8 @@ enum WorkChatEvent: Equatable {
     case .contextCompact: return "context_compact"
     case .claudeGoalUpdated: return "claude_goal_updated"
     case .claudeGoalCleared: return "claude_goal_cleared"
+    case .chatGoalUpdated: return "goal_updated"
+    case .chatGoalCleared: return "goal_cleared"
     case .autoApprovalReview: return "auto_approval_review"
     case .webSearch: return "web_search"
     case .codexState: return "codex_state"

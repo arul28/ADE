@@ -27,6 +27,7 @@ import { TerminalRegistry } from "./infra/registries";
 import { createLanesNamespace } from "./lanes";
 import { createAppControlNamespace } from "./appControl";
 import { createMacDesktopNamespace } from "./macDesktop";
+import { createMachineStatsNamespace } from "./machineStats";
 import { createMiscNamespaces } from "./misc";
 import { createProjectNamespace } from "./project";
 import { createPrsNamespace } from "./prs";
@@ -152,6 +153,7 @@ export function createAdeWebAdapter(
     diagnostics: createDiagnosticsNamespace(analytics),
     project: createProjectNamespace(infra),
     remoteRuntime: createRemoteRuntimeNamespace(infra),
+    machineStats: createMachineStatsNamespace(infra),
     lanes: createLanesNamespace(infra),
     archive: createArchiveNamespace(infra),
     sessions,

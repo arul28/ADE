@@ -734,9 +734,13 @@ export class PersonalChatScope {
           );
         }
         break;
-      case "modelCatalog":
+      case "modelCatalog": {
+        // One provider's models asked for: its missing agent starts downloading here.
+        const { requestAgentToolForCatalogRead } = await import("../../../../desktop/src/main/services/tools/agentToolSignInFetch");
+        requestAgentToolForCatalogRead(args);
         result = await service.getModelCatalog(args as never);
         break;
+      }
       case "getEventHistory": {
         const sessionId = readSessionId(args);
         await this.requirePersonalSession(service, sessionId);

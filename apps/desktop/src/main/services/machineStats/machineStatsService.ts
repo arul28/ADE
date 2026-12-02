@@ -391,9 +391,23 @@ export function createMachineStatsReader(deps: MachineStatsReaderDeps = {}) {
 }
 
 let shared: ReturnType<typeof createMachineStatsReader> | null = null;
+let sharedKeepAwake: MachineStatsReaderDeps["keepAwake"] | undefined;
+let sharedLogger: MachineStatsReaderDeps["logger"] | undefined;
 
-/** The brain's one reader; the first caller's keep-awake source is the machine's. */
+/**
+ * The brain's one reader. If a projectless/sync caller creates it before a
+ * caller that carries `keepAwake` (or `logger`), attach those sources as soon
+ * as they arrive so `sleep` is never stuck null on a cold brain.
+ */
 export function machineStatsReader(deps: MachineStatsReaderDeps): ReturnType<typeof createMachineStatsReader> {
-  shared ??= createMachineStatsReader(deps);
+  if (deps.keepAwake && !sharedKeepAwake) sharedKeepAwake = deps.keepAwake;
+  if (deps.logger && !sharedLogger) sharedLogger = deps.logger;
+  shared ??= createMachineStatsReader({
+    ...deps,
+    keepAwake: () => (sharedKeepAwake ? sharedKeepAwake() : Promise.resolve(null)),
+    logger: {
+      warn: (event, data) => sharedLogger?.warn(event, data),
+    },
+  });
   return shared;
 }

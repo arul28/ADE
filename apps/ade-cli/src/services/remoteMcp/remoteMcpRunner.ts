@@ -36,6 +36,8 @@ export type RemoteRunResult = {
   durationMs: number;
   /** Of `durationMs`, how long finding the CLI and building its environment took. */
   launchMs?: number;
+  /** The app cancelled the call (`notifications/cancelled`), so the command was stopped. */
+  cancelled?: boolean;
 };
 
 type Launch = { command: string; prefixArgs: string[]; env: NodeJS.ProcessEnv };
@@ -194,8 +196,17 @@ export async function runAdeForRemote(args: {
   maxOutputBytes?: number;
   /** The answer when `cwd` is not there (a drive unplugged since the project was picked); read only then. */
   missingCwdMessage?: () => Promise<string>;
+  /**
+   * Aborts when the app cancels the call: the command's process tree is
+   * stopped and the run answers at once, so its run slot is free again.
+   */
+  signal?: AbortSignal;
 }): Promise<RemoteRunResult> {
   const launchStarted = Date.now();
+  const cancelledBeforeStart = (): RemoteRunResult => ({
+    exitCode: null, stdout: "", stderr: "", timedOut: false, truncated: false, durationMs: Date.now() - launchStarted, cancelled: true,
+  });
+  if (args.signal?.aborted) return cancelledBeforeStart();
   // Never start in a folder that is not there: the spawn would fail with a
   // misleading "spawn … ENOENT" that names the CLI, not the folder.
   if (await isMissingFolder(args.cwd)) {
@@ -209,6 +220,7 @@ export async function runAdeForRemote(args: {
     };
   }
   const launch = await resolveLaunch();
+  if (args.signal?.aborted) return cancelledBeforeStart();
   const launchMs = Date.now() - launchStarted;
   const started = Date.now();
   const timeoutMs = Math.max(1_000, Math.min(MAX_TIMEOUT_MS, args.timeoutMs));
@@ -243,6 +255,7 @@ export async function runAdeForRemote(args: {
     let errBytes = 0;
     let truncated = false;
     let timedOut = false;
+    let cancelled = false;
     let settled = false;
     const collect = (target: Buffer[], chunk: Buffer, size: number): number => {
       const room = maxOutputBytes - size;
@@ -282,12 +295,26 @@ export async function runAdeForRemote(args: {
       abandonTimer.unref?.();
     }, timeoutMs);
     timer.unref?.();
+    // The app gave up on the call: stop the command (SIGTERM, then SIGKILL
+    // after the grace) and answer now. The kill timer is left to run, so a
+    // command that ignores SIGTERM still dies; the slot is free at once.
+    const onCancel = (): void => {
+      if (settled) return;
+      cancelled = true;
+      const kill = terminateChildProcessTree(child, null, KILL_GRACE_MS);
+      kill.unref?.();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(null);
+    };
+    args.signal?.addEventListener("abort", onCancel, { once: true });
     const finish = (exitCode: number | null, spawnError?: Error): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       if (abandonTimer) clearTimeout(abandonTimer);
+      args.signal?.removeEventListener("abort", onCancel);
       running.delete(child);
       resolve({
         exitCode,
@@ -297,6 +324,7 @@ export async function runAdeForRemote(args: {
         truncated,
         durationMs: Date.now() - started + launchMs,
         launchMs,
+        ...(cancelled ? { cancelled: true } : {}),
       });
     };
     child.on("error", (error) => finish(null, error));

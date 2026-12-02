@@ -1,37 +1,41 @@
 ---
 title: "DAEX Cloud"
-description: "DAEX Cloud is a machine every account has: work with no computer of your own, see what it uses, and manage your plan."
+description: "Every DAEX account has DAEX Cloud: free Small Linux computers in the cloud, one per lane, so your agents keep working with your laptop closed. How lanes start, sleep, wake and keep their work."
 icon: "cloud"
 ---
 
-DAEX Cloud is one machine that every DAEX account always has. You don't need a computer of your own: sign in on the web or the iPhone, connect GitHub, pick a repository, and work. DAEX Cloud shows in every machine list and every **Run on** menu, next to any computers you have.
+DAEX Cloud is one machine that every DAEX account has. You don't need a computer of your own: sign in at [app.ade-app.dev](https://app.ade-app.dev) or on the iPhone, connect GitHub, pick a repository, and send a task. DAEX Cloud shows in every machine list and every **Run on** menu, next to any computers you have.
 
-Each cloud lane gets its own computer underneath. The lane, its chats and its terminals run there, so your laptop can sleep while agents keep working, and you can follow along from the desktop app, the web app or your phone. You never manage these computers: one sleeps when nothing runs on it and wakes when you or an agent send it work.
+Each cloud lane gets its own Linux computer. The lane, its chats and its terminals run there, so your laptop can sleep while agents keep working, and you can follow along from the desktop app, the web or your phone. You never manage these computers: one sleeps when its work stops and wakes when you or an agent send it work.
 
-## Reading and doing
+<Frame caption="A new chat set to run on DAEX Cloud, with a new lane and the Small size.">
+  <img src="/media/current/composer-cloud.jpg" alt="The DAEX composer with Run on set to DAEX Cloud, Auto-create lane and size Small" />
+</Frame>
 
-- **Reading never wakes a computer.** Saved chats, CLI sessions and shells (the last 5,000 lines), the lane's branch and changed files, files and history from GitHub, pull requests, the CTO, automations, Linear and Jira come from your account or from GitHub.
-- **Doing wakes it.** Sending a message, running a command, opening a changed file or a Git action wakes the lane's computer. The screen never waits: you can leave, and the action finishes when the computer is up.
-- **A message to an asleep chat** waits on DAEX's server and is delivered once, even if you close the tab.
-- **Work is saved before a computer rests.** DAEX saves each lane's work (its branch and changes, and its chats) to your account before the computer sleeps. So cleanups never wake a computer, and a new computer gets that work back.
-- **If DAEX refuses to wake a computer** (out of hours for a bigger size, or all your plan's computers in use), the chat shows why. You can still read everything.
-- **Commits** on a cloud computer use your GitHub noreply address, unless you set your own Git identity.
-
-Your API keys, Passwords and secrets, provider sign-ins, launch defaults and quick slots follow your account to DAEX Cloud.
-
-To bring a cloud lane to your own computer, open the machine label in one of its chats and pick **Move this lane to**. A review lists each chat, the unpushed work and the files git ignores before anything moves. An asleep lane whose work is all saved moves without a wake; otherwise DAEX offers **Wake and move**. Moving a lane from your computer onto DAEX Cloud is not available yet.
+<CardGroup cols={2}>
+  <Card title="Free Small computers" icon="gift">
+    Small computers (2 CPUs, 4 GB) use no credits on every paid plan, and none on Free with ads on.
+  </Card>
+  <Card title="Plans and pricing" icon="credit-card" href="/cloud/pricing">
+    Free, Plus, Pro and Max: credits, cloud computers, and what each size uses.
+  </Card>
+</CardGroup>
 
 ## Start a lane on DAEX Cloud
 
 <Steps>
-  <Step title="Open a new chat">
-    In the DAEX app, start a new chat as you would for any lane.
+  <Step title="Open a project">
+    On the web or in the desktop app, open a repository from your account. With no computer of your own, it opens on DAEX Cloud.
   </Step>
   <Step title="Pick DAEX Cloud under Run on">
-    Choose a size. Small is enough for most work; Large and X-Large are full computers for heavier work, such as an Android emulator.
+    In a new chat, choose **DAEX Cloud** and a size. Small is enough for most work; Medium is faster for big builds; Large and X-Large are full computers for Docker or an Android emulator.
+
+    <Frame caption="DAEX Cloud sits in the Run on menu next to your own computers.">
+      <img src="/media/current/run-on-menu.jpg" alt="The Run on menu listing This computer, Studio Mac and DAEX Cloud" />
+    </Frame>
   </Step>
   <Step title="Send the first message">
-    DAEX makes the computer, gets the repository from GitHub, sets the lane up and starts the agent there. The lane starts from the pushed copy of its branch, so push what the agent needs first.
+    A setup card shows each step: the computer starts, DAEX clones the repository from GitHub, signs in to your agent if this is its first cloud run, then sends your message. The lane starts from the pushed copy of its branch, so push what the agent needs first.
   </Step>
 </Steps>
 
@@ -43,37 +47,85 @@ daex chat create --machine cloud --prompt "Fix the flaky login test"
 
 Add `--size small|medium|large|xlarge` to pick a size; without it DAEX uses the size you saved for new lanes. An agent asks you in its chat before it starts a cloud lane, unless you let agents do it alone in **Settings › DAEX Cloud › What agents may do**.
 
+You can also make the lane first: in **Lanes**, click **+**, and set **Machine** to DAEX Cloud.
+
+<Frame caption="The New lane dialog with DAEX Cloud: the lane gets its own new computer.">
+  <img src="/media/current/new-lane-cloud.jpg" alt="The New lane dialog with Machine set to DAEX Cloud and Size set to Small, 2 CPU and 4 GB, uses no credits" />
+</Frame>
+
 <Tip>
 `daex cloud status` shows your plan, the credits left, your cloud computers, every cloud lane, and whether a new lane can start right now.
 </Tip>
 
-## Computers and credits
+## Reading and doing
 
-- **Small computers are unlimited.** They use no credits, on every plan.
-- **Cloud computers.** Each plan has a number of cloud computers, asleep or not: one per cloud lane. When all of them are in use, DAEX shows three ways to make room: free up a computer from another lane, delete a lane, or the next plan up.
-- **Credits.** Each plan comes with credits each month: Free 50, Plus 100, Pro 600 and Max 2,000. A Medium computer uses 1 credit an hour, a Large 2.5 and an X-Large 4. A computer that sleeps uses none. When the credits run out, bigger computers stop and Small computers keep working.
-- **When credits run out.** On a paid plan, pick **Keep going** in **Settings › DAEX Cloud** to keep using bigger computers at 4¢ a credit, or **Pause** to stop them. You pay only for the extra credits you use.
-- **Unused computers** are cleaned up after a while: 3 days idle on the Free plan, 10 days on a paid plan. DAEX warns you first, in the lane's chats, with **Keep it**. It pushes the lane's work to its branch and saves each chat. The lane stays, and **New computer** makes a new computer on the same branch that continues the same chat.
+- **Reading never wakes a computer.** Saved chats, CLI sessions and shells (the last 5,000 lines), the lane's branch and changed files, files and history from GitHub, pull requests, the CTO, automations, Linear and Jira come from your account or from GitHub.
+- **Doing wakes it.** Sending a message, running a command, opening a changed file or a Git action wakes the lane's computer. The screen never waits: you can leave, and the action finishes when the computer is up.
+- **A message to an asleep chat** waits on DAEX's server and is delivered once, even if you close the tab.
+- **If DAEX refuses to wake a computer** (out of credits for a bigger size, or all your plan's computers in use), the chat says why. You can still read everything.
 
-## Free a lane's computer
+## Sleep, wake and what is kept
 
-You can free a lane's computer yourself to make room for another lane. Open **Manage lane** for the lane and pick **Free computer**, or pick **Free up a computer** on the card that shows when all your computers are in use.
+- A computer goes to sleep a few minutes after its work stops: no turn running, no command, no agent working. A chat waiting on your approval, or a shell at its prompt, counts as stopped. A computer that is asleep uses no credits.
+- Before it sleeps, DAEX saves each lane's work to your account: its chats, terminal copies, and any work not on GitHub yet (unpushed commits and uncommitted changes). Nothing is pushed for you.
+- While it sleeps, the computer keeps its disk, so it wakes with the lane as it was.
+- **Commits** on a cloud computer use your GitHub noreply address, unless you set your own Git identity.
 
-1. DAEX pushes the lane's work to GitHub.
-2. DAEX removes the computer. This can take a few minutes, and a toast shows the progress.
-3. The lane, its branch and its chats stay.
+Your API keys, Passwords and secrets, agent sign-ins, launch defaults and quick slots follow your account to every cloud computer. Sign in to an agent once and every cloud lane can use it.
 
-A lane with no computer shows in Work and in Lanes, with **New computer**. It makes a new computer on the same branch, and the lane's chats come back with it. A message you send to that lane also makes a new computer. If the branch never reached GitHub, the new computer starts it again from the repository's default branch and says so.
+## Unused computers
+
+A computer nobody uses is deleted after a while: 3 days on Free, 10 days on a paid plan. DAEX warns you first, in the lane's chats and by email, with **Keep it**.
+
+DAEX deletes it only once the work that isn't on GitHub is saved in DAEX Cloud; it never commits or pushes for you. Files git ignores, such as `.env` or a local database, are not kept, and the warning lists them. The lane and its chats stay, and your next message makes a new computer from the lane's branch with that work back on it.
+
+## Cloud computers on your plan
+
+Each plan has a number of cloud computers, asleep or not: one per cloud lane. When all of them are in use, DAEX shows three ways to make room: free up a computer from another lane, delete a lane, or move to the next plan up.
+
+**Free a lane's computer** yourself to make room. Open **Manage lane** and pick **Free computer**, or pick **Free up a computer** on the card that shows when all your computers are in use. DAEX pushes the lane's work to GitHub and removes the computer; the lane, its branch and its chats stay. A lane with no computer shows **New computer**, and a message you send to it also makes one. Freeing a computer is in the desktop app; the web and the phone show the lane either way.
 
 **Delete the lane** is different: it removes the lane, its computer and its chats.
 
-The plans are Free ($0, 2 cloud computers), Plus ($5 a month, 3), Pro ($20, 10) and Max ($50, 20). A bigger plan has more computers and more credits for bigger computers. Free is ad-supported. See [the plans and what each includes](https://ade-app.dev/pricing).
+## Move a lane to your own computer
+
+Open the machine label in one of the lane's chats and pick **Move this lane to**. A review lists each chat, the unpushed work and the files git ignores before anything moves. An asleep lane whose work is all saved moves without a wake; otherwise DAEX offers **Wake and move**. Moving a lane from your computer onto DAEX Cloud is not available yet.
+
+## Credits and sizes
+
+Small is free on every paid plan, and free on Free while ads are on (otherwise 5 credits an hour). Bigger sizes use credits while they are awake: Medium 10 an hour, Large 25 and X-Large 40, 20% less with ads on. When the credits run out, bigger computers stop and Small keeps working. On a paid plan you can turn on extra credits instead. Full table: [Plans and pricing](/cloud/pricing).
+
+The free plan needs a GitHub account at least 30 days old, or a card saved with no charge.
+
+## Cloud Macs and the cloud iPhone
+
+Besides Linux computers, DAEX Cloud runs two Apple machines, so you can build and test iOS and Mac apps with no Mac of your own.
+
+<CardGroup cols={2}>
+  <Card title="Cloud Mac" icon="apple">
+    macOS with Xcode (6 CPU, 8 GB, a 20 GB drive) for Apple builds and the Simulator. Pick **Mac** as the size when you start a lane. It uses 5 credits a minute while it runs, less with ads on, and stops after 5 minutes with no work. Its drive keeps the lane, its chats, build caches and Simulator data.
+  </Card>
+  <Card title="Cloud iPhone" icon="mobile-screen" href="/tools/ios-simulator#the-daex-cloud-iphone">
+    An iPhone simulator in the cloud that any chat can build to and drive, from Windows, Linux or the web. It uses 5 credits a minute, charged by the second, less with ads on. See [iOS Simulator](/tools/ios-simulator#the-daex-cloud-iphone).
+  </Card>
+</CardGroup>
+
+Both draw from the same credits as the bigger Linux sizes, including the free plan's monthly credits.
 
 ## Manage your plan and billing
 
-Open **Settings › DAEX Cloud** in the DAEX app:
+Open **Settings › DAEX Cloud** in the desktop app or on the web:
 
 - **The plan cards** move you between plans. A bigger plan applies at once; a smaller one waits for the end of the period. If a smaller plan allows fewer computers than you have now, DAEX asks which computers to free before it changes the plan, or lets you clean up yourself.
 - **Manage billing** opens Stripe's billing page, where you change your card, see invoices and cancel. A cancelled plan stays until the end of the period you paid for.
 
 After you buy a plan, the page Stripe returns you to has an **Open DAEX** button that takes you straight to **Settings › DAEX Cloud**, where the new plan shows within a moment.
+
+<CardGroup cols={2}>
+  <Card title="Use DAEX in the browser" icon="globe" href="/getting-started/web">
+    Everything you need with no install.
+  </Card>
+  <Card title="Plans and pricing" icon="credit-card" href="/cloud/pricing">
+    Credits, computers and sizes on each plan.
+  </Card>
+</CardGroup>

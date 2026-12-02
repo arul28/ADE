@@ -99,6 +99,9 @@ real one, so:
 | `gravity_ads` | `off`, `testers`, `all` | `GRAVITY_ADS` | Sponsored cards, the Index and the Free rule: nobody, the testers list, or every Free account |
 | `gravity_live` | `off`, `on` | `GRAVITY_LIVE=1` | Real ads instead of Gravity's free test ads |
 | `gravity_inference` | `off`, `testers`, `all` | `GRAVITY_INFERENCE` (and both `GRAVITY_INFERENCE_KEY` and `GRAVITY_API_KEY` set) | DAEX Free Models on any plan: nobody, the testers list, or everyone; `all` reaches non-testers only while `gravity_live` is in force |
+| `free_models_fallback` | `off`, `on`, `only` | `FREE_MODELS_FALLBACK` (and `OPENROUTER_FREE_MODELS_KEY` set) | DAEX Free Models' paid fallback: at `on`, a call Gravity's capacity refused goes to a host DAEX pays for, under the two limits below; at `only`, every call for a model the fallback serves goes there first (to check it after a release, or through a Gravity outage), and Gravity takes the rest and any call with no room. Off: such a call waits for Gravity, as before. From `only` back to `on`, a chat returns to Gravity at most 10 minutes after its stretch began |
+| `free_models_fallback_daily_usd` | `20`, `5`, `10`, `40`, `80` | none | The fallback's spend a UTC day for every account together, in dollars. Past it, calls wait for Gravity until midnight UTC. The owner is emailed at half and at the whole of it |
+| `free_models_fallback_account_daily_usd` | `5`, `1`, `2`, `10`, `20` | none | The fallback's spend a UTC day for one account, in dollars |
 | `mac_computers` | `off`, `testers`, `all` | `MAC_COMPUTERS` | The DAEX Cloud Mac: nobody, the Mac's testers list, or every account. At `off` no answer says anything of the Mac; going back stops every running Mac and keeps its drive under the normal cleanup clock. Off too without `NOMAC_API_KEY` |
 | `mac_idle_stop_minutes` | `5`, `3`, `10`, `15` | none | How long a Mac waits with no work before it stops (its drive stays) |
 | `gravity_format` | `below_reply`, `above_prompt`, `inline`, `split` | none | Where cards show for every account; `split` holds each account to one of the three by its id (the same on every machine). An account set with `ad-format` keeps its own |
@@ -192,6 +195,23 @@ variable's hard off, or what a flip's 20 seconds didn't reach).
 
 While it is on, the hours emails and the out-of-hours message stop saying
 Small keeps working to an account whose Small uses hours.
+
+## Lifecycle emails
+
+Route `POST /cloud/owner/lifecycle`
+(`apps/account-directory/src/lifecycleEmail/`, migration 0089). Every campaign
+starts off; `LIFECYCLE_EMAILS=0` (a Worker var) stops every send.
+
+| Command | What it does |
+|---|---|
+| `lifecycle-status` | Each campaign, on or off, and its send log by outcome |
+| `lifecycle-set <campaign> on\|off` | Turns a campaign on or off. The cron (minute 7 of every ten) runs the `cron` campaigns that are on |
+| `winback <recipients.csv> [--confirm]` | The win-back email for the CSV's `user_id` column, 50 accounts a request. Without `--confirm` it is a dry run: what each account would get, nothing written or sent. `--confirm` needs `lifecycle-set winback on` |
+
+Every send re-checks the account (deleted, internal, opted out of all tips or
+of the campaign's category, already sent, the cap of 1 email in 3 days and 2
+in 7 days, the day-2 welcome email included) and holds out a fixed ~10% per
+campaign (logged `held_out`, no email). The CSV stays outside the repo.
 
 ## Testing ads end to end
 

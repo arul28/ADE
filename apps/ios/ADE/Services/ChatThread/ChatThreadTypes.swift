@@ -206,6 +206,9 @@ struct ChatThreadSummaryContext: Equatable, @unchecked Sendable {
   var pendingInputItemId: String? = nil
   /// Goal from the summary; the transcript's own goal events override it.
   var claudeGoal: AgentChatClaudeGoal? = nil
+  /// The shared goal record from the summary; `goal_updated` / `goal_cleared`
+  /// events override it.
+  var chatGoal: ChatGoal? = nil
   var orchestrationParentSessionId: String? = nil
   /// Summary/row idle and end timestamps, for "row ended after transcript".
   var rowEndedAtCandidates: [String] = []
@@ -274,6 +277,8 @@ struct ChatThreadFrame: @unchecked Sendable {
   let streamingAssistantMessageId: String?
   let activityPresentation: WorkActivityIndicator.Presentation?
   let claudeGoal: AgentChatClaudeGoal?
+  /// The shared goal record in force (transcript events over the summary).
+  var chatGoal: ChatGoal? = nil
   /// Id of the newest reasoning card; live only while `isStreamingTurn`.
   let latestReasoningCardId: String?
   let isReasoningLive: Bool

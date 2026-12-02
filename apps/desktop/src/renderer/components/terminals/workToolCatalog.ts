@@ -92,13 +92,13 @@ export function visibleCatalogCards(hasSideChat: boolean): CatalogCardId[] {
 
 /**
  * Whether a machine can run a device kind. DAEX Cloud's iPhone is only ever
- * the ios one. A DAEX Cloud computer runs no Android emulator: a cloud Mac has
- * no hypervisor, and the Android pane sends a Linux one's chat to another
- * machine too.
+ * the ios one. On DAEX Cloud the Android emulator runs on a Linux full
+ * computer (it has KVM): never on a cloud Mac, and not on a standard computer
+ * (`cloudNoAndroid`, read from the account's computers; unread counts as yes).
  */
 export function machineRunsKind(kind: DeviceKind, machine: ToolMachine): boolean {
   if (machine.isCloudIphone) return deviceKindRunsOnCloud(kind);
-  if (kind === "android" && machine.adeCloud) return false;
+  if (kind === "android" && machine.adeCloud) return machine.platform !== "darwin" && machine.cloudNoAndroid !== true;
   return deviceKindRunsOnPlatform(kind, machine.platform);
 }
 

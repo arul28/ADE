@@ -108,6 +108,10 @@ class FakeSyncClient {
     return null;
   }
 
+  getHostUpdating(): null {
+    return null;
+  }
+
   getCommandDescriptors(): [] {
     return [];
   }

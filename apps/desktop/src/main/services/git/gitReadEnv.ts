@@ -64,6 +64,16 @@ export const GIT_CONFIG_OVERRIDE_ARGS = [
 ] as const;
 
 /**
+ * Env for an "is this object here?" check (`cat-file --batch-check`). A DAEX
+ * Cloud computer's clone is a partial one (`cloneArgsFor`), where asking for
+ * a commit it lacks makes git download it from GitHub, with every commit and
+ * tree before it, one commit at a time. With this, git answers "missing" as a
+ * full clone does. A full clone ignores it. Git 2.39 (Debian 12) already
+ * honours it; it is documented from 2.44.
+ */
+export const GIT_NO_LAZY_FETCH_ENV = { GIT_NO_LAZY_FETCH: "1" } as const;
+
+/**
  * Git must never wait on a terminal prompt: ADE has no terminal to show it, so
  * a missing sign-in (a fetch, a push, or a Git LFS download during checkout)
  * would hang until the timeout. With this set, git fails at once and says

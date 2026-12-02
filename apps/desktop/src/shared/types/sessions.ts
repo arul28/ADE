@@ -22,6 +22,7 @@ import type {
   AgentChatRemoteWorkUse,
 } from "./chat";
 import type { ClaudePromptCache } from "../claudePromptCache";
+import type { SessionToolUse } from "../sessionToolUse";
 import type { SessionActivePrWatch } from "../prWatch";
 import type { ModelId } from "./core";
 import type { LaneLinearIssue, LaneType } from "./lanes";
@@ -334,9 +335,10 @@ export type TrackedCliResumeMetadata = TerminalResumeMetadata;
 
 /** A chat's live goal, projected onto its row so lists can show it. */
 export type SessionActiveGoal = {
-  provider: "codex" | "claude";
+  /** The chat's provider id. Older brains send only "codex" or "claude" (Copilot's goal rode as "claude"). */
+  provider: string;
   objective: string;
-  /** Codex goal status; Claude goals are always `active` while they exist. */
+  /** `active` or `paused` (`ChatGoalStatus`); older brains send Codex's own words (`usage_limited`). */
   status: string;
 };
 
@@ -407,6 +409,25 @@ export type TerminalSessionSummary = {
   steeringInput?: boolean;
   /** Live-only Codex async-question pip. Never persisted; never blocks. */
   asyncQuestion?: boolean;
+  /**
+   * Live-only: a tracked agent CLI waits on its provider's sign-in on the
+   * terminal's machine. The pane shows the sign-in strip or card; the row
+   * reads "Sign in needed". Never persisted.
+   */
+  signInNeeded?: TerminalSignInNeed | null;
+  /**
+   * Live-only: a tracked agent CLI at its prompt, or an open chat, that has
+   * not run a turn yet. The row reads "Ready", not "Done": it has finished
+   * nothing. Never persisted.
+   */
+  awaitingFirstPrompt?: boolean;
+  /**
+   * A resting chat or tracked CLI whose last turn was stopped. The row reads
+   * "Stopped", not "Done", as the transcript says Interrupted. Not a column: a
+   * chat keeps it in its saved state, a CLI on its live terminal (the CLI's
+   * process ends with the brain).
+   */
+  lastTurnInterrupted?: boolean;
   /**
    * Settled-lifecycle columns (terminal_sessions.settled_at / status_note /
    * attention_requested_at / attention_message / last_turn_failed_at). All
@@ -538,7 +559,17 @@ export type TerminalSessionSummary = {
   sideChatSessionId?: string;
   /** Other machines the chat ran commands on (`ade shell start --machine`); their shells join the terminal tool. */
   remoteWork?: AgentChatRemoteWorkUse[];
-  /** Of those, the machines the current turn uses right now (`shared/chatRemoteWork.ts`). Drives the card's mark. */
+  /**
+   * The tools this session uses now (`shared/sessionToolUse.ts`): live uses
+   * only, from the brain that runs the session. Absent when none. Every "tool
+   * in use" mark reads this.
+   */
+  toolUse?: SessionToolUse[];
+  /**
+   * Sent only by brains older than the tool-use record: the machines in
+   * `remoteWork` the current turn uses. Read only by `sessionToolUseOf`, so a
+   * row from such a brain keeps its other-machine mark.
+   */
   remoteWorkActiveMachineKeys?: string[];
   /**
    * Identity key of the spawn parent, when the parent is an IDENTITY
@@ -791,12 +822,71 @@ export type PtyCreateArgs = {
    * starts counts as submitted even though no Enter is typed.
    */
   promptSubmittedAtLaunch?: boolean;
+  /**
+   * Main-process only: `TrackedCliLaunchCommand.promptInArgs`, spread in by a
+   * caller that built the launch itself (DAEX's RPC and sync launches).
+   * `create` turns it into `promptSubmittedAtLaunch`.
+   */
+  promptInArgs?: boolean;
+  /**
+   * Main-process only: a reopen of a CLI whose conversation holds no turn yet
+   * (it never got a prompt), so its idle row reads "Ready", not "Done".
+   */
+  reopenNeverPrompted?: boolean;
+  /**
+   * Main-process only: DAEX's guidance for a CLI that reads it from a custom
+   * instructions directory (`TrackedCliLaunchCommand.customInstructions`).
+   */
+  customInstructions?: string;
+  /**
+   * The `--settings` overlay a Droid launch line writes
+   * (`TrackedCliLaunchCommand.droidSettings`). The PTY host merges DAEX's MCP
+   * servers into a private copy and makes the line copy it instead; a launch
+   * without it starts with no DAEX MCP servers.
+   */
+  droidSettings?: Record<string, unknown>;
+  /**
+   * Main-process only: the person's first prompt for a CLI launch built
+   * outside `runtimeCliLaunch` (DAEX's RPC and sync launches). It names the
+   * session when the launch carries it in argv or behind DAEX's guidance.
+   */
+  firstPrompt?: string;
 };
 
 export type PtyCreateResult = {
   ptyId: string;
   sessionId: string;
   pid: number | null;
+};
+
+/**
+ * Why a tracked agent CLI waits on its sign-in (`TerminalSessionSummary.signInNeeded`).
+ * - `no-login`: the machine's disk shows no sign-in, so DAEX did not start the CLI;
+ * - `signed-out-screen`: the CLI started and drew its signed-out screen;
+ * - `refused`: the CLI refused the first message on its sign-in.
+ */
+export type TerminalSignInNeed = {
+  provider: TerminalResumeProvider;
+  reason: "no-login" | "signed-out-screen" | "refused";
+  /** DAEX holds the launch's first message and sends it once, after the sign-in. */
+  holdsFirstMessage: boolean;
+  since: string;
+};
+
+/**
+ * Ends a sign-in wait on the terminal's machine. `signed-in`: the CLI starts
+ * (or starts again) and the held first message goes in once. `open-anyway`:
+ * the CLI starts as it is (a setup the disk read cannot see), or keeps its own
+ * signed-out screen to sign in there.
+ */
+export type PtyReleaseSignInHoldArgs = {
+  sessionId: string;
+  action: "signed-in" | "open-anyway";
+};
+
+export type PtyReleaseSignInHoldResult = {
+  /** False when the session no longer waits (already released, or gone). */
+  released: boolean;
 };
 
 export type PtyDisposeArgs = {
@@ -997,6 +1087,13 @@ export type ChatTerminalWriteArgs = {
    * shell for the user so the dead-shell cleanup leaves it alone.
    */
   fromUser?: boolean;
+  /**
+   * `data` ends in the Enter that submits it (`daex terminal write --submit`).
+   * An agent CLI gets the text first and the Enter as its own keystroke after
+   * its settle delay, the way DAEX types a message into a CLI; in one write a
+   * TUI can take the Enter as a line break. A shell gets it as one write.
+   */
+  submit?: boolean;
 };
 
 export type ChatTerminalResizeArgs = {

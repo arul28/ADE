@@ -129,7 +129,7 @@ Want the newest work first? DAEX Beta is built automatically from `main`, so fix
 | iPhone | Join [DAEX Beta on TestFlight](https://testflight.apple.com/join/SsxDjqbF). A separate app with an orange icon, installed beside the normal one. |
 | Web | No separate beta: [app.ade-app.dev](https://app.ade-app.dev) updates minutes after a change merges. |
 
-More: [DAEX Beta docs](https://ade-app.dev/docs/getting-started/ade-beta).
+More: [DAEX Beta docs](https://ade-app.dev/docs/getting-started/daex-beta).
 
 ## Handy commands
 

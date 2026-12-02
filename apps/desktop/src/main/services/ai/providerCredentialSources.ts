@@ -470,6 +470,9 @@ export function isCodexTokenStale(creds: CodexLocalAuthCredentials): boolean {
   return ageMs > CODEX_TOKEN_REFRESH_DAYS * 24 * 60 * 60 * 1000;
 }
 
+/** Whether a saved OAuth login can still work: the one rule, shared with the sign-in sync and Settings. */
+export { savedLoginUsability, type SavedLoginUsability } from "../../../shared/savedLoginUsability";
+
 export const _testing = {
   parseClaudeCredentials,
   parseCodexCredentials,

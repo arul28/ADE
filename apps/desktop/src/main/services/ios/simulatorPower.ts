@@ -65,6 +65,15 @@ const SIMCTL_SHUTDOWN_TIMEOUT_MS = 60_000;
 /** `simctl boot` refusing a device another caller already booted. */
 const ALREADY_BOOTED = /Unable to boot device in current state|current state: Booted|already booted/i;
 /**
+ * `simctl boot` refusing a device that is still powering off ("Unable to boot
+ * device in current state: Shutting Down"). The generic refusal above matches
+ * it too, but the device is not booted: wait for it to finish, then boot.
+ */
+const SHUTTING_DOWN = /current state: Shutting Down/i;
+const SHUTTING_DOWN_RETRY_MS = 1_000;
+/** How long a boot waits for a shutdown already under way before it gives up. */
+const SHUTTING_DOWN_MAX_WAIT_MS = 30_000;
+/**
  * `simctl shutdown` refusing a device that is already off, or one that no
  * longer exists at all ("Invalid device: <udid>", e.g. deleted in Xcode).
  */
@@ -91,20 +100,36 @@ export function createSimulatorPower(deps: SimulatorPowerDeps): SimulatorPower {
   const bootDevice = async (device: Pick<IosSimulatorDevice, "udid" | "name" | "state">): Promise<boolean> => {
     let booted = false;
     if (device.state !== "Booted") {
-      try {
-        await deps.run("xcrun", ["simctl", "boot", device.udid], { timeoutMs: SIMCTL_BOOT_TIMEOUT_MS });
-        booted = true;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (ALREADY_BOOTED.test(message)) {
-          // Another caller booted it first; wait on it like any booted device.
-        } else if (CORE_SIMULATOR_REFUSED.test(message)) {
-          const reason = coreSimulatorReason(message);
-          throw markExpected(new Error(
-            `The Simulator could not start ${device.name}${reason ? `: ${reason}` : ""}. Quit Simulator, then try again. If it fails again, restart the Mac.`,
-            { cause: error },
-          ), "environment");
-        } else {
+      const shutdownDeadline = Date.now() + SHUTTING_DOWN_MAX_WAIT_MS;
+      for (;;) {
+        try {
+          await deps.run("xcrun", ["simctl", "boot", device.udid], { timeoutMs: SIMCTL_BOOT_TIMEOUT_MS });
+          booted = true;
+          break;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (SHUTTING_DOWN.test(message)) {
+            // Still powering off: boot again once it is off, for a bounded time.
+            if (Date.now() < shutdownDeadline) {
+              await new Promise((resolve) => setTimeout(resolve, SHUTTING_DOWN_RETRY_MS));
+              continue;
+            }
+            throw markExpected(new Error(
+              `${device.name} is still shutting down. Wait a moment, then try again.`,
+              { cause: error },
+            ), "environment");
+          }
+          if (ALREADY_BOOTED.test(message)) {
+            // Another caller booted it first; wait on it like any booted device.
+            break;
+          }
+          if (CORE_SIMULATOR_REFUSED.test(message)) {
+            const reason = coreSimulatorReason(message);
+            throw markExpected(new Error(
+              `The Simulator could not start ${device.name}${reason ? `: ${reason}` : ""}. Quit Simulator, then try again. If it fails again, restart the Mac.`,
+              { cause: error },
+            ), "environment");
+          }
           throw error;
         }
       }

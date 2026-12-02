@@ -571,7 +571,9 @@ describe("AgentChatComposer", () => {
 
   it("says why a queue-only agent cannot take the staged message mid-turn", () => {
     renderComposer({
-      sessionProvider: "droid",
+      // No shipped provider is queue-only any more; a provider the profile
+      // does not know is (its steer row is "none").
+      sessionProvider: "unknown-agent" as never,
       pendingSteers: [{
         steerId: "steer-1",
         text: "Queued one",
@@ -581,9 +583,9 @@ describe("AgentChatComposer", () => {
       onCancelSteer: vi.fn(),
     });
 
-    // Droid is queue-only: there is no force-send and no interrupt-and-send, so
+    // A queue-only provider has no force-send and no interrupt-and-send, so
     // the strip has to name the limit rather than just omit the buttons.
-    expect(screen.getByText(/Droid cannot take a message mid-turn/)).toBeTruthy();
+    expect(screen.getByText(/cannot take a message mid-turn/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Send during turn" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Interrupt/ })).toBeNull();
     // "Hover to …" is simply wrong on a touch pointer.
@@ -3593,7 +3595,7 @@ describe("AgentChatComposer", () => {
     });
     const view = render(<AgentChatComposer {...props} />, { wrapper: ChatScope });
 
-    const textarea = screen.getByPlaceholderText("Steer the active turn...") as HTMLTextAreaElement;
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
     expect(document.activeElement).not.toBe(textarea);
 
     view.rerender(<AgentChatComposer {...props} isActive />);
@@ -3610,7 +3612,7 @@ describe("AgentChatComposer", () => {
     });
     const view = render(<AgentChatComposer {...props} />, { wrapper: ChatScope });
 
-    const textarea = screen.getByPlaceholderText("Steer the active turn...") as HTMLTextAreaElement;
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
     expect(document.activeElement).not.toBe(textarea);
 
     view.rerender(<AgentChatComposer {...props} isActive shouldAutofocus={false} />);

@@ -26,7 +26,6 @@ import {
 import {
   buildLaneChatRows,
   isLivePr,
-  laneCreatedBy,
   laneOverviewSections,
   splitLanePrs,
 } from "./laneOverviewModel";
@@ -260,8 +259,6 @@ function LaneDashboardOnMachine({
     () => (lane && lane.laneType !== "primary" ? selectLaneCommits(commits, lane) : []),
     [commits, lane],
   );
-  const createdBy = useMemo(() => (lane ? laneCreatedBy(lane, historySessions) : null), [historySessions, lane]);
-
 
   const openChat = useCallback((sessionId: string) => {
     // The Work tab stays mounted, so its listener focuses the chat; the
@@ -335,7 +332,6 @@ function LaneDashboardOnMachine({
             // Catch-ups run on the lane's machine: `pin` and `machineId` below.
             hasPr={currentPr != null}
             upstream={upstream}
-            createdBy={createdBy}
             active={active}
             pin={pin}
             machineId={machine?.machineId ?? null}

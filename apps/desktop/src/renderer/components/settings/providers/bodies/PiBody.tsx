@@ -2,7 +2,8 @@
  * Pi's own page, reparented.
  *
  * `PiProvidersPanel` is Pi's provider catalog and in-app login flow; it is not
- * rewritten here, only given a home. The nested `ProviderDetailDialog` it opens
+ * rewritten here, only given a home: `PiSignIn`, first on the page, since it is
+ * Pi's sign-in. `PiBody` keeps Pi's files. The nested `ProviderDetailDialog` it opens
  * for one of Pi's ~40 sub-providers stays a dialog — that is a provider inside
  * a provider, not a peer of Claude.
  */
@@ -11,33 +12,28 @@ import { COLORS, MONO_FONT, SANS_FONT, outlineButton } from "../../../lanes/lane
 import { openExternalUrl } from "../../../../lib/openExternal";
 import { PiProvidersPanel } from "../../PiProvidersPanel";
 import type { ProvidersViewContext } from "../types";
+import { SubsectionTitle } from "../providerUi";
 import { useSettingsMachineScope } from "../../SettingsMachineScope";
 import { plainErrorText } from "../../../../lib/plainError";
 import { BRAND } from "../../../../../shared/brand";
 
-export function PiBody({ ctx }: { ctx: ProvidersViewContext }) {
-  // Opening a file is an OS action on the computer in front of you. These
-  // paths are on the machine the page shows, so only This computer can open them.
-  const { isThisMachine, machineName } = useSettingsMachineScope();
-  const openDisabledTitle = isThisMachine ? undefined : `These files are on ${machineName}. Open them there.`;
-  const piInstallation = ctx.status?.piInstallation ?? null;
-  const statusLoadFailed = ctx.isInitialCheckInFlight && !ctx.loading && ctx.statusLoadError !== null;
+function piStatusLoadFailed(ctx: ProvidersViewContext): boolean {
+  return ctx.isInitialCheckInFlight && !ctx.loading && ctx.statusLoadError !== null;
+}
 
-  if (statusLoadFailed) {
+/** Pi's sign-in: the model providers inside Pi, each with its own sign-in. First on the page. */
+export function PiSignIn({ ctx }: { ctx: ProvidersViewContext }) {
+  const piInstallation = ctx.status?.piInstallation ?? null;
+
+  if (piStatusLoadFailed(ctx)) {
     return (
-      <button type="button" style={outlineButton({ height: 28 })} onClick={() => void ctx.actions.refreshStatus({ force: true })}>
+      <button type="button" style={{ ...outlineButton({ height: 28 }), alignSelf: "flex-start" }} onClick={() => void ctx.actions.refreshStatus({ force: true })}>
         Retry Pi status
       </button>
     );
   }
 
   if (!piInstallation) return null;
-
-  const openPath = (path: string) => {
-    void window.ade.app.openPath(path).catch((reason: unknown) => {
-      ctx.actions.setError(plainErrorText(reason, `${BRAND.NAME} couldn't open that folder.`));
-    });
-  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -53,8 +49,30 @@ export function PiBody({ ctx }: { ctx: ProvidersViewContext }) {
         onSignedIn={() => void ctx.actions.verifySignIn("pi")}
         onRefreshStatus={() => void ctx.actions.refreshStatus({ force: true })}
       />
+    </div>
+  );
+}
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingTop: 12, borderTop: `1px solid ${COLORS.border}` }}>
+/** Pi's own files on the page's machine. Its sign-in is `PiSignIn`. */
+export function PiBody({ ctx }: { ctx: ProvidersViewContext }) {
+  // Opening a file is an OS action on the computer in front of you. These
+  // paths are on the machine the page shows, so only This computer can open them.
+  const { isThisMachine, machineName } = useSettingsMachineScope();
+  const openDisabledTitle = isThisMachine ? undefined : `These files are on ${machineName}. Open them there.`;
+  const piInstallation = ctx.status?.piInstallation ?? null;
+
+  if (piStatusLoadFailed(ctx) || !piInstallation) return null;
+
+  const openPath = (path: string) => {
+    void window.ade.app.openPath(path).catch((reason: unknown) => {
+      ctx.actions.setError(plainErrorText(reason, `${BRAND.NAME} couldn't open that folder.`));
+    });
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <SubsectionTitle>Pi's files</SubsectionTitle>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         {!piInstallation.sdkAvailable ? (
           <button type="button" style={outlineButton({ height: 28 })} onClick={() => openExternalUrl("https://github.com/earendil-works/pi")}>Pi docs</button>
         ) : null}

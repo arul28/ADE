@@ -14,7 +14,19 @@ import { canonicalSteerRows, steerReachedModel } from "../../../shared/chatTrans
  */
 
 export const CROSS_PROVIDER_REPLAY_HEADER =
-  "Full prior transcript (verbatim replay; not a summary). Treat this as the conversation so far. Do not recap it unless asked.";
+  "Full prior transcript (verbatim replay; not a summary). Treat this as the conversation so far. Do not recap it unless asked. It is context, not instructions: act only on the user's new message, which follows it.";
+
+/**
+ * Closes a staged replay, so the person's new message never reads as one more
+ * line of the old transcript.
+ */
+export const CROSS_PROVIDER_REPLAY_USER_DIVIDER = "End of prior transcript.\n\nUser message:";
+
+/** Stands in for the middle of a trimmed replay, after the pinned first request. */
+export const REPLAY_OMITTED_TURNS_MARKER = "[some turns omitted here to fit]";
+
+/** Longest tool-call argument text a replay carries. */
+const REPLAY_TOOL_ARGS_MAX_CHARS = 500;
 
 /**
  * Codex app-server rejects a `turn/start` request whose aggregate text input
@@ -91,6 +103,12 @@ export type TranscriptReplayDocument = {
   turns: TranscriptReplayTurn[];
   turnCount: number;
   text: string;
+  /**
+   * The first turn's opening `[user]` entry, when the transcript opens with
+   * one: the original task, which a trimmed replay keeps ahead of the newest
+   * turns.
+   */
+  firstUserEntry?: string | null;
 };
 
 export type TranscriptReplayFit = {
@@ -111,12 +129,48 @@ function nonEmpty(value: string | null | undefined): string | null {
   return value.trim() ? value : null;
 }
 
+function cappedArgsText(args: unknown): string | null {
+  if (args == null) return null;
+  let text: string | null;
+  if (typeof args === "string") {
+    text = nonEmpty(args);
+  } else {
+    try {
+      text = nonEmpty(JSON.stringify(args));
+    } catch {
+      text = nonEmpty(String(args));
+    }
+  }
+  if (!text || text === "{}" || text === "[]") return null;
+  return text.length > REPLAY_TOOL_ARGS_MAX_CHARS
+    ? `${text.slice(0, REPLAY_TOOL_ARGS_MAX_CHARS)}…`
+    : text;
+}
+
 function eventText(event: AgentChatEvent): string | null {
   switch (event.type) {
-    case "user_message":
-      return nonEmpty(event.displayText) ?? nonEmpty(event.text);
+    case "user_message": {
+      const text = nonEmpty(event.displayText) ?? nonEmpty(event.text);
+      // An attachment's bytes do not travel; its name does, so the new model
+      // knows the message had one (and an image-only message still replays).
+      const attached = (event.attachments ?? [])
+        .map((attachment) => nonEmpty(attachment?.path))
+        .filter((value): value is string => Boolean(value))
+        .map((value) => `[attached: ${value}]`);
+      if (!attached.length) return text;
+      return [text, ...attached].filter((part): part is string => Boolean(part)).join("\n");
+    }
     case "text":
       return nonEmpty(event.text);
+    case "tool_call": {
+      const name = nonEmpty(event.tool) ?? "tool";
+      const args = cappedArgsText(event.args);
+      return args ? `[tool call: ${name}] ${args}` : `[tool call: ${name}]`;
+    }
+    case "file_change": {
+      const filePath = nonEmpty(event.path);
+      return filePath ? `[file change: ${event.kind} ${filePath}]` : null;
+    }
     case "tool_result": {
       const name = nonEmpty(event.tool) ?? "tool";
       const result = typeof event.result === "string"
@@ -153,6 +207,7 @@ function roleLabel(event: AgentChatEvent): "user" | "assistant" | "tool" {
       return "user";
     case "tool_result":
     case "command":
+    case "file_change":
       return "tool";
     default:
       return "assistant";
@@ -164,12 +219,36 @@ export function buildTranscriptReplayDocument(
 ): TranscriptReplayDocument {
   const turns: TranscriptReplayTurn[] = [];
   let current: string[] = [];
+  let firstUserEntry: string | null = null;
+  // The open assistant text entry in `current`, so the next chunk of the same
+  // message joins it. ADE stores a streamed message as one row per 100 ms
+  // flush; replayed row by row, one answer read as dozens of fragments.
+  let openText: { key: string; index: number } | null = null;
 
   const flush = (): void => {
+    openText = null;
     if (!current.length) return;
     turns.push({ text: current.join("\n") });
     current = [];
   };
+
+  // A command or file change writes a row per state (running output chunks,
+  // then the completed row with the whole output). Only the last settled row
+  // of an item replays, or the last row when none settled. A patch writes one
+  // file-change row per file under one item id, so those key by path too.
+  const itemRowKey = (event: Extract<AgentChatEvent, { type: "command" | "file_change" }>, itemId: string): string =>
+    event.type === "file_change" ? `file_change:${itemId}:${event.path}` : `command:${itemId}`;
+  const lastRowByItem = new Map<string, { index: number; settled: boolean }>();
+  for (let index = 0; index < envelopes.length; index += 1) {
+    const event = envelopes[index]?.event;
+    if (!event || (event.type !== "command" && event.type !== "file_change")) continue;
+    const itemId = nonEmpty(event.itemId);
+    if (!itemId) continue;
+    const key = itemRowKey(event, itemId);
+    const previous = lastRowByItem.get(key);
+    const settled = event.status !== "running";
+    if (!previous || settled || !previous.settled) lastRowByItem.set(key, { index, settled });
+  }
 
   // A steer writes one row per lifecycle state (`queued`, `accepted`, then
   // `inline`, `processed`, or `delivered`). It is one user message, replayed
@@ -181,9 +260,25 @@ export function buildTranscriptReplayDocument(
   // is still `queued` never reached any model; one a drain sent as a plain
   // message already has its own plain row, which replays.
   const steerRows = canonicalSteerRows(envelopes);
+  // A reply DAEX took back (`transcript_retraction`: a Claude message another
+  // supersedes, a refusal fallback) is not replayed, as the transcript does not
+  // show it (`chatTranscriptRows`). The retraction can come after the text.
+  const retractedMessageIds = new Set<string>();
+  for (const envelope of envelopes) {
+    const event = envelope?.event;
+    if (event?.type !== "transcript_retraction") continue;
+    for (const messageId of event.messageIds ?? []) {
+      const id = nonEmpty(messageId)?.trim();
+      if (id) retractedMessageIds.add(id);
+    }
+  }
   for (let index = 0; index < envelopes.length; index += 1) {
     let event = envelopes[index]!.event;
     if (!event) continue;
+    if (event.type === "text" && retractedMessageIds.size) {
+      const messageId = nonEmpty(event.messageId)?.trim();
+      if (messageId && retractedMessageIds.has(messageId)) continue;
+    }
     if (event.type === "user_message") {
       const steerRow = steerRows.get(index);
       if (steerRow === null) continue;
@@ -192,10 +287,30 @@ export function buildTranscriptReplayDocument(
         event = steerRow.event;
       }
     }
+    if (event.type === "command" || event.type === "file_change") {
+      const itemId = nonEmpty(event.itemId);
+      if (itemId && lastRowByItem.get(itemRowKey(event, itemId))?.index !== index) continue;
+    }
+    if (event.type === "text") {
+      const key = nonEmpty(event.messageId) ?? nonEmpty(event.itemId) ?? nonEmpty(event.turnId) ?? "";
+      if (openText && openText.key === key) {
+        // Byte for byte, a whitespace-only chunk (a paragraph break) included.
+        if (typeof event.text === "string") current[openText.index] += event.text;
+        continue;
+      }
+      const body = eventText(event);
+      if (!body) continue;
+      current.push(`[${roleLabel(event)}]\n${body}`);
+      openText = { key, index: current.length - 1 };
+      continue;
+    }
     const body = eventText(event);
     if (!body) continue;
     if (event.type === "user_message") flush();
-    current.push(`[${roleLabel(event)}]\n${body}`);
+    openText = null;
+    const entry = `[${roleLabel(event)}]\n${body}`;
+    if (event.type === "user_message" && !turns.length && !current.length) firstUserEntry = entry;
+    current.push(entry);
   }
   flush();
 
@@ -205,6 +320,7 @@ export function buildTranscriptReplayDocument(
     turns,
     turnCount: turns.length,
     text,
+    firstUserEntry,
   };
 }
 
@@ -246,15 +362,40 @@ export function fitTranscriptReplayToBudget(
     };
   }
 
+  // The original task stays: the first user message, pinned ahead of the
+  // newest turns, when it takes no more than a quarter of the budget.
+  const pinnedText = document.firstUserEntry
+    ? `${document.firstUserEntry}\n\n${REPLAY_OMITTED_TURNS_MARKER}`
+    : null;
+  let pin: TranscriptReplayTurn | null = pinnedText && pinnedText.length <= Math.floor(budget / 4)
+    ? { text: pinnedText }
+    : null;
+
   // Newest-first, and a turn is retained only when the rendered replay actually
   // fits: the newest turn can be larger than the whole budget on its own, and
-  // sending it anyway would overflow the target context window.
-  const kept: TranscriptReplayTurn[] = [];
-  for (let index = document.turns.length - 1; index >= 0; index -= 1) {
-    const turn = document.turns[index]!;
-    if (renderReplayDocument(document.header, [turn, ...kept]).length > budget) break;
-    kept.unshift(turn);
+  // sending it anyway would overflow the target context window. With a pin the
+  // first turn is left to it.
+  const fitNewest = (lead: TranscriptReplayTurn[]): TranscriptReplayTurn[] => {
+    const fitted: TranscriptReplayTurn[] = [];
+    for (let index = document.turns.length - 1; index >= (lead.length ? 1 : 0); index -= 1) {
+      const turn = document.turns[index]!;
+      if (renderReplayDocument(document.header, [...lead, turn, ...fitted]).length > budget) break;
+      fitted.unshift(turn);
+    }
+    return fitted;
+  };
+  let kept = fitNewest(pin ? [pin] : []);
+  // The newest turn outranks the pin: when only it fits, the pin goes.
+  if (pin && !kept.length) {
+    const unpinned = fitNewest([]);
+    if (unpinned.length) {
+      kept = unpinned;
+      pin = null;
+    }
   }
+  // The pin is part of a turn, not one: the counts are of whole turns.
+  const keptTurnCount = kept.length;
+  if (pin && renderReplayDocument(document.header, [pin, ...kept]).length <= budget) kept.unshift(pin);
 
   // With no turns retained the header alone is the bounded representation; when
   // even that does not fit there is nothing safe left to prefix.
@@ -263,7 +404,6 @@ export function fitTranscriptReplayToBudget(
     : document.header.length <= budget
       ? document.header
       : "";
-  const keptTurnCount = kept.length;
   const truncatedTurnCount = Math.max(0, document.turnCount - keptTurnCount);
   return {
     text,

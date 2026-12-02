@@ -6,6 +6,7 @@ import type {
 import { THIS_MACHINE_ID, THIS_MACHINE_NAME, machineNameForBinding } from "../../../shared/machineIdentity";
 import { useAppStore } from "../../state/appStore";
 import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { readLocalMachineKey } from "../chat/useMachineFacts";
 import { ownMoveMachines } from "../chat/crossMachineMoveTargets";
 import {
@@ -121,7 +122,7 @@ export function useLaneMoveTargets(source: LaneMoveSource, enabled: boolean): La
           pin: null,
         });
       }
-      if (projectBinding?.kind === "remote" && !isAdeCloudComputer({ hostname: remoteHostname(projectBinding) }, cloudIndex)) {
+      if (projectBinding?.kind === "remote" && !isAdeCloudBinding(projectBinding) && !isAdeCloudComputer({ hostname: remoteHostname(projectBinding), targetId: projectBinding.targetId }, cloudIndex)) {
         const name = machineNameForBinding(projectBinding);
         // The tab's machine is on unless its lane slice says it is not.
         const online = Object.values(slices).find((slice) => slice.binding?.key === projectBinding.key)?.online ?? true;
@@ -138,7 +139,7 @@ export function useLaneMoveTargets(source: LaneMoveSource, enabled: boolean): La
       for (const slice of Object.values(slices)) {
         const binding = slice.binding;
         if (slice.machineId === THIS_MACHINE_ID || slice.computerGone || !binding) continue;
-        if (isAdeCloudComputer({ hostname: remoteHostname(binding) }, cloudIndex)) continue;
+        if (isAdeCloudBinding(binding) || isAdeCloudComputer({ hostname: remoteHostname(binding), machineKey: slice.machineId, targetId: binding.kind === "remote" ? binding.targetId : null }, cloudIndex)) continue;
         add({
           key: slice.machineId,
           name: slice.machineName,

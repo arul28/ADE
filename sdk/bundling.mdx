@@ -51,7 +51,7 @@ native tree measured 191,403,602 B (191.404 MB).
   bin/ade               the runtime binary (ade.exe on Windows), mode 0755;
                         the SDK prefers a bin/daex here when the package has one
   native/               ADE_RUNTIME_ROOT
-    node_modules/       ADE_RUNTIME_NODE_MODULES — the modules the binary dlopens
+    node_modules/       ADE_RUNTIME_NODE_MODULES - the modules the binary dlopens
     third-party-notices/ bundled package license notices
     manifest.json       target and native dependency inventory
   LICENSE
@@ -229,7 +229,7 @@ From runtime 1.2.81, each macOS platform package carries a `signing/` directory:
 The hook reads the manifest, and walks the tree itself for an older package. For that fallback, save the one-key plist from [macOS: signing](#macos-signing) as `build/entitlements.runtime.plist` in your project.
 
 ```js
-// scripts/sign-ade-runtime.cjs — electron-builder `afterPack` hook
+// scripts/sign-ade-runtime.cjs - electron-builder `afterPack` hook
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");

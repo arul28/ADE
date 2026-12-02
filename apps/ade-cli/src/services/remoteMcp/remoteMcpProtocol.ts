@@ -13,6 +13,8 @@ import { adeWithheldAgentSkills, isAgentSkillNamed } from "../../../../desktop/s
 import { remoteMcpAdeVersion } from "./remoteMcpAccount";
 import { createRemoteMcpProjects, type RemoteMcpProject, type ResolvedProject } from "./remoteMcpProjects";
 import { checkRemoteAdeCommand, redactedCommandForLog, splitCommandLine } from "./remoteMcpCommandPolicy";
+import { createRunSlots, mapWithLimit } from "./remoteMcpRunSlots";
+import { createCallCancels } from "./remoteMcpCallCancel";
 import {
   DEFAULT_TIMEOUT_MS,
   MAX_STDIN_BYTES,
@@ -22,6 +24,7 @@ import {
 } from "./remoteMcpRunner";
 import {
   buildTypedToolResult,
+  EVERY_PROJECT_INPUT,
   explicitTargetRefusal,
   findTypedTool,
   MACHINES_TOOL_NAME,
@@ -29,6 +32,7 @@ import {
   parseTypedRun,
   printsAgentOutput,
   shapedToolResult,
+  sweepsEveryProject,
   withToolImage,
   toolText,
   TYPED_TOOLS,
@@ -36,10 +40,13 @@ import {
   type TypedTool,
 } from "./remoteMcpTools";
 import {
+  CANCELLED_TEXT,
+  NO_CALL_CONTEXT,
   REMOTE_MCP_DEFAULT_PROTOCOL_VERSION,
-  rosterStateWords,
-  servingStateKnown,
+  machinesListAnswer,
+  machinesToolDefinition,
   toolError,
+  withinDeadline,
   withMachineLabel,
   type RemoteMcpCallContext,
   type RemoteMcpMachineRouter,
@@ -56,21 +63,8 @@ import {
   eventsPollToolDefinition,
 } from "./remoteMcpEventCatalog";
 import type { RemoteMcpEvents } from "./remoteMcpEvents";
-
-/** `run` over every item, at most `limit` at a time; results in the items' order. */
-async function mapWithLimit<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      results[index] = await run(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
+import { FOLLOW_TOOL_NAME, followToolDefinition } from "./remoteMcpFollow";
+import { discardPictures, STAGED_PICTURES_INPUT, stagePictures, type StagedPicture } from "./remoteMcpImages";
 
 /**
  * ADE MCP's protocol: the JSON-RPC methods an authenticated connection may
@@ -85,14 +79,36 @@ export type JsonRpcMessage = { jsonrpc?: unknown; id?: unknown; method?: unknown
 
 type ActivityBase = Pick<RemoteMcpActivityEntry, "connectionId" | "label" | "scope" | "tool">;
 
+/** The pictures one call saved, and whether its message may have gone with them. */
+type SavedPictures = { staged: StagedPicture[]; sent: boolean };
+
 const MAX_CONCURRENT_REMOTE_RUNS = 4;
 /** One connection's share, so a long `chat_wait` cannot shut every other app out. */
 const MAX_CONCURRENT_RUNS_PER_CONNECTION = 3;
+/**
+ * A call over either cap waits this long in line for a slot, then is refused.
+ * The run's own timeout starts once it has a slot; a forwarded call's budget
+ * (`FORWARD_EXTRA_MS`) and a run on every machine (`FAN_OUT_TIMEOUT_MS`) leave room for it.
+ */
+const RUN_SLOT_WAIT_MS = 10_000;
+/**
+ * At most this many calls wait at once; past it a call is refused at once. The
+ * relay lets 16 calls into one machine at a time (mcpMachineForwarding.ts), 4 of them running.
+ */
+const MAX_RUN_SLOT_WAITERS = 12;
 const MIN_TIMEOUT_SECONDS = 5;
 /** List-shaped tools that take `machine: "all"`. */
 const FAN_OUT_TOOL_NAMES = TYPED_TOOLS.filter((tool) => tool.fanOut).map((tool) => tool.name);
 const MAX_FAN_OUT = 6;
-const FAN_OUT_TIMEOUT_MS = 60_000;
+/**
+ * Each machine's budget when a list runs on every machine: 20 s to answer (a
+ * forwarded list answers in a few seconds even on Windows with a cold CLI
+ * start, and a run past `SLOW_RUN_MS`, the same 20 s, is already logged as
+ * slow), plus the time a busy machine may keep the call in line for a run
+ * slot. A machine that looks online but sleeps holds the whole call no longer
+ * than this, under the 60 s many MCP clients give one request.
+ */
+const FAN_OUT_TIMEOUT_MS = 20_000 + RUN_SLOT_WAIT_MS;
 const FORWARD_EXTRA_MS = 30_000;
 const MAX_FORWARD_MS = 10 * 60_000;
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -114,9 +130,6 @@ const CATALOG_TTL_MS = 5 * 60_000;
 const EVERY_PROJECT_PARALLEL = 2;
 /** A run longer than this is logged with where its time went (unless the tool waits on purpose). */
 const SLOW_RUN_MS = 20_000;
-
-/** A call the HTTP layer said nothing about: no bearer to forward, not forwarded, the per-machine address. */
-const NO_CALL_CONTEXT: RemoteMcpCallContext = { bearer: null, via: null, protocolVersion: null, accountMount: false };
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -159,8 +172,12 @@ export function createRemoteMcpProtocol(deps: {
   /** MCP Events (SEP-3415): poll and webhook delivery of chat and PR events. */
   events: RemoteMcpEvents;
 }) {
-  let activeRuns = 0;
-  const runsByConnection = new Map<string, number>();
+  const runSlots = createRunSlots({
+    max: MAX_CONCURRENT_REMOTE_RUNS,
+    perConnection: MAX_CONCURRENT_RUNS_PER_CONNECTION,
+    waitMs: RUN_SLOT_WAIT_MS,
+    maxWaiters: MAX_RUN_SLOT_WAITERS,
+  });
   /** Links in a result name this computer and the project it ran in, so they open there from anywhere. */
   const shapeContext = (projectId: string | null | undefined): TypedShapeContext => {
     const accountMachineKey = deps.machines.thisMachine().key;
@@ -168,7 +185,10 @@ export function createRemoteMcpProtocol(deps: {
   };
   const catalogByScope = new Map<RemoteMcpScope, { at: number; text: Promise<string> }>();
 
-  const { resolveProject, recentProjects, missingFolderMessage, projectChoices } = createRemoteMcpProjects(deps);
+  const cancels = createCallCancels(deps.warn);
+
+  const projects = createRemoteMcpProjects(deps);
+  const { resolveProject, recentProjects, missingFolderMessage, projectChoices, otherHoldersOf, onlineMachinesSentence } = projects;
 
   // ── MCP ───────────────────────────────────────────────────────────────────
 
@@ -247,6 +267,7 @@ export function createRemoteMcpProtocol(deps: {
     "Use typed tools; `daex` runs the rest.",
     "`machine` (a machines_list key or name) defaults to this machine, `project` to the last opened (chat_start and lanes_create need it); each result names both. A chat id finds its own.",
     // An app without MCP prompts (Grok Bot) reads the same skill through the `daex` tool.
+    "To keep up with chats (\"tell me when it's done\"), call `follow`.",
     "The `daex-mcp-client` prompt (or `skill show daex-mcp-client`) explains the workflow.",
     // Only for an account with ADE Cloud: the same answer that lists the `daex-cloud` prompt.
     ...(isAgentSkillNamed("daex-cloud", adeWithheldAgentSkills()) ? [] : ["Before a DAEX Cloud lane, run `cloud status` and follow the `daex-cloud` prompt."]),
@@ -301,14 +322,33 @@ export function createRemoteMcpProtocol(deps: {
     return Math.min(MAX_TIMEOUT_MS / 1000, Math.max(MIN_TIMEOUT_SECONDS, Math.round(value)));
   };
 
-  /** Runs one call on this computer. */
+  /**
+   * Runs one call on this computer. Pictures saved for a call whose command
+   * did not run, or failed, are deleted; a run that timed out may still have
+   * sent them, so those stay.
+   */
   const callTool = async (connection: RemoteMcpConnectionSummary, params: Record<string, unknown>): Promise<RemoteMcpToolResult> => {
+    const pictures: SavedPictures = { staged: [], sent: false };
+    try {
+      return await callToolOnce(connection, params, pictures);
+    } finally {
+      if (!pictures.sent && pictures.staged.length) await discardPictures(pictures.staged);
+    }
+  };
+
+  const callToolOnce = async (
+    connection: RemoteMcpConnectionSummary,
+    params: Record<string, unknown>,
+    pictures: SavedPictures,
+  ): Promise<RemoteMcpToolResult> => {
     const typed = params.name === TOOL_NAME ? null : findTypedTool(params.name);
     if (params.name !== TOOL_NAME && !typed) {
       const names = [TOOL_NAME, ...typedToolsFor(connection.scope).map((tool) => tool.name)].join(", ");
       return toolError(`Unknown tool "${String(params.name)}". The tools are: ${names}.`);
     }
-    const input = asRecord(params.arguments);
+    // A copy: the protocol adds the pictures it saved, and only it may.
+    const input: Record<string, unknown> = { ...asRecord(params.arguments) };
+    delete input[STAGED_PICTURES_INPUT];
     const logBase = logBaseFor(connection, typed?.name ?? TOOL_NAME);
     const resolved = await resolveProject(input.project);
     if ("error" in resolved) return refuse(logBase, resolved.error);
@@ -324,6 +364,13 @@ export function createRemoteMcpProtocol(deps: {
     let words: unknown;
     let stdin: string | null = null;
     if (typed) {
+      if (typed.attachments) {
+        // Pictures sent inline, saved where the desktop saves a pasted one (callTool deletes them when the call fails).
+        const saved = await stagePictures(input, resolved.project?.rootPath ?? null);
+        if ("error" in saved) return refuseHere("", saved.error);
+        pictures.staged = saved.staged;
+        if (saved.staged.length) input[STAGED_PICTURES_INPUT] = saved.staged;
+      }
       const built = typed.build(input);
       if ("error" in built) return refuseHere("", built.error);
       words = built.argv;
@@ -348,16 +395,9 @@ export function createRemoteMcpProtocol(deps: {
     const loggedCommand = Array.isArray(words) ? redactedCommandForLog(words.filter((w): w is string => typeof w === "string")) : "";
     if (!verdict.ok) return refuseHere(loggedCommand, verdict.reason);
     const logged = { ...logBase, ...(projectName ? { project: projectName } : {}), command: loggedCommand };
-    const connectionRuns = runsByConnection.get(connection.id) ?? 0;
-    if (activeRuns >= MAX_CONCURRENT_REMOTE_RUNS) {
-      deps.record({ ...logged, outcome: "busy", exitCode: null, durationMs: 0 });
-      return toolError(`This machine is already running ${MAX_CONCURRENT_REMOTE_RUNS} remote commands. Wait for one to finish, then retry.`);
-    }
-    if (connectionRuns >= MAX_CONCURRENT_RUNS_PER_CONNECTION) {
-      deps.record({ ...logged, outcome: "busy", exitCode: null, durationMs: 0 });
-      return toolError(`This app already has ${MAX_CONCURRENT_RUNS_PER_CONNECTION} commands running. Wait for one to finish, then retry.`);
-    }
     const timeoutMs = typed?.timeoutMs ? typed.timeoutMs(input) : clampTimeoutSeconds(input.timeout_seconds) * 1000;
+    // Aborts when the app cancels this call (`notifications/cancelled`).
+    const signal = cancels.signal();
     const runIn = (cwd: string, project: RemoteMcpProject | null) => runAdeForRemote({
       argv: verdict.args,
       cwd,
@@ -368,13 +408,26 @@ export function createRemoteMcpProtocol(deps: {
       role: connection.scope === "write" ? "cto" : "agent",
       stdin,
       ...(typed?.maxOutputBytes ? { maxOutputBytes: typed.maxOutputBytes } : {}),
+      ...(signal ? { signal } : {}),
     });
-    const everyProject = typed?.everyProject && !nonEmptyString(input.project) ? await recentProjects() : null;
-    activeRuns += 1;
-    runsByConnection.set(connection.id, connectionRuns + 1);
+    const busy = await runSlots.take(connection.id, signal);
+    if (busy === "cancelled") {
+      deps.record({ ...logged, outcome: "failed", exitCode: null, durationMs: 0, detail: CANCELLED_TEXT });
+      return toolError(CANCELLED_TEXT);
+    }
+    if (busy) {
+      deps.record({ ...logged, outcome: "busy", exitCode: null, durationMs: 0 });
+      return toolError(busy === "machine"
+        ? `This machine is already running ${MAX_CONCURRENT_REMOTE_RUNS} remote commands. Wait for one to finish, then retry.`
+        : `This app already has ${MAX_CONCURRENT_RUNS_PER_CONNECTION} commands running. Wait for one to finish, then retry.`);
+    }
     let result: RemoteRunResult;
     try {
-      if (typed && everyProject && everyProject.length > 1) {
+      // A sweep that must be asked for runs even over one project, so its rows name their project.
+      const asked = typed?.everyProject?.onlyWhenAsked === true;
+      const sweeps = typed?.everyProject && (asked ? sweepsEveryProject(input) : !nonEmptyString(input.project));
+      const everyProject = sweeps ? await recentProjects() : null;
+      if (typed && everyProject && everyProject.length > (asked ? 0 : 1)) {
         // One slot for the whole sweep, so a sweep cannot take every run this computer has.
         return await sweepProjects(typed, input, everyProject, runIn, logBase, loggedCommand);
       }
@@ -384,12 +437,15 @@ export function createRemoteMcpProtocol(deps: {
       deps.record({ ...logged, outcome: "failed", exitCode: null, durationMs: 0, detail: message });
       return toolError(message);
     } finally {
-      activeRuns -= 1;
-      const left = (runsByConnection.get(connection.id) ?? 1) - 1;
-      if (left > 0) runsByConnection.set(connection.id, left);
-      else runsByConnection.delete(connection.id);
+      runSlots.release(connection.id);
     }
     const answered = (typed?.okExitCodes ?? [0]).includes(result.exitCode ?? -1);
+    // A run stopped part way may already have sent the message with them.
+    pictures.sent = answered || result.timedOut || result.cancelled === true;
+    if (result.cancelled) {
+      deps.record({ ...logged, outcome: "failed", exitCode: null, durationMs: result.durationMs, detail: CANCELLED_TEXT });
+      return toolError(`${projectLine(resolved)}\n${CANCELLED_TEXT}`);
+    }
     const outcome: RemoteMcpActivityOutcome = result.timedOut ? "timeout" : answered ? "ok" : "failed";
     // `ade help` once ran past a minute on a computer where it takes half a
     // second; a slow run says where its time went.
@@ -410,8 +466,8 @@ export function createRemoteMcpProtocol(deps: {
         project: projectSummary(resolved),
         context: shapeContext(resolved.project?.projectId),
       });
-      // A picture is read only from inside an open project's folder.
-      return typed.image && resolved.project ? await withToolImage(typed, raw, answer, resolved.project.rootPath) : answer;
+      // A picture file is read only from inside an open project's folder.
+      return typed.image || typed.inlineImage ? await withToolImage(typed, raw, answer, resolved.project?.rootPath ?? null) : answer;
     }
     // What a shell or an agent printed: secrets in it are masked on the way out.
     const shown = printsAgentOutput(verdict.args) ? { ...result, stdout: redactOutgoingChatText(result.stdout) } : result;
@@ -457,13 +513,13 @@ export function createRemoteMcpProtocol(deps: {
     if (!answered.length) {
       return toolError(`Couldn't read any project on this machine:\n${parts.map((part) => `${part.project.displayName}: ${toolText(part.run, tool.maxOutputBytes)}`).join("\n")}`);
     }
-    const value = tool.everyProject!.merge(answered.map((part) => ({
+    const { value, more } = tool.everyProject!.merge(answered.map((part) => ({
       project: { id: part.project.projectId, name: part.project.displayName },
       result: part.value,
-    })));
+    })), input);
     const missed = parts.filter((part) => !part.parsed).map((part) => part.project.displayName);
     const headLine = `[projects: ${answered.map((part) => part.project.displayName).join(", ")}${missed.length ? `; couldn't read ${missed.join(", ")}` : ""}]`;
-    return shapedToolResult(tool, input, value, { headLine, project: null });
+    return shapedToolResult(tool, input, value, { headLine, project: null, ...(more ? { more } : {}) });
   };
 
   /**
@@ -519,13 +575,24 @@ export function createRemoteMcpProtocol(deps: {
     const router = deps.machines;
     const name = typeof params.name === "string" ? params.name : "";
     const input = asRecord(params.arguments);
+    // `follow: true` on chat_start / chat_send: made here once the call worked; the call goes on without it.
+    if ((name === "chat_start" || name === "chat_send") && "follow" in input) {
+      const { follow, ...callInput } = input;
+      const result = await routeToolCall(connection, { ...params, arguments: callInput }, context);
+      return follow === true && callInput.dry_run !== true ? await deps.events.followAfterChatCall(connection, name, callInput, result) : result;
+    }
     const logBase = logBaseFor(connection, name);
     const self = router.thisMachine();
     const only = connection.onlyMachine ?? null;
     const onlyElsewhere = only !== null && only.machineKey !== self.key;
     if (onlyElsewhere && (!context.accountMount || context.via)) return refuse(logBase, onlyMachineRefusal(only));
-    if (name === MACHINES_TOOL_NAME) return await machinesListResult(logBase);
-    if (name === EVENTS_POLL_TOOL_NAME || (name === EVENTS_HERE_TOOL_NAME && context.via)) {
+    if (name === MACHINES_TOOL_NAME) {
+      const started = Date.now();
+      const answer = machinesListAnswer(await router.roster());
+      deps.record({ ...logBase, command: "", outcome: "ok", exitCode: null, durationMs: Date.now() - started });
+      return answer;
+    }
+    if (name === EVENTS_POLL_TOOL_NAME || name === FOLLOW_TOOL_NAME || (name === EVENTS_HERE_TOOL_NAME && context.via)) {
       return await deps.events.toolCall(connection, name, input, context);
     }
     const { machine: selector, ...rest } = input;
@@ -534,11 +601,20 @@ export function createRemoteMcpProtocol(deps: {
     const chatCall = (sessionId: string): ChatCall => ({
       connection, name, params, input: rest, sessionId, context, only, refuse: (reason) => refuse(logBase, reason),
     });
-    if (findTypedTool(name)?.explicitTarget && !context.via) {
-      if (!nonEmptyString(rest.project)) {
-        return refuse(logBase, explicitTargetRefusal(name, await projectChoices()));
-      }
-      if (noSelector && context.accountMount && !only) return refuse(logBase, `${name} needs \`machine\`. ${await onlineMachinesSentence()}`);
+    const explicitTarget = findTypedTool(name)?.explicitTarget && !context.via;
+    if (explicitTarget && !nonEmptyString(rest.project)) {
+      return refuse(logBase, explicitTargetRefusal(name, await projectChoices()));
+    }
+    // A project this computer has no copy of goes to a computer that has one.
+    if (noSelector && !context.via && !only) {
+      const routed = await routeToProjectHolder(connection, name, rest, context, logBase);
+      if (routed) return routed;
+    }
+    // On the account address a new chat or lane needs `machine`, unless this is the one machine with the project.
+    if (explicitTarget && noSelector && context.accountMount && !only) {
+      const others = await otherHoldersOf(String(rest.project));
+      if (others === null) return refuse(logBase, `${name} needs \`machine\`. ${await onlineMachinesSentence()}`);
+      if (others.length) return refuse(logBase, `${name} needs \`machine\`: ${others.join(", ")} also ${others.length === 1 ? "has" : "have"} the project. Pass one of them, or ${self.name} (${self.key}), as \`machine\`.`);
     }
     if (noSelector) {
       if (onlyElsewhere) return await forwardToOnlyMachine(connection, name, rest, only, context, logBase);
@@ -603,15 +679,9 @@ export function createRemoteMcpProtocol(deps: {
         : result.structuredContent;
       return { ...result, content, ...(structured ? { structuredContent: structured } : {}) };
     },
+    callSignal: cancels.signal,
     ...(deps.warn ? { warn: deps.warn } : {}),
   });
-
-  const onlineMachinesSentence = async (): Promise<string> => {
-    const online = (await deps.machines.roster()).filter((machine) => machine.online === true && machine.serving && machine.included);
-    return online.length
-      ? `Online now: ${online.map((machine) => `${machine.name} (${machine.machineKey})`).join(", ")}.`
-      : "No machine is online and serving right now.";
-  };
 
   /** A connection from before accounts, on the account address of another computer: its call goes to its own. */
   const forwardToOnlyMachine = async (
@@ -627,6 +697,31 @@ export function createRemoteMcpProtocol(deps: {
     const reason = deps.machines.unavailableReason(resolved.machine);
     if (reason) return refuse(logBase, reason);
     return await forwardTo(connection, name, input, resolved.machine, context, forwardTimeoutMs(name, input));
+  };
+
+  /** A call naming a project this computer has no copy of goes to one that has (remoteMcpProjects.ts). */
+  const routeToProjectHolder = async (
+    connection: RemoteMcpConnectionSummary,
+    name: string,
+    input: Record<string, unknown>,
+    context: RemoteMcpCallContext,
+    logBase: ActivityBase,
+  ): Promise<RemoteMcpToolResult | null> => {
+    const requested = nonEmptyString(input.project);
+    const typed = name === TOOL_NAME ? null : findTypedTool(name);
+    if (!requested || typed?.machineWide) return null;
+    if (name !== TOOL_NAME && !typed) return null;
+    return await projects.routeToProjectHolder({
+      requested,
+      name,
+      // The run tool may change anything a full-access connection may.
+      writes: typed ? typed.write === true : connection.scope === "write",
+      refuse: (reason) => refuse(logBase, reason),
+      forward: (target, project) => {
+        const forwarded = { ...input, project };
+        return forwardTo(connection, name, forwarded, target, context, forwardTimeoutMs(name, forwarded));
+      },
+    });
   };
 
   /** The forwarded call's budget: the tool's own timeout plus room for the trip, at most 10 minutes. */
@@ -675,7 +770,9 @@ export function createRemoteMcpProtocol(deps: {
     timeoutMs: number,
   ): Promise<RemoteMcpToolResult> => {
     const started = Date.now();
-    const result = await deps.machines.forward(machine, forwardedCall(name, input), context, timeoutMs);
+    // A cancel from the app stops the wait here and goes on to the other computer.
+    const signal = cancels.signal();
+    const result = await deps.machines.forward(machine, forwardedCall(name, input), context, timeoutMs, signal);
     deps.record({
       ...logBaseFor(connection, name),
       command: commandForLog(name, input),
@@ -696,17 +793,23 @@ export function createRemoteMcpProtocol(deps: {
   const fanOut = async (
     connection: RemoteMcpConnectionSummary,
     name: string,
-    localParams: Record<string, unknown>,
-    input: Record<string, unknown>,
+    callParams: Record<string, unknown>,
+    callInput: Record<string, unknown>,
     context: RemoteMcpCallContext,
     onlyMachineKey: string | null,
     /** This machine's answer, when it already gave one. */
     hereResult?: RemoteMcpToolResult,
   ): Promise<RemoteMcpToolResult> => {
     const router = deps.machines;
+    // A list whose every-project sweep must be asked for (chat_list) asks for
+    // it on every computer when no project is named.
+    const sweep = findTypedTool(name)?.everyProject?.onlyWhenAsked === true && !nonEmptyString(callInput.project);
+    const input = sweep ? { ...callInput, [EVERY_PROJECT_INPUT]: true } : callInput;
+    const localParams = sweep ? { ...callParams, arguments: { ...asRecord(callParams.arguments), [EVERY_PROJECT_INPUT]: true } } : callParams;
     const targets = (await router.roster()).filter((machine) =>
       (machine.isThisMachine || machine.included) && (!onlyMachineKey || machine.machineKey === onlyMachineKey));
     const self = router.thisMachine();
+    // One machine asleep or stuck, this one included, must not cost the others' answers.
     const timeoutMs = Math.min(forwardTimeoutMs(name, input), FAN_OUT_TIMEOUT_MS);
     const rows = await mapWithLimit(targets, MAX_FAN_OUT, async (machine) => {
       const ref = machine.isThisMachine ? self : { key: machine.machineKey, name: machine.name };
@@ -714,7 +817,7 @@ export function createRemoteMcpProtocol(deps: {
       const result = reason
         ? toolError(reason)
         : machine.isThisMachine
-          ? hereResult ?? await callTool(connection, localParams)
+          ? hereResult ?? await withinDeadline(callTool(connection, localParams), timeoutMs, self.name)
           : await forwardTo(connection, name, input, machine, context, timeoutMs);
       const text = firstText(result).replace(/^\[machine: [^\]\n]*\]\n?/, "");
       return result.isError
@@ -732,47 +835,9 @@ export function createRemoteMcpProtocol(deps: {
     };
   };
 
-  const machinesListResult = async (logBase: ActivityBase): Promise<RemoteMcpToolResult> => {
-    const started = Date.now();
-    const roster = await deps.machines.roster();
-    const machines = roster.map((machine) => ({
-      name: machine.name,
-      key: machine.machineKey,
-      ...(machine.hostname ? { hostname: machine.hostname } : {}),
-      online: machine.online,
-      included: machine.included,
-      // null: its ADE never reported, so whether it serves is unknown.
-      serving: servingStateKnown(machine) ? machine.serving : null,
-      notServingReason: machine.notServingReason,
-      reportedAt: machine.reportedAt,
-      lastSeenAt: machine.lastSeenAt ?? null,
-      supported: machine.supported,
-      isThisMachine: machine.isThisMachine,
-    }));
-    deps.record({ ...logBase, command: "", outcome: "ok", exitCode: null, durationMs: Date.now() - started });
-    const describe = (machine: (typeof roster)[number]) => [
-      machine.isThisMachine ? `${machine.name} (answering)` : machine.name,
-      machine.online === null ? "online unknown" : machine.online ? "online" : "offline",
-      rosterStateWords(machine),
-    ].join(" · ");
-    return {
-      content: [{ type: "text", text: roster.map(describe).join("\n") || "No machines found." }],
-      structuredContent: { view: MACHINES_TOOL_NAME, machines },
-      isError: false,
-    };
-  };
-
   const machineInput = (toolName: string) => (findTypedTool(toolName)?.fanOut
     ? { type: "string", description: "Or \"all\"." }
     : { type: "string" });
-
-  const machinesToolDefinition = () => ({
-    name: MACHINES_TOOL_NAME,
-    title: "List machines",
-    description: "The machines on this DAEX account: online, serving or why not, and which one answers.",
-    inputSchema: { type: "object", properties: {} as Record<string, unknown> },
-    annotations: { readOnlyHint: true, openWorldHint: false },
-  });
 
   /** Adds `machine` to every tool and lists machines_list. */
   const withMachineTools = <T extends { name: string; inputSchema: { properties?: Record<string, unknown> } }>(
@@ -784,6 +849,7 @@ export function createRemoteMcpProtocol(deps: {
     })),
     machinesToolDefinition(),
     eventsPollToolDefinition(),
+    followToolDefinition(),
   ];
 
   const handleRpc = async (
@@ -798,8 +864,13 @@ export function createRemoteMcpProtocol(deps: {
     const id = message.id;
     const isRequest = id !== undefined && id !== null && (typeof id === "string" || typeof id === "number");
     const method = typeof message.method === "string" ? message.method : "";
-    // Notifications and stray responses need no answer.
-    if (!isRequest) return null;
+    // Notifications and stray responses need no answer. A cancel stops the
+    // call it names, when that call runs on this computer (or was forwarded
+    // from it: the forward passes the cancel on).
+    if (!isRequest) {
+      if (method === "notifications/cancelled") cancels.cancel(connection.id, asRecord(message.params));
+      return null;
+    }
     const reply = (result: unknown) => ({ jsonrpc: "2.0", id, result });
     const fail = (code: number, text: string) => ({ jsonrpc: "2.0", id, error: { code, message: text } });
     if (message.jsonrpc !== "2.0" || !method) return fail(-32600, "Invalid JSON-RPC request.");
@@ -838,13 +909,14 @@ export function createRemoteMcpProtocol(deps: {
         const tools = withMachineTools([toolDefinition(connection.scope), ...typedToolsFor(connection.scope).map(typedToolDefinition)]);
         return reply({ tools: appDrawsViews(connection.app) ? tools.map(withAppUi) : tools });
       }
-      case "tools/call":
+      case "tools/call": {
         // The tool's old name runs as today's from here on (logs, forwarding).
-        return reply(await routeToolCall(
+        return reply(await cancels.run(connection.id, id as string | number, () => routeToolCall(
           connection,
           params.name === LEGACY_TOOL_NAME ? { ...params, name: TOOL_NAME } : params,
           context,
-        ));
+        )));
+      }
       case "resources/list":
         return reply({
           resources: [{

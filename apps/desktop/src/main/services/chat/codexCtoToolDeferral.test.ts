@@ -6,6 +6,7 @@ import type { CtoToolPack } from "../ai/tools/ctoToolPacks";
 function ctoTools() {
   const deps: CtoOperatorToolDeps = {
     currentSessionId: "cto-1",
+    logger: { warn: vi.fn() },
     defaultLaneId: "lane-1",
     resolveExecutionLane: vi.fn(),
     laneService: { list: vi.fn(), create: vi.fn() } as any,

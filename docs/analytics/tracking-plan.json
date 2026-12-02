@@ -65,7 +65,7 @@
       ],
       "owner": "apps/desktop/src/main/main.ts",
       "source": "desktop_policy",
-      "purpose": "A DAEX client opened; first_open marks a client's first ever open.",
+      "purpose": "A DAEX client opened; first_open marks a client's first ever open. The hosted web client also sends one itself on every open, before any computer connects (source: web_client_boot, signed_in; apps/desktop/src/renderer/webclient/preConnectAnalytics.ts); its computer-routed open (source: renderer_startup) fires only once a computer answers.",
       "properties": [
         "entry_point",
         "source",
@@ -74,7 +74,8 @@
         "connection_state",
         "paired",
         "cached_data",
-        "is_packaged"
+        "is_packaged",
+        "signed_in"
       ]
     },
     {
@@ -136,7 +137,7 @@
       ],
       "owner": "apps/desktop/src/main/services/analytics/featureProductAnalytics.ts",
       "source": "desktop_policy",
-      "purpose": "A product decision or mutation with an allowlisted feature/action/outcome; the main feature-adoption event (also the account_sign_in funnel).",
+      "purpose": "A product decision or mutation with an allowlisted feature/action/outcome; the main feature-adoption event (also the account_sign_in funnel). The hosted web client's way in, before any computer connects, comes from the browser itself (apps/desktop/src/renderer/webclient/preConnectAnalytics.ts): feature onboarding, action web_gate_viewed, web_signed_in, web_no_machine, web_machine_picked or web_cloud_started, source web_pre_connect, signed_in. Machine membership (feature connections): machine_removed, machine_forgotten (Forget hides a computer, it stays signed in), machine_unforgotten (Show again) and this_computer_removed (Sign out and remove on this computer), each completed | failed and deduped per outcome per hour; feature account, action signed_out_removed (completed): a computer removed from the account signed itself out. Never a machine key, a name or an account id.",
       "properties": [
         "feature",
         "action",
@@ -151,7 +152,8 @@
         "bytes_freed",
         "files_compressed",
         "count_bucket",
-        "refusal_code"
+        "refusal_code",
+        "failure_kind"
       ]
     },
     {
@@ -180,7 +182,7 @@
       ],
       "owner": "apps/desktop/src/main/services/analytics/agentTurnProductAnalytics.ts",
       "source": "desktop_policy",
-      "purpose": "The first terminal agent turn of a work session and how it ended.",
+      "purpose": "The first terminal agent turn of a work session and how it ended. trigger says what started that turn: user | restart_resume | scheduled_wake | automation | other.",
       "properties": [
         "feature",
         "action",
@@ -188,7 +190,8 @@
         "source",
         "mode",
         "duration_bucket",
-        "provider"
+        "provider",
+        "trigger"
       ]
     },
     {
@@ -200,14 +203,16 @@
       ],
       "owner": "apps/desktop/src/main/services/ipc/registerIpc.ts",
       "source": "desktop_policy",
-      "purpose": "A coarse product-level failure category; never a message or stack.",
+      "purpose": "A coarse product-level failure category; never a message or stack. A failed agent turn whose error_kind is busy also carries busy_reason: writer_lock (another process holds the thread's writer, Codex) or turn_active. A failed agent turn carries trigger (user | restart_resume | scheduled_wake | automation | other), so a restart resume or a wake that failed is not counted as a person's failed message.",
       "properties": [
         "feature",
         "action",
         "error_kind",
         "outcome",
         "recoverable",
-        "source"
+        "source",
+        "busy_reason",
+        "trigger"
       ]
     },
     {
@@ -470,13 +475,29 @@
       ],
       "owner": "apps/desktop/src/main/services/analytics/exceptionProductAnalytics.ts",
       "source": "desktop_policy",
-      "purpose": "PostHog error tracking: a mirror of each error Sentry admitted in desktop main (incl. renderer) and the brain, after Sentry's scrub, with emails and absolute paths removed and frames reduced to in-app file, function and position. Own 100/day allowance outside the shared ceiling.",
+      "purpose": "PostHog error tracking: a mirror of each error Sentry admitted in desktop main (incl. renderer) and the brain, after Sentry's scrub, with emails and absolute paths removed and frames reduced to in-app file, function and position. Own 100/day allowance outside the shared ceiling. An error a log line raised also carries log_event (the line's event name) and, when its attributes hold them as short slugs or numbers, failed_step, failed_reason, error_status, error_reason and error_code (exceptionPolicy.ts). iOS adds the ADE screen shown and, on an app hang, its closed hang_* counts (ProductAnalyticsException.swift).",
       "properties": [
         "$exception_list",
         "$exception_level",
         "$exception_fingerprint",
         "process",
-        "error_app_version"
+        "error_app_version",
+        "log_event",
+        "failed_step",
+        "failed_reason",
+        "error_status",
+        "error_reason",
+        "error_code",
+        "screen",
+        "hang_seconds_since_launch",
+        "hang_low_power_mode",
+        "hang_thermal_state",
+        "hang_publishes_sync_last_10s",
+        "hang_publishes_sync_peak_per_second",
+        "hang_publishes_fleet_last_10s",
+        "hang_publishes_fleet_peak_per_second",
+        "hang_publishes_account_last_10s",
+        "hang_publishes_account_peak_per_second"
       ]
     },
     {
@@ -503,7 +524,8 @@
         "$ai_trace_id",
         "feature",
         "outcome",
-        "error_kind"
+        "error_kind",
+        "trigger"
       ]
     },
     {
@@ -590,9 +612,10 @@
       ],
       "owner": "apps/ios/ADE/Services/ProductAnalytics.swift",
       "source": "ios",
-      "purpose": "A phone-local control was used, by feature and outcome.",
+      "purpose": "A phone-local control was used, by feature and outcome. Feature cloud_invite carries action invite_link_copied or invite_code_entered. Feature machines (Settings › Machines) carries action removed_from_account (signed the computer out), forgotten (hid it from the machine list; still signed in) or shown_again, with outcome completed or failure; never a machine key, name or account id.",
       "properties": [
         "feature",
+        "action",
         "outcome",
         "source"
       ]
@@ -604,12 +627,13 @@
       ],
       "owner": "apps/ios/ADE/Services/ProductAnalytics.swift",
       "source": "ios",
-      "purpose": "How an iOS account sign-in ended. A failure also carries provider, reason, and error_code; a success carries outcome and provider.",
+      "purpose": "How an iOS account sign-in ended. A failure also carries provider, reason, error_code, and error_detail (the underlying NSError's domain and code as a slug, e.g. akauthenticationerror_7026; never a message); a success carries outcome and provider.",
       "properties": [
         "outcome",
         "provider",
         "reason",
-        "error_code"
+        "error_code",
+        "error_detail"
       ]
     },
     {
@@ -619,9 +643,10 @@
       ],
       "owner": "apps/ios/ADE/Services/ProductAnalytics.swift",
       "source": "ios",
-      "purpose": "How adopting a machine on iOS ended.",
+      "purpose": "How adopting a machine on iOS ended. A failure carries a closed reason when the phone knows it: not_authorized, other_account, unreachable, waking or other.",
       "properties": [
-        "outcome"
+        "outcome",
+        "reason"
       ]
     },
     {
@@ -682,10 +707,11 @@
       ],
       "owner": "apps/web/src/lib/marketingAnalytics.ts",
       "source": "marketing",
-      "purpose": "A visit to the public marketing site (once a day per browser).",
+      "purpose": "A visit to the public marketing site (once a day per browser). screen is the page the visit landed on (from the first site deploy after 2026-11-30). Not sent from the link pages (/open, /pair, /invite), which link scanners load by the thousand; those send ade_marketing_screen_viewed only.",
       "properties": [
         "action",
-        "runtime_mode"
+        "runtime_mode",
+        "screen"
       ]
     },
     {
@@ -708,7 +734,7 @@
       ],
       "owner": "apps/web/src/lib/marketingAnalytics.ts",
       "source": "marketing",
-      "purpose": "A call to action was clicked (downloads, get started).",
+      "purpose": "A call to action was clicked (downloads, get started). cloud_signup is the home page's primary button (hero, footer: the last screen) to sign-up in the web app, from the first site deploy after 2026-11-30; download_on_iphone and download_on_android are the Download button on a phone, which opens the phone dialog (position phone_dialog for its choices).",
       "properties": [
         "action",
         "cta_label",
@@ -723,7 +749,7 @@
       ],
       "owner": "apps/web/src/lib/marketingAnalytics.ts",
       "source": "marketing",
-      "purpose": "A marketing-site feature was used.",
+      "purpose": "A marketing-site feature was used. phone_dialog_ios and phone_dialog_android: the phone dialog opened; copy_site_link: its copy-this-page button on Android.",
       "properties": [
         "action",
         "feature",
@@ -764,9 +790,12 @@
       ],
       "owner": "apps/account-directory/src/signupAnalytics.ts",
       "source": "server",
-      "purpose": "A new DAEX account, from Clerk's user.created webhook. Mirrors Clerk (the source of truth for accounts); reconciled weekly by scripts/analytics/reconcile-signups.mjs.",
+      "purpose": "A new DAEX account, from Clerk's user.created webhook. Mirrors Clerk (the source of truth for accounts); reconciled weekly by scripts/analytics/reconcile-signups.mjs (backfills read unknown for signup_surface, signup_source and signup_entry). signup_surface (desktop, ios, web_client, site, cli, unknown), signup_source (first touch: google, bing, chatgpt, perplexity, claude, producthunt, github, x, reddit, hn, youtube, linkedin, direct, other, unknown) and signup_entry (site_cloud_cta, unknown) are the client's suggestion in Clerk unsafe_metadata, kept only as values of the server's closed lists.",
       "properties": [
         "signup_method",
+        "signup_surface",
+        "signup_source",
+        "signup_entry",
         "client",
         "interactive",
         "is_internal"
@@ -787,6 +816,22 @@
       ]
     },
     {
+      "name": "ade_lifecycle_email_sent",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/lifecycleEmail/engine.ts",
+      "source": "server",
+      "purpose": "A lifecycle email campaign reached an account, on the account's distinct id (once per account, campaign and occurrence). campaign_id: winback, no_computer_day3, weekly_digest, first_success_next_step or winback_whats_new. category: onboarding, activity, winback or product_news. variant: sent (the email went) or held_out (the campaign's fixed ~10% holdout: logged, never emailed), so a return within 7 days can be compared between the two.",
+      "properties": [
+        "campaign_id",
+        "category",
+        "variant",
+        "client",
+        "interactive"
+      ]
+    },
+    {
       "name": "ade_account_deleted",
       "platforms": [
         "server"
@@ -797,6 +842,137 @@
       "properties": [
         "client",
         "interactive"
+      ]
+    },
+    {
+      "name": "ade_cloud_action",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "A DAEX Cloud computer action the account server decided: create, move, copy, tier_change, grow, delete, plan_change, or a refusal (refusal and refused_action name which). One per account, action, computer and minute; a refusal one per account, refusal and hour.",
+      "properties": [
+        "client",
+        "action",
+        "plan",
+        "origin",
+        "tier",
+        "refusal",
+        "refused_action"
+      ]
+    },
+    {
+      "name": "ade_cloud_day",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "Daily rollup per account from the server's daily run: how often its DAEX Cloud computers woke, slept, stopped and started (counts capped at 1000).",
+      "properties": [
+        "client",
+        "plan",
+        "wakes",
+        "sleeps",
+        "stops",
+        "starts",
+        "computers"
+      ]
+    },
+    {
+      "name": "ade_cloud_referral",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "One step of a DAEX Cloud referral: code_entered, reward_paid, reward_refused or cap_reached. Never a code, email or the other account's id.",
+      "properties": [
+        "client",
+        "step",
+        "result",
+        "reason",
+        "role",
+        "referrer_rewarded"
+      ]
+    },
+    {
+      "name": "ade_cloud_free_plan",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "A step of the free plan per computer and its GitHub and sponsored-Small rules (claimed, refused, github_too_new, small_lapsed, ...). One per account, step and day; the computer's id is never sent.",
+      "properties": [
+        "client",
+        "step",
+        "platform"
+      ]
+    },
+    {
+      "name": "ade_cloud_sign_in_step",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "A DAEX Cloud launch's provider sign-in step (shown, code_sent, code_refused, signed_in, timed_out, cancelled, free_model). client is the screen that acted (desktop, web, ios) or computer. Never a link, code or text.",
+      "properties": [
+        "client",
+        "step",
+        "provider"
+      ]
+    },
+    {
+      "name": "ade_cloud_idle_cleanup",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "A step of the idle-computer cleanup: warned, emailed, saved, push_refused, deleted, kept (how) or failed (reason). One per account, step, computer and hour.",
+      "properties": [
+        "client",
+        "step",
+        "plan",
+        "reason",
+        "how"
+      ]
+    },
+    {
+      "name": "ade_cloud_safety",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "A DAEX Cloud safety signal: first chat, free-cap thresholds and refusals, owner blocks, reused cards, rate limits, paused creates, sign-up bursts, ad and Small network checks. Owner-wide thresholds use the server's own distinct id.",
+      "properties": [
+        "client",
+        "step"
+      ]
+    },
+    {
+      "name": "ade_cloud_phone",
+      "platforms": [
+        "server"
+      ],
+      "owner": "apps/account-directory/src/cloud/analytics.ts",
+      "source": "server",
+      "purpose": "A DAEX Cloud iPhone step: started, ended, refused or built, with the plan and closed reason, minutes and the provider and route (internal only).",
+      "properties": [
+        "client",
+        "step",
+        "plan",
+        "device",
+        "reason",
+        "minutes_left",
+        "extra",
+        "billed_minutes",
+        "provider",
+        "route"
       ]
     },
     {

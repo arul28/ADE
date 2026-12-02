@@ -178,14 +178,10 @@ extension CloudLaneActions {
         toast = ADEToastMessage(text: "Couldn't delete the computer", kind: .failure, detail: cloudServerFailureMessage(error))
         return
       }
-      let account = AccountService.shared
-      if let machineKey, let row = account.machines.first(where: { $0.machineKey.caseInsensitiveCompare(machineKey) == .orderedSame }) {
-        do {
-          try await account.removeMachineFromAccount(row)
-        } catch {
-          // The computer is gone; its stale row on the account goes with the next machines read.
-          CrashReporting.capture(error, context: ["area": "cloud_limit_remove_machine"])
-        }
+      // The account server takes a deleted computer off the account's
+      // machines itself; drop this phone's copy of the row to match.
+      if let machineKey {
+        AccountService.shared.dropMachineLocally(machineKey: machineKey)
       }
       sync.refreshCloudServerIfStale(force: true)
       ADEHaptics.success()

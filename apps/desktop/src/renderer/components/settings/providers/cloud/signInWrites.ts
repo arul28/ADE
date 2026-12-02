@@ -12,6 +12,7 @@ import type { OpenProjectBinding } from "../../../../../shared/types";
 import type { ProviderLoginProvider, ProviderLoginStatus } from "../../../../../shared/types/providerLogins";
 import { confirmDialog } from "../../../ui/dialog/confirm";
 import { showToast } from "../../../app/toast/toastStore";
+import { ipcErrorMessage } from "../../../../lib/format";
 import { COPILOT_REPO_LINE } from "./adeCloudSignInModel";
 import type { HeldWrites } from "./useHeldWrites";
 import { BRAND } from "../../../../../shared/brand";
@@ -59,7 +60,10 @@ export function useSignInWrites({
       return true;
     } catch (error) {
       console.warn(warning, error);
-      if (mountedRef.current) showToast({ tone: "error", title: failure });
+      // The brain's own sentence says why ("You removed this sign-in from
+      // your account…"); without it the person only learns that it failed.
+      const reason = ipcErrorMessage(error).trim();
+      if (mountedRef.current) showToast({ tone: "error", title: failure, ...(reason && reason !== failure ? { message: reason } : {}) });
       return false;
     } finally {
       busyRef.current.delete(id);

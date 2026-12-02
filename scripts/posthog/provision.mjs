@@ -133,8 +133,15 @@ export function validateDashboardSpec(spec = dashboardSpec) {
     assertUnique(dashboard.insights, "key", `Dashboard ${dashboard.key}`);
     assertUnique(dashboard.insights, "name", `Dashboard ${dashboard.key}`);
 
+    if (dashboard.adoptId !== undefined && !(Number.isInteger(dashboard.adoptId) && dashboard.adoptId > 0)) {
+      fail(`Dashboard ${dashboard.key} adoptId must be a positive integer.`);
+    }
+
     for (const item of dashboard.insights) {
       insightKeys.push(item.key);
+      if (item.adoptId !== undefined && !(Number.isInteger(item.adoptId) && item.adoptId > 0)) {
+        fail(`Insight ${item.key} adoptId must be a positive integer.`);
+      }
       if (typeof item.description !== "string" || item.description.trim() === "") {
         fail(`Insight ${item.key} has no description.`);
       }
@@ -301,6 +308,7 @@ export class PostHogApi {
         const responseText = redact((await response.text()).slice(0, 2_000), [this.apiKey]);
         const suffix = responseText ? `: ${responseText}` : "";
         const error = new Error(`PostHog ${method} ${url.pathname} failed with ${response.status}${suffix}`);
+        error.status = response.status;
         if (response.status === 429) {
           const header = Number(response.headers?.get?.("retry-after"));
           const fromBody = Number(/available in (\d+) second/i.exec(responseText)?.[1]);
@@ -381,6 +389,22 @@ function insightNeedsUpdate(existing, desired, dashboardId) {
   );
 }
 
+/**
+ * An object built by hand that the spec takes over (`adoptId`): found by id
+ * when nothing carries its managed tag yet, so the run tags and updates it in
+ * place instead of making a second one. Missing in this project: null.
+ */
+async function adoptable(api, kind, id, query = "") {
+  if (id === undefined) return null;
+  try {
+    const found = await api.request(`${kind}/${id}/${query}`);
+    return found && found.deleted !== true ? found : null;
+  } catch (error) {
+    if (error?.status === 404) return null;
+    throw error;
+  }
+}
+
 function singleManagedMatch(items, tag, kind) {
   const matches = items.filter((item) => item?.deleted !== true && hasTag(item, tag));
   if (matches.length > 1) fail(`Found multiple ${kind} objects with managed tag ${tag}. Resolve the duplicates before rerunning.`);
@@ -392,6 +416,8 @@ async function findDashboard(api, dashboard) {
   const candidates = await api.list("dashboards/", { search: keyTag, limit: 100 });
   const managed = singleManagedMatch(candidates, keyTag, "dashboard");
   if (managed) return managed;
+  const adopted = await adoptable(api, "dashboards", dashboard.adoptId);
+  if (adopted) return adopted;
 
   const nameMatches = await api.list("dashboards/", { search: dashboard.name, limit: 100 });
   const collision = nameMatches.find((item) => item?.deleted !== true && item.name === dashboard.name);
@@ -411,6 +437,8 @@ async function findInsight(api, item) {
   });
   const managed = singleManagedMatch(candidates, keyTag, "insight");
   if (managed) return api.request(`insights/${managed.id}/?refresh=force_cache`);
+  const adopted = await adoptable(api, "insights", item.adoptId, "?refresh=force_cache");
+  if (adopted) return adopted;
 
   const nameMatches = await api.list("insights/", { basic: true, saved: true, search: item.name, limit: 100 });
   const collision = nameMatches.find((candidate) => candidate?.deleted !== true && candidate.name === item.name);

@@ -295,7 +295,7 @@ export function ProjectWelcomePage() {
   // One source: the account's projects decide the rows and the count, on
   // every client; a project with no computer online opens as its repository
   // tab with no machine (0M). This computer's other folders follow.
-  const { pendingForgetKeys, handleRemoveRow, handleShowAgain } = useHomeRowRemoval({ recentProjects, setRecentProjects, setRowError });
+  const { pendingForgetKeys, handleRemoveRow, handleShowAgain, handleHideGroup } = useHomeRowRemoval({ recentProjects, setRecentProjects, setRowError });
   const { list: listedHomeRows, openNoMachineTab } = useHomeAccountProjects({
     webMode,
     recentProjects,
@@ -709,6 +709,7 @@ export function ProjectWelcomePage() {
       onTogglePin={handleTogglePin}
       onRemove={handleRemoveRow}
       onShowAgain={handleShowAgain}
+      onHideGroup={handleHideGroup}
       onMerge={setMergeTarget}
       onRowMenu={setRowMenu}
     />
@@ -717,6 +718,7 @@ export function ProjectWelcomePage() {
     connectionByTarget,
     handleRemoveRow,
     handleShowAgain,
+    handleHideGroup,
     handleListKeyDown,
     handleOpen,
     handleTogglePin,

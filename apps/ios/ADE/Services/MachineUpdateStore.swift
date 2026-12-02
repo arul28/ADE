@@ -751,3 +751,50 @@ final class MachineUpdateStore: ObservableObject {
     }
   }
 }
+
+// MARK: - Updating, as every row reads it
+
+/// Whether a machine this phone cannot reach right now reads as "Updating…"
+/// rather than "Can't reach" or "Offline". Gathers the three signals (the
+/// machine's own announcement over its link, the account directory's row, and
+/// an "Update & restart" this phone sent) and hands them to
+/// `resolveSyncMachineUpdatingState`, which fails closed. A download in flight
+/// never counts: only an install stops the machine.
+@MainActor
+func syncMachineUpdatingVerdict(
+  machineKey: String?,
+  account: AccountMachine?,
+  connected: Bool,
+  currentVersion: String?,
+  facts: HostUpdateFacts?,
+  manuallyDisconnected: Bool,
+  syncService: SyncService,
+  fleet: MachineFleet?,
+  updates: MachineUpdateStore = .shared,
+  now: Date = Date()
+) -> SyncMachineUpdatingVerdict? {
+  let isFocused = machineKey != nil && machineKey == syncService.focusedMachineKey
+  let hostLive = machineKey.flatMap { key in
+    syncService.hostLiveUpdatingByMachineKey[key] ?? fleet?.machine(for: key)?.hostLiveUpdating
+  }
+  let callerInstall = machineKey.flatMap { updates.attempts[$0] }.flatMap { attempt -> SyncMachineCallerInstall? in
+    guard attempt.ok, let pending = attempt.pendingVersion else { return nil }
+    return SyncMachineCallerInstall(pendingVersion: pending, startedAt: attempt.startedAt, downloading: attempt.downloading)
+  }
+  return resolveSyncMachineUpdatingState(SyncMachineUpdatingInput(
+    now: now,
+    platform: account?.platform,
+    connected: connected,
+    currentVersion: currentVersion,
+    hostStartedAt: facts?.brainStartedAt,
+    thisComputerOffline: syncService.networkPathUnavailable,
+    manuallyDisconnected: manuallyDisconnected,
+    // A refused pairing is not a restart.
+    errorFailure: isFocused && syncService.lastPairingFailure != nil ? "auth" : nil,
+    sleepState: account?.sleepState,
+    sleepStateAt: machineLastSeenDate(epochMilliseconds: account?.sleepStateAt),
+    hostLive: hostLive,
+    directory: account?.directoryUpdating,
+    callerInstall: callerInstall
+  ))
+}

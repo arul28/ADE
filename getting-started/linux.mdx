@@ -4,7 +4,7 @@ description: "Install the DAEX desktop app on Linux, pick AppImage or .deb, and 
 icon: "linux"
 ---
 
-DAEX runs on Linux as the same app, brain, and CLI as on macOS and Windows: lanes, agent chat, PRs, terminals, the built-in browser, and phone pairing all work. On a server with no screen you can run [just the brain](/getting-started/connect-machine) instead.
+DAEX runs on Linux as the same app, brain and CLI as on macOS and Windows: lanes, agent chats and CLI sessions, PRs, terminals, the built-in browser, DAEX Cloud, and the iPhone and web apps all work. On a server with no screen you can run [just the brain](/getting-started/connect-machine) instead.
 
 ## Requirements
 
@@ -15,8 +15,8 @@ DAEX runs on Linux as the same app, brain, and CLI as on macOS and Windows: lane
   <Card title="Git" icon="git-alt">
     DAEX uses branches and worktrees to run lanes.
   </Card>
-  <Card title="One AI provider" icon="key">
-    DAEX downloads its own Linux build of each agent.
+  <Card title="One coding agent" icon="key">
+    Any of the 13 agents DAEX runs. DAEX downloads its own Linux build of each agent.
   </Card>
 </CardGroup>
 
@@ -32,7 +32,7 @@ DAEX runs on Linux as the same app, brain, and CLI as on macOS and Windows: lane
 **On Ubuntu 24.04 or newer, pick the `.deb`.** Anywhere else, the AppImage is the easy choice because it keeps itself current.
 
 <Note>
-  Linux ships through Beta first. If a download below opens a release with no Linux files, open [GitHub Releases](https://github.com/arul28/DAEX/releases), pick the newest one marked **Pre-release**, and download from its **Assets** list.
+  The commands below use the file names of current builds, `DAEX-*`. Downloads from releases before the rename are named `ADE-*`; use that name instead.
 </Note>
 
 <Tabs>
@@ -44,7 +44,7 @@ DAEX runs on Linux as the same app, brain, and CLI as on macOS and Windows: lane
     ./DAEX-*.AppImage
     ```
 
-    The first launch adds DAEX to your applications menu, makes `ade://` links open it, and sets up DAEX's background brain under `~/.ade`, so the brain keeps running after you close the app and comes back when you log in. If you move the file, open it once from its new place to update the menu entry.
+    The first launch adds DAEX to your applications menu, makes `daex://` links open it, and sets up DAEX's background brain, so the brain keeps running after you close the app and comes back when you log in. If you move the file, open it once from its new place to update the menu entry.
   </Tab>
   <Tab title=".deb">
     Download for [x64](https://ade-app.dev/download/linux-x64-deb) or [arm64](https://ade-app.dev/download/linux-arm64-deb), then:
@@ -97,7 +97,7 @@ Each lane can still have its own [Linux screen](/computer-use/overview) for agen
   <Card title="Connect a machine" icon="network-wired" href="/getting-started/connect-machine">
     Reach this machine from your other computers and your phone.
   </Card>
-  <Card title="DAEX Beta" icon="flask" href="/getting-started/ade-beta">
+  <Card title="DAEX Beta" icon="flask" href="/getting-started/daex-beta">
     Get new builds first.
   </Card>
 </CardGroup>

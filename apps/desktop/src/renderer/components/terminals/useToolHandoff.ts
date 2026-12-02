@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 import type { AgentChatSteerResult } from "../../../shared/types/chat";
 import type { DeviceKind } from "../../../shared/types/deviceSources";
-import { cursorSessionRunsInCloud, supportsActiveTurnDispatchMode } from "../../../shared/types/chat";
+import { supportsActiveTurnDispatchMode } from "../../../shared/types/chat";
 import type { WorkSidebarTab } from "../../state/appStore";
 import { providerFromChatToolType } from "../../lib/sessions";
 import { sendWithCloudWakeMark } from "../../state/cloudSavedChatsSync";
@@ -21,19 +21,14 @@ type HeldTool = { sessionId: string; tool: WorkSidebarTab; noun: string; pin: Op
 
 /**
  * Whether a person's note reaches this chat's agent while it works: its
- * provider joins a note to the live turn (`inline`), and a Cursor run is
- * local (a cloud run refuses every inline steer). A queue-only provider
- * (Qwen, Grok, Antigravity, Kimi, Droid, Pi, Devin) holds a note until the
- * turn ends, when it starts a turn of its own.
+ * provider's profile joins a note to the live turn (`steer.inline`; Cursor
+ * Cloud included since SDK 1.5.2). A queue-only provider (Qwen, Antigravity,
+ * Kimi, Droid) holds a note until the turn ends, when it starts a turn of its
+ * own; so does a partial one whose agent refuses the steer at runtime.
  */
 function agentTakesNotesMidTurn(session: TerminalSessionSummary | null): boolean {
   const provider = session ? providerFromChatToolType(session.toolType) : null;
-  if (!provider || !supportsActiveTurnDispatchMode(provider, "inline")) return false;
-  return !cursorSessionRunsInCloud({
-    provider,
-    cursorRuntime: session?.cursorRuntime ?? null,
-    cursorCloudAgentId: session?.cursorCloudAgentId ?? null,
-  });
+  return Boolean(provider && supportsActiveTurnDispatchMode(provider, "inline"));
 }
 
 /**

@@ -227,7 +227,7 @@ struct WorkCloudLaunchRow: View {
     .buttonStyle(.plain)
     .adeContextMenu {
       if entry.failed {
-        if !entry.cancelled {
+        if !entry.cancelled && !launches.isReplaced(entry.launchId, instances: syncService.cloudServerInstances) {
           Button {
             Task { await launches.retry(entry.launchId, using: syncService) }
           } label: {
@@ -354,11 +354,21 @@ struct WorkCloudLaunchPendingScreen: View {
                 timestamp: workCloudLaunchStartedAt(entry),
                 turnId: nil,
                 itemId: nil,
-                attachments: nil
+                attachments: workCloudLaunchBubbleFiles(entry)
               ),
               maxUserBubbleWidth: 320,
               onOpenFullOutput: {}
             )
+          }
+          // The desktop thread's order (`buildChatLaunchThreadEvents`): the
+          // first message, the setup card, then the messages queued after it.
+          // A problem row carries its own buttons, so the card's Open chat steps aside.
+          WorkCloudLaunchSetupCard(entry: entry, opening: opening, showsOpen: openProblem == nil) {
+            Task { await openChat() }
+          }
+          .id("cloud-launch-card")
+          if let openProblem {
+            openProblemRow(openProblem, entry: entry)
           }
           ForEach(laterMessages) { message in
             WorkChatLaunchQueuedMessageView(message: ChatLaunchQueuedMessage(
@@ -366,7 +376,7 @@ struct WorkCloudLaunchPendingScreen: View {
               text: message.text,
               createdAt: workCloudLaunchIso(ms: message.createdAt) ?? workCloudLaunchStartedAt(entry),
               deliveryError: message.state == "failed" ? (message.error ?? "\(Brand.cloudName) couldn't send it.") : nil
-            ), retries: false)
+            ), retries: false, deliveryState: message.state == AccountCloudLaunchStore.sendingState ? "sending" : "queued")
             .transition(.opacity.combined(with: .move(edge: .bottom)))
           }
           if launches.messageReadFailed.contains(launchId) {
@@ -381,20 +391,13 @@ struct WorkCloudLaunchPendingScreen: View {
               }
             }
           }
-          // A problem row carries its own buttons, so the card's Open chat steps aside.
-          WorkCloudLaunchSetupCard(entry: entry, opening: opening, showsOpen: openProblem == nil) {
-            Task { await openChat() }
-          }
-          .id("cloud-launch-card")
-          if let openProblem {
-            openProblemRow(openProblem, entry: entry)
-          }
           if let errorMessage {
             Text(errorMessage)
               .font(.caption)
               .foregroundStyle(ADEColor.warning)
               .frame(maxWidth: .infinity, alignment: .leading)
           }
+          Color.clear.frame(height: 0).id("cloud-launch-end")
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -407,7 +410,7 @@ struct WorkCloudLaunchPendingScreen: View {
       .scrollDismissesKeyboard(.interactively)
       .onChange(of: laterMessages.count) { _, _ in
         withAnimation(ADEMotion.standard(reduceMotion: reduceMotion)) {
-          proxy.scrollTo("cloud-launch-card", anchor: .bottom)
+          proxy.scrollTo("cloud-launch-end", anchor: .bottom)
         }
       }
     }
@@ -442,7 +445,7 @@ struct WorkCloudLaunchPendingScreen: View {
       case nil: return opening ? "Opening the chat…" : "The chat is running."
       }
     }
-    return "Messages you send now are queued and go out once the agent starts. You can close the app."
+    return "Messages send when the agent starts. You can close the app."
   }
 
   @MainActor
@@ -584,6 +587,15 @@ struct WorkCloudLaunchSetupCard: View {
         .padding(.bottom, 4)
       VStack(alignment: .leading, spacing: 0) {
         stepLine("cloud", "Start computer", steps.computer, detail: record?.state == "needs_approval" ? "Waiting for you" : nil)
+        // A Mac waits for a free one, then starts: the server's sentence while it does.
+        if record?.state == "making", record?.os == "mac", let message = nonEmptyTrimmed(record?.mac?.message) {
+          Text(message)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 32)
+            .padding(.bottom, 8)
+        }
         if record?.state == "needs_approval", let link = record?.approvalUrl.flatMap(URL.init(string:)) {
           HStack(spacing: 8) {
             Text("Confirm the computer's sign-in to your account.")
@@ -696,8 +708,8 @@ struct WorkCloudLaunchSetupCard: View {
     if entry.failed { return (entry.startError ?? record?.error ?? "\(Brand.cloudName) didn't say why.") + (entry.startError == nil ? endNote : "") }
     guard entry.isLane else { return nil }
     return running
-      ? "It lists with your lanes again, on the same branch."
-      : "You can close the app. \(Brand.cloudName) finishes the computer on its own."
+      ? "Back in your lanes, on the same branch."
+      : "You can close the app."
   }
 
   // MARK: Header
@@ -735,39 +747,89 @@ struct WorkCloudLaunchSetupCard: View {
       WorkChatLaunchStageTile(symbol: headerSymbol, status: phaseStatus, size: 26)
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
+          // The title wraps rather than cut; the time beside it never shrinks.
           Text(title)
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(entry.failed && !entry.cancelled ? ADEColor.warning : ADEColor.textPrimary)
-            .lineLimit(1)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
             .contentTransition(.opacity)
           Spacer(minLength: 8)
           // Only while it runs: ADE Cloud keeps no end time to measure a finished one to.
           if !entry.failed && !running {
             WorkChatLaunchDurationText(startedAt: workCloudLaunchStartedAt(entry), endedAt: nil, isLive: true)
               .accessibilityLabel("Elapsed")
+              .layoutPriority(2)
           }
         }
-        HStack(spacing: 6) {
-          if !laneName.isEmpty {
-            WorkChatLaunchChip {
-              WorkLaneLogoMark(color: WorkChatLaunchTone.running, size: 9)
-              Text(laneName)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
-            .layoutPriority(1)
-            .accessibilityLabel("Lane \(laneName)")
+        // All chips on one line when they fit whole; else the lane gets its
+        // own line and the computer's chips go under it.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) {
+            laneChip
+            computerChips
           }
-          WorkChatLaunchChip {
-            Image(systemName: "cloud")
-              .font(.system(size: 8, weight: .semibold))
-              .foregroundStyle(ADEColor.textMuted)
-            Text(Brand.cloudName)
-              .lineLimit(1)
+          VStack(alignment: .leading, spacing: 6) {
+            laneChip
+            HStack(spacing: 6) { computerChips }
           }
+        }
+        if let autoSize = record?.autoSize {
+          Text(autoSize.sentence)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
     }
+  }
+
+  @ViewBuilder
+  private var laneChip: some View {
+    if !laneName.isEmpty {
+      WorkChatLaunchChip {
+        WorkLaneLogoMark(color: WorkChatLaunchTone.running, size: 9)
+        Text(laneName)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      .accessibilityLabel("Lane \(laneName)")
+    }
+  }
+
+  @ViewBuilder
+  private var computerChips: some View {
+    // The pill's grammar: the kind's logo, the size, its cloud gauge.
+    if let size = sizeChip {
+      WorkChatLaunchChip {
+        CloudKindLogo(mac: size.mac, size: 9)
+          .foregroundStyle(ADEColor.textSecondary)
+        Text(size.label)
+          .lineLimit(1)
+        if !size.mac {
+          CloudSizeIcon(tierId: size.id, height: 7)
+        }
+      }
+      .fixedSize()
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(size.mac ? "Mac" : "Linux, \(size.label)")
+    }
+    WorkChatLaunchChip {
+      CloudLogo(size: 7)
+      Text(Brand.cloudName)
+        .lineLimit(1)
+    }
+    .fixedSize()
+  }
+
+  /// The computer the server made or is making: a Mac, else the size it
+  /// recorded (after its own auto-size rule), not the one the phone asked for.
+  private var sizeChip: (label: String, id: String?, mac: Bool)? {
+    if record?.os == "mac" { return ("Mac", nil, true) }
+    guard let id = record?.sizeId else { return nil }
+    let tier = cloudPhoneTiers(AccountCloudStore.shared.account?.catalog).first { $0.id == id }
+    guard let label = tier?.label ?? cloudPhoneTierLabel(id: id) else { return nil }
+    return (label, id, false)
   }
 
   // MARK: Steps
@@ -782,7 +844,8 @@ struct WorkCloudLaunchSetupCard: View {
   @ViewBuilder
   private var footer: some View {
     let canCancel = !entry.failed && !running && record != nil
-    let canRetry = entry.failed && !entry.cancelled
+    // A failed launch a later one replaced is not retried (a second computer).
+    let canRetry = entry.failed && !entry.cancelled && !launches.isReplaced(entry.launchId, instances: syncService.cloudServerInstances)
     let canOpen = showsOpen && running && !entry.isLane && record?.sessionId != nil
     let canHide = entry.failed || (running && entry.isLane)
     if canCancel || canRetry || canOpen || canHide {
@@ -830,68 +893,24 @@ struct WorkCloudLaunchSetupCard: View {
   }
 }
 
-/// What a send on DAEX Cloud starts, before it starts: the Linux / Mac pick
-/// while the account is offered a Mac, and one line with where it runs, its
-/// size and its price. Every number is the server's catalog's: the Mac offer,
-/// and for Linux the size a new lane gets when the phone names none
-/// (`cloudDefaultStartSizeId`). Nothing shows before the catalog is read.
-struct CloudOsPick: View {
-  /// Nil: the account is offered no Mac, so no pick shows, only the Linux line.
-  let offer: CloudMacOffer?
-  /// The catalog's size for a Linux start.
-  let linux: CloudPhoneTier?
-  @Binding var mac: Bool
-  let words: CloudBalanceWords
-  let refusal: String?
-  /// Both prices under Pricing v3, as the DAEX Cloud page and the Mac's page read them.
-  let ad: CloudAdPriceWords?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      if offer != nil {
-        Picker("Runs on", selection: $mac) {
-          Text("Linux").tag(false)
-          Text("Mac").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: 200)
-        .accessibilityLabel("Runs on")
-      }
-      if let line {
-        Text(line)
-          .font(.caption)
-          .foregroundStyle(showsRefusal ? ADEColor.warning : ADEColor.textSecondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .adeInspectable("Cloud.StartLine")
-      }
-    }
-    .adeInspectable("Cloud.OsPick")
-  }
-
-  private var onMac: CloudMacOffer? { mac ? offer : nil }
-  private var showsRefusal: Bool { onMac != nil && refusal != nil }
-
-  private var line: String? {
-    if let offer = onMac {
-      return refusal ?? CloudStartWords.mac(offer, words: words, ad: ad)
-    }
-    return linux.map { CloudStartWords.linux($0, words: words, ad: ad) }
+/// The first message's files on its launch page: this phone's own, else the
+/// names the server kept with the start (a launch made on another device).
+@MainActor
+func workCloudLaunchBubbleFiles(_ entry: AccountCloudLaunchStore.Entry) -> [AgentChatFileRef]? {
+  let files = entry.shownFiles.isEmpty ? (entry.record?.requestFiles ?? []) : entry.shownFiles
+  guard !files.isEmpty else { return nil }
+  // Until the server answers the start, its images are still sending; once
+  // it holds the launch, they went with it. The phone's own thumbnail moves
+  // to a "sent" path (the pending-upload store's `promote`), so the bubble
+  // stops drawing the image as uploading.
+  guard entry.record != nil else { return files }
+  return files.map { ref in
+    guard workAttachmentIsPendingUpload(ref) else { return ref }
+    let sent = AgentChatFileRef(path: workCloudLaunchSentFilePrefix + ref.path.dropFirst(workPendingUploadPathPrefix.count), type: ref.type)
+    WorkPendingUploadPreviewStore.shared.promote([ref], to: [sent])
+    return sent
   }
 }
 
-/// The start line's words (`CloudOsPick`): where the computer runs, its size,
-/// its price as every price on the phone reads it, the Mac's by the minute and
-/// a size's by the hour (the catalog's units).
-enum CloudStartWords {
-  /// "DAEX Cloud Mac · 6 CPU · 8 GB · 20 GB drive · 4 credits a minute with ads · 5 with no ads · starts in a minute or two".
-  static func mac(_ offer: CloudMacOffer, words: CloudBalanceWords, ad: CloudAdPriceWords?) -> String {
-    "\(CloudMacWords.name) · \(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words, ad: ad)) · starts \(CloudMacWords.startWords)"
-  }
-
-  /// "DAEX Cloud Linux · Small · 2 CPU · 4 GB · Free with ads · 1 credit an hour with no ads".
-  static func linux(_ tier: CloudPhoneTier, words: CloudBalanceWords, ad: CloudAdPriceWords?) -> String {
-    let price = ad?.rate(tier.ratePair) ?? (tier.usesHours ? words.hourly(milli: tier.multiplierMilli) : "Free")
-    return "\(Brand.cloudName) Linux · \(tier.label) · \(tier.cpu) CPU · \(cloudGbText(tier.memoryGb)) GB · \(price)"
-  }
-}
+/// A launch image the server already holds, drawn from this phone's own thumbnail.
+private let workCloudLaunchSentFilePrefix = "ade-cloud-launch-file://"

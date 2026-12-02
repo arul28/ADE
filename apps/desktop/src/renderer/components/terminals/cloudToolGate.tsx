@@ -5,7 +5,7 @@ import { cloudTierOfMachine, cloudTiers, cloudTierUsesHours } from "../../../sha
 import type { OpenProjectBinding } from "../../../shared/types";
 import { openCloudPlanSettings } from "../remoteTargets/openCloudPlanSettings";
 import { CloudLaneSavedWork } from "../cloudLane/CloudLaneSavedWork";
-import type { CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
+import { freeWithAdsNow, type CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import { computerIsDown, useCloudComputer } from "../remoteTargets/useCloudComputer";
 import { Banner, type BannerModel } from "../ui/notice";
 import { useNativeToolFeeds } from "./NativeToolFeedsContext";
@@ -19,6 +19,7 @@ import {
 } from "../settings/cloudDashboard/CloudFreeGithubNotice";
 import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
 import { useAppStore } from "../../state/appStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_PHASE_LABEL, cloudMacPhaseOf, cloudMacSentence } from "../../../shared/cloudMac";
 
 /**
@@ -111,15 +112,20 @@ export function CloudToolGate({
   /**
    * This chat's device for the tool is on another machine (its choice in the
    * Runs on row): the tool never needs this computer, so it never wakes it.
+   * Null while that choice is still being read: the tool may need this
+   * computer, but opening it doesn't wake it until the choice is known (the
+   * gate's own Start or Wake button still does).
    */
-  runsElsewhere?: boolean;
+  runsElsewhere?: boolean | null;
   /** The last tool a person clicked open, and when. */
   opened: WorkToolOpen | null;
   children: ReactNode;
 }) {
   // Apple Development is read too, to learn whether the computer is a Mac.
   const { box, account, refresh } = useCloudComputer(pin, TOOLS_NEEDING_COMPUTER.has(tool) || tool === "ios");
-  const needsComputer = !runsElsewhere && needsComputerFor(tool, box);
+  const needsComputer = runsElsewhere !== true && needsComputerFor(tool, box);
+  // A device whose machine isn't known yet: a stopped computer is never started for it on open.
+  const choiceUnknown = runsElsewhere == null;
   useStillWatching(tool, pin, box, needsComputer);
 
   const down = computerIsDown(box);
@@ -128,6 +134,10 @@ export function CloudToolGate({
   // A free plan the GitHub rule holds has no hours for any size, Small too: the hold says why, not "out of credits".
   const hold = account && cloudOutOfHours(account) && !account.extraHours?.enabled ? freePlanGithubHold(account) : null;
   const outOfHours = hold != null || (cloudOutOfHours(account) && !(tier && !cloudTierUsesHours(tier)));
+  // At 0 credits a person's own Wake of a size free with ads (Free's Small, ads
+  // on) is its own proof of use, so the gate offers it; the server decides.
+  // A wake on opening the tool stays blocked (`outOfHours`): it is no press.
+  const pressWakes = outOfHours && hold == null && box?.os !== "mac" && account != null && tier != null && freeWithAdsNow(account, tier);
   const { busy: cardBusy, addCard } = useCloudFreeUnlock({ purpose: "credits", onUnlocked: refresh });
   const instanceId = box?.instanceId ?? null;
   // A computer the server can't wake now, or a Mac whose drive is lost: no wake to offer, its sentence instead.
@@ -137,12 +147,14 @@ export function CloudToolGate({
   const [wakeError, setWakeError] = useState<string | null>(null);
   const wakeTriedFor = useRef<string | null>(null);
 
-  const wake = useCallback(() => {
+  // `pressed`: the gate's own Start or Wake button, which Pricing v3 counts as
+  // use. A wake on opening the tool is not a press.
+  const wake = useCallback((pressed = false) => {
     const machineAction = window.ade.cloud?.machineAction;
     if (!instanceId || !machineAction) return;
     setWaking(true);
     setWakeError(null);
-    void machineAction({ instanceId, action: "wake" }).then(
+    void (pressed ? noteCloudPersonStart(instanceId) : Promise.resolve()).then(() => machineAction({ instanceId, action: "wake" })).then(
       (result) => {
         setWaking(false);
         if (result && !result.ok) setWakeError(result.message);
@@ -155,13 +167,25 @@ export function CloudToolGate({
     );
   }, [instanceId, refresh]);
 
+  // A click that opened the tool while its device choice (or the computer)
+  // was still being read: that click, kept until both are known, so a slow
+  // read doesn't drop the wake the person asked for. Only a click sets it, so
+  // a restored tab never wakes; it is used once.
+  const heldOpenAt = useRef<number | null>(null);
+  const openedAt = opened?.tool === tool ? opened.at : null;
+
   // A click wakes once; a reopened tab shows the button instead. A tool that
-  // doesn't run on this computer (Apple on a Linux one) never wakes it.
+  // doesn't run on this computer (Apple on a Linux one), or whose device is
+  // on another machine, never wakes it.
   useEffect(() => {
-    if (!needsComputer || !down || outOfHours || unwakeable || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
+    if (openedByPerson && openedAt != null) heldOpenAt.current = openedAt;
+    if (choiceUnknown || !instanceId) return;
+    const clicked = openedByPerson || (openedAt != null && heldOpenAt.current === openedAt);
+    heldOpenAt.current = null;
+    if (!needsComputer || !down || outOfHours || unwakeable || !clicked || wakeTriedFor.current === instanceId) return;
     wakeTriedFor.current = instanceId;
     wake();
-  }, [down, instanceId, needsComputer, openedByPerson, outOfHours, unwakeable, wake]);
+  }, [choiceUnknown, down, instanceId, needsComputer, openedAt, openedByPerson, outOfHours, unwakeable, wake]);
 
   if (!needsComputer || !box || (!down && !waking && box.state !== "starting")) return <>{children}</>;
   // ADE Cloud is one machine: the lane's computer is "This lane's computer", never its own name.
@@ -200,7 +224,7 @@ export function CloudToolGate({
       </div>
     );
   }
-  if (outOfHours && down) {
+  if (outOfHours && down && !pressWakes) {
     return restingGate({
       id: "cloud-tool-out-of-hours",
       title: "Out of credits",
@@ -223,7 +247,9 @@ export function CloudToolGate({
           title: box.os === "mac"
             ? comingUp ? "Starting this lane's Mac…" : "This lane's Mac is stopped"
             : comingUp ? "Waking this lane's computer…" : "This lane's computer is asleep",
-          actions: comingUp ? undefined : [{ label: box.os === "mac" ? "Start" : "Wake", variant: "solid", onClick: wake }],
+          // Out of credits, but a Small with ads on still wakes from this button.
+          detail: pressWakes && !comingUp ? "You're out of credits. With ads on, a Small computer still wakes when you wake it." : undefined,
+          actions: comingUp ? undefined : [{ label: box.os === "mac" ? "Start" : "Wake", variant: "solid", onClick: () => wake(true) }],
         }}
       />
       {wakeError ? <Banner layout="inline" model={{ id: "cloud-tool-wake-failed", tone: "error", title: box.os === "mac" ? `${BRAND.NAME} couldn't start this Mac` : `${BRAND.NAME} couldn't wake this computer`, detail: wakeError, report: { surface: "cloud_tool_wake" } }} /> : null}

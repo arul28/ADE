@@ -676,16 +676,17 @@ describe("threads", () => {
     expect(resumed.mcpCapability).toMatchObject({ level: "best-effort", delivered: true });
   });
 
-  it("surfaces the runtime's refusal when a provider has no MCP surface", async () => {
+  it("surfaces the runtime's refusal when a provider cannot take a server", async () => {
     const runtime = await startRuntime({ mcpServers: true });
     const client = await connect(runtime);
-    // Pi is refused by the runtime before a session row is written, so the
-    // rejection must reach the caller rather than becoming a silent no-tool chat.
+    // Pi has no SSE client, so the runtime refuses the server before a session
+    // row is written; the rejection must reach the caller rather than becoming
+    // a silent no-tool chat.
     await expect(
       client.threads.open("pi-mcp", {
         provider: "pi",
         model: "m",
-        mcpServers: { docs: { type: "stdio", command: "node" } },
+        mcpServers: { docs: { type: "sse", url: "https://example.com/sse" } },
       }),
     ).rejects.toMatchObject({ code: "rpc_error" });
     expect(runtime.sessions.size).toBe(0);

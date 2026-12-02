@@ -1,7 +1,15 @@
+import {
+  AGENT_CHAT_ACP_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES,
+  AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
+} from "../../../shared/types";
 import type {
   AgentChatCreateArgs,
   AgentChatFileRef,
   AgentChatSendArgs,
+  AgentChatSentByMetadata,
   AgentChatUpdateSessionArgs,
   ChatLaunchArgs,
   ChatLaunchChatArgs,
@@ -12,7 +20,9 @@ import type {
 } from "../../../shared/types";
 import { chatLaunchKindOf, normalizeChatLaunchPriorStages } from "../../../shared/chatLaunch";
 import { normalizeChatContextAttachments } from "../../../shared/chatContextAttachments";
+import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
 import { normalizeHarnessPreset } from "../../../shared/harnessPresets";
+import { normalizeLaneCreator } from "../../../shared/laneCreator";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
 import { parseLaneLinearIssueValue } from "../../../shared/laneLinearIssue";
@@ -43,6 +53,11 @@ function asTrimmedString(value: unknown): string | null {
 
 function asOptionalBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
+}
+
+/** `value` when it is one of `values`; anything else is left out. */
+function oneOf<T extends string>(value: unknown, values: readonly T[]): T | undefined {
+  return typeof value === "string" && (values as readonly string[]).includes(value) ? value as T : undefined;
 }
 
 function requireString(value: unknown, message: string): string {
@@ -99,7 +114,12 @@ export function parseCursorConfigValues(
   );
 }
 
-/** Every `chat.create` field except the lane (which a new-lane launch assigns itself). */
+/**
+ * The `chat.create` fields except the lane (which a new-lane launch assigns
+ * itself) and `title`. Only `parseChatLaunchChat` reads `title`: this parser
+ * also serves the plain `chat.create` call that the web client, the phone and
+ * lane-share guests use, and those do not name chats.
+ */
 export function parseAgentChatCreateFields(value: Record<string, unknown>): Omit<AgentChatCreateArgs, "laneId"> {
   const parsed: Omit<AgentChatCreateArgs, "laneId"> = {
     provider: (asTrimmedString(value.provider) ?? "codex") as AgentChatCreateArgs["provider"],
@@ -140,6 +160,30 @@ export function parseAgentChatCreateFields(value: Record<string, unknown>): Omit
   if ("piSessionId" in value) parsed.piSessionId = value.piSessionId == null ? null : asTrimmedString(value.piSessionId) ?? null;
   if ("piSessionFile" in value) parsed.piSessionFile = value.piSessionFile == null ? null : asTrimmedString(value.piSessionFile) ?? null;
   if ("droidPermissionMode" in value) parsed.droidPermissionMode = value.droidPermissionMode == null ? undefined : (asTrimmedString(value.droidPermissionMode) ?? undefined) as AgentChatCreateArgs["droidPermissionMode"];
+  // Each provider's own mode and tiers, so a launch (the cloud computer's, a
+  // phone's start through sync) gets what the person picked, not only the
+  // generic word. A value outside the provider's list is left out; the chat
+  // then reads its mode from the generic word as before. Only values are
+  // checked here: `createSession` decides when a provider's own mode and the
+  // word disagree (plan wins, `sessionPermissionControls.ts`) and applies the
+  // agent's permission ceiling to all of them, on every create path.
+  const musePermissionMode = oneOf(value.musePermissionMode, AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
+  if (musePermissionMode) parsed.musePermissionMode = musePermissionMode;
+  const copilotPermissionMode = oneOf(value.copilotPermissionMode, AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES);
+  if (copilotPermissionMode) parsed.copilotPermissionMode = copilotPermissionMode;
+  const copilotContextTier = oneOf(value.copilotContextTier, AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES);
+  if (copilotContextTier) parsed.copilotContextTier = copilotContextTier;
+  if (value.copilotAutoTier === null) parsed.copilotAutoTier = null;
+  else {
+    // Saved and older clients' tiers (`balance`, `efficiency`, the runtime's
+    // `hydrafusion` names) normalize to DAEX's own (`copilotAutoTier.ts`).
+    const copilotAutoTier = normalizeCopilotAutoTier(value.copilotAutoTier);
+    if (copilotAutoTier) parsed.copilotAutoTier = copilotAutoTier;
+  }
+  const acpPermissionMode = oneOf(value.acpPermissionMode, AGENT_CHAT_ACP_PERMISSION_MODE_VALUES);
+  if (acpPermissionMode) parsed.acpPermissionMode = acpPermissionMode;
+  const devinPermissionMode = oneOf(value.devinPermissionMode, AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES);
+  if (devinPermissionMode) parsed.devinPermissionMode = devinPermissionMode;
   if ("cursorModeId" in value) parsed.cursorModeId = value.cursorModeId == null ? null : asTrimmedString(value.cursorModeId) ?? null;
   if ("cursorConfigValues" in value) parsed.cursorConfigValues = parseCursorConfigValues(value.cursorConfigValues);
   if ("requestedCwd" in value) parsed.requestedCwd = value.requestedCwd == null ? undefined : requireString(value.requestedCwd, "chat.create requires a non-empty requestedCwd when provided.");
@@ -225,9 +269,13 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
   const create: ChatLaunchChatArgs["create"] = {
     ...parseAgentChatCreateFields(rawCreate),
     ...(asTrimmedString(rawCreate.credentialId) ? { credentialId: asTrimmedString(rawCreate.credentialId)! } : {}),
+    // A title the caller chose for the chat (`daex chat launch --title`); the
+    // chat keeps it instead of an AI title. The launch's own `title` is only its label.
+    ...(asTrimmedString(rawCreate.title) ? { title: asTrimmedString(rawCreate.title)! } : {}),
   };
   const runtime = rawMessage.runtime === "local" || rawMessage.runtime === "cloud" ? rawMessage.runtime : null;
   const remoteMcp = parseRemoteMcpTurnLabel(rawMessage.metadata);
+  const sentBy = parseSentByMetadata(rawMessage.metadata);
   // Validated here, not only at send: the launch shows them to every client
   // while the lane is set up, and a malformed issue would break that bubble.
   const contextAttachments = normalizeChatContextAttachments(rawMessage.contextAttachments);
@@ -236,20 +284,29 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
     ...parseAgentChatMessageFields(rawMessage),
     ...(contextAttachments.length ? { contextAttachments } : {}),
     ...(runtime ? { runtime } : {}),
-    ...(remoteMcp ? { metadata: { remoteMcp } } : {}),
+    ...(remoteMcp || sentBy ? { metadata: { ...(remoteMcp ? { remoteMcp } : {}), ...(sentBy ? { sentBy } : {}) } } : {}),
   };
   return { create, message };
 }
 
 /**
- * The one piece of opening-message metadata a launch keeps: which ADE MCP app
- * sent it, so the chat can show "via <app>". Every other key stays the host's.
+ * The opening-message metadata a launch keeps. Both are claims that only lower
+ * trust (the message stops counting as the person's own), so the caller may
+ * set them: which DAEX MCP app sent it, so the chat can show "via <app>"
+ * (`remoteMcp`), and the chat that sent it for the person, today the CTO
+ * (`sentBy`). Every other key stays the host's.
  */
 function parseRemoteMcpTurnLabel(value: unknown): { connectionId: string; label: string } | null {
   if (!isRecord(value) || !isRecord(value.remoteMcp)) return null;
   const connectionId = asTrimmedString(value.remoteMcp.connectionId);
   const label = asTrimmedString(value.remoteMcp.label);
   return connectionId && label ? { connectionId, label: label.slice(0, 80) } : null;
+}
+
+function parseSentByMetadata(value: unknown): AgentChatSentByMetadata | null {
+  if (!isRecord(value) || !isRecord(value.sentBy) || value.sentBy.kind !== "cto") return null;
+  const sessionId = asTrimmedString(value.sentBy.sessionId);
+  return { kind: "cto", ...(sessionId ? { sessionId: sessionId.slice(0, 200) } : {}) };
 }
 
 /**
@@ -315,10 +372,14 @@ export function parseChatLaunchArgs(value: unknown): ChatLaunchArgs {
   // the desktop's to act on, so a brain never parses one.
   const priorStages = normalizeChatLaunchPriorStages(record.priorStages);
   const setupStartedAt = asTrimmedString(record.setupStartedAt);
+  // Set by the runtime that took the call (`callerLaneCreator`), or the sync
+  // host for a paired device; checked again as untrusted input.
+  const createdBy = normalizeLaneCreator(record.createdBy);
   return {
     kind,
     mode: record.mode === "background" ? "background" : "foreground",
     launchId,
+    ...(createdBy ? { createdBy } : {}),
     ...(asTrimmedString(record.laneId) ? { laneId: asTrimmedString(record.laneId) } : {}),
     ...(asTrimmedString(record.laneName) ? { laneName: asTrimmedString(record.laneName) } : {}),
     prompt: typeof record.prompt === "string" ? record.prompt : "",

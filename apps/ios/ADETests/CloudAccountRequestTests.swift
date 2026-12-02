@@ -250,17 +250,26 @@ extension CloudAccountRequestTests {
 extension CloudAccountRequestTests {
   /// The setup card of a launch that ended: a cancel is the person's choice,
   /// never a failed step, and nothing still runs. A failure shows on its step.
+  /// The computer's boot reports `sign_in`; an `agent` stage comes from its
+  /// brain, which has the launch, so the sign-in is behind it (as desktop).
   func testSetupStepsOfAnEndedLaunch() throws {
+    let booted = #"{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"}"#
     let cases: [(name: String, state: String, stages: String, expected: CloudSetupStepStates)] = [
       ("cancelled in the sign-in step: no failed step, no running step", "cancelled",
-       #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"},{"id":"agent","status":"pending"}]"#,
+       #"[\#(booted),{"id":"sign_in","status":"running"}]"#,
        CloudSetupStepStates(computer: .done, repo: .done, signIn: .todo, send: .todo)),
+      ("cancelled once the computer's brain had it: the sign-in is done, nothing failed", "cancelled",
+       #"[\#(booted),{"id":"agent","status":"pending"}]"#,
+       CloudSetupStepStates(computer: .done, repo: .done, signIn: .done, send: .todo)),
       ("cancelled while cloning: the clone reads as not done", "cancelled",
        #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"running"}]"#,
        CloudSetupStepStates(computer: .done, repo: .todo, signIn: .todo, send: .todo)),
       ("failed in the sign-in step: the sign-in failed", "failed",
-       #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"},{"id":"agent","status":"pending"}]"#,
+       #"[\#(booted),{"id":"sign_in","status":"failed"}]"#,
        CloudSetupStepStates(computer: .done, repo: .done, signIn: .failed, send: .todo)),
+      ("failed once the computer's brain had it: the send failed, never the sign-in", "failed",
+       #"[\#(booted),{"id":"agent","status":"pending"}]"#,
+       CloudSetupStepStates(computer: .done, repo: .done, signIn: .done, send: .failed)),
     ]
     for c in cases {
       let json = #"{"launchId":"launch-1","state":"\#(c.state)","stages":\#(c.stages)}"#
@@ -528,9 +537,9 @@ extension CloudAccountRequestTests {
     defer { CloudAccountStubProtocol.reset() }
 
     let kept = "Cancelled. Someone used its computer, so DAEX kept it. Your computer is still there with your work."
-    let cases: [(name: String, confirm: Bool, answer: String, query: [URLQueryItem]?, keptId: String?)] = [
-      ("no confirm: the server keeps a used computer", false, #"{"launchId":"l-1","state":"cancelled","keptComputerId":"inst-9","error":"\#(kept)"}"#, nil, "inst-9"),
-      ("the person's yes: the computer goes", true, #"{"launchId":"l-1","state":"cancelled","keptComputerId":null,"error":null}"#, [URLQueryItem(name: "deleteComputer", value: "1")], nil),
+    let cases: [(name: String, confirm: Bool, answer: String, keptId: String?)] = [
+      ("no confirm: the server keeps a used computer", false, #"{"launchId":"l-1","state":"cancelled","keptComputerId":"inst-9","error":"\#(kept)"}"#, "inst-9"),
+      ("the person's yes: the computer goes", true, #"{"launchId":"l-1","state":"cancelled","keptComputerId":null,"error":null}"#, nil),
     ]
     for c in cases {
       CloudAccountStubProtocol.reset()
@@ -538,7 +547,9 @@ extension CloudAccountRequestTests {
       let record = try await client.cancelLaunch("l-1", deleteComputer: c.confirm)
       let request = try XCTUnwrap(CloudAccountStubProtocol.deleteRequest, c.name)
       XCTAssertEqual(request.url?.path, "/cloud/launches/l-1", c.name)
-      XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems, c.query, c.name)
+      // The confirm is the request's `deleteComputer`: there only with the person's yes (other items may ride along).
+      let items = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+      XCTAssertEqual(items.filter { $0.name == "deleteComputer" }.map(\.value), c.confirm ? ["1"] : [], c.name)
       XCTAssertEqual(record.keptComputerId, c.keptId, c.name)
     }
   }

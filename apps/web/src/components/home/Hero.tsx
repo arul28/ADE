@@ -1,8 +1,9 @@
 import { useRef } from "react";
 import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
 import { Link } from "react-router-dom";
-import { ArrowRight, ArrowUpRight, BookOpen, Github, Smartphone, Terminal } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookOpen, Download, Github, Smartphone, Terminal } from "lucide-react";
 import { LINKS } from "../../lib/links";
+import { CLOUD_SIGNUP_ENTRY } from "../../lib/signupSource";
 import { MAC_INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND } from "../../lib/installTargets";
 import {
   MARKETING_CTA_LABELS,
@@ -13,7 +14,7 @@ import { CopyButton } from "../CopyButton";
 import { cn } from "../../lib/cn";
 import { useInstallDialog } from "../install/InstallDialogProvider";
 import { AppleMark, WindowsMark } from "./marks";
-import { guessPlatform } from "./SiteNav";
+import { guessPhone, guessPlatform } from "./SiteNav";
 import { LiveDemo } from "./LiveDemo";
 import { CloudMark } from "../cloud/CloudMark";
 import { CloudBank, HeroSky } from "../cloud/HeroSky";
@@ -21,6 +22,12 @@ import { BRAND } from "../../../../desktop/src/shared/brand";
 
 const secondaryButton =
   "inline-flex h-11 items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 text-[14px] font-medium text-white/85 transition-all hover:-translate-y-px hover:border-white/35 hover:bg-white/[0.08] hover:text-white";
+
+const primaryButton =
+  "focus-ring inline-flex min-h-[52px] max-w-full items-center justify-center gap-2.5 rounded-full bg-white px-7 py-3 text-center text-[16px] font-semibold leading-[1.25] text-black shadow-[0_10px_48px_rgba(167,139,250,0.45)] transition-all hover:-translate-y-px hover:bg-white/90 sm:px-8 sm:text-[17px]";
+
+/** The web app, signed out: its sign-in card makes the account, and the free plan's cloud computer comes with it. */
+const CLOUD_SIGNUP_HREF = `${LINKS.webClient}/?daex_entry=${CLOUD_SIGNUP_ENTRY}`;
 
 const quietLink =
   "inline-flex items-center gap-1 text-white/55 underline decoration-white/15 underline-offset-4 transition-colors hover:text-white";
@@ -84,25 +91,56 @@ export function Hero() {
 }
 
 /**
- * The download buttons, the install command, and the quiet links under them.
- * `compact` (the hero): no install command, so the app shows above the fold.
+ * The primary button (a free cloud computer, through sign-up in the web app,
+ * which works on a phone too), the download buttons under it, the install
+ * command, and the quiet links under them. `compact` (the hero): no install
+ * command, so the app shows above the fold. A phone gets one Download button
+ * that opens the phone dialog instead of the computer installers.
  */
 export function InstallBlock({ position, animated, compact }: { position: string; animated?: boolean; compact?: boolean }) {
-  const { openInstall } = useInstallDialog();
+  const { openInstall, openPhone } = useInstallDialog();
   const windows = guessPlatform() === "windows";
+  const phone = guessPhone();
   const installCommand = windows ? WINDOWS_INSTALL_COMMAND : MAC_INSTALL_COMMAND;
   return (
     <>
         <div
-          className={cn(animated && "ade-rise", compact ? "mt-6" : "mt-8", "flex flex-wrap items-center justify-center gap-3")}
-          style={animated ? { animationDelay: "180ms" } : undefined}
+          className={cn(animated && "ade-rise", compact ? "mt-6" : "mt-8", "flex justify-center")}
+          style={animated ? { animationDelay: "160ms" } : undefined}
         >
+          <a
+            href={CLOUD_SIGNUP_HREF}
+            data-ade-analytics-cta={MARKETING_CTA_LABELS.CLOUD_SIGNUP}
+            data-ade-analytics-position={position}
+            className={primaryButton}
+          >
+            <CloudMark className="h-[18px] shrink-0" />
+            Get a free cloud computer for your agents
+            <ArrowRight className="h-4 w-4 shrink-0" strokeWidth={2.4} />
+          </a>
+        </div>
+        <div
+          className={cn(animated && "ade-rise", "mt-3 flex flex-wrap items-center justify-center gap-3")}
+          style={animated ? { animationDelay: "200ms" } : undefined}
+        >
+          {phone ? (
+            <button
+              type="button"
+              onClick={() => openPhone(phone)}
+              data-ade-analytics-cta={phone === "ios" ? MARKETING_CTA_LABELS.DOWNLOAD_ON_IPHONE : MARKETING_CTA_LABELS.DOWNLOAD_ON_ANDROID}
+              data-ade-analytics-position={position}
+              className={secondaryButton}
+            >
+              <Download className="h-4 w-4" /> Download
+            </button>
+          ) : (
+          <>
           <button
             type="button"
             onClick={() => openInstall("mac")}
             data-ade-analytics-cta={MARKETING_CTA_LABELS.DOWNLOAD_MAC}
             data-ade-analytics-position={position}
-            className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-[14px] font-medium text-black shadow-[0_8px_40px_rgba(167,139,250,0.35)] transition-all hover:-translate-y-px hover:bg-white/90"
+            className={secondaryButton}
           >
             <AppleMark className="h-4 w-4" /> Download for Mac
           </button>
@@ -127,6 +165,8 @@ export function InstallBlock({ position, animated, compact }: { position: string
           >
             <Smartphone className="h-4 w-4" /> iPhone
           </a>
+          </>
+          )}
         </div>
 
         {!compact && <div

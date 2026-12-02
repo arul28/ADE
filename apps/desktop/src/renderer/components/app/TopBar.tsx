@@ -43,8 +43,12 @@ import { subscribeCopyJobReady } from "../projects/projectCopyJobs";
 import { useProjectCopiesMenu } from "../projects/useProjectCopiesMenu";
 import { ProjectIconDialog, type ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
 import {
+  forgetRemoteProjectIcon,
+  getLastKnownRemoteIcon,
   getProjectIconFromCache,
   publishProjectIcon,
+  rememberRemoteProjectIcon,
+  resolveRemoteTabIconDataUrl,
   setProjectIconCache,
   subscribeProjectIcon,
 } from "../../lib/projectIconCache";
@@ -128,7 +132,6 @@ import type {
   RemoteRuntimeConnectionState,
   RemoteRuntimeTarget,
   SyncRoleSnapshot,
-  AppResourceUsageSnapshot,
 } from "../../../shared/types";
 import { AutoUpdateControl } from "./AutoUpdateControl";
 import { AccountBalanceIndicator } from "./AccountBalanceIndicator";
@@ -150,9 +153,12 @@ import { HeaderUsageControl } from "../usage/HeaderUsageControl";
 import { useUsageHeaderPreferences } from "../usage/usageHeaderPreferences";
 import { GlobalVoiceCaptureIndicator } from "../voice/GlobalVoiceCaptureIndicator";
 import { CloudIphoneTopBarButton } from "./CloudIphoneTopBarButton";
-import { appResourcePressureLevel, getAppResourceUsageCoalesced, resourcePressureDescription, type ResourcePressureLevel } from "../../lib/resourcePressure";
+import { useAppResourcePressureSampling } from "../../lib/resourcePressure";
+import { ResponsivenessIndicator } from "./ResponsivenessIndicator";
 import { ShellNavTab } from "./ShellNavTab";
 import { StoragePressureIndicator } from "./StoragePressureIndicator";
+import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
+import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
@@ -164,7 +170,9 @@ import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useProjectTabStripOverflow } from "./useProjectTabStripOverflow";
 import { AdeWordmark } from "../ui/AdeWordmark";
-import { machineLabelForMachine } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudComputer, machineLabelForMachine, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
+import { connectedPersonRemoteCount } from "../../state/laneMachineRouting";
+import { ADE_CLOUD_MACHINE_ID, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { BRAND } from "../../../shared/brand";
 
 /** What the window shows in front: the binding, and whether Home covers it. */
@@ -202,15 +210,8 @@ function adeCloudProjectForCopy(tabId: string, displayName: string, copy: Remote
 
 const RECENT_PROJECTS_CACHE_TTL_MS = 2_500;
 const PHONE_SYNC_STARTUP_DELAY_MS = 5_000;
-const RESOURCE_PRESSURE_SAMPLE_MS = 2_000;
 /** How long a connected computer's list must lack an open tab's copy before the tab moves off it. */
 const COPY_REMOVED_SETTLE_MS = 3_000;
-// While the indicator is hidden, a sample only decides whether to show it.
-// Each one reads every Electron process's metrics and the running sessions in
-// Electron main, and main reuses a calm `ps` of the brain and terminals for
-// 30 s anyway, so a calm app checks at that same period and speeds up once
-// there is load to track. Focus and showing the window still sample at once.
-const RESOURCE_PRESSURE_CALM_SAMPLE_MS = 30_000;
 let recentProjectsCache:
   | { rows: RecentProjectSummary[]; fetchedAtMs: number }
   | null = null;
@@ -332,189 +333,6 @@ function useHeaderStatusCompactLayout(): boolean {
   }, []);
 
   return compact;
-}
-
-/**
- * Samples in a row below the shown level before the indicator steps down. A
- * load near a threshold crossed it on most samples, and each step repainted
- * the chip and the blurred top bar behind it. A rise still shows at once.
- */
-const RESOURCE_PRESSURE_STEP_DOWN_SAMPLES = 3;
-
-/** The sample the indicator draws, and the level it shows for it. */
-type ResourcePressureSample = {
-  usage: AppResourceUsageSnapshot | null;
-  level: ResourcePressureLevel;
-};
-
-const NO_RESOURCE_PRESSURE_SAMPLE: ResourcePressureSample = { usage: null, level: 0 };
-
-/** Everything `ResourcePressureIndicator` draws from a sample; null when it is hidden. */
-function resourcePressureView({ usage, level }: ResourcePressureSample) {
-  if (level === 0) return null;
-  return {
-    level,
-    description: resourcePressureDescription(usage),
-    attributes: {
-      "data-ade-resource-pressure-level": level,
-      "data-ade-resource-pressure-active-ptys": usage?.activePtyCount ?? 0,
-      "data-ade-resource-pressure-pty-processes": usage?.ptyProcessCount ?? 0,
-      "data-ade-resource-pressure-pty-cpu": usage?.ptyCpuPercent ?? "",
-      "data-ade-resource-pressure-pty-memory-mb": usage?.ptyMemoryMB ?? "",
-      "data-ade-resource-pressure-sample-status": usage?.processSample?.status ?? "",
-    },
-  };
-}
-
-/**
- * What a new sample must change before the chip draws it. While the person
- * reads the tooltip (`detailed`), that is every figure. Otherwise it is the
- * level, the counts and the sample status: the CPU and memory figures change
- * on every sample and are shown only in the tooltip, so they wait until the
- * pointer or the focus comes to the chip.
- */
-function resourcePressureIndicatorKey(sample: ResourcePressureSample, detailed: boolean): string {
-  if (detailed) return JSON.stringify(resourcePressureView(sample));
-  if (sample.level === 0) return "hidden";
-  return JSON.stringify([
-    sample.level,
-    sample.usage?.activePtyCount ?? 0,
-    sample.usage?.ptyProcessCount ?? 0,
-    sample.usage?.processSample?.status ?? "",
-  ]);
-}
-
-function useResourcePressureSample(enabled: boolean, detailed: boolean): ResourcePressureSample {
-  const [sample, setSample] = useState<ResourcePressureSample>(NO_RESOURCE_PRESSURE_SAMPLE);
-  const latestRef = useRef<ResourcePressureSample>(NO_RESOURCE_PRESSURE_SAMPLE);
-  const detailedRef = useRef(detailed);
-  detailedRef.current = detailed;
-
-  // The pointer or the focus came to the chip: show the newest figures.
-  useEffect(() => {
-    if (!detailed) return;
-    const latest = latestRef.current;
-    setSample((previous) => (
-      resourcePressureIndicatorKey(previous, true) === resourcePressureIndicatorKey(latest, true) ? previous : latest
-    ));
-  }, [detailed]);
-
-  useEffect(() => {
-    if (!enabled) {
-      latestRef.current = NO_RESOURCE_PRESSURE_SAMPLE;
-      setSample(NO_RESOURCE_PRESSURE_SAMPLE);
-      return;
-    }
-
-    let cancelled = false;
-    let requestVersion = 0;
-    let timer: number | undefined;
-    let shownLevel: ResourcePressureLevel = 0;
-    let samplesBelowShown = 0;
-    // A hidden window schedules nothing; showing or focusing it samples again.
-    const refresh = () => {
-      window.clearTimeout(timer);
-      if (cancelled || document.visibilityState !== "visible") return;
-      const version = ++requestVersion;
-      void getAppResourceUsageCoalesced()
-        .then((snapshot) => {
-          if (cancelled || version !== requestVersion) return;
-          const sampledLevel = appResourcePressureLevel(snapshot);
-          if (sampledLevel >= shownLevel) {
-            shownLevel = sampledLevel;
-            samplesBelowShown = 0;
-          } else if (++samplesBelowShown >= RESOURCE_PRESSURE_STEP_DOWN_SAMPLES) {
-            shownLevel = sampledLevel;
-            samplesBelowShown = 0;
-          }
-          const next: ResourcePressureSample = { usage: snapshot, level: shownLevel };
-          latestRef.current = next;
-          // Every sample is a new object with fresh CPU numbers. Keep the old
-          // one unless the indicator would draw something different.
-          const detailedNow = detailedRef.current;
-          setSample((previous) => (
-            resourcePressureIndicatorKey(previous, detailedNow) === resourcePressureIndicatorKey(next, detailedNow)
-              ? previous
-              : next
-          ));
-          // A shown chip samples fast, also while a step down is pending.
-          timer = window.setTimeout(
-            refresh,
-            shownLevel > 0 ? RESOURCE_PRESSURE_SAMPLE_MS : RESOURCE_PRESSURE_CALM_SAMPLE_MS,
-          );
-        });
-    };
-
-    refresh();
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") refresh();
-    };
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
-  }, [enabled]);
-
-  return sample;
-}
-
-/**
- * Samples on its own: under load its numbers change every sample, and only
- * this chip needs to redraw for that, not the whole top bar. At rest it
- * writes to the page only when its level or its counts change.
- */
-function ResourcePressureIndicator({ enabled }: { enabled: boolean }) {
-  const [pointerOver, setPointerOver] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const sample = useResourcePressureSample(enabled, pointerOver || focused);
-  const view = resourcePressureView(sample);
-  if (!view) return null;
-  const { level, description } = view;
-  const color =
-    level >= 4 ? "#F87171" : level === 3 ? "#FB7185" : level === 2 ? "#FB923C" : "#FBBF24";
-  return (
-    <SmartTooltip
-      forceEnabled
-      side="bottom"
-      content={{
-        label: `${BRAND.NAME} is under load`,
-        description,
-      }}
-      wrapperStyle={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-    >
-      <button
-        type="button"
-        role="status"
-        aria-label={`${BRAND.NAME} resource pressure level ${level}`}
-        title={description}
-        {...view.attributes}
-        className={cn(
-          "ade-shell-control inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-md",
-          "border transition-[background-color,color,border-color,box-shadow] duration-150",
-        )}
-        style={{
-          color,
-          borderColor: `${color}80`,
-          background: `${color}1f`,
-          boxShadow: `0 0 0 1px ${color}22, 0 0 16px -10px ${color}`,
-          outline: "none",
-        }}
-        onPointerEnter={() => setPointerOver(true)}
-        onPointerLeave={() => setPointerOver(false)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onClick={() => {
-          window.location.hash = `#${settingsRouteFor("storage.diagnostics")}`;
-        }}
-      >
-        <WarningCircle size={14} weight="fill" />
-      </button>
-    </SmartTooltip>
-  );
 }
 
 const HEADER_STATUS_MENU_ROW_CLASS =
@@ -922,6 +740,13 @@ export function TopBar({
   const standaloneSettingsOpen = useAppStore((s) => s.standaloneSettingsOpen);
   const setStandaloneSettingsOpen = useAppStore((s) => s.setStandaloneSettingsOpen);
   const isSettingsTabOpen = settingsRouteActive && !hasProject && standaloneSettingsOpen;
+  const trailingControlsRef = useRef<HTMLDivElement>(null);
+  const openSettings = (path: string) => {
+    // The new-tab state holds the welcome page in front of the route.
+    cancelNewTab();
+    if (!hasProject) setStandaloneSettingsOpen(true);
+    onNavigate?.(path);
+  };
   const personalChatsTabOpen = useAppStore((s) => s.personalChatsTabOpen);
   const closePersonalChatsTab = useAppStore((s) => s.closePersonalChatsTab);
   const browserTabOpen = useAppStore((s) => s.browserTabOpen);
@@ -1027,6 +852,7 @@ export function TopBar({
     isNewTabOpen !== true &&
     Boolean(project?.rootPath) &&
     !remoteBinding;
+  useAppResourcePressureSampling(!webMode && workspaceProjectOpen);
   // The sidebar toggle only shows while a project surface is on screen: not on
   // the welcome page, a new tab, Chats, or the account page.
   const projectSurfaceVisible =
@@ -1062,8 +888,33 @@ export function TopBar({
     Boolean(project?.rootPath) &&
     hasGitHubRemote === false &&
     hasOrigin === false;
-  const connectedRemoteCount = remoteSnapshot?.connectedCount ?? 0;
-  const remoteStatusCount = Math.max(connectedRemoteCount, openRemoteProjectTabs.length);
+  // Other computers online, as a person counts them: every DAEX Cloud computer
+  // is part of the one DAEX Cloud, so any number of awake cloud lanes count once.
+  const cloudIndex = useAdeCloudLaneComputers();
+  const connectedRemoteCount = useMemo(
+    () => connectedPersonRemoteCount(remoteSnapshot?.connections, cloudIndex),
+    [cloudIndex, remoteSnapshot],
+  );
+  const openRemoteMachineCount = useMemo(() => {
+    const pairedKeyByTargetId = new Map(
+      (remoteSnapshot?.connections ?? []).map((connection) => [
+        connection.target.id,
+        connection.target.pairedMachine?.machineKey ?? null,
+      ]),
+    );
+    const machines = new Set<string>();
+    for (const tab of openRemoteProjectTabs) {
+      const cloud = isAdeCloudBinding(tab)
+        || isAdeCloudComputer({
+          hostname: tab.hostname ?? null,
+          machineKey: pairedKeyByTargetId.get(tab.targetId) ?? null,
+          targetId: tab.targetId,
+        }, cloudIndex);
+      machines.add(cloud ? ADE_CLOUD_MACHINE_ID : tab.targetId);
+    }
+    return machines.size;
+  }, [cloudIndex, openRemoteProjectTabs, remoteSnapshot]);
+  const remoteStatusCount = Math.max(connectedRemoteCount, openRemoteMachineCount);
   const remoteConnected = connectedRemoteCount > 0;
   const syncConnected = isSyncConnected(syncSnapshot);
   const webConnected = isWebSyncConnected(syncSnapshot);
@@ -1490,6 +1341,16 @@ export function TopBar({
   );
   const recordNameForRef = useRef(recordNameFor);
   recordNameForRef.current = recordNameFor;
+  /** The account's shared custom icon for the group's repository, if any. */
+  const recordIconFor = useCallback(
+    (group: ProjectTabGroup): string | null => {
+      const scope = projectRecordScope(group.origin ?? null);
+      return scope ? recordNames.iconsByScope.get(scope) ?? null : null;
+    },
+    [recordNames],
+  );
+  const recordIconForRef = useRef(recordIconFor);
+  recordIconForRef.current = recordIconFor;
 
   // The window title names the project in front by the name its tab shows
   // (the main process titles it by the folder when the project opens).
@@ -1986,7 +1847,10 @@ export function TopBar({
       displayName: recordNameForRef.current(group) ?? tab.displayName,
       // A copy with no stamped origin still names its repository: the group has it.
       gitOriginUrl: stampedOrigin ?? `https://${group.origin}`,
-      iconDataUrl: tab.iconDataUrl ?? null,
+      // The fallback tab keeps the logo the tab showed while its machine is offline.
+      iconDataUrl: tab.iconDataUrl
+        ?? recordIconForRef.current(group)
+        ?? getLastKnownRemoteIcon([projectRecordScope(group.origin ?? null), tab.key]),
     };
   }, []);
 
@@ -2387,6 +2251,38 @@ export function TopBar({
     for (const binding of knownRemoteProjectTabs) byKey.set(binding.key, binding.iconDataUrl ?? null);
     return byKey;
   }, [knownRemoteProjectTabs]);
+  /** Copies a connected host listed just now: what it says about the icon is live. */
+  const liveRemoteBindingKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const connection of remoteSnapshot?.connections ?? []) {
+      if (connection.state !== "connected") continue;
+      for (const remoteProject of connection.projects ?? []) {
+        keys.add(remoteProjectBindingKey(connection.target.id, remoteProject.projectId));
+      }
+    }
+    return keys;
+  }, [remoteSnapshot]);
+  // Keep the last icon each connected host showed, so the tab keeps its logo
+  // while that machine is offline (also after a restart). A host that now
+  // shows no icon, with no custom icon on the account, clears it.
+  useEffect(() => {
+    const live = knownRemoteProjectTabs.filter((binding) => liveRemoteBindingKeys.has(binding.key));
+    const scopeOf = (binding: RemoteOpenProjectBinding) => projectRecordScope(binding.gitOriginUrl ?? null);
+    // A repository another live copy still shows an icon for keeps it.
+    const scopesWithIcon = new Set(live.flatMap((binding) => {
+      const scope = scopeOf(binding);
+      return binding.iconDataUrl && scope ? [scope] : [];
+    }));
+    for (const binding of live) {
+      const scope = scopeOf(binding);
+      if (binding.iconDataUrl) {
+        rememberRemoteProjectIcon([scope, binding.key], binding.iconDataUrl);
+      } else {
+        const keepScope = !scope || scopesWithIcon.has(scope) || recordNames.iconsByScope.has(scope);
+        forgetRemoteProjectIcon(keepScope ? [binding.key] : [scope, binding.key]);
+      }
+    }
+  }, [knownRemoteProjectTabs, liveRemoteBindingKeys, recordNames]);
 
   const cloneTargetForGroup = useCallback(
     (group: ProjectTabGroup): CloneLocallyTarget | null => {
@@ -3078,9 +2974,14 @@ export function TopBar({
                         isCurrent={isCurrentRemote}
                         animate={false}
                         disabled={false}
-                        iconDataUrlOverride={
-                          hostIconByKey.get(remoteTab.key) ?? remoteTab.iconDataUrl ?? null
-                        }
+                        iconDataUrlOverride={resolveRemoteTabIconDataUrl({
+                          liveHostIcon: hostIconByKey.get(remoteTab.key),
+                          hostConnected: liveRemoteBindingKeys.has(remoteTab.key),
+                          tabIcon: remoteTab.iconDataUrl,
+                          recordIcon: recordIconFor(group),
+                          recordCleared: recordNames.clearedIcons.has(projectRecordScope(group.origin ?? null) ?? ""),
+                          cacheKeys: [projectRecordScope(group.origin ?? null), remoteTab.key],
+                        })}
                       />
                       <span className="min-w-0 flex-1 truncate text-center text-[12px]">
                         {recordNameFor(group) ?? remoteTab.displayName}
@@ -3524,11 +3425,24 @@ export function TopBar({
           simply overflow that padding at narrow widths and slide back under
           them, so it clips instead. Feedback, help, and zoom live in the
           settings sidebar. */}
-      <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+      <div ref={trailingControlsRef} tabIndex={-1} className="flex min-w-0 items-center gap-2 overflow-hidden">
         {!webMode ? <AutoUpdateControl /> : null}
         {!webMode ? <AccountBalanceIndicator /> : null}
-        <ResourcePressureIndicator enabled={workspaceProjectOpen} />
+        {!webMode ? (
+          <ResponsivenessIndicator
+            onOpenServiceStatus={() => openSettings(settingsRouteFor("storage.diagnostics"))}
+            focusFallback={trailingControlsRef}
+          />
+        ) : null}
         <StoragePressureIndicator enabled={workspaceProjectOpen} />
+        <MachineStressHeaderButton
+          enabled={projectHydrated === true && showWelcome !== true}
+          webMode={webMode}
+          connections={remoteSnapshot?.connections ?? null}
+          activeMachineId={remoteBinding ? remoteBinding.targetId : THIS_MACHINE_ID}
+          onOpenServiceStatus={() => openSettings(settingsRouteFor("storage.diagnostics"))}
+          focusFallback={trailingControlsRef}
+        />
 
         {/* App-global voice capture — visible from any tab while recording. */}
         <GlobalVoiceCaptureIndicator />
@@ -3565,13 +3479,7 @@ export function TopBar({
               data-tour="project.settings"
               aria-label="Settings"
               style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              onClick={() => {
-                // Leave the new-tab state first: it is what holds the welcome
-                // page in front, so a bare navigate would leave Settings behind it.
-                cancelNewTab();
-                setStandaloneSettingsOpen(true);
-                onNavigate?.("/settings");
-              }}
+              onClick={() => openSettings("/settings")}
             >
               <GearSix size={14} weight="regular" />
             </button>

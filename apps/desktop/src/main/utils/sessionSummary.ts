@@ -110,12 +110,49 @@ function findFailureHint(lines: string[]): string | null {
   return null;
 }
 
+/**
+ * A vendor TUI's own footer or placeholder line, which a plain shell row
+ * running that CLI must not take as its preview either (`terminalPreview.ts`):
+ * Devin 3000.15's model-and-hint row, its empty-composer placeholder, its
+ * terminal warning, and OpenCode 2.4's key hints.
+ */
+export function isAgentCliFooterLine(raw: string): boolean {
+  const line = raw.trim();
+  if (/\b(?:Use \/help to see all available slash commands|Press alt\+m to switch between available models|Alt\+Enter for multiline prompts)$/i.test(line)) return true;
+  if (/^(?:[❭›>]\s*)?Ask Devin to build features, fix bugs, or work on your code$/u.test(line)) return true;
+  if (/^(?:▲\s*)?Unsupported terminal$/u.test(line) || /^Windows Console Host \(conhost\) has limited support\b/i.test(line)) return true;
+  if (/(?:^|\s)(?:tab|(?:ctrl|alt|shift)\+\S+)\s+agents\s+(?:ctrl|alt|shift)\+\S+\s+commands$/i.test(line)) return true;
+  return false;
+}
+
 export function isTerminalChromeLine(raw: string): boolean {
   const line = raw.trim();
   if (!line) return true;
-  if (/^[╭╮╯╰─│┌┐└┘├┤┬┴┼▌▐▛▜▘▝▄▀█▒░\s]+$/u.test(line)) return true;
+  if (/^[╭╮╯╰─━═│┃║┌┐└┘├┤┬┴┼┏┓┗┛┣┫╋╔╗╚╝╹╻╸╺▌▐▛▜▘▝▄▀█▒░\s]+$/u.test(line)) return true;
+  // A rule with a title in it ("──── Plan ────", "╭─ Tools ─╮").
+  if (/^(?:[╭┌┏╔├┣][─━═]+|[─━═]{2,})\s.{1,80}?\s(?:[─━═]+[╮┐┓╗┤┫]|[─━═]{2,})$/u.test(line)) return true;
+  if (isAgentCliFooterLine(line)) return true;
+  // OpenCode 2.4: the reply's footer ("Build · claude-sonnet-4 · 4.2s · 52.3
+  // tok/s") and its busy hint ("esc interrupt", "esc again to interrupt").
+  if (/\s·\s\d+(?:\.\d+)?\s*tok\/s\b/u.test(line)) return true;
+  if (/^\S+\s·\s\S+\s·\s(?:\d+h\s?)?(?:\d+m\s?)?\d+(?:\.\d+)?m?s\b/u.test(line)) return true;
+  if (/(?:^|\s)esc (?:again to )?interrupt$/i.test(line)) return true;
+  // A context-use footer on its own ("37.8K (19%)", with a cost after it).
+  if (/^\d+(?:\.\d+)?[KkMm]?\s*\(\d{1,3}%\)(?:\s+\S+)?$/u.test(line)) return true;
   if (/\bClaude Codev?\d/i.test(line) || /^Claude Code\b/i.test(line)) return true;
   if (/\b(?:for shortcuts|for agents|bypass permissions|auto mode on)\b/i.test(line)) return true;
+  // Claude Code 2.x TUI chrome: the spinner line (a glyph, a verb, an
+  // ellipsis: "✢ Gesticulating…"), the turn-time line ("✻ Sautéed for 12s"),
+  // the footer's mode, goal and effort hints, and its tips.
+  if (/^[✢✳✶✻✽✺*·]\s*\S+…/u.test(line)) return true;
+  if (/^[✢✳✶✻✽✺*·]\s*\S+ for (?:\d+[hm] )*\d+s\b/u.test(line)) return true;
+  if (/\besc to interrupt\b|\(shift\+tab\b|\/goal active\b|·\s*\/effort\b|\b(?:accept edits|plan mode) on\b/i.test(line)) return true;
+  // Any CLI's busy line and exit hint ("Typing · 8s (esc twice to interrupt)",
+  // "Press Ctrl+C again to exit"): a CLI child's stop report quoted both as
+  // the child's words (live pass 19).
+  if (/\besc(?: twice| again)? to (?:interrupt|cancel|stop)\b/i.test(line)) return true;
+  if (/^(?:press\s+)?ctrl\s*\+\s*[cd]\s+(?:again\s+)?to\s+(?:exit|quit)\b/i.test(line)) return true;
+  if (/^(?:⎿\s*)?Tip:/u.test(line)) return true;
   if (/^Resume this session with:/i.test(line)) return true;
   if (/^(?:claude\s+--resume|codex\s+resume|cursor-agent\s+--resume|droid\s+--resume|opencode\s+--(?:continue|session)|pi\s+--(?:continue|session))\b/i.test(line)) return true;
   if (/^\[?esc\]?\s+close\b/i.test(line)) return true;

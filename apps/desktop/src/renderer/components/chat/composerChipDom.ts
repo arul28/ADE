@@ -113,24 +113,109 @@ export function serializedComposerOffsetAt(
 }
 
 /**
- * Return the DOM point for an offset in the serialized draft text.
+ * The rich editor's caret space, which is NOT the serialized draft space above.
  *
- * The inverse of `serializedComposerOffsetAt`, for the one case that needs it:
- * the composer switches from the plain textarea to the rich editor and must put
- * the caret back where it was. A chip counts as its serialized text, and an
- * offset inside or at the end of a chip resolves to the point after the chip,
- * because the caret cannot stand inside a contentEditable="false" node.
+ * Text nodes count their raw length and each chip its whole token. A line break
+ * and a block's edge count one (the writer resolves them to the far side, where
+ * the next line starts), while a context card counts nothing (the caret can sit
+ * beside it, not inside it). Read with `composerCursorOffsetAt` and written with
+ * `composerPointAtCursorOffset`, so a caret always comes back to the same DOM
+ * point. `serializeComposerDom` is the other space: it collapses runs of spaces
+ * and counts a context card as a space, which is right for comparing draft text
+ * and wrong for a caret (a collapsed run would pull the offset short and land it
+ * inside the next word).
  */
-export function composerDomPointAtSerializedOffset(
+export function composerCursorOffsetAt(
+  root: HTMLElement,
+  container: Node,
+  offset: number,
+): number {
+  if (container !== root && !root.contains(container)) return composerCursorLength(root);
+  let total = 0;
+  let stopped = false;
+  const visit = (node: Node): void => {
+    if (stopped) return;
+    if (node === container) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        total += Math.min(offset, node.textContent?.length ?? 0);
+      } else {
+        Array.prototype.slice.call(node.childNodes, 0, offset).forEach(visit);
+      }
+      stopped = true;
+      return;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      total += node.textContent?.length ?? 0;
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    const chipText = node.dataset.composerChipText;
+    if (chipText != null) {
+      total += chipText.length;
+      return;
+    }
+    if (
+      node.dataset.iosContextId
+      || node.dataset.appControlContextId
+      || node.dataset.builtInBrowserContextId
+    ) return;
+    if (node.tagName === "BR") {
+      total += 1;
+      return;
+    }
+    node.childNodes.forEach(visit);
+    // The block's ending newline belongs to a caret that has passed the block,
+    // not to one still inside it (a partial clone used to add it too early and
+    // move the caret one character right).
+    if (!stopped && (node.tagName === "DIV" || node.tagName === "P")) total += 1;
+  };
+  if (container === root) {
+    Array.prototype.slice.call(root.childNodes, 0, offset).forEach(visit);
+  } else {
+    root.childNodes.forEach(visit);
+  }
+  return total;
+}
+
+/** The caret space's length for the whole editor (a selection outside it). */
+function composerCursorLength(node: Node): number {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent?.length ?? 0;
+  if (node instanceof HTMLElement) {
+    const chipText = node.dataset.composerChipText;
+    if (chipText != null) return chipText.length;
+    if (
+      node.dataset.iosContextId
+      || node.dataset.appControlContextId
+      || node.dataset.builtInBrowserContextId
+    ) return 0;
+    if (node.tagName === "BR") return 1;
+  }
+  let total = 0;
+  node.childNodes.forEach((child) => { total += composerCursorLength(child); });
+  if (node instanceof HTMLElement && (node.tagName === "DIV" || node.tagName === "P")) total += 1;
+  return total;
+}
+
+/**
+ * The DOM point for an offset in the caret space above; its inverse.
+ *
+ * A chip's start stays before it, and an offset inside the token (or at its end)
+ * goes after it, because the caret cannot stand inside a
+ * `contentEditable="false"` node. That rule is what keeps a caret typed after a
+ * pasted link on the link's chip side instead of jumping to its left edge. A
+ * line break or block edge at the offset resolves to the far side, so a caret at
+ * the start of the next line does not fall back to the previous line's end.
+ */
+export function composerPointAtCursorOffset(
   root: HTMLElement,
   offset: number,
 ): { node: Node; offset: number } {
   let remaining = Math.max(0, offset);
   let found: { node: Node; offset: number } | null = null;
 
-  const pointAfter = (node: Node): { node: Node; offset: number } => {
+  const pointAt = (node: Node, after: boolean): { node: Node; offset: number } => {
     const parent = node.parentNode ?? root;
-    return { node: parent, offset: Array.prototype.indexOf.call(parent.childNodes, node) + 1 };
+    return { node: parent, offset: Array.prototype.indexOf.call(parent.childNodes, node) + (after ? 1 : 0) };
   };
 
   const visit = (node: Node) => {
@@ -147,22 +232,54 @@ export function composerDomPointAtSerializedOffset(
     if (!(node instanceof HTMLElement)) return;
     const chipText = node.dataset.composerChipText;
     if (chipText != null) {
+      if (remaining === 0) {
+        found = pointAt(node, false);
+        return;
+      }
       if (remaining <= chipText.length) {
-        found = pointAfter(node);
+        found = pointAt(node, true);
         return;
       }
       remaining -= chipText.length;
       return;
     }
+    if (
+      node.dataset.iosContextId
+      || node.dataset.appControlContextId
+      || node.dataset.builtInBrowserContextId
+    ) {
+      if (remaining === 0) {
+        found = pointAt(node, false);
+        return;
+      }
+      return;
+    }
     if (node.tagName === "BR") {
       if (remaining === 0) {
-        found = { node: node.parentNode ?? root, offset: Array.prototype.indexOf.call((node.parentNode ?? root).childNodes, node) };
+        found = pointAt(node, false);
+        return;
+      }
+      if (remaining <= 1) {
+        found = pointAt(node, true);
         return;
       }
       remaining -= 1;
       return;
     }
     node.childNodes.forEach(visit);
+    // The block's newline is the boundary after it. A caret there belongs to the
+    // start of the next block's content when one follows, so an attachment
+    // inserted there joins that line instead of becoming a line of its own.
+    if (!found && (node.tagName === "DIV" || node.tagName === "P")) {
+      if (remaining <= 1) {
+        const next = node.nextSibling;
+        found = next instanceof HTMLElement && (next.tagName === "DIV" || next.tagName === "P")
+          ? { node: next, offset: 0 }
+          : pointAt(node, true);
+        return;
+      }
+      remaining -= 1;
+    }
   };
   root.childNodes.forEach(visit);
   return found ?? { node: root, offset: root.childNodes.length };

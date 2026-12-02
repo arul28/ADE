@@ -1,177 +1,126 @@
 ---
 title: "AI providers"
-description: "Connect coding agents with your own key or subscription, and reach 160+ more models through OpenCode — fully managed by DAEX."
+description: "Connect DAEX's 13 coding agents with the sign-ins and API keys you already have, reach 200+ model providers through OpenCode, or start on free models."
 icon: "brain"
 ---
 
-DAEX runs your chats, CTO tasks, and workers through **coding agents** you already know — Claude Code, Codex, Cursor, and Droid — plus **OpenCode**, a managed layer that opens up subscriptions, provider keys, and 160+ more models behind one roof. Connect at least one before starting agent work.
+DAEX runs **13 coding agents**: Claude Code, Codex, Cursor, Droid, OpenCode, Pi, Muse Code, Qwen Code, Kimi Code, Grok, GitHub Copilot, Devin and Antigravity. Through OpenCode it also reaches **200+ model providers** (OpenCode's models.dev catalog), local models, and free models that need no account at all.
 
-Settings → Providers is organized into two groups: the coding agents, and everything OpenCode unlocks.
+You do not install any agent. DAEX downloads its own tested copy of each one for the machine that runs it, the first time that machine needs it, and keeps it at that version. A sign-in you already have in an agent's own CLI on that machine is reused.
 
-## Coding agents
+## Where to connect
 
-Each coding agent uses the login or key you already have. DAEX detects your existing CLI credentials automatically, so most of these light up green without any extra setup. You do not install the agents yourself: DAEX downloads its own tested copy of each one for the machine that runs it, the first time that machine uses it, and keeps it at that version. Your own CLI's sign-in is reused.
+Open **Settings › Providers**. There is one page per agent, and a machine picker at the top: **This computer**, another computer you connected, or **DAEX Cloud**. A sign-in happens on the machine the page shows, because that is where the agent runs.
 
-| Agent | Connect with |
-|-------|--------------|
-| **Claude Code** | Your `claude` login — a Claude Pro/Max subscription or `ANTHROPIC_API_KEY`. |
-| **Codex CLI** | Your ChatGPT sign-in — a Plus/Pro subscription or `OPENAI_API_KEY`. |
-| **Cursor** | A Cursor API key (`CURSOR_API_KEY`). DAEX verifies it and lists Cursor's models. |
-| **Droid** | Your Factory login or `FACTORY_API_KEY`. |
-| **Antigravity** | Google's Antigravity agent: sign in from its page with a Google account, Gemini Enterprise, a Gemini API key, or Agent Platform. |
+<Frame caption="Settings › Providers: the machine picker at the top and one tile per agent with its status.">
+  <img src="/media/current/settings-providers.jpg" alt="Settings › Providers with 13 coding agents, five ready and eight not set up" />
+</Frame>
 
-<AccordionGroup>
-  <Accordion title="Claude Code" icon="anthropic">
-    Sign in with a Claude subscription or paste an Anthropic API key. DAEX runs Claude through the Claude Agent SDK and its own copy of Claude Code, so the `claude` CLI does not need to be installed. If sign-in is required, the card offers a one-click login. See [Claude Code](/ai-tools/claude-code) for lane context and permission modes.
-  </Accordion>
-  <Accordion title="Codex CLI" icon="openai">
-    Sign in with your ChatGPT account or provide an API key. Codex runs as a CLI-backed session and reaches OpenAI models.
-  </Accordion>
-  <Accordion title="Cursor" icon="arrow-pointer">
-    Add a Cursor API key (or set `CURSOR_API_KEY` in the environment DAEX launches from). DAEX verifies it with the Cursor SDK and discovers your available models. See [Cursor](/ai-tools/cursor).
-  </Accordion>
-  <Accordion title="Droid" icon="robot">
-    Sign in with Factory or set `FACTORY_API_KEY`. Droid runs as an agent provider and supports AGI mode for larger autonomous tasks.
-  </Accordion>
-  <Accordion title="Antigravity" icon="google">
-    DAEX downloads Google's Antigravity agent for the machine that runs the chat and signs it in from **Settings → Providers → Antigravity**. Pick a method (Google account, Gemini Enterprise, Gemini API key, or Agent Platform) and choose **Sign in**. The login is the agent's own and is separate from the Antigravity app and the `agy` CLI.
+- **From a chat.** If a chat's agent is signed out on that chat's machine, the chat shows a sign-in card in place of the composer. One tap runs that agent's own sign-in on the chat's machine.
+- **On the web app** ([app.ade-app.dev](https://app.ade-app.dev)). Provider pages are hidden; an **AI accounts** card in Settings connects Claude and Codex, and the chat sign-in card covers the rest.
 
-    Signing in to another machine from this one: open the Google link anywhere, then paste the full address the last page ends on (it starts with `http://127.0.0.1` and will not load) into the return-address field and choose **Continue**. It holds a one-time sign-in code, so paste it only there. Gemini Enterprise's license page opens only in a browser on the machine that runs Antigravity.
+## The 13 agents
 
-    Models come from your Antigravity account. Antigravity cannot rewind or edit earlier turns, and it has no read-only Plan mode in DAEX; use its own `/plan` command.
-  </Accordion>
-  <Accordion title="GitHub Copilot" icon="github">
-    Copilot chats and Copilot terminals run the same Copilot version. Copilot's own slash commands work as they do in its CLI: the `/` menu lists the commands and skills Copilot reports, `/context`, `/usage` and `/env` answer without a model request, and `/review`, `/plan` and `/compact` run through Copilot. Commands DAEX handles itself, such as `/model` and `/permissions`, point you to DAEX's own control. A failed request shows the HTTP status, the error code, and GitHub's request IDs.
-  </Accordion>
-</AccordionGroup>
+| Agent | Connect with | Page |
+|---|---|---|
+| **Claude Code** | Claude Pro/Max sign-in or `ANTHROPIC_API_KEY`. Several accounts per machine. | [Claude Code](/ai-tools/claude-code) |
+| **Codex** | ChatGPT sign-in or `OPENAI_API_KEY`. Several accounts per machine. | [Codex](/ai-tools/codex) |
+| **Cursor** | Cursor sign-in or `CURSOR_API_KEY`. | [Cursor](/ai-tools/cursor) |
+| **Droid** | Factory login or `FACTORY_API_KEY`. | [Droid](/ai-tools/droid) |
+| **OpenCode** | Nothing (free models), opencode.ai, subscriptions, API keys, local servers. | [OpenCode](/ai-tools/opencode) |
+| **Pi** | Any provider Pi signs in to, from the Pi page. | [Pi](/ai-tools/pi) |
+| **Muse Code** | Meta sign-in (`muse login`) or `META_API_KEY`. | [Muse Code](/ai-tools/muse) |
+| **Qwen Code** | `OPENAI_API_KEY` to DashScope, OpenRouter or any OpenAI-compatible server, or a Qwen account via `/auth`. | [Qwen Code](/ai-tools/qwen) |
+| **Kimi Code** | `kimi login` (plan must include Kimi Code) or `MOONSHOT_API_KEY`. | [Kimi Code](/ai-tools/kimi) |
+| **Grok** | `grok login` or `XAI_API_KEY`. | [Grok](/ai-tools/grok) |
+| **GitHub Copilot** | `copilot login` (device code), a GitHub token or `gh auth`. | [GitHub Copilot](/ai-tools/copilot) |
+| **Devin** | `devin auth login` or `WINDSURF_API_KEY`. In preview. | [Devin](/ai-tools/devin) |
+| **Antigravity** | Google account, Gemini Enterprise, Gemini API key or Agent Platform. | [Antigravity](/ai-tools/antigravity) |
 
-## Your keys and sign-ins follow your account
+## Your computers and DAEX Cloud
 
-API keys you save in **Settings › Providers** go to one store in your DAEX account. Every machine you sign in on gets them, and DAEX Cloud does too. The **This computer / DAEX Cloud** switch at the top of the page shows the same keys on both sides. A key that only one computer holds is marked "This computer only".
+Sign-ins live on each machine, and DAEX copies most of them into your DAEX account so your other computers and DAEX Cloud can use them. On the DAEX Cloud side of **Settings › Providers**, sign-ins from your computers reach each cloud computer in about a minute. The exceptions:
 
-- **Qwen on DAEX Cloud** uses a DashScope API key. Qwen's own sign-in ended on 2026-04-15.
-- **Antigravity on DAEX Cloud** needs one sign-in on DAEX desktop first. That login then carries to your cloud computers.
-- **DAEX's proxy logins** reach your cloud computers as access-only copies, so a custom provider works there too.
+- **Claude** never copies its own login. Add a Claude pass (a long-lived token Claude Code makes for headless machines) on the DAEX Cloud side.
+- **Muse**, **Qwen OAuth or subscription**, and **Pi's Anthropic login** do not travel. Use a key, or sign in on the cloud computer.
+- **GitHub Copilot** and **Antigravity** logins travel only after you allow it on the computer that holds them.
+- **OpenCode** copies only the opencode.ai sign-in.
 
-## Custom providers: any harness on a plan you have
+You can also save a key just for DAEX Cloud: OpenAI (Codex), Cursor, Factory (Droid), xAI (Grok), a fine-grained GitHub token (Copilot), Windsurf (Devin), Meta (Muse), DashScope (Qwen Code), and OpenRouter (OpenCode and Pi).
+
+### API keys follow your account
+
+Every provider page has an **API keys** panel. Keys you save there go to one store in your DAEX account, so every machine you sign in on gets them, and DAEX Cloud does too. A key that only one computer holds is marked **This computer only**; save it again while signed in to move it to your account. Keys from your environment or a project config show their source and can't be edited here.
+
+### Several accounts
+
+One machine can hold several Claude and several Codex logins (**Add account** on the page). Each shows by its email. Smart balance (off by default) uses the account with the most room left, and a running chat moves only when it hits a usage limit. Other agents have one login per machine.
+
+## Custom providers
 
 A **custom provider** runs one harness (the agent program, such as Claude Code or Codex) on a model from somewhere else: another provider's sign-in, a provider signed in inside OpenCode, or a stored API key. Run Claude Code on your ChatGPT plan, or Codex on your Claude plan, with the sign-ins you already have. There is no extra login.
 
-Open **Settings › Providers › Custom**. With nothing saved yet it offers one-click starters built from your sign-ins. The editor shows a live preview with the harness, the model, and what it uses (the plan and email, or the key's name), then numbered steps. Saved custom providers appear as cards, are saved to your DAEX account so every machine has them, and show up as the first tab of every model picker.
+Open **Settings › Providers › Custom**. With nothing saved yet it offers one-click starters built from your sign-ins. The editor shows a live preview with the harness, the model, and what it uses (the plan and email, or the key's name). Saved custom providers are saved to your DAEX account, so every machine has them, and show up as the first tab of every model picker.
 
-DAEX lends its local proxy only the short-lived access token of each Claude and Codex account, plus your Grok, Kimi, Devin and Muse logins. When a token is about to expire, DAEX has that provider's own CLI renew it, so the renewal token never leaves the CLI and your normal chats stay signed in. Copilot, Pi and Kimi take a custom model through their own provider config. Cursor stays on its own sign-in, and Antigravity cannot be used as a source.
+Harnesses: Claude Code, Codex, OpenCode, Droid, Qwen Code, Kimi Code, Grok, GitHub Copilot and Pi. Muse, Devin and Antigravity are not harnesses, Cursor stays on its own sign-in, and Antigravity cannot be used as a source.
 
 <Note>
 On macOS, DAEX does not read a Codex login kept in the Keychain, because reading it would prompt you. If Codex stores its login there, the launch explains how to switch Codex to file storage.
 </Note>
 
-## Free models: no plan, account or key
+## OpenCode: 200+ providers and local models
 
-You can chat in DAEX with nothing signed in. DAEX's OpenCode runs OpenCode Zen's free models, and the model picker lists them on its **Free** page (the gift tab under Recents; searching "free" finds them from any page). Each row carries a **Free** or **Ad-supported** badge and never asks for a sign-in.
+[OpenCode](/ai-tools/opencode) is the widest way in. On its page you can sign in to opencode.ai (OpenCode Zen and OpenCode Go), sign in to subscriptions OpenCode supports, paste a key for any provider in its searchable catalog, point it at **LM Studio** or **Ollama** on the machine, or add any OpenAI- or Anthropic-compatible endpoint. DAEX refreshes the models.dev catalog on launch and every six hours.
 
-- On a computer with no agent signed in, DAEX downloads OpenCode at launch, the picker opens on the Free page and a new chat starts on a free model. A model you pick wins.
-- If OpenCode is missing, the Free page offers **Get free models** and shows the download.
-- The Free page works the same in the web app and on the iPhone, on the chat's own machine.
+## Free models
 
-## OpenCode — universal model access
+You can chat in DAEX with nothing signed in.
 
-OpenCode is the managed layer that reaches everything else. DAEX downloads and runs it for you, keeps its credentials in an isolated DAEX-managed store (never your own `~/.local/share/opencode`), and refreshes its model catalog on its own. One group, four ways in:
-
-<Steps>
-  <Step title="Subscriptions">
-    Connect a subscription you already pay for — currently GitHub Copilot, ChatGPT Plus/Pro, GitLab, Poe, and DigitalOcean. Click **Connect**, finish the sign-in in your browser, and the row flips to Connected when the provider reports back. The available list comes straight from OpenCode, so it grows over time.
-
-    **Kimi for Coding** connects here too, with a membership key instead of a browser sign-in.
-
-    <Note>
-    Claude Pro/Max cannot be used through OpenCode — Anthropic's terms of service don't allow it. Connect Claude through the **Claude Code** agent above instead.
-    </Note>
-  </Step>
-  <Step title="API provider keys">
-    Paste a key for any first-class provider — Anthropic, OpenAI, Google AI, Mistral, DeepSeek, xAI, Groq, Together AI, OpenRouter, or **Moonshot AI** (`MOONSHOT_API_KEY`). Use **Verify all** to check every stored key at once. Keys are held in local encrypted storage.
-  </Step>
-  <Step title="More providers">
-    Beyond the first-class rows, OpenCode reaches **160+ more providers**. Search the chip cloud, then paste a key against any provider by its ID. The catalog is cached between sessions, so it renders the moment Settings opens.
-  </Step>
-  <Step title="Local model servers">
-    Point DAEX at **LM Studio** or **Ollama** running locally. DAEX auto-detects the OpenAI-compatible endpoint, lists the models you've loaded, and lets you set a default per runtime.
-  </Step>
-</Steps>
-
-### Catalog freshness
-
-The group header shows when the model catalog (from models.dev) last synced. DAEX refreshes it on launch and every six hours; hit **refresh** in the header to pull the latest metadata on demand.
-
-### Advanced — custom providers & model slugs
-
-Open **Advanced** to add a custom OpenAI- or Anthropic-compatible provider (name, base URL, key, and model slugs) or to register extra model slugs by `providerId/modelId`. Both flow straight into the managed OpenCode config.
-
-## The models you can reach
-
-Between the coding agents and OpenCode's routing, you get models from every major lab. Pick whichever fits the task.
-
-<Frame>
-  <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center", justifyContent: "center", padding: "1.25rem 0.5rem" }}>
-    <img src="/media/logos/models/anthropic.svg" alt="Anthropic Claude" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/openai.svg" alt="OpenAI" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/gemini-color.svg" alt="Google Gemini" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/deepseek-color.svg" alt="DeepSeek" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/qwen-color.svg" alt="Qwen" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/mistral-color.svg" alt="Mistral" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/meta-color.svg" alt="Meta Llama" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/grok.svg" alt="Grok" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/ollama.svg" alt="Ollama" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/perplexity-color.svg" alt="Perplexity" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-    <img src="/media/logos/models/cohere-color.svg" alt="Cohere" style={{ height: "40px", background: "#fff", borderRadius: "12px", padding: "10px 14px" }} />
-  </div>
-</Frame>
-
-A model that still needs a key or sign-in shows dimmed in the model picker with a set-up shortcut that jumps straight back to this page.
+- **OpenCode Zen free models.** DAEX's OpenCode runs them with no plan, account or key. The model picker lists them on its **Free** page, each with a **Free** or **Ad-supported** badge. On a computer with no agent signed in, the picker opens on Free and a new chat starts on a free model. If OpenCode is missing, the Free page offers **Get free models**.
+- **DAEX Free Models.** Hosted models that are free because their chats show sponsored cards, on any DAEX plan. They come from your DAEX account, so every machine, DAEX Cloud and the web list them under **DAEX Free Models**. They are chat only (not CLI sessions or subagents), and for now only in the US and Canada. A chat that reports to another chat can't use them; take it over (**Stop reports**) or start a chat of its own. The first pick asks for your consent; if your account is new, they may stay locked until you connect a GitHub account or save a card (no charge). Turn them off in **Settings › DAEX Cloud**.
 
 ## Permission presets
 
-Providers expose different native permission models. DAEX maps them into a small set of practical choices.
+Each agent has its own permission modes, and DAEX lines them up on one ladder so switching agents keeps your level.
 
-| Preset style | Use it when |
-|--------------|-------------|
+| Level | Use it when |
+|---|---|
 | Plan / read-only | You want the agent to inspect and propose first. |
-| Default / edit | You trust the lane and want normal coding flow. |
-| Full access | You are in a trusted environment and want minimal prompts. |
-| Custom | You want the provider's own config to decide. |
+| Ask | You want to approve each write or command. |
+| Accept edits / Auto | You trust the lane and want normal coding flow. |
+| Full access | The lane is disposable and you want no prompts. |
 
-Set stricter modes for unfamiliar repositories. The full mapping lives in [Permissions](/configuration/permissions).
+Not every agent has every level; each agent page lists its modes. Full mapping: [Permissions](/configuration/permissions).
 
 ## Cost and usage
 
-Running several agents in parallel can spend quickly. Use cheaper models for routine follow-up and stronger models for planning, architecture, and hard debugging.
+Usage is counted for your whole DAEX account. Tokens, spend, requests and active days on the new-chat card, the home page, **Settings › Usage**, and each provider's page add up every machine you are signed in on.
 
-Usage is counted for your whole DAEX account. Tokens, spend, requests and active days on the new-chat card, the home page, **Settings › Usage**, and each provider's page add up every machine you are signed in on. An account is shown by its email.
-
-Quota belongs to the login, not the machine. The top-bar **Usage** popup has one panel per provider, shows each account's freshest reading from any of your machines (marked "via" that machine), says the pace in words ("Room to spare", "Runs out early"), and lets you set a budget cap. A login that is signed in only on another machine shows as "Not signed in here"; smart balance and budget caps ignore it.
+Quota belongs to the login, not the machine. The top-bar **Usage** popup has one panel per provider, shows each account's freshest reading from any of your machines, says the pace in words ("Room to spare", "Runs out early"), and lets you set a budget cap. A login signed in only on another machine shows as "Not signed in here".
 
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="OpenCode won't launch on macOS">
-    If OpenCode is blocked by macOS Gatekeeper, its diagnostics report a quarantined binary and the exact fix — clear the quarantine attribute with `xattr -d com.apple.quarantine <path>` (the card shows the full path), then re-check.
-  </Accordion>
   <Accordion title="An agent shows as not signed in">
-    Run the login command the card suggests, then hit **Refresh**. The sign-in terminal runs DAEX's copy of the agent, and the login is shared with your own CLI.
+    Check the machine picker first: a sign-in belongs to one machine. Run the sign-in the page offers, then choose **Refresh**. The sign-in runs DAEX's copy of the agent and shares the login with your own CLI.
   </Accordion>
   <Accordion title="An agent shows as downloading or not downloaded">
-    DAEX downloads each agent the first time the machine uses it. The provider's page shows the progress. If the download failed, choose **Retry download**. "Not available on this machine" means the vendor publishes no build for this platform (for example Windows on Arm); installing the CLI yourself does not change that, because DAEX only runs its own copy.
+    DAEX downloads each agent the first time the machine uses it, and the provider page shows the progress. If it failed, choose **Retry download**. "Not available on this machine" means the vendor publishes no build for that platform (for example Windows on Arm); installing the CLI yourself does not change that, because DAEX runs only its own copy.
+  </Accordion>
+  <Accordion title="It works on my computer but not on DAEX Cloud">
+    Switch the picker to **DAEX Cloud** and look at that agent's tile. It says where the sign-in comes from; add a Claude pass, a key, or allow the copy as the tile suggests.
   </Accordion>
 </AccordionGroup>
 
 <Warning>
-Provider calls go directly from your machine to the provider or local endpoint you configure. Keep keys out of committed files — DAEX stores them in local encrypted settings.
+Apart from DAEX Free Models, model calls go from the machine that runs the agent straight to the provider or local endpoint you configured. Keep keys out of committed files; save them in **Settings › Providers** instead.
 </Warning>
 
 <CardGroup cols={2}>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    Chats vs CLI sessions, the model picker, and subagents.
+  </Card>
   <Card title="Permissions" icon="shield-check" href="/configuration/permissions">
     Lane scope, provider modes, and how secrets are handled.
-  </Card>
-  <Card title="Settings" icon="sliders" href="/configuration/settings">
-    Every Settings section and a first-pass order.
   </Card>
 </CardGroup>

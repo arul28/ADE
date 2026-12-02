@@ -892,7 +892,8 @@ describe("acp chat runtime", () => {
 
     expect(harness.session.acpPermissionMode).toBe("yolo");
     expect(permissionAnswer).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
-    expect(eventsOfType(harness, "approval_request")[0]?.detail).toMatchObject({ autoApproved: true });
+    // Answered without a card: Full access already says every call runs.
+    expect(eventsOfType(harness, "approval_request")).toHaveLength(0);
     expect(configCallsOf(harness.agent).some((params) => params.configId === "mode")).toBe(false);
   });
 
@@ -1107,7 +1108,8 @@ describe("acp chat runtime", () => {
     const commands = await harness.service.getSlashCommands({ sessionId: harness.session.id });
     const names = commands.map((command) => command.name);
     expect(names.filter((name) => name === "/review")).toHaveLength(1);
-    expect(names.filter((name) => name === "/compress")).toHaveLength(1);
+    // Qwen's `compress` is listed under DAEX's name (`qwen.ts` `compactCommand`).
+    expect(names.filter((name) => name === "/compact")).toHaveLength(1);
   });
 
   describe("leading-slash prompts", () => {

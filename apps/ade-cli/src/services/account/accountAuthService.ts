@@ -2,6 +2,7 @@ import { createHash, randomBytes as nodeRandomBytes, randomUUID as nodeRandomUUI
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hostname as osHostname } from "node:os";
 import {
+  ACCOUNT_MACHINE_KEY_HEADER,
   DEFAULT_ADE_ACCOUNT_DIRECTORY_URL,
   DEFAULT_ADE_CLERK_ISSUER,
   DEFAULT_ADE_CLERK_OAUTH_CLIENT_ID,
@@ -36,6 +37,26 @@ export const ACCOUNT_SESSION_CREDENTIAL_KEY = "account.session.v1";
  * that just signed out. Kept in the credential store so it outlives a restart.
  */
 const ACCOUNT_SIGNED_OUT_BY_USER_KEY = "account.signed-out-by-user.v1";
+/** Why the account signed this computer out (`AccountSignedOutNotice`), until the next sign-in. */
+const ACCOUNT_SIGNED_OUT_NOTICE_KEY = "account.signed-out-notice.v1";
+/**
+ * Which sign-in's grant the account server already holds for this computer,
+ * so a rotated refresh token of the same grant is never uploaded again.
+ * Written after an upload or by a device-flow sign-in (the server keeps that
+ * one itself); removed by a browser (loopback) sign-in, which starts a grant
+ * the server has not seen.
+ */
+const ACCOUNT_GRANT_ESCROW_KEY = "account.grant-escrow.v1";
+/** A failed upload is tried again at most this often per process. */
+const GRANT_ESCROW_RETRY_MS = 60 * 60_000;
+/**
+ * Epoch ms of the last interactive sign-in on this computer (browser or
+ * device flow; never a token refresh). A removal the account recorded BEFORE
+ * this time was answered by that sign-in, so it re-pairs instead of signing
+ * the person out again.
+ */
+const ACCOUNT_SIGNED_IN_AT_KEY = "account.signed-in-at.v1";
+const ACCOUNT_SERVER_SIGN_OUT_TIMEOUT_MS = 5_000;
 export { ACCOUNT_SESSION_ROTATION_JOURNAL_KEY } from "./accountSessionRotationJournal";
 
 const LOOPBACK_HOST = "127.0.0.1";
@@ -203,6 +224,11 @@ export type AccountAuthStatus = {
   provider?: AccountIdentityProvider | null;
   imageUrl?: string | null;
   sessionState?: AccountSessionState;
+  /**
+   * Present only while signed out because the account removed this computer
+   * (`signOut({ reason })`). Cleared by the next sign-in.
+   */
+  signedOutNotice?: AccountSignedOutNotice | null;
 };
 
 export type AccountSessionReadState = "available" | "missing" | "unreadable";
@@ -332,7 +358,23 @@ export type AccountAuthService = {
   getAccessToken(options?: AccountAccessTokenOptions): Promise<string>;
   createToken(): Promise<AccountTokenCreateResult>;
   cancelLogin(sessionId: string): void;
-  signOut(): AccountAuthStatus;
+  /**
+   * Sign this computer out. With no reason it is the person's own sign-out,
+   * which also tells the account server (best effort) so it ends this
+   * computer's kept sign-in grants. With a reason (`removed_from_account`,
+   * `removed_here`) the account already removed this computer; the reason and
+   * time are kept so every surface can say why, until the next sign-in.
+   */
+  signOut(options?: AccountSignOutOptions): AccountAuthStatus;
+  /**
+   * Upload this computer's sign-in grant to the account server once, so a
+   * later "Remove from account" can end it (`PUT /account/machines/:key/grant`).
+   * Skipped for a device-flow sign-in (the server kept it then) and once
+   * uploaded. Best effort and never throws. Optional for test doubles.
+   */
+  ensureGrantEscrowed?(input: AccountGrantEscrowInput): Promise<void>;
+  /** Epoch ms of the last interactive sign-in here, or null. Optional for test doubles. */
+  getSignedInAt?(): number | null;
   /** Notification emitted after a local or externally persisted sign-in. */
   onSignedIn(listener: () => void): () => void;
   /**
@@ -353,6 +395,28 @@ export type AccountAuthService = {
    */
   consumePairingGrant(): string | null;
   dispose(): void;
+};
+
+/** Why the account (not the person at this computer) signed it out. */
+export type AccountSignedOutReason = "removed_from_account" | "removed_here";
+
+export type AccountSignedOutNotice = {
+  reason: AccountSignedOutReason;
+  /** ISO time of the removal, when known. */
+  removedAt: string | null;
+};
+
+export type AccountSignOutOptions = {
+  reason?: AccountSignedOutReason;
+  removedAt?: string | null;
+};
+
+export type AccountGrantEscrowInput = {
+  /** The trusted account directory origin the publisher just reached. */
+  baseUrl: string;
+  machineKey: string;
+  /** The access token the accepted heartbeat carried. */
+  accessToken: string;
 };
 
 export type AccountAccessTokenOptions = {
@@ -1397,6 +1461,69 @@ export function createAccountAuthService(args: {
     ...(args.pidAlive ? { pidAlive: args.pidAlive } : {}),
   });
 
+  /** Why the account signed this computer out, or null. Never throws. */
+  const readSignedOutNotice = (): AccountSignedOutNotice | null => {
+    try {
+      const raw = args.credentialStore.getSync(ACCOUNT_SIGNED_OUT_NOTICE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const reason = parsed.reason === "removed_from_account" || parsed.reason === "removed_here"
+        ? parsed.reason
+        : null;
+      if (!reason) return null;
+      const removedAt = typeof parsed.removedAt === "string" && Number.isFinite(Date.parse(parsed.removedAt))
+        ? parsed.removedAt
+        : null;
+      return { reason, removedAt };
+    } catch {
+      return null;
+    }
+  };
+
+  /** Record (or, with null, forget) which sign-in's grant the server already holds. Never throws. */
+  const writeGrantEscrowMarker = (
+    marker: { userId: string | null; via: "device" | "upload"; machineKey?: string } | null,
+  ): void => {
+    try {
+      if (marker) args.credentialStore.setSync(ACCOUNT_GRANT_ESCROW_KEY, JSON.stringify(marker));
+      else args.credentialStore.deleteSync(ACCOUNT_GRANT_ESCROW_KEY);
+    } catch (error) {
+      logger.warn("account.grant_escrow_marker_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const writeSignedInAt = (): void => {
+    try {
+      args.credentialStore.setSync(ACCOUNT_SIGNED_IN_AT_KEY, String(now()));
+    } catch (error) {
+      logger.warn("account.signed_in_at_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const readSignedInAt = (): number | null => {
+    try {
+      const value = Number(args.credentialStore.getSync(ACCOUNT_SIGNED_IN_AT_KEY));
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const readGrantEscrowMarker = (): { userId: string | null; via: string; machineKey: string | null } | null => {
+    try {
+      const raw = args.credentialStore.getSync(ACCOUNT_GRANT_ESCROW_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      return {
+        userId: typeof parsed.userId === "string" ? parsed.userId : null,
+        via: typeof parsed.via === "string" ? parsed.via : "",
+        machineKey: typeof parsed.machineKey === "string" ? parsed.machineKey : null,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const persistSession = (
     record: AccountSessionRecord | null,
     reason: string,
@@ -1409,6 +1536,10 @@ export function createAccountAuthService(args: {
       args.credentialStore.setSync(ACCOUNT_SESSION_CREDENTIAL_KEY, JSON.stringify(record));
       try {
         args.credentialStore.deleteSync(ACCOUNT_SIGNED_OUT_BY_USER_KEY);
+        // Signed in again: why the account signed this computer out no longer applies.
+        if (args.credentialStore.getSync(ACCOUNT_SIGNED_OUT_NOTICE_KEY) != null) {
+          args.credentialStore.deleteSync(ACCOUNT_SIGNED_OUT_NOTICE_KEY);
+        }
       } catch (error) {
         // Best effort: a marker left behind costs one extra sign-in form.
         logger.warn("account.signed_out_marker_failed", { op: "clear", error: error instanceof Error ? error.message : String(error) });
@@ -2066,6 +2197,9 @@ export function createAccountAuthService(args: {
         return;
       }
       persistSession(record, "loopback_login_completed");
+      // A browser sign-in starts a grant the account server has not seen.
+      writeGrantEscrowMarker(null);
+      writeSignedInAt();
       authEpoch += 1;
       endOtherSignIns(session);
       notifySignedIn();
@@ -2484,6 +2618,11 @@ export function createAccountAuthService(args: {
       ? { ...baseRecord, suppressEnvCredential: true }
       : baseRecord;
     persistSession(record, "device_login_completed");
+    // The account server kept this sign-in's grant itself at /device/token
+    // only when it says so; otherwise (a failed store, an older server) the
+    // marker goes and the publisher uploads this grant.
+    writeGrantEscrowMarker(payload.grant_stored === true ? { userId: record.userId, via: "device" } : null);
+    writeSignedInAt();
     authEpoch += 1;
     endOtherSignIns(normalizedSessionId);
     notifySignedIn();
@@ -2544,7 +2683,11 @@ export function createAccountAuthService(args: {
     const record = readSession();
     if (record?.suppressEnvCredential) return currentStatus(record);
     const envCredential = readAcceptedEnvCredential();
-    return envCredential ? envCredentialStatus(envCredential.inspected) : currentStatus(record);
+    if (envCredential) return envCredentialStatus(envCredential.inspected);
+    const status = currentStatus(record);
+    if (status.signedIn) return status;
+    const notice = readSignedOutNotice();
+    return notice ? { ...status, signedOutNotice: notice } : status;
   };
 
   const getAccessTokenWithSignal = async (
@@ -3090,13 +3233,140 @@ export function createAccountAuthService(args: {
     }
   };
 
-  const signOut = (): AccountAuthStatus => {
+  /**
+   * The person's own sign-out tells the account server, so it ends the
+   * sign-in grants it kept for this computer (the row stays and shows
+   * offline). The bearer is read before the session is cleared; an expired
+   * one is not refreshed for this, since the sign-out must not wait. Best
+   * effort: an offline computer just signs out locally.
+   */
+  const notifyServerOfSignOut = (record: AccountSessionRecord | null): void => {
+    const accessToken = record?.accessToken?.trim();
+    if (!record || !accessToken || record.rejectedAt) return;
+    const expiresAtMs = Date.parse(accessTokenExpiresAt(accessToken) ?? record.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now()) return;
+    let machineKey: string | null = null;
+    try {
+      machineKey = args.getMachineKey?.()?.trim() || null;
+    } catch {
+      machineKey = null;
+    }
+    if (!machineKey) return;
+    void (async () => {
+      const baseUrl = await resolveDeviceBridgeUrl();
+      const response = await fetchImpl(
+        `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}/sign-out`,
+        {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${accessToken}`,
+            [ACCOUNT_MACHINE_KEY_HEADER]: machineKey,
+          },
+          redirect: "error",
+          signal: AbortSignal.timeout(ACCOUNT_SERVER_SIGN_OUT_TIMEOUT_MS),
+        },
+      );
+      await response.body?.cancel().catch(() => {});
+      logger.info("account.server_sign_out", { status: response.status });
+    })().catch((error: unknown) => {
+      logger.warn("account.server_sign_out_failed", { errorKind: error instanceof Error ? error.name : "unknown" });
+    });
+  };
+
+  let grantEscrowInFlight: Promise<void> | null = null;
+  let grantEscrowFailedAtMs: number | null = null;
+  /**
+   * Upload the refresh token this computer holds now, once per grant, so the
+   * account server can end this computer's sign-in on "Remove from account".
+   * The server only ever revokes with it; it never refreshes with it.
+   */
+  const ensureGrantEscrowed = (input: AccountGrantEscrowInput): Promise<void> => {
+    if (grantEscrowInFlight) return grantEscrowInFlight;
+    if (grantEscrowFailedAtMs != null && now() - grantEscrowFailedAtMs < GRANT_ESCROW_RETRY_MS) {
+      return Promise.resolve();
+    }
+    const record = readSession();
+    const refreshToken = record?.refreshToken?.trim();
+    const machineKey = input.machineKey.trim();
+    if (!record || !refreshToken || record.rejectedAt || !machineKey) return Promise.resolve();
+    // An env-provided credential belongs to an agent or CI run, not to this
+    // computer's sign-in.
+    if (readAcceptedEnvCredential() && !record.suppressEnvCredential) return Promise.resolve();
+    const marker = readGrantEscrowMarker();
+    if (
+      marker
+      && marker.userId === record.userId
+      && (marker.via === "device" || marker.machineKey === machineKey)
+    ) {
+      return Promise.resolve();
+    }
+    const run = (async () => {
+      const response = await fetchImpl(
+        `${input.baseUrl.replace(/\/+$/, "")}/account/machines/${encodeURIComponent(machineKey)}/grant`,
+        {
+          method: "PUT",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${input.accessToken}`,
+            "content-type": "application/json",
+            [ACCOUNT_MACHINE_KEY_HEADER]: machineKey,
+          },
+          body: JSON.stringify({ refreshToken }),
+          redirect: "error",
+          signal: AbortSignal.timeout(ACCOUNT_SERVER_SIGN_OUT_TIMEOUT_MS),
+        },
+      );
+      await response.body?.cancel().catch(() => {});
+      // 204: kept. 400 and 429 will answer the same next time, so stop asking.
+      if (response.status === 204 || response.status === 400 || response.status === 429) {
+        // Mark it only while the same sign-in holds this token: after a sign-out
+        // and a new sign-in (or a refresh) the next beat uploads the current one.
+        if (readSession()?.refreshToken?.trim() !== refreshToken) {
+          logger.info("account.grant_escrow_stale", { status: response.status });
+          return;
+        }
+        writeGrantEscrowMarker({ userId: record.userId, via: "upload", machineKey });
+        grantEscrowFailedAtMs = null;
+        logger.info("account.grant_escrowed", { status: response.status });
+        return;
+      }
+      // 404 (not listed yet), 403, 503 (not set up on the server), 5xx: later.
+      grantEscrowFailedAtMs = now();
+      logger.info("account.grant_escrow_deferred", { status: response.status });
+    })().catch((error: unknown) => {
+      grantEscrowFailedAtMs = now();
+      logger.warn("account.grant_escrow_failed", { errorKind: error instanceof Error ? error.name : "unknown" });
+    }).finally(() => {
+      grantEscrowInFlight = null;
+    });
+    grantEscrowInFlight = run;
+    return run;
+  };
+
+  const signOut = (options: AccountSignOutOptions = {}): AccountAuthStatus => {
+    const reason = options.reason ?? null;
+    // Read before anything is cleared: the server call needs this bearer.
+    if (!reason) notifyServerOfSignOut(readSession());
     authEpoch += 1;
     try {
       args.credentialStore.setSync(ACCOUNT_SIGNED_OUT_BY_USER_KEY, "1");
     } catch (error) {
       // Best effort: without it the next sign-in may reuse the browser session.
       logger.warn("account.signed_out_marker_failed", { op: "set", error: error instanceof Error ? error.message : String(error) });
+    }
+    try {
+      if (reason) {
+        const notice: AccountSignedOutNotice = { reason, removedAt: options.removedAt ?? null };
+        args.credentialStore.setSync(ACCOUNT_SIGNED_OUT_NOTICE_KEY, JSON.stringify(notice));
+      } else if (args.credentialStore.getSync(ACCOUNT_SIGNED_OUT_NOTICE_KEY) != null) {
+        args.credentialStore.deleteSync(ACCOUNT_SIGNED_OUT_NOTICE_KEY);
+      }
+      // The grant this computer held ends with the session; the next sign-in
+      // decides afresh whether the server needs one.
+      args.credentialStore.deleteSync(ACCOUNT_GRANT_ESCROW_KEY);
+    } catch (error) {
+      logger.warn("account.signed_out_notice_failed", { error: error instanceof Error ? error.message : String(error) });
     }
     // A grant belongs to the session that earned it. Signing out ends that
     // session, so anything still holding one is holding a stale claim about a
@@ -3108,7 +3378,7 @@ export function createAccountAuthService(args: {
     }
     pendingSessions.clear();
     pendingDeviceSessions.clear();
-    logger.info("account.signed_out");
+    logger.info("account.signed_out", reason ? { reason } : {});
     // Ahead of the credential watcher, and it records the transition so the
     // watcher's own debounce does not fire a second, duplicate notification.
     lastObservedSignedIn = false;
@@ -3171,6 +3441,8 @@ export function createAccountAuthService(args: {
     createToken,
     cancelLogin,
     signOut,
+    ensureGrantEscrowed,
+    getSignedInAt: readSignedInAt,
     onSignedIn: (listener: () => void) => {
       signedInListeners.add(listener);
       return () => signedInListeners.delete(listener);

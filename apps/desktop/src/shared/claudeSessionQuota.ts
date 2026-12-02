@@ -8,7 +8,8 @@ export const CLAUDE_SESSION_QUOTA_CARD_ACTION = "fork-local";
 export const CLAUDE_SESSION_QUOTA_FORK_NOTE = "Continuing after Claude session limit";
 
 export type ClaudeSessionQuotaSnapshot = {
-  limitKind?: "session" | "weekly";
+  /** `billing`: Claude refused the account's billing (a payment past due, no API credits); no reset comes. */
+  limitKind?: "session" | "weekly" | "billing";
   utilizationPct: number | null;
   resetsAtMs: number | null;
 };
@@ -33,6 +34,19 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 
 export function claudeSessionQuotaCardId(sessionId: string): string {
   return `claude-session-quota:${sessionId}`;
+}
+
+/**
+ * Claude Code refusing the account's subscription or billing, not a window
+ * that resets: "Claude Code can't use your Claude subscription, usually
+ * because a payment is past due · Pay or renew at
+ * https://claude.ai/settings/billing …", and an API key's "Credit balance is
+ * too low". Another account can take the chat; waiting does not help.
+ */
+const CLAUDE_BILLING_REFUSAL_RE = /can't use your Claude subscription|\bpayment (?:is )?past due\b|claude\.ai\/settings\/billing|\bcredit balance is too low\b/i;
+
+export function isClaudeBillingRefusalText(value: string | null | undefined): boolean {
+  return Boolean(value && CLAUDE_BILLING_REFUSAL_RE.test(value));
 }
 
 export function isClaudeSessionQuotaText(value: string | null | undefined): boolean {
@@ -61,8 +75,14 @@ export function mergeClaudeSessionQuotaSnapshot(
   previous: ClaudeSessionQuotaSnapshot | null | undefined,
   incoming: ClaudeSessionQuotaSnapshot,
 ): ClaudeSessionQuotaSnapshot {
+  // A billing refusal has no window: an earlier window's reset would arm a
+  // resume into the same refusal.
+  if (incoming.limitKind === "billing") return { ...incoming };
+  // A window observation after a billing refusal is a window again: the
+  // billing kind never carries into it.
+  const previousKind = previous?.limitKind === "billing" ? undefined : previous?.limitKind;
   return {
-    limitKind: incoming.limitKind ?? previous?.limitKind,
+    limitKind: incoming.limitKind ?? previousKind,
     utilizationPct: incoming.utilizationPct ?? previous?.utilizationPct ?? null,
     resetsAtMs: incoming.resetsAtMs ?? previous?.resetsAtMs ?? null,
   };
@@ -154,6 +174,9 @@ export function snapshotFromClaudeSessionQuotaText(
   text: string,
   nowMs: number = Date.now(),
 ): ClaudeSessionQuotaSnapshot {
+  // No reset follows a billing refusal (and `mergeClaudeSessionQuotaSnapshot`
+  // drops an older window's reset for it).
+  if (isClaudeBillingRefusalText(text)) return { utilizationPct: null, resetsAtMs: null, limitKind: "billing" };
   return {
     utilizationPct: null,
     resetsAtMs: parseClaudeSessionQuotaResetAt(text, nowMs),
@@ -177,6 +200,26 @@ export function buildClaudeSessionQuotaCard(args: {
       subtitle: null,
       rows: [],
       fallbackText: "Claude session resumed.",
+      ...(args.turnId ? { turnId: args.turnId } : {}),
+    };
+  }
+  if (args.snapshot.limitKind === "billing") {
+    return {
+      cardId,
+      variant: CLAUDE_SESSION_QUOTA_CARD_VARIANT,
+      state: "live",
+      title: "Claude refused this account's billing",
+      subtitle: "Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or move this chat to another account.",
+      rows: [{
+        icon: "info",
+        text: "Usually a payment past due or no API credits left. Waiting does not lift it. Fork keeps this thread's history.",
+      }],
+      actions: [{
+        id: CLAUDE_SESSION_QUOTA_CARD_ACTION,
+        label: "Fork in this lane",
+        kind: "primary" as const,
+      }],
+      fallbackText: "Claude refused this account's billing. Fix its billing (claude.ai for a subscription, the Claude Console for API credits), or move this chat to another account.",
       ...(args.turnId ? { turnId: args.turnId } : {}),
     };
   }

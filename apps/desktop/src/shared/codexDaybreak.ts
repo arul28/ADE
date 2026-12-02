@@ -55,3 +55,43 @@ export function codexDaybreakProgram(programs: readonly CodexAccessProgram[] | n
   if (programs.includes("daybreakRed")) return "daybreakRed";
   return null;
 }
+
+/**
+ * Codex 0.172's per-model enrollment state (`availableAccessPrograms
+ * .daybreakAvailability`, #62499): `available` and `default` need nothing;
+ * `enrollmentRequired` means the account must join OpenAI's Trusted Access
+ * for Cyber program first; `unavailableForModel` means this model has none.
+ */
+export type CodexDaybreakAvailability = "available" | "enrollmentRequired" | "unavailableForModel" | "default";
+
+/** Where Codex's own TUI sends a person to get authorized for security work. */
+export const CODEX_DAYBREAK_ENROLL_URL = "https://chatgpt.com/cyber";
+
+const AVAILABILITY_ALIASES: Record<string, CodexDaybreakAvailability> = {
+  available: "available",
+  enrollmentrequired: "enrollmentRequired",
+  enrollment_required: "enrollmentRequired",
+  unavailableformodel: "unavailableForModel",
+  unavailable_for_model: "unavailableForModel",
+  default: "default",
+};
+
+/** A `model/list` row's Daybreak availability, or undefined when the row says nothing (pre-0.172). */
+export function readCodexDaybreakAvailability(row: unknown): CodexDaybreakAvailability | undefined {
+  const record = row && typeof row === "object" ? row as Record<string, unknown> : null;
+  const programs = record?.availableAccessPrograms;
+  const raw = programs && typeof programs === "object"
+    ? (programs as { daybreakAvailability?: unknown; daybreak_availability?: unknown }).daybreakAvailability
+      ?? (programs as { daybreak_availability?: unknown }).daybreak_availability
+    : undefined;
+  return typeof raw === "string" ? AVAILABILITY_ALIASES[raw.trim().toLowerCase()] : undefined;
+}
+
+/** Why the Daybreak switch shows but can't be turned on, or null when nothing blocks it. */
+export function codexDaybreakBlocked(
+  availability: CodexDaybreakAvailability | null | undefined,
+): { reason: "enrollmentRequired" | "unavailableForModel"; enrollUrl: string | null } | null {
+  if (availability === "enrollmentRequired") return { reason: "enrollmentRequired", enrollUrl: CODEX_DAYBREAK_ENROLL_URL };
+  if (availability === "unavailableForModel") return { reason: "unavailableForModel", enrollUrl: null };
+  return null;
+}

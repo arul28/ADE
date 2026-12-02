@@ -73,6 +73,14 @@ struct WorkModelPickerSheet: View {
   /// these instead of asking the connected machine, which may not exist.
   let cloudCatalog: CloudModelCatalog?
   let freeModelsMachine: WorkFreeModelsMachine
+  /// Where a `.project` catalog is read: `.automatic` is the primary
+  /// connection; another machine's host reads that machine's models (the
+  /// CTO's home); `.unreachable` lists none rather than the primary's.
+  let catalogMachine: WorkFreeModelsMachine
+  /// The chat reports to its parent (`workChatReportsToParent`), so it never
+  /// runs an ADE Free Model: their rows stay listed, greyed with the lock and
+  /// the reason, and a tap only says why.
+  let adeFreeModelsBlockedInChat: Bool
 
   init(
     currentModelId: String,
@@ -96,10 +104,14 @@ struct WorkModelPickerSheet: View {
     onSelectCopilotTiers: ((String, String?) -> Void)? = nil,
     cloudCatalog: CloudModelCatalog? = nil,
     freeModelsMachine: WorkFreeModelsMachine = .automatic,
+    catalogMachine: WorkFreeModelsMachine = .automatic,
+    adeFreeModelsBlockedInChat: Bool = false,
     onSelect: @escaping (WorkModelOption, String?, String, Bool) -> Void
   ) {
     self.cloudCatalog = cloudCatalog
     self.freeModelsMachine = freeModelsMachine
+    self.catalogMachine = catalogMachine
+    self.adeFreeModelsBlockedInChat = adeFreeModelsBlockedInChat
     self.currentModelId = currentModelId
     self.currentProvider = currentProvider
     self.currentReasoningEffort = currentReasoningEffort
@@ -137,6 +149,8 @@ struct WorkModelPickerSheet: View {
   /// The ADE Free Model the person picked while it is locked or before
   /// agreeing to the sheet: the one sheet shows the lock, then the consent.
   @State private var consentModel: WorkModelOption?
+  /// A tap on an ADE Free Model in a chat that reports to its parent: the reason, nothing picked.
+  @State private var blockedFreeModelNotice = false
   @State private var selection: ModelPickerRailSelection = .favorites
   @State private var searchText: String = ""
   /// `scopedCatalog` is O(models) and `catalog` is read ~10x per body pass, which
@@ -152,6 +166,11 @@ struct WorkModelPickerSheet: View {
   @State private var isLoadingCatalog = false
   /// Why ADE Cloud's model list didn't load (the account server failed).
   @State private var cloudCatalogError: String?
+  /// Why another machine's model list didn't load (`catalogMachine`): shown
+  /// with a retry instead of the "connect a provider" empty state.
+  @State private var machineCatalogError: String?
+  /// The `catalogMachineKey` whose models the page lists.
+  @State private var loadedCatalogMachineKey: String?
   @State private var didPickInitialSelection = false
   @State private var selectedProviderTabKey: String?
   @State private var selectedModelId: String
@@ -244,7 +263,31 @@ struct WorkModelPickerSheet: View {
       if commandScope == .personal, let personalMachineKey, personalMachineKey != syncService.focusedMachineKey {
         return syncService.machineFleet?.connection(for: personalMachineKey)
       }
+      if catalogOffPrimary {
+        if case .host(let host) = catalogMachine { return host }
+        return nil
+      }
       return syncService
+    }
+  }
+
+  /// A `.project` catalog read from another machine than the primary
+  /// connection, or from none (`catalogMachine`).
+  private var catalogOffPrimary: Bool {
+    guard commandScope == .project else { return false }
+    switch catalogMachine {
+    case .automatic: return false
+    case .host(let host): return !(host === syncService)
+    case .unreachable: return true
+    }
+  }
+
+  /// Which machine `catalogMachine` names, for the load's identity.
+  private var catalogMachineKey: String {
+    switch catalogMachine {
+    case .automatic: return "auto"
+    case .unreachable: return "none"
+    case .host(let host): return "host:\(ObjectIdentifier(host))"
     }
   }
 
@@ -383,6 +426,8 @@ struct WorkModelPickerSheet: View {
           loadingState
         } else if let cloudCatalogError, catalog.isEmpty {
           cloudCatalogErrorState(cloudCatalogError)
+        } else if let machineCatalogError, catalog.isEmpty {
+          catalogErrorState(title: "Couldn't load that computer's models.", message: machineCatalogError)
         } else if catalog.isEmpty && !customHarnessesAvailable && !showsFreeEntry {
           catalogEmptyState
         } else {
@@ -433,10 +478,11 @@ struct WorkModelPickerSheet: View {
                   guard commandScope == .project else { return }
                   picker.toggleFavorite(modelId, syncService: syncService)
                 },
-                onClaudeLogin: commandScope == .project ? { Task { await openClaudeLoginTerminal() } } : nil,
+                // The login terminal opens on the primary machine, so not for another machine's models.
+                onClaudeLogin: commandScope == .project && !catalogOffPrimary ? { Task { await openClaudeLoginTerminal() } } : nil,
                 isClaudeLoginBusy: claudeLoginBusy,
                 claudeLoginError: claudeLoginError,
-                onPiLogin: commandScope == .project ? { Task { await openPiLoginTerminal() } } : nil,
+                onPiLogin: commandScope == .project && !catalogOffPrimary ? { Task { await openPiLoginTerminal() } } : nil,
                 isPiLoginBusy: piLoginBusy,
                 piLoginError: piLoginError,
                 freeSetupPhase: freeSetup.phase,
@@ -446,9 +492,12 @@ struct WorkModelPickerSheet: View {
                 },
                 onRefreshFreeModels: { Task { await refreshFreeCatalog() } },
                 freeModelsLockLine: { model in
+                  // The chat's block wins over the account's lock: unlocking would not let this chat run them.
+                  if adeFreeModelsBlockedInChat, workIsAdeFreeModel(model.id) { return workAdeFreeModelsReportingRowLine }
                   guard let state = accountStore.account?.freeModels, state.isLocked(model.id) else { return nil }
                   return state.locked?.rowLine
-                }
+                },
+                freeModelsLockDimmed: adeFreeModelsBlockedInChat
               )
               .task(id: freeSetupTaskKey) { await checkFreeSetupIfNeeded() }
             }
@@ -467,7 +516,12 @@ struct WorkModelPickerSheet: View {
         picker.load(syncService: syncService)
       }
     }
-    .task(id: "\(currentModelId)\u{0}\(currentProvider)\u{0}\(cloudCatalog.map { "\($0.version ?? "")/\($0.providers.count)" } ?? "")") {
+    .task(id: "\(currentModelId)\u{0}\(currentProvider)\u{0}\(cloudCatalog.map { "\($0.version ?? "")/\($0.providers.count)" } ?? "")\u{0}\(catalogMachineKey)") {
+      // Another machine now (the CTO's home moved): its list replaces the old one's, never joins it.
+      if loadedCatalogMachineKey != catalogMachineKey {
+        if loadedCatalogMachineKey != nil { setHostGroups([]) }
+        loadedCatalogMachineKey = catalogMachineKey
+      }
       await loadLiveCatalog()
       pickInitialSelectionIfNeeded()
       if case .providerGroup(let key, _) = selection {
@@ -492,18 +546,17 @@ struct WorkModelPickerSheet: View {
     .onChange(of: cursorAvailabilityMode) { _, _ in rescopeCatalog() }
     // The account's ADE Free Models answer (a consent, a country) moves their rows.
     .onChange(of: accountStore.account?.freeModels) { _, _ in rescopeCatalog() }
+    .alert("This model is not available in this chat", isPresented: $blockedFreeModelNotice) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(workAdeFreeModelsReportingChatMessage)
+    }
     .sheet(item: $consentModel) { model in
       WorkFreeModelsGateSheet(modelId: model.id, modelName: model.displayName) {
-        let result = await cloudSaveFreeModelsConsent(CloudSponsoredState.granted)
-        switch result {
-        case .success(let state):
-          guard state.granted else { return "\(Brand.name) couldn't save that. Try again." }
-          consentModel = nil
-          select(model: model, consentConfirmed: true)
-          return nil
-        case .failure(let failure):
-          return failure.message
-        }
+        if let failure = await cloudSaveFreeModelsAnswer(CloudSponsoredState.granted) { return failure }
+        consentModel = nil
+        select(model: model, consentConfirmed: true)
+        return nil
       } onReady: {
         // Unlocked while the sheet was open, and already agreed: picked now.
         // An Agree above already picked it and closed the sheet: nothing twice.
@@ -795,12 +848,16 @@ struct WorkModelPickerSheet: View {
   }
 
   private func cloudCatalogErrorState(_ message: String) -> some View {
+    catalogErrorState(title: "Couldn't load \(Brand.cloudName)'s models.", message: message)
+  }
+
+  private func catalogErrorState(title: String, message: String) -> some View {
     VStack(spacing: 12) {
       Spacer(minLength: 24)
       Image(systemName: "exclamationmark.icloud")
         .font(.title3.weight(.semibold))
         .foregroundStyle(ADEColor.textMuted)
-      Text("Couldn't load \(Brand.cloudName)'s models.")
+      Text(title)
         .font(.subheadline.weight(.semibold))
         .foregroundStyle(ADEColor.textPrimary)
       Text(message)
@@ -961,16 +1018,18 @@ struct WorkModelPickerSheet: View {
     isLoadingCatalog = true
     defer { isLoadingCatalog = false }
 
-    if commandScope == .project, rawCatalogGroups == nil, let cached = syncService.cachedChatModelCatalog() {
+    if commandScope == .project, !catalogOffPrimary, rawCatalogGroups == nil, let cached = syncService.cachedChatModelCatalog() {
       apply(hostCatalog: cached)
     }
 
+    machineCatalogError = nil
     do {
       let hostCatalog = try await modelCatalog(mode: "cached")
       guard !Task.isCancelled else { return }
       apply(hostCatalog: hostCatalog)
     } catch {
       guard !Task.isCancelled else { return }
+      if catalogOffPrimary { machineCatalogError = error.localizedDescription }
     }
   }
 
@@ -1095,6 +1154,15 @@ struct WorkModelPickerSheet: View {
         machineKey: personalMachineKey
       )
     }
+    if catalogOffPrimary {
+      guard case .host(let host) = catalogMachine else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That computer isn't connected. Connect it, then try again."])
+      }
+      guard let catalog = await workModelCatalog(on: host, mode: mode, refreshProvider: refreshProvider) else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That computer's models could not be read. Try again."])
+      }
+      return catalog
+    }
     return try await syncService.getChatModelCatalog(
       mode: mode,
       refreshProvider: refreshProvider,
@@ -1155,7 +1223,13 @@ struct WorkModelPickerSheet: View {
 
   /// An ADE Free Model the GitHub rule holds: its sheet opens (the lock,
   /// then the consent once unlocked) and nothing is picked.
+  /// In a chat that reports to its parent, an ADE Free Model says why and
+  /// opens no sheet.
   private func opensFreeModelsLock(_ model: WorkModelOption) -> Bool {
+    if adeFreeModelsBlockedInChat, workIsAdeFreeModel(model.id) {
+      blockedFreeModelNotice = true
+      return true
+    }
     guard workIsAdeFreeModel(model.id), accountStore.account?.freeModels?.isLocked(model.id) == true else { return false }
     consentModel = model
     return true
@@ -1443,6 +1517,8 @@ struct ModelPickerContentPane: View {
   var onRefreshFreeModels: () -> Void = {}
   /// A locked ADE Free Model's short line (`CloudFreeModelsLock.rowLine`); nil for every other row.
   var freeModelsLockLine: (WorkModelOption) -> String? = { _ in nil }
+  /// Locked rows look unavailable (a chat that reports to its parent), not only locked.
+  var freeModelsLockDimmed = false
 
   private var favoritesSet: Set<String> { Set(favorites) }
 
@@ -1536,7 +1612,8 @@ struct ModelPickerContentPane: View {
                     isClaudeLoginBusy: isClaudeLoginBusy,
                     onPiLogin: onPiLogin,
                     isPiLoginBusy: isPiLoginBusy,
-                    lockLine: freeModelsLockLine(model)
+                    lockLine: freeModelsLockLine(model),
+                    lockDimmed: freeModelsLockDimmed
                   )
                 }
                 }
@@ -1895,6 +1972,14 @@ struct ModelPickerListRow: View {
   /// A locked ADE Free Model: a small lock and this line under its name.
   /// Still tappable: the tap opens the lock sheet, never picks it.
   var lockLine: String? = nil
+  /// The locked row is not offered in this chat: greyed and read as
+  /// unavailable, and still tappable so the tap can say why.
+  var lockDimmed = false
+
+  /// Drawn and read as available: neither unavailable nor a dimmed lock.
+  private var looksAvailable: Bool {
+    model.isAvailable && !(lockDimmed && lockLine != nil)
+  }
 
   private var isHighlighted: Bool {
     isSelected
@@ -2010,7 +2095,7 @@ struct ModelPickerListRow: View {
         WorkModelNameWithFreeBadge(modelId: model.id) {
           Text(model.displayName)
             .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-            .foregroundStyle(model.isAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
+            .foregroundStyle(looksAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
             .lineLimit(1)
           if newerVersionName != nil {
             previousVersionTag
@@ -2044,7 +2129,7 @@ struct ModelPickerListRow: View {
         WorkModelNameWithFreeBadge(modelId: model.id) {
           Text(model.displayName)
             .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-            .foregroundStyle(model.isAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
+            .foregroundStyle(looksAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
             .lineLimit(1)
           if newerVersionName != nil {
             previousVersionTag
@@ -2102,7 +2187,7 @@ struct ModelPickerListRow: View {
       newerVersionName.map { "Previous version. \($0) is the newer version" },
       piContextLabel,
       lockLine,
-      model.isAvailable ? "Available" : "Unavailable",
+      looksAvailable ? "Available" : "Unavailable",
       isSelected ? "Selected" : nil,
     ]
       .compactMap { $0 }
@@ -2212,29 +2297,47 @@ struct ModelPickerListRow: View {
   /// Copilot's Auto profiles, in place of the effort pills. Only one profile is
   /// active; a change the runtime has not confirmed yet says so under it.
   private var copilotAutoProfilePills: some View {
+    let options = workCopilotAutoTierOptions(reported: model.copilotAutoTiers, selected: selectedCopilotAutoTier)
+    let active = options.first { workCopilotAutoTierMatches(selectedCopilotAutoTier, $0.tier) }
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 8) {
-        ForEach(workCopilotAutoTiers, id: \.self) { tier in
-          let isActiveTier = selectedCopilotAutoTier == tier
-          Button {
-            onSelectCopilotAutoTier(tier)
-          } label: {
-            Text(workCopilotAutoTierLabel(tier))
-              .font(.system(size: 12.5, weight: isActiveTier ? .semibold : .medium))
-              .foregroundStyle(isActiveTier ? ADEColor.textPrimary : ADEColor.textSecondary)
-              .padding(.horizontal, 10)
-              .padding(.vertical, 4)
-              .background(isActiveTier ? ADEColor.accent.opacity(0.14) : Color.clear, in: Capsule())
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(options, id: \.tier) { option in
+            let isActiveTier = option.tier == active?.tier
+            Button {
+              onSelectCopilotAutoTier(option.tier)
+            } label: {
+              Text(option.label)
+                .font(.system(size: 12.5, weight: isActiveTier ? .semibold : .medium))
+                .foregroundStyle(isActiveTier ? ADEColor.textPrimary : ADEColor.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(minHeight: 28)
+                .background(isActiveTier ? ADEColor.accent.opacity(0.14) : Color.clear, in: Capsule())
+                .opacity(option.enabled ? 1 : 0.4)
+            }
+            .buttonStyle(.plain)
+            .disabled(!option.enabled)
+            .accessibilityLabel("\(model.displayName) · Auto profile \(option.label)")
+            .accessibilityHint(option.enabled ? (option.multiPass ? "Several passes per message." : "") : (option.reason ?? "Not on this Copilot plan."))
+            .accessibilityAddTraits(isActiveTier ? .isSelected : [])
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel("\(model.displayName) · Auto profile \(workCopilotAutoTierLabel(tier))")
-          .accessibilityAddTraits(isActiveTier ? .isSelected : [])
         }
       }
       if copilotAutoTierPending, selectedCopilotAutoTier != nil {
         Text("applies from the next message")
           .font(.system(size: 11.5))
           .foregroundStyle(ADEColor.textMuted)
+      } else if active?.multiPass == true {
+        Text("Several passes per message")
+          .font(.system(size: 11.5))
+          .foregroundStyle(ADEColor.textMuted)
+      } else if let refused = options.first(where: { !$0.enabled }) {
+        Text("\(refused.label): \(refused.reason ?? "not on this plan")")
+          .font(.system(size: 11.5))
+          .foregroundStyle(ADEColor.textMuted)
+          .lineLimit(2)
       }
     }
   }

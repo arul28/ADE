@@ -274,6 +274,12 @@ final class CtoStore: ObservableObject {
   /// The needs read failed and none has succeeded for this CTO yet: the card
   /// says it couldn't load, rather than showing nothing waiting.
   @Published var needsFailed = false
+  /// The CTO chat's fallback chain as its home answers it (`chat.getFallbackChain`).
+  @Published var fallbackChainView: AgentChatFallbackChainView?
+  @Published var fallbackChainLoading = false
+  @Published var fallbackChainError: String?
+  /// The fixture's chain (`-adePreviewScreen cto-settings-brain`).
+  private var fixtureFallbackChain: AgentChatFallbackChainView?
 
   let isFixture: Bool
   private var fixtureArchiveAll: CtoArchivePage?
@@ -288,6 +294,8 @@ final class CtoStore: ObservableObject {
   private var needsGeneration = 0
   /// Bumps with the home too: a skill save's answer from the old home is dropped.
   private var homeGeneration = 0
+  /// Bumps with each chain save: a chain read started before one is dropped.
+  private var chainSaveCount = 0
 
   private var sync: SyncService? { isFixture ? nil : SyncService.shared }
 
@@ -303,9 +311,11 @@ final class CtoStore: ObservableObject {
     routines: [AgentChatScheduledWorkItem] = [],
     children: [CtoChildRow] = [],
     library: [CtoLibraryItem] = [],
-    needs: [CtoNeed] = []
+    needs: [CtoNeed] = [],
+    fallbackChain: AgentChatFallbackChainView? = nil
   ) {
     isFixture = true
+    fixtureFallbackChain = fallbackChain
     snapshot = fixtureSnapshot
     memory = fixtureMemory
     self.fixtureSkillTexts = fixtureSkillTexts
@@ -339,6 +349,9 @@ final class CtoStore: ObservableObject {
       archive = nil
       archiveError = nil
       archivePageKey = nil
+      // The old CTO's chain is not this one's.
+      fallbackChainView = nil
+      fallbackChainError = nil
     }
   }
 
@@ -595,9 +608,19 @@ final class CtoStore: ObservableObject {
   }
 
   /// Opens the child chat a need is about, the way the profile's child rows
-  /// do: on the CTO's home machine.
+  /// do: on the CTO's home machine, or on the machine the need names (a chat
+  /// the CTO started there).
   func openNeed(_ need: CtoNeed) {
     guard let sync else { return }
+    if let machineKey = need.machineId {
+      sync.requestedWorkSessionNavigation = WorkSessionNavigationRequest(
+        sessionId: need.childSessionId,
+        laneId: nil,
+        accountMachineKey: machineKey,
+        origin: .inApp
+      )
+      return
+    }
     var laneId = need.laneId
     // A home on another machine lists its lanes under namespaced ids, which
     // is what the profile's child rows carry.
@@ -919,7 +942,6 @@ final class CtoStore: ObservableObject {
       if let avatar = patch.avatar { identity.avatar = avatar }
       if let name = patch.name { identity.name = name }
       if let personality = patch.personality { identity.personality = personality }
-      if let fallbacks = patch.fallbackModels { identity.fallbackModels = fallbacks }
       if let instructions = patch.systemPromptExtension { identity.systemPromptExtension = instructions }
       if let preferences = patch.modelPreferences { identity.modelPreferences = preferences }
       snapshot?.identity = identity
@@ -942,6 +964,165 @@ final class CtoStore: ObservableObject {
   func reloadIdentity() async {
     guard let sync else { return }
     if let next = try? await sync.fetchCtoState() { snapshot = next }
+  }
+
+  // MARK: Fallback chain
+
+  enum FallbackChainAvailability: Equatable {
+    case available
+    /// The home's DAEX predates `chat.getFallbackChain`: nothing is sent.
+    case needsUpdate
+    /// The home is not connected, so it is not known yet.
+    case offline
+  }
+
+  /// Whether the CTO's home can show and save the chain.
+  var fallbackChainAvailability: FallbackChainAvailability {
+    if isFixture { return .available }
+    guard let get = sync?.ctoHomeSupportsAction("chat.getFallbackChain"),
+          let set = sync?.ctoHomeSupportsAction("chat.setFallbackChain")
+    else { return .offline }
+    return get && set ? .available : .needsUpdate
+  }
+
+  /// Said when the CTO's home is too old to edit the chain.
+  static let fallbackChainNeedsHomeUpdateMessage = "Update \(Brand.name) on the CTO's computer to edit its fallback chain."
+
+  /// The home answered that the CTO cannot carry a chain. A current home
+  /// never says that of the CTO (only of subagents and side chats); a home
+  /// from before the CTO ran on the chat's chain does ("The CTO has its own
+  /// fallback models…"). Nothing is sent to it.
+  var fallbackChainHomeIsOutdated: Bool {
+    fallbackChainView?.supported == false
+  }
+
+  /// The CTO chat's id, starting the chat when this page is the first to need it.
+  private func ctoChatSessionId() async throws -> String {
+    if let id = ctoSession?.sessionId ?? sessionId { return id }
+    guard let sync else { throw CancellationError() }
+    let generation = homeGeneration
+    let home = sync.ctoHomeMachineKey
+    let session = try await sync.ensureCtoSession()
+    // The CTO moved while this waited: the old home's chat is not this one's.
+    guard generation == homeGeneration, home == sync.ctoHomeMachineKey else { throw CancellationError() }
+    ctoSession = session
+    return session.sessionId
+  }
+
+  /// Ensures the CTO chat on its home and keeps it, unless the CTO moved
+  /// while this waited: nil then, and the new home's binding owns `ctoSession`.
+  @discardableResult
+  func ensureCurrentCtoSession() async throws -> AgentChatSessionSummary? {
+    guard let sync else { return ctoSession }
+    let generation = homeGeneration
+    let home = sync.ctoHomeMachineKey
+    let session = try await sync.ensureCtoSession()
+    // The home can move by sync before this store rebinds: compare it too.
+    guard generation == homeGeneration, home == sync.ctoHomeMachineKey else { return nil }
+    ctoSession = session
+    return session
+  }
+
+  /// The CTO moved to another home from this page: the old home's chat and
+  /// chain are not this one's. Drops them at once (saves wait for the new
+  /// chain's read), binds the new home's CTO chat as a load does
+  /// (`CtoSessionDestinationView`), then reads its chain.
+  func rebindAfterHomeChange() async {
+    guard !isFixture, let sync else { return }
+    let home = sync.ctoHomeMachineKey
+    bind(sessionId: nil, homeMachineKey: home)
+    ctoSession = nil
+    fallbackChainView = nil
+    fallbackChainError = nil
+    let generation = homeGeneration
+    do {
+      let session = try await sync.ensureCtoSession()
+      guard generation == homeGeneration else { return }
+      bind(sessionId: session.sessionId, homeMachineKey: home)
+      ctoSession = session
+    } catch {
+      guard generation == homeGeneration else { return }
+      fallbackChainError = ctoShortError(error, fallback: "Couldn't reach the CTO's new home")
+      return
+    }
+    await loadFallbackChain()
+  }
+
+  /// Reads the CTO chat's chain from its home. An older home is never asked.
+  func loadFallbackChain() async {
+    if isFixture {
+      if fallbackChainView == nil { fallbackChainView = fixtureFallbackChain }
+      return
+    }
+    guard fallbackChainAvailability == .available, let sync else { return }
+    // Another device moved the CTO (sync changed its home, not this page):
+    // bind the new home's chat first, as a move from this page does.
+    if sync.ctoHomeMachineKey != homeMachineKey {
+      await rebindAfterHomeChange()
+      return
+    }
+    fallbackChainLoading = true
+    defer { fallbackChainLoading = false }
+    let generation = homeGeneration
+    let saves = chainSaveCount
+    do {
+      let id = try await ctoChatSessionId()
+      let view = try await sync.getChatFallbackChain(sessionId: id)
+      // An answer from the CTO's old home is not this one's, and one read
+      // before a save is older than what the save answered.
+      guard generation == homeGeneration, saves == chainSaveCount else { return }
+      fallbackChainView = view
+      fallbackChainError = nil
+    } catch {
+      guard generation == homeGeneration else { return }
+      fallbackChainError = ctoShortError(error, fallback: "Couldn't read the fallback chain")
+    }
+  }
+
+  /// Saves `draft` as the CTO's chain (`nil`, or no steps, clears it).
+  /// Triggers go only to a home that lists them. Answers the host's sentence
+  /// when it refuses, else nil.
+  func saveFallbackChain(_ draft: AgentChatFallbackChain?) async -> String? {
+    if fallbackChainHomeIsOutdated { return Self.fallbackChainNeedsHomeUpdateMessage }
+    // Not read from this home yet (it just changed): a save would go to the old home's chat.
+    if !isFixture, fallbackChainView == nil { return "The fallback chain is still loading. Try again in a moment." }
+    let chain = draft?.steps.isEmpty == false ? draft : nil
+    if isFixture {
+      fallbackChainView?.fallbackChain = chain
+      if chain == nil { fallbackChainView?.fallbackChainState = nil }
+      savedTick += 1
+      return nil
+    }
+    guard let sync else { return "Not connected" }
+    if sync.ctoHomeMachineKey != homeMachineKey {
+      await rebindAfterHomeChange()
+      return "The CTO moved to another home. Check its chain there, then save again."
+    }
+    let input = chain.map { chain in
+      AgentChatFallbackChainInput(
+        steps: chain.steps.map { AgentChatFallbackStepInput(modelId: $0.modelId, reasoningEffort: $0.reasoningEffort, account: $0.account) },
+        end: chain.end,
+        returnWhenReset: chain.returnWhenReset,
+        triggers: fallbackChainView?.supportedTriggers == nil ? nil : chain.triggers.map(\.rawValue)
+      )
+    }
+    let generation = homeGeneration
+    do {
+      let id = try await ctoChatSessionId()
+      let view = try await sync.setChatFallbackChain(sessionId: id, chain: input)
+      guard generation == homeGeneration else { return "The CTO moved to another home. Open the page again." }
+      chainSaveCount += 1
+      fallbackChainView = view
+      fallbackChainError = nil
+      savedTick += 1
+      ADEHaptics.light()
+      return nil
+    } catch {
+      ADEHaptics.error()
+      let message = ((error as? LocalizedError)?.errorDescription ?? (error as NSError).localizedDescription)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return message.isEmpty ? "Couldn't save the fallback chain" : message
+    }
   }
 
   // MARK: Context

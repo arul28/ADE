@@ -76,3 +76,28 @@ export function sniffImageMimeType(bytes: Uint8Array): string | null {
   }
   return null;
 }
+
+/**
+ * The largest picture sent inline in one answer (DAEX MCP's `files_read`, a
+ * file read that asks for more than the editor's 1 MB). It fits the relay's
+ * 4 MiB answer once base64 grows it by a third, with room for the text.
+ */
+export const MAX_INLINE_PICTURE_BYTES = 2_500_000;
+
+/**
+ * The picture types every model and web view shows (PNG, JPEG, WebP, GIF),
+ * each with the file extension DAEX saves it under. The only pictures DAEX
+ * MCP sends or takes, a chat's picture read inline, and a Linear picture.
+ */
+export const WEB_PICTURE_EXTENSIONS: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+/** The type of these bytes when they are a PNG, JPEG, WebP or GIF picture, else null. */
+export function sniffWebPictureType(bytes: Uint8Array): string | null {
+  const type = sniffImageMimeType(bytes);
+  return type && Object.hasOwn(WEB_PICTURE_EXTENSIONS, type) ? type : null;
+}

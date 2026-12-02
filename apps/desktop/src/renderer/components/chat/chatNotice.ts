@@ -3,6 +3,7 @@ import { SAVED_CHAT_COMPUTER_GONE_MESSAGE } from "../../state/cloudSavedChats";
 import { BRAND } from "../../../shared/brand";
 import { isRemoteServiceConnectionLost } from "../../../shared/runtimeErrors";
 import { parseCodedErrorMessage } from "../../../shared/codedError";
+import { COMPACT_BLOCKED_PENDING_INPUT, COMPACT_BLOCKED_TURN_ACTIVE } from "../../../shared/contextCompaction";
 
 /**
  * The one line a chat pane shows above its composer. Its kind (see
@@ -49,14 +50,22 @@ export type ChatNoticeAction =
   | { clearIf: (notice: ChatNotice) => boolean };
 
 /**
+ * A chat's answer to the person, not a failure: "wait for this turn", "answer
+ * the request first". Caught errors with these words read as a plain note,
+ * with no Report, whichever send, steer or Compact path caught them.
+ */
+const PERSON_ANSWERS = new Set<string>([COMPACT_BLOCKED_TURN_ACTIVE, COMPACT_BLOCKED_PENDING_INPUT]);
+
+/**
  * A caught error's text as a notice. The owner's refusal on a shared lane
  * (`lane_share_*`: a locked mode, a used-up limit) is the owner's rule, not
- * a fault: it shows as its sentence, as a status, with no "Report".
+ * a fault: it shows as its sentence, as a status, with no "Report". A chat's
+ * answer to the person (`PERSON_ANSWERS`) is a hint.
  */
 function failureNotice(text: string): ChatNotice {
   const parsed = parseCodedErrorMessage(text);
   if (parsed.code?.startsWith("lane_share_") && parsed.message) return { message: parsed.message, kind: "status" };
-  return { message: text, kind: "failure" };
+  return { message: text, kind: PERSON_ANSWERS.has(text.trim()) ? "hint" : "failure" };
 }
 
 /** `useReducer(chatNoticeReducer, null)`: its dispatch is stable, like a state setter. */

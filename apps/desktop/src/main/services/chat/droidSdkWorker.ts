@@ -9,7 +9,9 @@ import type {
   DroidSdkPermissionRequest,
   DroidSdkReady,
   DroidSdkReasoningEffort,
+  DroidSdkRewindPreview,
   DroidSdkRunResult,
+  DroidSdkSessionReplaced,
   DroidSdkSessionSettings,
   DroidSdkWorkerInit,
   DroidSdkWorkerRequest,
@@ -780,9 +782,21 @@ async function sendPrompt(payload: DroidSdkWorkerRequest & { type: "send" }): Pr
       ...(images.length ? { images } : {}),
     };
     const turnSession = session;
+    watchBackgroundProcesses();
+    // Droid's id for this prompt (its first `user` message), the point a
+    // rewind restores to.
+    let promptMessageId: string | null = null;
     const outcome = await consumeDroidSdkTurnStream({
       stream: turnSession.stream(withOmittedImageHints(payload.payload.promptText, omittedHints), streamOptions),
-      postSdkEvent,
+      postSdkEvent: (event) => {
+        if (!promptMessageId) {
+          const record = event as { type?: unknown; message?: { id?: unknown } } | null;
+          if (record?.type === "user" && typeof record.message?.id === "string" && record.message.id.trim()) {
+            promptMessageId = record.message.id.trim();
+          }
+        }
+        postSdkEvent(event);
+      },
       readContextStats: () => readContextStats(turnSession),
       readWorkerTokenUsage: readDroidWorkerTokenUsage,
       turnId: payload.payload.turnId ?? null,
@@ -799,6 +813,7 @@ async function sendPrompt(payload: DroidSdkWorkerRequest & { type: "send" }): Pr
       ...(modelId ? { modelId } : {}),
       ...(firstError ? { error: firstError } : {}),
       statedReasoningEffort: statedReasoningEffort(),
+      promptMessageId,
     };
   } finally {
     activeAborts.delete(controller);
@@ -825,6 +840,131 @@ async function killWorkerLocked(workerSessionId: string): Promise<void> {
     throw new Error("This Droid SDK build does not expose killWorkerSession.");
   }
   await client.killWorkerSession({ workerSessionId: id });
+}
+
+/** The low-level client of the live session, for calls `DroidSession` does not expose (0.11). */
+function sessionClient<T extends string>(name: T): Record<T, (...args: unknown[]) => Promise<unknown>> {
+  const client = (session as unknown as { _client?: Record<string, unknown> } | null)?._client;
+  if (!client || typeof client[name] !== "function") {
+    throw new Error(`This Droid SDK build does not expose ${name}.`);
+  }
+  return client as Record<T, (...args: unknown[]) => Promise<unknown>>;
+}
+
+/** A Droid answer that came back as a response `error` instead of a throw. */
+function throwOnRefusal(response: unknown, what: string): void {
+  const refusal = (response as { error?: { message?: unknown } } | null)?.error;
+  if (!refusal) return;
+  const reason = typeof refusal.message === "string" && refusal.message.trim() ? `: ${refusal.message.trim()}` : ".";
+  throw new Error(`Droid refused ${what}${reason}`);
+}
+
+/**
+ * The background processes the live session reports, from its
+ * `background_processes_changed` snapshots (droid-sdk 0.11). Watched from the
+ * first send on each session handle; a new handle (resume, compact, rewind)
+ * starts a new watch.
+ */
+const backgroundProcessIds = new Set<string>();
+let watchedSession: DroidSession | null = null;
+let stopWatchingBackground: (() => void) | null = null;
+
+function watchBackgroundProcesses(): void {
+  if (!session || watchedSession === session) return;
+  stopWatchingBackground?.();
+  backgroundProcessIds.clear();
+  watchedSession = session;
+  stopWatchingBackground = session.onNotification((raw) => {
+    const params = (raw as { params?: { notification?: { processes?: unknown } } }).params;
+    const processes = Array.isArray(params?.notification?.processes) ? params.notification.processes : [];
+    backgroundProcessIds.clear();
+    for (const entry of processes) {
+      const id = (entry as { id?: unknown } | null)?.id;
+      if (typeof id === "string" && id.trim()) backgroundProcessIds.add(id.trim());
+    }
+  }, { type: "background_processes_changed" });
+}
+
+/** Stop's "background" choice: kill each process the session last reported. */
+async function killBackgroundProcesses(): Promise<{ killed: number }> {
+  if (!session || !backgroundProcessIds.size) return { killed: 0 };
+  const client = sessionClient("killBackgroundProcess");
+  let killed = 0;
+  for (const id of [...backgroundProcessIds]) {
+    try {
+      const response = await client.killBackgroundProcess(id);
+      throwOnRefusal(response, `to stop background process ${id}`);
+      if ((response as { result?: { killed?: unknown } } | null)?.result?.killed === true) killed += 1;
+      backgroundProcessIds.delete(id);
+    } catch (error) {
+      post({ type: "log", level: "warn", message: "Droid background process stop failed.", detail: { id, error: errorMessage(error) } });
+    }
+  }
+  return { killed };
+}
+
+/**
+ * A message into the running loop. Droid's daemon folds a message added
+ * while it streams into the turn ("steering"); `end_of_loop` would queue it
+ * after the loop instead. Only while a send runs: an idle session would start
+ * a turn no stream reads.
+ */
+async function steerRunningTurn(text: string): Promise<{ delivered: boolean }> {
+  if (!session || activeAborts.size === 0) return { delivered: false };
+  const client = sessionClient("addUserMessage");
+  const response = await client.addUserMessage({ text, queuePlacement: "end_of_turn" });
+  throwOnRefusal(response, "the mid-turn message");
+  return { delivered: true };
+}
+
+/** Compaction: Droid's summary moves the conversation to a new session. */
+async function compactSessionLocked(customInstructions: string | undefined): Promise<DroidSdkSessionReplaced> {
+  await ensureSession();
+  if (!session || !initState) throw new Error("Droid SDK worker is not initialized.");
+  const outcome = await session.compact(customInstructions?.trim() ? { customInstructions: customInstructions.trim() } : undefined);
+  const next = outcome.session;
+  const newSessionId = typeof next?.id === "string" ? next.id.trim() : "";
+  if (!newSessionId) throw new Error("Droid compaction returned no session.");
+  session = next;
+  await applySettings(latestSettings ?? initState.settings);
+  return { newSessionId, removedCount: outcome.removedCount };
+}
+
+/**
+ * Rewind to before one of Droid's messages: its file snapshots restored, the
+ * files it created deleted, and the conversation forked from that point. A
+ * dry run reads `getRewindInfo` only.
+ */
+async function rewindSessionLocked(messageId: string, dryRun: boolean): Promise<DroidSdkRewindPreview | DroidSdkSessionReplaced> {
+  await ensureSession();
+  if (!session || !initState) throw new Error("Droid SDK worker is not initialized.");
+  const id = messageId.trim();
+  if (!id) throw new Error("A Droid message id is required to rewind.");
+  const info = await session.getRewindInfo({ messageId: id });
+  if (dryRun) {
+    return {
+      restoreFiles: info.availableFiles.map((file) => file.filePath),
+      deleteFiles: info.createdFiles.map((file) => file.filePath),
+      evictedFiles: info.evictedFiles.map((file) => ({ path: file.filePath, reason: file.reason })),
+    };
+  }
+  const outcome = await session.rewind({
+    messageId: id,
+    filesToRestore: info.availableFiles,
+    filesToDelete: info.createdFiles,
+    forkTitle: "Rewind",
+  });
+  const next = outcome.session;
+  const newSessionId = typeof next?.id === "string" ? next.id.trim() : "";
+  if (!newSessionId) throw new Error("Droid rewind returned no session.");
+  session = next;
+  await applySettings(latestSettings ?? initState.settings);
+  return {
+    newSessionId,
+    restoredFiles: info.availableFiles.map((file) => file.filePath),
+    deletedFiles: info.createdFiles.map((file) => file.filePath),
+    failedCount: outcome.failedRestoreCount + outcome.failedDeleteCount,
+  };
 }
 
 async function forkSession(): Promise<{ newSessionId: string }> {
@@ -893,6 +1033,10 @@ async function dispose(): Promise<void> {
   await cancelRun().catch(() => undefined);
   await session?.close().catch(() => undefined);
   session = null;
+  stopWatchingBackground?.();
+  stopWatchingBackground = null;
+  watchedSession = null;
+  backgroundProcessIds.clear();
   enteredSpecMode = false;
   latestSettings = null;
   statedEffort = { main: null, spec: null };
@@ -918,6 +1062,16 @@ async function dispatch(req: DroidSdkWorkerRequest): Promise<unknown> {
       return {};
     case "fork_session":
       return await forkSession();
+    // Not under the session gate: a send holds the session through its
+    // stream, and these act on that running turn.
+    case "kill_background":
+      return await killBackgroundProcesses();
+    case "steer":
+      return await steerRunningTurn(req.payload.text);
+    case "compact":
+      return await withSessionOp(() => compactSessionLocked(req.payload.customInstructions));
+    case "rewind":
+      return await withSessionOp(() => rewindSessionLocked(req.payload.messageId, req.payload.dryRun));
     case "dispose":
       await dispose();
       return {};

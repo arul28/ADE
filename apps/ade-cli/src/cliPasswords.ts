@@ -101,7 +101,7 @@ export function buildMessagesPlan(args: string[]): CliPlan {
 }
 
 /** `ade passwords …` words → the action they run. Adding and changing items is the person's, in Settings. */
-const PASSWORDS_SUBCOMMANDS: Readonly<Record<string, "list" | "status" | "sync">> = {
+export const PASSWORDS_SUBCOMMANDS: Readonly<Record<string, "list" | "status" | "sync">> = {
   list: "list",
   ls: "list",
   status: "status",

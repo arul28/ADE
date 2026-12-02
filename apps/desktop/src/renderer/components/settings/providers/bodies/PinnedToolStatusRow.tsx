@@ -23,13 +23,16 @@ const TONE_COLOR = {
 export function PinnedToolStatusRow({
   handle,
   runtimeReady,
+  machineName,
 }: {
   handle: PinnedToolStatusHandle;
   runtimeReady: boolean;
+  /** The page's machine in a sentence: "this computer", or its name. */
+  machineName: string;
 }) {
   const { status, error, starting, download } = handle;
   if (!status) return null;
-  const line = pinnedToolLine(status, { runtimeReady });
+  const line = pinnedToolLine(status, { runtimeReady, machineName });
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ fontSize: 11, fontFamily: SANS_FONT, color: TONE_COLOR[line.tone], lineHeight: 1.45, overflowWrap: "anywhere" }}>

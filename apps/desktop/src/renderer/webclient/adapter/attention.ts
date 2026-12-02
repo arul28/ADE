@@ -9,6 +9,7 @@ import {
   attentionDestinationDeepLink,
   parseAttentionAccountDevices,
   runAcknowledgmentChunks,
+  storedAttentionDeviceCustomName,
   unreachedOutcomeFields,
   type AttentionAction,
   type AttentionDestination,
@@ -961,6 +962,33 @@ export function createAttentionNamespace(
         preferences,
         { userInitiated: true },
       );
+    },
+
+    /**
+     * Name one phone on the account, or clear its name with `null`. Account
+     * data on the relay, so no pin; nothing is kept in this browser.
+     */
+    async renameDevice(accountOwnerId: string, deviceId: string, customName: string | null) {
+      const owner = accountClient.getSnapshot().userId?.trim() ?? "";
+      if (!owner || owner !== accountOwnerId.trim()) {
+        throw new Error(`The ${BRAND.NAME} account changed before the phone could be renamed.`);
+      }
+      const id = deviceId.trim();
+      if (!id) throw new Error("A phone is required to rename it.");
+      const response = await request(
+        "device rename",
+        "PATCH",
+        `/attention/account/preferences/devices/${encodeURIComponent(id)}`,
+        { customName },
+        { userInitiated: true },
+      );
+      if (accountClient.getSnapshot().userId?.trim() !== owner) {
+        throw new Error(`The ${BRAND.NAME} account changed before the phone could be renamed.`);
+      }
+      const preferences = response && typeof response === "object"
+        ? (response as { preferences?: unknown }).preferences
+        : null;
+      return { customName: storedAttentionDeviceCustomName(preferences, id) };
     },
 
     /** One project's notification override, on its own atomic relay route. */

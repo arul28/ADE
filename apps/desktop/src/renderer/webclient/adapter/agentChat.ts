@@ -3,6 +3,7 @@ import type { AgentCliTypeArgs, AgentCliTypeResult, ExternalSessionDetail } from
 import type { ChatMentionSuggestResult } from "../../../shared/types/chatMentions";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../../../shared/types/deviceSources";
 import type { SyncChatEventPayload } from "../../../shared/types/sync";
+import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { LEGACY_MAX_CHAT_ATTACHMENT_BYTES } from "../../../shared/chatAttachmentLimits";
 import type {
   AgentChatCancelDispatchedSteerResult,
@@ -710,6 +711,18 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
         "chat.switchAccount", args, "Chat", false,
       );
     },
+    getFallbackChain: async (args: unknown, pin?: RuntimePinArg) => {
+      guardPin("getFallbackChain", pin);
+      return await callRequired<AgentChatFallbackChainView>(
+        "chat.getFallbackChain", args, "Chat", false,
+      );
+    },
+    setFallbackChain: async (args: unknown, pin?: RuntimePinArg) => {
+      guardPin("setFallbackChain", pin);
+      return await callRequired<AgentChatFallbackChainView>(
+        "chat.setFallbackChain", args, "Chat", false,
+      );
+    },
     setScheduledWorkItemPaused: async (args: unknown, pin?: RuntimePinArg) => {
       guardPin("setScheduledWorkItemPaused", pin);
       return await callRequired<AgentChatSetScheduledWorkItemPausedResult>(
@@ -905,22 +918,37 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
         },
       );
     },
+    // The host's sync commands (`chat.setGoal` ... `chat.clearGoal`).
+    goal: {
+      set: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.set", pin);
+        return await callRequiredMutation("chat.setGoal", args);
+      },
+      edit: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.edit", pin);
+        return await callRequiredMutation("chat.editGoal", args);
+      },
+      pause: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.pause", pin);
+        return await callRequiredMutation("chat.pauseGoal", args);
+      },
+      resume: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.resume", pin);
+        return await callRequiredMutation("chat.resumeGoal", args);
+      },
+      clear: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.clear", pin);
+        return await callRequiredMutation("chat.clearGoal", args);
+      },
+    },
     codex: {
       getGoal: async (args: unknown, pin?: RuntimePinArg) => {
         guardPin("codex.getGoal", pin);
         return await call("chat.codex.getGoal", args, null);
       },
-      setGoal: async (args: unknown, pin?: RuntimePinArg) => {
-        guardPin("codex.setGoal", pin);
-        return await call("chat.codex.setGoal", args, null, false);
-      },
       setGoalStatus: async (args: unknown, pin?: RuntimePinArg) => {
         guardPin("codex.setGoalStatus", pin);
         return await call("chat.codex.setGoalStatus", args, null, false);
-      },
-      clearGoal: async (args: unknown, pin?: RuntimePinArg) => {
-        guardPin("codex.clearGoal", pin);
-        return await call("chat.codex.clearGoal", args, null, false);
       },
       // Experimental Codex voice is desktop-only while it is being evaluated.
       realtimeStart: async (): Promise<never> => {

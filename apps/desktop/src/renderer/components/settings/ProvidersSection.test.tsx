@@ -369,7 +369,7 @@ describe("ProvidersSection", () => {
   });
 
   it("restores every provider when usage is turned back on from provider settings", async () => {
-    const providers = ["claude", "codex", "cursor", "copilot", "grok", "opencode", "kimi"] as const;
+    const providers = ["claude", "codex", "cursor", "copilot", "grok", "opencode", "kimi", "antigravity"] as const;
     providers.forEach((provider) => setUsageProviderVisible(provider, false));
     const preferences = renderHook(() => useUsageHeaderPreferences());
     renderProvidersSection();

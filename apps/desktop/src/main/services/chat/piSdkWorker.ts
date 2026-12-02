@@ -17,6 +17,9 @@ import {
   type PiSdkContextUsage,
   type PiSdkModelRef,
   type PiSdkReady,
+  type PiSdkRewindPayload,
+  type PiSdkRewindPoint,
+  type PiSdkRewindResult,
   type PiSdkSessionTarget,
   type PiSdkSignInRefusal,
   type PiSdkImage,
@@ -38,7 +41,6 @@ import {
   PI_FALLBACK_THINKING_LEVEL,
   createPiSettingsManager,
   isPiThinkingLevel,
-  keepPiCacheWarmingDuringRuns,
   piDefaultThinkingLevel,
   resolvePiExactModel,
 } from "./piSdkSelection";
@@ -57,6 +59,7 @@ import { errorMessage, nonEmpty, record, type Callable, type PiModule } from "./
 import { BRAND } from "../../../shared/brand";
 import { shellCommandIsReadOnly } from "./readOnlyShellCommand";
 import { withDaexEnvAliases } from "../../../shared/envAliases";
+import { findWindowsGitBash } from "../ai/windowsGitBash";
 
 // The SDK starts the agent from this process's env: it carries every ADE_X
 // also as DAEX_X (envAliases.ts).
@@ -110,6 +113,7 @@ const PI_GRANTABLE_TOOLS = new Set([...PI_GATEABLE_TOOLS, ...PI_READ_ONLY_TOOLS]
 const PI_ALL_BUILTIN_TOOLS = [...PI_GRANTABLE_TOOLS];
 let unsubscribe: (() => void) | null = null;
 let disposed = false;
+let windowsGitBashMissingLogged = false;
 let loadedExtensions: Array<{ id: string; name?: string | null }> = [];
 let ungateableTools: string[] = [];
 let extensionsError: string | null = null;
@@ -711,18 +715,33 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
   // It also never writes: Pi saves a session's model and thinking picks as the
   // user's global defaults, and an ADE chat must not change what the Pi CLI
   // starts on.
-  const settingsManager = createPiSettingsManager(pi.SettingsManager, init.cwd, init.agentDir);
-  if (init.compaction && settingsManager) {
-    const manager = record(settingsManager);
-    const compact = init.compaction;
-    if (typeof manager?.applyOverrides === "function") {
-      manager.applyOverrides({ compaction: {
-        ...(compact.reserveTokens !== undefined ? { reserveTokens: compact.reserveTokens } : {}),
-        ...(compact.keepRecentTokens !== undefined ? { keepRecentTokens: compact.keepRecentTokens } : {}),
-      } });
-    }
+  //
+  // On Windows its shell is Git Bash unless the user's Pi settings name one
+  // (`withPiDefaultShellPath`): Pi's own fallback is the first `bash.exe` on
+  // PATH, which is usually WSL's launcher in System32.
+  const gitBash = findWindowsGitBash();
+  if (process.platform === "win32" && !gitBash && !windowsGitBashMissingLogged) {
+    windowsGitBashMissingLogged = true;
+    post({
+      protocolVersion: PI_SDK_PROTOCOL_VERSION,
+      type: "log",
+      level: "warn",
+      message: "Git Bash was not found. Without a shellPath in Pi's settings.json, Pi picks its own shell for bash commands, which can be WSL's bash.",
+    });
   }
-  keepPiCacheWarmingDuringRuns(pi.SettingsManager, settingsManager);
+  // Cache warming and compaction ride the settings storage, not setters or
+  // in-memory overrides: the resource loader's reload below (and a session's
+  // own reload) re-reads the storage and dropped both, so `streaming` became
+  // Pi's `idle` and its billed refreshes between turns.
+  const settingsManager = createPiSettingsManager(pi.SettingsManager, init.cwd, init.agentDir, gitBash, {
+    cacheWarming: init.cacheWarming ?? null,
+    compaction: init.compaction
+      ? {
+        ...(init.compaction.reserveTokens !== undefined ? { reserveTokens: init.compaction.reserveTokens } : {}),
+        ...(init.compaction.keepRecentTokens !== undefined ? { keepRecentTokens: init.compaction.keepRecentTokens } : {}),
+      }
+      : null,
+  });
   defaultThinkingLevel = piDefaultThinkingLevel(settingsManager);
   // Without a settings manager ADE cannot pin `projectTrusted`, and Pi's own
   // default would trust the checkout — so extensions stay off rather than
@@ -934,6 +953,58 @@ async function contextUsage(): Promise<PiSdkContextUsage | null> {
   return normalizePiSdkContextUsage(await method(active, "getContextUsage").call(active));
 }
 
+function piUserText(message: Record<string, unknown> | null): string {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => {
+    const item = record(block);
+    return item?.type === "text" && typeof item.text === "string" ? item.text : "";
+  }).join("");
+}
+
+/** The person's prompts on the live session's active branch, root first. */
+function rewindPoints(): PiSdkRewindPoint[] {
+  requireSession();
+  const manager = sessionManager;
+  if (!manager) throw new Error("Pi SDK worker has no session manager.");
+  const branch = method(manager, "getBranch").call(manager);
+  return (Array.isArray(branch) ? branch : []).flatMap((entry): PiSdkRewindPoint[] => {
+    const item = record(entry);
+    const message = record(item?.message);
+    const entryId = nonEmpty(item?.id);
+    if (item?.type !== "message" || message?.role !== "user" || !entryId) return [];
+    const at = typeof item.timestamp === "string" ? Date.parse(item.timestamp) : Number.NaN;
+    return [{ entryId, at: Number.isFinite(at) ? at : null, text: piUserText(message) }];
+  });
+}
+
+/**
+ * Pi's own `/tree` move: `navigateTree` to a user entry puts the leaf on its
+ * parent, in this session file, and the next prompt branches from there. No
+ * summary of the abandoned branch, so no model call.
+ *
+ * Pi keeps the leaf in memory only: a session reopened later takes the last
+ * entry in its file as the leaf, which would bring the abandoned branch back.
+ * A `daex-rewind` custom entry appended at the new leaf is that last entry.
+ * Pi keeps custom entries out of the model's context.
+ */
+async function rewindTo(payload: PiSdkRewindPayload): Promise<PiSdkRewindResult> {
+  const active = requireSession();
+  const manager = sessionManager;
+  if (!manager) throw new Error("Pi SDK worker has no session manager.");
+  const target = record(method(manager, "getEntry").call(manager, payload.entryId));
+  if (target?.type !== "message" || record(target.message)?.role !== "user") {
+    throw new Error(`Pi session has no prompt "${payload.entryId}".`);
+  }
+  const result = record(await method(active, "navigateTree").call(active, payload.entryId, { summarize: false }));
+  if (result?.cancelled === true) {
+    return { rewound: false, leafId: nonEmpty(method(manager, "getLeafId").call(manager)) };
+  }
+  method(manager, "appendCustomEntry").call(manager, "daex-rewind", { beforeEntryId: payload.entryId });
+  return { rewound: true, leafId: nonEmpty(target.parentId) };
+}
+
 let disposal: Promise<void> | null = null;
 /** When the pool was told credentials are settling; the worker's own wait ends by then. */
 let credentialSettleBy: number | null = null;
@@ -1039,9 +1110,17 @@ async function dispatch(request: PiSdkWorkerRequest): Promise<JsonValue | undefi
       // them pending would block their tool calls forever. A chat worker never
       // holds an auth request — login runs on its own worker.
       uiBridge.drain();
+      // Pi 1.7's `abort()` keeps the steers it still holds, and its next run
+      // takes them in. A Stop that clears the queue drops them first, as Pi's
+      // own TUI does on Esc (`clearQueue()`, which returns them).
+      let clearedSteers = 0;
+      if (request.payload?.clearQueue === true && typeof active.clearQueue === "function") {
+        const cleared = record((active.clearQueue as Callable).call(active));
+        for (const list of [cleared?.steering, cleared?.followUp]) if (Array.isArray(list)) clearedSteers += list.length;
+      }
       await method(active, "abort").call(active);
       post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "aborted", requestId: request.requestId });
-      return null;
+      return clearedSteers ? { clearedSteers } : null;
     }
     case "login": return await piAuth.loginProvider(request.payload.providerId, request.payload.method);
     case "login_cancel": {
@@ -1063,6 +1142,8 @@ async function dispatch(request: PiSdkWorkerRequest): Promise<JsonValue | undefi
       if (!pi || !initState || disposed) throw new Error("Pi SDK worker is not initialized or has been disposed.");
       return toPiSdkJson(await forkSession(request.payload, { pi, init: initState, method, assertAbsolute }));
     }
+    case "rewind_points": return toPiSdkJson(rewindPoints());
+    case "rewind": return toPiSdkJson(await rewindTo(request.payload));
     case "dispose": await disposeWorker(); post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "disposed", requestId: request.requestId }); return null;
   }
 }

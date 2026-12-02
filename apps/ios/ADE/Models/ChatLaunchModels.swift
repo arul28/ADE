@@ -57,6 +57,19 @@ struct ChatLaunchStageId: RawRepresentable, Codable, Hashable {
   static let checkout = ChatLaunchStageId(rawValue: "checkout")
   static let environment = ChatLaunchStageId(rawValue: "environment")
   static let agent = ChatLaunchStageId(rawValue: "agent")
+
+  // The steps of a start this phone runs itself (`WorkPhoneLaunch.swift`):
+  // no host sends these.
+  /// Wake a DAEX Cloud lane's computer.
+  static let connect = ChatLaunchStageId(rawValue: "connect")
+  /// Make the new lane.
+  static let lane = ChatLaunchStageId(rawValue: "lane")
+  /// Put the message's files on the machine.
+  static let files = ChatLaunchStageId(rawValue: "files")
+  /// Link the picked issues to the chat.
+  static let issues = ChatLaunchStageId(rawValue: "issues")
+  /// Send the first message.
+  static let send = ChatLaunchStageId(rawValue: "send")
 }
 
 enum ChatLaunchStageStatus: String, Codable, Equatable {
@@ -139,19 +152,112 @@ struct ChatLaunchStage: Codable, Equatable, Identifiable {
   }
 }
 
+/// An issue (Linear, GitHub, Jira) attached to a launch's message
+/// (`AgentChatContextAttachment`). The host's object is kept whole, so a
+/// message queued from the phone sends back exactly what it holds; the bubble
+/// reads its identifier and title.
+/// The trackers an opening message's issue can come from (`type`).
+enum ChatLaunchIssueKind: String {
+  case linear = "linear_issue"
+  case github = "github_issue"
+  case jira = "jira_issue"
+}
+
+struct ChatLaunchIssueContext: Codable, Equatable, Identifiable {
+  let raw: [String: RemoteJSONValue]
+  let kind: ChatLaunchIssueKind
+
+  init?(raw: [String: RemoteJSONValue]) {
+    guard case .string(let type)? = raw["type"], let kind = ChatLaunchIssueKind(rawValue: type),
+          case .object? = raw["issue"] else { return nil }
+    self.raw = raw
+    self.kind = kind
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    guard let value = Self(raw: try container.decode([String: RemoteJSONValue].self)) else {
+      throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not an issue context attachment")
+    }
+    self = value
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(raw)
+  }
+
+  private var issue: [String: RemoteJSONValue] {
+    if case .object(let issue)? = raw["issue"] { return issue }
+    return [:]
+  }
+
+  private func text(_ key: String) -> String? {
+    if case .string(let value)? = issue[key] { return nonEmptyTrimmed(value) }
+    return nil
+  }
+
+  var type: String { kind.rawValue }
+
+  var id: String { "\(type):\(text("id") ?? identifier)" }
+
+  /// `ABC-12`, `owner/repo#12` or `PROJ-12`, as the issue pickers show it.
+  var identifier: String {
+    switch kind {
+    case .github:
+      let number: String = {
+        if case .number(let value)? = issue["number"] { return String(Int(value)) }
+        return text("number") ?? ""
+      }()
+      return "\(text("owner") ?? "")/\(text("repo") ?? "")#\(number)"
+    case .jira:
+      return text("key") ?? ""
+    case .linear:
+      return text("identifier") ?? ""
+    }
+  }
+
+  var title: String { text("title") ?? "" }
+
+  var providerLabel: String {
+    switch kind {
+    case .github: return "GitHub"
+    case .jira: return "Jira"
+    case .linear: return "Linear"
+    }
+  }
+
+  var symbolName: String {
+    switch kind {
+    case .github: return "smallcircle.filled.circle"
+    case .jira: return "square.stack.3d.up"
+    case .linear: return "circle.dashed"
+    }
+  }
+}
+
+/// Decodes a message's issues one by one: a malformed one is left out, never the message.
+private func chatLaunchDecodeIssues<K: CodingKey>(_ container: KeyedDecodingContainer<K>, key: K) -> [ChatLaunchIssueContext] {
+  ((try? container.decodeIfPresent([ChatLaunchLossy<ChatLaunchIssueContext>].self, forKey: key)) ?? [])
+    .compactMap(\.value)
+}
+
 struct ChatLaunchPrompt: Codable, Equatable {
   var text: String
   var displayText: String? = nil
   var attachments: [AgentChatFileRef] = []
+  /// Issues attached to the opening message; empty from an older host.
+  var contextAttachments: [ChatLaunchIssueContext] = []
 
-  init(text: String, displayText: String? = nil, attachments: [AgentChatFileRef] = []) {
+  init(text: String, displayText: String? = nil, attachments: [AgentChatFileRef] = [], contextAttachments: [ChatLaunchIssueContext] = []) {
     self.text = text
     self.displayText = displayText
     self.attachments = attachments
+    self.contextAttachments = contextAttachments
   }
 
   private enum CodingKeys: String, CodingKey {
-    case text, displayText, attachments
+    case text, displayText, attachments, contextAttachments
   }
 
   init(from decoder: Decoder) throws {
@@ -160,6 +266,7 @@ struct ChatLaunchPrompt: Codable, Equatable {
     displayText = try? container.decodeIfPresent(String.self, forKey: .displayText)
     attachments = ((try? container.decodeIfPresent([ChatLaunchLossy<AgentChatFileRef>].self, forKey: .attachments)) ?? [])
       .compactMap(\.value)
+    contextAttachments = chatLaunchDecodeIssues(container, key: .contextAttachments)
   }
 
   /// What the user's bubble shows.
@@ -177,6 +284,8 @@ struct ChatLaunchQueuedMessage: Codable, Equatable, Identifiable {
   var text: String
   var displayText: String? = nil
   var attachments: [AgentChatFileRef]? = nil
+  /// Issues attached to the message; empty from an older host.
+  var contextAttachments: [ChatLaunchIssueContext] = []
   var createdAt: String
   /// The last delivery failure, nil while it has not failed. The host keeps
   /// retrying; clients show the message as "Couldn't send — retrying".
@@ -187,6 +296,7 @@ struct ChatLaunchQueuedMessage: Codable, Equatable, Identifiable {
     text: String,
     displayText: String? = nil,
     attachments: [AgentChatFileRef]? = nil,
+    contextAttachments: [ChatLaunchIssueContext] = [],
     createdAt: String,
     deliveryError: String? = nil
   ) {
@@ -194,12 +304,13 @@ struct ChatLaunchQueuedMessage: Codable, Equatable, Identifiable {
     self.text = text
     self.displayText = displayText
     self.attachments = attachments
+    self.contextAttachments = contextAttachments
     self.createdAt = createdAt
     self.deliveryError = deliveryError
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, text, displayText, attachments, createdAt, deliveryError
+    case id, text, displayText, attachments, contextAttachments, createdAt, deliveryError
   }
 
   init(from decoder: Decoder) throws {
@@ -209,6 +320,7 @@ struct ChatLaunchQueuedMessage: Codable, Equatable, Identifiable {
     displayText = try? container.decodeIfPresent(String.self, forKey: .displayText)
     attachments = (try? container.decodeIfPresent([ChatLaunchLossy<AgentChatFileRef>].self, forKey: .attachments))?
       .compactMap(\.value)
+    contextAttachments = chatLaunchDecodeIssues(container, key: .contextAttachments)
     createdAt = (try? container.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
     let error = (try? container.decodeIfPresent(String.self, forKey: .deliveryError))?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -285,6 +397,13 @@ struct ChatLaunchSnapshot: Codable, Equatable, Identifiable {
   /// A launch on a DAEX Cloud computer (`ChatLaunchCloudState`); nil on the
   /// person's own computer and from an older brain.
   var cloud: ChatLaunchCloudFacts? = nil
+  /// This phone runs the start itself, step by step (`WorkPhoneLaunch.swift`):
+  /// no host knows the launch id, so no host command ever names it. Local
+  /// only; never encoded or decoded.
+  var runByPhone = false
+  /// A phone-run start that must not be sent again from its page (its create
+  /// waits in the offline queue).
+  var retryBlocked = false
 
   var id: String { launchId }
 
@@ -485,6 +604,7 @@ struct ChatLaunchChatConfig: Equatable {
   var copilotPermissionMode: String? = nil
   var copilotContextTier: String? = nil
   var copilotAutoTier: String? = nil
+  var devinPermissionMode: String? = nil
   var cursorModeId: String? = nil
   /// The provider account the host should launch on (Claude/Codex). The id is
   /// resolved against the host's own account store, like `chat.create`.
@@ -572,7 +692,7 @@ extension ChatLaunchRequest {
         piProfileId: piMetadata?.profileId,
         piProviderId: piMetadata?.providerId,
         piModelId: piMetadata?.modelId,
-        permissionMode: wire.permissionMode,
+        permissionMode: wire.permissionWord,
         interactionMode: wire.interactionMode,
         claudePermissionMode: wire.claudePermissionMode,
         codexApprovalPolicy: wire.codexApprovalPolicy,
@@ -584,6 +704,7 @@ extension ChatLaunchRequest {
         copilotPermissionMode: wire.copilotPermissionMode,
         copilotContextTier: wire.copilotContextTier,
         copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId,
         instanceId: instanceId
       ),

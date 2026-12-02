@@ -23,6 +23,7 @@ import type {
 import type { Logger } from "../../../../desktop/src/main/services/logging/logger";
 import type { AgentChatSpawnKind } from "../../../../desktop/src/shared/types/chat";
 import type { SessionActivePrWatch } from "../../../../desktop/src/shared/prWatch";
+import type { SessionToolUse } from "../../../../desktop/src/shared/sessionToolUse";
 import {
   isTrackedAgentCliToolType,
   type TerminalRuntimeState,
@@ -92,6 +93,9 @@ export type RosterLiveSession = {
   activeBackgroundTaskCount?: number | null;
   /** The chat's next scheduled wake, if one is parked. */
   nextWakeAt?: string | null;
+  /** The tools the chat uses now (`AgentChatSessionSummary.toolUse`) and its running turn's start. */
+  toolUse?: SessionToolUse[] | null;
+  currentTurnStartedAt?: string | null;
   /** The chat's live PR watches: it reads running between wakes, like the Work row. */
   activePrWatch?: SessionActivePrWatch | null;
   /**
@@ -1076,6 +1080,9 @@ async function buildRosterProject(
       snoozedUntil: row.snoozed_until,
       snoozedAt: row.snoozed_at,
       ...(live?.nextWakeAt ? { nextWakeAt: live.nextWakeAt } : {}),
+      // Sent even when empty: an empty list is how a client drops a mark.
+      ...(Array.isArray(live?.toolUse) ? { toolUse: live.toolUse } : {}),
+      ...(live?.currentTurnStartedAt ? { currentTurnStartedAt: live.currentTurnStartedAt } : {}),
       ...(chatLog
         ? { maxSequence: chatLog.maxSequence, historyGeneration: chatLog.historyGeneration }
         : {}),
