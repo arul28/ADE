@@ -5403,7 +5403,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
 
     $ daex cloud hours --text                     Plan, credits left, reset date, earned ones
     $ daex cloud phone-provider                   Testers only: who runs your ${BRAND.CLOUD_NAME} iPhones now, and
-                                                    what auto starts them on
+                                                    auto's usual order
     $ daex cloud phone-provider <auto|nomac|revyl> Testers only: pick who runs them (the next one starts there).
                                                     Anyone else is refused by ${BRAND.CLOUD_NAME}.
     $ daex cloud work-state --text                On a cloud computer: which lanes have work not on GitHub yet
@@ -22938,7 +22938,7 @@ function formatCloudPhoneProvider(value: unknown): string {
 /**
  * `ade cloud phone-provider` with no pick: the tester's choice, from the
  * account read (`phone.providerChoice`, sent only to accounts on the beta
- * list), and the providers that choice starts a phone on for this plan.
+ * list), and for `auto` the usual order (the server decides each start).
  * Anyone else is told it has no choice, with no provider named.
  */
 function formatCloudPhoneProviderRead(value: unknown): string {
@@ -22956,10 +22956,9 @@ function formatCloudPhoneProviderRead(value: unknown): string {
     return `Cloud iPhone provider: ${name}. Every new cloud iPhone starts on ${name} alone, never on another.
 ${change}`;
   }
-  const order = account.plan === "paid"
-    ? "a new cloud iPhone starts on NoMac, and on Revyl when NoMac turns it away (paid plans only)"
-    : "a new cloud iPhone starts on NoMac only (Free has no fallback; a paid plan adds Revyl when NoMac turns one away)";
-  return `Cloud iPhone provider: Auto. On this plan ${order}. ${BRAND.CLI} apple status names the provider of each phone this period.
+  // The usual order, never a promise: the server decides each start (an overdue plan gets Free's rules, and Revyl
+  // can be off or past the plan's allowance), so the plan read here can't say where the next phone lands.
+  return `Cloud iPhone provider: Auto. A new cloud iPhone usually starts on NoMac; paid plans can fall back to Revyl when NoMac is busy. ${BRAND.CLI} apple status names the provider of each phone this period.
 ${change}`;
 }
 

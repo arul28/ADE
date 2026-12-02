@@ -359,7 +359,8 @@ daex apple launch --machine cloud   # one command on the phone
   beta list) each phone under `recent` names its provider (`CloudPhoneUse.provider`,
   sent to no one else).
 - `daex cloud phone-provider` with no pick reads a tester's choice from the
-  account (`phone.providerChoice`) and what it starts a phone on for the plan;
+  account (`phone.providerChoice`) and, for `auto`, the usual order (NoMac, and
+  on paid plans Revyl when NoMac is busy; the server decides each start);
   with a pick it changes it (the account's, for every phone: an agent never does).
 - `snapshot`, `tap-element --label/--id [--hold-ms]`, `tap x y`,
   `long-press x y`, `type "text" [--submit]`, `key return|escape|delete|tab|space`,
