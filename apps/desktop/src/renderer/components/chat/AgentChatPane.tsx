@@ -16121,7 +16121,7 @@ export function AgentChatPane({
         autoOpen: false,
         createdAtMs: Date.now(),
         snapshot,
-        pin: launchBinding,
+        pin: cloudPin,
       },
       ...current.map((entry) => (entry.mode === "foreground" ? { ...entry, autoOpen: false } : entry)),
     ]));
@@ -16283,7 +16283,7 @@ export function AgentChatPane({
           sessionId: openedSession.id,
           draftKind: "chat",
           jobId,
-          pin: launchBinding,
+          pin: cloudPin,
         });
       }
       return true;
@@ -16416,7 +16416,7 @@ export function AgentChatPane({
         autoOpen: false,
         createdAtMs: Date.now(),
         snapshot,
-        pin: launchBinding,
+        pin: cloudPin,
       },
       ...current.map((entry) => (entry.mode === "foreground" ? { ...entry, autoOpen: false } : entry)),
     ]));
@@ -16532,7 +16532,7 @@ export function AgentChatPane({
           sessionId: openedSession.id,
           draftKind: "chat",
           jobId,
-          pin: launchBinding,
+          pin: cloudPin,
         });
       }
       return true;
