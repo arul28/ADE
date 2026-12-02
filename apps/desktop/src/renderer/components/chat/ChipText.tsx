@@ -151,9 +151,8 @@ const KIND_ICONS: Partial<Record<Chip["kind"], Icon>> = {
 const ICON_MARK_CLASS = "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-80";
 
 function ChipIcon({ chip, markSvg, iconDataUrl }: { chip: Chip; markSvg: string | null; iconDataUrl: string | null }) {
-  // A skill reads as the command you type (`/quality`) and a commit as the
-  // hash in the sentence: their text is the mark, so neither takes an icon.
-  if (chip.kind === "skill" || chip.kind === "commit") return null;
+  // A skill reads as the command you type (`/quality`): its text is the mark.
+  if (chip.kind === "skill") return null;
   if (chip.source.origin === "model") {
     const descriptor = getModelById(chip.source.mention.modelId);
     if (descriptor) {
@@ -190,6 +189,9 @@ function ChipIcon({ chip, markSvg, iconDataUrl }: { chip: Chip; markSvg: string 
   // interpolates nothing from the message. The composer assigns the same string
   // to `innerHTML`; this is the React spelling of that, not a new trust boundary.
   if (markSvg) return <span aria-hidden className={ICON_MARK_CLASS} dangerouslySetInnerHTML={{ __html: markSvg }} />;
+  // A bare commit hash is a word in the sentence; a github.com commit link
+  // keeps the brand mark above.
+  if (chip.kind === "commit") return null;
   const kindIcon = KIND_ICONS[chip.kind];
   if (kindIcon) {
     const KindIcon = kindIcon;

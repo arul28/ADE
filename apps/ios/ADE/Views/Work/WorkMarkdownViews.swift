@@ -78,7 +78,8 @@ struct WorkInlineMarkdownText: View {
         intermediate: isStreamingTail,
         lookup: entities.lookup,
         lookupRevision: entities.revision,
-        revealedTimes: revealedTimes
+        revealedTimes: revealedTimes,
+        tintChips: foregroundOverride == nil
       )
     )
       .foregroundStyle(foregroundOverride ?? ADEColor.textPrimary)
@@ -181,7 +182,8 @@ func workThreadEntityAttributedString(
   intermediate: Bool,
   lookup: WorkThreadEntityLookup,
   lookupRevision: Int,
-  revealedTimes: Set<String>
+  revealedTimes: Set<String>,
+  tintChips: Bool = true
 ) -> AttributedString {
   let base = markdownAttributedString(text, intermediate: intermediate)
   // Every shape the rules know needs one of these characters somewhere.
@@ -191,7 +193,7 @@ func workThreadEntityAttributedString(
   // The local day is part of the key: a timestamp formatted "today" as a bare
   // time must gain its date after midnight, not stay cached as today's.
   let day = Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
-  let key = "\(workStableDigest(text)):\(lookupRevision):\(day):\(revealedTimes.sorted().joined(separator: "\u{1}"))" as NSString
+  let key = "\(workStableDigest(text)):\(lookupRevision):\(day):\(tintChips ? 1 : 0):\(revealedTimes.sorted().joined(separator: "\u{1}"))" as NSString
   if !intermediate, let cached = workThreadEntityCache.object(forKey: key) {
     return cached.value
   }
@@ -283,9 +285,9 @@ func workThreadEntityAttributedString(
         workChipPill(
           chip,
           facts: lookup.facts(for: chip),
-          // The desktop's quiet look: the kind's colour, no fill.
-          foreground: workChipInk(chip.kind),
-          background: .clear,
+          // The kind's colour, or the surrounding text colour on a surface
+          // that sets its own (a user bubble drawn as markdown is white).
+          foreground: tintChips ? workChipInk(chip, facts: lookup.facts(for: chip)) : nil,
           font: WorkChatTypography.chip
         )
       )
@@ -391,7 +393,9 @@ struct WorkMarkdownBlockView: View {
         WorkCodeBlockView(language: language, code: code)
       }
     case .rule:
-      Divider()
+      // Room on each side, as the desktop gives a reply's divider, so it
+      // never sits flush against the text around it.
+      Divider().padding(.vertical, 8)
     case .proofCitation(let artifactId, let caption):
       WorkProofCitationView(artifactId: artifactId, caption: caption)
         // Its saved-proof state belongs to this id, never to the row's place.

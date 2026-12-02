@@ -3819,8 +3819,6 @@ button, [role="button"] {
   display: none;
 }
 
-/* Chips on the user bubble: see components/chat/chipStyles.css. */
-
 .ade-chat-message-card-assistant {
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--chat-panel-bg-strong) 96%, transparent) 0%, color-mix(in srgb, var(--chat-panel-bg) 94%, transparent) 100%);

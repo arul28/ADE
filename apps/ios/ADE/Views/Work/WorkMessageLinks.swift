@@ -178,7 +178,6 @@ func workUserMessageLinks(_ text: String, lookup: WorkThreadEntityLookup, attach
   let attributed = workChipAttributedMessage(
     text,
     chipForeground: ADEColor.textPrimary,
-    chipBackground: .clear,
     lookup: lookup,
     attachments: attachments
   )
