@@ -4966,6 +4966,20 @@ final class SyncService: ObservableObject {
   /// (guessing from a parent the phone cannot see) is how the desktop's own
   /// comment says NOT to derive it.
   private(set) var sessionParentIdentityKeys: [String: String] = [:]
+  /// The host's `toolUse` and `currentTurnStartedAt` for each session, kept
+  /// out of the database for the reason `sessionParentIdentityKeys` is: both
+  /// are read-time projections with no `terminal_sessions` column. The row's
+  /// own `runtimeState` (which the database does keep) still decides which
+  /// marks are live, so a turn that ends darkens its marks with no new list.
+  private(set) var sessionToolUseOverlay: [String: SessionToolUseOverlay] = [:]
+  /// One clock for every source of a chat's marks: each roster update and each
+  /// `work.listSessions` request takes the next tick, and each chat keeps the
+  /// tick of the source that last spoke for it. A source older than that tick
+  /// never writes over the chat, so the order replies land in cannot matter:
+  /// a slow list never undoes a newer roster update or a newer list. Nothing is
+  /// pruned (one number per chat), and a project reset clears it.
+  private var sessionToolUseClock = 0
+  private var sessionToolUseStamps: [String: Int] = [:]
   private struct ChatModelsCacheEntry {
     var models: [AgentChatModelInfo]
     var fetchedAt: Date
@@ -12387,6 +12401,14 @@ final class SyncService: ObservableObject {
       // applied again below, so the local database ends up the same as after
       // a full download. Older hosts ignore both arguments and send the array.
       let (cacheKey, listArgs) = workListRequest(projectId: scope.projectId)
+      // The list's tick: a request the hello already sent is as old as the
+      // hello; otherwise this request is the newest source from now on.
+      let toolUseStamp = pipelinedHelloToolUseStamp(
+        action: "work.listSessions",
+        args: listArgs,
+        projectId: scope.projectId,
+        projectRootPath: scope.rootPath
+      ) ?? nextSessionToolUseTick()
       let raw = try await sendCommand(
         action: "work.listSessions",
         args: listArgs,
@@ -12496,8 +12518,11 @@ final class SyncService: ObservableObject {
                 sessionParentIdentityKeys[session.id] != key else { continue }
           sessionParentIdentityKeys[session.id] = key
         }
+        // A head row speaks for itself; the others keep what they had.
+        ingestSessionToolUse(from: sessions, stamp: toolUseStamp, partial: true)
       } else {
         ingestSessionParentIdentityKeys(from: sessions)
+        ingestSessionToolUse(from: sessions, stamp: toolUseStamp, partial: false)
       }
       let knownLaneIds = Set(database.fetchLanes(includeArchived: true).map(\.id))
       if !syncMissingWorkSessionLaneIds(sessions: sessions, knownLaneIds: knownLaneIds).isEmpty {
@@ -13771,21 +13796,63 @@ final class SyncService: ObservableObject {
     sessionParentIdentityKeys = next
   }
 
+  /// The next tick of `sessionToolUseClock`, for a roster update or a list request.
+  func nextSessionToolUseTick() -> Int {
+    sessionToolUseClock += 1
+    return sessionToolUseClock
+  }
+
+  /// Apply a `work.listSessions` answer asked for at tick `stamp`. Each chat
+  /// it speaks for takes its marks unless a newer source (a roster update or a
+  /// list asked for later) already spoke for that chat. A full list also
+  /// speaks for the chats it leaves out: their marks go, under the same rule.
+  /// A head list (`partial`) speaks only for its own rows.
+  func ingestSessionToolUse(from sessions: [TerminalSessionSummary], stamp: Int, partial: Bool) {
+    var next = sessionToolUseOverlay
+    var named = Set<String>()
+    named.reserveCapacity(sessions.count)
+    for session in sessions {
+      named.insert(session.id)
+      guard (sessionToolUseStamps[session.id] ?? 0) < stamp else { continue }
+      sessionToolUseStamps[session.id] = stamp
+      let overlay = SessionToolUseOverlay(session)
+      if overlay.toolUse == nil && overlay.currentTurnStartedAt == nil {
+        next.removeValue(forKey: session.id)
+      } else {
+        next[session.id] = overlay
+      }
+    }
+    if !partial {
+      for chatId in sessionToolUseOverlay.keys where !named.contains(chatId) {
+        guard (sessionToolUseStamps[chatId] ?? 0) < stamp else { continue }
+        sessionToolUseStamps[chatId] = stamp
+        next.removeValue(forKey: chatId)
+      }
+    }
+    guard next != sessionToolUseOverlay else { return }
+    sessionToolUseOverlay = next
+  }
+
   /// Stamp the remembered key back onto a row read from the database.
   ///
   /// A row that already carries one is left alone: the only way that happens is
   /// a caller handing over an un-round-tripped wire row, and the host's own
   /// answer must always outrank the remembered copy.
   func applySessionParentIdentityKey(to session: TerminalSessionSummary) -> TerminalSessionSummary {
-    guard session.parentIdentityKey == nil,
-          let key = sessionParentIdentityKeys[session.id] else { return session }
     var next = session
-    next.parentIdentityKey = key
+    if next.parentIdentityKey == nil, let key = sessionParentIdentityKeys[session.id] {
+      next.parentIdentityKey = key
+    }
+    // The host's tool marks and turn start, the same way (a wire row's own win).
+    if let overlay = sessionToolUseOverlay[session.id] {
+      if next.toolUse == nil { next.toolUse = overlay.toolUse }
+      if next.currentTurnStartedAt == nil { next.currentTurnStartedAt = overlay.currentTurnStartedAt }
+    }
     return next
   }
 
   func applySessionParentIdentityKeys(to sessions: [TerminalSessionSummary]) -> [TerminalSessionSummary] {
-    guard !sessionParentIdentityKeys.isEmpty else { return sessions }
+    guard !sessionParentIdentityKeys.isEmpty || !sessionToolUseOverlay.isEmpty else { return sessions }
     return sessions.map(applySessionParentIdentityKey(to:))
   }
 
@@ -27529,6 +27596,8 @@ final class SyncService: ObservableObject {
       // Project-scoped for the same reason the summary cache is: a session id
       // from another project must never lend its lineage to a row here.
       sessionParentIdentityKeys.removeAll()
+      sessionToolUseOverlay.removeAll()
+      sessionToolUseStamps.removeAll()
     }
     localStateRevision += 1
   }
@@ -29497,6 +29566,9 @@ struct SyncPipelinedHelloPlan {
   let commandRequestIds: Set<String>
   var chatSessionIds: Set<String>
   var includesRosterSubscribe: Bool
+  /// The tool-use tick when the hello was built: a pipelined `work.listSessions`
+  /// is as old as the hello, not as the later moment its answer is read.
+  let toolUseStamp: Int
 }
 
 /// The identity of a command request: action, arguments and scope, with keys
@@ -29599,7 +29671,8 @@ extension SyncService {
       commandRequestIdByKey: requestIdByKey,
       commandRequestIds: Set(requestIdByKey.values),
       chatSessionIds: chatSessionIds,
-      includesRosterSubscribe: includesRoster
+      includesRosterSubscribe: includesRoster,
+      toolUseStamp: nextSessionToolUseTick()
     )
     pipelinedHelloPlan = plan
     return envelopes.isEmpty ? nil : envelopes
@@ -29627,6 +29700,17 @@ extension SyncService {
           let key = syncPipelinedCommandKey(action: action, args: args, projectId: projectId, projectRootPath: projectRootPath)
     else { return nil }
     return acceptedPipelinedHello?.commandRequestIdByKey.removeValue(forKey: key)
+  }
+
+  /// The hello's tool-use tick when the hello already sent this exact command
+  /// and its answer is still to be read; nil otherwise. Read before
+  /// `sendCommand` takes the request id.
+  func pipelinedHelloToolUseStamp(action: String, args: [String: Any], projectId: String?, projectRootPath: String?) -> Int? {
+    guard let plan = acceptedPipelinedHello,
+          let key = syncPipelinedCommandKey(action: action, args: args, projectId: projectId, projectRootPath: projectRootPath),
+          plan.commandRequestIdByKey[key] != nil
+    else { return nil }
+    return plan.toolUseStamp
   }
 
   func consumePipelinedHelloRosterSubscribe() -> Bool {
@@ -29697,6 +29781,7 @@ extension SyncService {
     markRosterProjectsChanged(changedProjectIds)
     schedulePersistRoster()
     applyChatThreadRosterFreshness(nextProjects)
+    applyRosterToolUse(nextProjects)
   }
 
   func applyRosterDelta(_ delta: RemoteRosterDeltaPayload) {
@@ -29724,8 +29809,47 @@ extension SyncService {
         markRosterProjectsChanged(changedProjectIds)
       }
       schedulePersistRoster()
-      applyChatThreadRosterFreshness(delta.deliveredChatRows(in: nextProjects))
+      let delivered = delta.deliveredChatRows(in: nextProjects)
+      applyChatThreadRosterFreshness(delivered)
+      applyRosterToolUse(delivered)
     }
+  }
+
+  /// The open project's chats' tool marks, from the roster rows it delivered:
+  /// the Work list's rows follow them between `work.listSessions` refreshes.
+  /// A row the host says nothing about keeps what it had.
+  private func applyRosterToolUse(_ projects: [RemoteRosterProject]) {
+    guard let active = activeProject else { return }
+    let activeRoot = normalizedProjectRoot(active.rootPath)
+    var stamp: Int?
+    var changed = false
+    for project in projects {
+      guard project.projectId == active.id
+        || (activeRoot != nil && normalizedProjectRoot(project.rootPath) == activeRoot)
+      else { continue }
+      for chat in project.chats {
+        // No list: an older host, or an unbooted project; the remembered marks stand.
+        guard let listed = chat.toolUse else { continue }
+        // Every chat the roster speaks for takes this update's tick, also when
+        // its marks did not change or it had none: a list asked for earlier
+        // must not write older marks over what the roster just said.
+        let tick: Int
+        if let stamp { tick = stamp } else { tick = nextSessionToolUseTick(); stamp = tick }
+        sessionToolUseStamps[chat.id] = tick
+        // A list this build cannot read: no marks rather than old ones. The row stays.
+        guard let uses = listed.uses else {
+          if sessionToolUseOverlay.removeValue(forKey: chat.id) != nil { changed = true }
+          continue
+        }
+        let overlay = SessionToolUseOverlay(toolUse: uses, currentTurnStartedAt: chat.currentTurnStartedAt)
+        guard sessionToolUseOverlay[chat.id] != overlay else { continue }
+        sessionToolUseOverlay[chat.id] = overlay
+        changed = true
+      }
+    }
+    guard changed else { return }
+    // The Work list reloads on its projection revision, not on a database write.
+    workProjectionRevision += 1
   }
 
   private func rosterDeltaChangesContent(

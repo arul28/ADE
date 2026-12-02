@@ -366,6 +366,19 @@ struct CloudAdPriceWords: Equatable {
     }
   }
 
+  /// `reasonLine` for the iPhone (desktop `cloudPhoneFullPriceReasonLine`).
+  /// The phone has the price with ads only while a message or a finished
+  /// reply in the chat that drives it is recent, so "not in use" says that: a
+  /// chat can drive the phone all through a long turn and still bring no proof.
+  func phoneReasonLine(_ price: CloudShownPrice) -> String? {
+    let line = reasonLine(price)
+    // Ads off, yet the ad price: the phone's own words, not "This computer".
+    if line == Self.adTimeLine { return Self.phoneAdTimeLine }
+    guard line != nil, price.reason == "not_in_use" else { return line }
+    // What brings the price with ads back, never a claim about the past.
+    return "Full price until the next message or reply in its chat"
+  }
+
   /// The reason short enough for a row beside a compact price: "CLI session".
   func shortReason(_ price: CloudShownPrice) -> String? {
     guard reasonLine(price) != nil else { return nil }
@@ -440,6 +453,8 @@ struct CloudAdPriceWords: Equatable {
   /// Why a computer has the ad price while the account's ads are off (the
   /// desktop's line): it names no cause, as several open an ad window.
   static let adTimeLine = "This computer keeps the price with ads until its current ad time ends."
+  /// `adTimeLine` for the cloud iPhone (desktop `CLOUD_PHONE_AD_TIME_HOLDS_LINE`).
+  static let phoneAdTimeLine = "The phone keeps the price with ads until its current ad time ends."
   /// The notice and the question say, in plain words, that ads turn off any time (the desktop's line).
   static let noticeFineLine = "One ad under a finished reply. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
   /// The data line (today's consent facts). The phone sends the hashed email

@@ -217,6 +217,21 @@ session's summary.
   and no device marks (`sessionToolUseOf`), one per machine. A current brain
   keeps sending `remoteWorkActiveMachineKeys` (every machine its marks name,
   devices there included) so an older app keeps its badge.
+- **iPhone.** The Work row draws the same marks on line 1 (a compact row on
+  its one line)
+  (`apps/ios/ADE/Views/Work/WorkSessionToolUseMarks.swift`, same order, fold and
+  liveness rule) and says them in its VoiceOver label. It uses the same marks:
+  `apple.logo` for a Mac, an `iphone` carrying `apple.logo` for the simulator,
+  an `iphone` with a `cloud.fill` badge for the cloud iPhone, and the
+  desktop's Android, Windows and Tux paths as the `AndroidLogo`, `WindowsLogo`
+  and `LinuxLogo` assets. The marks and turn start
+  have no database column, so `SyncService.sessionToolUseOverlay` keeps them
+  from the last Work list, as it keeps `parentIdentityKey`, and each roster
+  delta updates its chats' entries and reloads the Work list
+  (`applyRosterToolUse`, `workProjectionRevision`). A list the phone cannot
+  read clears that chat's marks, and a Work list asked for before a chat's
+  roster update never writes over it. The phone's price sheet
+  uses the same reason as desktop: "Full price until the next message or reply in its chat".
 
 ## Work view: `WorkViewArea.tsx`
 
