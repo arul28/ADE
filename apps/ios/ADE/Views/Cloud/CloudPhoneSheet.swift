@@ -48,11 +48,13 @@ struct CloudIphoneSheet: View {
       guard scenePhase == .active else { return }
       await model.run()
     }
-    .task(id: model.status?.phone?.id) {
-      // The account read before this phone started has no price for it:
-      // read it once, so the header says what the phone costs now.
+    .task(id: priceReadKey) {
+      // The header's price and its reason come from the account. Read it when
+      // this phone is new to the account read, and again with each status read
+      // (every 30 s) while the phone is ready: a message can move it to the price
+      // with ads, or the end of its ad time back to the full price.
       guard let phoneId = model.status?.phone?.id,
-            accountStore.account?.pricing?.phone?.phoneId != phoneId,
+            accountStore.account?.pricing?.phone?.phoneId != phoneId || model.status?.isReady == true,
             let client = await syncService.cloudServerClient(),
             let owner = AccountService.shared.currentPairingAuthorization else { return }
       await accountStore.refresh(client: client, owner: owner)
@@ -63,6 +65,12 @@ struct CloudIphoneSheet: View {
   /// Read while the sheet is up and the app is in front: a phone that starts
   /// keeps its progress moving, and one that is off notices access changes.
   private var pollKey: String { "\(scenePhase == .active)-\(pollGeneration)" }
+
+  /// The phone, and while it is ready each status read, so the price follows it.
+  private var priceReadKey: String {
+    let phoneId = model.status?.phone?.id ?? ""
+    return model.status?.isReady == true ? "\(phoneId)-\(model.statusReads)" : phoneId
+  }
 
   private var words: CloudBalanceWords { CloudBalanceWords(accountStore.account) }
 
@@ -416,6 +424,9 @@ struct CloudIphoneSheet: View {
 @MainActor
 final class CloudIphoneModel: ObservableObject {
   @Published private(set) var status: CloudIphoneStatus?
+  /// Counts finished status reads, so the sheet can read the price again with
+  /// each one while the phone is ready (its price can change at any message).
+  @Published private(set) var statusReads = 0
   /// The first status read's failure, with Try again. Kept off when a later
   /// poll fails, so the phone on screen is not replaced by a notice.
   @Published private(set) var loadError: String?
@@ -511,6 +522,7 @@ final class CloudIphoneModel: ObservableObject {
   func refreshStatus() async {
     statusRequest += 1
     let request = statusRequest
+    defer { if request == statusRequest { statusReads &+= 1 } }
     guard supported else {
       await readThroughAccount(request)
       return
