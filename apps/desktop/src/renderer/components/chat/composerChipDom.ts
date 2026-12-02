@@ -140,9 +140,20 @@ export function composerDomPointAtSerializedOffset(
   const visit = (node: Node) => {
     if (found) return;
     if (node.nodeType === Node.TEXT_NODE) {
-      const length = node.textContent?.length ?? 0;
+      const text = node.textContent ?? "";
+      const length = text.length;
       if (remaining <= length) {
-        found = { node, offset: remaining };
+        // Serialization collapses a run of spaces/tabs to one. An offset that
+        // maps back into the middle of such a run lands at the run's end, where
+        // a caret just before it sat, instead of at its start.
+        let index = remaining;
+        while (
+          index > 0
+          && index < length
+          && (text[index] === " " || text[index] === "\t")
+          && (text[index - 1] === " " || text[index - 1] === "\t")
+        ) index += 1;
+        found = { node, offset: index };
         return;
       }
       remaining -= length;
