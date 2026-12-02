@@ -145,7 +145,14 @@ export function cloudInstanceForMachine(
 export async function wakeCloudMachineForUse(
   client: CloudProvider,
   machine: { machineKey: string; hostname?: string | null },
-  options: { logger?: CloudLogger; now?: () => number; adProof?: CloudWakeAdProof | null; cause?: "machine_call" } = {},
+  options: {
+    logger?: CloudLogger;
+    now?: () => number;
+    adProof?: CloudWakeAdProof | null;
+    cause?: "machine_call";
+    /** Told as the start request goes out, with whether it starts a Mac (`isCloudMacId`). */
+    onStarting?: (start: { mac: boolean }) => void;
+  } = {},
 ): Promise<CloudWakeForUseResult> {
   const now = options.now ?? (() => Date.now());
   // Bounded: this sits in front of a connect, which must not wait on a slow provider.
@@ -174,6 +181,11 @@ export async function wakeCloudMachineForUse(
     return { state: "refused", code: "plan_past_due", message: CLOUD_PLAN_PAST_DUE_SENTENCE };
   }
   const started = now();
+  try {
+    options.onStarting?.({ mac: isCloudMacId(instance.id) });
+  } catch (error) {
+    options.logger?.warn?.("cloud.wake_on_starting_failed", { error: getErrorMessage(error) });
+  }
   try {
     await wakeThroughTransition(client, instance.id, now, { adProof: options.adProof ?? undefined, cause: options.cause });
   } catch (error) {

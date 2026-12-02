@@ -4336,7 +4336,7 @@ function setMockFallbackChain(args: any = {}): any {
       throw new Error(`Step ${index + 1}: that account is not signed in on this computer. Pick another account.`);
     }
     if (!providerReportsUsageLimit(provider) && index < rawSteps.length - 1) {
-      notes.push(`${fallbackModelLabel(provider, descriptor.id)} reports no usage limit to ${BRAND.NAME}, so the chain cannot fall past step ${index + 1}.`);
+      notes.push(`${fallbackModelLabel(provider, descriptor.id)} reports no usage limit to ${BRAND.NAME}, so the chain cannot fall past step ${index + 1} at a usage limit.`);
     }
     return {
       modelId: descriptor.id,

@@ -1231,19 +1231,35 @@ export function describeCloudMachineSize(
   machine: Pick<CloudMachine, "type" | "resources" | "shapeId">,
   catalog: Pick<CloudCatalog, "sizes"> = CLOUD_CATALOG_FALLBACK,
 ): string {
-  const kind = machine.type === "vm" ? "vm" : "default";
   const resources = machine.resources;
-  const sized = resources
-    ? catalog.sizes.find((entry) => entry.type === kind && entry.cpu === resources.cpu && entry.memoryGb === resources.memoryGb)
-    : undefined;
-  const name = sized
-    ? (sized.tier ? sized.label : null)
-    : machine.shapeId ? cloudShapeById(machine.shapeId).label : null;
+  const shape = resources ?? (machine.shapeId ? cloudShapeById(machine.shapeId) : null);
+  const name = shape ? cloudSizeName(cloudMachineKindOf(machine.type), shape, catalog) : null;
   const size = resources ? `${resources.cpu} CPU · ${resources.memoryGb} GB` : null;
   // Only when the provider says it: a grown disk is the one size a resize can't undo.
   const diskGb = resources?.diskGb;
   const disk = typeof diskGb === "number" && Number.isFinite(diskGb) && diskGb > 0 ? `${diskGb} GB disk` : null;
   return [machine.type === "vm" ? "Full computer" : null, name, size, disk].filter(Boolean).join(" · ");
+}
+
+/**
+ * A size's name for this kind of computer: the catalog's lane size of that
+ * kind and shape, the name the size list and the pickers use (a full
+ * 4 CPU / 8 GB computer is Large, a standard one Medium). Null for a size
+ * with no lane size of its own: its catalog label only repeats the CPU and
+ * memory. A shape the catalog doesn't list keeps its own name on a standard
+ * computer, and the full computer's name (`cloudFullComputerSizeLabel`).
+ */
+export function cloudSizeName(
+  kind: CloudMachineKind,
+  shape: Pick<CloudShape, "cpu" | "memoryGb">,
+  catalog: Pick<CloudCatalog, "sizes"> = CLOUD_CATALOG_FALLBACK,
+): string | null {
+  const type = cloudInstanceType(kind);
+  const sized = catalog.sizes.find((entry) => entry.type === type && entry.cpu === shape.cpu && entry.memoryGb === shape.memoryGb);
+  if (sized) return sized.tier ? sized.label ?? null : null;
+  const known = cloudShapeFor(shape);
+  if (!known) return null;
+  return kind === "vm" ? cloudFullComputerSizeLabel(known) : known.label;
 }
 
 /** The kind of machine this instance type is. */

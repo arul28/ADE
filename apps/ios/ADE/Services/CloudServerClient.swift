@@ -44,6 +44,13 @@ enum CloudRefusalCode {
     "mac_unsupported", "mac_busy", "computer_unavailable",
   ]
 
+  /// A delete that waited on the computer's saved work (`onlyIfRestedAt`)
+  /// refused because the computer was used or woke since its work was read:
+  /// nothing was deleted, and the person checks again. Not a failure.
+  static let deleteWaits: Set<String> = [
+    "work_changed", "computer_awake", "backup_not_current", "backup_never_saved",
+  ]
+
   /// Refusals of the Linear, Jira and limits routes (`CLOUD_INTEGRATION_ERROR_CODES`,
   /// `limits_changed`). Each comes with the sentence to show; none is a
   /// reason to stop other ADE Cloud work.
@@ -93,6 +100,10 @@ struct CloudServerInstance: Decodable, Equatable {
   let unsupported: [String]
   /// Why it reads as it does (`statusReason`); `computer_unavailable` means no wake and no send now.
   let statusReason: StatusReason?
+  /// Its lane backups (`backups`): `saved` while it rests with every lane's
+  /// work saved, and `restedAt`, the rest those backups are from. A delete
+  /// sends `restedAt` back (`onlyIfRestedAt`). Nil from an older server.
+  let backups: Backups?
 
   struct StatusReason: Decodable, Equatable {
     let code: String?
@@ -105,10 +116,30 @@ struct CloudServerInstance: Decodable, Equatable {
     let disk: Double
   }
 
+  struct Backups: Decodable, Equatable {
+    let saved: Bool
+    let restedAt: Double?
+
+    private enum CodingKeys: String, CodingKey { case saved, restedAt }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      saved = c.lenient(Bool.self, forKey: .saved) ?? false
+      restedAt = c.lenient(Double.self, forKey: .restedAt)
+    }
+  }
+
+  /// The rest a delete may wait on (`onlyIfRestedAt`): only a computer that
+  /// rests with every lane's work saved has one.
+  var savedRestStamp: Double? {
+    guard isResting, backups?.saved == true else { return nil }
+    return backups?.restedAt
+  }
+
   private enum CodingKeys: String, CodingKey {
     case id, name, status, pastDue, idleSaving, metadata, laneWork, type, resources, lastActiveAt, created, diskUsage
     case templateVersion, targetTemplate, updateState, ignoredFiles
-    case os, mac, unsupported, statusReason
+    case os, mac, unsupported, statusReason, backups
   }
 
   init(id: String, name: String?, status: String, pastDue: Bool, idleSaving: Bool = false, metadata: [String: String], laneWork: CloudPhoneMachine.LaneWork? = nil) {
@@ -132,6 +163,7 @@ struct CloudServerInstance: Decodable, Equatable {
     mac = nil
     unsupported = []
     statusReason = nil
+    backups = nil
   }
 
   init(from decoder: Decoder) throws {
@@ -156,6 +188,7 @@ struct CloudServerInstance: Decodable, Equatable {
     mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
     unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
     statusReason = c.lenient(StatusReason.self, forKey: .statusReason)
+    backups = c.lenient(Backups.self, forKey: .backups)
   }
 
   var isMac: Bool { os == "mac" }
@@ -678,10 +711,17 @@ struct CloudServerClient {
   /// a computer on that branch (a free, `reason: "freed"`).
   /// `keepLane`: the lane and its chats stay as a lane without a computer.
   /// With no branch the server takes the lane's branch from its own row.
-  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false) async throws {
+  /// `onlyIfRestedAt`: the rest the person's look at its saved work read
+  /// (`savedRestStamp`); the server deletes only while the computer still
+  /// rests from it, else refuses with one of `CloudRefusalCode.deleteWaits`.
+  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws {
     let keeps = keepLane || keepLaneBranch != nil
     var payload: [String: Any] = ["reason": keeps ? "freed" : "user"]
     if keeps { payload["keepLane"] = ["branchRef": keepLaneBranch.map { $0 as Any } ?? NSNull()] }
+    // The server compares the stamp exactly: a whole number goes as one.
+    if !keeps, let onlyIfRestedAt, onlyIfRestedAt.isFinite {
+      payload["onlyIfRestedAt"] = onlyIfRestedAt.rounded() == onlyIfRestedAt ? Int64(onlyIfRestedAt) as Any : onlyIfRestedAt
+    }
     let body = try JSONSerialization.data(withJSONObject: payload)
     _ = try await send("DELETE", "cloud/instances/\(segment(instanceId))", body: body, timeout: 60)
   }
@@ -1005,7 +1045,7 @@ func cloudServerFailure(status: Int, body: Data) -> CloudServerClient.Failure {
   if code == CloudComputerLimit.code {
     return .computerLimit(CloudComputerLimit(refusal: body, message: message))
   }
-  if let code, CloudRefusalCode.all.contains(code) || CloudRefusalCode.reads.contains(code) {
+  if let code, CloudRefusalCode.all.contains(code) || CloudRefusalCode.reads.contains(code) || CloudRefusalCode.deleteWaits.contains(code) {
     return .refused(code: code, message: message ?? "\(Brand.cloudName) can't do that right now.")
   }
   if status == 403 { return message.map { .refused(code: code ?? "forbidden", message: $0) } ?? .unauthorized }
@@ -1184,16 +1224,57 @@ extension CloudServerClient {
     }
   }
 
+  /// How long a command waits for a DAEX Cloud Mac it just started, and how
+  /// often it reads it (the desktop's `waitForStartedMac`).
+  static let macStartWait: TimeInterval = 6 * 60
+  static let macStartReadNanoseconds: UInt64 = 5_000_000_000
+
+  /// Why a command didn't run on a Mac it started: the sentence to show.
+  struct MacStartRefusal: Error { let message: String }
+
+  /// After a start for a command: a Mac runs one only once it reads
+  /// `running`, and the server never starts one for it, so the command waits
+  /// here, up to `macStartWait`. Any other computer (told by its id, with no
+  /// read) answers at once. A read that fails, or a state from before this
+  /// start, is read again; only a failed start ends the wait early. When no
+  /// read answered at all, it says the state couldn't be read, never that
+  /// the Mac is still starting.
+  func waitForStartedMac(instanceId: String) async throws {
+    guard instanceId.range(of: "^mac[0-9a-f]{32}$", options: .regularExpression) != nil else { return }
+    let deadline = Date().addingTimeInterval(Self.macStartWait)
+    let minutes = Int(Self.macStartWait / 60)
+    var everRead = false
+    while true {
+      try Task.checkCancellation()
+      let read = try? await instance(instanceId)
+      if read != nil { everRead = true }
+      if read?.status == "running" { return }
+      if let mac = read?.mac, mac.startFailed == true {
+        throw MacStartRefusal(message: "The Mac didn't start, so nothing was run." + (mac.message.map { " \($0)" } ?? ""))
+      }
+      if Date() >= deadline {
+        throw MacStartRefusal(message: everRead
+          ? "\(Brand.name) started the Mac, but it didn't finish starting within \(minutes) minutes, so nothing was run. It is still starting: try again in a minute."
+          : "\(Brand.name) started the Mac, but couldn't read its state for \(minutes) minutes, so nothing was run. Check the Mac in \(Brand.cloudName), then try again.")
+      }
+      try await Task.sleep(nanoseconds: Self.macStartReadNanoseconds)
+    }
+  }
+
   /// Runs push-work on the computer (`runPushWork`): it wakes a resting
-  /// computer, which uses hours. Its tally, or nil with why.
+  /// computer, which uses hours, and waits for a Mac it started to run.
+  /// Its tally, or nil with why.
   func runPushWork(instanceId: String, check: Bool) async -> (tally: CloudPushWorkTally?, error: String?) {
     do {
       try await wakeThroughTransition(instanceId: instanceId)
+      try await waitForStartedMac(instanceId: instanceId)
       let ran = try await exec(instanceId: instanceId, command: cloudPushWorkCommand(check: check), timeoutMs: Self.pushWorkTimeoutMs)
       if ran.exitCode == 0, let tally = CloudPushWorkTally(stdout: ran.stdout) { return (tally, nil) }
       let unknown = "\(ran.stderr)\n\(ran.stdout)".range(of: #"unknown (cloud )?command|method not found|can't read this computer's work"#, options: [.regularExpression, .caseInsensitive]) != nil
       if check, ran.exitCode != 0, unknown { return (nil, "This computer's \(Brand.name) is too old to say what isn't pushed.") }
       return (nil, "\(Brand.name) couldn't read this computer's work.")
+    } catch let refusal as MacStartRefusal {
+      return (nil, refusal.message)
     } catch {
       return (nil, cloudServerFailureMessage(error))
     }
@@ -1232,9 +1313,9 @@ extension CloudServerClient {
   /// or `deleted`), as `cloudMachines.run("delete")` does. A repeat delete's
   /// 404 is what a delete wants. False when the delete was taken but isn't
   /// finished yet.
-  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false) async throws -> Bool {
+  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws -> Bool {
     do {
-      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane)
+      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane, onlyIfRestedAt: onlyIfRestedAt)
     } catch Failure.noAccess {
       // Already gone.
     }

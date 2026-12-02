@@ -649,10 +649,12 @@ extension SyncService {
   }
 
   /// How long a launch waits for an ADE Cloud computer that refused it while
-  /// going to sleep, and how often it asks. The desktop's limit, for every
-  /// computer: a Linux wake ends in seconds, while a Mac's stop saves its drive
-  /// and then needs a new session (minutes when Macs are scarce).
+  /// going to sleep, and how often it asks. The desktop's limit for the
+  /// freeze (`CLOUD_FREEZE_CALL_WAIT_MS`): a Linux wake ends in seconds, while
+  /// a Mac's stop saves its drive first. A Mac then needs a new session and
+  /// its start (`cloudMacWakeConnectTimeout`) on top.
   static let cloudLaunchWakeWait: TimeInterval = 300
+  static let cloudMacLaunchWakeWait: TimeInterval = cloudLaunchWakeWait + 6 * 60
   static let cloudLaunchWakeRetryNanoseconds: UInt64 = 4_000_000_000
 
   /// Sends a launch command; if its ADE Cloud computer refuses it because it
@@ -692,7 +694,7 @@ extension SyncService {
       let scope = chatLaunchScope(launchId: launchId)
       return try await syncLaunchCommandAfterCloudWake(
         refusal: error,
-        deadline: Date().addingTimeInterval(Self.cloudLaunchWakeWait),
+        deadline: Date().addingTimeInterval(cloudComputerIsMac(fleetKey: fleetKey) ? Self.cloudMacLaunchWakeWait : Self.cloudLaunchWakeWait),
         wake: {
           // Through the account server, not the computer itself (it refuses
           // work now). While its sleep is still on the way the server lists it

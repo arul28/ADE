@@ -1678,9 +1678,10 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
   ctoMidTask?: true;
   /**
    * Set only by the host: ADE sent the person's failed CTO message again on a
-   * fresh context or a backup model. The same words, already shown once.
+   * fresh context. The same words, already shown once. (Older builds also
+   * wrote `reason: "model_fallback"`; readers check only that it is set.)
    */
-  ctoResend?: { reason: "overflow" | "model_fallback" };
+  ctoResend?: { reason: "overflow" };
 };
 
 export type AgentChatTerminalWatchWakeMetadata = {
@@ -2106,6 +2107,11 @@ export type AgentChatEvent =
           signInTarget?: string;
         };
       };
+      /**
+       * Codex's typed cause (`codexErrorInfo`, normalized), kept when a card
+       * replaced it in `errorInfo`, so the failure kind still reads it.
+       */
+      codexErrorKind?: string;
       runtime?: AgentChatRuntime;
     }
   | {
@@ -6575,8 +6581,8 @@ export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVID
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
- * fresh provider thread (context nearly full, a compaction, an overflow, a
- * model fallback, or the person's "Refresh context"). The ADE session and its
+ * fresh provider thread (context nearly full, a compaction, an overflow, or
+ * the person's "Refresh context"). The ADE session and its
  * transcript stay the same; only the provider-side thread is new. The CTO page
  * draws it as a hairline divider.
  */

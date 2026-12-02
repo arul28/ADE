@@ -8483,6 +8483,154 @@ final class ADETests: XCTestCase {
     }
   }
 
+  /// `chat.getFallbackChain`'s answer from a current brain (triggers listed)
+  /// and from one before triggers: both decode, extra or odd fields drop alone.
+  func testFallbackChainViewDecodesWithAndWithoutTriggers() throws {
+    let current = #"""
+    {
+      "sessionId": "cto-1", "provider": "claude", "modelId": "anthropic/claude-sonnet-5",
+      "fallbackChain": {
+        "steps": [
+          {"modelId": "openai/gpt-5.5", "provider": "codex", "reasoningEffort": "high"},
+          {"modelId": "anthropic/claude-opus-5", "provider": "claude", "account": {"kind": "account", "instanceId": "claude-2"}, "accountLabel": "work@example.com"},
+          {"modelId": "anthropic/claude-haiku-5", "provider": "claude", "account": {"kind": "most_room"}},
+          {"provider": "cursor"},
+          {"modelId": "cursor/composer-2", "provider": "cursor", "account": {"kind": "future_rule"}, "newField": 1}
+        ],
+        "end": "stop", "returnWhenReset": true, "updatedAt": "2026-12-01T10:00:00.000Z",
+        "triggers": ["overloaded", "not_a_trigger", "access"]
+      },
+      "fallbackChainState": {"stepIndex": 1, "origin": {"provider": "claude", "model": "claude-sonnet-5", "label": "Claude Sonnet 5"}, "returnAt": "2026-12-01T11:00:00.000Z", "limited": [], "lastMove": null, "pendingMove": null},
+      "supported": true, "allowedStepProviders": ["claude", "codex", "cursor", "opencode", "copilot"],
+      "canFallFromCurrent": true, "limitedNow": {"resetAt": null}, "notes": ["A note."],
+      "supportedTriggers": ["usage_limit", "overloaded", "model_unavailable", "budget", "access", "cli_missing"],
+      "detectableTriggers": ["usage_limit", "overloaded"],
+      "somethingNew": {"x": 1}
+    }
+    """#
+    let view = try JSONDecoder().decode(AgentChatFallbackChainView.self, from: Data(current.utf8))
+    let chain = try XCTUnwrap(view.fallbackChain)
+    // The step with no model is dropped; an unknown account rule reads as none.
+    XCTAssertEqual(chain.steps.map(\.modelId), ["openai/gpt-5.5", "anthropic/claude-opus-5", "anthropic/claude-haiku-5", "cursor/composer-2"])
+    XCTAssertEqual(chain.steps[0].reasoningEffort, "high")
+    XCTAssertEqual(chain.steps[1].account, .account(instanceId: "claude-2"))
+    XCTAssertEqual(chain.steps[1].accountLabel, "work@example.com")
+    XCTAssertEqual(chain.steps[2].account, .mostRoom)
+    XCTAssertNil(chain.steps[3].account)
+    XCTAssertEqual(chain.end, "stop")
+    XCTAssertTrue(chain.returnWhenReset)
+    // Known values only, in table order, with the usage limit always on.
+    XCTAssertEqual(chain.triggers, [.usageLimit, .overloaded, .access])
+    XCTAssertEqual(view.activeStepIndex, 1)
+    XCTAssertEqual(view.fallbackChainState?.origin?.label, "Claude Sonnet 5")
+    XCTAssertTrue(view.limitedNow)
+    XCTAssertEqual(view.supportedTriggers, AgentChatFallbackTrigger.allCases)
+    XCTAssertEqual(view.detectableTriggers, [.usageLimit, .overloaded])
+
+    // A brain from before triggers: no triggers anywhere, so the page hides
+    // the toggles and the chain moves on at a usage limit only.
+    let older = #"""
+    {
+      "sessionId": "cto-1", "provider": "codex", "modelId": null,
+      "fallbackChain": {"steps": [{"modelId": "anthropic/claude-sonnet-5", "provider": "claude"}], "end": "wait", "returnWhenReset": false, "updatedAt": "2026-11-30T09:00:00.000Z"},
+      "fallbackChainState": null, "supported": true, "canFallFromCurrent": true, "limitedNow": null, "notes": []
+    }
+    """#
+    let old = try JSONDecoder().decode(AgentChatFallbackChainView.self, from: Data(older.utf8))
+    XCTAssertEqual(old.fallbackChain?.triggers, [.usageLimit])
+    XCTAssertEqual(old.fallbackChain?.end, "wait")
+    XCTAssertNil(old.supportedTriggers)
+    XCTAssertNil(old.detectableTriggers)
+    XCTAssertNil(old.activeStepIndex)
+    XCTAssertFalse(old.limitedNow)
+    XCTAssertNil(old.allowedStepProviders)
+
+    // No chain, and a chat that cannot carry one.
+    let unsupported = #"{"sessionId": "sub-1", "provider": "claude", "fallbackChain": {"steps": []}, "supported": false, "unsupportedReason": "A subagent chat does not use a fallback chain."}"#
+    let none = try JSONDecoder().decode(AgentChatFallbackChainView.self, from: Data(unsupported.utf8))
+    XCTAssertNil(none.fallbackChain)
+    XCTAssertFalse(none.supported)
+    XCTAssertEqual(none.unsupportedReason, "A subagent chat does not use a fallback chain.")
+  }
+
+  /// `chat.setFallbackChain`'s payload: `chain: null` clears it (the host
+  /// refuses a missing key), and triggers go only when the brain lists them.
+  func testSetFallbackChainRequestEncodesClearAndTriggers() throws {
+    func json(_ request: AgentChatSetFallbackChainRequest) throws -> [String: Any] {
+      try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    }
+    let cleared = try json(AgentChatSetFallbackChainRequest(sessionId: "cto-1", chain: nil))
+    XCTAssertEqual(cleared["sessionId"] as? String, "cto-1")
+    XCTAssertTrue(cleared.keys.contains("chain"))
+    XCTAssertTrue(cleared["chain"] is NSNull)
+
+    let step = AgentChatFallbackStepInput(modelId: "anthropic/claude-opus-5", reasoningEffort: nil, account: .account(instanceId: "claude-2"))
+    let olderBrain = try json(AgentChatSetFallbackChainRequest(
+      sessionId: "cto-1",
+      chain: AgentChatFallbackChainInput(steps: [step], end: "stop", returnWhenReset: true, triggers: nil)
+    ))
+    let chain = try XCTUnwrap(olderBrain["chain"] as? [String: Any])
+    XCTAssertFalse(chain.keys.contains("triggers"))
+    XCTAssertEqual(chain["end"] as? String, "stop")
+    XCTAssertEqual(chain["returnWhenReset"] as? Bool, true)
+    let sentStep = try XCTUnwrap((chain["steps"] as? [[String: Any]])?.first)
+    XCTAssertEqual(sentStep["modelId"] as? String, "anthropic/claude-opus-5")
+    XCTAssertFalse(sentStep.keys.contains("reasoningEffort"))
+    XCTAssertEqual(sentStep["account"] as? [String: String], ["kind": "account", "instanceId": "claude-2"])
+
+    let mostRoom = AgentChatFallbackStepInput(modelId: "openai/gpt-5.5", reasoningEffort: "high", account: .mostRoom)
+    let current = try json(AgentChatSetFallbackChainRequest(
+      sessionId: "cto-1",
+      chain: AgentChatFallbackChainInput(steps: [mostRoom], end: "wait", returnWhenReset: false, triggers: ["usage_limit", "overloaded"])
+    ))
+    let currentChain = try XCTUnwrap(current["chain"] as? [String: Any])
+    XCTAssertEqual(currentChain["triggers"] as? [String], ["usage_limit", "overloaded"])
+    XCTAssertEqual((currentChain["steps"] as? [[String: Any]])?.first?["account"] as? [String: String], ["kind": "most_room"])
+  }
+
+  /// A brain from before fallback chains lists neither command. The phone
+  /// shows the chain as unavailable and never sends, or queues, either call.
+  @MainActor
+  func testFallbackChainIsUnavailableAndUnsentWhenBrainOmitsCommands() async throws {
+    let service = SyncService(database: makeControllerHydrationDatabase(baseURL: makeTemporaryDirectory()))
+    try service.applyHelloPayloadForTesting([
+      "brain": ["deviceId": "host-1", "deviceName": "Mac Studio"],
+      "features": [
+        "projectCatalog": false,
+        "commandRouting": [
+          "mode": "allowlisted",
+          "actions": [[
+            "action": "chat.send",
+            "policy": ["viewerAllowed": true, "queueable": true],
+          ]],
+        ],
+        "mobileCompatibility": [
+          "contractVersion": 1,
+          "mode": "full",
+          "requiredActions": ["chat.send"],
+          "missingActions": [],
+        ],
+      ],
+    ])
+    service.configureConnectedTransportForTesting()
+
+    XCTAssertEqual(service.hostCompatibilityMode, .full)
+    do {
+      _ = try await service.getChatFallbackChain(sessionId: "cto-1")
+      XCTFail("An unadvertised chain read must be refused before transport")
+    } catch {
+      XCTAssertEqual((error as NSError).code, 15)
+      XCTAssertEqual(error.localizedDescription, SyncService.fallbackChainNeedsUpdateMessage)
+    }
+    do {
+      _ = try await service.setChatFallbackChain(sessionId: "cto-1", chain: nil)
+      XCTFail("An unadvertised chain save must be refused before transport")
+    } catch {
+      XCTAssertEqual((error as NSError).code, 15)
+    }
+    XCTAssertTrue(service.pendingOperationsForTesting().isEmpty)
+  }
+
   @MainActor
   func testMobileGithubDetailStaysGatedWhenCompatibleHostOmitsAction() async throws {
     let service = SyncService(database: makeDatabase(baseURL: makeTemporaryDirectory()))

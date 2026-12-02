@@ -14,7 +14,8 @@ import type { RemoteRuntimeConnectionStatus } from "../../shared/types/remoteRun
 import type { AgentChatApi } from "../components/chat/agentChatApi";
 import { isRuntimeTransportTimeoutError } from "../../shared/runtimeErrors";
 import { sessionTurnLive } from "../../shared/sessionStatusPresentation";
-import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../shared/wokenMachine";
+import { wokenMachineConnectWaitMs } from "../../shared/wokenMachine";
+import { isCloudMacInstanceId } from "../../shared/cloudMac";
 import { rootAppStoreApi } from "./appStore";
 import { adeCloudLaneComputerForMachine, adeCloudLaneComputersNow, cloudLaneIndexFresh } from "./adeCloudLaneIndex";
 import { sameMachineKey } from "../../shared/machineAddress";
@@ -725,18 +726,19 @@ const machineOnline = (machineId: string): boolean =>
 
 /** Sends in flight per chat that wake its computer; the mark ends with the last one. */
 const wakeHolds = new Map<string, number>();
-/** A send that never settles still ends its mark (and its store watch) after this. */
-const WAKE_MARK_BACKSTOP_MS = 2 * WOKEN_MACHINE_CONNECT_WAIT_MS;
+/** A send that never settles still ends its mark (and its store watch) after twice its computer's wake wait. */
+const WAKE_MARK_BACKSTOP_WAITS = 2;
 
 /** One send's part of a chat's waking mark (`markCloudWakeForSend`). */
 export type CloudWakeSendMark = {
   /**
    * The send ended. The first call decides; later calls do nothing. A call
    * that gave up waiting (a transport timeout) after the message left keeps
-   * the mark until the turn shows live, or for `WOKEN_MACHINE_CONNECT_WAIT_MS`:
-   * the machine usually still delivers it. Anything else (success, a refusal,
-   * a message that never left) ends the mark now. A send that never settles
-   * ends it at `WAKE_MARK_BACKSTOP_MS`.
+   * the mark until the turn shows live, or for its computer's wake wait
+   * (`wokenMachineConnectWaitMs`: a Mac's start takes minutes): the machine
+   * usually still delivers it. Anything else (success, a refusal, a message
+   * that never left) ends the mark now. A send that never settles ends it at
+   * `WAKE_MARK_BACKSTOP_WAITS` of those waits.
    */
   settle: (failure?: unknown, messageLeft?: boolean) => void;
 };
@@ -767,6 +769,8 @@ export function markCloudWakeForSend(
 ): CloudWakeSendMark | null {
   const location = savedChatLocation(pin, sessionId, machineOnline);
   if (!location || location.computerGone) return null;
+  // A DAEX Cloud Mac is known by its id, with no read.
+  const waitMs = wokenMachineConnectWaitMs(location.row.instanceId != null && isCloudMacInstanceId(location.row.instanceId));
   const holds = wakeHolds.get(sessionId) ?? 0;
   wakeHolds.set(sessionId, holds + 1);
   if (holds === 0) rootAppStoreApi.getState().setCloudSessionWaking(sessionId, new Date().toISOString());
@@ -790,7 +794,7 @@ export function markCloudWakeForSend(
     wakeHolds.delete(sessionId);
     rootAppStoreApi.getState().setCloudSessionWaking(sessionId, null);
   };
-  const backstop = window.setTimeout(end, WAKE_MARK_BACKSTOP_MS);
+  const backstop = window.setTimeout(end, WAKE_MARK_BACKSTOP_WAITS * waitMs);
   const unsubscribe = rootAppStoreApi.subscribe((state) => {
     if (state.crossMachineLanesByMachineId === seen) return;
     seen = state.crossMachineLanesByMachineId;
@@ -801,7 +805,7 @@ export function markCloudWakeForSend(
       if (settled || ended) return;
       settled = true;
       if (failure != null && messageLeft && isRuntimeTransportTimeoutError(failure)) {
-        timer = window.setTimeout(end, WOKEN_MACHINE_CONNECT_WAIT_MS);
+        timer = window.setTimeout(end, waitMs);
         return;
       }
       end();

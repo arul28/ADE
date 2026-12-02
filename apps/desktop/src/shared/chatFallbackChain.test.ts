@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { fallbackRunSkip, normalizeFallbackChainInput, parseFallbackStepSpec, sameFallbackStep, withLimitedRun } from "./chatFallbackChain";
+import {
+  fallbackChainTriggers,
+  fallbackRunSkip,
+  normalizeFallbackChainInput,
+  parseFallbackChain,
+  parseFallbackStepSpec,
+  sameFallbackStep,
+  withLimitedRun,
+} from "./chatFallbackChain";
 
 describe("parseFallbackStepSpec", () => {
   it.each([
@@ -15,6 +23,23 @@ describe("parseFallbackStepSpec", () => {
 
   it.each(["", "  ", "gpt-5.5@", ":high"])("refuses %j", (spec) => {
     expect(() => parseFallbackStepSpec(spec)).toThrow();
+  });
+});
+
+describe("parseFallbackChain triggers", () => {
+  // A stored chain without triggers moves on usage limits only, as before;
+  // unknown values drop and usage_limit is always on.
+  const steps = [{ modelId: "openai/gpt-6.2-sol", provider: "codex" }];
+  it.each([
+    { stored: undefined, field: undefined, moves: ["usage_limit"] },
+    { stored: ["usage_limit"], field: undefined, moves: ["usage_limit"] },
+    { stored: "overloaded", field: undefined, moves: ["usage_limit"] },
+    { stored: ["access", "bogus", "OVERLOADED", "access"], field: ["usage_limit", "overloaded", "access"], moves: ["usage_limit", "overloaded", "access"] },
+    { stored: ["cli_missing", "budget", "model_unavailable"], field: ["usage_limit", "model_unavailable", "budget", "cli_missing"], moves: ["usage_limit", "model_unavailable", "budget", "cli_missing"] },
+  ])("$stored -> $moves", ({ stored, field, moves }) => {
+    const chain = parseFallbackChain({ steps, end: "wait", ...(stored !== undefined ? { triggers: stored } : {}) });
+    expect(chain?.triggers).toEqual(field);
+    expect(fallbackChainTriggers(chain)).toEqual(moves);
   });
 });
 

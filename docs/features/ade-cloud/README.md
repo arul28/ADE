@@ -223,18 +223,26 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   with nothing started or billed. A client that needs to run something
   (Push all, a lane's Keep for later) starts it and waits up to 6 minutes for
   `running` first (`waitForStartedMac`); a failed read or a state from before
-  that start reads again, and only a failed start ends the wait early. The
+  that start reads again, and only a failed start ends the wait early; when
+  no read answers in all that time, it says the Mac's state couldn't be read,
+  not that it is still starting. The
   app's wait for the whole run derives from the same parts
   (`CLOUD_WOKEN_PUSH_WORK_MS`). A `daex … --machine` call waits the
   same 6 minutes for a Mac to come online (a Linux computer: 60 s), prints its
   progress, and on timeout says DAEX started it and nothing was run there; the
-  CLI waits that start on top of the command's own budget
-  (`machineCallOuterBudgetMs`). Only a command that does work starts a
+  CLI waits the start request and that wait on top of the command's own budget
+  (`machineCallOuterBudgetMs`, from `CLOUD_WAKE_START_MS`). Only a command that does work starts a
   computer, and then its lookups may too (the lane a `chat create` starts in:
   `commandStartsComputer`); a read on one at rest answers that it is asleep,
   and `--no-wake` never starts one. That start sends
   `cause: "machine_call"`, so the power log names the call, not the person's
-  Start.
+  Start. In the app, a write a window made (a person's act) or a person's
+  message starts it as `user`; a write DAEX or an agent made through the
+  app's connection sends `machine_call` too. Every surface that waits for a
+  woken computer reads its kind's wait from `wokenMachineConnectWaitMs`
+  (the phone: `cloudWakeWait`). A write whose answer was lost before a wake
+  keeps that unknown outcome if the reconnect times out; only a wait before
+  anything was sent says nothing ran.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.
@@ -1800,6 +1808,9 @@ never a pin.
   resting computer read its backups (`checkedBy: "backups"`, with the
   instance's `backups.restedAt`), the lane delete on desktop and web (the
   dialog and `cloud.lane_delete`) sends that stamp back as `onlyIfRestedAt`.
+  The phone's Delete lane sheet reads the computer once as it opens (no
+  wake): its warning shows that read's work, Delete waits for the read, and
+  it sends that read's stamp the same way.
   The server deletes only while the computer still rests from that same
   rest, in the claim's one write (`claimSavedDelete`); a start since, from
   any device, refuses it with `409 work_changed` or `computer_awake`, nothing

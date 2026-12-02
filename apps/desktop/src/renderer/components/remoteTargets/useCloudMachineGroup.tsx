@@ -16,11 +16,17 @@ import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { useCloudMachines } from "./useCloudMachines";
 import { BRAND } from "../../../shared/brand";
+import { isCloudMacMachine } from "../../../shared/cloudMac";
+import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 
 /** While a box's row lags, how often the account list is read again. */
 const CLOUD_ROW_CATCH_UP_REFRESH_MS = 15_000;
-/** How long a running box's row may lag (still asleep) before the list stops re-reading. */
-const CLOUD_ROW_CATCH_UP_MS = 3 * 60_000;
+/**
+ * How long a running box's row may lag (still asleep) before the list stops
+ * re-reading. A DAEX Cloud Mac's brain starts minutes after the Mac reads
+ * running, so a Mac's row gets its whole start (`wokenMachineConnectWaitMs`).
+ */
+const cloudRowCatchUpMs = (mac: boolean) => (mac ? wokenMachineConnectWaitMs(true) : 3 * 60_000);
 
 /** What a row in the ADE Cloud group carries beyond the ordinary row. */
 export type RowExtras = {
@@ -75,15 +81,19 @@ export function useCloudMachineGroup(args: {
   );
   // A box the provider just woke (or resized) runs before its brain reports in,
   // so its row still says asleep. Read the account list again every 15 s
-  // until the row catches up, for at most 3 minutes; no standing poll.
-  const cloudRowsBehind = useMemo(() => {
+  // until the row catches up, for at most 3 minutes (a Mac: its start); no standing poll.
+  const { cloudRowsBehind, cloudMacRowBehind } = useMemo(() => {
     const keys: string[] = [];
+    let mac = false;
     for (const [machineKey, box] of cloudByMachineKey) {
       if (box.state !== "running") continue;
       const machine = (accountMachines ?? []).find((entry) => entry.machineKey === machineKey);
-      if (machine && !machineIsAwake(accountMachinePresence(machine, { connected: false }))) keys.push(machineKey);
+      if (machine && !machineIsAwake(accountMachinePresence(machine, { connected: false }))) {
+        keys.push(machineKey);
+        mac ||= isCloudMacMachine(box);
+      }
     }
-    return keys.sort().join(",");
+    return { cloudRowsBehind: keys.sort().join(","), cloudMacRowBehind: mac };
   }, [cloudByMachineKey, accountMachines]);
   // When the lag started, and for which rows. A newly lagging row (another
   // box woken) starts a new window; a row that caught up does not.
@@ -97,11 +107,11 @@ export function useCloudMachineGroup(args: {
     const previous = cloudBehindSince.current;
     const since = previous && [...keys].every((key) => previous.keys.has(key)) ? previous.since : Date.now();
     cloudBehindSince.current = { keys, since };
-    if (Date.now() - since > CLOUD_ROW_CATCH_UP_MS) return;
+    if (Date.now() - since > cloudRowCatchUpMs(cloudMacRowBehind)) return;
     // Re-armed by each new account list, so one read at a time.
     const timer = window.setTimeout(() => onAccountMachinesChanged(), CLOUD_ROW_CATCH_UP_REFRESH_MS);
     return () => window.clearTimeout(timer);
-  }, [cloudRowsBehind, onAccountMachinesChanged, accountMachines]);
+  }, [cloudRowsBehind, cloudMacRowBehind, onAccountMachinesChanged, accountMachines]);
 
   const activityItemsById = useActivityStore((state) => state.itemsById);
   const activityItems = useMemo(() => Object.values(activityItemsById), [activityItemsById]);

@@ -73,6 +73,10 @@ struct WorkModelPickerSheet: View {
   /// these instead of asking the connected machine, which may not exist.
   let cloudCatalog: CloudModelCatalog?
   let freeModelsMachine: WorkFreeModelsMachine
+  /// Where a `.project` catalog is read: `.automatic` is the primary
+  /// connection; another machine's host reads that machine's models (the
+  /// CTO's home); `.unreachable` lists none rather than the primary's.
+  let catalogMachine: WorkFreeModelsMachine
   /// The chat reports to its parent (`workChatReportsToParent`), so it never
   /// runs an ADE Free Model: their rows stay listed, greyed with the lock and
   /// the reason, and a tap only says why.
@@ -100,11 +104,13 @@ struct WorkModelPickerSheet: View {
     onSelectCopilotTiers: ((String, String?) -> Void)? = nil,
     cloudCatalog: CloudModelCatalog? = nil,
     freeModelsMachine: WorkFreeModelsMachine = .automatic,
+    catalogMachine: WorkFreeModelsMachine = .automatic,
     adeFreeModelsBlockedInChat: Bool = false,
     onSelect: @escaping (WorkModelOption, String?, String, Bool) -> Void
   ) {
     self.cloudCatalog = cloudCatalog
     self.freeModelsMachine = freeModelsMachine
+    self.catalogMachine = catalogMachine
     self.adeFreeModelsBlockedInChat = adeFreeModelsBlockedInChat
     self.currentModelId = currentModelId
     self.currentProvider = currentProvider
@@ -160,6 +166,11 @@ struct WorkModelPickerSheet: View {
   @State private var isLoadingCatalog = false
   /// Why ADE Cloud's model list didn't load (the account server failed).
   @State private var cloudCatalogError: String?
+  /// Why another machine's model list didn't load (`catalogMachine`): shown
+  /// with a retry instead of the "connect a provider" empty state.
+  @State private var machineCatalogError: String?
+  /// The `catalogMachineKey` whose models the page lists.
+  @State private var loadedCatalogMachineKey: String?
   @State private var didPickInitialSelection = false
   @State private var selectedProviderTabKey: String?
   @State private var selectedModelId: String
@@ -252,7 +263,31 @@ struct WorkModelPickerSheet: View {
       if commandScope == .personal, let personalMachineKey, personalMachineKey != syncService.focusedMachineKey {
         return syncService.machineFleet?.connection(for: personalMachineKey)
       }
+      if catalogOffPrimary {
+        if case .host(let host) = catalogMachine { return host }
+        return nil
+      }
       return syncService
+    }
+  }
+
+  /// A `.project` catalog read from another machine than the primary
+  /// connection, or from none (`catalogMachine`).
+  private var catalogOffPrimary: Bool {
+    guard commandScope == .project else { return false }
+    switch catalogMachine {
+    case .automatic: return false
+    case .host(let host): return !(host === syncService)
+    case .unreachable: return true
+    }
+  }
+
+  /// Which machine `catalogMachine` names, for the load's identity.
+  private var catalogMachineKey: String {
+    switch catalogMachine {
+    case .automatic: return "auto"
+    case .unreachable: return "none"
+    case .host(let host): return "host:\(ObjectIdentifier(host))"
     }
   }
 
@@ -391,6 +426,8 @@ struct WorkModelPickerSheet: View {
           loadingState
         } else if let cloudCatalogError, catalog.isEmpty {
           cloudCatalogErrorState(cloudCatalogError)
+        } else if let machineCatalogError, catalog.isEmpty {
+          catalogErrorState(title: "Couldn't load that computer's models.", message: machineCatalogError)
         } else if catalog.isEmpty && !customHarnessesAvailable && !showsFreeEntry {
           catalogEmptyState
         } else {
@@ -441,10 +478,11 @@ struct WorkModelPickerSheet: View {
                   guard commandScope == .project else { return }
                   picker.toggleFavorite(modelId, syncService: syncService)
                 },
-                onClaudeLogin: commandScope == .project ? { Task { await openClaudeLoginTerminal() } } : nil,
+                // The login terminal opens on the primary machine, so not for another machine's models.
+                onClaudeLogin: commandScope == .project && !catalogOffPrimary ? { Task { await openClaudeLoginTerminal() } } : nil,
                 isClaudeLoginBusy: claudeLoginBusy,
                 claudeLoginError: claudeLoginError,
-                onPiLogin: commandScope == .project ? { Task { await openPiLoginTerminal() } } : nil,
+                onPiLogin: commandScope == .project && !catalogOffPrimary ? { Task { await openPiLoginTerminal() } } : nil,
                 isPiLoginBusy: piLoginBusy,
                 piLoginError: piLoginError,
                 freeSetupPhase: freeSetup.phase,
@@ -478,7 +516,12 @@ struct WorkModelPickerSheet: View {
         picker.load(syncService: syncService)
       }
     }
-    .task(id: "\(currentModelId)\u{0}\(currentProvider)\u{0}\(cloudCatalog.map { "\($0.version ?? "")/\($0.providers.count)" } ?? "")") {
+    .task(id: "\(currentModelId)\u{0}\(currentProvider)\u{0}\(cloudCatalog.map { "\($0.version ?? "")/\($0.providers.count)" } ?? "")\u{0}\(catalogMachineKey)") {
+      // Another machine now (the CTO's home moved): its list replaces the old one's, never joins it.
+      if loadedCatalogMachineKey != catalogMachineKey {
+        if loadedCatalogMachineKey != nil { setHostGroups([]) }
+        loadedCatalogMachineKey = catalogMachineKey
+      }
       await loadLiveCatalog()
       pickInitialSelectionIfNeeded()
       if case .providerGroup(let key, _) = selection {
@@ -805,12 +848,16 @@ struct WorkModelPickerSheet: View {
   }
 
   private func cloudCatalogErrorState(_ message: String) -> some View {
+    catalogErrorState(title: "Couldn't load \(Brand.cloudName)'s models.", message: message)
+  }
+
+  private func catalogErrorState(title: String, message: String) -> some View {
     VStack(spacing: 12) {
       Spacer(minLength: 24)
       Image(systemName: "exclamationmark.icloud")
         .font(.title3.weight(.semibold))
         .foregroundStyle(ADEColor.textMuted)
-      Text("Couldn't load \(Brand.cloudName)'s models.")
+      Text(title)
         .font(.subheadline.weight(.semibold))
         .foregroundStyle(ADEColor.textPrimary)
       Text(message)
@@ -971,16 +1018,18 @@ struct WorkModelPickerSheet: View {
     isLoadingCatalog = true
     defer { isLoadingCatalog = false }
 
-    if commandScope == .project, rawCatalogGroups == nil, let cached = syncService.cachedChatModelCatalog() {
+    if commandScope == .project, !catalogOffPrimary, rawCatalogGroups == nil, let cached = syncService.cachedChatModelCatalog() {
       apply(hostCatalog: cached)
     }
 
+    machineCatalogError = nil
     do {
       let hostCatalog = try await modelCatalog(mode: "cached")
       guard !Task.isCancelled else { return }
       apply(hostCatalog: hostCatalog)
     } catch {
       guard !Task.isCancelled else { return }
+      if catalogOffPrimary { machineCatalogError = error.localizedDescription }
     }
   }
 
@@ -1104,6 +1153,15 @@ struct WorkModelPickerSheet: View {
         cursorSource: cursorSource,
         machineKey: personalMachineKey
       )
+    }
+    if catalogOffPrimary {
+      guard case .host(let host) = catalogMachine else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That computer isn't connected. Connect it, then try again."])
+      }
+      guard let catalog = await workModelCatalog(on: host, mode: mode, refreshProvider: refreshProvider) else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That computer's models could not be read. Try again."])
+      }
+      return catalog
     }
     return try await syncService.getChatModelCatalog(
       mode: mode,
