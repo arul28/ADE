@@ -123,7 +123,7 @@ import {
   shouldFoldPastedText,
 } from "../../../shared/composerPasteFolding";
 import { chipDisplayLabel, chipFromPath, chipFromSmartLink, chipGlyph } from "../../../shared/chips";
-import { composerDomPointAtSerializedOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
+import { composerCursorOffsetAt, composerPointAtCursorOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
 import {
   composerModelInfo,
   composerModelSuggestionsFor,
@@ -565,46 +565,15 @@ function setAttachmentChipRing(chip: HTMLElement, lit: boolean): void {
 }
 
 /**
- * A collapsed range at a serialized-text offset. Mirrors the composer's
- * `getRichCursorTextOffset` walk exactly (chips count as their token, context
- * chips count as nothing), so an offset read there lands back in the same spot.
+ * A collapsed range at an offset in the composer's caret space, the same space
+ * `getRichCursorTextOffset` reads: raw text, each chip as its token, one for a
+ * line break or a block edge, and nothing for a context card. The two are
+ * inverses, so an offset read there lands back in the same spot.
  */
 function rangeAtComposerTextOffset(editor: HTMLElement, requestedOffset: number): Range {
+  const point = composerPointAtCursorOffset(editor, requestedOffset);
   const range = document.createRange();
-  let remaining = Math.max(0, requestedOffset);
-  let placed = false;
-  const visit = (node: Node) => {
-    if (placed) return;
-    if (node.nodeType === Node.TEXT_NODE) {
-      const length = node.textContent?.length ?? 0;
-      if (remaining <= length) {
-        range.setStart(node, remaining);
-        placed = true;
-        return;
-      }
-      remaining -= length;
-      return;
-    }
-    if (!(node instanceof HTMLElement)) return;
-    if (node.dataset.iosContextId || node.dataset.appControlContextId || node.dataset.builtInBrowserContextId) return;
-    const chipText = node.dataset.composerChipText;
-    if (chipText != null) {
-      if (remaining <= chipText.length) {
-        if (remaining < chipText.length / 2) range.setStartBefore(node);
-        else range.setStartAfter(node);
-        placed = true;
-        return;
-      }
-      remaining -= chipText.length;
-      return;
-    }
-    node.childNodes.forEach(visit);
-  };
-  editor.childNodes.forEach(visit);
-  if (!placed) {
-    range.selectNodeContents(editor);
-    range.collapse(false);
-  }
+  range.setStart(point.node, point.offset);
   range.collapse(true);
   return range;
 }
@@ -5118,35 +5087,25 @@ function AgentChatComposerImpl({
     if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
     const range = selection.getRangeAt(0);
     if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
-    let offset = 0;
-    let found = false;
-    const visit = (node: Node) => {
-      if (found) return;
-      if (node === range.startContainer) {
-        offset += range.startOffset;
-        found = true;
-        return;
-      }
-      if (node.nodeType === Node.TEXT_NODE) {
-        offset += node.textContent?.length ?? 0;
-        return;
-      }
-      if (
-        node instanceof HTMLElement
-        && (
-          node.dataset.iosContextId
-          || node.dataset.appControlContextId
-          || node.dataset.builtInBrowserContextId
-        )
-      ) return;
-      if (node instanceof HTMLElement && node.dataset.composerChipText != null) {
-        offset += node.dataset.composerChipText.length;
-        return;
-      }
-      node.childNodes.forEach(visit);
-    };
-    editor.childNodes.forEach(visit);
-    return offset;
+    // The same caret space `restoreRichCaretAtTextOffset` and
+    // `rangeAtComposerTextOffset` resolve, so reading the caret and putting it
+    // back is one round trip and never drifts by a chip or a collapsed space.
+    return composerCursorOffsetAt(editor, range.startContainer, range.startOffset);
+  }, [serializeRichEditor]);
+
+  /**
+   * The caret as an offset in the serialized draft text, for the checks that
+   * compare against `serializeRichEditor()` (prompt-history line breaks). A
+   * line break counts there but the caret space resolves it to the next line,
+   * and a context card counts as one space, so the two are not interchangeable.
+   */
+  const getRichDraftCursorOffset = useCallback((): number => {
+    const editor = richEditorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
+    const range = selection.getRangeAt(0);
+    if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
+    return serializedComposerOffsetAt(editor, range.startContainer, range.startOffset);
   }, [serializeRichEditor]);
 
   /**
@@ -5247,42 +5206,10 @@ function AgentChatComposerImpl({
   const restoreRichCaretAtTextOffset = useCallback((editor: HTMLElement, requestedOffset: number) => {
     const selection = window.getSelection();
     if (!selection) return;
-    let remaining = Math.max(0, requestedOffset);
-    let placed = false;
+    const point = composerPointAtCursorOffset(editor, requestedOffset);
     const range = document.createRange();
-    const visit = (node: Node) => {
-      if (placed) return;
-      if (node.nodeType === Node.TEXT_NODE) {
-        const length = node.textContent?.length ?? 0;
-        if (remaining <= length) {
-          range.setStart(node, remaining);
-          range.collapse(true);
-          placed = true;
-          return;
-        }
-        remaining -= length;
-        return;
-      }
-      if (!(node instanceof HTMLElement)) return;
-      const chipText = node.dataset.composerChipText;
-      if (chipText != null) {
-        if (remaining <= chipText.length) {
-          if (remaining < chipText.length / 2) range.setStartBefore(node);
-          else range.setStartAfter(node);
-          range.collapse(true);
-          placed = true;
-          return;
-        }
-        remaining -= chipText.length;
-        return;
-      }
-      node.childNodes.forEach(visit);
-    };
-    editor.childNodes.forEach(visit);
-    if (!placed) {
-      range.selectNodeContents(editor);
-      range.collapse(false);
-    }
+    range.setStart(point.node, point.offset);
+    range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
     richSelectionRef.current = range.cloneRange();
@@ -6513,7 +6440,7 @@ function AgentChatComposerImpl({
     const promotionCaret = richPromotionCaretRef.current;
     if (promotionCaret !== null) {
       richPromotionCaretRef.current = null;
-      const point = composerDomPointAtSerializedOffset(editor, promotionCaret);
+      const point = composerPointAtCursorOffset(editor, promotionCaret);
       const range = document.createRange();
       range.setStart(point.node, point.offset);
       range.collapse(true);
@@ -7307,7 +7234,7 @@ function AgentChatComposerImpl({
 
     const cursorOffset = target instanceof HTMLTextAreaElement
       ? target.selectionStart ?? currentText.length
-      : getRichCursorTextOffset();
+      : getRichDraftCursorOffset();
     const atFirstLine = cursorOffset <= 0 || currentText.lastIndexOf("\n", cursorOffset - 1) < 0;
     const atLastLine = currentText.indexOf("\n", cursorOffset) < 0;
 
@@ -7350,7 +7277,7 @@ function AgentChatComposerImpl({
     if (!entry) return true;
     applyPromptHistoryEntry(entry, nextIndex, currentText);
     return true;
-  }, [applyPromptHistoryEntry, getRichCursorTextOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
+  }, [applyPromptHistoryEntry, getRichDraftCursorOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
 
   /** A search pick lands as ↑ would: ↓ past the newest still restores the draft. */
   const pickPromptFromSearch = useCallback((entry: AgentChatPromptHistoryEntry, index: number) => {
@@ -7877,6 +7804,10 @@ function AgentChatComposerImpl({
         // that default action has updated the controlled draft, promote the
         // composer to the rich editor and tokenize the pasted URL.
         window.requestAnimationFrame(() => {
+          // A link plus trailing whitespace promotes in the textarea's own
+          // onChange, which unmounts that textarea before this frame; its value
+          // then reads as empty and would clear the draft the person just pasted.
+          if (!node.isConnected) return;
           onDraftChange(node.value);
           lastPlainSelectionRef.current = node.selectionStart ?? node.value.length;
           promoteToRichEditor();
@@ -10440,11 +10371,16 @@ function AgentChatComposerImpl({
                     const editIntent = pendingDraftEditIntentRef.current;
                     pendingDraftEditIntentRef.current = null;
                     onDraftChange(val, editIntent ?? undefined);
-                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
-                      setSmartLinkEditorEnabled(true);
-                    }
                     const cursorPos = event.target.selectionStart ?? val.length;
                     lastPlainSelectionRef.current = cursorPos;
+                    // A pasted link with a trailing space promotes right here,
+                    // before the paste's own rAF can record the caret. Without
+                    // its offset the new editor seeds with no selection of its
+                    // own and the caret can come back before the chip.
+                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
+                      richPromotionCaretRef.current = cursorPos;
+                      setSmartLinkEditorEnabled(true);
+                    }
                     if (imeComposingRef.current) return;
                     evaluatePlainTrigger(event.currentTarget, cursorPos, true);
                   }}
