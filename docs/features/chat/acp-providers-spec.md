@@ -12,6 +12,7 @@ pinned CLI when a pin moves.
 |---|---|
 | `apps/desktop/src/main/services/chat/acpHost/acpConnection.ts` | Spawn, process-tree kill, NDJSON JSON-RPC over stdio (stdout decoded across chunks; last unterminated line handled on exit). |
 | `…/acpHost/acpSession.ts`, `acpSessionPool.ts` | Session lifecycle; pooling keyed `{provider, cwd, env}` with idle TTL and a generation counter. |
+| `…/acpHost/acpMidTurn.ts` | A message sent into a running turn, in the dialect's style (`prompt`, `ext`, `drain`); a `prompt`-style steer holds the turn open until it answers. |
 | `…/acpHost/acpEventTranslator.ts` | `session/update` → `AgentChatEvent`. |
 | `…/acpHost/acpPermissionBridge.ts` | `session/request_permission` → DAEX approval cards. |
 | `…/acpHost/acpRuntimeCoordinator.ts` | Mode/model/effort after every session entry. |
@@ -378,7 +379,8 @@ Checks:
   `cognition.ai/*` `_meta` capabilities. DAEX uses `midTurnPrompts`: an
   inline steer is a concurrent `session/prompt` that Devin folds into the
   running turn and answers with it (`midTurnMessage`, as Devin's SDK
-  `postMessage` does; not yet checked in a signed-in turn). DAEX's bundled
+  `postMessage` does; not yet checked in a signed-in turn). A turn ends
+  only once every prompt sent into it has answered, as agy needs. DAEX's bundled
   skills ride `session/new` `additionalDirectories` (the lane's skill shim):
   Devin loads the folder's `.agents/skills` and lists each skill as a
   `/<name>` command. Rename, share and mention types are unused.
