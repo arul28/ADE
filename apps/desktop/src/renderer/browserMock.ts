@@ -6296,7 +6296,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         label: "Default",
         provider: "codex",
         // One spendable reset credit: the preview needs the state that makes
-        // the "Use reset" button appear at all.
+        // the "Use one" button appear at all.
         resetCredits: {
           availableCount: 1,
           nextExpiresAt: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(),

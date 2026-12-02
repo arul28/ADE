@@ -1,11 +1,11 @@
 /**
- * An account's banked limit resets: a chip on the account's line that names
- * them ("Fable reset · 3"), and a panel under the bars that says what each kind
- * does, when it lapses, why it cannot be used now, and asks before it spends one.
+ * An account's banked limit resets: the account's last row ("Resets · 3
+ * available"), which opens a panel that says what each kind does, when it
+ * lapses, why it cannot be used now, and asks before it spends one.
  *
  * Spending one is final and resets are scarce, so the button never spends on
  * the first click: it opens a confirm step that shows the limit before and
- * after ("Weekly 100% → about 69% used"), the way the provider's own page asks.
+ * after ("Weekly 0% left → about 31% left"), the way the provider's own page asks.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowClockwise, CaretDown } from "@phosphor-icons/react";
@@ -18,28 +18,35 @@ import type { OpenProjectBinding } from "../../../shared/types/core";
 import {
   RESET_BLOCK_TEXT,
   RESET_CREDIT_OUTCOME_TEXT,
-  RESET_KIND_EFFECT,
-  RESET_KIND_NAME,
+  boundResetCreditGroups,
   resetCreditOutcomeText,
   resetCreditPreview,
+  resetGroupCounts,
+  resetKindEffect,
+  resetKindName,
+  resetKindSpoken,
 } from "../../../shared/usageResetCredit";
 import { BRAND } from "../../../shared/brand";
+import { captureError } from "../../../shared/sentry/capture";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import type { AccountWindowCell } from "./usageLimitModel";
 
-/** How long a result line stays before the panel goes quiet again. */
+/** How long a result line stays before the row goes quiet again. */
 const RESET_OUTCOME_MS = 6_000;
 
 /** One kind of reset as the panel shows it. `kind` is null for an older host that sent only a count. */
 type ResetGroupView = Omit<UsageResetCreditGroup, "kind"> & { kind: UsageResetCreditKind | null };
 
 /**
- * The groups to show, or an empty list. An older host sends only the count;
- * that becomes one group of unknown kind, spendable, so its credit is not lost.
+ * The groups to show, or an empty list. The snapshot can come from another
+ * machine, so its groups are checked like a peer's. An older host sends only
+ * the count; that becomes one group of unknown kind, spendable, so its credit
+ * is not lost.
  */
 export function resetGroupsOf(credits: UsageAccount["resetCredits"] | undefined): ResetGroupView[] {
   if (!credits) return [];
-  if (credits.groups && credits.groups.length > 0) return credits.groups;
+  const groups = boundResetCreditGroups(credits.groups, credits.availableCount);
+  if (groups.length > 0) return groups;
   if (credits.availableCount <= 0) return [];
   return [{
     kind: null,
@@ -49,17 +56,53 @@ export function resetGroupsOf(credits: UsageAccount["resetCredits"] | undefined)
   }];
 }
 
-function groupName(group: ResetGroupView): string {
-  return group.kind ? RESET_KIND_NAME[group.kind] : "Limit reset";
+/**
+ * Spending one of an account's resets, and the line that says how it went.
+ *
+ * It lives in the account's row, not in the panel: spending the last reset
+ * empties the account's resets, which closes the panel before the host
+ * answers, and the answer must still be shown.
+ */
+export function useResetSpend(accountId: string | null, pin: OpenProjectBinding | null) {
+  const [spending, setSpending] = useState(false);
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!outcome) return;
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) setOutcome(null);
+    }, RESET_OUTCOME_MS);
+    return () => window.clearTimeout(timer);
+  }, [outcome]);
+
+  const spend = useCallback(async (kind: UsageResetCreditKind | null) => {
+    if (!accountId) return;
+    setSpending(true);
+    setOutcome(null);
+    try {
+      const consume = window.ade?.usage?.consumeResetCredit;
+      const result = isAdeAvailable(consume) ? await consume({ accountId }, pin) : null;
+      if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
+    } catch (error) {
+      // The host logs its own failures; this catches a bridge or IPC throw.
+      captureError(error, { tags: { action: "usage.consumeResetCredit" }, level: "warning", handled: true });
+      if (mountedRef.current) setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
+    } finally {
+      if (mountedRef.current) setSpending(false);
+    }
+  }, [accountId, pin]);
+  const clearOutcome = useCallback(() => setOutcome(null), []);
+
+  return { spending, outcome, spend, clearOutcome };
 }
 
-function groupEffect(group: ResetGroupView): string {
-  if (!group.kind) return "Clears this account's limits now.";
-  if (group.kind === "fable" && group.givesBackPercent !== undefined && group.givesBackPercent > 0) {
-    return `Gives back what Fable used this week, about ${group.givesBackPercent}% of your weekly limit. It does not reset the whole week.`;
-  }
-  return RESET_KIND_EFFECT[group.kind];
-}
+export type ResetSpend = ReturnType<typeof useResetSpend>;
 
 function formatExpiry(iso: string | undefined, nowMs: number): string | null {
   if (!iso) return null;
@@ -103,8 +146,7 @@ export function ResetCreditsRow({
   /** A reset can be spent now and the account is at a limit: the row says so. */
   ready: boolean;
 }) {
-  const available = groups.reduce((sum, group) => sum + (group.blocked ? 0 : group.count), 0);
-  const waiting = groups.reduce((sum, group) => sum + (group.blocked ? group.count : 0), 0);
+  const { available, waiting } = resetGroupCounts(groups);
   return (
     <button
       type="button"
@@ -134,99 +176,87 @@ export function ResetCreditsRow({
   );
 }
 
+/** The result of the last spend, under the account's rows. */
+export function ResetOutcomeLine({ outcome }: { outcome: string | null }) {
+  return outcome ? <p role="status" className="usage-reset-outcome">{outcome}</p> : null;
+}
+
 /** The panel under the bars: one block per kind, with the way to spend one. */
 export function ResetCreditsPanel({
   id,
-  account,
   groups,
   cells,
-  pin,
+  resetSpend,
   nowMs,
   creditsOnName,
 }: {
   id: string;
-  account: Pick<UsageAccount, "id" | "provider">;
   groups: ResetGroupView[];
   cells: readonly AccountWindowCell[];
-  /** The machine whose snapshot this row came from; the spend goes there. */
-  pin: OpenProjectBinding | null;
+  /** The account row's spend: it outlives this panel. */
+  resetSpend: ResetSpend;
   nowMs: number;
   /** The other machine the resets are banked on, when they are not this one's. */
   creditsOnName: string | null;
 }) {
   const [confirming, setConfirming] = useState<UsageResetCreditKind | "unknown" | null>(null);
-  const [spending, setSpending] = useState(false);
-  const [outcome, setOutcome] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (!outcome) return;
-    const timer = window.setTimeout(() => {
-      if (mountedRef.current) setOutcome(null);
-    }, RESET_OUTCOME_MS);
-    return () => window.clearTimeout(timer);
-  }, [outcome]);
+  const { spending, spend, clearOutcome } = resetSpend;
 
   // Read the bridge at render: the web client and older preloads do not have it.
   const canSpendHere = isAdeAvailable(window.ade?.usage?.consumeResetCredit);
   const used = usedNow(cells);
   const nextGroup = groups.find((group) => group.next);
-  const accountId = account.id;
+  // Why each kind cannot be spent now, or null when it can. The provider
+  // spends resets in its own order, so a usable kind that is not next waits.
+  const reasons = new Map(groups.map((group) => [
+    group.kind ?? "unknown",
+    group.blocked
+      ? RESET_BLOCK_TEXT[group.blocked]
+      : !group.next && nextGroup
+        ? `${resetKindName(nextGroup.kind)} is used first.`
+        : !canSpendHere
+          ? `Use it in ${BRAND.NAME} on a computer.`
+          : null,
+  ] as const));
+  // The spend claims whatever the provider uses next. An open confirm step
+  // whose kind is gone, blocked or no longer next would name the wrong reset,
+  // so it closes when a new reading changes that.
+  const confirmable = confirming !== null && reasons.get(confirming) === null;
+  useEffect(() => {
+    if (confirming !== null && !confirmable && !spending) setConfirming(null);
+  }, [confirming, confirmable, spending]);
 
-  const spend = useCallback(async (kind: UsageResetCreditKind | null) => {
-    setSpending(true);
-    setOutcome(null);
-    try {
-      const consume = window.ade?.usage?.consumeResetCredit;
-      const result = isAdeAvailable(consume) ? await consume({ accountId }, pin) : null;
-      if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
-    } catch {
-      if (mountedRef.current) setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
-    } finally {
-      if (mountedRef.current) {
-        setSpending(false);
-        setConfirming(null);
-      }
-    }
-  }, [accountId, pin]);
+  const confirmSpend = useCallback(async (kind: UsageResetCreditKind | null) => {
+    await spend(kind);
+    setConfirming(null);
+  }, [spend]);
 
   return (
     <div id={id} className="usage-resets" role="region" aria-label="Limit resets">
       {groups.map((group) => {
         const key = group.kind ?? "unknown";
         const expiry = formatExpiry(group.expiresAt, nowMs);
-        // Why this kind cannot be spent now, when it cannot. The provider spends
-        // resets in its own order, so a usable kind that is not next waits.
-        const reason = group.blocked
-          ? RESET_BLOCK_TEXT[group.blocked]
-          : !group.next && nextGroup
-            ? `${groupName(nextGroup)} is used first.`
-            : !canSpendHere
-              ? `Use it in ${BRAND.NAME} on a computer.`
-              : null;
-        const isConfirming = confirming === key;
-        const preview = group.kind ? resetCreditPreview(group as UsageResetCreditGroup, used) : null;
+        const reason = reasons.get(key) ?? null;
+        const waiting = group.blocked ? 0 : group.waiting ?? 0;
         return (
           <div key={key} className="usage-reset" data-blocked={reason ? "true" : undefined}>
             <div className="usage-reset-title">
-              <span className="usage-reset-name">{groupName(group)}</span>
+              <span className="usage-reset-name">{resetKindName(group.kind)}</span>
               <span className="usage-reset-count" aria-label={`${group.count} left`}>× {group.count}</span>
             </div>
             {expiry ? <span className="usage-reset-expiry">{expiry}</span> : null}
-            <p className="usage-reset-effect">{groupEffect(group)}</p>
+            <p className="usage-reset-effect">
+              {resetKindEffect(group.kind, group.givesBackPercent)}
+              {waiting > 0 ? ` ${waiting} of these can't be used yet.` : ""}
+            </p>
 
-            {isConfirming ? (
+            {confirming === key && !reason ? (
               <ResetConfirm
-                name={groupName(group)}
-                preview={preview}
+                kind={group.kind}
+                preview={resetCreditPreview(group, used)}
                 spending={spending}
                 onCancel={() => setConfirming(null)}
-                onConfirm={() => void spend(group.kind)}
+                onConfirm={() => void confirmSpend(group.kind)}
               />
             ) : (
               <div className="usage-reset-actions">
@@ -239,7 +269,7 @@ export function ResetCreditsPanel({
                   data-size="xs"
                   disabled={Boolean(reason) || spending}
                   onClick={() => {
-                    setOutcome(null);
+                    clearOutcome();
                     setConfirming(key);
                   }}
                 >
@@ -250,9 +280,6 @@ export function ResetCreditsPanel({
           </div>
         );
       })}
-      {outcome ? (
-        <p role="status" className="usage-reset-outcome">{outcome}</p>
-      ) : null}
     </div>
   );
 }
@@ -263,13 +290,13 @@ export function ResetCreditsPanel({
  * Enter keeps the reset.
  */
 function ResetConfirm({
-  name,
+  kind,
   preview,
   spending,
   onCancel,
   onConfirm,
 }: {
-  name: string;
+  kind: UsageResetCreditKind | null;
   preview: ReturnType<typeof resetCreditPreview>;
   spending: boolean;
   onCancel: () => void;
@@ -280,8 +307,6 @@ function ResetConfirm({
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
-  // "a Fable reset" keeps the model's name; the other kinds read in lower case.
-  const spoken = name.startsWith("Fable") ? name : name.toLowerCase();
   return (
     <div
       className="usage-reset-confirm"
@@ -295,7 +320,7 @@ function ResetConfirm({
       }}
     >
       <p id={titleId} className="usage-reset-confirm-title">
-        Use a {spoken} now?
+        Use {resetKindSpoken(kind)} now?
       </p>
       {preview ? <ResetPreview preview={preview} /> : null}
       <div className="usage-reset-confirm-actions">
@@ -316,8 +341,7 @@ function ResetConfirm({
  * does this give me" is answered before the words are read.
  */
 function ResetPreview({ preview }: { preview: NonNullable<ReturnType<typeof resetCreditPreview>> }) {
-  const leftBefore = 100 - preview.before;
-  const leftAfter = 100 - preview.after;
+  const { leftBefore, leftAfter } = preview;
   const back = Math.max(0, leftAfter - leftBefore);
   return (
     <div className="usage-reset-preview">

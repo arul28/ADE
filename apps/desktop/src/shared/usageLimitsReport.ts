@@ -12,7 +12,7 @@
  * action, and the CLI builds the same report from a full snapshot when an
  * older host has no such action.
  */
-import { RESET_BLOCK_TEXT, RESET_KIND_NAME } from "./usageResetCredit";
+import { RESET_BLOCK_TEXT, boundResetCreditGroups, resetKindName } from "./usageResetCredit";
 import type {
   UsageAccount,
   UsagePacingStatus,
@@ -88,7 +88,7 @@ export type UsageLimitsAccount = {
   resetCredits?: number;
   /**
    * Each kind of banked reset and whether it can be used now, e.g.
-   * "Fable reset ×3: usable now". Absent on hosts that send only the count.
+   * "Fable reset ×3: Usable now". Absent on hosts that send only the count.
    */
   resets?: string[];
   windows: UsageLimitsWindow[];
@@ -311,8 +311,21 @@ export function buildUsageLimitsReport(
     };
     const credits = account.resetCredits?.availableCount;
     if (typeof credits === "number" && credits > 0) row.resetCredits = credits;
-    const resets = (account.resetCredits?.groups ?? []).map((group) =>
-      `${RESET_KIND_NAME[group.kind]} ×${group.count}: ${group.blocked ? RESET_BLOCK_TEXT[group.blocked].replace(/\.$/, "").toLowerCase() : "usable now"}`);
+    // The same reasons the usage panel shows: a blocked kind says why, and a
+    // usable kind that is not next waits for the one the provider spends first.
+    const groups = boundResetCreditGroups(account.resetCredits?.groups, account.resetCredits?.availableCount ?? 0);
+    const nextGroup = groups.find((group) => group.next);
+    const resets = groups.map((group) => {
+      const reason = group.blocked
+        ? RESET_BLOCK_TEXT[group.blocked]
+        : !group.next && nextGroup
+          ? `${resetKindName(nextGroup.kind)} is used first.`
+          : group.waiting
+            ? `${group.count - group.waiting} usable now, ${group.waiting} waiting.`
+            : "Usable now.";
+      // The CLI joins these with "; ", so each drops its closing period.
+      return `${resetKindName(group.kind)} ×${group.count}: ${reason.replace(/\.$/, "")}`;
+    });
     if (resets.length > 0) row.resets = resets;
     rows.push(row);
   }

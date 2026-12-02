@@ -57,8 +57,9 @@ describe("parseClaudeResetCredits", () => {
       nextCreditId: "grant_a",
       nextExpiresAt: "2026-10-01T00:00:00.000Z",
       // A grant that names nothing it clears is a full reset; the paused and
-      // the unusable ones still count toward the kind the person holds.
-      groups: [{ kind: "full", count: 6, expiresAt: "2026-10-01T00:00:00.000Z", next: true }],
+      // the unusable ones still count toward the kind the person holds, as
+      // waiting, so "available" stays the 2 that can be spent.
+      groups: [{ kind: "full", count: 6, waiting: 4, expiresAt: "2026-10-01T00:00:00.000Z", next: true }],
     });
   });
 

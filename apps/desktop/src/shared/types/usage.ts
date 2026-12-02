@@ -1001,7 +1001,7 @@ export type UsageAccount = {
    * Optional and additive: a host that does not know about reset credits omits
    * it, and every client reads that as "no credit to spend", which is what the
    * absence of the field means. `availableCount` is what the clients gate the
-   * "Use reset" action on; `nextExpiresAt` is when the soonest credit lapses.
+   * spend action on; `nextExpiresAt` is when the soonest credit lapses.
    *
    * `groups` says what each banked reset does, one entry per kind ("Fable
    * reset · 3"), including the ones that cannot be spent right now and why.
@@ -1011,7 +1011,7 @@ export type UsageAccount = {
   /**
    * The other machine that holds `resetCredits`, when this machine cannot read
    * the login's credits itself (its login expired, or it is signed in only
-   * there). "Use reset" spends the credit on that machine, with that machine's
+   * there). A spend uses the credit on that machine, with that machine's
    * id for the account. Absent when the credits are this machine's own.
    */
   resetCreditsOn?: { machineKey: string; label: string; accountId: string };
@@ -1102,8 +1102,13 @@ export type UsageResetCreditGroup = {
   /** Absent when a reset of this kind can be spent now. */
   blocked?: UsageResetCreditBlock;
   /**
-   * The provider spends resets in its own order; this is the kind "Use reset"
-   * spends next. At most one group has it.
+   * For a kind that can be spent now: how many of `count` cannot (paused, or
+   * not usable yet). Absent when none wait. A blocked kind waits whole.
+   */
+  waiting?: number;
+  /**
+   * The provider spends resets in its own order; this is the kind a spend
+   * uses next. At most one group has it.
    */
   next?: boolean;
 };
@@ -1112,8 +1117,6 @@ export type UsageResetCredits = {
   availableCount: number;
   nextExpiresAt?: string;
   groups?: UsageResetCreditGroup[];
-  /** Resets are cooling down until this time. */
-  cooldownUntil?: string;
 };
 
 /** Why a pick was not a quota-based decision (one login, no readings, every login gone, every account blocked). */

@@ -84,6 +84,9 @@ export function resetCreditOutcomeText(
 // and `ResetCreditKindText` on iOS), so a reset is never called two things.
 // The names follow Claude Code's own ("Fable reset", "5-hour reset").
 
+/** Every kind, in the order a panel lists them. The one list of kinds. */
+export const RESET_KIND_ORDER: readonly UsageResetCreditKind[] = ["fable", "session", "weekly", "full"];
+
 /** The name of one reset of this kind. */
 export const RESET_KIND_NAME: Record<UsageResetCreditKind, string> = {
   fable: "Fable reset",
@@ -99,6 +102,35 @@ export const RESET_KIND_EFFECT: Record<UsageResetCreditKind, string> = {
   weekly: "Clears your weekly limit.",
   full: "Clears your 5-hour and weekly limits.",
 };
+
+/** "a Fable reset", "a 5-hour reset": the kind inside a sentence. */
+const RESET_KIND_SPOKEN: Record<UsageResetCreditKind, string> = {
+  fable: "a Fable reset",
+  session: "a 5-hour reset",
+  weekly: "a weekly reset",
+  full: "a full reset",
+};
+
+/**
+ * The name, the effect and the in-sentence name of a kind. `null` is a reset
+ * from an older host that sent only a count: its kind is unknown.
+ */
+export function resetKindName(kind: UsageResetCreditKind | null): string {
+  return kind ? RESET_KIND_NAME[kind] : "Limit reset";
+}
+
+export function resetKindSpoken(kind: UsageResetCreditKind | null): string {
+  return kind ? RESET_KIND_SPOKEN[kind] : "a limit reset";
+}
+
+/** The effect, with the size of a Fable reset when the host knows it. */
+export function resetKindEffect(kind: UsageResetCreditKind | null, givesBackPercent?: number): string {
+  if (!kind) return "Clears this account's limits now.";
+  if (kind === "fable" && givesBackPercent !== undefined && givesBackPercent > 0) {
+    return `Gives back what Fable used this week, about ${givesBackPercent}% of your weekly limit. It does not reset the whole week.`;
+  }
+  return RESET_KIND_EFFECT[kind];
+}
 
 /** What the person reads after a reset of this kind went through. */
 export const RESET_KIND_DONE_TEXT: Record<UsageResetCreditKind, string> = {
@@ -122,34 +154,34 @@ export const RESET_BLOCK_TEXT: Record<UsageResetCreditBlock, string> = {
 };
 
 /**
- * The limit a reset of this kind refills, and where it ends up.
- *
- * `used` is the limit's used percent now. A Fable reset gives back its share
- * of the weekly limit; every other kind clears its limit to zero. Null when
- * there is nothing to show (no reading of that limit).
+ * The limit a reset of this kind refills, before and after, in percent LEFT
+ * like every meter. `used` is each limit's used percent now. A Fable reset
+ * gives back its share of the weekly limit; every other kind clears its limit.
+ * Null when there is nothing to show (no kind, or no reading of that limit).
  */
 export function resetCreditPreview(
-  group: UsageResetCreditGroup,
+  group: { kind: UsageResetCreditKind | null; givesBackPercent?: number },
   used: { fiveHour?: number; weekly?: number },
-): { limit: "5-hour" | "Weekly"; before: number; after: number; approximate: boolean } | null {
-  const round = (value: number) => Math.max(0, Math.min(100, Math.round(value)));
+): { limit: "5-hour" | "Weekly"; leftBefore: number; leftAfter: number; approximate: boolean } | null {
+  const left = (usedPercent: number) => 100 - Math.max(0, Math.min(100, Math.round(usedPercent)));
+  if (!group.kind) return null;
   if (group.kind === "session") {
-    return used.fiveHour === undefined ? null : { limit: "5-hour", before: round(used.fiveHour), after: 0, approximate: false };
+    return used.fiveHour === undefined ? null : { limit: "5-hour", leftBefore: left(used.fiveHour), leftAfter: 100, approximate: false };
   }
   if (used.weekly === undefined) return null;
   if (group.kind === "fable") {
     if (group.givesBackPercent === undefined) return null;
     return {
       limit: "Weekly",
-      before: round(used.weekly),
-      after: round(used.weekly - group.givesBackPercent),
+      leftBefore: left(used.weekly),
+      leftAfter: left(used.weekly - group.givesBackPercent),
       approximate: true,
     };
   }
-  return { limit: "Weekly", before: round(used.weekly), after: 0, approximate: false };
+  return { limit: "Weekly", leftBefore: left(used.weekly), leftAfter: 100, approximate: false };
 }
 
-const RESET_KINDS = new Set<UsageResetCreditKind>(["session", "weekly", "fable", "full"]);
+const RESET_KINDS = new Set<UsageResetCreditKind>(RESET_KIND_ORDER);
 const RESET_BLOCKS = new Set<UsageResetCreditBlock>(Object.keys(RESET_BLOCK_TEXT) as UsageResetCreditBlock[]);
 const MAX_RESET_GROUPS = RESET_KINDS.size;
 const MAX_RESET_COUNT = 99;
@@ -162,11 +194,31 @@ function boundedTimestamp(value: unknown): string | undefined {
 }
 
 /**
- * Reset groups from another machine, checked field by field: an unknown kind
- * or reason drops (a newer host may name one this build has never heard of),
- * counts and percentages are bounded, and at most one group stays `next`.
+ * How many resets can be spent now and how many wait, over every kind. One
+ * count for the row, the report and the phone (`resetCreditCounts` on iOS).
  */
-export function boundResetCreditGroups(value: unknown): UsageResetCreditGroup[] {
+export function resetGroupCounts(
+  groups: readonly Pick<UsageResetCreditGroup, "count" | "blocked" | "waiting">[],
+): { available: number; waiting: number } {
+  let available = 0;
+  let waiting = 0;
+  for (const group of groups) {
+    const waits = group.blocked ? group.count : Math.min(group.count, group.waiting ?? 0);
+    available += group.count - waits;
+    waiting += waits;
+  }
+  return { available, waiting };
+}
+
+/**
+ * Reset groups from a snapshot this code did not build (another machine, a
+ * pinned host), checked field by field: an unknown kind or reason drops (a
+ * newer host may name one this build has never heard of), counts and
+ * percentages are bounded, and at most one group stays `next`. With no
+ * spendable reset (`availableCount` 0) no group is spendable either, so a
+ * host whose groups and count disagree never offers a spend it will refuse.
+ */
+export function boundResetCreditGroups(value: unknown, availableCount: number): UsageResetCreditGroup[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<UsageResetCreditKind>();
   let nextTaken = false;
@@ -183,9 +235,15 @@ export function boundResetCreditGroups(value: unknown): UsageResetCreditGroup[] 
     const givesBack = typeof record.givesBackPercent === "number" && Number.isFinite(record.givesBackPercent)
       ? Math.max(0, Math.min(100, Math.round(record.givesBackPercent)))
       : undefined;
-    const blocked = RESET_BLOCKS.has(record.blocked as UsageResetCreditBlock)
+    const claimed = RESET_BLOCKS.has(record.blocked as UsageResetCreditBlock)
       ? record.blocked as UsageResetCreditBlock
-      : record.blocked !== undefined ? "unavailable" : undefined;
+      : record.blocked !== undefined || availableCount <= 0 ? "unavailable" : undefined;
+    const rawWaiting = record.waiting;
+    const waiting = !claimed && typeof rawWaiting === "number" && Number.isInteger(rawWaiting) && rawWaiting > 0
+      ? rawWaiting
+      : 0;
+    // A spendable kind whose every reset waits is not spendable.
+    const blocked = claimed ?? (waiting >= count ? "unavailable" : undefined);
     const next = record.next === true && !nextTaken && !blocked;
     if (next) nextTaken = true;
     out.push({
@@ -194,15 +252,12 @@ export function boundResetCreditGroups(value: unknown): UsageResetCreditGroup[] 
       ...(expiresAt ? { expiresAt } : {}),
       ...(givesBack !== undefined ? { givesBackPercent: givesBack } : {}),
       ...(blocked ? { blocked } : {}),
+      // Below the bounded count, so a spendable kind keeps one to spend.
+      ...(!blocked && waiting > 0 ? { waiting: Math.min(waiting, Math.min(count, MAX_RESET_COUNT) - 1) } : {}),
       ...(next ? { next: true } : {}),
     });
     if (out.length >= MAX_RESET_GROUPS) break;
   }
   return out;
-}
-
-/** A peer's cooldown time, or undefined for junk. */
-export function boundResetCooldown(value: unknown): string | undefined {
-  return boundedTimestamp(value);
 }
 

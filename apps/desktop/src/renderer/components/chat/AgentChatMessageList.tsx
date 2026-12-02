@@ -5,6 +5,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import {
   RESET_CREDIT_OUTCOME_TEXT,
   resetCreditOutcomeText,
+  resetKindEffect,
+  resetKindSpoken,
 } from "../../../shared/usageResetCredit";
 import {
   CaretDown,
@@ -424,9 +426,10 @@ type UserMessageEvent = Extract<AgentChatEvent, { type: "user_message" }>;
  *
  * The button is offered only when this host can actually spend a credit — the
  * hosted web client and older preloads do not expose the bridge — because a
- * control that always fails is worse than a notice that only informs. The
- * outcome replaces the button rather than sitting beside it: the credit is
- * gone either way, and a still-clickable button invites a second spend.
+ * control that always fails is worse than a notice that only informs. A reset
+ * is scarce and spending it is final, so the button asks first, like the
+ * usage panel. The outcome replaces the buttons rather than sitting beside
+ * them: the credit is gone either way, and a live button invites a second spend.
  */
 function ResetCreditNoticeRow({
   message,
@@ -442,6 +445,7 @@ function ResetCreditNoticeRow({
   chipLabel: string;
 }) {
   const [spending, setSpending] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [outcome, setOutcome] = useState<string | null>(null);
   // The credit belongs to the account on the chat's machine, which is not
   // always the machine the tab is bound to.
@@ -454,13 +458,15 @@ function ResetCreditNoticeRow({
     if (!isAdeAvailable(call)) return;
     setSpending(true);
     try {
-      setOutcome(resetCreditOutcomeText(await call({ accountId }, pin)));
+      setOutcome(resetCreditOutcomeText(await call({ accountId }, pin), "full"));
     } catch {
       setOutcome(RESET_CREDIT_OUTCOME_TEXT.failure);
     } finally {
       setSpending(false);
+      setConfirming(false);
     }
   }, [accountId, pin]);
+  const chipButton = "rounded border border-border/30 px-1.5 py-[1px] text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/70 hover:bg-fg/[0.06] disabled:opacity-50";
   return (
     <div className={cn(
       "inline-flex max-w-[var(--chat-content-width,52rem)] flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)]",
@@ -469,16 +475,37 @@ function ResetCreditNoticeRow({
       {icon}
       <span className="text-[length:calc(var(--chat-font-size)*9/14)] font-medium">{chipLabel}</span>
       <span className="text-fg/55">{message}</span>
-      {canSpend ? (
+      {canSpend && !confirming ? (
         <button
           type="button"
-          disabled={spending}
-          onClick={() => { void spend(); }}
+          onClick={() => setConfirming(true)}
           data-testid="reset-credit-use"
-          className="rounded border border-border/30 px-1.5 py-[1px] text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/70 hover:bg-fg/[0.06] disabled:opacity-50"
+          className={chipButton}
         >
           Use reset
         </button>
+      ) : null}
+      {canSpend && confirming ? (
+        <span
+          role="group"
+          aria-label={`Use ${resetKindSpoken("full")} now?`}
+          className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !spending) {
+              event.stopPropagation();
+              setConfirming(false);
+            }
+          }}
+        >
+          <span className="text-fg/70">Use {resetKindSpoken("full")} now? {resetKindEffect("full")}</span>
+          {/* Focus starts on "Save for later", so a stray Enter keeps the reset. */}
+          <button type="button" autoFocus disabled={spending} onClick={() => setConfirming(false)} className={chipButton}>
+            Save for later
+          </button>
+          <button type="button" disabled={spending} onClick={() => { void spend(); }} className={chipButton}>
+            {spending ? "Using…" : "Use now"}
+          </button>
+        </span>
       ) : null}
       {outcome ? (
         <span className="text-fg/42">{outcome}</span>

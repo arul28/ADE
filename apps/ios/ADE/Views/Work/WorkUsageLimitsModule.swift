@@ -254,9 +254,12 @@ struct ADEUsageLimitsProviderSection: View {
                 onSelect: { detail = $0 }
               )
               // The account's last row: its banked resets, closed until tapped.
-              if let reset = resetCredits.first(where: { $0.id == row.account?.id }) {
-                ADEResetCreditRows(accounts: [reset], windows: windows, collapsible: true)
-              }
+              // Always present, so a spend's answer outlives the last reset.
+              ADEResetCreditRows(
+                accounts: resetCredits.filter { $0.id == row.account?.id },
+                windows: windows,
+                collapsible: true
+              )
             }
           }
           ForEach(accountsWithoutWindows) { account in

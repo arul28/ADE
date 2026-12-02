@@ -9023,21 +9023,19 @@ struct MobileUsageResetCredits: Codable, Equatable {
   /// What each kind of banked reset does and whether it can be spent now.
   /// Older hosts omit it; the rows then show one "Limit reset".
   var groups: [MobileUsageResetCreditGroup]? = nil
-  /// Resets are cooling down until this time.
-  var cooldownUntil: String? = nil
 }
 
 extension MobileUsageResetCredits {
   /// Lenient like `boundResetCreditGroups` in
   /// `apps/desktop/src/shared/usageResetCredit.ts`: a group this build cannot
   /// read (an unknown kind from a newer host) drops alone, a repeated kind
-  /// keeps its first, and at most one usable group stays `next`. In an
+  /// keeps its first, and at most one usable group stays `next`. With no
+  /// spendable reset (`availableCount` 0) no group is spendable either. In an
   /// extension so the memberwise init stays.
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     availableCount = try c.decode(Int.self, forKey: .availableCount)
     nextExpiresAt = (try? c.decodeIfPresent(String.self, forKey: .nextExpiresAt)) ?? nil
-    cooldownUntil = (try? c.decodeIfPresent(String.self, forKey: .cooldownUntil)) ?? nil
     let raw = ((try? c.decodeIfPresent(ADELossyArray<MobileUsageResetCreditGroup>.self, forKey: .groups)) ?? nil)?
       .wrappedValue
     guard let raw else {
@@ -9049,6 +9047,15 @@ extension MobileUsageResetCredits {
     var kept: [MobileUsageResetCreditGroup] = []
     for var group in raw where group.count > 0 && !seen.contains(group.kind) {
       seen.insert(group.kind)
+      if group.blocked == nil && (availableCount <= 0 || (group.waiting ?? 0) >= group.count) {
+        group.blocked = .unavailable
+      }
+      if group.blocked != nil {
+        group.waiting = nil
+      } else if let waiting = group.waiting {
+        // Below the count, so a spendable kind keeps one to spend.
+        group.waiting = waiting > 0 ? min(waiting, group.count - 1) : nil
+      }
       let isNext = group.next == true && !nextTaken && group.blocked == nil
       if isNext { nextTaken = true }
       group.next = isNext ? true : nil
@@ -9088,6 +9095,8 @@ struct MobileUsageResetCreditGroup: Codable, Equatable, Identifiable {
   /// For a Fable reset: about how much of the weekly limit it gives back.
   var givesBackPercent: Double? = nil
   var blocked: Block? = nil
+  /// For a spendable kind: how many of `count` cannot be spent now.
+  var waiting: Int? = nil
   /// The kind a spend uses next. The server picks the order.
   var next: Bool? = nil
 }
@@ -9109,12 +9118,14 @@ extension MobileUsageResetCreditGroup {
     } else {
       givesBackPercent = nil
     }
-    if c.contains(.blocked), (try? c.decodeNil(forKey: .blocked)) != true {
+    // Present at all, even as null, means "not now", like the desktop's bound.
+    if c.contains(.blocked) {
       let rawBlock = (try? c.decode(String.self, forKey: .blocked)) ?? ""
       blocked = Block(rawValue: rawBlock) ?? .unavailable
     } else {
       blocked = nil
     }
+    waiting = (try? c.decodeIfPresent(Int.self, forKey: .waiting)) ?? nil
     next = (try? c.decodeIfPresent(Bool.self, forKey: .next)) ?? nil
   }
 }

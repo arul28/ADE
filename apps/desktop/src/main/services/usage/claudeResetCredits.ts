@@ -25,6 +25,7 @@ import type {
   UsageResetCredits,
 } from "../../../shared/types";
 import { getErrorMessage, isRecord, safeJsonParse } from "../shared/utils";
+import { RESET_KIND_ORDER } from "../../../shared/usageResetCredit";
 
 const CLAUDE_API_BASE = "https://api.anthropic.com";
 const CLAUDE_USAGE_PATH = "/api/oauth/usage";
@@ -220,14 +221,12 @@ function grantGivesBack(grant: ClaudeResetGrant): number | undefined {
   return most === undefined ? undefined : Math.round(most);
 }
 
-const KIND_ORDER: UsageResetCreditKind[] = ["fable", "session", "weekly", "full"];
-
 /**
  * Map the usage response's `cedar_ember` block to the reset-credit contract.
  *
  * Spent, expired and malformed grants are dropped. `availableCount` counts the
  * resets that can be spent now, and only when the server named a next grant
- * among them — that is what gates "Use reset". `groups` lists every kind still
+ * among them — that is what gates a spend. `groups` lists every kind still
  * banked, the ones that cannot be spent now included, with the reason.
  */
 export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeResetCredits | null {
@@ -251,15 +250,19 @@ export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeRe
   };
 
   const byKind = new Map<UsageResetCreditKind, UsageResetCreditGroup>();
+  // Resets of each kind that cannot be spent now: a kind with one spendable
+  // grant is spendable, but its other grants still wait.
+  const waitingByKind = new Map<UsageResetCreditKind, number>();
   for (const grant of banked) {
     const kind = grantKind(grant);
     const expiresAt = grant.endsAt ? new Date(grant.endsAt).toISOString() : undefined;
     // Spendable only when the server also named a grant to claim: without a
-    // next grant there is nothing "Use reset" may send.
+    // next grant there is nothing a spend may send.
     const usableNow = !grant.paused && grant.usableNow;
     const spendable = usableNow && next !== null;
     const blocked = usableNow ? "unavailable" : grantBlock(grant, blockState);
     const givesBack = grantGivesBack(grant);
+    if (!spendable) waitingByKind.set(kind, (waitingByKind.get(kind) ?? 0) + grant.resetsLeft);
     const group = byKind.get(kind);
     if (!group) {
       byKind.set(kind, {
@@ -279,14 +282,15 @@ export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeRe
     if (spendable) delete group.blocked;
     if (grant === next) group.next = true;
   }
+  for (const group of byKind.values()) {
+    const waiting = waitingByKind.get(group.kind) ?? 0;
+    if (!group.blocked && waiting > 0) group.waiting = waiting;
+  }
   const groups = [...byKind.values()].sort((a, b) =>
     Number(b.next === true) - Number(a.next === true)
-    || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+    || RESET_KIND_ORDER.indexOf(a.kind) - RESET_KIND_ORDER.indexOf(b.kind));
 
-  const shared = {
-    ...(groups.length > 0 ? { groups } : {}),
-    ...(cooldownUntil ? { cooldownUntil: new Date(cooldownUntil).toISOString() } : {}),
-  };
+  const shared = groups.length > 0 ? { groups } : {};
   if (!next) return { availableCount: 0, ...shared };
   return {
     availableCount: usable.reduce((sum, grant) => sum + grant.resetsLeft, 0),

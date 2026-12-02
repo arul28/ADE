@@ -72,12 +72,20 @@ enum ResetCreditKindText {
     }
   }
 
-  /// "Use a Fable reset now?" — the model keeps its capital, the rest read in
-  /// lower case.
+  /// "a Fable reset": the kind inside a sentence (`resetKindSpoken`).
+  static func spoken(_ kind: MobileUsageResetCreditGroup.Kind?) -> String {
+    switch kind {
+    case .fable: return "a Fable reset"
+    case .session: return "a 5-hour reset"
+    case .weekly: return "a weekly reset"
+    case .full: return "a full reset"
+    case nil: return "a limit reset"
+    }
+  }
+
+  /// "Use a Fable reset now?"
   static func confirmTitle(_ kind: MobileUsageResetCreditGroup.Kind?) -> String {
-    let kindName = name(kind)
-    let spoken = kindName.hasPrefix("Fable") ? kindName : kindName.lowercased()
-    return "Use a \(spoken) now?"
+    "Use \(spoken(kind)) now?"
   }
 
   /// The limit this reset refills, before and after, in "left" like the meters
@@ -124,7 +132,19 @@ struct ADEResetCreditGroupView: Identifiable, Equatable {
   var expiresAt: String?
   var givesBackPercent: Double?
   var blocked: MobileUsageResetCreditGroup.Block?
+  /// For a spendable kind: how many of `count` cannot be spent now.
+  var waiting: Int = 0
   var next: Bool
+}
+
+/// How many resets can be spent now and how many wait, over every kind
+/// (`resetGroupCounts` on desktop).
+func resetCreditCounts(_ groups: [ADEResetCreditGroupView]) -> (available: Int, waiting: Int) {
+  groups.reduce(into: (available: 0, waiting: 0)) { total, group in
+    let waits = group.blocked != nil ? group.count : min(group.count, group.waiting)
+    total.available += group.count - waits
+    total.waiting += waits
+  }
 }
 
 /// The used percent of an account's 5-hour and weekly limits right now.
@@ -144,6 +164,7 @@ func resetCreditGroups(_ credits: MobileUsageResetCredits?) -> [ADEResetCreditGr
         expiresAt: $0.expiresAt,
         givesBackPercent: $0.givesBackPercent,
         blocked: $0.blocked,
+        waiting: $0.waiting ?? 0,
         next: $0.next == true
       )
     }
@@ -217,8 +238,10 @@ struct ADEResetCreditRows: View {
   let accounts: [MobileUsageAccount]
   /// This provider's limit windows, for the confirmation's before and after.
   var windows: [MobileUsageQuotaWindow] = []
-  /// Inside an account's own rows: one "Resets" row that opens the kinds,
-  /// and no email line (the account above already names it).
+  /// Under the account's own limit rows: one "Resets" row that opens the
+  /// kinds, and no email line (the rows above already name the account).
+  /// False for an account with no limit rows: its name and kinds show open.
+  /// One view for both, so the spend, the alert and the outcomes stay in one place.
   var collapsible: Bool = false
   #if DEBUG
   /// Previews only: skips the live capability check. Not in Release builds.
@@ -248,11 +271,23 @@ struct ADEResetCreditRows: View {
     return syncService.canInvokeRemoteAction("usage.consumeResetCredit")
   }
 
+  /// Results for accounts that are no longer listed: using the last reset
+  /// empties the account's resets, and its answer must still show.
+  private var unlistedOutcomes: [(id: String, text: String)] {
+    resetOutcomes
+      .filter { entry in !accounts.contains { $0.id == entry.key } }
+      .sorted { $0.key < $1.key }
+      .map { (id: $0.key, text: $0.value) }
+  }
+
   var body: some View {
-    if !accounts.isEmpty {
+    if !accounts.isEmpty || !unlistedOutcomes.isEmpty {
       VStack(alignment: .leading, spacing: 10) {
         ForEach(accounts) { account in
           accountRows(account)
+        }
+        ForEach(unlistedOutcomes, id: \.id) { outcome in
+          outcomeText(outcome.text)
         }
       }
       // An alert, not a confirmation dialog: the dialog becomes a popover on a
@@ -291,23 +326,27 @@ struct ADEResetCreditRows: View {
         }
       }
       if let outcome {
-        Text(outcome)
-          .font(ADEUsageType.microFont())
-          .foregroundStyle(ADEColor.textSecondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.leading, 21)
+        outcomeText(outcome)
       }
     }
+  }
+
+  private func outcomeText(_ text: String) -> some View {
+    Text(text)
+      .font(ADEUsageType.microFont())
+      .foregroundStyle(ADEColor.textSecondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.leading, 21)
   }
 
   /// "Resets · 3 available · 1 waiting", shaped like the limit meters above
   /// it. Tapping it opens what each kind does.
   private func summaryRow(account: MobileUsageAccount, groups: [ADEResetCreditGroupView], expanded: Bool) -> some View {
-    let available = groups.reduce(0) { $0 + ($1.blocked == nil ? $1.count : 0) }
-    let waiting = groups.reduce(0) { $0 + ($1.blocked != nil ? $1.count : 0) }
-    let used = resetCreditUsedNow(accountId: account.id, windows: windows)
-    // Green only when a reset can be spent now and the account is at a limit.
-    let atLimit = max(used.fiveHour ?? 0, used.weekly ?? 0) >= 100
+    let (available, waiting) = resetCreditCounts(groups)
+    // Green only when a reset can be spent now and the account is at a limit:
+    // any of its limits, a model limit included (desktop `UsageAccountRow`).
+    let now = Date()
+    let atLimit = windows.contains { $0.accountId == account.id && adeUsageDisplayPercentUsed($0, now: now) >= 100 }
     let ready = atLimit && groups.contains { $0.next && $0.blocked == nil }
     return Button {
       if reduceMotion {
@@ -404,7 +443,8 @@ struct ADEResetCreditRows: View {
             .lineLimit(1)
             .truncationMode(.middle)
         }
-        Text(ResetCreditKindText.effect(group.kind, givesBackPercent: group.givesBackPercent))
+        Text(ResetCreditKindText.effect(group.kind, givesBackPercent: group.givesBackPercent)
+          + (group.blocked == nil && group.waiting > 0 ? " \(group.waiting) of these can't be used yet." : ""))
           .font(ADEUsageType.microFont())
           .foregroundStyle(ADEColor.textSecondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -450,6 +490,12 @@ struct ADEResetCreditRows: View {
   /// did not happen is never reported as one.
   @MainActor
   private func spendResetCredit(accountId: String, kind: MobileUsageResetCreditGroup.Kind?) async {
+    // The spend claims whatever the provider uses next. If a new reading
+    // changed that while the alert was open, the alert named the wrong reset:
+    // spend nothing, and the rows show the new state.
+    let groups = resetCreditGroups(accounts.first { $0.id == accountId }?.resetCredits)
+    guard let group = groups.first(where: { $0.kind == kind }), group.next,
+          blockReason(for: group, nextGroup: group) == nil else { return }
     spendingAccountIds.insert(accountId)
     resetOutcomes[accountId] = nil
     defer { spendingAccountIds.remove(accountId) }

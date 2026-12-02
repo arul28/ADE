@@ -468,7 +468,7 @@
     color-mix(in srgb, var(--kit-ok) 85%, transparent) 0 3px,
     color-mix(in srgb, var(--kit-ok) 55%, transparent) 3px 6px);
 }
-.usage-reset-outcome { margin: 0; padding: 0 0 8px; font-size: 11.5px; color: var(--color-fg); }
+.usage-reset-outcome { margin: 0; padding: 4px 6px 6px; font-size: 11.5px; color: var(--color-fg); }
 @media (prefers-reduced-motion: reduce) {
   .usage-reset-caret { transition: none; }
 }

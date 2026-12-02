@@ -29,7 +29,7 @@ import { openExternalUrl } from "../../lib/openExternal";
 import { cn } from "../ui/cn";
 import { usageProviderLogo } from "../terminals/ToolLogos";
 import { PacePill } from "./UsagePaceBar";
-import { ResetCreditsPanel, ResetCreditsRow, resetGroupsOf } from "./UsageResetCredits";
+import { ResetCreditsPanel, ResetCreditsRow, ResetOutcomeLine, resetGroupsOf, useResetSpend } from "./UsageResetCredits";
 import type { AccountLimitRow, AccountWindowCell } from "./usageLimitModel";
 import { accountNoticeLine } from "./usageLimitModel";
 import { useUsageMachineName } from "./usageMachineNames";
@@ -108,7 +108,6 @@ function popoverPosition(
  */
 const FILL_VAR = "--usage-fill";
 
-
 export function ProviderMark({
   provider,
   size = 14,
@@ -149,7 +148,7 @@ export function UsageAccountRow({
 }: {
   row: AccountLimitRow;
   /**
-   * The machine whose snapshot this row came from, so "Use reset" spends the
+   * The machine whose snapshot this row came from, so "Use one" spends the
    * credit there. Null is the tab's own machine (the unpinned route).
    */
   pin: OpenProjectBinding | null;
@@ -180,6 +179,7 @@ export function UsageAccountRow({
   // Every banked reset, the ones that cannot be spent right now included: a
   // reset the person holds is shown with the reason it waits, never hidden.
   const resetGroups = resetGroupsOf(account?.resetCredits);
+  const resetSpend = useResetSpend(account?.id ?? null, pin);
 
   /**
    * The pacing pill, read off the window with the LEAST headroom.
@@ -299,16 +299,18 @@ export function UsageAccountRow({
       {resetsOpen && account && resetGroups.length > 0 ? (
         <ResetCreditsPanel
           id={resetsPanelId}
-          account={account}
           groups={resetGroups}
           cells={row.cells}
-          pin={pin}
+          resetSpend={resetSpend}
           nowMs={nowMs}
           creditsOnName={account.resetCreditsOn
             ? machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)
             : null}
         />
       ) : null}
+      {/* Outside the panel: using the last reset closes the panel before the
+          host answers, and the answer still shows. */}
+      <ResetOutcomeLine outcome={resetSpend.outcome} />
     </div>
   );
 }

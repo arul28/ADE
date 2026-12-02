@@ -596,7 +596,7 @@ describe("usage components", () => {
     });
 
     /**
-     * "Use reset" is offered only where there is a credit to spend, and it
+     * "Use one" is offered only where there is a credit to spend, and it
      * never claims a reset the host did not perform.
      */
     it("spends a reset only after the confirm step, and never one that waits", async () => {

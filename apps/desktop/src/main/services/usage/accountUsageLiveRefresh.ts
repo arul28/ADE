@@ -22,7 +22,7 @@
  * brain's agent connections) carries the call.
  */
 
-import { boundResetCooldown, boundResetCreditGroups } from "../../../shared/usageResetCredit";
+import { boundResetCreditGroups } from "../../../shared/usageResetCredit";
 import type {
   AdeAccountMachine,
   AdeAccountMachinesResult,
@@ -276,13 +276,11 @@ function boundPeerResetCredits(value: unknown): UsageAccount["resetCredits"] | n
   const count = record.availableCount;
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return null;
   const nextExpiresAt = boundedString(record.nextExpiresAt, MAX_PEER_ID_LENGTH);
-  const groups = boundResetCreditGroups(record.groups);
-  const cooldownUntil = boundResetCooldown(record.cooldownUntil);
+  const groups = boundResetCreditGroups(record.groups, count);
   return {
     availableCount: Math.min(count, MAX_PEER_RESET_CREDITS),
     ...(nextExpiresAt && Number.isFinite(Date.parse(nextExpiresAt)) ? { nextExpiresAt } : {}),
     ...(groups.length > 0 ? { groups } : {}),
-    ...(cooldownUntil ? { cooldownUntil } : {}),
   };
 }
 
@@ -584,7 +582,7 @@ const AGENT_METHOD_REFUSED = /isn't available to agents on another machine/i;
 
 /**
  * The spend half of the cross-machine limits view: a login that this machine
- * cannot read shows the resets another machine banked, and "Use reset" runs
+ * cannot read shows the resets another machine banked, and a spend runs
  * the claim there. Unlike the reads, a user asked for this, so a target that
  * is paired but not connected right now is still dialled.
  */
