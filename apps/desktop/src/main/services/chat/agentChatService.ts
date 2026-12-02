@@ -7602,12 +7602,12 @@ function copilotModelOffersLongContext(descriptor: ModelDescriptor | null | unde
   return saved?.supportedContextTiers?.includes("long_context") === true;
 }
 
-/** The tier a Copilot chat runs: the one asked for, when its model offers it. */
 /** The chat runs Copilot's Auto model (Fusion's profiles apply only there). */
 function copilotSessionOnAuto(session: AgentChatSession): boolean {
   return (resolveSessionModelDescriptor(session)?.providerModelId ?? session.model) === "auto";
 }
 
+/** The tier a Copilot chat runs: the one asked for, when its model offers it. */
 function copilotContextTierFor(descriptor: ModelDescriptor | null | undefined, requested: unknown): AgentChatCopilotContextTier {
   return copilotModelOffersLongContext(descriptor) ? normalizeCopilotContextTier(requested) : "default";
 }
@@ -19758,10 +19758,11 @@ export function createAgentChatService(args: {
       // Copilot's context window is part of the pick; on another provider the
       // preference has none (the identity normalizer drops it).
       const nextContextTier = nextProvider === "copilot" ? managed.session.copilotContextTier ?? "default" : null;
-      // So is Copilot Auto's Fusion profile, once one was picked.
-      const nextAutoTier = nextProvider === "copilot" && copilotSessionOnAuto(managed.session)
-        ? managed.session.copilotAutoTier ?? null
-        : null;
+      // So is Copilot Auto's Fusion profile, as the thread runs it: a tier
+      // Copilot refused leaves the thread on its old one (or the default), and
+      // that is what is kept, so the refused tier is not retried on every thread.
+      const onAuto = nextProvider === "copilot" && copilotSessionOnAuto(managed.session);
+      const nextAutoTier = onAuto ? managed.session.copilotAutoTier ?? null : null;
       if (
         prefs
         && prefs.provider === nextProvider
@@ -19769,7 +19770,7 @@ export function createAgentChatService(args: {
         && prefs.modelId === modelId
         && (prefs.reasoningEffort ?? null) === nextReasoning
         && (nextContextTier == null || (prefs.copilotContextTier ?? "default") === nextContextTier)
-        && (nextAutoTier == null || prefs.copilotAutoTier === nextAutoTier)
+        && (!onAuto || (prefs.copilotAutoTier ?? null) === nextAutoTier)
       ) {
         return;
       }
@@ -19780,7 +19781,8 @@ export function createAgentChatService(args: {
           modelId,
           reasoningEffort: nextReasoning,
           ...(nextContextTier ? { copilotContextTier: nextContextTier } : {}),
-          ...(nextAutoTier ? { copilotAutoTier: nextAutoTier } : {}),
+          // Undefined clears a saved tier (the merge keeps the key's value).
+          ...(onAuto ? { copilotAutoTier: nextAutoTier ?? undefined } : {}),
         },
       });
     } catch (error) {
