@@ -27,7 +27,7 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `chatSendStarts.ts`, `useComposerSendStart.ts` | A send this window made that the transcript does not show started yet (a slow machine, a DAEX Cloud computer waking for it): the composer and transcript show it starting until its first turn mark, its own failure, a Stop or its time limit. |
 | `fallbackChain/` (`FallbackChainEditor.tsx`, `FallbackChainMark.tsx`, `fallbackChainPresentation.ts`) | A chat's fallback chain: the editor (session menu, usage-limit chip) and the composer mark ([chain doc](README.md#fallback-chain-per-chat)). |
 | `ChatCommandMenu.tsx`, `shared/composerTriggers.ts` | `/`, `@`, `#` menus and trigger detection (iOS mirrors). |
-| `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |
+| `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `chipStyles.css`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |
 | `shared/smartLinks.ts`, `main/services/chat/smartLinkPreviewService.ts` | Smart links and previews (SSRF-checked, cached). |
 | `ChatAttachmentTray.tsx`, `chatAttachmentStaging.ts`, `heldChatAttachments.ts`, `deviceHeldSend.ts`, `renderer/lib/attachmentImage.ts`, `shared/attachmentLabels.ts`, `shared/chatAttachmentLimits.ts`, `shared/chatAttachmentStagingFs.ts`, `shared/pastedTextAttachment.ts` | Attachments end to end. |
 | `components/shared/ModelPicker/`, `components/shared/PermissionModePicker.tsx`, `components/shared/BlockedAction.tsx` | Model picker, permission pill, blocked-action reasons. |
@@ -657,6 +657,19 @@ web chips. A `Chip` carries a canonical `token` and a display `label`.
 - Folders are chips (pointers), never attachments.
 - iOS ports the model and is held to `shared/__fixtures__/chipCases.json` (the
   `test-ios` CI gate watches that folder).
+
+### How a chip looks
+
+`chipStyles.css` is the one look for the transcript and the composer, keyed on
+`data-chip-kind` (the composer's DOM-built chips set it too). A chip is its
+coloured text and icon at rest; the tint and border show on hover and focus.
+Its negative block margin keeps a line of chips as tall as a line of text. The
+colour names the kind: GitHub blue for PRs, issues and runs, violet monospace
+for skills, teal for chats, machines and MCP servers, plain monospace for repo
+things (files, commits, branches), the lane's own colour for a lane. On the
+user's bubble every chip is white. The rules sit in Tailwind's `components`
+layer, so a utility on a chip still wins. iOS mirrors it in `workChipInk`
+(`WorkChatHeaderAndMessageViews.swift`).
 
 ### Model chips
 
