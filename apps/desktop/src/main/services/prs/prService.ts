@@ -5182,7 +5182,12 @@ export function createPrService({
       blockingConflicts: block ? [block] : [],
     });
 
-    const existingPr = getLiveRowForRepoPr(repo.owner, repo.name, githubPrNumber);
+    // After a rename, rows saved through the old origin name still carry it, and
+    // the check above already proved both names point at this one repo.
+    const existingPr = getLiveRowForRepoPr(repo.owner, repo.name, githubPrNumber)
+      ?? (projectRepo && !sameRepoName(projectRepo, repo)
+        ? getLiveRowForRepoPr(projectRepo.owner, projectRepo.name, githubPrNumber)
+        : null);
     if (existingPr) {
       const lane = (await laneService.list({ includeArchived: true, includeStatus: false }))
         .find((entry) => entry.id === existingPr.lane_id);
