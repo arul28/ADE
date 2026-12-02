@@ -7,21 +7,24 @@
  *
  * The keep-awake's minute check calls {@link CloudMacDriveCare.check} with its
  * busy reasons (no timer of its own). Below {@link STAGE_A_START_FREE} free it
- * removes, biggest and cheapest to refill first, what a tool downloads or
- * builds again by itself, and stops once {@link STAGE_A_TARGET_FREE} is free.
- * One run at a time, at most one an hour.
+ * removes what a tool downloads or builds again by itself, in a fixed order
+ * (what is usually biggest and quickest to remove first; nothing is measured
+ * before), and stops once {@link STAGE_A_TARGET_FREE} is free. One run at a
+ * time, at most one an hour, also across restarts (the last report's time).
  *
  * Safety, in order:
  * - Only named caches, each found where its tool keeps it; nothing else in
  *   `~/drive/.cache` and never a lane, a repository or DAEX's data.
- * - Each folder's real path must lie inside the drive, on the drive's device,
- *   outside `src`, `.ade` and `.daex`, with no `.git` on its path: a cache
- *   folder that is a link into a repository stays.
- * - A tool's caches are skipped while one of its processes runs: the process
- *   list is read again before each cache, so a build that starts midway keeps
- *   what it uses.
+ * - Each folder's real path must lie inside `~/drive/.cache` (or the pnpm
+ *   store at the drive's root), on the drive's device, with no `.git` on its
+ *   path or beside it: a cache folder that links anywhere else (a repository,
+ *   `src`, DAEX's data) stays. On a Mac every cache on the drive is there.
+ * - A tool's caches are skipped while one of its programs runs: the process
+ *   list and the path are read again right before each folder moves, so a
+ *   build that starts midway keeps the rest. A tool that starts in the moment
+ *   between that read and the move can still lose a folder it just opened.
  * - A folder is renamed into the drive's trash first (one atomic step), and
- *   only then removed; a tool that starts later finds no folder and fills a
+ *   only then removed (a trash that is a link is never followed); a tool that starts later finds no folder and fills a
  *   new one. A folder a link may point at is made again, empty.
  * - Git only compacts (`git maintenance` loose objects and incremental
  *   repack): no prune, no filter, no reflog expiry.
@@ -34,6 +37,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { removeTreeOffProcess } from "../../../../desktop/src/main/services/shared/removeTreeOffProcess";
+import { parseDerivedDataInfoPlist } from "../../../../desktop/src/main/services/ios/xcodeDerivedData";
 
 /** Stage A starts below this share of the drive free (the storage guard warns at 15% too). */
 export const STAGE_A_START_FREE = 0.15;
@@ -45,8 +49,6 @@ export const STAGE_A_EVERY_MS = 60 * 60_000;
 const DERIVED_DATA_STALE_MS = 3 * 24 * 60 * 60_000;
 /** The drive's trash, on the drive, so a rename into it is one step. */
 const TRASH_NAME = ".daex-drive-care-trash";
-/** Top folders of the drive nothing here ever touches. */
-const PROTECTED_TOP = new Set(["src", ".ade", ".daex", ".Spotlight-V100", ".fseventsd", ".Trashes"]);
 const PS_TIMEOUT_MS = 10_000;
 const PRUNE_TIMEOUT_MS = 5 * 60_000;
 const GIT_MAINTENANCE_TIMEOUT_MS = 10 * 60_000;
@@ -76,14 +78,16 @@ const FAMILY_PROGRAMS: Record<Family, ReadonlySet<string>> = {
   git: new Set(["git"]),
 };
 /** Programs that run a script: the script's name is what runs. */
-const INTERPRETERS = new Set(["node", "bun", "ruby", "bash", "sh", "zsh", "python", "python3", "env"]);
+const INTERPRETERS = new Set(["node", "bun", "ruby", "bash", "sh", "zsh", "env"]);
+/** `python`, `python3`, `python3.12`: a Python of any version. */
+const PYTHON = /^python(?:\d+(?:\.\d+)*)?$/;
 
 /** The program a command line runs, and its interpreter's script when it has one. */
 function programsOf(line: string): { names: string[]; args: string } {
   const tokens = line.split(/\s+/).filter(Boolean);
   const program = path.basename(tokens[0] ?? "");
   const names = [program];
-  if (INTERPRETERS.has(program)) {
+  if (INTERPRETERS.has(program) || PYTHON.test(program)) {
     const script = tokens.slice(1).find((token) => !token.startsWith("-"));
     if (script) names.push(path.basename(script));
   }
@@ -95,7 +99,7 @@ function familyProgram(family: Family, line: string): string | null {
   const hit = names.find((name) => FAMILY_PROGRAMS[family].has(name) || (family === "git" && /^git-[a-z-]+$/.test(name)));
   if (hit) return hit;
   // The two tools that run as a module of a general program.
-  if (family === "pip" && /^python3?$/.test(names[0]!) && /(?:^|\s)-m pip(?:\s|$)/.test(args)) return "pip";
+  if (family === "pip" && PYTHON.test(names[0]!) && /(?:^|\s)-m pip(?:\s|$)/.test(args)) return "pip";
   if (family === "gradle" && names[0] === "java" && /\borg\.gradle\./.test(args)) return "gradle";
   return null;
 }
@@ -189,9 +193,18 @@ function realOrNull(target: string): string | null {
   }
 }
 
+/** A DerivedData project folder's plist (XML), decoded; nothing when it can't be read (a binary plist reads as none). */
+function derivedDataPlist(folder: string): { workspacePath: string | null; lastAccessedAt: string | null } {
+  try {
+    return parseDerivedDataInfoPlist(fs.readFileSync(path.join(folder, "info.plist"), "utf8"));
+  } catch {
+    return { workspacePath: null, lastAccessedAt: null };
+  }
+}
+
 /** When a DerivedData project folder was last used: Xcode's own date, or its newest build log or the folder. */
-function derivedDataLastUsed(folder: string): number {
-  let at = 0;
+function derivedDataLastUsed(folder: string, lastAccessedAt: string | null): number {
+  let at = lastAccessedAt ? Date.parse(lastAccessedAt) : 0;
   for (const part of ["", "Logs/Build", "Build"]) {
     try {
       at = Math.max(at, fs.statSync(path.join(folder, part)).mtimeMs);
@@ -199,24 +212,17 @@ function derivedDataLastUsed(folder: string): number {
       // Not there.
     }
   }
-  try {
-    const plist = fs.readFileSync(path.join(folder, "info.plist"), "utf8");
-    const date = /<key>LastAccessedDate<\/key>\s*<date>([^<]+)<\/date>/.exec(plist)?.[1];
-    const parsed = date ? Date.parse(date) : Number.NaN;
-    if (Number.isFinite(parsed)) at = Math.max(at, parsed);
-  } catch {
-    // A binary plist or none: the dates above stand.
-  }
   return at;
 }
 
-/** The workspace a DerivedData project folder builds, when its plist names it; null when it can't be read. */
-function derivedDataWorkspace(folder: string): string | null {
+/** Only an absolute workspace path that is really missing is gone (as the DerivedData list decides). */
+function workspaceGone(workspacePath: string | null): boolean {
+  if (!workspacePath || !path.isAbsolute(workspacePath)) return false;
   try {
-    const plist = fs.readFileSync(path.join(folder, "info.plist"), "utf8");
-    return /<key>WorkspacePath<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1] ?? null;
-  } catch {
-    return null;
+    fs.accessSync(workspacePath);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
   }
 }
 
@@ -246,13 +252,18 @@ export function createCloudMacDriveCare(options: {
     const driveReal = realOrNull(drive);
     const real = realOrNull(candidate);
     if (!driveReal || !real) return null;
-    const relative = path.relative(driveReal, real);
-    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
-    const parts = relative.split(path.sep);
-    if (PROTECTED_TOP.has(parts[0]!) || parts[0] === TRASH_NAME || parts.includes(".git")) return null;
+    // Only inside the drive's own cache folders, themselves no links: a cache that links anywhere else stays.
+    const cacheRoot = [".cache", ".pnpm-store"].map((name) => path.join(driveReal, name))
+      .find((root) => realOrNull(root) === root && real.startsWith(`${root}${path.sep}`));
+    if (!cacheRoot) return null;
     try {
       const stats = fs.lstatSync(real);
       if (!stats.isDirectory() || stats.dev !== fs.statSync(driveReal).dev) return null;
+      // A repository in a cache folder (the folder itself, or one above it, so also any path through a
+      // `.git`) is someone's work, not a cache.
+      for (let dir = real; dir.startsWith(`${cacheRoot}${path.sep}`); dir = path.dirname(dir)) {
+        if (fs.existsSync(path.join(dir, ".git"))) return null;
+      }
     } catch {
       return null;
     }
@@ -268,7 +279,8 @@ export function createCloudMacDriveCare(options: {
   const derivedDataRoots = (): { current: string | null; others: string[] } => {
     const current = realOrNull(path.join(home, "Library", "Developer", "Xcode", "DerivedData"));
     // NoMac links Xcode's folder to one root under `~/drive/.cache/DerivedData`; another root there is no session's now.
-    const others = childDirs(driveCache("DerivedData")).filter((dir) => realOrNull(dir) !== current);
+    // With no link (a stop erases `~/Library`, and NoMac makes it again), no root is known to be old: none goes.
+    const others = current ? childDirs(driveCache("DerivedData")).filter((dir) => realOrNull(dir) !== current) : [];
     return { current, others };
   };
 
@@ -284,8 +296,8 @@ export function createCloudMacDriveCare(options: {
             // Only a project's own folder (it has Xcode's plist). The shared caches beside them
             // (`ModuleCache.noindex` and others) change deep inside, so their dates mislead: stage B's.
             if (!fs.existsSync(path.join(folder, "info.plist"))) return false;
-            const workspace = derivedDataWorkspace(folder);
-            return (workspace != null && !fs.existsSync(workspace)) || now() - derivedDataLastUsed(folder) >= DERIVED_DATA_STALE_MS;
+            const plist = derivedDataPlist(folder);
+            return workspaceGone(plist.workspacePath) || now() - derivedDataLastUsed(folder, plist.lastAccessedAt) >= DERIVED_DATA_STALE_MS;
           })
           : [];
         return [...others, ...stale].map((target) => ({ path: target, recreate: false }));
@@ -307,23 +319,6 @@ export function createCloudMacDriveCare(options: {
       targets: () => [cacheDir("npm_config_cache", path.join(home, ".npm")), driveCache("npm")]
         .map((dir) => ({ path: path.join(dir, "_cacache"), recreate: false })),
     },
-    {
-      id: "pnpm",
-      label: "pnpm store (packages no project links)",
-      family: "pnpm",
-      // Never a plain delete: a project's node_modules may be hard links into the store. Its own prune only.
-      command: async () => {
-        const pnpm = onPath("pnpm", env);
-        if (!pnpm) return;
-        const stores = new Set<string>();
-        for (const candidate of [path.join(drive, ".pnpm-store"), driveCache("pnpm-store"), path.join(home, "Library", "pnpm", "store")]) {
-          const real = safeTarget(candidate);
-          if (real) stores.add(real);
-        }
-        // The store's root: pnpm adds its own version folder (`v10`) under it.
-        for (const store of stores) await run(pnpm, ["store", "prune", "--store-dir", store], { cwd: home, timeoutMs: PRUNE_TIMEOUT_MS });
-      },
-    },
     { id: "yarn", label: "Yarn download cache", family: "yarn", targets: () => folders(driveCache("Yarn"), library("Yarn"), path.join(home, ".yarn", "berry", "cache")) },
     { id: "cocoapods", label: "CocoaPods download cache", family: "cocoapods", targets: () => folders(driveCache("CocoaPods"), library("CocoaPods")) },
     { id: "swiftpm", label: "Swift package cache", family: "swiftpm", targets: () => folders(driveCache("swiftpm"), library("org.swift.swiftpm")) },
@@ -333,6 +328,26 @@ export function createCloudMacDriveCare(options: {
     { id: "cargo", label: "Cargo download cache", family: "cargo", targets: () => folders(path.join(cacheDir("CARGO_HOME", path.join(home, ".cargo")), "registry", "cache")) },
     { id: "gradle", label: "Gradle caches", family: "gradle", targets: () => folders(path.join(cacheDir("GRADLE_USER_HOME", path.join(home, ".gradle")), "caches")) },
     { id: "bun", label: "Bun download cache", family: "bun", targets: () => folders(cacheDir("BUN_INSTALL_CACHE_DIR", path.join(home, ".bun", "install", "cache"))) },
+    {
+      id: "pnpm",
+      label: "pnpm store (packages no project links)",
+      family: "pnpm",
+      // Never a plain delete: a project's node_modules may be hard links into the store. Its own prune only.
+      command: async () => {
+        const pnpm = onPath("pnpm", env);
+        if (!pnpm) return;
+        const stores = new Set<string>();
+        // pnpm's store for projects on the drive sits at its root; the prune never deletes it.
+        const rootStore = path.join(realOrNull(drive) ?? drive, ".pnpm-store");
+        if (realOrNull(rootStore) === rootStore && fs.statSync(rootStore).isDirectory()) stores.add(rootStore);
+        for (const candidate of [driveCache("pnpm-store"), path.join(home, "Library", "pnpm", "store")]) {
+          const real = safeTarget(candidate);
+          if (real) stores.add(real);
+        }
+        // The store's root: pnpm adds its own version folder (`v10`) under it.
+        for (const store of stores) await run(pnpm, ["store", "prune", "--store-dir", store], { cwd: home, timeoutMs: PRUNE_TIMEOUT_MS });
+      },
+    },
     {
       id: "git",
       label: "Git objects, packed",
@@ -355,12 +370,28 @@ export function createCloudMacDriveCare(options: {
     },
   ];
 
+  /**
+   * The drive's trash, a real folder on the drive. One that is a link (or a
+   * file) is removed as the link it is, never followed, and made again.
+   */
+  const trashDir = (): string => {
+    try {
+      const stats = fs.lstatSync(trash);
+      if (stats.isDirectory() && realOrNull(trash) === path.join(realOrNull(drive) ?? drive, TRASH_NAME)) return trash;
+      fs.unlinkSync(trash);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
+    }
+    fs.mkdirSync(trash, { mode: 0o700 });
+    return trash;
+  };
+
   /** Renames the folder into the drive's trash, makes it again when asked, then removes the trash. */
   const empty = async (real: string, recreate: boolean): Promise<boolean> => {
     let mode = 0o755;
     try {
       mode = fs.statSync(real).mode & 0o7777;
-      fs.mkdirSync(trash, { recursive: true });
+      trashDir();
       const aside = path.join(trash, `${path.basename(real)}-${now()}-${Math.random().toString(16).slice(2, 10)}`);
       fs.renameSync(real, aside);
       // A tool may have made it again already: that one stays as it is.
@@ -388,13 +419,31 @@ export function createCloudMacDriveCare(options: {
     }
   };
 
+  const writeReport = (report: CloudMacDriveCareReport): void => {
+    try {
+      fs.mkdirSync(path.dirname(reportFile), { recursive: true });
+      const tmp = `${reportFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify(report)}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, reportFile);
+    } catch (error) {
+      options.logger?.warn("cloud.mac_drive_care_report_write_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
   const stageA = async (): Promise<CloudMacDriveCareReport | null> => {
     const before = readSpace(drive);
     if (!before || before.freeBytes / before.totalBytes >= STAGE_A_START_FREE) return null;
-    lastRunAt = now();
+    const startedAt = now();
+    lastRunAt = startedAt;
     // A run cut short (a stop, a crash) leaves its trash: it goes first.
-    for (const left of childDirs(trash)) await removeTreeOffProcess(left).catch(() => {});
-    const report: CloudMacDriveCareReport = { v: 1, stage: "A", at: now(), totalBytes: before.totalBytes, freeBefore: before.freeBytes, freeAfter: before.freeBytes, items: [] };
+    try {
+      for (const left of childDirs(trashDir())) await removeTreeOffProcess(left).catch(() => {});
+    } catch (error) {
+      options.logger?.warn("cloud.mac_drive_care_trash_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+    const report: CloudMacDriveCareReport = { v: 1, stage: "A", at: startedAt, totalBytes: before.totalBytes, freeBefore: before.freeBytes, freeAfter: before.freeBytes, items: [] };
+    // Its time is on the drive before anything goes: a stop midway still keeps the hour.
+    writeReport(report);
     for (const item of items) {
       const space = readSpace(drive);
       if (space && space.freeBytes / space.totalBytes >= STAGE_A_TARGET_FREE) break;
@@ -412,8 +461,18 @@ export function createCloudMacDriveCare(options: {
       }
       const freeBefore = readSpace(drive)?.freeBytes ?? 0;
       let ok = true;
+      let heldBy: string | null = null;
       if (targets) {
-        for (const target of targets) ok = (await empty(target.path, target.recreate)) && ok;
+        for (const [index, target] of targets.entries()) {
+          // Again right before each move: a tool that started, or a path that moved, since the last folder.
+          if (index > 0) {
+            heldBy = await familyRuns(item.family);
+            if (heldBy) break;
+          }
+          const real = safeTarget(target.path);
+          if (!real) continue;
+          ok = (await empty(real, target.recreate)) && ok;
+        }
       } else if ("command" in item) {
         ok = await item.command().then(() => true, (error: unknown) => {
           options.logger?.warn("cloud.mac_drive_care_command_failed", { id: item.id, error: error instanceof Error ? error.message : String(error) });
@@ -422,17 +481,11 @@ export function createCloudMacDriveCare(options: {
       }
       const freedBytes = Math.max(0, (readSpace(drive)?.freeBytes ?? 0) - freeBefore);
       if (freedBytes > 0) report.items.push({ id: item.id, label: item.label, freedBytes });
-      else if (!ok) report.items.push({ id: item.id, label: item.label, skipped: "failed" });
+      if (heldBy) report.items.push({ id: item.id, label: item.label, skipped: "in_use", by: heldBy });
+      else if (!ok && freedBytes === 0) report.items.push({ id: item.id, label: item.label, skipped: "failed" });
     }
     report.freeAfter = readSpace(drive)?.freeBytes ?? report.freeBefore;
-    try {
-      fs.mkdirSync(path.dirname(reportFile), { recursive: true });
-      const tmp = `${reportFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, `${JSON.stringify(report)}\n`, { mode: 0o600 });
-      fs.renameSync(tmp, reportFile);
-    } catch (error) {
-      options.logger?.warn("cloud.mac_drive_care_report_write_failed", { error: error instanceof Error ? error.message : String(error) });
-    }
+    writeReport(report);
     options.logger?.info("cloud.mac_drive_care", {
       stage: report.stage,
       freeBefore: report.freeBefore,
@@ -441,6 +494,16 @@ export function createCloudMacDriveCare(options: {
       items: report.items.map(({ label: _label, ...entry }) => entry),
     });
     return report;
+  };
+
+  /** The last run's start from its report on the drive: a restart or a stop keeps the hour. */
+  const readLastRunAt = (): number | null => {
+    try {
+      const at = (JSON.parse(fs.readFileSync(reportFile, "utf8")) as { at?: unknown }).at;
+      return typeof at === "number" && Number.isFinite(at) ? at : null;
+    } catch {
+      return null;
+    }
   };
 
   const runOnce = (): Promise<CloudMacDriveCareReport | null> => {
@@ -458,6 +521,7 @@ export function createCloudMacDriveCare(options: {
       try {
         // A setup may be installing into these caches right now.
         if (running || reasons.includes("setup") || reasons.includes("lane_setup")) return null;
+        lastRunAt ??= readLastRunAt();
         if (lastRunAt != null && now() - lastRunAt < STAGE_A_EVERY_MS) return null;
         const space = readSpace(drive);
         if (!space || space.freeBytes / space.totalBytes >= STAGE_A_START_FREE) return null;

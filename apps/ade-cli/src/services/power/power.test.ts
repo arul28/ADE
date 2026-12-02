@@ -2099,6 +2099,10 @@ describe("cloud Mac drive care", () => {
     put(path.join(dd, "App-abc", "Build", "Products", "App.app"));
     put(path.join(dd, "App-abc", "Index.noindex", "DataStore", "v5"));
     put(path.join(dd, "Gone-def", "info.plist"), plist(path.join(drive, "src", "gone", "Gone.xcodeproj"), new Date()));
+    // A project whose path holds "&": Xcode's plist writes it "&amp;".
+    put(path.join(drive, "src", "R&D", "Lab.xcodeproj", "project.pbxproj"));
+    put(path.join(dd, "Lab-ghi", "info.plist"), plist(path.join(drive, "src", "R&amp;D", "Lab.xcodeproj"), new Date()));
+    put(path.join(dd, "Lab-ghi", "Build", "Products", "Lab.app"));
     put(path.join(drive, ".cache", "DerivedData", "EARLIER", "Old-123", "Build", "x"));
     // DAEX's own data.
     put(path.join(drive, ".ade", "ade.db"));
@@ -2110,9 +2114,18 @@ describe("cloud Mac drive care", () => {
     put(path.join(drive, ".cache", "ms-playwright", "chromium", "x"));
     link(path.join(drive, "src", "app"), path.join(drive, ".cache", "Yarn"));
     link(path.join(drive, ".ade"), path.join(drive, ".cache", "swiftpm"));
-    // A clone outside src (an agent made it), and a cache that links into its git folder.
-    put(path.join(drive, "elsewhere", ".git", "objects", "12", "3456"));
-    link(path.join(drive, "elsewhere", ".git", "objects"), path.join(home, ".cargo", "registry", "cache"));
+    // A clone outside src (an agent made it) that a cache links to whole, a person's notes another links to,
+    // and a clone inside the cache folder whose git folder a third links into.
+    put(path.join(drive, "elsewhere", ".git", "HEAD"));
+    put(path.join(drive, "elsewhere", "work.txt"));
+    fs.rmSync(path.join(drive, ".cache", "Homebrew"), { recursive: true, force: true });
+    link(path.join(drive, "elsewhere"), path.join(drive, ".cache", "Homebrew"));
+    put(path.join(drive, "notes", "todo.txt"));
+    link(path.join(drive, "notes"), path.join(drive, ".cache", "Carthage"));
+    put(path.join(drive, ".cache", "clone", ".git", "objects", "12", "3456"));
+    put(path.join(drive, ".cache", "clone", "work.txt"));
+    link(path.join(drive, ".cache", "clone"), path.join(drive, ".cache", "pip"));
+    link(path.join(drive, ".cache", "clone", ".git", "objects"), path.join(home, ".cargo", "registry", "cache"));
     put(path.join(home, "Library", "Caches", "Homebrew", "x"));
     psReads = [""];
     vi.spyOn(fs, "statfsSync").mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => (
@@ -2142,6 +2155,11 @@ describe("cloud Mac drive care", () => {
     ["DAEX's agent settings", "drive/.daex/home/.claude/settings.json"],
     ["a cache NoMac keeps that is not on the list", "drive/.cache/ms-playwright/chromium/x"],
     ["a cache off the drive", "home/Library/Caches/Homebrew/x"],
+    ["the build of a project whose path holds &", "drive/.cache/DerivedData/ROOT/Lab-ghi/Build/Products/Lab.app"],
+    ["a clone outside src that a cache links to", "drive/elsewhere/work.txt"],
+    ["a person's folder that a cache links to", "drive/notes/todo.txt"],
+    ["git objects inside a cache folder that a cache links into", "drive/.cache/clone/.git/objects/12/3456"],
+    ["a clone inside the cache folder that a cache links to whole", "drive/.cache/clone/work.txt"],
   ])("a low drive's care keeps %s", async (_name, kept) => {
     const before = fs.readFileSync(path.join(root, kept), "utf8");
 
@@ -2164,7 +2182,7 @@ describe("cloud Mac drive care", () => {
       cocoapodsFolder: exists("drive/.cache/CocoaPods"),
       linkedIntoRepo: exists("drive/.cache/Yarn/node_modules/dep/index.js"),
       linkedIntoAde: exists("drive/.cache/swiftpm/ade.db"),
-      linkedIntoGit: exists("drive/elsewhere/.git/objects/12/3456"),
+      linkedIntoGit: exists("drive/.cache/clone/.git/objects/12/3456"),
       trashLeft: fs.readdirSync(path.join(drive, ".daex-drive-care-trash")).length,
     }).toEqual({
       goneProject: false, earlierSession: false, index: false, npm: false, cocoapods: false, cocoapodsFolder: true,
@@ -2193,6 +2211,39 @@ describe("cloud Mac drive care", () => {
       ...(kept.index ? ["xcode_old_build_data", "xcode_index"] : []),
       ...(kept.npm ? ["npm"] : []),
     ]);
+  });
+
+  // The process list again before each folder: a build that starts between two folders keeps the rest.
+  it("a build that starts between two Xcode folders keeps the folders after it", async () => {
+    psReads = ["", "/usr/bin/xcodebuild -scheme App build"];
+
+    const report = await care().check([]);
+
+    expect({
+      earlier: fs.existsSync(path.join(drive, ".cache", "DerivedData", "EARLIER")),
+      goneProject: fs.existsSync(path.join(drive, ".cache", "DerivedData", "ROOT", "Gone-def")),
+    }).toEqual({ earlier: false, goneProject: true });
+    expect(report?.items.find((item) => item.id === "xcode_old_build_data" && "skipped" in item)).toMatchObject({ skipped: "in_use", by: "xcodebuild" });
+  });
+
+  it("a trash that is a link is never followed", async () => {
+    link(path.join(drive, "src"), path.join(drive, ".daex-drive-care-trash"));
+
+    await care().check([]);
+
+    expect(fs.existsSync(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"))).toBe(true);
+    expect(fs.lstatSync(path.join(drive, ".daex-drive-care-trash")).isSymbolicLink()).toBe(false);
+  });
+
+  it("with no Xcode link, no DerivedData root counts as an earlier session's", async () => {
+    fs.unlinkSync(path.join(home, "Library", "Developer", "Xcode", "DerivedData"));
+
+    await care().check([]);
+
+    expect({
+      current: fs.existsSync(path.join(drive, ".cache", "DerivedData", "ROOT", "App-abc", "Build")),
+      earlier: fs.existsSync(path.join(drive, ".cache", "DerivedData", "EARLIER")),
+    }).toEqual({ current: true, earlier: true });
   });
 
   it.each<[string, string[], boolean]>([
