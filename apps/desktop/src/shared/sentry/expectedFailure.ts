@@ -22,7 +22,7 @@ import { PRODUCT_NAME_PATTERN } from "../brandNames";
 import { expectedErrorKind } from "../expectedError";
 import { REMOTE_SERVICE_PATTERN } from "../runtimeErrors";
 import { GITHUB_AUTOLINKS_NOT_ADMIN, GITHUB_AUTOLINKS_REFUSED, GITHUB_AUTOLINKS_SIGN_IN_LACKS_ADMIN } from "../githubAutolinks";
-import { PENDING_INPUT_SEND_BLOCKED_MESSAGE } from "../pendingInputAnswers";
+import { PENDING_INPUT_SEND_BLOCKED_MESSAGE } from "../pendingInputSendBlocked";
 import { SIMCTL_MISSING } from "../xcodeToolchain";
 import { STEER_NO_LONGER_QUEUED_MESSAGE } from "../steerOrder";
 import { SECRET_NAME_RULE } from "../types/passwords";

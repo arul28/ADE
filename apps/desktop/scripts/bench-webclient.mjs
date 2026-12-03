@@ -20,7 +20,7 @@
  *              fresh profile and no cache per run. Reports the transfer bytes by kind (js, css,
  *              image, font, html, other), request count, same-origin vs external requests,
  *              first contentful paint, React mount (splash removed), the signed-out gate
- *              ("Sign in to ADE") visible, long tasks >50 ms counted until 2 s after the gate,
+ *              ("Sign in to DAEX") visible, long tasks >50 ms counted until 2 s after the gate,
  *              and JS heap after GC. The request count and bytes are deterministic; the timings
  *              are not. Skip with --skip-load.
  *   3. chat    The shared renderer in the desktop browser mock: a dev server this run starts
@@ -66,7 +66,7 @@ const workDir = path.join(os.tmpdir(), "ade-webclient-bench");
 // the first one that is rendered (offsetParent is null for display:none) and enabled.
 const composerLookup = `[...document.querySelectorAll('[role="textbox"][data-chat-composer-text], textarea[data-chat-composer-text]')]
   .find((el) => el.offsetParent !== null && !el.disabled)`;
-const gateText = "Sign in to ADE";
+const gateText = "Sign in to DAEX";
 
 const argv = process.argv.slice(2);
 function value(name, fallback) {

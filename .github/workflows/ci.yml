@@ -555,8 +555,13 @@ jobs:
         run: cd apps/web && npm ci
       - run: cd apps/desktop && npm run build
       # The hosted web client's own build, with its startup size limit.
-      # deploy-web.yml runs it only after the merge, when a failure stops the deploy.
-      - run: cd apps/desktop && npm run build:webclient
+      # deploy-web.yml runs it only after the merge, when a failure stops the
+      # deploy. The limit here is lower than the deploy's 1000 KB, so pull
+      # requests that each pass can't add up to a blocked deploy.
+      - name: Build the web client and check its startup size
+        env:
+          ADE_WEBCLIENT_STARTUP_LIMIT_KB: "900"
+        run: cd apps/desktop && npm run build:webclient
       - run: cd apps/ade-cli && npm run build
       # The desktop app ships the CLI help digest to agents. This job already
       # has the built CLI, so the check costs one script run rather than a
