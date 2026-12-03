@@ -1054,7 +1054,12 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       const nextWakeAt = liveWakeAt(state.nextWakeAt);
       checkedWakeAt = nextWakeAt;
       // An overdue timer fires on this awake machine on its own; only a future one is sent.
-      const serverHolds = await syncTimedWake(url, nextWakeAt != null && nextWakeAt > now() ? nextWakeAt : null);
+      // While the idle sleep's freeze holds, the rest wake booked before the ask
+      // stays on the server: a clear (or another timer) here would drop it right
+      // before the computer stops. The first check after the freeze sends again.
+      const serverHolds = freeze
+        ? sentWake != null && sentWake !== "none"
+        : await syncTimedWake(url, nextWakeAt != null && nextWakeAt > now() ? nextWakeAt : null);
       if (nextWakeAt != null) {
         const heldWindow = onMac ? CLOUD_MAC_KEEP_AWAKE_SCHEDULE_WINDOW_MS : CLOUD_KEEP_AWAKE_SCHEDULE_WINDOW_MS;
         const window = serverHolds ? heldWindow : CLOUD_KEEP_AWAKE_UNSENT_SCHEDULE_WINDOW_MS;

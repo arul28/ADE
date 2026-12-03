@@ -415,6 +415,9 @@ describe("draftService", () => {
       // Just due (a retry within the window) still counts.
       setDraftStatus(db, stuck.id, { status: "scheduled", scheduledAt: new Date(nowMs - 60_000).toISOString() });
       expect(nextWakeableDraftFireAt(db, null, nowMs)).toBe(nowMs - 60_000);
+      // Before the caller's own cutoff it does not count, and the later send shows through.
+      expect(nextWakeableDraftFireAt(db, null, nowMs, nowMs - 30_000)).toBe(Date.parse(later.scheduledAt!));
+      expect(nextWakeableDraftFireAt(db, null, nowMs, nowMs - 60_000)).toBe(nowMs - 60_000);
     });
 
     it("keeps a cross-machine pause through retries and clears it after delivery", () => {

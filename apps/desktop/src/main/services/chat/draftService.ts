@@ -1062,17 +1062,22 @@ export function nextScheduledDraftFireAt(
  * waits on that machine, not on this one's clock, and one more than
  * {@link OVERDUE_DRAFT_WAKE_IGNORE_MS} past due is stuck: neither counts, or
  * it would keep a paid computer running for good. Both still fire when the
- * computer is awake for anything else.
+ * computer is awake for anything else. `minAt` is the caller's own cutoff
+ * for overdue timers: a send due before it does not count, so it never hides
+ * a later one the caller would keep.
  */
 export function nextWakeableDraftFireAt(
   db: DraftDb,
   machineKey: string | null,
   nowMs: number,
+  minAt?: number,
 ): number | null {
   return soonestOwnedDraftFireAt(
     db,
     machineKey,
-    (row, fireAt) => !row.move_away_held_at && fireAt > nowMs - OVERDUE_DRAFT_WAKE_IGNORE_MS,
+    (row, fireAt) => !row.move_away_held_at
+      && fireAt > nowMs - OVERDUE_DRAFT_WAKE_IGNORE_MS
+      && (minAt == null || fireAt >= minAt),
   );
 }
 

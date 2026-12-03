@@ -68,7 +68,7 @@ const github = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = pull
     ? { state: pr.state, merged: pr.merged, merged_at: pr.merged ? UPDATED : null, updated_at: pr.updatedAt, head: { sha: pr.sha }, comments: pr.comments, review_comments: pr.reviewComments, draft: false, mergeable_state: "clean" }
     : commit![4] === "status"
-      ? { state: statuses.some((status) => status.state !== "success") ? "pending" : "success", total_count: statuses.length, statuses }
+      ? { state: statuses.some((status) => status.state !== "success") ? "pending" : "success", total_count: statuses.length, statuses: statuses.slice((page - 1) * 100, page * 100) }
       : { total_count: pr.totalCount ?? pr.runs.length, check_runs: pr.runs.slice((page - 1) * 100, page * 100) };
   const etag = `"${createHash("sha1").update(JSON.stringify(body)).digest("hex")}"`;
   if (headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag } });
@@ -81,7 +81,13 @@ const wake: RestingComputerWake = async (row, now) => {
   return wakeAnswer;
 };
 
-const tick = (now: number, clock: () => number = () => now) => runCloudPrWakes(env, wake, { now, fetchImpl: github, clock });
+const tick = (now: number, clock: () => number = () => now, fetchImpl: typeof fetch = github) => runCloudPrWakes(env, wake, { now, fetchImpl, clock });
+
+/** Runs `meanwhile` just before the next batch commits: what a tick or the computer's delete does between a send's read and its write. */
+function beforeNextBatch(meanwhile: () => void): void {
+  const batch = db.DB.batch.bind(db.DB);
+  env = { ...env, DB: { ...db.DB, batch: async (statements: D1PreparedStatement[]) => { meanwhile(); env = { ...env, DB: db.DB }; return batch(statements); } } as D1Database };
+}
 
 function seedComputer(instanceId: string, kind: "linux" | "mac", status = "sleeping", userId = OWNER): void {
   db.exec(`
@@ -176,6 +182,22 @@ describe("PUT /cloud/instances/:id/pr-wakes", () => {
     expect(etag()).toBe(stored);
     await put(LINUX, { watches: [watch({ headSha: SHA_B })] });
     expect(etag()).toBeNull();
+  });
+
+  it("a send keeps a pull request a tick marked unreadable after its read, and a new one starts readable", async () => {
+    await connectGithub(OWNER);
+    await put(LINUX, { watches: [watch()] });
+    beforeNextBatch(() => db.exec("update cloud_pr_wakes set unreadable = 1"));
+    const response = await put(LINUX, { watches: [watch(), watch({ prNumber: 9 })] });
+    expect(await response.json()).toEqual({ watches: 2, serverWatched: false });
+    expect(rows().map((row) => [row.pr_number, row.unreadable])).toEqual([[7, 1], [9, 0]]);
+  });
+
+  it("a send racing its computer's delete writes nothing and answers not there", async () => {
+    await connectGithub(OWNER);
+    beforeNextBatch(() => db.exec("update cloud_computers set deleted_at = ? where instance_id = ?", NOW, LINUX));
+    expect((await put(LINUX, { watches: [watch()] })).status).toBe(404);
+    expect(rows()).toEqual([]);
   });
 });
 
@@ -342,6 +364,23 @@ describe("the pull request wake cron", () => {
     expect(db.rows("select next_check_at from cloud_pr_wakes").map((row) => row.next_check_at)).toEqual([until(NOW + 20_000), until(NOW + 20_000)]);
   });
 
+  it("a pull request or head sent during an account's rate limit waits for GitHub's time too", async () => {
+    await put(LINUX, { watches: [watch()] });
+    Object.assign(prs.get("acme/web#7")!, { status: 429, headers: { "retry-after": "600" } });
+    await tick(NOW);
+    Object.assign(prs.get("acme/web#7")!, { status: undefined, headers: undefined });
+    prs.set("acme/web#9", openPr({ sha: headOf(9) }));
+    calls = [];
+    // Sent again with a new head and a new pull request: due at once, but the account still waits.
+    await put(LINUX, { watches: [watch({ headSha: SHA_B }), watch({ prNumber: 9 })] });
+    await tick(NOW + 2 * MINUTE);
+    expect(calls).toEqual([]);
+    await tick(NOW + 10 * MINUTE);
+    expect(calls.length).toBeGreaterThan(0);
+    // The limit that passed is dropped.
+    expect(db.rows("select * from cloud_pr_wake_limits")).toEqual([]);
+  });
+
   it("commit statuses count with check runs: a pending status is not done, its success is", async () => {
     // CI that reports only commit statuses.
     prs.set("acme/web#7", openPr({ runs: [], commitStatuses: [{ context: "ci/build", state: "success" }, { context: "ci/test", state: "pending" }] }));
@@ -374,6 +413,53 @@ describe("the pull request wake cron", () => {
     prs.get("acme/web#7")!.runs = many({ id: 150, name: "job 150", status: "completed", conclusion: "failure" });
     await tick(NOW + MINUTE);
     expect(woken).toHaveLength(1);
+  });
+
+  it("commit statuses past the first page are read: a pending status on page 2 is not done, its success is", async () => {
+    const many = (last: CommitStatus["state"]): CommitStatus[] => [...Array.from({ length: 149 }, (_, n) => ({ context: `ci/${n}`, state: "success" as const })), { context: "ci/last", state: last }];
+    prs.set("acme/web#7", openPr({ runs: [], commitStatuses: many("pending") }));
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    expect(calls.map((call) => call.path)).toContain(`/repos/acme/web/commits/${SHA_A}/status?per_page=100&page=2`);
+    expect(woken).toEqual([]);
+    prs.get("acme/web#7")!.commitStatuses = many("success");
+    await tick(NOW + MINUTE);
+    expect(woken).toHaveLength(1);
+  });
+
+  it("a later page GitHub fails to answer keeps the last whole read as the baseline", async () => {
+    const done = (first: number): Run[] => Array.from({ length: 150 }, (_, n) => ({ id: n === 0 ? first : n + 1, status: "completed", conclusion: "success" }));
+    prs.set("acme/web#7", openPr({ runs: done(1) }));
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    const baseline = () => db.rows("select check_digest, checks_done, checks_etag from cloud_pr_wakes")[0];
+    const before = baseline();
+    expect(before?.checks_done).toBe(1);
+    // A rerun of one check ends on page 1 while page 2 answers 503: nothing is written.
+    prs.get("acme/web#7")!.runs = done(1000);
+    const page2Fails = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      (String(input).includes("page=2") ? new Response("{}", { status: 503 }) : github(input, init))) as typeof fetch;
+    await tick(NOW + MINUTE, () => NOW + MINUTE, page2Fails);
+    expect(baseline()).toEqual(before);
+    // Read whole next time: still all done, so no wake.
+    await tick(NOW + 2 * MINUTE);
+    expect(woken).toEqual([]);
+  });
+
+  it("the wake's cooldown counts from its claim, not from the tick's start", async () => {
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    prs.get("acme/web#7")!.updatedAt = "2026-12-02T12:30:00Z";
+    // The claim comes 25 s into the tick.
+    await tick(NOW + MINUTE, () => NOW + MINUTE + 25_000);
+    expect(woken).toHaveLength(1);
+    expect(db.rows("select last_woken_at from cloud_pr_wake_state")).toEqual([{ last_woken_at: NOW + MINUTE + 25_000 }]);
+    db.exec("update cloud_computers set status = 'sleeping'");
+    prs.get("acme/web#7")!.updatedAt = "2026-12-02T12:40:00Z";
+    await tick(NOW + MINUTE + CLOUD_PR_WAKE_COOLDOWN_MS + 1);
+    expect(woken).toHaveLength(1);
+    await tick(NOW + MINUTE + 25_000 + CLOUD_PR_WAKE_COOLDOWN_MS);
+    expect(woken).toHaveLength(2);
   });
 
   it("a check failing while another recovers wakes, though the count of failures is the same", async () => {

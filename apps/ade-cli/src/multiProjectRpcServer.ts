@@ -703,7 +703,7 @@ async function scheduledWakeTimesOf(runtime: AdeRuntime, minAt?: number): Promis
       ...items.filter((item) => item.status === "scheduled").map((item) => item.nextRunAt),
       ...rules.filter((rule) => rule.enabled !== false).map((rule) => rule.nextRunAt),
     ].map((at) => (at ? Date.parse(at) : Number.NaN)),
-    readTimerOrNull(runtime, "scheduled_draft", () => chat?.nextScheduledDraftAt?.()),
+    readTimerOrNull(runtime, "scheduled_draft", () => chat?.nextScheduledDraftAt?.(minAt)),
     readTimerOrNull(runtime, "chat_wait", () => chat?.nextChatWaitExpiryAt?.(minAt)),
     readTimerOrNull(runtime, "chat_webhook", () => chat?.nextChatWebhookWakeAt?.(minAt)),
     readTimerOrNull(runtime, "pr_watch", () => runtime.prWatchService?.nextDeadlineAt?.(minAt)),

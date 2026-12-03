@@ -213,7 +213,31 @@ describe("draftScheduler", () => {
     scheduler.rearmAfterFreeze();
     release();
     await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c"]));
+
+    // A restart mid-tick (`stop` lets the delivery in flight finish): the rows
+    // due at the restart go right after it too.
+    hold = new Promise((resolve) => { release = resolve; });
+    due = [draft("d")];
+    void scheduler.runDueNow();
+    due = [draft("d"), draft("e")];
     scheduler.stop();
+    scheduler.start();
+    release();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c", "d", "e"]));
+
+    // Stopped again before that tick ends: no second read, no timer.
+    hold = new Promise((resolve) => { release = resolve; });
+    due = [draft("f")];
+    void scheduler.runDueNow();
+    due = [draft("f"), draft("g")];
+    scheduler.stop();
+    scheduler.start();
+    scheduler.stop();
+    release();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c", "d", "e", "f"]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(outcomes).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(timers.delayMs).toBeNull();
     expect(scheduler.nextWakeAt()).toBeNull();
   });
 

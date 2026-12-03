@@ -230,6 +230,7 @@ export async function blockAccount(env: CloudEnv, provider: CloudProvider | null
   await env.DB.prepare("delete from cloud_wakes where user_id = ?").bind(userId).run();
   await env.DB.prepare("delete from cloud_pr_wakes where user_id = ?").bind(userId).run();
   await env.DB.prepare("delete from cloud_pr_wake_state where user_id = ?").bind(userId).run();
+  await env.DB.prepare("delete from cloud_pr_wake_limits where user_id = ?").bind(userId).run();
 
   const computers = (await listComputers(env, userId)).filter((computer) => !isPendingId(computer.instance_id));
   let stopped = 0;

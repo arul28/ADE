@@ -983,6 +983,11 @@ describe("multi-project RPC server", () => {
                 { status: "scheduled", nextRunAt: "2026-11-26T09:00:00.000Z" },
                 { status: "scheduled", nextRunAt: "2026-11-26T12:00:00.000Z" },
               ],
+              // A send just before minAt would hide the later one due after it.
+              nextScheduledDraftAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return cutoff == null ? at("2026-11-26T09:50:00.000Z") : at("2026-11-26T10:20:00.000Z");
+              },
               nextChatWaitExpiryAt: (cutoff?: number) => {
                 seenMinAt.push(cutoff);
                 return cutoff != null && at("2026-11-26T09:30:00.000Z") < cutoff ? null : at("2026-11-26T09:30:00.000Z");
@@ -1003,8 +1008,8 @@ describe("multi-project RPC server", () => {
       } as never,
       personalChatScope: {},
       minAt,
-    })).toBe(at("2026-11-26T10:45:00.000Z"));
-    expect(seenMinAt).toEqual([minAt, minAt, minAt]);
+    })).toBe(at("2026-11-26T10:20:00.000Z"));
+    expect(seenMinAt).toEqual([minAt, minAt, minAt, minAt]);
   });
 
   it("re-arms every service's timers and reads watched PRs after a wake, one failure holding back none", async () => {

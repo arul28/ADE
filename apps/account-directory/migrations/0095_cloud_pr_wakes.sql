@@ -23,6 +23,12 @@
 -- `cloud_pr_wake_state` holds one wake per computer per
 -- `CLOUD_PR_WAKE_COOLDOWN_MS` (`last_woken_at`), apart from the list, so a new
 -- list never resets it; the claim is one upsert, as `cloud_event_wake_state`.
+--
+-- `cloud_pr_wake_limits` holds an account's GitHub rate limit
+-- (`retry_after`, when the account's sign-in may read again), apart from the
+-- rows, so a pull request or head the computer sends during the wait doesn't
+-- read before it. The cron skips the account's rows until then, and drops a
+-- limit that passed.
 -- Additive only: apply before the Worker that reads it.
 create table if not exists cloud_pr_wakes (
   instance_id text not null,
@@ -62,3 +68,8 @@ create table if not exists cloud_pr_wake_state (
 );
 -- An account's deletion.
 create index if not exists cloud_pr_wake_state_user on cloud_pr_wake_state (user_id);
+
+create table if not exists cloud_pr_wake_limits (
+  user_id text primary key,
+  retry_after integer not null
+);

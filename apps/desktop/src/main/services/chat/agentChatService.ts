@@ -92971,9 +92971,9 @@ ${schedule.prompt}`
       return store ? nextScheduledDraftFireAt(store, localDraftMachineKey()) : null;
     },
     // Moved-away and stuck sends still retry while awake, but never keep a cloud computer up.
-    wakeAt: (nowMs) => {
+    wakeAt: (nowMs, minAt) => {
       const store = draftDb();
-      return store ? nextWakeableDraftFireAt(store, localDraftMachineKey(), nowMs) : null;
+      return store ? nextWakeableDraftFireAt(store, localDraftMachineKey(), nowMs, minAt) : null;
     },
     deliver: async (entry) => {
       const store = draftDb();
@@ -94032,7 +94032,7 @@ ${schedule.prompt}`
     refreshScheduledWork,
     rearmScheduledWorkAfterFreeze,
     /** This machine's soonest scheduled send (ms since the epoch), so a sleeping computer wakes for it. */
-    nextScheduledDraftAt: (): number | null => draftScheduler.nextWakeAt(),
+    nextScheduledDraftAt: (minAt?: number): number | null => draftScheduler.nextWakeAt(minAt),
     /** The soonest deadline of a chat wait this brain fires (ms since the epoch). */
     nextChatWaitExpiryAt: (minAt?: number): number | null => chatWaitRegistry.nextExpiryAt(minAt),
     /** When this brain next posts a chat webhook: a queued retry or an end (ms since the epoch). */

@@ -1295,6 +1295,17 @@ describe("cloud timed wakes and holds on a Mac and Linux", () => {
       // The first check that reaches the server clears what it held; the rest
       // wake is three minutes after the rest, plus the server's two-minute lead.
       expect(events).toEqual(["clear", "wake +5m", "sleep"]);
+      // The server said yes and the stop is still coming: a check under the
+      // freeze leaves the rest wake booked, no clear over it.
+      clock += minute;
+      await keepAwake.tick();
+      expect(events).toEqual(["clear", "wake +5m", "sleep"]);
+      // It slept and woke (a gap ends the freeze): the check after that syncs again.
+      clock += 10 * minute;
+      await keepAwake.tick();
+      clock += minute;
+      await keepAwake.tick();
+      expect(events).toEqual(["clear", "wake +5m", "sleep", "clear"]);
     } finally {
       keepAwake.dispose();
     }

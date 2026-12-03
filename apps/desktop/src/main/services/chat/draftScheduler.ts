@@ -14,9 +14,10 @@ export type DraftSchedulerOptions = {
   nextFireAt: (nowMs: number) => number | null;
   /**
    * The soonest fire time worth waking a sleeping computer for, for
-   * `nextWakeAt()`. Left out, `nextFireAt` is used.
+   * `nextWakeAt()`, none due before `minAt` when given. Left out,
+   * `nextFireAt` is used.
    */
-  wakeAt?: (nowMs: number) => number | null;
+  wakeAt?: (nowMs: number, minAt?: number) => number | null;
   deliver: (draft: DraftEntry) => Promise<DraftDeliveryOutcome>;
   /** Persist the outcome. Must be durable before the next tick arms. */
   onOutcome: (draft: DraftEntry, outcome: DraftDeliveryOutcome) => void | Promise<void>;
@@ -45,9 +46,10 @@ export type DraftScheduler = {
   /**
    * The soonest pending fire time this machine has to wake for (ms since the
    * epoch, possibly in the past for a send still due), or null when there is
-   * none, the scheduler is stopped, or the read failed.
+   * none, the scheduler is stopped, or the read failed. With `minAt`, a send
+   * due before it is skipped so it cannot hide a later one.
    */
-  nextWakeAt(): number | null;
+  nextWakeAt(minAt?: number): number | null;
 };
 
 const DEFAULT_RETRY_DELAY_MS = 60_000;
@@ -73,7 +75,7 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
   let handle: unknown = null;
   let stopped = false;
   let ticking = false;
-  /** A wake arrived mid-tick: what came due while frozen is read again once that tick ends. */
+  /** A wake or a restart arrived mid-tick: what came due meanwhile is read again once that tick ends. */
   let pendingFreezeRearm = false;
 
   const clearTimer = () => {
@@ -162,11 +164,24 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
     }
   };
 
+  /**
+   * Reads what is due now. A tick already running read it before this call
+   * (a wake, or a restart while `stop` let that tick finish): it ticks again
+   * when it ends, unless the scheduler is stopped by then.
+   */
+  const tickOrRereadAfterCurrent = () => {
+    if (ticking) {
+      pendingFreezeRearm = true;
+      return;
+    }
+    void tick();
+  };
+
   return {
     start: () => {
       stopped = false;
       // Deliver anything that came due while the app was closed before arming.
-      void tick();
+      tickOrRereadAfterCurrent();
     },
     stop: () => {
       stopped = true;
@@ -181,17 +196,12 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
     },
     rearmAfterFreeze: () => {
       if (stopped) return;
-      // A tick already running read what was due before the wake: it ticks again when it ends.
-      if (ticking) {
-        pendingFreezeRearm = true;
-        return;
-      }
-      void tick();
+      tickOrRereadAfterCurrent();
     },
-    nextWakeAt: () => {
+    nextWakeAt: (minAt) => {
       if (stopped) return null;
       try {
-        return (options.wakeAt ?? options.nextFireAt)(now());
+        return options.wakeAt ? options.wakeAt(now(), minAt) : options.nextFireAt(now());
       } catch (error) {
         options.logger.warn("draft.scheduler_next_fire_read_failed", {
           message: error instanceof Error ? error.message : String(error),

@@ -7,7 +7,7 @@ import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/
 import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
 import { deleteCloudAccount } from "../src/cloud/accountDeletion";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, CLOUD_PR_WAKE_MAX_AGE_MS, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -3257,6 +3257,9 @@ describe("ADE Cloud idle cleanup", () => {
     ["the server watches a pull request for it: in use until that wakes it", {}, () => {
       harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - DAY });
     }, false],
+    ["a pull request it sent exactly a month ago: still watched, so still in use", {}, () => {
+      harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - CLOUD_PR_WAKE_MAX_AGE_MS });
+    }, false],
   ])("not deleted: %s", async (_label, row, arrange, held) => {
     seedIdle(3 * DAY + HOUR, { ...dueRow, ...row });
     await arrange();
@@ -3284,6 +3287,33 @@ describe("ADE Cloud idle cleanup", () => {
       expect(wakes()).toEqual([]);
       expect(deletes()).toHaveLength(1);
     }
+  });
+
+  it("a pull request watch older than a month, which the server no longer reads, keeps nothing: deleted as announced", async () => {
+    seedIdle(3 * DAY + HOUR, dueRow);
+    harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - CLOUD_PR_WAKE_MAX_AGE_MS - 1 });
+
+    await run();
+
+    expect(deletes()).toHaveLength(1);
+    expect(computer(harness).deleted_at).toBe(NOW);
+  });
+
+  it("a warning cleared for a watched pull request stays when the computer's list drops it before the clear's write", async () => {
+    const warned: Row = { idle_warned_at: NOW - HOUR, idle_deletes_at: NOW + 23 * HOUR, idle_emailed_at: NOW - HOUR };
+    seedIdle(2 * DAY + HOUR, warned);
+    harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - HOUR });
+    // The clear's read sees the watch; the computer's `PUT []` lands before its write.
+    harness.injectFault((sql) => {
+      if (/set idle_warned_at = null, idle_deletes_at = null/.test(sql)) harness.exec("delete from cloud_pr_wakes where instance_id = ?", INSTANCE);
+      return false;
+    });
+
+    await run();
+    harness.injectFault(null);
+
+    expect(computer(harness)).toMatchObject(warned);
+    expect(harness.rows("select step from cloud_idle_cleanup_log where instance_id = ? and step = 'kept'", INSTANCE)).toEqual([]);
   });
 
   // The kind reaches the desktop and the phone: read from the stored reason

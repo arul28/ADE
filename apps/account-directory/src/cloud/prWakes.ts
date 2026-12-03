@@ -18,8 +18,8 @@ import { logCloud, ownedComputer, reportCloudFailure, type CloudEnv } from "./st
  *
  * Each read sends GitHub's last ETag, so an unchanged pull request answers 304
  * (no rate limit used, no wake). Three reads a pull request: the pull request
- * itself, and its head's check runs (up to `MAX_CHECK_PAGES` pages) and
- * commit statuses, read together as one set of checks (GitHub doesn't move
+ * itself, and its head's check runs and commit statuses (each up to
+ * `MAX_CHECK_PAGES` pages), read together as one set of checks (GitHub doesn't move
  * the pull request's `updated_at` when checks finish). The computer is woken, through
  * the same checks as an event wake (`eventWakeComputer`), only for a change
  * it acts on: a new head, a newer `updated_at` (comments, reviews, edits), a
@@ -32,6 +32,9 @@ import { logCloud, ownedComputer, reportCloudFailure, type CloudEnv } from "./st
  * woken once when that starts: it reads the pull request with its own `gh`,
  * and its next send answers `serverWatched: false`, so it keeps its own timed
  * wake for it.
+ *
+ * GitHub's rate limit stops the account until GitHub's time
+ * (`cloud_pr_wake_limits`), a pull request or head sent during it included.
  *
  * Bounds: `CLOUD_PR_WAKE_MAX_PER_COMPUTER` rows per computer, `PER_TICK` reads
  * a tick (each account's oldest due first, then each one's next, so one
@@ -59,7 +62,7 @@ const FAILED_BACKOFF_MS = 2 * 60_000;
 const RATE_LIMIT_MIN_MS = 60_000;
 /** A ceiling on GitHub's own time, far above its hourly reset, so an odd header can't hold an account for days. */
 const RATE_LIMIT_MAX_MS = 2 * 60 * 60_000;
-/** Pages of 100 check runs read for one head: past 500, it is never read as all done. */
+/** Pages of 100 check runs, and of 100 commit statuses, read for one head: past 500, it is never read as all done. */
 const MAX_CHECK_PAGES = 5;
 /** Failed checks kept by name, and the longest name kept. */
 const MAX_FAILED_IDS = 50;
@@ -184,6 +187,8 @@ export async function prWatchesServed(env: PrWakeEnv, userId: string, now: numbe
  * it. A pull request the sign-in couldn't read stays so
  * (`unreadable`), and the answer is `serverWatched: false` while any does, so
  * the computer keeps its own timed wake. An empty list removes every row.
+ * The rows and the answer are as the one batch left them: a send that races
+ * the computer's delete writes nothing and answers 404.
  */
 export async function routePrWakeSubscription(request: Request, env: PrWakeEnv, userId: string, instanceId: string, now: number): Promise<Response> {
   if (request.method !== "PUT") return fail("not_found", "DAEX Cloud has no such route.", 404);
@@ -196,8 +201,9 @@ export async function routePrWakeSubscription(request: Request, env: PrWakeEnv, 
 
   const existing = new Map(((await env.DB.prepare("select * from cloud_pr_wakes where instance_id = ?").bind(instanceId).all<PrWakeRow>()).results ?? [])
     .map((row) => [keyOf(row.repo_owner, row.repo_name, row.pr_number), row]));
-  let anyUnreadable = false;
-  const statements = watches.map((watch) => {
+  // Every write holds only while the computer does: a send racing its delete never brings its rows back.
+  const liveSql = "exists (select 1 from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null)";
+  const upserts = watches.map((watch) => {
     const kept = existing.get(keyOf(watch.repoOwner, watch.repoName, watch.prNumber));
     const same = kept != null && (watch.headSha ?? kept.head_sha) === kept.head_sha && (watch.updatedAt ?? kept.pr_updated_at) === kept.pr_updated_at;
     // A rerun on the same head: GitHub's ETags, digest and done mark would hide its end
@@ -226,19 +232,38 @@ export async function routePrWakeSubscription(request: Request, env: PrWakeEnv, 
           // A new head doesn't make a repository the sign-in can't read readable.
           unreadable: kept?.unreadable ?? 0,
         };
-    if (row.unreadable === 1) anyUnreadable = true;
+    // `unreadable` as it is at the write, not as read above: a tick that marked it meanwhile keeps its mark.
     return env.DB.prepare(`
       insert into cloud_pr_wakes (instance_id, user_id, repo_owner, repo_name, pr_number, head_sha, pr_updated_at, pr_state, check_digest,
         checks_done, checks_failed, checks_pending, failed_checks, etag, checks_etag, status_etag, comments_count, reviews_count, last_checked_at,
         next_check_at, unreadable, updated_at)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      where ${liveSql}
+      on conflict (instance_id, repo_owner, repo_name, pr_number) do update set user_id = excluded.user_id, head_sha = excluded.head_sha,
+        pr_updated_at = excluded.pr_updated_at, pr_state = excluded.pr_state, check_digest = excluded.check_digest, checks_done = excluded.checks_done,
+        checks_failed = excluded.checks_failed, checks_pending = excluded.checks_pending, failed_checks = excluded.failed_checks, etag = excluded.etag,
+        checks_etag = excluded.checks_etag, status_etag = excluded.status_etag, comments_count = excluded.comments_count,
+        reviews_count = excluded.reviews_count, last_checked_at = excluded.last_checked_at, next_check_at = excluded.next_check_at,
+        unreadable = case when cloud_pr_wakes.unreadable = 1 then 1 else excluded.unreadable end, updated_at = excluded.updated_at
     `).bind(
       instanceId, userId, watch.repoOwner, watch.repoName, watch.prNumber, row.head_sha, row.pr_updated_at, row.pr_state, row.check_digest,
       row.checks_done, row.checks_failed, row.checks_pending, row.failed_checks, row.etag, row.checks_etag, row.status_etag, row.comments_count,
-      row.reviews_count, row.last_checked_at, row.next_check_at, row.unreadable, now,
+      row.reviews_count, row.last_checked_at, row.next_check_at, row.unreadable, now, instanceId, userId,
     );
   });
-  await env.DB.batch([env.DB.prepare("delete from cloud_pr_wakes where instance_id = ?").bind(instanceId), ...statements]);
+  const keys = JSON.stringify(watches.map((watch) => keyOf(watch.repoOwner, watch.repoName, watch.prNumber)));
+  const results = await env.DB.batch([
+    // The rows the list no longer names (every row, for an empty list); keys are `owner/name#number`, and names hold no `/` or `#`.
+    env.DB.prepare("delete from cloud_pr_wakes where instance_id = ? and (repo_owner || '/' || repo_name || '#' || pr_number) not in (select value from json_each(?))")
+      .bind(instanceId, keys),
+    ...upserts,
+    // What this batch left: whether the computer is still there, and whether any of its rows can't be read.
+    env.DB.prepare(`select ${liveSql} as live, exists (select 1 from cloud_pr_wakes where instance_id = ? and unreadable = 1) as has_unreadable`)
+      .bind(instanceId, userId, instanceId),
+  ]);
+  const committed = (results.at(-1) as D1Result<{ live: number; has_unreadable: number }> | undefined)?.results?.[0];
+  if (!committed?.live) return fail("not_found", "DAEX Cloud has no such computer.", 404);
+  const anyUnreadable = committed.has_unreadable === 1;
   const serverWatched = await prWatchesServed(env, userId, now) && !anyUnreadable;
   logCloud("cloud.pr_wakes_set", { instanceId, watches: watches.length, serverWatched, ...(anyUnreadable ? { unreadable: true } : {}) });
   return json({ watches: watches.length, serverWatched } satisfies CloudPrWakesResult);
@@ -292,11 +317,14 @@ export async function runCloudPrWakes(
       where p.next_check_at <= ? and c.status in ('sleeping', 'stopped')
         and (c.idle_claimed_at is null or c.idle_claimed_at < ?)
         and (s.last_woken_at is null or s.last_woken_at <= ?)
+        and not exists (select 1 from cloud_pr_wake_limits l where l.user_id = p.user_id and l.retry_after > ?)
     )
     order by account_rank, next_check_at, instance_id, pr_number
     limit ?
-  `).bind(now, now - IDLE_CLAIM_HOLD_MS, now - CLOUD_PR_WAKE_COOLDOWN_MS, PER_TICK).all<PrWakeRow>()).results ?? [];
+  `).bind(now, now - IDLE_CLAIM_HOLD_MS, now - CLOUD_PR_WAKE_COOLDOWN_MS, now, PER_TICK).all<PrWakeRow>()).results ?? [];
   if (!due.length) return { checked: 0, woken: 0 };
+  // Rate limits that passed (written only on a tick with rows to read, so an idle minute stays one read).
+  await env.DB.prepare("delete from cloud_pr_wake_limits where retry_after <= ?").bind(now).run();
 
   const stale = due.filter((row) => row.updated_at < now - CLOUD_PR_WAKE_MAX_AGE_MS);
   for (const row of stale) await deleteRow(env, row);
@@ -375,9 +403,19 @@ async function deleteRow(env: PrWakeEnv, row: PrWakeRow): Promise<void> {
     .bind(row.instance_id, row.repo_owner, row.repo_name, row.pr_number, row.updated_at).run();
 }
 
-/** GitHub's rate limit for the account: every row of it waits until `retryAt`, and this tick reads no more of it. */
+/**
+ * GitHub's rate limit for the account: every row of it waits until `retryAt`,
+ * this tick reads no more of it, and the account's own limit
+ * (`cloud_pr_wake_limits`) holds a row the computer sends during the wait too.
+ */
 async function stopAccountForRateLimit(env: PrWakeEnv, row: PrWakeRow, retryAt: number, now: number): Promise<never> {
-  await env.DB.prepare("update cloud_pr_wakes set next_check_at = max(next_check_at, ?) where user_id = ?").bind(retryAt, row.user_id).run();
+  await env.DB.batch([
+    env.DB.prepare("update cloud_pr_wakes set next_check_at = max(next_check_at, ?) where user_id = ?").bind(retryAt, row.user_id),
+    env.DB.prepare(`
+      insert into cloud_pr_wake_limits (user_id, retry_after) values (?, ?)
+      on conflict (user_id) do update set retry_after = max(cloud_pr_wake_limits.retry_after, excluded.retry_after)
+    `).bind(row.user_id, retryAt),
+  ]);
   logCloud("cloud.pr_wake_rate_limited", { userId: row.user_id, waitMs: retryAt - now });
   throw new StopAccount();
 }
@@ -456,51 +494,51 @@ const splitEtags = (stored: string | null): string[] => (stored ? stored.split("
 const pageUrl = (base: string, page: number): string => (page === 1 ? base : `${base}&page=${page}`);
 
 /**
- * The head's check runs, every page (up to `MAX_CHECK_PAGES`). With the
- * ETags of the last read (one per page), every page a 304 is `unchanged`;
- * any change reads them all again, so the answer is always the whole set.
+ * One source of the head's checks, every page (up to `MAX_CHECK_PAGES` of
+ * 100). With the ETags of the last read (one per page), every page a 304 is
+ * `unchanged`; any change reads them all again, so the answer is always the
+ * whole set. A later page that fails is `failed`, so the last whole read stays
+ * the baseline; one that comes back empty while GitHub counts more is read as
+ * `truncated`.
  */
-async function readCheckRuns(get: Get, base: string, etags: string[]): Promise<Source<CheckRun>> {
+async function readPages<T>(get: Get, base: string, etags: string[], itemsOf: (body: Record<string, unknown> | null) => T[]): Promise<Source<T>> {
   const first = await get(base, etags[0] ?? null);
   if (first.status === 304) {
     // Page 1 unchanged (it carries the count); a later page can still change on its own.
     for (let page = 2; page <= etags.length; page += 1) {
-      if ((await get(pageUrl(base, page), etags[page - 1]!)).status !== 304) return readCheckRuns(get, base, []);
+      if ((await get(pageUrl(base, page), etags[page - 1]!)).status !== 304) return readPages(get, base, [], itemsOf);
     }
     return { kind: "unchanged" };
   }
   if (first.status !== 200 || !first.body) return isUnreadable(first.status) || first.status === 422 ? { kind: "none" } : { kind: "failed" };
-  const runsOf = (body: Record<string, unknown> | null): CheckRun[] => (Array.isArray(body?.check_runs) ? body.check_runs as CheckRun[] : []);
-  const total = typeof first.body.total_count === "number" ? first.body.total_count : 0;
-  const items = runsOf(first.body);
-  const etags2 = [first.etag ?? ""];
+  const items = itemsOf(first.body);
+  const total = typeof first.body.total_count === "number" ? first.body.total_count : items.length;
+  const pageEtags = [first.etag ?? ""];
   let complete = true;
   for (let page = 2; total > items.length && page <= MAX_CHECK_PAGES; page += 1) {
     const next = await get(pageUrl(base, page), null);
-    const runs = next.status === 200 ? runsOf(next.body) : [];
-    if (!runs.length) {
-      // A page that failed, or came back empty while GitHub counts more: what was read is not the whole set.
+    if (next.status !== 200) return { kind: "failed" };
+    const more = itemsOf(next.body);
+    if (!more.length) {
+      // Empty while GitHub counts more: what was read is not the whole set.
       complete = false;
       break;
     }
-    items.push(...runs);
-    etags2.push(next.etag ?? "");
+    items.push(...more);
+    pageEtags.push(next.etag ?? "");
   }
   // Pages read only in part keep no ETags, so the next read is whole again.
-  const etagsKept = complete && etags2.every(Boolean) ? etags2 : [];
-  return { kind: "read", items, truncated: total > items.length, etags: etagsKept };
+  return { kind: "read", items, truncated: total > items.length, etags: complete && pageEtags.every(Boolean) ? pageEtags : [] };
 }
 
+/** The head's check runs. */
+const readCheckRuns = (get: Get, base: string, etags: string[]): Promise<Source<CheckRun>> =>
+  readPages(get, base, etags, (body) => (Array.isArray(body?.check_runs) ? body.check_runs as CheckRun[] : []));
+
 /** The head's commit statuses (the latest per context): CI that reports statuses, not check runs. */
-async function readCommitStatuses(get: Get, url: string, etag: string | null): Promise<Source<CommitStatus>> {
-  const read = await get(url, etag);
-  if (read.status === 304) return { kind: "unchanged" };
-  if (read.status !== 200 || !read.body) return isUnreadable(read.status) || read.status === 422 ? { kind: "none" } : { kind: "failed" };
-  const raw = Array.isArray(read.body.statuses) ? read.body.statuses as Array<Record<string, unknown>> : [];
-  const items = raw.map((status) => ({ context: String(status.context ?? ""), state: String(status.state ?? "") }));
-  const total = typeof read.body.total_count === "number" ? read.body.total_count : items.length;
-  return { kind: "read", items, truncated: total > items.length, etags: read.etag ? [read.etag] : [] };
-}
+const readCommitStatuses = (get: Get, base: string, etags: string[]): Promise<Source<CommitStatus>> =>
+  readPages(get, base, etags, (body) => (Array.isArray(body?.statuses) ? body.statuses as Array<Record<string, unknown>> : [])
+    .map((status) => ({ context: String(status.context ?? ""), state: String(status.state ?? "") })));
 
 const failedId = (id: string): string => id.slice(0, MAX_FAILED_ID_LENGTH);
 
@@ -588,19 +626,19 @@ async function readChecks(get: Get, repo: string, row: PrWakeRow): Promise<{ che
   const runsUrl = `${commit}/check-runs?per_page=100`;
   const statusUrl = `${commit}/status?per_page=100`;
   let runs = await readCheckRuns(get, runsUrl, splitEtags(row.checks_etag));
-  let statuses = await readCommitStatuses(get, statusUrl, row.status_etag);
+  let statuses = await readCommitStatuses(get, statusUrl, splitEtags(row.status_etag));
   // No check runs to read (no access, a commit GitHub no longer has), or GitHub failed: the pull request alone counts this time.
   if (runs.kind === "none" || runs.kind === "failed" || statuses.kind === "failed") return null;
   if (runs.kind === "unchanged" && (statuses.kind === "unchanged" || statuses.kind === "none")) return null;
   if (runs.kind === "unchanged") runs = await readCheckRuns(get, runsUrl, []);
-  if (statuses.kind === "unchanged") statuses = await readCommitStatuses(get, statusUrl, null);
+  if (statuses.kind === "unchanged") statuses = await readCommitStatuses(get, statusUrl, []);
   if (runs.kind !== "read" || statuses.kind === "failed" || statuses.kind === "unchanged") return null;
   // Statuses this sign-in can't read count as none.
   const statusItems = statuses.kind === "read" ? statuses : { items: [], truncated: false, etags: [] };
   return {
     checks: await checksOf(runs.items, statusItems.items, runs.truncated || statusItems.truncated),
     checksEtag: runs.etags.length ? runs.etags.join("\n") : null,
-    statusEtag: statusItems.etags[0] ?? null,
+    statusEtag: statusItems.etags.length ? statusItems.etags.join("\n") : null,
   };
 }
 
@@ -696,6 +734,8 @@ async function checkRow(
  */
 async function wakeOnce(env: PrWakeEnv, row: PrWakeRow, state: WakeState): Promise<WakeOutcome> {
   const { wake, wokenHere, now } = state;
+  // The claim's own time, not the tick's start: a long tick never shortens the cooldown.
+  const claimAt = state.clock();
   // Its first wake this tick answers for the rest: a failure keeps their baselines too.
   const earlier = wokenHere.get(row.instance_id);
   if (earlier) return PR_RETRIED_WAKE_OUTCOMES.has(earlier) ? earlier : "awake";
@@ -709,7 +749,7 @@ async function wakeOnce(env: PrWakeEnv, row: PrWakeRow, state: WakeState): Promi
     )
     on conflict (instance_id) do update set last_woken_at = excluded.last_woken_at
     where cloud_pr_wake_state.last_woken_at <= ?
-  `).bind(row.instance_id, row.user_id, now, ...generation, now - CLOUD_PR_WAKE_COOLDOWN_MS).run();
+  `).bind(row.instance_id, row.user_id, claimAt, ...generation, claimAt - CLOUD_PR_WAKE_COOLDOWN_MS).run();
   if ((claimed.meta?.changes ?? 0) === 0) {
     const current = await env.DB.prepare(`
       select 1 as present from cloud_pr_wakes

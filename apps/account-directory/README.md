@@ -499,7 +499,7 @@ minutes early (a DAEX Cloud Mac four minutes early, for its boot).
   the normal wake checks, and answers `{subscribed, woken}`.
 
 **Pull request wakes** (`src/cloud/prWakes.ts`, migration `0095`,
-`cloud_pr_wakes` and `cloud_pr_wake_state`). A resting computer (Linux or Mac) with a pull request it
+`cloud_pr_wakes`, `cloud_pr_wake_state` and `cloud_pr_wake_limits`). A resting computer (Linux or Mac) with a pull request it
 waits on (`daex prs watch`, `daex prs ship`) is not woken every few minutes
 to poll GitHub. The server reads the pull request for it instead.
 
@@ -513,7 +513,10 @@ to poll GitHub. The server reads the pull request for it instead.
   server's ETags and check results, unless the computer says its checks run
   again (`checksPending: true`) after the server read them done or no longer
   running: a rerun on the same head, read again from scratch so its end wakes
-  the computer. One the sign-in couldn't read stays so.
+  the computer. One the sign-in couldn't read stays so, as the write finds
+  it (a tick that marked it after the send's read keeps its mark). The rows
+  and the answer are what one batch left: a send that races the computer's
+  delete writes nothing and answers 404.
 - The minute cron reads due rows of sleeping or stopped computers (100 a
   tick: each account's oldest first, then each one's next, so one account
   can't crowd out another; after 30 s a tick starts no new row, and a row
@@ -522,9 +525,11 @@ to poll GitHub. The server reads the pull request for it instead.
   unchanged pull request is 304s that use no rate limit:
   `GET /repos/:o/:r/pulls/:n`, `GET /repos/:o/:r/commits/:head/check-runs`
   (every page up to 5, 500 runs, each page with its own ETag) and
-  `GET /repos/:o/:r/commits/:head/status` (CI that reports commit statuses).
-  Check runs and statuses are one set of checks: when one changed and the
-  other answered 304, the other is read again whole.
+  `GET /repos/:o/:r/commits/:head/status` (CI that reports commit statuses;
+  every page up to 5 as well, 500 statuses). Check runs and statuses are one
+  set of checks: when one changed and the other answered 304, the other is
+  read again whole. A later page that fails keeps the last whole read as the
+  baseline; nothing is written from part of a set.
 - It wakes the computer (`eventWakeComputer`, reason `pr_wake`) for a new
   head, a newer `updated_at`, a close or merge, all checks done, or a check
   failed that hadn't (by name, `run:<name>` or `status:<context>`, so one
@@ -532,7 +537,7 @@ to poll GitHub. The server reads the pull request for it instead.
   moves on does not wake it. On the first read, checks the computer said
   were pending at rest (`checksPending: true`) that are now done or failed
   wake it at once. More than 500 check runs on a head are never read as all
-  done. One wake per computer per 90 s, claimed in one upsert on
+  done. One wake per computer per 90 s from the claim's own time, claimed in one upsert on
   `cloud_pr_wake_state` (a new list never resets it), and only while the row
   read is still the computer's latest send. A wake that failed, met the awake
   cap, met an idle cleanup's delete claim, or lost the claim to an
@@ -545,8 +550,12 @@ to poll GitHub. The server reads the pull request for it instead.
   it is gone), and its next send answers `serverWatched: false`. A rate limit
   (429, or 403 with no requests left) holds every row of the account until
   GitHub's time (`Retry-After` counted from the answer, or
-  `x-ratelimit-reset`; at least a minute, at most 2 hours). A row the computer hasn't sent again in 30 days is dropped.
-  A computer with an open pull request row is not idle (`idleCleanup.ts`). The token and the
+  `x-ratelimit-reset`; at least a minute, at most 2 hours), kept per account
+  in `cloud_pr_wake_limits` so a pull request or head sent during the wait
+  waits too (dropped once it passes, and on the account's deletion or
+  block). A row the computer hasn't sent again in 30 days is dropped.
+  A computer with an open pull request row sent within those 30 days is not
+  idle (`idleCleanup.ts`). The token and the
   repository names are never logged.
 
 ## ADE Cloud account
