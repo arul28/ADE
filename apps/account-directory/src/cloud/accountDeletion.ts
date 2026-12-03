@@ -62,6 +62,8 @@ export async function deleteCloudAccount(
   await env.DB.batch([
     env.DB.prepare("delete from cloud_event_wakes where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_linear_orgs where user_id = ?").bind(userId),
+    // The repositories checked for its computers' `github-repo` topics.
+    env.DB.prepare("delete from cloud_github_repo_checks where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_event_wake_state where user_id = ?").bind(userId),
     // The pull requests the server watched for its computers at rest (repository names and numbers).
     env.DB.prepare("delete from cloud_pr_wakes where user_id = ?").bind(userId),

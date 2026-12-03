@@ -51,6 +51,12 @@ import {
   type CloudLaunchStageStatus,
   type CloudLaunchState,
   type CloudMachineLaunchFacts,
+  type CloudBotLaunchFacts,
+  CLOUD_BOT_HAS_COMPUTER_CODE,
+  CLOUD_BOT_HOME_ENV,
+  CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING,
+  CLOUD_BOT_LAUNCH_UNAVAILABLE_CODE,
+  CLOUD_BOT_METADATA,
   type CloudServerLaunchRequest,
   type CloudTierId,
   type CloudUpdateChannel,
@@ -102,6 +108,10 @@ import { markKeepLaneStatement, unmarkKeepLaneStatement } from "./lanesWithoutCo
 import type { ServerGitCheck } from "./accountVault";
 // A cycle (chatMessages imports this file); only called at request time.
 import { carryLaunchMessagesToChat } from "./chatMessages";
+import { liveBotComputer } from "./botComputers";
+import { BRAND } from "../../../desktop/src/shared/brand";
+import { accountRepoScopeKey } from "../../../desktop/src/shared/accountSettingsScope";
+import { isBotId } from "../../../desktop/src/shared/types/bots";
 import {
   LAUNCH_MESSAGE_ID,
   accountLaunchMessagesStatement,
@@ -184,6 +194,8 @@ export type LaunchRow = {
   sign_in_used_at?: number | null;
   /** Migration 0083: someone used its computer before its chat started (`launchComputerInUse`). */
   computer_used_at?: number | null;
+  /** Migration 0096: the bot a `bot` launch is for (one live launch per bot). */
+  bot_id?: string | null;
   created_at: number;
   updated_at: number;
   expires_at: number;
@@ -509,15 +521,15 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   return {
     launchId: row.launch_id,
     state: neverJoined || retryStopped ? "failed" : retrying ? "making" : row.state as CloudLaunchState,
-    kind: row.kind === "chat" || row.kind === "lane" || row.kind === "machine" ? row.kind : null,
+    kind: row.kind === "chat" || row.kind === "lane" || row.kind === "machine" || row.kind === "bot" ? row.kind : null,
     sizeId: (row.size_id as CloudTierId | null) ?? null,
     autoSize: autoSizeOf(row),
     projectOrigin: row.project_origin,
     laneId: row.lane_id,
     laneName: row.lane_name,
     instanceId: retrying ? null : row.instance_id,
-    // A computer with nothing on it has no lane's facts: an app that reads `request` sees none.
-    request: row.kind === "machine" ? null : parseJsonColumn<CloudServerLaunchRequest | null>(row.request_json, null, { launchId: row.launch_id, column: "request_json" }),
+    // A computer with nothing on it (or a bot's) has no lane's facts: an app that reads `request` sees none.
+    request: row.kind === "machine" || row.kind === "bot" ? null : parseJsonColumn<CloudServerLaunchRequest | null>(row.request_json, null, { launchId: row.launch_id, column: "request_json" }),
     approval: !neverJoined && row.state === "needs_approval" && row.approval_url && row.join_user_code
       ? { url: row.approval_url, userCode: row.join_user_code }
       : null,
@@ -529,9 +541,10 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
     signIn: row.state === "waiting_for_sign_in" ? signInOfRow(row) : null,
     endNote: signInEndNoteOf({ ...row, state: neverJoined || retryStopped ? "failed" : row.state }),
     machine: row.kind === "machine" ? machineFactsOf(row) : null,
+    ...(row.kind === "bot" ? { bot: botLaunchFactsOf(row) } : {}),
     computerInUse,
     keptComputerId: row.state === "cancelled" && row.error === CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT ? row.instance_id : null,
-    ...(row.kind !== "machine" && row.request_json?.includes('"os":"mac"') ? { os: "mac" as const } : {}),
+    ...(row.kind !== "machine" && row.kind !== "bot" && row.request_json?.includes('"os":"mac"') ? { os: "mac" as const } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     expiresAt: row.expires_at,
@@ -934,6 +947,7 @@ async function handleStart(request: Request, env: CloudEnv, userId: string, deps
   const body = await readJson(request);
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   if (body.kind === "machine") return await handleMachineStart(env, userId, body, deps);
+  if (body.kind === "bot") return await handleBotStart(env, userId, body, deps);
   // One of the account's projects, named by id (the web, the phone): its GitHub origin.
   const project = body.project && typeof body.project === "object" ? body.project as Record<string, unknown> : null;
   if (project?.accountProjectId != null) {
@@ -1445,6 +1459,188 @@ export async function startMachineLaunch(env: CloudEnv, userId: string, input: M
   logCloud("cloud.launch_started", { userId, launchId, instanceId: after.instance_id, launchKind: "machine", replay: outcome.kind === "replayed" });
   return json(recordOf(after, now), outcome.kind === "made" ? 201 : 200);
 }
+
+/* ---- A bot's own computer (`kind: "bot"`, DAEX Scouts) ---- */
+
+/**
+ * Turns `bot` launches on: the oldest DAEX a bot computer may run (its brain
+ * restores the bot from its account copy at boot). Unset (the default), every
+ * `bot` launch is refused with `bot_launch_unavailable`, and an app keeps the
+ * bot on one of the person's own computers. Set, it is the new computer's
+ * `ADE_MIN_VERSION`, as for `machine` launches.
+ */
+export async function botLaunchMinVersion(env: CloudEnv): Promise<string | null> {
+  const value = (await readSetting(env, CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING))?.trim() ?? "";
+  return ADE_VERSION.test(value) ? value : null;
+}
+
+const botLaunchUnavailable = () =>
+  fail(CLOUD_BOT_LAUNCH_UNAVAILABLE_CODE, `A ${BRAND.BOT_NOUN} on ${BRAND.CLOUD_NAME} needs the next ${BRAND.NAME} update. Try again after it ships.`, 409);
+
+/** A launch that may still make or hand over a bot's computer: not ended, not expired. */
+const LIVE_BOT_LAUNCH_SQL = `state in ('making', 'joining', 'needs_approval', 'joined', 'waiting_for_sign_in', 'running', 'retrying') and expires_at > ?`;
+
+/** A `bot` launch's facts, kept in its `request_json`. */
+function botLaunchFactsOf(row: LaunchRow): CloudBotLaunchFacts | null {
+  const raw = parseJsonColumn<Record<string, unknown> | null>(row.request_json, null, { launchId: row.launch_id, column: "request_json" });
+  const botId = row.bot_id ?? (typeof raw?.botId === "string" ? raw.botId : null);
+  if (!botId) return null;
+  return { botId, projectOrigin: typeof raw?.projectOrigin === "string" ? raw.projectOrigin : null };
+}
+
+/** The bot's project note as a canonical repository identity (`github.com/owner/name`), or null. */
+function botProjectOriginOf(value: unknown): string | null | undefined {
+  if (value == null) return null;
+  const scope = typeof value === "string" ? accountRepoScopeKey(value.trim().slice(0, 300)) : null;
+  return scope ? scope.slice("repo:".length) : undefined;
+}
+
+/**
+ * What a start for a bot that already has a computer, or a launch on its way,
+ * answers: that launch's record. A computer whose launch record expired is
+ * answered as a finished launch of its own (its request id), so the app
+ * follows the same record shape either way.
+ */
+async function liveBotLaunchAnswer(env: CloudEnv, userId: string, botId: string, now: number): Promise<Response | null> {
+  const computer = await liveBotComputer(env, userId, botId);
+  if (computer) {
+    const made = await env.DB.prepare("select * from cloud_launches where user_id = ? and instance_id = ? and kind = 'bot' order by created_at desc limit 1")
+      .bind(userId, computer.instance_id).first<LaunchRow>();
+    if (made && made.expires_at > now && made.state !== "failed" && made.state !== "cancelled") return json(recordOf(made, now), 200);
+    const facts = { kind: "bot", botId, projectOrigin: computer.bot_project_origin ?? null };
+    return json(recordOf({
+      launch_id: computer.request_id ?? computer.instance_id, user_id: userId, state: "done", kind: "bot", size_id: null, auto_size: null,
+      project_origin: null, lane_id: null, lane_name: null, request_json: JSON.stringify(facts), instance_id: computer.instance_id,
+      join_salt: null, join_hash: null, join_expires_at: null, join_used_at: null, join_rejoins: 0, join_user_code: null, approval_url: null,
+      stages_json: null, error: null, session_id: null, sign_in_json: null, bot_id: botId,
+      created_at: computer.created_at, updated_at: now, expires_at: now + CLOUD_LAUNCH_RECORD_TTL_MS,
+    }, now), 200);
+  }
+  const live = await env.DB.prepare(`select * from cloud_launches where user_id = ? and bot_id = ? and kind = 'bot' and ${LIVE_BOT_LAUNCH_SQL} order by created_at desc limit 1`)
+    .bind(userId, botId, now).first<LaunchRow>();
+  return live ? json(recordOf(live, now), 200) : null;
+}
+
+/**
+ * `POST /cloud/launches` with `kind: "bot"`: a bot's own computer
+ * (`CloudBotLaunchRequest`). The `machine` launch's path (one create, join
+ * code, records) with the bot's id in the computer's metadata and env. One
+ * live computer per bot: a start for a bot that has one, or a launch on its
+ * way, answers that launch (200); the claim and the reservation each check it
+ * in their own single write, so two starts at once make one computer. The
+ * computer counts toward the plan's computer limit like any other.
+ */
+async function handleBotStart(env: CloudEnv, userId: string, body: Record<string, unknown>, deps: LaunchRouteDeps): Promise<Response> {
+  const { now } = deps;
+  const launchId = typeof body.launchId === "string" ? body.launchId.trim().toLowerCase() : "";
+  if (!UUID.test(launchId)) return badRequest("A launch needs a launch id (a UUID).");
+  const bot = body.bot && typeof body.bot === "object" ? body.bot as Record<string, unknown> : null;
+  const botId = typeof bot?.botId === "string" ? bot.botId : "";
+  if (!isBotId(botId)) return badRequest(`A ${BRAND.BOT_NOUN}'s computer needs its id.`);
+  const projectOrigin = botProjectOriginOf(bot?.projectOrigin);
+  if (projectOrigin === undefined) return badRequest("That project isn't a repository DAEX can read.");
+  if (bot?.name != null && !shortString(bot.name, 60)) return badRequest("That name isn't valid.");
+  const name = shortString(bot?.name, 60) ?? BRAND.BOT_NOUN;
+  const size = body.sizeId == null ? cloudSizeForTier("small") : cloudSizeForTier(body.sizeId);
+  if (!size || size.type === "mac") return badRequest("That size isn't one DAEX Cloud offers.");
+  const madeBy = body.madeBy && typeof body.madeBy === "object" ? body.madeBy as Record<string, unknown> : null;
+  if (madeBy && madeBy.kind !== "person" && !(madeBy.kind === "bot" && isBotId(madeBy.botId))) return badRequest("That launch can't be used.");
+  const madeByBot = madeBy?.kind === "bot" ? madeBy.botId as string : null;
+
+  const existing = await readLaunch(env, launchId);
+  if (existing && (existing.user_id !== userId || existing.kind !== "bot" || botLaunchFactsOf(existing)?.botId !== botId)) return badRequest("That launch id can't be used.");
+  // The same launch again answers what it is; a start whose create didn't finish goes on into the create's replay.
+  if (existing && !(existing.state === "making" && !existing.instance_id)) return json(recordOf(existing, now), 200);
+  const minVersion = await botLaunchMinVersion(env);
+  if (!minVersion) return botLaunchUnavailable();
+  if (!existing) {
+    // One computer per bot: its computer, or the launch making it, is the answer.
+    const live = await liveBotLaunchAnswer(env, userId, botId, now);
+    if (live) return live;
+    const refusal = await deps.refuseNewLaunch?.();
+    if (refusal) return refusal;
+  }
+  if (!deps.provider) return fail("unavailable", "DAEX Cloud can't make a computer right now. Try again soon.", 503);
+  if (!env.CLOUD_LAUNCH_JOIN_KEY?.trim()) {
+    reportCloudFailure("cloud.launch_join_key_missing");
+    return fail("unavailable", "DAEX Cloud can't make a computer right now. Try again soon.", 503);
+  }
+  let salt = existing?.join_salt ?? newJoinSalt();
+  if (!existing) {
+    const facts = { launchId, kind: "bot", botId, projectOrigin, sizeId: size.tier, type: size.type, name, madeBy: madeByBot ? { kind: "bot", botId: madeByBot } : { kind: "person" } };
+    const firstHash = await sha256Hex((await joinCodeOf(env, launchId, salt))!);
+    // One write: claimed only while no other live launch is this bot's.
+    const claimed = await env.DB.prepare(`
+      insert into cloud_launches (launch_id, user_id, state, kind, size_id, request_json, join_salt, join_hash, bot_id, created_at, updated_at, expires_at)
+      select ?, ?, 'making', 'bot', ?, ?, ?, ?, ?, ?, ?, ?
+      where not exists (select 1 from cloud_launches where user_id = ? and bot_id = ? and kind = 'bot' and ${LIVE_BOT_LAUNCH_SQL})
+      on conflict (launch_id) do nothing
+    `).bind(
+      launchId, userId, size.tier, JSON.stringify(facts), salt, firstHash, botId, now, now, now + CLOUD_LAUNCH_RECORD_TTL_MS,
+      userId, botId, now,
+    ).run();
+    if ((claimed.meta?.changes ?? 0) !== 1) {
+      const row = await readLaunch(env, launchId);
+      if (!row) return await liveBotLaunchAnswer(env, userId, botId, now) ?? fail("computer_busy", BOT_COMPUTER_BUSY_MESSAGE, 409);
+      // Another start of the same id got in first: answer it, or go on into its create's replay.
+      if (row.user_id !== userId || row.kind !== "bot" || botLaunchFactsOf(row)?.botId !== botId) return badRequest("That launch id can't be used.");
+      if (!(row.state === "making" && !row.instance_id)) return json(recordOf(row, now), 200);
+      salt = row.join_salt ?? salt;
+    }
+  }
+  const joinCode = (await joinCodeOf(env, launchId, salt))!;
+  const joinHash = await sha256Hex(joinCode);
+  const joinExpiresAt = now + CLOUD_LAUNCH_JOIN_TTL_MS;
+  const outcome = await deps.createComputer(userId, deps.provider, {
+    body: {
+      name: computerNameOf(`${name} · ${BRAND.BOTS_NAME}`),
+      type: size.type,
+      resources: { cpu: size.cpu, memory: size.memoryGb },
+      metadata: {
+        [CLOUD_BOT_METADATA.botId]: botId,
+        ...(projectOrigin ? { [CLOUD_BOT_METADATA.projectOrigin]: projectOrigin } : {}),
+        [CLOUD_LAUNCH_METADATA.launchId]: launchId,
+        created_by: "ade",
+        // A bot making a bot is an agent's computer (never priced for a person's message).
+        ...(madeByBot ? { ade_made_by_agent: "bot" } : {}),
+        // The same id as the launch: a repeated start finds the computer it made.
+        ade_request_id: launchId,
+      },
+      publicPorts: [{ port: WAKE_PORT, label: "ADE wake" }],
+      channel: launchChannel(await readUpdateTargets(env), readUpdateChannel(body.channel)),
+    },
+    serverEnv: { [CLOUD_LAUNCH_ENV.launchId]: launchId, [CLOUD_LAUNCH_ENV.join]: joinCode, ADE_MIN_VERSION: minVersion, [CLOUD_BOT_HOME_ENV]: botId },
+    onMade: (instance) => [
+      env.DB.prepare(`
+        update cloud_launches set instance_id = ?, join_hash = ?, join_expires_at = ?, join_used_at = null, join_rejoins = 0, join_user_code = null,
+          state = case when state = 'making' then 'joining' else state end, updated_at = ?
+        where launch_id = ?
+      `).bind(instance.id, joinHash, joinExpiresAt, now, launchId),
+    ],
+  });
+  if (outcome.kind === "replayed") {
+    await env.DB.prepare(`
+      update cloud_launches set instance_id = coalesce(instance_id, ?), join_expires_at = coalesce(join_expires_at, ?),
+        state = case when state = 'making' then 'joining' else state end, updated_at = ?
+      where launch_id = ?
+    `).bind(outcome.instance.id, joinExpiresAt, now, launchId).run();
+  } else if (outcome.kind !== "made") {
+    if (outcome.kind === "refused") {
+      await env.DB.prepare("delete from cloud_launches where launch_id = ? and state = 'making' and instance_id is null").bind(launchId).run();
+      // Another start's computer got the bot first (the reservation's own check): that one is the answer.
+      const code = await outcome.response.clone().json().then((answer) => (answer as { error?: { code?: unknown } }).error?.code).catch(() => null);
+      if (code === CLOUD_BOT_HAS_COMPUTER_CODE) return await liveBotLaunchAnswer(env, userId, botId, now) ?? fail("computer_busy", BOT_COMPUTER_BUSY_MESSAGE, 409);
+    }
+    return createAnswerOf(outcome);
+  }
+  const after = (await readLaunch(env, launchId))!;
+  if (after.state === "cancelled" && after.instance_id) await deleteLaunchComputer(env, deps.provider, after, deps.now, CANCEL_DELETE, { owe: true });
+  logCloud("cloud.launch_started", { userId, launchId, instanceId: after.instance_id, launchKind: "bot", replay: outcome.kind === "replayed" });
+  return json(recordOf(after, now), outcome.kind === "made" ? 201 : 200);
+}
+
+/** A bot's computer is still being made by a start whose launch record isn't readable yet. */
+const BOT_COMPUTER_BUSY_MESSAGE = `This ${BRAND.BOT_NOUN}'s computer is being made. Try again in a minute.`;
 
 /* ---- A server copy's sign-in (`copies.ts`) ---- */
 
@@ -2209,7 +2405,7 @@ async function handleActiveList(env: CloudEnv, userId: string, deps: Pick<Launch
     where user_id = ? and state not in ('draft', 'done', 'cancelled') and (state <> 'failed' or updated_at > ?)
       -- A computer with nothing on it is followed by its own caller (a move, the phone's new computer), never listed:
       -- an older app reads every row here as a chat or a lane.
-      and coalesce(kind, '') <> 'machine'
+      and coalesce(kind, '') not in ('machine', 'bot')
       -- A launch still "in progress" on a deleted computer is not (one left from before the delete closed it).
       -- A failure stays for its window with its error and Retry; a Retry in flight stays too.
       and (state in ('failed', 'retrying')

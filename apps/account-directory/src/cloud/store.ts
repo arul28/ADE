@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/cloudflare";
 import { phoneCreditMilliAtSql } from "./credits";
 import type { CallerTokenEnv } from "../callerToken";
 import { cloudflareTransientKindOfText } from "../cloudflareTransient";
-import { CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
+import { CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY, CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY, CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
 import { readClerkUser, type CloudEmailEnv } from "./email";
 import {
   CLOUD_PLANS,
@@ -221,6 +221,13 @@ export type ComputerRow = {
   lane_name?: string | null;
   lane_project_origin?: string | null;
   lane_branch?: string | null;
+  /**
+   * The bot this computer is home to (migration 0096, `botComputers.ts`): from a `bot` launch's
+   * metadata, or a CTO home computer's (`ade_cto_home`). One live computer per bot and account.
+   */
+  bot_id?: string | null;
+  /** That bot's project note when the computer was made (a `github-repo` event topic may name only it). */
+  bot_project_origin?: string | null;
   /** `freed`, `inactive`, `idle_cleanup` or `plan_limit` while a delete that keeps the lane runs: closing the row writes the lane's row. */
   lane_keep_reason?: string | null;
   /** Use facts (migration 0022, `diskUsage.ts`): the last disk measure, as JSON, and when it was taken. */
@@ -439,6 +446,8 @@ const REQUESTS_PER_MINUTE = {
   free_models_slowed: 2,
   /** ADE Free Models' answer and "this chat is open" notes: a few per open chat and minute. */
   free_models_seen: 60,
+  /** A bot's copy and the shared shelf (`GET /cloud/bots/...`): each is up to 51 vault reads at the push relay. */
+  bot_reads: 60,
 } as const;
 
 /** Requests one account may make in an hour, per bucket (`takeRequest`). */
@@ -451,31 +460,44 @@ const REQUESTS_PER_HOUR = {
   sponsored_consent: 20,
 } as const;
 
-export type CloudRequestBucket = keyof typeof REQUESTS_PER_MINUTE | keyof typeof REQUESTS_PER_HOUR;
+/** Counts one account may run in a UTC day, per bucket (`takeRequest`). */
+const REQUESTS_PER_DAY = {
+  /** Bot asks queued for a cloud bot (`origin: "bot"`, `chatMessages.ts`), every bot of the account together. */
+  bot_queue_asks: CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY,
+  /** Event filter checks (`eventWakes.ts`): one per listening computer per delivery; past it, listeners wake unfiltered. */
+  event_filter_checks: CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY,
+} as const;
+
+export type CloudRequestBucket = keyof typeof REQUESTS_PER_MINUTE | keyof typeof REQUESTS_PER_HOUR | keyof typeof REQUESTS_PER_DAY;
 
 const requestLimitOf = (bucket: CloudRequestBucket): { limit: number; windowMs: number } =>
-  bucket in REQUESTS_PER_HOUR
-    ? { limit: REQUESTS_PER_HOUR[bucket as keyof typeof REQUESTS_PER_HOUR], windowMs: 60 * 60_000 }
-    : { limit: REQUESTS_PER_MINUTE[bucket as keyof typeof REQUESTS_PER_MINUTE], windowMs: 60_000 };
+  bucket in REQUESTS_PER_DAY
+    ? { limit: REQUESTS_PER_DAY[bucket as keyof typeof REQUESTS_PER_DAY], windowMs: 24 * 60 * 60_000 }
+    : bucket in REQUESTS_PER_HOUR
+      ? { limit: REQUESTS_PER_HOUR[bucket as keyof typeof REQUESTS_PER_HOUR], windowMs: 60 * 60_000 }
+      : { limit: REQUESTS_PER_MINUTE[bucket as keyof typeof REQUESTS_PER_MINUTE], windowMs: 60_000 };
 
 /**
- * Counts one request against the account's minute (or hour) for `bucket`.
- * True when it is within the bucket's limit. One row per account and bucket
+ * Counts `amount` requests (one by default) against the account's minute,
+ * hour or day for `bucket`, in one upsert. True when the count, with these,
+ * is within the bucket's limit. One row per account and bucket
  * (`cloud_request_windows`); a new window resets it.
  */
-export async function takeRequest(env: CloudDb, userId: string, bucket: CloudRequestBucket, now: number): Promise<boolean> {
+export async function takeRequest(env: CloudDb, userId: string, bucket: CloudRequestBucket, now: number, amount = 1): Promise<boolean> {
   const { limit, windowMs } = requestLimitOf(bucket);
+  const add = Math.max(1, Math.floor(amount));
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const row = await env.DB.prepare(`
-    insert into cloud_request_windows (user_id, bucket, window_start, count) values (?, ?, ?, 1)
+    insert into cloud_request_windows (user_id, bucket, window_start, count) values (?, ?, ?, ?)
     on conflict (user_id, bucket) do update set
-      count = case when cloud_request_windows.window_start = excluded.window_start then cloud_request_windows.count + 1 else 1 end,
+      count = case when cloud_request_windows.window_start = excluded.window_start then cloud_request_windows.count + excluded.count else excluded.count end,
       window_start = excluded.window_start
     returning count
-  `).bind(userId, bucket, windowStart).first<{ count: number }>();
-  if ((row?.count ?? 1) <= limit) return true;
+  `).bind(userId, bucket, windowStart, add).first<{ count: number }>();
+  const count = row?.count ?? add;
+  if (count <= limit) return true;
   // Once a window per bucket, at the first refused request.
-  if (row?.count === limit + 1) logCloud("cloud.rate_limited", { bucket });
+  if (count - add < limit + 1) logCloud("cloud.rate_limited", { bucket });
   return false;
 }
 
@@ -1005,11 +1027,11 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
   computer.free_wake_started_at = null;
   computer.free_wake_until = null;
   computer.deleted_at = now;
-  // The disk breakdown, the lane's work (branch names, pull request state), the lane's facts, the
+  // The disk breakdown, the lane's work (branch names, pull request state), the lane's facts, a bot's project note, the
   // ignored file names and the backup report (lane names) go with the computer.
   statements.push(env.DB.prepare(`
     update cloud_computers set deleted_at = ?, awake_since = null, free_wake_started_at = null, free_wake_until = null, status = 'deleted', status_changed_at = ?, disk_usage_json = null, lane_work_json = null,
-      lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null, lane_keep_reason = null,
+      lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null, lane_keep_reason = null, bot_project_origin = null,
       idle_held_reason = null, ignored_files_json = null,
       backup_report_id = null, backup_report_state = null, backup_report_at = null, backup_problems_json = null, backup_rest_at = null
     where instance_id = ?

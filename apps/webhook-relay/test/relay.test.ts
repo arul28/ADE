@@ -2412,6 +2412,47 @@ describe("custom webhook URLs", () => {
     expect(env.DB.customHookEvents).toHaveLength(1);
   });
 
+  it("asks the account directory to wake the hook's resting computers with the delivery's facts", async () => {
+    const posted: Array<{ url: string; secret: string | null; body: unknown }> = [];
+    const env = {
+      ...makeHookEnv(),
+      CLOUD_EVENT_WAKE_SECRET: "wake-secret",
+      ACCOUNT_DIRECTORY_PRODUCTION: {
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          posted.push({ url: String(input), secret: new Headers(init?.headers).get("x-ade-event-wake-secret"), body: JSON.parse(String(init?.body)) });
+          return Response.json({ ok: true, subscribed: true, woken: 1 });
+        }) as typeof fetch,
+      },
+    };
+    const accountToken = await mintAccountToken("user_wake_facts");
+    await registerHook(env, accountToken, "hook-wake");
+
+    const delivery = await handleRequest(new Request(hookDeliveryUrl("hook-wake", HOOK_TOKEN, "env=prod"), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-deploy": "1" },
+      body: JSON.stringify({ status: "failed" }),
+    }), env);
+    expect(delivery.status).toBe(202);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toEqual({
+      url: "https://account-directory.internal/cloud/internal/event-wake",
+      secret: "wake-secret",
+      body: {
+        topic: "hooks-account:user_wake_facts",
+        facts: {
+          type: "webhook",
+          webhook: expect.objectContaining({
+            hookId: "hook-wake",
+            query: { env: "prod" },
+            body: { status: "failed" },
+            headers: expect.objectContaining({ "x-deploy": "1" }),
+          }),
+        },
+      },
+    });
+  });
+
   it("rejects a chunked body over the limit with no content-length and stores nothing", async () => {
     const env = makeHookEnv();
     const accountToken = await mintAccountToken("user_1");

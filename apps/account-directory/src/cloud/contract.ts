@@ -2170,6 +2170,8 @@ export const CLOUD_BLOCKED_READ_ROUTES = [
   "/cloud/projects/overview",
   "/cloud/cto",
   "/cloud/backups",
+  /** A bot's memory copy and the shared shelf (reads only). */
+  "/cloud/bots",
 ] as const;
 
 /* ---- Wakes ---- */
@@ -2465,6 +2467,9 @@ export type CloudComputerQueuedMessage = CloudChatQueuedMessage & {
   targetKind?: "chat" | "cli";
   /** The chat settings picked with the message, applied before it is sent. Older servers leave it out. */
   settings?: CloudChatMessageSettings | null;
+  /** `bot`: a bot ask (`botAsk` names who asked and where the answer goes). Left out: a person's message, or an older server. */
+  origin?: "bot";
+  botAsk?: CloudBotAskEnvelope | null;
 };
 
 /** `PUT /cloud/instances/:id/messages/:msg`, from the computer that claimed it. */
@@ -3405,8 +3410,35 @@ export type CloudBotLaunchRequest = {
 /** What a `bot` launch made. */
 export type CloudBotLaunchFacts = { botId: string; projectOrigin: string | null };
 
-/** The bot a computer is home to: its metadata key, and the env its brain reads at boot. */
-export const CLOUD_BOT_METADATA = { botId: "ade_bot_id" } as const;
+/**
+ * The bot a computer is home to: its metadata keys, and the env its brain
+ * reads at boot. A CTO home computer made before bots (metadata
+ * `ade_cto_home` and `CLOUD_LANE_METADATA.projectOrigin`) is the bot
+ * `ctoBotIdFor(ctoBotScopeFor({ origin }))`: the server records that id on
+ * the computer the first time it reads the metadata.
+ */
+export const CLOUD_BOT_METADATA = { botId: "ade_bot_id", projectOrigin: "ade_bot_project_origin" } as const;
+/** A CTO home computer's metadata flag (`ctoCloudHomeService.ts`), from before bots. */
+export const CLOUD_CTO_HOME_METADATA = "ade_cto_home";
+/**
+ * 409: no bot computer yet: `CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING` is unset
+ * (ADE Cloud's image predates bots). Nothing was made.
+ */
+export const CLOUD_BOT_LAUNCH_UNAVAILABLE_CODE = "bot_launch_unavailable";
+/** The server setting that opens bot launches: the oldest DAEX a bot computer may run. */
+export const CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING = "bot_launch_min_version";
+/**
+ * 409 on a `bot` ask (`origin: "bot"`) to a chat whose computer is gone or is
+ * not that bot's: nothing was stored. Start the bot's computer
+ * (`kind: "bot"`), then ask again.
+ */
+export const CLOUD_BOT_COMPUTER_GONE_CODE = "bot_computer_gone";
+/**
+ * 409 on a create whose metadata names a bot (`CLOUD_BOT_METADATA.botId`)
+ * that already has a live computer: one computer per bot. A `bot` launch
+ * never answers it: it answers the bot's live launch instead.
+ */
+export const CLOUD_BOT_HAS_COMPUTER_CODE = "bot_has_computer";
 export const CLOUD_BOT_HOME_ENV = "ADE_BOT_HOME_ID";
 
 /* ---- A computer moved to the other kind, run by the server ---- */
@@ -4287,6 +4319,21 @@ export type CloudBotShelf = {
   skills: Array<{ name: string; description: string; projectOrigin: string | null; updatedAt: string }>;
   aboutYou: { text: string; revision: string | null; updatedAt: string } | null;
 };
+/**
+ * Where the shelf lives in the account vault (scope `all`, kind `cto_copy`):
+ * `about-you` holds `{ text }` (or the plain text); `skill.<name>` holds
+ * `{ text, description?, projectOrigin? }`. Either may be `gz1:`-packed as the
+ * CTO copy is. A skill name is `CLOUD_BOT_SKILL_NAME_PATTERN`.
+ */
+export const CLOUD_BOT_SHELF_VAULT = {
+  scope: "all",
+  kind: "cto_copy",
+  aboutYouKey: "about-you",
+  skillKeyPrefix: "skill.",
+} as const;
+export const CLOUD_BOT_SKILL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** Skills the shelf read opens at most (each is one vault read). */
+export const CLOUD_BOT_SHELF_MAX_SKILLS = 50;
 
 /**
  * Provider sign-ins carried to ADE Cloud, from the vault's `provider_login`
@@ -4377,10 +4424,13 @@ export type CloudEventWakesRequest = { topics: string[]; filters?: Record<string
 export type CloudEventWakesResult = { topics: string[] };
 /**
  * `facts`: the delivery's normalized facts (`clipRoutineEventFacts`, at most
- * `ROUTINE_EVENT_FACTS_MAX_CHARS` as JSON). Left out (an older relay): every
- * listener wakes, filter or not.
+ * `ROUTINE_EVENT_FACTS_MAX_CHARS` as JSON each). A list when one delivery is
+ * several events (a Linear issue created with labels): a listener wakes when
+ * any of them matches. At most `CLOUD_EVENT_WAKE_MAX_FACTS`. Left out (an
+ * older relay): every listener wakes, filter or not.
  */
-export type CloudEventWakeInternalRequest = { topic: string; facts?: RoutineEventFacts };
+export const CLOUD_EVENT_WAKE_MAX_FACTS = 4;
+export type CloudEventWakeInternalRequest = { topic: string; facts?: RoutineEventFacts | RoutineEventFacts[] };
 /** `subscribed: false`: no computer listens; the relay may skip this topic for a while. */
 export type CloudEventWakeInternalResult = { subscribed: boolean; woken: number };
 

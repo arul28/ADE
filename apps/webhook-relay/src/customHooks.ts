@@ -30,7 +30,7 @@ import {
   text,
   type RelayEnv,
 } from "./shared";
-import { wakeCloudComputersForTopics } from "./cloudEventWakes";
+import { customHookFacts, wakeCloudComputersForTopics } from "./cloudEventWakes";
 
 export const MAX_CUSTOM_HOOK_BODY_BYTES = 1024 * 1024;
 const MAX_CUSTOM_HOOK_REGISTRATION_BYTES = 8 * 1024;
@@ -400,7 +400,10 @@ export async function handleCustomHookDelivery(
       // A forwarded hook's deliveries go to ADE Cloud; its machines aren't woken for them.
       hook.forward_url ? forwardHeld(env, hook) : notifyLinearTopic(env, hookTopic(hook.account_id), { t: "hook_delivery" }),
       // A resting cloud computer of the account holds no socket: the account directory wakes it.
-      hook.forward_url ? Promise.resolve() : wakeCloudComputersForTopics(env, [hookTopic(hook.account_id)]),
+      // Its facts go with it, so only a computer whose routines want this hook's request wakes.
+      hook.forward_url ? Promise.resolve() : wakeCloudComputersForTopics(env, [
+        { topic: hookTopic(hook.account_id), facts: customHookFacts(hook.hook_id, headers, query, body, encoding) },
+      ]),
       pruneExpiredHookEvents(env),
     ]);
   });

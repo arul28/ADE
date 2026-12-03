@@ -1,0 +1,106 @@
+/**
+ * DAEX Scouts (`bot` in code): which bot a cloud computer is home to.
+ *
+ * A computer is a bot's home when its metadata says so:
+ * - a `bot` launch's computer carries `CLOUD_BOT_METADATA.botId` (and the
+ *   bot's project note as `CLOUD_BOT_METADATA.projectOrigin`);
+ * - a CTO home computer made before bots (`ctoCloudHomeService.ts`) carries
+ *   `ade_cto_home: "1"` and its repository's origin
+ *   (`CLOUD_LANE_METADATA.projectOrigin`): it is that project's CTO bot,
+ *   `ctoBotIdFor(ctoBotScopeFor({ origin }))`, the same id every machine
+ *   computes.
+ *
+ * The row keeps it in `bot_id` (migration 0096). One live computer per bot
+ * and account: the reservation's single insert refuses a second
+ * (`liveBotComputerSql`), and the backfill for an older row writes the id only
+ * while no other live computer holds it, in the same statement.
+ */
+
+import { BRAND } from "../../../desktop/src/shared/brand";
+import { ctoBotIdFor, ctoBotScopeFor } from "../../../desktop/src/shared/botRegistry";
+import { isBotId } from "../../../desktop/src/shared/types/bots";
+import { CLOUD_BOT_METADATA, CLOUD_CTO_HOME_METADATA, CLOUD_LANE_METADATA } from "./contract";
+import { PENDING_TIMEOUT_MS, type CloudDb, type ComputerRow } from "./store";
+
+export type CloudBotFacts = {
+  botId: string | null;
+  projectOrigin: string | null;
+  /**
+   * A CTO home computer's legacy metadata named it (no `ade_bot_id`). Its
+   * create keeps working as before when the bot already has a computer: the
+   * row just doesn't record the id (an older desktop makes these).
+   */
+  legacyCto: boolean;
+};
+
+/** 409 `bot_has_computer` (`CLOUD_BOT_HAS_COMPUTER_CODE`): a second computer for one bot. */
+export const BOT_HAS_COMPUTER_MESSAGE = `This ${BRAND.BOT_NOUN} already has its ${BRAND.CLOUD_NAME} computer.`;
+
+const NO_BOT: CloudBotFacts = { botId: null, projectOrigin: null, legacyCto: false };
+
+const clip = (value: string | null | undefined, max = 300): string | null => {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.slice(0, max) : null;
+};
+
+/** The bot `metadata` names, or none. */
+export function botFactsOf(metadata: Record<string, string> | null | undefined): CloudBotFacts {
+  if (!metadata) return NO_BOT;
+  const named = clip(metadata[CLOUD_BOT_METADATA.botId]);
+  if (named && isBotId(named)) {
+    return { botId: named, projectOrigin: clip(metadata[CLOUD_BOT_METADATA.projectOrigin]), legacyCto: false };
+  }
+  if (metadata[CLOUD_CTO_HOME_METADATA] === "1") {
+    const origin = clip(metadata[CLOUD_LANE_METADATA.projectOrigin]);
+    const scope = origin ? ctoBotScopeFor({ origin }) : null;
+    if (scope) return { botId: ctoBotIdFor(scope), projectOrigin: origin, legacyCto: true };
+  }
+  return NO_BOT;
+}
+
+/**
+ * `exists (a live computer of the account home to this bot)`: not deleted,
+ * not a launch's Mac waiting only for its delete, and made or a reservation
+ * still being made (as `accountComputerCountSql` counts). `except` leaves one
+ * computer out (a move's source, a backfill's own row). Binds: user id, bot
+ * id, except (or ""), cutoff (`now - PENDING_TIMEOUT_MS`).
+ */
+export const LIVE_BOT_COMPUTER_SQL = `exists (select 1 from cloud_computers cb where cb.user_id = ? and cb.bot_id = ? and cb.instance_id <> ?
+  and cb.deleted_at is null and cb.mac_delete_after_save_at is null and (cb.instance_id not like 'pending:%' or cb.created_at > ?))`;
+export const liveBotComputerBinds = (userId: string, botId: string, except: string | null, now: number): unknown[] =>
+  [userId, botId, except ?? "", now - PENDING_TIMEOUT_MS];
+
+/**
+ * Records the bot an older computer's metadata names on its row, or null when
+ * nothing would change. One statement: only while the row has no bot yet and
+ * no other live computer of the account is that bot's (a second CTO home an
+ * old desktop made stays a plain computer). Updates `computer` in place
+ * optimistically; the write decides.
+ */
+export function botFactsStatement(
+  env: CloudDb,
+  instanceId: string,
+  computer: Pick<ComputerRow, "user_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>,
+  metadata: Record<string, string> | null | undefined,
+  now: number,
+): D1PreparedStatement | null {
+  if (computer.bot_id) return null;
+  const facts = botFactsOf(metadata);
+  if (!facts.botId) return null;
+  computer.bot_id = facts.botId;
+  computer.bot_project_origin = computer.bot_project_origin ?? facts.projectOrigin;
+  return env.DB.prepare(`
+    update cloud_computers set bot_id = ?, bot_project_origin = coalesce(bot_project_origin, ?)
+    where instance_id = ? and user_id = ? and deleted_at is null and bot_id is null
+      and not ${LIVE_BOT_COMPUTER_SQL}
+  `).bind(facts.botId, facts.projectOrigin, instanceId, computer.user_id, ...liveBotComputerBinds(computer.user_id, facts.botId, instanceId, now));
+}
+
+/** The account's live computer home to `botId`, made (not a reservation), or null. */
+export async function liveBotComputer(env: CloudDb, userId: string, botId: string): Promise<ComputerRow | null> {
+  return await env.DB.prepare(`
+    select * from cloud_computers where user_id = ? and bot_id = ? and deleted_at is null and mac_delete_after_save_at is null
+      and instance_id not like 'pending:%'
+    order by created_at desc limit 1
+  `).bind(userId, botId).first<ComputerRow>();
+}

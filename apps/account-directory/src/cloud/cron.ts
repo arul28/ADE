@@ -11,6 +11,7 @@ import { liveCreditPhonesRead, unsettledPhoneMilliByUser, unsettledPhoneMilliOfR
 import { sendCloudEmail } from "./email";
 import { hoursWarningDue, warnHours } from "./hoursWarnings";
 import { laneFactsStatement } from "./lanesWithoutComputer";
+import { botFactsStatement } from "./botComputers";
 import { markRestedWithBackups } from "./laneBackups";
 import { sweepLeftovers } from "./storageSweeps";
 import type { CloudInstance } from "./contract";
@@ -198,6 +199,9 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
     // The lane it holds, kept on its row so the 30-day rule and a freed lane never depend on a live read.
     const lane = laneFactsStatement(env, computer.instance_id, computer, instance.metadata);
     if (lane) statements.push(lane);
+    // A CTO home made before bots is its project's bot (`botComputers.ts`).
+    const bot = botFactsStatement(env, computer.instance_id, computer, instance.metadata, now);
+    if (bot) statements.push(bot);
     // The provider's disk is the truth. A grow whose answer was lost settles from it, running or not: at once when
     // it shows the new size, or after the settle window (then the room goes back); a grow that landed is billed
     // from today's row. With no grow waiting, a row ahead of a resting computer comes back down.
