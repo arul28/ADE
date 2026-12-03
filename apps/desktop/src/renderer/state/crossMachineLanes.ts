@@ -100,7 +100,7 @@ import { subscribeAdeCloudAccess } from "./cloudAccess";
 import { claimSessionsLiveFirst, machineIsCloudResting, rowShowsConnected } from "./cloudRestingRows";
 import { sessionTurnLive } from "../../shared/sessionStatusPresentation";
 import { useStableBinding } from "./laneMachineRouting";
-import { useAccountProjectList, useThisMachineKey } from "./useRepositoryCopies";
+import { useAccountProjectList, useThisMachineKey } from "./accountProjectListStore";
 import { cloudConnectionMachineKey, isCloudConnectionTarget, isSavedChatsMachineId } from "./cloudSavedChats";
 import { isAdeCloudBinding } from "../../shared/adeCloud/binding";
 import { cloudMachineResting } from "../../shared/adeCloud";

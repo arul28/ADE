@@ -20,7 +20,7 @@ import { rootAppStoreApi } from "./appStore";
 import { adeCloudLaneComputerForMachine, adeCloudLaneComputersNow, cloudLaneIndexFresh } from "./adeCloudLaneIndex";
 import { sameMachineKey } from "../../shared/machineAddress";
 import { readWebAccountMachineKeys } from "./webAccountMachineKeys";
-import { sameRepositoryNow } from "./useRepositoryCopies";
+import { sameRepositoryNow } from "./accountProjectListStore";
 import { projectPinOnMachine } from "../lib/machineConnect";
 import { MachineConnectError } from "../../shared/machineAddress";
 import { adeCloudEnabled } from "./cloudAccess";
