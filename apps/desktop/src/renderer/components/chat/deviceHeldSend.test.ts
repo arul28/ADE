@@ -53,6 +53,7 @@ describe("prepareDeviceHeldForSend", () => {
       ],
       stagedHeldPaths: [first, second],
       commentsHandedOver: false,
+      pin: PIN,
     });
     // Each file went to the chat's machine once, by its pin; the retry copied only the one that failed.
     expect(saveTempAttachment.mock.calls).toEqual([

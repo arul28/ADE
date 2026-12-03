@@ -71,7 +71,9 @@ function rememberCopyForSend(key: string, copy: Promise<string>): void {
  * and each file and comment that did not go stays here. `stagedHeldPaths`
  * are the stand-in paths of the files copied (empty when none was held), for
  * `releaseSentHeldAttachments`. `commentsHandedOver` says the store's
- * comments changed, so the send reads them again.
+ * comments changed, so the send reads them again. `pin` is where those writes
+ * landed (the send's pin when nothing was written): the message must go there
+ * too. A resting chat's pin can stop naming its computer once that is awake.
  */
 export async function prepareDeviceHeldForSend(args: {
   api: AgentChatApi;
@@ -86,15 +88,27 @@ export async function prepareDeviceHeldForSend(args: {
   machineRests: boolean;
   /** The chat's machine as the pane names it, for the sentence a failure shows. */
   machineName?: string | null;
-}): Promise<{ attachments: AgentChatFileRef[]; stagedHeldPaths: string[]; commentsHandedOver: boolean }> {
+}): Promise<{
+  attachments: AgentChatFileRef[];
+  stagedHeldPaths: string[];
+  commentsHandedOver: boolean;
+  pin: OpenProjectBinding | null;
+}> {
   const { api, sessionId, pin } = args;
   // Only an ADE Cloud computer is reached another way (its machine key, a
   // wake when it refused because it just slept, the sentence for a deleted
   // one). A chat on any other machine gets what was kept here straight
   // through its own pin: nothing may send it elsewhere.
   const reach = sessionId && (args.machineRests || isCloudPin(pin)) ? chatSendReach(api) : null;
-  const onSendMachine = <T>(write: (pin: OpenProjectBinding) => Promise<T>): Promise<T> =>
-    withChatPin(pin, (chatPin) => (reach && sessionId ? reach(sessionId, chatPin, write) : write(chatPin)));
+  let landedPin = pin;
+  const onSendMachine = <T>(write: (pin: OpenProjectBinding) => Promise<T>): Promise<T> => {
+    const writeThere = async (callPin: OpenProjectBinding): Promise<T> => {
+      const result = await write(callPin);
+      landedPin = callPin;
+      return result;
+    };
+    return withChatPin(pin, (chatPin) => (reach && sessionId ? reach(sessionId, chatPin, writeThere) : writeThere(chatPin)));
+  };
 
   let attachments = args.attachments;
   let stagedHeldPaths: string[] = [];
@@ -160,5 +174,5 @@ export async function prepareDeviceHeldForSend(args: {
       throw notReached("comments", args.machineName, error);
     }
   }
-  return { attachments, stagedHeldPaths, commentsHandedOver };
+  return { attachments, stagedHeldPaths, commentsHandedOver, pin: landedPin };
 }

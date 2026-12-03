@@ -3290,6 +3290,62 @@ describe("AgentChatPane submit recovery", () => {
     }), expect.anything());
   });
 
+  it.each(["wakes", "fails to wake"] as const)("a send that waits for its cloud computer stays in its chat when another chat opens: the computer %s", async (outcome) => {
+    // The calls before the message wait for the wake, and the person opens a chat on this computer.
+    const cloud: OpenProjectBinding = {
+      kind: "remote", key: "remote:cloud:project-1", targetId: "cloud", runtimeName: "DAEX Cloud",
+      projectId: "project-1", rootPath: "/home/node/project", displayName: "project",
+    };
+    const onCloud = buildSession("session-cloud", { sessionProfile: "light" });
+    const here = buildSession("session-here");
+    const { send, updateSession } = installAdeMocks({ sessions: [onCloud, here] });
+    let settleWake: () => void = () => {};
+    updateSession.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settleWake = () => (outcome === "wakes" ? resolve(onCloud as never) : reject(new Error("The computer did not start.")));
+    }));
+    const paneFor = (session: AgentChatSessionSummary, runtimePin: OpenProjectBinding) => (
+      <MemoryRouter>
+        <AgentChatPane
+          laneId={session.laneId}
+          lockSessionId={session.sessionId}
+          hideSessionTabs
+          initialSessionSummary={session}
+          onSessionCreated={vi.fn()}
+          runtimePin={runtimePin}
+        />
+      </MemoryRouter>
+    );
+    const view = render(paneFor(onCloud, cloud));
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Apply my notes." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(updateSession).toHaveBeenCalledTimes(1));
+
+    view.rerender(paneFor(here, LOCAL_PROJECT_BINDING));
+    // The open chat is free to send while the other one waits.
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(""));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Meanwhile here." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "session-here", text: "Meanwhile here." }),
+      LOCAL_PROJECT_BINDING,
+    ));
+
+    await act(async () => { settleWake(); });
+    if (outcome === "wakes") {
+      await waitFor(() => expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "session-cloud", text: "Apply my notes." }),
+        cloud,
+      ));
+      return;
+    }
+    // Its failure is not the open chat's, and its words wait in its own box.
+    expect(screen.queryByText(/did not start/)).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    view.rerender(paneFor(onCloud, cloud));
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Apply my notes."));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("creates a sibling handoff chat and opens the returned work tab", async () => {
     const session = buildSession("session-1", { status: "idle" });
     const onSessionCreated = vi.fn().mockResolvedValue(undefined);
