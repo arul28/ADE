@@ -682,8 +682,8 @@ final class DriverRuntime: NSObject {
         let height = request.int("height") ?? 1440
         let scale = request.int("scale") ?? 2
         // DAEX Cloud Mac: the lane uses the Mac's own screen, the one its live
-        // viewer streams. The request decides; the environment is the fallback.
-        let usePrimaryDisplay = request.bool("usePrimaryDisplay") ?? VirtualDisplayHost.primaryDisplayRequested()
+        // viewer streams. The service sends it with each `display.create`.
+        let usePrimaryDisplay = request.bool("usePrimaryDisplay") ?? false
         let created = displays.create(
             laneId: laneId,
             name: name,

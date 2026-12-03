@@ -18055,9 +18055,13 @@ describe("daex cloud list and cloud status output", () => {
     expect(text.includes("sleep pending")).toBe(pending);
   });
 
-  it("cloud list shows a computer's credit spend when the brain sends one", () => {
-    const text = formatOutput({ machines: [box({ sleep: { state: "auto" }, usedCredits: 42.9 })], runningCount: 1 }, textOpts(), "cloud-list");
-    expect(text).toContain("42 credits used");
+  it.each([
+    ["before Pricing v3", null, 900, "0.9 credits used"],
+    ["under Pricing v3", { creditScale: 10 }, 42_950, "429 credits used"],
+  ])("cloud list shows a computer's credit spend %s", (_label, pricing, usedMilli, shown) => {
+    const account = pricing ? { pricing } : undefined;
+    const text = formatOutput({ machines: [box({ sleep: { state: "auto" }, usedMilli })], runningCount: 1, ...(account ? { account } : {}) }, textOpts(), "cloud-list");
+    expect(text).toContain(shown);
   });
 
   it("cloud status --json adds the credits --text prints and keeps every raw field", () => {
@@ -18077,7 +18081,7 @@ describe("daex cloud list and cloud status output", () => {
       scale: 10,
       included: 20000,
       left: 17113,
-      used: 2887,
+      used: 2886,
       iphoneRatePerMinute: 5,
       macRatePerMinute: 5,
       sizes: [{ id: "small", ratePerHour: 0 }, { id: "large", ratePerHour: 25 }],
@@ -18086,8 +18090,13 @@ describe("daex cloud list and cloud status output", () => {
     expect(formatOutput(status, textOpts(), "cloud-status")).toContain("17,113 of 20,000 left");
   });
 
-  it("cloud status --json from a brain before Pricing v3 keeps credits at scale 1", () => {
-    const parsed = JSON.parse(formatOutput({ hours: { included: 100, used: 0.35, left: 99.65 }, credits: { iphonePerMinute: 0.5 } }, jsonOpts(), "cloud-status"));
-    expect(parsed.credits).toMatchObject({ scale: 1, included: 100, left: 99.6, used: 0.4, iphoneRatePerMinute: 0.5 });
+  it.each([
+    ["a brain before Pricing v3 keeps credits at scale 1", undefined, { included: 100, used: 0.35, left: 99.65 }, { scale: 1, included: 100, left: 99.6, used: 0.3 }],
+    // The server holds `left` at 0 once extra or earned credits carry use past the plan's; `used` keeps counting.
+    ["use past the plan's credits counts every credit used", undefined, { included: 100, used: 125, left: 0 }, { scale: 1, included: 100, left: 0, used: 125 }],
+    ["use past the plan's credits under Pricing v3", { creditScale: 10 }, { included: 100, used: 125, left: 0 }, { scale: 10, included: 1000, left: 0, used: 1250 }],
+  ])("cloud status --json: %s", (_label, pricing, hours, credits) => {
+    const parsed = JSON.parse(formatOutput({ hours, credits: { iphonePerMinute: 0.5 }, ...(pricing ? { pricing } : {}) }, jsonOpts(), "cloud-status"));
+    expect(parsed.credits).toMatchObject(credits);
   });
 });

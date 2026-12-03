@@ -198,7 +198,7 @@ export function CloudAgentLimitsCard() {
               </div>
               {/* Off by default (every preset): a Mac start shows the person its card. Within the day's count above. */}
               <div className="adecd-limit-row">
-                <div><b>May they start a Mac?</b><small>Cloud Macs use 4–5 credits a minute</small></div>
+                <div><b>May they start a Mac?</b><small>Cloud Macs use more credits than other computers</small></div>
                 <IntegrationChoice
                   label="When nobody is watching, may agents start a Mac?"
                   value={limits ? (limits.allowMacStart === true ? "yes" : "no") : null}

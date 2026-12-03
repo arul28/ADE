@@ -100,6 +100,7 @@ export function macStateOfSession(session: MacSession | null): { state: CloudMac
  * (`CLOUD_MAC_START_FAILED_SENTENCES` has no such key), and a start that gets
  * its session clears it.
  */
+// Kept in `mac_start_failed`, not a column of its own: `cloud_computers` is at D1's 100-column cap (#2903).
 export const MAC_DRIVE_SAVING_MARK = "drive_saving";
 /** The expected end is kept to this step, so a session read each tick rewrites the row only when it moves. */
 const DRIVE_SAVING_STEP_MS = 30_000;

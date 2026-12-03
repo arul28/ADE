@@ -65,7 +65,7 @@ import { createCloudMachine, type CloudMachineCreatorDeps } from "./cloudMachine
 import { openCloudApprovalWindow } from "./cloudApprovalWindow";
 import { createCloudMachines } from "./cloudMachines";
 import { registerCloudLaneBackupIpc } from "./cloudLaneBackupIpc";
-import { CloudProviderError, type CloudProvider } from "./cloudProvider";
+import type { CloudProvider } from "./cloudProvider";
 import { setCloudAsleepCheck, setCloudRestChanged, setCloudUpdateBlocker, setCloudWakeForUse } from "./cloudWakeHook";
 import { startCloudSleepWatch } from "./cloudSleepWatch";
 import { setCloudDesktopActions } from "./cloudDesktopActions";
@@ -866,14 +866,7 @@ export function registerCloudIpc(args: {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudMacView)) throw new Error(`${BRAND.NAME} can't show that from here.`);
     const instanceId = typeof arg?.instanceId === "string" ? arg.instanceId.trim() : "";
     if (!isCloudInstanceId(instanceId)) throw new Error(`${BRAND.NAME} doesn't know that computer.`);
-    // A provider without the call (another computer provider) has no NoMac screen either.
-    if (!(await requireCloudProvider(credentials)).macView) return null;
-    try {
-      return await machines.macView(instanceId, { control: arg?.control === true });
-    } catch (error) {
-      if (error instanceof CloudProviderError && error.status === 404) return null;
-      throw error;
-    }
+    return await machines.macView(instanceId, { control: arg?.control === true });
   });
 
   /**

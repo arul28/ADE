@@ -9,7 +9,7 @@ import {
   type CloudInstance,
   type CloudLaneWork,
 } from "./contract";
-import { liveMilli, type CloudEnv, type ComputerRow } from "./store";
+import { listShownComputers, liveMilli, reportCloudFailure, withBotLinks, type CloudEnv, type ComputerRow } from "./store";
 import { backupProblemsOf } from "./laneBackups";
 import { ignoredFilesOf } from "./idleCleanup";
 
@@ -179,33 +179,46 @@ export async function recentUsedMilli(env: CloudEnv, userId: string, now: number
 }
 
 /**
- * What each of the account's computers used this billing period, in milli,
- * settled (the meter's day rows plus the daily reconcile's correction): one
- * grouped read for the whole account, deleted computers included. Day rows are
- * whole UTC days, so the day the period began counts whole.
+ * The computers the person sees (as `listShownComputers`), with what each used
+ * this billing period, in milli, settled (the meter's day rows plus the daily
+ * reconcile's correction). Both come from one batch, so from one state: a stop
+ * saved between two reads would count its stretch twice, as open and as
+ * settled, or not at all. Day rows are whole UTC days, so the day the period
+ * began counts whole. `settled` is null when the batch fails; the rows are then
+ * read alone, so the list still answers.
  */
-export async function periodUsedMilliByComputer(env: Pick<CloudEnv, "DB">, userId: string): Promise<Map<string, number>> {
-  const rows = (await env.DB.prepare(`
-    select d.instance_id, coalesce(sum(d.metered_milli + coalesce(d.corrected_milli, 0)), 0) as used
-    from cloud_computer_days d join cloud_accounts a on a.user_id = d.user_id
-    where d.user_id = ? and d.day >= strftime('%Y-%m-%d', a.period_start / 1000, 'unixepoch')
-    group by d.instance_id
-  `).bind(userId).all<{ instance_id: string; used: number }>()).results ?? [];
-  return new Map(rows.map((row) => [row.instance_id, Math.max(0, Math.round(row.used))]));
+export async function listShownComputersWithSpend(env: CloudEnv, userId: string): Promise<{ rows: ComputerRow[]; settled: Map<string, number> | null }> {
+  let computers: D1Result | undefined;
+  let days: D1Result | undefined;
+  try {
+    [computers, days] = await env.DB.batch([
+      env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null and mac_delete_after_save_at is null").bind(userId),
+      env.DB.prepare(`
+        select d.instance_id, coalesce(sum(d.metered_milli + coalesce(d.corrected_milli, 0)), 0) as used
+        from cloud_computer_days d join cloud_accounts a on a.user_id = d.user_id
+        where d.user_id = ? and d.day >= strftime('%Y-%m-%d', a.period_start / 1000, 'unixepoch')
+        group by d.instance_id
+      `).bind(userId),
+    ]);
+  } catch (error) {
+    reportCloudFailure("cloud.instance_spend_read_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+    return { rows: await listShownComputers(env, userId), settled: null };
+  }
+  const used = (days?.results ?? []) as Array<{ instance_id: string; used: number }>;
+  return {
+    rows: await withBotLinks(env, (computers?.results ?? []) as ComputerRow[]),
+    settled: new Map(used.map((row) => [row.instance_id, Math.max(0, Math.round(row.used))])),
+  };
 }
 
 /**
- * A computer's spend this period for the list (`CloudInstance.usedMilli`,
- * `usedCredits`): its settled days plus its open stretch so far. `creditScale`
- * is what the reading app shows (10 under Pricing v3, else 1), so `usedCredits`
- * reads as the account's other credit numbers do, to one decimal.
+ * A computer's spend this period for the list (`CloudInstance.usedMilli`): its
+ * settled days plus its open stretch so far. Each app words it in its own credits.
  */
 export function computerSpendFacts(
   computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider"> | null | undefined,
   settledMilli: number | undefined,
   now: number,
-  creditScale: number,
-): { usedMilli: number; usedCredits: number } {
-  const usedMilli = Math.max(0, Math.round((settledMilli ?? 0) + (computer ? Math.max(0, liveMilli(computer, now)) : 0)));
-  return { usedMilli, usedCredits: Math.round((usedMilli * creditScale) / 100) / 10 };
+): { usedMilli: number } {
+  return { usedMilli: Math.max(0, Math.round((settledMilli ?? 0) + (computer ? Math.max(0, liveMilli(computer, now)) : 0))) };
 }

@@ -59,7 +59,6 @@ export {
 } from "../../../account-directory/src/cloud/contract";
 /** A running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`); a server-made link for this account alone. */
 export type { CloudMacViewLink, CloudMacViewRequest } from "../../../account-directory/src/cloud/contract";
-export { CLOUD_MAC_DRIVE_SAVING_SENTENCE, cloudInstanceMacViewPath, cloudMacDriveSavingSentence } from "../../../account-directory/src/cloud/contract";
 export type { CloudEarnedHours, CloudFreePlan, CloudFreePlanGithub, CloudFreePlanGithubState, CloudFreePlanState, CloudFreeUnlockResult, CloudInviteRedeemResult, CloudInviteRefusalReason, CloudReferralSummary, CloudSustainedCpuReport };
 /** Sponsored cards on Free-plan ADE Cloud chats (`gravity.ts`): the account server decides every one. */
 export type {
@@ -629,12 +628,10 @@ export type CloudMachine = {
   /** What the server refuses on it (`CloudInstance.unsupported`): hide those controls. */
   unsupported?: CloudComputerAction[];
   /**
-   * What it used this billing period (`CloudInstance.usedMilli`/`usedCredits`):
-   * milli in the server's units, and credits as this app shows them (Pricing
-   * v3's scale where it applies), to one decimal. Absent from an older server.
+   * What it used this billing period (`CloudInstance.usedMilli`), in the
+   * server's units; worded with `CloudUnitWords.milli`. Absent from an older server.
    */
   usedMilli?: number | null;
-  usedCredits?: number | null;
 };
 
 /**

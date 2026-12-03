@@ -50,6 +50,8 @@ const STATUS_POLL_MS = 3_000;
 const STATUS_POLL_MAX_MS = 15_000;
 /** Wait before re-subscribing after the host ended a subscription. */
 const RESUBSCRIBE_DELAY_MS = 1_500;
+/** Lanes whose newest picture is kept; the one used longest ago goes first. */
+const LATEST_FRAME_LANES = 8;
 
 const WATCH_ONLY_MESSAGE = "App Control runs on the desktop. From here you can only watch it.";
 
@@ -165,8 +167,17 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
    * The newest frame each lane's subscription delivered, kept after it ends. A
    * view that mounts again paints this at once through `getLatestFrame`,
    * before the new subscription's replay arrives. Cleared when the session changes.
+   * Ordered by last use, at most `LATEST_FRAME_LANES`.
    */
   const latestFrames = new Map<string, AppControlScreencastFrame>();
+
+  const keepLatestFrame = (laneId: string, frame: AppControlScreencastFrame): void => {
+    latestFrames.delete(laneId);
+    latestFrames.set(laneId, frame);
+    if (latestFrames.size <= LATEST_FRAME_LANES) return;
+    const [oldest] = latestFrames.keys();
+    if (oldest !== undefined) latestFrames.delete(oldest);
+  };
 
   const readStatus = async (
     laneId: string | null,
@@ -300,7 +311,10 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
     const laneId = stringArg(args, "laneId");
     if (!laneId) return null;
     const cached = latestFrames.get(laneId);
-    if (cached) return cached;
+    if (cached) {
+      keepLatestFrame(laneId, cached);
+      return cached;
+    }
     // Subscribed but no picture yet (a still app): a fresh subscription makes
     // the host replay its newest frame or capture one.
     const current = subscriptions.get(laneId);
@@ -347,7 +361,7 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
     if (!current || frame.subscriptionId !== current.id) return;
     const { subscriptionId: _subscriptionId, seq: _seq, laneId, ...screencastFrame } = frame;
     const next = { ...screencastFrame, laneId } as AppControlScreencastFrame;
-    latestFrames.set(laneId, next);
+    keepLatestFrame(laneId, next);
     emit({ type: "frame", laneId, frame: next } as AppControlEventPayload);
   };
 

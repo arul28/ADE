@@ -297,8 +297,6 @@ export type MacDesktopServiceDeps = {
 
 type DriverDisplayReply = MacDesktopDisplay & { displayId?: number | null };
 
-/** A CoreGraphics display id, or null when the driver reports none. */
-
 /**
  * The driver's `mode`, in the shared type's spelling. A DAEX Cloud Mac lane
  * reports `primary-display`: a real display the lane has to itself (the VM is
@@ -312,6 +310,7 @@ function readDriverDisplayMode(mode: unknown): MacDesktopDisplayMode | undefined
   return mode as MacDesktopDisplayMode;
 }
 
+/** A CoreGraphics display id, or null when the driver reports none. */
 function asNullableDisplayId(raw: unknown): number | null {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw === 0) return null;
   return Math.floor(raw);
@@ -1059,14 +1058,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     // The Windows adapter builds its client with the host-mode launch args;
     // for the Mac adapter this stays the test seam (or null → Mac default).
     createDriverClient: seatAdapter.createDriverClient ?? deps.createDriverClient,
-    driverEnv: handoffPath || (seatSupported && isCloudMacSeat)
-      ? {
-          ...(handoffPath ? { ADE_DESKTOP_DRIVER_HANDOFF_PATH: handoffPath } : {}),
-          // DAEX Cloud Mac: the fallback for a `display.create` that leaves
-          // out `usePrimaryDisplay` (see `createArgs`).
-          ...(seatSupported && isCloudMacSeat ? { ADE_DESKTOP_USE_PRIMARY_DISPLAY: "1" } : {}),
-        }
-      : null,
+    driverEnv: handoffPath ? { ADE_DESKTOP_DRIVER_HANDOFF_PATH: handoffPath } : null,
     assertSupported,
     serviceError: (code, message) => new MacDesktopError(code, message),
     permissionError: (which) => new MacDesktopError(
@@ -1223,7 +1215,10 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     }
     if (existing) {
       const wanted = requested ? MAC_DESKTOP_RESOLUTION_PRESETS[requested] : null;
+      // A DAEX Cloud Mac's screen is its primary display, whose size this can't
+      // change: a new one would close the lane's apps and come back as it was.
       const sameSize = !wanted
+        || isCloudMacSeat
         || (existing.width === wanted.width && existing.height === wanted.height);
       if (sameSize) {
         ownership.touchDisplay(laneId);

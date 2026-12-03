@@ -1,9 +1,10 @@
 import type { WebContents } from "electron";
 import {
   APP_CONTROL_FRAME_ALL_LANES,
+  remoteAppControlFrameHoldKey,
   type AppControlFrameDemand,
+  type RemoteAppControlFrameHold,
 } from "../../../shared/appControlFrameDemand";
-import type { RemoteAppControlFrameHold } from "../remoteRuntime/remoteAppControlFrames";
 
 /**
  * Which lanes' App Control screencast frames each window is showing.
@@ -24,14 +25,16 @@ const cleanupRegistered = new Set<number>();
 let onChange: (() => void) | null = null;
 const holdsListeners = new Set<() => void>();
 
+/** One listener that throws must not stop the others, nor the window's own call. */
 const notifyChanged = (): void => {
-  try {
-    onChange?.();
-  } catch {}
-  for (const listener of [...holdsListeners]) {
+  for (const listener of [onChange, ...holdsListeners]) {
     try {
-      listener();
-    } catch {}
+      listener?.();
+    } catch (error) {
+      console.warn("app_control.frame_holds_listener_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 };
 
@@ -40,7 +43,7 @@ export function heldRemoteAppControlFrames(): Array<RemoteAppControlFrameHold & 
   const byKey = new Map<string, RemoteAppControlFrameHold & { receiverIds: number[] }>();
   for (const [webContentsId, holds] of remoteHoldsByWebContentsId) {
     for (const hold of holds) {
-      const key = `${hold.bindingKey}\u0000${hold.targetId}\u0000${hold.projectId}\u0000${hold.laneId}`;
+      const key = remoteAppControlFrameHoldKey(hold);
       const existing = byKey.get(key);
       if (existing) existing.receiverIds.push(webContentsId);
       else byKey.set(key, { ...hold, receiverIds: [webContentsId] });
@@ -65,14 +68,16 @@ export function normalizeRemoteAppControlFrameHolds(value: unknown): RemoteAppCo
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const read = (key: string): string => (typeof record[key] === "string" ? (record[key] as string).trim() : "");
-    const hold = {
+    const projectRootPath = read("projectRootPath");
+    const hold: RemoteAppControlFrameHold = {
       bindingKey: read("bindingKey"),
       targetId: read("targetId"),
       projectId: read("projectId"),
+      ...(projectRootPath ? { projectRootPath } : {}),
       laneId: read("laneId"),
     };
     if (!hold.bindingKey || !hold.targetId || !hold.projectId || !hold.laneId) continue;
-    holds.set(`${hold.bindingKey}\u0000${hold.laneId}`, hold);
+    holds.set(remoteAppControlFrameHoldKey(hold), hold);
     if (holds.size >= 32) break;
   }
   return [...holds.values()];

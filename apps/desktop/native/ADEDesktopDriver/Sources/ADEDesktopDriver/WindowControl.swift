@@ -358,13 +358,14 @@ final class WindowControl {
             // lookups below for another app's palettes.
             if layer != 0, laneId == nil, windowIds == nil, !lanePids.contains(ownerPid) { continue }
             let ownedBy = ownership.owner(ofWindow: Int(windowId))
-            // A lane's list is what is ON its display, owned or not: a window
-            // the user dragged there by hand is an app on that desktop too,
-            // and the Apps list read "No apps" while Finder sat in the picture.
+            // A lane's list is what it holds and what is ON its display that no
+            // other lane holds: a window the user dragged there by hand is an
+            // app on that desktop too, and the Apps list read "No apps" while
+            // Finder sat in the picture.
             // Ownership still decides what the driver may move or release.
             let boundsDict = entry[kCGWindowBounds as String] as? [String: Any]
             let frame = boundsDict.flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } ?? .zero
-            let needsDisplay = laneId != nil && ownedBy != laneId
+            let needsDisplay = laneId != nil && ownedBy == nil
             guard scope.admits(
                 windowId: windowId,
                 ownerPid: ownerPid,

@@ -1,12 +1,18 @@
 import SwiftUI
 import UIKit
-import WebKit
 
 // The Mac Desktop viewer's pure rules (host error copy, the phone's
 // orientation during Control) and its fixture seam. The view is
 // `MacDesktopViewer.swift`.
 
 // MARK: - Pure helpers
+
+/// Desktop's `isMacMainDisplay`: the main screen is the one at (0, 0), and the
+/// only one NoMac's viewer shows. False when an older host sends no origin.
+func macDesktopIsMainDisplay(_ display: WorkToolsMacDesktopDisplay?) -> Bool {
+  guard let origin = display?.origin else { return false }
+  return origin.x == 0 && origin.y == 0
+}
 
 /// Turns host errors into phone copy. Mac Desktop driver errors cross the
 /// runtime boundary as `CODE: message`, while sync commands can also carry the
@@ -331,184 +337,3 @@ struct MacDesktopPreviewPicture: View {
   }
 }
 #endif
-
-// MARK: - The DAEX Cloud Mac's screen (NoMac's viewer)
-
-/// A DAEX Cloud Mac's screen as NoMac's own viewer page (`POST /cloud/instances/:id/mac-view`,
-/// an account call: no computer is asked and nothing wakes). Watch only until the person
-/// takes over; a link is asked for again a minute before it ends. An older account server
-/// (404) falls back to the viewer's own video, and a Mac this app can't name never leaves it.
-@MainActor
-final class CloudMacScreenModel: ObservableObject {
-  enum Phase: Equatable {
-    /// Not a Cloud Mac with a screen: the viewer's own video.
-    case off
-    case loading
-    case ready
-    case error(String)
-    /// The account server can't sign a link: the viewer's own video.
-    case fallback
-  }
-
-  @Published private(set) var phase: Phase = .off
-  @Published private(set) var link: CloudMacViewLink?
-  @Published private(set) var wantsControl = false
-
-  private var instanceId: String?
-  private var client: (() async -> CloudServerClient?)?
-  private var task: Task<Void, Never>?
-
-  /// NoMac's viewer is the picture (or its link is on its way): the viewer's own video stays off.
-  var inUse: Bool { phase != .off && phase != .fallback }
-  /// A switch between watching and controlling is on its way; the old view stays meanwhile.
-  var switching: Bool { phase == .ready && link != nil && link?.control != wantsControl }
-
-  /// Follows the Mac on screen. Nil (not a Cloud Mac, or its screen is off) stops asking.
-  func show(instanceId next: String?, client: @escaping () async -> CloudServerClient?) {
-    guard next != instanceId else { return }
-    task?.cancel()
-    task = nil
-    instanceId = next
-    self.client = client
-    wantsControl = false
-    link = nil
-    guard next != nil else {
-      phase = .off
-      return
-    }
-    phase = .loading
-    fetch()
-  }
-
-  func setControl(_ on: Bool) {
-    guard inUse, wantsControl != on else { return }
-    wantsControl = on
-    fetch()
-  }
-
-  func retry() {
-    guard instanceId != nil else { return }
-    phase = .loading
-    fetch()
-  }
-
-  func stop() {
-    task?.cancel()
-    task = nil
-    instanceId = nil
-    link = nil
-    wantsControl = false
-    phase = .off
-  }
-
-  private func fetch() {
-    task?.cancel()
-    guard let instanceId, let client else { return }
-    let control = wantsControl
-    task = Task { await self.run(instanceId: instanceId, control: control, client: client) }
-  }
-
-  private func run(instanceId: String, control: Bool, client clientOf: () async -> CloudServerClient?) async {
-    while !Task.isCancelled {
-      guard let client = await clientOf() else {
-        fail("Sign in to \(Brand.name) again, then try again.")
-        return
-      }
-      do {
-        let answer = try await client.macView(instanceId: instanceId, control: control)
-        guard !Task.isCancelled else { return }
-        guard let answer else {
-          link = nil
-          phase = .fallback
-          return
-        }
-        guard let url = URL(string: answer.url), cloudMacViewURLAllowed(url) else {
-          fail("The Mac's screen link didn't look right, so it wasn't opened. Try again.")
-          return
-        }
-        link = answer
-        phase = .ready
-        try? await Task.sleep(for: .seconds(cloudMacViewRefreshSeconds(expiresAt: answer.expiresAt, now: Date())))
-      } catch {
-        guard !Task.isCancelled else { return }
-        // A refresh that failed while the shown link still works (and is the kind asked for): keep it, try again soon.
-        if let link, link.control == control, link.expiresAt / 1000 - Date().timeIntervalSince1970 > 15 {
-          try? await Task.sleep(for: .seconds(15))
-          continue
-        }
-        fail(cloudServerFailureMessage(error))
-        return
-      }
-    }
-  }
-
-  private func fail(_ message: String) {
-    link = nil
-    phase = .error(message)
-  }
-}
-
-/// Seconds until the next link: a minute before this one ends, never sooner than 15 s.
-func cloudMacViewRefreshSeconds(expiresAt: Double, now: Date) -> Double {
-  max(15, expiresAt / 1000 - now.timeIntervalSince1970 - 60)
-}
-
-/// NoMac's Mac viewer in a web view that can go nowhere else: no new windows,
-/// no link previews, no page but NoMac's.
-struct CloudMacScreenWebView: UIViewRepresentable {
-  let url: URL
-  /// Controlling: touches reach the page. Watching: the page takes none.
-  let interactive: Bool
-
-  func makeCoordinator() -> Coordinator { Coordinator() }
-
-  func makeUIView(context: Context) -> WKWebView {
-    let webView = WorkSandboxedWebView.make(
-      frame: .zero,
-      configuration: WorkSandboxedWebView.configuration(),
-      navigationDelegate: context.coordinator
-    )
-    webView.isOpaque = false
-    webView.backgroundColor = .black
-    webView.isUserInteractionEnabled = interactive
-    context.coordinator.loadedURL = url
-    webView.load(URLRequest(url: url))
-    return webView
-  }
-
-  func updateUIView(_ webView: WKWebView, context: Context) {
-    webView.isUserInteractionEnabled = interactive
-    guard context.coordinator.loadedURL != url else { return }
-    context.coordinator.loadedURL = url
-    webView.load(URLRequest(url: url))
-  }
-
-  static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-    webView.stopLoading()
-    webView.navigationDelegate = nil
-    webView.uiDelegate = nil
-  }
-
-  @MainActor
-  final class Coordinator: NSObject, WKNavigationDelegate {
-    var loadedURL: URL?
-
-    func webView(
-      _ webView: WKWebView,
-      decidePolicyFor navigationAction: WKNavigationAction,
-      decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
-    ) {
-      // A frame of the page's own is not the viewer navigating.
-      if navigationAction.targetFrame?.isMainFrame == false {
-        decisionHandler(.allow)
-        return
-      }
-      // The link itself was checked (`cloudMacViewURLAllowed`); the page may move within NoMac's own site, never off it.
-      guard let url = navigationAction.request.url, url.scheme?.lowercased() == "https", url.host?.lowercased() == "nomac.app" else {
-        decisionHandler(.cancel)
-        return
-      }
-      decisionHandler(.allow)
-    }
-  }
-}

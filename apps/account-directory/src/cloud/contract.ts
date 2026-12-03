@@ -515,13 +515,10 @@ export type CloudInstance = {
   /**
    * What it used this billing period (`GET /cloud/instances` only): its
    * settled days (whole UTC days from the period's first) plus its open
-   * stretch so far. `usedMilli` in the server's units (1,000 = one
-   * Medium-hour); `usedCredits` as the reading app shows credits (x
-   * `creditScale` under Pricing v3 for an app that sends `X-ADE-Pricing: 3`,
-   * else milli / 1000), to one decimal. Absent from an older server.
+   * stretch so far, in the server's units (1,000 = one Medium-hour); each
+   * app words it in its own credits. Absent from an older server.
    */
   usedMilli?: number;
-  usedCredits?: number;
   /**
    * The idle cleanup's save holds it now: its own short wake makes `status`
    * read running, so a client that wants to use it calls `/start` anyway
@@ -673,13 +670,6 @@ export type CloudMacState = {
   /** True when the last start ended without a Mac (none came free in time, or the provider refused): `message` says why. */
   startFailed?: boolean;
   /**
-   * While `queued` or `starting`: the Mac waits for its drive's last save to
-   * finish (`message` says "Finishing saving your Mac's drive…"), with the
-   * seconds the provider expects it to take when it said (0 once that passed).
-   * Absent otherwise and from an older server.
-   */
-  driveSaving?: { secondsLeft: number | null };
-  /**
    * Why, for the action a client offers: `queue_expired` and `unavailable`
    * (send again or Start), `drive_lost` (the drive is gone: the lane's saved
    * work is in Lanes without a computer, and the computer can only be
@@ -712,7 +702,7 @@ export const CLOUD_MAC_STATE_SENTENCES: Readonly<Record<CloudMacStateName, strin
   stopped: `The Mac is stopped and its drive is kept. The next message starts it again ${CLOUD_MAC_START_WORDS}.`,
 };
 
-/** A start that waits for the drive's last save (`CloudMacState.driveSaving`), in `CloudMacState.message`. */
+/** A `queued` or `starting` Mac that waits for its drive's last save, in `CloudMacState.message`. */
 export const CLOUD_MAC_DRIVE_SAVING_SENTENCE = "Finishing saving your Mac's drive…";
 
 /** `CLOUD_MAC_DRIVE_SAVING_SENTENCE`, with the time left when the provider said: "Finishing saving your Mac's drive… About 2 minutes left." */

@@ -149,7 +149,11 @@ import type {
 } from "../shared/cloudKeptLaneRestore";
 import type { CloudLaneLaunchCallRequest, CloudLaneLaunchCallResult, CloudLaneLaunchMethod } from "../shared/cloudLaneLaunch";
 import { normalizeGitRemoteIdentity } from "../shared/crossMachineHandoff";
-import { APP_CONTROL_FRAME_ALL_LANES } from "../shared/appControlFrameDemand";
+import {
+  APP_CONTROL_FRAME_ALL_LANES,
+  remoteAppControlFrameHoldKey,
+  type RemoteAppControlFrameHold,
+} from "../shared/appControlFrameDemand";
 import { isUnsupportedAdeActionError } from "../shared/codedError";
 import { normalizeSyncStatusLaneIds, settleLaneSyncStatuses } from "../shared/gitSyncStatuses";
 import { settlePrDetailBundle } from "../shared/prDetailBundle";
@@ -5335,12 +5339,11 @@ const resolveMacDesktopStreamUrl = createLoopbackStreamUrlResolver("mac-desktop"
  */
 const appControlFrameHoldCounts = new Map<string, number>();
 /**
- * Held lanes on another machine, by binding and lane, refcounted. Their frames
+ * Held lanes on another machine, refcounted by `remoteAppControlFrameHoldKey`. Their frames
  * do not ride the runtime event stream: main reads them from that machine and
  * sends them on `IPC.appControlRemoteFrame` (`remoteAppControlFrames.ts`).
  */
-type RemoteAppControlFrameHoldWire = { bindingKey: string; targetId: string; projectId: string; laneId: string };
-const appControlRemoteFrameHolds = new Map<string, { hold: RemoteAppControlFrameHoldWire; count: number }>();
+const appControlRemoteFrameHolds = new Map<string, { hold: RemoteAppControlFrameHold; count: number }>();
 let appControlFrameSyncQueued = false;
 
 function syncAppControlFrameSubscriptions(): void {
@@ -5366,16 +5369,20 @@ function holdAppControlFrames(laneId?: string | null, pin?: OpenProjectBinding |
   const key = lane || APP_CONTROL_FRAME_ALL_LANES;
   appControlFrameHoldCounts.set(key, (appControlFrameHoldCounts.get(key) ?? 0) + 1);
   const binding = pin ?? currentProjectBinding;
-  const remoteKey = lane && binding?.kind === "remote" ? `${binding.key}\u0000${lane}` : null;
-  if (remoteKey && binding?.kind === "remote") {
+  const remoteHold: RemoteAppControlFrameHold | null = lane && binding?.kind === "remote"
+    ? {
+        bindingKey: binding.key,
+        targetId: binding.targetId,
+        projectId: binding.projectId,
+        projectRootPath: binding.rootPath,
+        laneId: lane,
+      }
+    : null;
+  const remoteKey = remoteHold ? remoteAppControlFrameHoldKey(remoteHold) : null;
+  if (remoteHold && remoteKey) {
     const held = appControlRemoteFrameHolds.get(remoteKey);
     if (held) held.count += 1;
-    else {
-      appControlRemoteFrameHolds.set(remoteKey, {
-        hold: { bindingKey: binding.key, targetId: binding.targetId, projectId: binding.projectId, laneId: lane },
-        count: 1,
-      });
-    }
+    else appControlRemoteFrameHolds.set(remoteKey, { hold: remoteHold, count: 1 });
   }
   syncAppControlFrameSubscriptions();
   let released = false;
@@ -5394,20 +5401,29 @@ function holdAppControlFrames(laneId?: string | null, pin?: OpenProjectBinding |
   };
 }
 
+type PinnedAppControlFrameListener = {
+  cb: (payload: AppControlEventPayload) => void;
+  /** Subscribed while its pin was the window's own binding, so it hears that binding's fanout too. */
+  hearsFanout: boolean;
+};
+
 /** Pinned App Control listeners by binding key, for the frames main reads from that machine. */
-const pinnedAppControlFrameListeners = new Map<string, Set<(payload: AppControlEventPayload) => void>>();
+const pinnedAppControlFrameListeners = new Map<string, Set<PinnedAppControlFrameListener>>();
 
 ipcRenderer.on(IPC.appControlRemoteFrame, (_event, payload: unknown) => {
   if (!isRecord(payload) || typeof payload.bindingKey !== "string" || !isRecord(payload.event)) return;
   const event = payload.event as AppControlEventPayload;
   if (event.type !== "frame" || !isRecord(event.frame)) return;
   // The window's own binding: its unpinned listeners hear the remote fanout.
-  if (currentProjectBinding?.key === payload.bindingKey) {
+  const isWindowBinding = currentProjectBinding?.key === payload.bindingKey;
+  if (isWindowBinding) {
     remoteAppControlEventFanout.dispatch({ type: "app_control_event", event });
   }
   for (const listener of [...(pinnedAppControlFrameListeners.get(payload.bindingKey) ?? [])]) {
+    // The fanout just gave it this frame.
+    if (isWindowBinding && listener.hearsFanout) continue;
     try {
-      listener(event);
+      listener.cb(event);
     } catch (error) {
       console.error("preload remote App Control frame listener failed", error);
     }
@@ -5416,13 +5432,13 @@ ipcRenderer.on(IPC.appControlRemoteFrame, (_event, payload: unknown) => {
 
 function addPinnedAppControlFrameListener(
   bindingKey: string,
-  cb: (payload: AppControlEventPayload) => void,
+  listener: PinnedAppControlFrameListener,
 ): () => void {
   const listeners = pinnedAppControlFrameListeners.get(bindingKey) ?? new Set();
-  listeners.add(cb);
+  listeners.add(listener);
   pinnedAppControlFrameListeners.set(bindingKey, listeners);
   return () => {
-    listeners.delete(cb);
+    listeners.delete(listener);
     if (listeners.size === 0 && pinnedAppControlFrameListeners.get(bindingKey) === listeners) {
       pinnedAppControlFrameListeners.delete(bindingKey);
     }
@@ -5443,9 +5459,12 @@ function subscribeAppControlEvents(
     "App Control",
     () => appControlStatusCache.clear(),
   );
+  // A pin on another machine: its frames come from main, not the event pump. Also
+  // for a pin that is the window's binding now, so they go on after a tab switch.
+  const removeFrames = pin?.kind === "remote"
+    ? addPinnedAppControlFrameListener(pin.key, { cb, hearsFanout: !removePinned })
+    : null;
   if (removePinned) {
-    // A pin on another machine: its frames come from main, not the event pump.
-    const removeFrames = pin?.kind === "remote" ? addPinnedAppControlFrameListener(pin.key, cb) : null;
     return () => {
       removeFrames?.();
       removePinned();
@@ -5454,6 +5473,7 @@ function subscribeAppControlEvents(
   const removeLocal = appControlEventFanout(cb);
   const removeRemote = subscribeRemoteAppControlEvents(cb);
   return () => {
+    removeFrames?.();
     removeRemote();
     removeLocal();
   };

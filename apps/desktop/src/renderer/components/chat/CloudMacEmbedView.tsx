@@ -1,11 +1,44 @@
 import { useRef } from "react";
-import { Cursor } from "@phosphor-icons/react";
+import { Cursor, Eye } from "@phosphor-icons/react";
 import { cn } from "../ui/cn";
-import { WORK_TOOL_PRIMARY_BUTTON } from "../terminals/workToolChrome";
+import { WORK_TOOL_CHROME_CHIP, WORK_TOOL_PRIMARY_BUTTON, WorkToolChromeButton } from "../terminals/workToolChrome";
 import { MacDesktopPictureCard } from "./MacDesktopPictureOverlays";
-import { isNoMacViewUrl } from "./cloudMacEmbed";
 import type { CloudMacEmbed } from "./useCloudMacEmbed";
 import { BRAND } from "../../../shared/brand";
+import { isNoMacViewUrl } from "../../../shared/cloudMac";
+
+/**
+ * Take over and its way back, in the pane's chrome row: Take over asks for a
+ * controlling link, and Watch only, spelled out, gives it up.
+ */
+export function CloudMacEmbedChromeControls({ embed, suffix }: { embed: CloudMacEmbed; suffix: "" | "-fs" }) {
+  if (embed.phase !== "ready") return null;
+  if (embed.link?.control) {
+    return (
+      <button
+        type="button"
+        data-testid={`cloud-mac-embed-watch-only${suffix}`}
+        onClick={embed.watchOnly}
+        disabled={embed.switching}
+        title="Stop controlling the Mac and only watch"
+        className={cn(WORK_TOOL_CHROME_CHIP, "shrink-0 gap-1.5 whitespace-nowrap px-2 text-fg/90 hover:bg-fg/[0.08]")}
+      >
+        <Eye size={14} />
+        {embed.switching ? "Switching…" : "Watch only"}
+      </button>
+    );
+  }
+  return (
+    <WorkToolChromeButton
+      label={embed.switching ? "Taking over…" : "Take over"}
+      onClick={embed.takeOver}
+      disabled={embed.switching}
+      testId={`mac-desktop-takeover${suffix}`}
+    >
+      <Cursor size={16} />
+    </WorkToolChromeButton>
+  );
+}
 
 /**
  * A DAEX Cloud Mac's screen in the Mac Desktop pane: NoMac's own viewer in a
@@ -73,9 +106,9 @@ export function CloudMacEmbedView({
       {watching ? (
         <div
           data-testid={`cloud-mac-embed-watch${suffix}`}
+          // The layer only covers the frame: it handles no pointer event itself, so a
+          // click on it does nothing and Take over gets its own.
           className="absolute inset-0 z-[11] flex items-center justify-center bg-transparent"
-          // The layer only blocks: a click on it does nothing (Take over is the one way in).
-          onPointerDown={(event) => event.preventDefault()}
         >
           <button
             type="button"

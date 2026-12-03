@@ -683,18 +683,6 @@ final class VirtualDisplayHost {
     // The Mac's own screen (DAEX Cloud Mac)
     // -----------------------------------------------------------------------
 
-    /// Whether the driver's environment asks every lane to use the primary
-    /// display. The service also sends `usePrimaryDisplay` with each
-    /// `display.create`; this is the fallback for a request that leaves it out.
-    static func primaryDisplayRequested(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        for key in ["DAEX_DESKTOP_USE_PRIMARY_DISPLAY", "ADE_DESKTOP_USE_PRIMARY_DISPLAY"] {
-            if let value = environment[key]?.trimmingCharacters(in: .whitespaces).lowercased(), !value.isEmpty {
-                return value == "1" || value == "true" || value == "yes"
-            }
-        }
-        return false
-    }
-
     private func makePrimaryDisplay(
         laneId: String,
         name: String,

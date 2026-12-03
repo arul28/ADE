@@ -14,6 +14,7 @@ import {
   type CloudComputerOs,
   type CloudMacOffer,
   type CloudMacState,
+  type CloudMacViewLink,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
 import { cloudRateText, type CloudAdsView, type CloudRatePair } from "./cloudAdPriceWords";
@@ -259,6 +260,43 @@ export function cloudMacLiveDriveText(mac: Pick<CloudMacState, "state" | "drive"
     return value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
   };
   return { text: `${gb(Math.min(live.usedBytes, live.totalBytes))} of ${gb(live.totalBytes)} GB used`, filling: live.usedBytes / live.totalBytes >= 0.8 };
+}
+
+/**
+ * The DAEX Cloud Mac viewer's origin: the only remote origin DAEX frames
+ * (`FRAME_SRC_REMOTE_ORIGINS` in `rendererCsp.ts`) and the only one a view link may name.
+ */
+export const NOMAC_VIEW_ORIGIN = "https://nomac.app";
+
+const NOMAC_VIEW_PATH = "/mac/view/";
+
+/**
+ * True for a NoMac Mac viewer link: by parsed origin (never a prefix, so
+ * `https://nomac.app.evil.example` fails), no user or password, and a
+ * `/mac/view/<token>` path.
+ */
+export function isNoMacViewUrl(raw: unknown): boolean {
+  if (typeof raw !== "string" || !raw) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return url.origin === NOMAC_VIEW_ORIGIN
+    && !url.username
+    && !url.password
+    && url.pathname.startsWith(NOMAC_VIEW_PATH)
+    && url.pathname.length > NOMAC_VIEW_PATH.length;
+}
+
+/** A server's `POST /cloud/instances/:id/mac-view` answer, checked; null for anything else (another origin included). */
+export function cloudMacViewLinkOf(value: unknown): CloudMacViewLink | null {
+  if (!value || typeof value !== "object") return null;
+  const link = value as Record<string, unknown>;
+  if (!isNoMacViewUrl(link.url) || typeof link.expiresAt !== "number" || !Number.isFinite(link.expiresAt)) return null;
+  if (link.provider !== "nomac" || typeof link.control !== "boolean") return null;
+  return { url: link.url as string, expiresAt: link.expiresAt, control: link.control, provider: "nomac" };
 }
 
 /** A Mac's drive above this many GB can make its starts slower (each start brings the saved drive back). */

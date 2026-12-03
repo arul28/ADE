@@ -16,6 +16,7 @@ import {
   CLOUD_COMPUTER_PLATFORM_HEADER,
   CLOUD_PATHS,
   CLOUD_PHONE_PROVIDERS,
+  cloudInstanceMacViewPath,
   type CloudCheckoutResult,
   type CloudInviteRedeemResult,
   type CloudLaneWithoutComputer,
@@ -49,6 +50,7 @@ import {
 import { cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import { markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { cloudMacViewLinkOf } from "../../../shared/cloudMac";
 import { CLOUD_LIFECYCLE_REQUEST_MS } from "../../../shared/wokenMachine";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -610,10 +612,18 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       return await request("POST", CLOUD_PATHS.phone, { body: { ...(input.device ? { device: input.device } : {}), ...(input.attach ? { attach: true } : {}), ...(input.needs?.length ? { needs: input.needs } : {}), ...(input.builds?.length ? { builds: input.builds } : {}), ...(input.missing ? { missing: input.missing } : {}), providers: CLOUD_PHONE_PROVIDERS, launchValues: true } }) as CloudPhoneStart;
     },
 
-    async macView(id, input): Promise<CloudMacViewLink> {
-      const body = record(await request("POST", instancePath(id, "mac-view"), { body: { control: input?.control === true } }));
-      if (typeof body?.url !== "string" || !body.url || typeof body.expiresAt !== "number") throw new CloudProviderError(BAD_RESPONSE, "bad_response", 200);
-      return { url: body.url, expiresAt: body.expiresAt, control: body.control === true, provider: "nomac" };
+    async macView(id, input): Promise<CloudMacViewLink | null> {
+      let answer: unknown;
+      try {
+        answer = await request("POST", cloudInstanceMacViewPath(id), { body: { control: input?.control === true } });
+      } catch (error) {
+        // An older server has no Mac screen route.
+        if (error instanceof CloudProviderError && error.status === 404) return null;
+        throw error;
+      }
+      const link = cloudMacViewLinkOf(answer);
+      if (!link) throw new CloudProviderError(BAD_RESPONSE, "bad_response", 200);
+      return link;
     },
 
     async phoneView(input): Promise<CloudPhoneView> {

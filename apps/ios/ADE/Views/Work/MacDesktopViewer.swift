@@ -128,9 +128,10 @@ struct MacDesktopViewer: View {
 
   /// The DAEX Cloud Mac this lane runs on, while its screen is on: NoMac's
   /// viewer shows it (an account call, no wake). Nil for a local or paired
-  /// Mac, a PC or Linux, which keep this view's own video.
+  /// Mac, a PC or Linux, and a Cloud Mac whose older DAEX keeps the lane on a
+  /// second display, which keep this view's own video.
   private var cloudMacInstanceId: String? {
-    guard !isPreview, desktop?.display != nil, desktop?.windowsDesktop == nil, desktop?.linuxDesktop == nil else { return nil }
+    guard !isPreview, macDesktopIsMainDisplay(desktop?.display), desktop?.windowsDesktop == nil, desktop?.linuxDesktop == nil else { return nil }
     let remote = workParseRemoteLaneId(laneId)
     guard let instance = syncService.cloudLaneInstance(fleetKey: remote?.machineKey, laneId: remote?.laneId ?? laneId, origin: nil),
           instance.isMac, !instance.isGone else { return nil }
@@ -197,6 +198,8 @@ struct MacDesktopViewer: View {
         hintTask?.cancel()
         cloudMac.stop()
         stopSession()
+        // Take over holds the lease with no session of this view's own.
+        lease.release(laneId: laneId, using: syncService)
         restoreOrientationOnClose()
         if !isPreview { UIApplication.shared.isIdleTimerDisabled = false }
       }
@@ -218,6 +221,18 @@ struct MacDesktopViewer: View {
       }
       .onChange(of: lease.errorText) { _, text in
         if let text { flashHint(text, warning: true) }
+      }
+      .onChange(of: cloudMac.notice) { _, notice in
+        if let notice { flashHint(notice, warning: true) }
+      }
+      .onChange(of: cloudMac.link?.control == true) { _, control in
+        if control { flashHint("You have control. The menu's Watch only hands it back.", warning: false) }
+        updateIdleTimer()
+      }
+      // Control of the Mac ended (Watch only, a Take over that failed, the
+      // viewer went away): the lease Take over took goes back with it.
+      .onChange(of: cloudMac.wantsControl) { _, wants in
+        if !wants { lease.release(laneId: laneId, using: syncService) }
       }
       .onChange(of: scenePhase) { _, _ in updateLifecycle() }
       // Every transition, from the service itself: through the menu-safe
@@ -304,7 +319,14 @@ struct MacDesktopViewer: View {
     switch cloudMac.phase {
     case .ready:
       if let link = cloudMac.link, let url = URL(string: link.url), cloudMacViewURLAllowed(url) {
-        CloudMacScreenWebView(url: url, interactive: link.control)
+        NoMacViewerWebView(
+          url: url,
+          interactive: link.control,
+          // The link itself was checked; the page may move within NoMac's own site, never off it.
+          allowsNavigation: cloudIsNoMacPage,
+          onLoadError: { cloudMac.pageFailed($0) }
+        )
+          .background(Color.black)
           .frame(maxWidth: .infinity)
           .aspectRatio(ratio, contentMode: .fit)
           .liveStageReportsAspect(ratio)
@@ -485,7 +507,7 @@ struct MacDesktopViewer: View {
       if cloudMac.link?.control == true {
         LiveStageMenuRow(title: cloudMac.switching ? "Switching…" : "Watch only", systemImage: "eye", disabled: cloudMac.switching) {
           menuOpen = false
-          cloudMacWatchOnly()
+          cloudMac.setControl(false)
         }
         .accessibilityIdentifier("MacDesktopViewer.CloudMacWatchOnly")
       } else if cloudMac.phase == .ready {
@@ -558,20 +580,19 @@ struct MacDesktopViewer: View {
     }
   }
 
-  /// A controlling link, and the lane's lease so the agent waits while the
-  /// person drives (best effort: the link is what lets the touches in).
+  /// Take the lane's lease before asking NoMac for a controlling link so the
+  /// agent pauses before interactive touches can reach the Mac.
   private func cloudMacTakeOver() {
     ADEHaptics.success()
-    cloudMac.setControl(true)
-    if !lease.controlling {
-      Task { await lease.take(laneId: laneId, using: syncService) }
+    Task {
+      await lease.take(laneId: laneId, using: syncService)
+      guard lease.controlling else { return }
+      guard cloudMac.inUse else {
+        lease.release(laneId: laneId, using: syncService)
+        return
+      }
+      cloudMac.setControl(true)
     }
-    flashHint("You have control. The menu's Watch only hands it back.", warning: false)
-  }
-
-  private func cloudMacWatchOnly() {
-    cloudMac.setControl(false)
-    if lease.controlling { lease.release(laneId: laneId, using: syncService) }
   }
 
   private func returnControl() {
@@ -657,6 +678,7 @@ struct MacDesktopViewer: View {
       hint = nil
       lease.notice = nil
       lease.errorText = nil
+      cloudMac.notice = nil
     }
   }
 

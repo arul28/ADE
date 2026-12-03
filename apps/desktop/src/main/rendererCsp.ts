@@ -1,3 +1,5 @@
+import { NOMAC_VIEW_ORIGIN } from "../shared/cloudMac";
+
 type RendererCspResponseDetails = {
   url: string;
   resourceType?: string;
@@ -69,7 +71,7 @@ export const FRAME_SRC_EXTRA_SCHEMES = ["ade-scene:", "blob:", "about:"] as cons
  * (`https://nomac.app/mac/view/...`): the Mac's screen streamed from outside
  * its VM. The hosted web client's `_headers` names the same origin.
  */
-export const FRAME_SRC_REMOTE_ORIGINS = ["https://nomac.app"] as const;
+export const FRAME_SRC_REMOTE_ORIGINS = [NOMAC_VIEW_ORIGIN] as const;
 
 function isRemoteFrameOrigin(url: string): boolean {
   try {

@@ -680,14 +680,15 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
      * A link to a running DAEX Cloud Mac's screen, signed for this account
      * (`CloudProvider.macView`): watch only unless `control`. It never starts
      * the Mac; the server's refusal (`mac_not_running`, `not_a_mac`) is thrown
-     * with its own sentence. An account call: no pin.
+     * with its own sentence. Null when the provider or server has no Mac
+     * screen, so the pane keeps its own video. An account call: no pin.
      */
-    macView: async (instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink> => {
+    macView: async (instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink | null> => {
       const client = await deps.client();
       if (!client) throw new Error((await deps.whyNoClient?.()) ?? `${BRAND.CLOUD_NAME} isn't available on this account yet.`);
-      if (!client.macView) throw new Error(`This ${BRAND.CLOUD_NAME} can't show a Mac's screen yet.`);
+      if (!client.macView) return null;
       const link = await client.macView(instanceId, { control: input?.control === true });
-      logger.info?.("cloud.mac_view_opened", { instanceId, control: link.control });
+      if (link) logger.info?.("cloud.mac_view_opened", { instanceId, control: link.control });
       return link;
     },
     /** The account's invite link and what it earned; null without ADE Cloud here. */

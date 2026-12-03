@@ -105,6 +105,29 @@ describe("App Control on the web: frame holds", () => {
     host.dispose();
   });
 
+  it("keeps the newest picture of the eight lanes used last", async () => {
+    const host = createHost();
+    host.appControl.onEvent(() => undefined);
+    const view = async (laneId: string) => {
+      const release = host.appControl.holdFrames(laneId);
+      await settle();
+      host.paint(laneId, laneId);
+      release();
+      await settle();
+    };
+    const latest = async (laneId: string) =>
+      await (host.appControl.getLatestFrame as (args: unknown) => Promise<{ data: string } | null>)({ laneId });
+    for (let lane = 1; lane <= 8; lane += 1) await view(`lane-${lane}`);
+    // Looked at again, so lane-2 is now the one used longest ago.
+    expect((await latest("lane-1"))?.data).toBe("jpeg-lane-1");
+    await view("lane-9");
+
+    expect(await latest("lane-2")).toBeNull();
+    expect((await latest("lane-1"))?.data).toBe("jpeg-lane-1");
+    expect((await latest("lane-9"))?.data).toBe("jpeg-lane-9");
+    host.dispose();
+  });
+
   it("a hold released before its subscribe answered leaves nothing streaming", async () => {
     const host = createHost();
     host.appControl.onEvent(() => undefined);

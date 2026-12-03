@@ -23,7 +23,7 @@ import type {
 } from "../../../shared/projectRemoval";
 import type { RemoteProjectCopySize } from "../../../shared/types/storage";
 import { describeReportForMachine, type HostReachabilityReport } from "../../../shared/connectionDiagnosis";
-import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
+import { findMachineProject, remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import type {
@@ -822,12 +822,20 @@ export function registerRuntimeBridge({
   // link with 4001), and never by dialing or waking the machine.
   const remoteAppControlFrames = createRemoteAppControlFramePump({
     isConnected: (targetId) => remoteConnectionPool.hasOpenConnection(targetId),
+    // The same project lookup as `callAction` makes for a pin with a folder.
+    resolveProjectId: ({ targetId, projectId, projectRootPath }) => {
+      if (!projectRootPath) return projectId;
+      const projects = remoteConnectionService.snapshot().connections
+        .find((connection) => connection.target.id === targetId)?.projects;
+      if (!projects?.length) return null;
+      return findMachineProject(projects, { projectId, rootPath: projectRootPath })?.projectId ?? projectId;
+    },
     readLatestFrame: async (hold) => {
       const response = await remoteConnectionService.callAction(hold.targetId, hold.projectId, {
         domain: "app_control",
         action: "getLatestFrame",
         args: { laneId: hold.laneId },
-      });
+      }, { projectRootPath: hold.projectRootPath });
       return isScreencastFrame(response.result) ? response.result : null;
     },
     setFrameDemand: (targetId, projectId, laneIds) =>
@@ -854,7 +862,11 @@ export function registerRuntimeBridge({
   };
   addAppControlFrameHoldsListener(syncRemoteAppControlFrameHolds);
   syncRemoteAppControlFrameHolds();
-  remoteConnectionPool.onEntryConnected((targetId) => remoteAppControlFrames.noteConnected(targetId));
+  remoteConnectionPool.onEntryConnected((targetId) => {
+    remoteAppControlFrames.noteConnected(targetId);
+    // A hold pinned to a gone connection may reach its machine through this one now.
+    syncRemoteAppControlFrameHolds();
+  });
   /**
    * The target a runtime action goes to. A person's write through a pin whose
    * machine has no connection saved here first reaches it through the account
@@ -2071,7 +2083,9 @@ export function registerRuntimeBridge({
       );
       // A click or a key on that machine's app: read its picture now.
       if (domain === "app_control" && adeActionAccess(domain, action) === "write") {
-        remoteAppControlFrames.kick(target.id, projectId);
+        // Through a gone connection's pin: its holds follow to the connection the call reached.
+        if (target.id !== id) syncRemoteAppControlFrameHolds();
+        remoteAppControlFrames.kick(target.id, projectId, projectRootPath);
       }
       trackPageFileWatch(event.sender, remoteFileWatchRuntimeKey(target.id, projectId), actionRequest, (fileRequest) =>
         remoteConnectionService.callAction(target.id, projectId, fileRequest, { projectRootPath }));

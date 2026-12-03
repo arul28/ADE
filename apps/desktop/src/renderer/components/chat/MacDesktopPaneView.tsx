@@ -6,7 +6,6 @@ import {
   ArrowsOutSimple,
   Camera,
   Cursor,
-  Eye,
   Monitor,
   Plus,
   Power,
@@ -62,7 +61,7 @@ import {
   type MacDesktopPanelController,
 } from "./useMacDesktopPanelController";
 import { MacDesktopFullscreenView } from "./MacDesktopFullscreenView";
-import { CloudMacEmbedView } from "./CloudMacEmbedView";
+import { CloudMacEmbedChromeControls, CloudMacEmbedView } from "./CloudMacEmbedView";
 import { WindowsDesktopStateCard } from "./WindowsDesktopStateCard";
 import { BRAND } from "../../../shared/brand";
 
@@ -169,10 +168,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
     cursorPoint, contentBox, lastFrame, handoverFrame, returnControl, takeControl, realInput, recording, toggleRecording,
     saveScreenshot, openReceipt, nowTick, present, refreshClaimable, claimWindow, releaseWindowById, openApp, closeWindowById,
     selectWindow, openSettingsPane, checkAgain, readAgain, stopNow, SETTINGS_PANE, desktopTool, hostPlatform, seatKind, owner,
-    cloudMacEmbed, embedInUse, embedTakeOver, embedWatchOnly,
+    cloudMacEmbed,
   } = controller;
-  // NoMac's viewer for a DAEX Cloud Mac: its Take over also holds the lane's lease (`embedTakeOver`).
-  const embed = { ...cloudMacEmbed, takeOver: embedTakeOver, watchOnly: embedWatchOnly };
   // A scout's own screen: its words say scout, and only the scout starts it (from its chat).
   const scoutScreen = owner === "bot";
   const ownerNoun = scoutScreen ? BRAND.BOT_NOUN : "lane";
@@ -411,10 +408,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
    * the reminder while a display exists and one grant was revoked mid-session.
    */
   // NoMac's viewer stands in for the video: its link is the picture's state.
-  const pictureStatus = embedInUse
-    ? cloudMacEmbed.phase === "ready" ? "playing" : cloudMacEmbed.phase === "error" ? "error" : "starting"
-    : live.status;
-  const pill = macDesktopStatusPill({ live: pictureStatus, lease, iHaveControl });
+  const pill = macDesktopStatusPill({ live: cloudMacEmbed.active ? cloudMacEmbed.pictureStatus : live.status, lease, iHaveControl });
   const statusSegments = macDesktopStatusSegments(pill);
   // The dot's tooltip is the only place the strip still says the state in words:
   // the name/status text that used to lead the row was the confusing part.
@@ -523,30 +517,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
             </WorkToolChromeButton>
           ) : null}
 
-          {embedInUse ? (
-            // NoMac's viewer: Take over asks for a controlling link; Watch only, spelled out, is the way back.
-            cloudMacEmbed.link?.control ? (
-              <button
-                type="button"
-                data-testid={`cloud-mac-embed-watch-only${suffix}`}
-                onClick={embed.watchOnly}
-                disabled={cloudMacEmbed.switching}
-                title="Stop controlling the Mac and only watch"
-                className={cn(WORK_TOOL_CHROME_CHIP, "shrink-0 gap-1.5 whitespace-nowrap px-2 text-fg/90 hover:bg-fg/[0.08]")}
-              >
-                <Eye size={14} />
-                {cloudMacEmbed.switching ? "Switching…" : "Watch only"}
-              </button>
-            ) : cloudMacEmbed.phase === "ready" ? (
-              <WorkToolChromeButton
-                label={cloudMacEmbed.switching ? "Taking over…" : "Take over"}
-                onClick={embed.takeOver}
-                disabled={cloudMacEmbed.switching}
-                testId={`mac-desktop-takeover${suffix}`}
-              >
-                <Cursor size={16} />
-              </WorkToolChromeButton>
-            ) : null
+          {cloudMacEmbed.active ? (
+            <CloudMacEmbedChromeControls embed={cloudMacEmbed} suffix={suffix} />
           ) : iHaveControl ? null : (
             <WorkToolChromeButton
               label={takeoverBlocked ? "Grant the permissions first" : "Take over"}
@@ -615,7 +587,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
 
   const renderPicture = (scope: MacDesktopChromeScope) => {
     const active = scope === (expanded ? "fullscreen" : "pane");
-    if (embedInUse) {
+    if (cloudMacEmbed.active) {
       // A DAEX Cloud Mac: NoMac's viewer fills the same box. Not the surface, so
       // none of the pane's own pointer or key handling reaches it.
       return (
@@ -629,7 +601,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
             scope === "pane" ? "w-full max-h-full" : "rounded-[10px] shadow-float",
           )}
         >
-          <CloudMacEmbedView embed={embed} suffix={scope === "pane" ? "" : "-fs"} active={active} />
+          <CloudMacEmbedView embed={cloudMacEmbed} suffix={scope === "pane" ? "" : "-fs"} active={active} />
         </div>
       );
     }
@@ -790,6 +762,16 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         testId: "mac-desktop-status-error",
       };
     }
+    // Take over on a DAEX Cloud Mac that didn't work: the picture stays, watch only.
+    if (cloudMacEmbed.takeOverError) {
+      return {
+        key: `takeover:${cloudMacEmbed.takeOverError}`,
+        tone: "error",
+        sentence: cloudMacEmbed.takeOverError,
+        onDismiss: cloudMacEmbed.dismissTakeOverError,
+        testId: "cloud-mac-embed-takeover-error",
+      };
+    }
     if (captureError) {
       return {
         key: `capture:${captureError}`,
@@ -832,7 +814,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
    */
   const renderVideoOverlay = (scope: MacDesktopChromeScope) => {
     // NoMac's viewer has its own wait and error card (`CloudMacEmbedView`).
-    if (embedInUse || scope !== (expanded ? "fullscreen" : "pane")) return null;
+    if (cloudMacEmbed.active || scope !== (expanded ? "fullscreen" : "pane")) return null;
     const stopped = live.status === "error";
     if (!stopped && !connectSlow) return null;
     const detail = stopped ? macDesktopErrorText(live.error, { laneId, laneName }) : null;
@@ -908,7 +890,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
   /** The way out, on the picture, for the whole takeover (`MacDesktopTakeoverHint`). */
   const renderTakeoverHint = (scope: MacDesktopChromeScope) => {
     // In NoMac's viewer the chrome row's Watch only is the way out.
-    if (embedInUse || !iHaveControl || scope !== (expanded ? "fullscreen" : "pane")) return null;
+    if (cloudMacEmbed.active || !iHaveControl || scope !== (expanded ? "fullscreen" : "pane")) return null;
     return (
       <MacDesktopTakeoverHint
         suffix={scope === "pane" ? "" : "-fs"}

@@ -1,3 +1,7 @@
+import {
+  remoteAppControlFrameHoldKey,
+  type RemoteAppControlFrameHold,
+} from "../../../shared/appControlFrameDemand";
 import type {
   AppControlEventPayload,
   AppControlScreencastFrame,
@@ -31,15 +35,6 @@ import type {
  * checked again later, and frames resume once it is back.
  */
 
-export type RemoteAppControlFrameHold = {
-  /** The window's binding key; frames go back under it. */
-  bindingKey: string;
-  /** The saved connection the binding reaches. */
-  targetId: string;
-  projectId: string;
-  laneId: string;
-};
-
 export type RemoteAppControlFrameHoldWithReceivers = RemoteAppControlFrameHold & {
   /** The windows (webContents ids) holding this lane. */
   receiverIds: readonly number[];
@@ -53,12 +48,21 @@ export type RemoteAppControlFrameDelivery = {
 export type RemoteAppControlFramePumpDeps = {
   /** True while the machine's connection is open (`RemoteConnectionPool.hasOpenConnection`). Never dials. */
   isConnected: (targetId: string) => boolean;
+  /**
+   * The id the machine lists a project by, found by the pin's folder when the
+   * machine doesn't know the pin's id. Null while its project list isn't known
+   * here; the first read that answers brings it.
+   */
+  resolveProjectId: (project: Pick<RemoteAppControlFrameHold, "targetId" | "projectId" | "projectRootPath">) => string | null;
   /** One `app_control.getLatestFrame` read on the open connection. */
   readLatestFrame: (hold: RemoteAppControlFrameHold) => Promise<AppControlScreencastFrame | null>;
   /** `appControl.setFrameDemand` on the open connection; no-op when there is none. */
   setFrameDemand: (targetId: string, projectId: string, laneIds: readonly string[]) => Promise<void>;
   deliver: (receiverIds: readonly number[], delivery: RemoteAppControlFrameDelivery) => void;
-  logger?: { debug?: (event: string, fields: Record<string, unknown>) => void };
+  logger?: {
+    debug?: (event: string, fields: Record<string, unknown>) => void;
+    warn?: (event: string, fields: Record<string, unknown>) => void;
+  };
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -70,12 +74,16 @@ export const REMOTE_APP_CONTROL_FRAME_FAST_MS = 100;
 export const REMOTE_APP_CONTROL_FRAME_IDLE_MAX_MS = 1_000;
 /** How long a driving action keeps the reads quick. */
 export const REMOTE_APP_CONTROL_FRAME_KICK_WINDOW_MS = 2_500;
-/** A machine that is not connected, or a read that failed, is tried again after this. */
+/** A machine that is not connected, or a read or demand that failed, is tried again after this. */
 export const REMOTE_APP_CONTROL_FRAME_RETRY_MS = 3_000;
+/** How the runtime client words a host without the method. */
+const METHOD_NOT_FOUND = "(code -32601)";
 
 type LaneState = {
   key: string;
   hold: RemoteAppControlFrameHold;
+  /** `resolveProjectId` for the hold, kept for the connection; null until known. */
+  machineProjectId: string | null;
   receiverIds: readonly number[];
   timer: unknown;
   inFlight: boolean;
@@ -84,12 +92,20 @@ type LaneState = {
   delayMs: number;
   fastUntilMs: number;
   lastFrameKey: string | null;
+  /** The newest read failed: the first failure warns, the repeats don't. */
+  readFailing: boolean;
   stopped: boolean;
 };
 
-function laneKey(hold: RemoteAppControlFrameHold): string {
-  return `${hold.bindingKey}\u0000${hold.targetId}\u0000${hold.projectId}\u0000${hold.laneId}`;
-}
+/** The lanes a project's host is asked to stream. Kept until the host accepts an empty list. */
+type ProjectDemand = {
+  targetId: string;
+  projectId: string;
+  laneIds: readonly string[];
+  signature: string;
+  /** Says it again after a failed call. */
+  retryTimer: unknown;
+};
 
 function projectKey(targetId: string, projectId: string): string {
   return `${targetId}\u0000${projectId}`;
@@ -110,8 +126,8 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
   const clearTimer = deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 
   const lanes = new Map<string, LaneState>();
-  /** project key → the lane list last said on the open connection ("" = none said). */
-  const declared = new Map<string, string>();
+  /** project key → the demand the open connection was last asked for. */
+  const demands = new Map<string, ProjectDemand>();
   let disposed = false;
 
   const clearLaneTimer = (state: LaneState): void => {
@@ -146,9 +162,12 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
     let failed = false;
     try {
       frame = await deps.readLatestFrame(state.hold);
+      state.readFailing = false;
     } catch (error) {
       failed = true;
-      deps.logger?.debug?.("remote_app_control_frames.read_failed", {
+      const level = state.readFailing ? "debug" : "warn";
+      state.readFailing = true;
+      deps.logger?.[level]?.("remote_app_control_frames.read_failed", {
         targetId: state.hold.targetId,
         laneId: state.hold.laneId,
         error: error instanceof Error ? error.message : String(error),
@@ -157,6 +176,8 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
       state.inFlight = false;
     }
     if (state.stopped || disposed) return;
+    // The read brought the machine's project list: its demand can be said now.
+    if (!failed && state.machineProjectId == null) syncDemand();
     const fast = now() < state.fastUntilMs;
     if (frame && frame.data) {
       const key = frameKey(frame);
@@ -185,28 +206,58 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
     schedule(state, failed ? REMOTE_APP_CONTROL_FRAME_RETRY_MS : fast ? REMOTE_APP_CONTROL_FRAME_FAST_MS : state.delayMs);
   };
 
-  const declare = (targetId: string, projectId: string, laneIds: readonly string[], force = false): void => {
-    const key = projectKey(targetId, projectId);
-    const signature = [...laneIds].sort().join("\u0000");
-    if (!force && declared.get(key) === signature) return;
-    if (laneIds.length === 0) declared.delete(key);
-    else declared.set(key, signature);
+  const forgetDemand = (key: string): void => {
+    const demand = demands.get(key);
+    if (demand?.retryTimer != null) clearTimer(demand.retryTimer);
+    demands.delete(key);
+  };
+
+  const sendDemand = (key: string, demand: ProjectDemand): void => {
     // No connection check: `setFrameDemand` says nothing without one, and the
     // next connection is told again (`noteConnected`).
-    void deps.setFrameDemand(targetId, projectId, laneIds).catch((error: unknown) => {
-      // An older host has no demand and streams as it did; nothing to undo.
-      deps.logger?.debug?.("remote_app_control_frames.demand_failed", {
-        targetId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    void deps.setFrameDemand(demand.targetId, demand.projectId, demand.laneIds).then(() => {
+      // The host streams nothing here any more, so there is nothing to keep.
+      if (demand.laneIds.length === 0 && demands.get(key) === demand) demands.delete(key);
+    }, (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      deps.logger?.debug?.("remote_app_control_frames.demand_failed", { targetId: demand.targetId, error: message });
+      if (disposed || demands.get(key) !== demand) return;
+      // An older host has no such call and streams as it did: asking again changes nothing.
+      if (message.includes(METHOD_NOT_FOUND)) return;
+      // Until the host accepts it the lane may have no screencast: say it again.
+      demand.retryTimer = setTimer(() => {
+        demand.retryTimer = null;
+        // A closed connection took its demand with it; `noteConnected` says it on the next one.
+        if (deps.isConnected(demand.targetId)) sendDemand(key, demand);
+      }, REMOTE_APP_CONTROL_FRAME_RETRY_MS);
     });
   };
 
+  const declare = (targetId: string, projectId: string, laneIds: readonly string[]): void => {
+    const key = projectKey(targetId, projectId);
+    const wanted = [...laneIds].sort();
+    const signature = wanted.join("\u0000");
+    if (demands.get(key)?.signature === signature) return;
+    forgetDemand(key);
+    const demand: ProjectDemand = { targetId, projectId, laneIds: wanted, signature, retryTimer: null };
+    demands.set(key, demand);
+    sendDemand(key, demand);
+  };
+
+  const machineProjectId = (state: LaneState): string | null =>
+    (state.machineProjectId ??= deps.resolveProjectId(state.hold));
+
+  /**
+   * Grouped by the machine's own project id: the host keeps one demand for each
+   * project, so two pins that name a project differently must share theirs.
+   */
   const lanesByProject = (): Map<string, { targetId: string; projectId: string; laneIds: Set<string> }> => {
     const byProject = new Map<string, { targetId: string; projectId: string; laneIds: Set<string> }>();
     for (const state of lanes.values()) {
-      const key = projectKey(state.hold.targetId, state.hold.projectId);
-      const entry = byProject.get(key) ?? { targetId: state.hold.targetId, projectId: state.hold.projectId, laneIds: new Set<string>() };
+      const projectId = machineProjectId(state);
+      if (projectId == null) continue;
+      const key = projectKey(state.hold.targetId, projectId);
+      const entry = byProject.get(key) ?? { targetId: state.hold.targetId, projectId, laneIds: new Set<string>() };
       entry.laneIds.add(state.hold.laneId);
       byProject.set(key, entry);
     }
@@ -217,11 +268,8 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
     const byProject = lanesByProject();
     for (const { targetId, projectId, laneIds } of byProject.values()) declare(targetId, projectId, [...laneIds]);
     // A project no window shows any more: its lanes stop streaming there.
-    for (const key of [...declared.keys()]) {
-      if (byProject.has(key)) continue;
-      const [targetId, projectId] = key.split("\u0000");
-      if (targetId && projectId) declare(targetId, projectId, []);
-      declared.delete(key);
+    for (const [key, demand] of [...demands]) {
+      if (!byProject.has(key)) declare(demand.targetId, demand.projectId, []);
     }
   };
 
@@ -232,7 +280,7 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
       const next = new Map<string, RemoteAppControlFrameHoldWithReceivers>();
       for (const hold of holds) {
         if (!hold.bindingKey || !hold.targetId || !hold.projectId || !hold.laneId || hold.receiverIds.length === 0) continue;
-        const key = laneKey(hold);
+        const key = remoteAppControlFrameHoldKey(hold);
         const existing = next.get(key);
         next.set(key, existing
           ? { ...existing, receiverIds: [...new Set([...existing.receiverIds, ...hold.receiverIds])] }
@@ -253,7 +301,14 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
         }
         const created: LaneState = {
           key,
-          hold: { bindingKey: hold.bindingKey, targetId: hold.targetId, projectId: hold.projectId, laneId: hold.laneId },
+          hold: {
+            bindingKey: hold.bindingKey,
+            targetId: hold.targetId,
+            projectId: hold.projectId,
+            projectRootPath: hold.projectRootPath ?? null,
+            laneId: hold.laneId,
+          },
+          machineProjectId: null,
           receiverIds: hold.receiverIds,
           timer: null,
           inFlight: false,
@@ -261,6 +316,7 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
           delayMs: REMOTE_APP_CONTROL_FRAME_FAST_MS,
           fastUntilMs: 0,
           lastFrameKey: null,
+          readFailing: false,
           stopped: false,
         };
         lanes.set(key, created);
@@ -277,8 +333,14 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
      */
     noteConnected(targetId: string): void {
       if (disposed) return;
+      for (const [key, demand] of [...demands]) {
+        if (demand.targetId === targetId) forgetDemand(key);
+      }
+      for (const state of lanes.values()) {
+        if (state.hold.targetId === targetId) state.machineProjectId = null;
+      }
       for (const { targetId: target, projectId, laneIds } of lanesByProject().values()) {
-        if (target === targetId) declare(target, projectId, [...laneIds], true);
+        if (target === targetId) declare(target, projectId, [...laneIds]);
       }
       for (const state of lanes.values()) {
         if (state.hold.targetId !== targetId) continue;
@@ -289,11 +351,12 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
     },
 
     /** A window drove an app in this project (a click, typing): show the result soon. */
-    kick(targetId: string, projectId: string): void {
-      if (disposed) return;
+    kick(targetId: string, projectId: string, projectRootPath?: string | null): void {
+      if (disposed || lanes.size === 0) return;
+      const driven = deps.resolveProjectId({ targetId, projectId, projectRootPath }) ?? projectId;
       const until = now() + REMOTE_APP_CONTROL_FRAME_KICK_WINDOW_MS;
       for (const state of lanes.values()) {
-        if (state.hold.targetId !== targetId || state.hold.projectId !== projectId) continue;
+        if (state.hold.targetId !== targetId || (machineProjectId(state) ?? state.hold.projectId) !== driven) continue;
         state.fastUntilMs = until;
         state.delayMs = REMOTE_APP_CONTROL_FRAME_FAST_MS;
         if (state.inFlight) state.readAgain = true;
@@ -308,7 +371,7 @@ export function createRemoteAppControlFramePump(deps: RemoteAppControlFramePumpD
         clearLaneTimer(state);
       }
       lanes.clear();
-      declared.clear();
+      for (const key of [...demands.keys()]) forgetDemand(key);
     },
   };
 }

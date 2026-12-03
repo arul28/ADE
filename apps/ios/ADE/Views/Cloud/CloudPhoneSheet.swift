@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 import UIKit
-import WebKit
 import os
 
 private let cloudIphoneLog = Logger(subsystem: "com.ade.ios", category: "cloud-iphone")
@@ -251,7 +250,7 @@ struct CloudIphoneSheet: View {
       RoundedRectangle(cornerRadius: 24, style: .continuous)
         .fill(Color.black)
       if let link = model.link, let url = cloudIphoneViewURL(link.url), model.linkError == nil {
-        CloudIphoneWebView(url: url, loadError: $model.linkError)
+        NoMacViewerWebView(url: url, allowsNavigation: cloudIphoneAllowsNavigation, onLoadError: { model.pageFailed($0) })
       } else if model.linkLoading {
         ProgressView().tint(.white)
       } else if let error = model.linkError {
@@ -602,6 +601,14 @@ final class CloudIphoneModel: ObservableObject {
     return true
   }
 
+  /// The live page failing to load is seen only here, so the phone reports
+  /// it (`capture` drops offline and other benign network states). The
+  /// brain reports every failed call it answers, so those are not sent twice.
+  func pageFailed(_ error: Error) {
+    CrashReporting.capture(error, context: ["area": "cloud_iphone.page"])
+    linkError = "The phone's page couldn't load. \(error.localizedDescription)"
+  }
+
   func refreshLink() async {
     guard supported else { return }
     linkRequest += 1
@@ -737,89 +744,6 @@ final class CloudIphoneModel: ObservableObject {
   }
 }
 
-// MARK: - The page
-
-/// The phone's control page (NoMac's, or ADE's viewer page for a Revyl phone)
-/// in a web view that can go nowhere else: no new windows, no link previews,
-/// no page it did not come from.
-private struct CloudIphoneWebView: UIViewRepresentable {
-  let url: URL
-  @Binding var loadError: String?
-
-  func makeCoordinator() -> Coordinator { Coordinator(loadError: $loadError) }
-
-  func makeUIView(context: Context) -> WKWebView {
-    let webView = WorkSandboxedWebView.make(
-      frame: .zero,
-      configuration: WorkSandboxedWebView.configuration(),
-      navigationDelegate: context.coordinator
-    )
-    context.coordinator.loadedURL = url
-    webView.load(URLRequest(url: url))
-    return webView
-  }
-
-  func updateUIView(_ webView: WKWebView, context: Context) {
-    guard context.coordinator.loadedURL != url else { return }
-    context.coordinator.loadedURL = url
-    webView.load(URLRequest(url: url))
-  }
-
-  static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-    webView.stopLoading()
-    webView.navigationDelegate = nil
-    webView.uiDelegate = nil
-  }
-
-  @MainActor
-  final class Coordinator: NSObject, WKNavigationDelegate {
-    var loadedURL: URL?
-    private let loadError: Binding<String?>
-
-    init(loadError: Binding<String?>) {
-      self.loadError = loadError
-    }
-
-    func webView(
-      _ webView: WKWebView,
-      decidePolicyFor navigationAction: WKNavigationAction,
-      decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
-    ) {
-      // A frame of the page's own is not the viewer navigating.
-      if navigationAction.targetFrame?.isMainFrame == false {
-        decisionHandler(.allow)
-        return
-      }
-      guard let url = navigationAction.request.url, cloudIphoneAllowsNavigation(url) else {
-        decisionHandler(.cancel)
-        return
-      }
-      decisionHandler(.allow)
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-      loadError.wrappedValue = nil
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-      pageFailed(error)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-      pageFailed(error)
-    }
-
-    /// The live page failing to load is seen only here, so the phone reports
-    /// it (`capture` drops offline and other benign network states). The
-    /// brain reports every failed call it answers, so those are not sent twice.
-    private func pageFailed(_ error: Error) {
-      let message = cloudIphonePageError(error)
-      if message != nil { CrashReporting.capture(error, context: ["area": "cloud_iphone.page"]) }
-      loadError.wrappedValue = message
-    }
-  }
-}
-
 // MARK: - Words and sizes
 
 /// The phone's model, from the status's device id.
@@ -849,7 +773,7 @@ func cloudIphoneViewURL(_ raw: String) -> URL? {
         url.scheme?.lowercased() == "https"
   else { return nil }
   if cloudIphoneIsAdeViewer(url) { return url }
-  guard url.host?.lowercased() == "nomac.app", url.path.hasPrefix("/simulator-use/view/") else { return nil }
+  guard cloudIsNoMacPage(url), url.path.hasPrefix("/simulator-use/view/") else { return nil }
   return url
 }
 
@@ -866,7 +790,7 @@ private func cloudIphoneIsAdeViewer(_ url: URL) -> Bool {
 
 /// A page the viewer may navigate to: NoMac's own site, or ADE's viewer page.
 func cloudIphoneAllowsNavigation(_ url: URL) -> Bool {
-  (url.scheme?.lowercased() == "https" && url.host?.lowercased() == "nomac.app") || cloudIphoneIsAdeViewer(url)
+  cloudIsNoMacPage(url) || cloudIphoneIsAdeViewer(url)
 }
 
 /// NoMac's idle stop, said while the phone runs and before it starts.
@@ -1004,11 +928,4 @@ func cloudIphoneTime(_ ms: Double) -> String {
 /// (an older host's `soon` too): nothing says it is coming.
 func cloudIphoneAccessFallback(_ access: String) -> String {
   "The \(Brand.cloudName) iPhone isn't available on this account."
-}
-
-/// A page failure a person can read; a cancelled navigation is not one.
-func cloudIphonePageError(_ error: Error) -> String? {
-  let ns = error as NSError
-  if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return nil }
-  return "The phone's page couldn't load. \(ns.localizedDescription)"
 }

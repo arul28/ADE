@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RemoteAppControlFrameHold } from "../../../shared/appControlFrameDemand";
 import type { AppControlScreencastFrame } from "../../../shared/types/appControl";
 import {
   createRemoteAppControlFramePump,
@@ -6,7 +7,6 @@ import {
   REMOTE_APP_CONTROL_FRAME_IDLE_MAX_MS,
   REMOTE_APP_CONTROL_FRAME_RETRY_MS,
   type RemoteAppControlFrameDelivery,
-  type RemoteAppControlFrameHold,
 } from "./remoteAppControlFrames";
 
 const HOLD = {
@@ -35,11 +35,18 @@ function createHost() {
   let connected = true;
   let current: AppControlScreencastFrame | null = frame("t0");
   let failNext: Error | null = null;
+  let failNextDemand: Error | null = null;
+  /** The host's project ids by folder; null before its project list is known. */
+  let projectIds: Record<string, string> | null = {};
   const reads: RemoteAppControlFrameHold[] = [];
   const demands: Array<{ targetId: string; projectId: string; laneIds: string[] }> = [];
   const deliveries: Array<{ receiverIds: readonly number[]; delivery: RemoteAppControlFrameDelivery }> = [];
   const pump = createRemoteAppControlFramePump({
     isConnected: () => connected,
+    resolveProjectId: ({ projectId, projectRootPath }) => {
+      if (!projectRootPath) return projectId;
+      return projectIds ? projectIds[projectRootPath] ?? projectId : null;
+    },
     readLatestFrame: async (hold) => {
       reads.push(hold);
       if (failNext) {
@@ -51,6 +58,11 @@ function createHost() {
     },
     setFrameDemand: async (targetId, projectId, laneIds) => {
       demands.push({ targetId, projectId, laneIds: [...laneIds] });
+      if (failNextDemand) {
+        const error = failNextDemand;
+        failNextDemand = null;
+        throw error;
+      }
     },
     deliver: (receiverIds, delivery) => {
       deliveries.push({ receiverIds, delivery });
@@ -64,11 +76,17 @@ function createHost() {
     setConnected: (value: boolean) => {
       connected = value;
     },
+    setProjectIds: (value: Record<string, string> | null) => {
+      projectIds = value;
+    },
     paint: (capturedAt: string) => {
       current = frame(capturedAt);
     },
     failNextRead: (error: Error) => {
       failNext = error;
+    },
+    failNextDemand: (error: Error) => {
+      failNextDemand = error;
     },
   };
 }
@@ -127,6 +145,46 @@ describe("remote App Control frames", () => {
     expect(host.demands.slice(demandsBefore)).toEqual([{ targetId: "mac", projectId: "project-1", laneIds: ["lane-1"] }]);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.deliveries).toHaveLength(1);
+  });
+
+  it("two pins that name one project differently share its demand, and a click through either refreshes both", async () => {
+    const host = createHost();
+    host.setProjectIds(null);
+    host.pump.setHolds([
+      { ...HOLD, projectRootPath: "/repo", receiverIds: [7] },
+      { bindingKey: "remote:mac:database-id", targetId: "mac", projectId: "database-id", projectRootPath: "/repo", laneId: "lane-2", receiverIds: [9] },
+    ]);
+    // No id the host may refuse is sent before its project list is known.
+    expect(host.demands).toEqual([]);
+
+    host.setProjectIds({ "/repo": "project-1" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.demands.at(-1)).toEqual({ targetId: "mac", projectId: "project-1", laneIds: ["lane-1", "lane-2"] });
+    expect(host.demands.every((demand) => demand.projectId === "project-1")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(REMOTE_APP_CONTROL_FRAME_IDLE_MAX_MS * 3);
+    const before = host.reads.length;
+    host.pump.kick("mac", "database-id", "/repo");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.reads.slice(before).map((read) => read.laneId).sort()).toEqual(["lane-1", "lane-2"]);
+  });
+
+  it("asks for the screencast again after the host missed the first ask, until it accepts", async () => {
+    const host = createHost();
+    host.failNextDemand(new Error("Remote DAEX service method appControl.setFrameDemand timed out"));
+    host.pump.setHolds([{ ...HOLD, receiverIds: [7] }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.demands).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(REMOTE_APP_CONTROL_FRAME_RETRY_MS);
+    expect(host.demands).toEqual([
+      { targetId: "mac", projectId: "project-1", laneIds: ["lane-1"] },
+      { targetId: "mac", projectId: "project-1", laneIds: ["lane-1"] },
+    ]);
+
+    // Accepted: not said again while nothing changes.
+    await vi.advanceTimersByTimeAsync(REMOTE_APP_CONTROL_FRAME_RETRY_MS * 3);
+    expect(host.demands).toHaveLength(2);
   });
 
   it("keeps reading after a failed read, and a driving action reads at once", async () => {

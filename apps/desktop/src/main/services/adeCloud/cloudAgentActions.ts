@@ -501,15 +501,16 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
     // A computer that is not a new lane's is the person's call too: a
     // full-auto chat shows them the card, and nobody else may make one.
     // A Mac start a full-auto chat or an automation run may make alone: only
-    // while the account's limits say both yes (read now; unread is no).
-    const macStartAlone = card.macStart === true && !viaAdeMcp && (automation || level === "full-auto")
-      && await deps.limits.read().then(
-        (limits) => limits.fallback !== true && limits.unattendedSpend === true && limits.allowMacStart === true,
-        (error: unknown) => {
+    // while the account's limits say both yes (read now; unread is no). The
+    // same read answers the spending and daily-limit checks below.
+    const macLimits = card.macStart === true && !viaAdeMcp && (automation || level === "full-auto")
+      ? await deps.limits.read().catch((error: unknown) => {
           logger.warn?.("cloud.agent_limits_read_failed", { error: getErrorMessage(error) });
-          return false;
-        },
-      );
+          return null;
+        })
+      : null;
+    const macStartAlone = macLimits != null && macLimits.fallback !== true
+      && macLimits.unattendedSpend === true && macLimits.allowMacStart === true;
     const personDecides = card.action === "person_only" || card.tierChange === true || card.makesComputer === true
       || (card.macStart === true && !macStartAlone)
       || (card.action === "delete" && !card.madeByThisChat);
@@ -547,7 +548,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
           throw error;
         }
       }
-      const limits = costs ? await deps.limits.read().catch((error: unknown): CloudAgentLimits => {
+      const limits = costs ? macLimits ?? await deps.limits.read().catch((error: unknown): CloudAgentLimits => {
         logger.warn?.("cloud.agent_limits_read_failed", { error: getErrorMessage(error) });
         return { ...CLOUD_DEFAULT_AGENT_LIMITS, fallback: true };
       }) : null;
@@ -1401,11 +1402,15 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
         || (next.allowMacStart === true && was.allowMacStart !== true);
       if (looser) {
         const max = cloudShapeById(next.maxShape);
-        const macs = next.unattendedSpend && next.allowMacStart === true ? `, ${CLOUD_MAC_NAME}s included` : "";
+        const macs = next.allowMacStart === true ? `, ${CLOUD_MAC_NAME}s included` : "";
+        // Saved now, it works only once unattended spending is on: the yes covers that too.
+        const savedMacs = next.allowMacStart === true
+          ? ` Unattended spending stays off. If you turn it on later, they could also start ${CLOUD_MAC_NAME}s: your yes saves that now.`
+          : "";
         await approve(readApproval(args), {
           action: "person_only",
           title: `Let agents use more on ${BRAND.CLOUD_NAME}`,
-          body: `Unattended agents could then ${next.unattendedSpend ? `start ${next.machinesPerDay} new computer${next.machinesPerDay === 1 ? "" : "s"} a day, up to ${max.label}${macs}` : "use nothing"}.`,
+          body: `Unattended agents could then ${next.unattendedSpend ? `start ${next.machinesPerDay} new computer${next.machinesPerDay === 1 ? "" : "s"} a day, up to ${max.label}${macs}.` : `use nothing.${savedMacs}`}`,
           confirm: "Allow it",
         });
       }

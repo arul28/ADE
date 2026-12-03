@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CloudMacViewLink } from "../../../shared/adeCloud";
 import { ipcErrorMessage } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
+import { isNoMacViewUrl } from "../../../shared/cloudMac";
+import type { MacDesktopLiveStatus } from "./macDesktopStrip";
 import {
   CLOUD_MAC_EMBED_BAD_LINK,
+  CLOUD_MAC_EMBED_REFRESH_LEAD_MS,
   CLOUD_MAC_EMBED_REFRESH_MIN_MS,
   cloudMacEmbedRefreshDelay,
-  isNoMacViewUrl,
 } from "./cloudMacEmbed";
 
 /**
@@ -21,13 +23,28 @@ export type CloudMacEmbedPhase = "off" | "loading" | "ready" | "error" | "fallba
 
 export type CloudMacEmbed = {
   phase: CloudMacEmbedPhase;
+  /** NoMac's viewer is the pane's picture (or its link is on its way): the pane's own video stays off. */
+  active: boolean;
+  /** The viewer's state in the words of the pane's own video. */
+  pictureStatus: MacDesktopLiveStatus;
   link: CloudMacViewLink | null;
   /** Why there is no link (`error`). */
   error: string | null;
   /** A switch between watching and controlling is on its way (the old view stays meanwhile). */
   switching: boolean;
-  /** Asks for a link that lets the mouse and keyboard reach the Mac. */
+  /** The person has control, or asked for it. False again once it ends for any reason. */
+  wantsControl: boolean;
+  /** Why the person has no control after Take over; the view they watched stays. */
+  takeOverError: string | null;
+  dismissTakeOverError: () => void;
+  /**
+   * Asks for a link that lets the mouse and keyboard reach the Mac. Call it
+   * only once the lane's Mac Desktop lease is held, so a controlling link is
+   * never shown while the agent still drives.
+   */
   takeOver: () => void;
+  /** A Take over that couldn't start (the lease was refused): stays watch only and says why. */
+  failTakeOver: (message: string) => void;
   /** Back to a watch-only link. */
   watchOnly: () => void;
   retry: () => void;
@@ -39,15 +56,25 @@ export type CloudMacEmbed = {
  * only by default; `takeOver` asks for a controlling link, `watchOnly` goes
  * back. A link is asked for again a minute before it ends, and a refresh that
  * fails while the shown link still works keeps it and tries again shortly.
+ * Control that can't be had goes back to watching, with the reason.
  */
 export function useCloudMacEmbed(args: { instanceId: string | null; enabled: boolean }): CloudMacEmbed {
   const { instanceId, enabled } = args;
   const macView = window.ade?.cloud?.macView;
   const active = enabled && Boolean(instanceId);
-  const [wantControl, setWantControl] = useState(false);
+  // Control belongs to one Mac: the id it was asked for. A new Mac, or a pane
+  // that stops showing one, reads as watching in the very render that changes
+  // it, so the first link asked for there is never a controlling one.
+  const controlKey = active ? instanceId : null;
+  const [controlFor, setControlFor] = useState<string | null>(null);
+  if (controlFor !== null && controlFor !== controlKey) setControlFor(null);
+  const wantControl = controlFor !== null && controlFor === controlKey;
+  const controlKeyRef = useRef(controlKey);
+  controlKeyRef.current = controlKey;
   const [nonce, setNonce] = useState(0);
   const [link, setLink] = useState<CloudMacViewLink | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [takeOverError, setTakeOverError] = useState<string | null>(null);
   const [fallback, setFallback] = useState(false);
   const [pending, setPending] = useState(false);
   const linkRef = useRef(link);
@@ -55,9 +82,11 @@ export function useCloudMacEmbed(args: { instanceId: string | null; enabled: boo
 
   // A new Mac, or a pane that stops showing one, starts again from watching.
   useEffect(() => {
-    setWantControl(false);
     setLink(null);
+    // The next effect runs before the cleared link renders.
+    linkRef.current = null;
     setError(null);
+    setTakeOverError(null);
     setFallback(false);
   }, [instanceId, active]);
 
@@ -69,6 +98,30 @@ export function useCloudMacEmbed(args: { instanceId: string | null; enabled: boo
     }
     let cancelled = false;
     let timer: number | undefined;
+    const askAgainIn = (ms: number) => {
+      timer = window.setTimeout(() => setNonce((value) => value + 1), ms);
+    };
+    const stop = () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+    // Back from a Take over that failed: the view still on screen is the one wanted.
+    const current = linkRef.current;
+    if (current && current.control === wantControl && current.expiresAt - Date.now() > CLOUD_MAC_EMBED_REFRESH_LEAD_MS) {
+      setPending(false);
+      askAgainIn(cloudMacEmbedRefreshDelay(current.expiresAt, Date.now()));
+      return stop;
+    }
+    /** No link to show: control goes back to watching (whose own ask then decides), watching says why. */
+    const failed = (message: string) => {
+      if (wantControl) {
+        setTakeOverError(message);
+        setControlFor(null);
+        return;
+      }
+      setLink(null);
+      setError(message);
+    };
     setPending(true);
     void macView(instanceId, { control: wantControl }).then((next) => {
       if (cancelled) return;
@@ -79,35 +132,37 @@ export function useCloudMacEmbed(args: { instanceId: string | null; enabled: boo
         return;
       }
       if (!isNoMacViewUrl(next.url)) {
-        setLink(null);
-        setError(CLOUD_MAC_EMBED_BAD_LINK);
+        failed(CLOUD_MAC_EMBED_BAD_LINK);
         return;
       }
       setFallback(false);
       setError(null);
       setLink(next);
-      timer = window.setTimeout(() => setNonce((value) => value + 1), cloudMacEmbedRefreshDelay(next.expiresAt, Date.now()));
+      askAgainIn(cloudMacEmbedRefreshDelay(next.expiresAt, Date.now()));
     }, (caught: unknown) => {
       if (cancelled) return;
       setPending(false);
-      const message = ipcErrorMessage(caught) || `${BRAND.NAME} couldn't show the Mac's screen. Try again.`;
       const shown = linkRef.current;
       // A refresh that failed while the shown link still works (and is the kind asked for): keep it, try again soon.
       if (shown && shown.control === wantControl && shown.expiresAt - Date.now() > CLOUD_MAC_EMBED_REFRESH_MIN_MS) {
-        timer = window.setTimeout(() => setNonce((value) => value + 1), CLOUD_MAC_EMBED_REFRESH_MIN_MS);
+        askAgainIn(CLOUD_MAC_EMBED_REFRESH_MIN_MS);
         return;
       }
-      setLink(null);
-      setError(message);
+      failed(ipcErrorMessage(caught) || `${BRAND.NAME} couldn't show the Mac's screen. Try again.`);
     });
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
+    return stop;
   }, [active, instanceId, macView, wantControl, nonce]);
 
-  const takeOver = useCallback(() => setWantControl(true), []);
-  const watchOnly = useCallback(() => setWantControl(false), []);
+  const takeOver = useCallback(() => {
+    setTakeOverError(null);
+    setControlFor(controlKeyRef.current);
+  }, []);
+  const failTakeOver = useCallback((message: string) => {
+    setControlFor(null);
+    setTakeOverError(message);
+  }, []);
+  const dismissTakeOverError = useCallback(() => setTakeOverError(null), []);
+  const watchOnly = useCallback(() => setControlFor(null), []);
   const retry = useCallback(() => {
     setError(null);
     setNonce((value) => value + 1);
@@ -120,10 +175,16 @@ export function useCloudMacEmbed(args: { instanceId: string | null; enabled: boo
     : "loading";
   return {
     phase,
+    active: phase !== "off" && phase !== "fallback",
+    pictureStatus: phase === "ready" ? "playing" : phase === "error" ? "error" : "starting",
     link: phase === "ready" ? link : null,
     error: phase === "error" ? error : null,
     switching: phase === "ready" && pending && link != null && link.control !== wantControl,
+    wantsControl: phase === "ready" && wantControl,
+    takeOverError,
+    dismissTakeOverError,
     takeOver,
+    failTakeOver,
     watchOnly,
     retry,
   };

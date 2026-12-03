@@ -59,7 +59,7 @@ import {
   unmarkKeepLaneStatement,
   type CloudLaneFacts,
 } from "./lanesWithoutComputer";
-import { computerSpendFacts, parseDiskUsageReport, periodUsedMilliByComputer, recordDiskUsage, withUseFacts } from "./diskUsage";
+import { computerSpendFacts, listShownComputersWithSpend, parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
 import { handleAgent37Webhook, isAgent37WebhookRequest, parseActivityReport, readComputerStatus, recordActivity } from "./computerStatus";
 import { ignoredFilesStatement, keepIdleComputer, parseIgnoredFiles, recordIdleUse } from "./idleCleanup";
 import { IDLE_REWOKEN_ACTION, idleSleepBusy, noteIdleRefused, queuedDuringIdleSleep } from "./idleSleep";
@@ -112,7 +112,6 @@ import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricin
 import {
   AWAKE_COMPUTER_CAP,
   CLOUD_PLANS,
-  CREDIT_SCALE,
   DISK_STEP_GB,
   SMALL_NO_CARDS_RATE_MILLI,
   SMALL_SHAPE,
@@ -157,7 +156,6 @@ import {
   isOwnEnvironment,
   isPendingId,
   listComputers,
-  listShownComputers,
   liveUsedMilli,
   loadAccount,
   newPendingId,
@@ -2017,19 +2015,11 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
   return json({ exists: await provider.hasTemplate(templateVersion) });
 }
 
-async function handleList(request: Request, env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  // Each computer's spend this period: one grouped read, beside the rows (`periodUsedMilliByComputer`). Credits in the
-  // scale the reading app shows: Pricing v3's only for an app that knows it, on an account it reaches.
-  const [rows, targets, spent, creditScale] = await Promise.all([
-    listShownComputers(env, userId),
+async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
+  // The rows and each computer's settled spend this period, from one snapshot.
+  const [{ rows, settled: spent }, targets] = await Promise.all([
+    listShownComputersWithSpend(env, userId),
     readUpdateTargets(env),
-    periodUsedMilliByComputer(env, userId).catch((error: unknown) => {
-      reportCloudFailure("cloud.instance_spend_read_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
-      return null;
-    }),
-    knowsPricingV3(request)
-      ? pricingV3Mode(env as GravityEnv).then((mode) => pricingV3Reaches(env as GravityEnv, userId, mode)).then((v3) => (v3 ? CREDIT_SCALE : 1), () => null)
-      : Promise.resolve(1),
   ]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
@@ -2087,8 +2077,8 @@ async function handleList(request: Request, env: CloudEnv, userId: string, provi
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
         const row = rowById.get(instance.id);
-        // Unread spend (or an unread scale) is left out, never shown as 0.
-        const spend = spent && creditScale != null ? computerSpendFacts(row, spent.get(instance.id), now, creditScale) : {};
+        // Unread spend is left out, never shown as 0.
+        const spend = spent ? computerSpendFacts(row, spent.get(instance.id), now) : {};
         if (macHidden && row && isMacRow(row)) return { ...hiddenMacInstance(row), ...spend };
         return { ...withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id)), ...spend };
       }),
@@ -3045,7 +3035,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   }
   return providerCall(async () => {
     if (path === CLOUD_PATHS.instances) {
-      if (request.method === "GET") return handleList(request, env, caller.userId, provider);
+      if (request.method === "GET") return handleList(env, caller.userId, provider);
       if (request.method === "POST") return handleCreate(request, env, caller.userId, provider, ctx);
       return notFound();
     }

@@ -13462,30 +13462,27 @@ describe("Pricing v3's ad price", () => {
       });
     });
 
-    it.each<[string, string, number | null, string]>([
-      ["with the time left NoMac gave", `drive_saving@${NOW + 150_000}`, 150, `${CLOUD_MAC_DRIVE_SAVING_SENTENCE} About 3 minutes left.`],
-      ["with no time given", "drive_saving", null, CLOUD_MAC_DRIVE_SAVING_SENTENCE],
-    ])("a start held for its drive's last save says so in the list, %s", async (_name, mark, secondsLeft, message) => {
+    it.each<[string, string, string]>([
+      ["with the time left NoMac gave", `drive_saving@${NOW + 150_000}`, `${CLOUD_MAC_DRIVE_SAVING_SENTENCE} About 3 minutes left.`],
+      ["with no time given", "drive_saving", CLOUD_MAC_DRIVE_SAVING_SENTENCE],
+    ])("a start held for its drive's last save says so in the list, %s", async (_name, mark, message) => {
       seedMac({ status: "starting", awake_since: null, mac_state: "queued", mac_session_id: null, mac_booted_session: null, mac_start_failed: mark });
       clock = t0;
       const list = await (await harness.send(OWNER, "GET", "/cloud/instances")).json() as { data: Array<{ id: string; mac?: Row }> };
-      expect(list.data.find((entry) => entry.id === MAC)?.mac).toMatchObject({ state: "queued", message, driveSaving: { secondsLeft } });
+      expect(list.data.find((entry) => entry.id === MAC)?.mac).toMatchObject({ state: "queued", message });
     });
 
-    it("the list carries what each computer used this period, in the server's units and as the reading app shows credits", async () => {
+    it("the list carries what each computer used this period in the server's units, the same for every app", async () => {
       seedMac();
       await tickAt(t0 + 3 * MINUTE);
       const usedOf = async (headers?: Record<string, string>) => {
-        const list = await (await harness.send(OWNER, "GET", "/cloud/instances", undefined, headers)).json() as { data: Array<{ id: string; usedMilli?: number; usedCredits?: number }> };
+        const list = await (await harness.send(OWNER, "GET", "/cloud/instances", undefined, headers)).json() as { data: Array<{ id: string; usedMilli?: number }> };
         return list.data.find((entry) => entry.id === MAC)!;
       };
       const plain = await usedOf();
       expect(plain.usedMilli).toBeGreaterThan(0);
-      expect(plain.usedCredits).toBe(Math.round(plain.usedMilli! / 100) / 10);
-      // Pricing v3 shows ten credits for each of the server's units.
-      const v3 = await usedOf({ [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION });
-      expect(v3.usedMilli).toBe(plain.usedMilli);
-      expect(v3.usedCredits).toBe(Math.round((plain.usedMilli! * 10) / 100) / 10);
+      // A Pricing v3 app reads the same milli and words it in its own credits.
+      expect((await usedOf({ [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).usedMilli).toBe(plain.usedMilli);
     });
   });
 

@@ -1,13 +1,11 @@
+import type { MacDesktopDisplay } from "../../../shared/types/macDesktop";
+
 /**
  * The DAEX Cloud Mac's screen as NoMac's own viewer page, embedded in the Mac
  * Desktop pane (`useCloudMacEmbed`, `CloudMacEmbedView`). The account server
- * signs the link (`POST /cloud/instances/:id/mac-view`); this checks it before
- * it goes in a frame and says when to ask for the next one.
+ * signs the link (`POST /cloud/instances/:id/mac-view`); `isNoMacViewUrl`
+ * (`shared/cloudMac.ts`) checks it before it goes in a frame.
  */
-
-/** The only page the pane frames: NoMac's Mac viewer, over https, on its exact origin. */
-export const NOMAC_VIEW_ORIGIN = "https://nomac.app";
-const NOMAC_VIEW_PATH = "/mac/view/";
 
 /** Ask for the next link this long before the current one ends. */
 export const CLOUD_MAC_EMBED_REFRESH_LEAD_MS = 60_000;
@@ -15,22 +13,14 @@ export const CLOUD_MAC_EMBED_REFRESH_LEAD_MS = 60_000;
 export const CLOUD_MAC_EMBED_REFRESH_MIN_MS = 15_000;
 
 /**
- * True for `https://nomac.app/mac/view/...` alone: parsed, never matched by
- * prefix, so `https://nomac.app.evil.example/mac/view/` or a `javascript:`
- * link never reaches the frame.
+ * NoMac streams the Mac's main screen, so its viewer shows the lane's apps only
+ * when the lane's display is that screen. The main screen is the one at (0, 0)
+ * on macOS's display plane. A Cloud Mac on an older DAEX keeps the lane on a
+ * second display beside it, which only the pane's own video shows. (The host
+ * reports `mode: "virtual"` for both.)
  */
-export function isNoMacViewUrl(url: unknown): url is string {
-  if (typeof url !== "string" || !url) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.origin === NOMAC_VIEW_ORIGIN
-      && parsed.username === ""
-      && parsed.password === ""
-      && parsed.pathname.startsWith(NOMAC_VIEW_PATH)
-      && parsed.pathname.length > NOMAC_VIEW_PATH.length;
-  } catch {
-    return false;
-  }
+export function isMacMainDisplay(display: Pick<MacDesktopDisplay, "origin"> | null): boolean {
+  return display?.origin?.x === 0 && display.origin.y === 0;
 }
 
 /** How long to wait before asking for the next link: a minute before it ends, never sooner than the floor. */

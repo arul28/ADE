@@ -104,6 +104,8 @@ struct CloudServerInstance: Decodable, Equatable {
   /// work saved, and `restedAt`, the rest those backups are from. A delete
   /// sends `restedAt` back (`onlyIfRestedAt`). Nil from an older server.
   let backups: Backups?
+  /// What it used this billing period (`usedMilli`), in thousandths of a credit. Nil from an older server.
+  let usedMilli: Int?
 
   struct StatusReason: Decodable, Equatable {
     let code: String?
@@ -139,7 +141,7 @@ struct CloudServerInstance: Decodable, Equatable {
   private enum CodingKeys: String, CodingKey {
     case id, name, status, pastDue, idleSaving, metadata, laneWork, type, resources, lastActiveAt, created, diskUsage
     case templateVersion, targetTemplate, updateState, ignoredFiles
-    case os, mac, unsupported, statusReason, backups
+    case os, mac, unsupported, statusReason, backups, usedMilli
   }
 
   init(id: String, name: String?, status: String, pastDue: Bool, idleSaving: Bool = false, metadata: [String: String], laneWork: CloudPhoneMachine.LaneWork? = nil) {
@@ -164,6 +166,7 @@ struct CloudServerInstance: Decodable, Equatable {
     unsupported = []
     statusReason = nil
     backups = nil
+    usedMilli = nil
   }
 
   init(from decoder: Decoder) throws {
@@ -189,6 +192,7 @@ struct CloudServerInstance: Decodable, Equatable {
     unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
     statusReason = c.lenient(StatusReason.self, forKey: .statusReason)
     backups = c.lenient(Backups.self, forKey: .backups)
+    usedMilli = c.lenient(Int.self, forKey: .usedMilli)
   }
 
   var isMac: Bool { os == "mac" }
@@ -541,8 +545,7 @@ struct CloudMacViewLink: Decodable, Equatable {
 
 /// Only NoMac's Mac viewer goes in the Cloud Mac's web view: https, the exact host, `/mac/view/…`.
 func cloudMacViewURLAllowed(_ url: URL) -> Bool {
-  url.scheme?.lowercased() == "https"
-    && url.host?.lowercased() == "nomac.app"
+  cloudIsNoMacPage(url)
     && url.port == nil
     && url.user == nil
     && url.path.hasPrefix("/mac/view/")

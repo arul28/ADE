@@ -106,6 +106,7 @@ import {
 } from "../../../account-directory/src/cloud/contract";
 import type { CloudLaneMovedRequest, CloudLaneWithoutComputer, CloudMacViewLink, CloudMacViewRequest } from "../../../account-directory/src/cloud/contract";
 import { cloudInstanceMacViewPath } from "../../../account-directory/src/cloud/contract";
+import { cloudMacViewLinkOf } from "./cloudMac";
 import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
 import {
   CLOUD_EDGE_PATHS,
@@ -442,10 +443,11 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * `control`. Null from an older server without the route; 409 `mac_not_running` / `not_a_mac` otherwise.
      */
     macView: async (instanceId: string, input?: CloudMacViewRequest): Promise<CloudMacViewLink | null> => {
-      const link = await orNullOn404(() => request<CloudMacViewLink>("POST", cloudInstanceMacViewPath(instanceId), { body: { control: input?.control === true } }));
-      if (!link) return null;
-      if (typeof link.url !== "string" || !link.url || typeof link.expiresAt !== "number") throw new CloudApiError(`${BRAND.CLOUD_NAME} sent a screen link it couldn't read.`, "bad_response", 502);
-      return { url: link.url, expiresAt: link.expiresAt, control: link.control === true, provider: "nomac" };
+      const answer = await orNullOn404(() => request<unknown>("POST", cloudInstanceMacViewPath(instanceId), { body: { control: input?.control === true } }));
+      if (answer == null) return null;
+      const link = cloudMacViewLinkOf(answer);
+      if (!link) throw new CloudApiError(`${BRAND.CLOUD_NAME} sent a screen link it couldn't read.`, "bad_response", 502);
+      return link;
     },
     /** From the computer's brain: its work started or stopped, or its count of agents changed. Null on an older server. */
     reportActivity: (instanceId: string, report: CloudComputerActivityReport) =>

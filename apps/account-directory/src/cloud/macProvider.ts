@@ -66,8 +66,7 @@ import { MAC_MILLI_PER_MINUTE, cloudSizeFor, isMacRow, isMeteredStatus } from ".
 import { accountWithUnsettledPhones } from "./credits";
 import { failMacLaunchAtBootCap, macBootJoinCode } from "./launches";
 import type { CloudWaitUntil } from "./analytics";
-import { NOMAC_ORIGIN, errorOf, phoneLabelFor, signNomacVisitor, webhookEndReason, type NomacAnswer } from "./phoneNomac";
-import { VIEW_MINUTES } from "./phoneProvider";
+import { errorOf, nomacViewLink, phoneLabelFor, webhookEndReason, type NomacAnswer } from "./phoneNomac";
 import { MAC_VERSION_SHAPE, clearUpkeepFor, stopUpkeepSession, templateDriveFor, upkeepClaimOf } from "./macDrives";
 import {
   MAC_DRIVE_SAVING_MARK,
@@ -251,7 +250,6 @@ export function macStateForClient(row: MacFactsRow, personStopped = false, now =
       : driveSaving ? cloudMacDriveSavingSentence(driveSaving.secondsLeft)
       : CLOUD_MAC_STATE_SENTENCES[state],
     ...(state === "stopped" && failedSentence && failed ? { startFailed: true, failure: failed } : {}),
-    ...(driveSaving ? { driveSaving } : {}),
     drive: {
       sizeGb: CLOUD_MAC_SHAPE.driveGb,
       // To the hundredth: a client rounds again for its line, and 16.46 rounded to 16.5 first would read 17 where `df` reads 16.
@@ -919,28 +917,18 @@ export async function viewMac(env: CloudEnv, row: ComputerRow, control: boolean,
     const starting = row.mac_state === "queued" || row.mac_state === "starting";
     throw new CloudProviderError(starting ? CLOUD_MAC_VIEW_STARTING_SENTENCE : CLOUD_MAC_VIEW_STOPPED_SENTENCE, "mac_not_running", 409);
   }
-  const secret = env.NOMAC_EMBED_SECRET?.trim() || null;
-  const visitor = phoneLabelFor(row.user_id);
-  const signs = Boolean(secret && visitor);
-  const answer = await macCall(env, "POST", `/mac/sessions/${encodeURIComponent(sessionId)}/view`, {
-    control,
-    minutes: VIEW_MINUTES,
-    ...(signs ? { visitor } : {}),
-  });
-  const url = answer.body?.url;
-  const expiresAt = isoMs(answer.body?.expires_at);
-  if (answer.status === 404 || answer.status === 410) {
+  const link = await nomacViewLink(env, `/api/v1/mac/sessions/${encodeURIComponent(sessionId)}/view`, sessionId, phoneLabelFor(row.user_id), control, now);
+  if (!link.ok) {
+    const { answer } = link;
     // The session ended between the row's read and NoMac's: it is stopped now (the tick settles the row).
-    throw new CloudProviderError(CLOUD_MAC_VIEW_STOPPED_SENTENCE, "mac_not_running", 409);
-  }
-  if (answer.status !== 200 || typeof url !== "string" || !url.startsWith(`${NOMAC_ORIGIN}/`) || expiresAt == null) {
+    if (answer.status === 404 || answer.status === 410) throw new CloudProviderError(CLOUD_MAC_VIEW_STOPPED_SENTENCE, "mac_not_running", 409);
     reportCloudFailure("cloud.mac_view_failed", { instanceId: row.instance_id, status: answer.status, code: errorOf(answer).code }, "cloud-mac");
     throw new CloudProviderError("DAEX Cloud couldn't show the Mac's screen right now. Try again in a moment.", "mac_view_failed", 502);
   }
-  const link = new URL(url);
-  link.searchParams.set("embed", "1");
-  link.hash = signs ? `visitor=${await signNomacVisitor(secret!, sessionId, visitor!, now)}` : "";
-  return { url: link.toString(), expiresAt, control, provider: "nomac" };
+  // Ready to embed; the URL keeps the `#visitor=` signature.
+  const url = new URL(link.url);
+  url.searchParams.set("embed", "1");
+  return { url: url.toString(), expiresAt: link.expiresAt, control, provider: "nomac" };
 }
 
 /* ---- Create ---- */

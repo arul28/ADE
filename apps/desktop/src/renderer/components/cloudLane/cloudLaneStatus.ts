@@ -284,14 +284,16 @@ export function cloudLaneStatusModel(input: {
   // A filling Mac drive can't grow: one line on what happens next.
   if (mac && disk && disk.tone) alerts.push({ key: "drive-next", text: CLOUD_MAC_DRIVE_FILLING_NEXT, tone: null });
   // A big Mac drive that isn't filling: the quiet slow-start hint, under the drive line in Details (the filling line warns instead).
-  const slowWake = mac && disk && !disk.tone ? cloudMacDriveSlowWakeHint(mac.mac) : null;
+  // It reads the same measurement as the drive line: this run's live number when there is one.
+  const slowWake = mac && disk && !disk.tone
+    ? cloudMacDriveSlowWakeHint(macLive && mac.mac
+      ? { state: mac.mac.state, drive: { ...mac.mac.drive, live: undefined, usedGb: macLive.usedBytes / GB } }
+      : mac.mac)
+    : null;
   if (slowWake) details.push({ key: "drive-wake", text: slowWake, tone: null });
   // What this computer used this period, as the server counted it (absent from an older server).
   const usedMilli = box?.usedMilli;
-  const usedText = usedMilli != null && Number.isFinite(usedMilli) ? words.milli(Math.max(0, usedMilli))
-    : box?.usedCredits != null && Number.isFinite(box.usedCredits) ? `${box.usedCredits.toLocaleString("en-US")} credit${box.usedCredits === 1 ? "" : "s"}`
-    : null;
-  if (usedText) details.push({ key: "used", text: `Used this period: ${usedText}`, tone: null });
+  if (usedMilli != null) details.push({ key: "used", text: `Used this period: ${words.milli(usedMilli)}`, tone: null });
 
   // Its work on GitHub: not there yet is always shown; all there goes behind Details.
   const work = box?.laneWork ?? null;

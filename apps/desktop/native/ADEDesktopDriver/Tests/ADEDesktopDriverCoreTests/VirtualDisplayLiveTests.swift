@@ -131,18 +131,6 @@ final class VirtualDisplayLiveTests: XCTestCase {
         XCTAssertEqual(activeDisplays(), before, "letting go of the primary display changed the displays")
     }
 
-    func testPrimaryDisplayEnvironmentFallback() {
-        XCTAssertFalse(VirtualDisplayHost.primaryDisplayRequested(environment: [:]))
-        XCTAssertTrue(VirtualDisplayHost.primaryDisplayRequested(environment: ["ADE_DESKTOP_USE_PRIMARY_DISPLAY": "1"]))
-        XCTAssertTrue(VirtualDisplayHost.primaryDisplayRequested(environment: ["DAEX_DESKTOP_USE_PRIMARY_DISPLAY": "true"]))
-        XCTAssertFalse(VirtualDisplayHost.primaryDisplayRequested(environment: ["ADE_DESKTOP_USE_PRIMARY_DISPLAY": "0"]))
-        // The DAEX name wins over the old one when both are set.
-        XCTAssertFalse(VirtualDisplayHost.primaryDisplayRequested(environment: [
-            "DAEX_DESKTOP_USE_PRIMARY_DISPLAY": "0",
-            "ADE_DESKTOP_USE_PRIMARY_DISPLAY": "1",
-        ]))
-    }
-
     /// Runs everywhere: the fallback must be honest even on a Mac where the
     /// private API works.
     func testFallbackReportsOffscreenRegionRatherThanPretending() {
