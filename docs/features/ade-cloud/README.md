@@ -569,6 +569,13 @@ a private index) is saved as a `git bundle` (exact restore) and a binary patch
   unless the lane has its own diverging work.
 - **Get this lane's work** (`CloudLaneSavedWork.tsx`): download the patch, or on
   desktop open it as a new `ade-saved/...` branch.
+- **What people are told**: backups are always on, with no switch. The **Saved
+  lane work** card in Settings › DAEX Cloud (desktop and web) always shows,
+  with or without saved work, and says what is saved, that ignored files are
+  not, where it is kept and that DAEX's servers can open it, the caps, how long
+  it stays, and to push to GitHub. The words are `CLOUD_BACKUP_ABOUT_SENTENCES`
+  (`contract.ts`), which the website's `/security` page also uses; change them
+  with the code they describe.
 - Sealed with the account key (encryption at rest, not end to end). Git LFS and
   submodule changes can't travel (that lane fails its backup and the computer is
   kept). Caps: 50 MB a lane, 1 GB an account.

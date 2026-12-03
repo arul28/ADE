@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ClockCounterClockwise, DownloadSimple, GitBranch, Trash } from "@phosphor-icons/react";
-import type { CloudLaneBackup } from "../../../../../account-directory/src/cloud/contract";
+import { CLOUD_BACKUP_ABOUT_SENTENCES, type CloudLaneBackup } from "../../../../../account-directory/src/cloud/contract";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { sameRepositoryNow } from "../../state/useRepositoryCopies";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
@@ -29,8 +29,8 @@ import { BRAND } from "../../../shared/brand";
  * computer that can't wake). `CloudSavedLaneWorkCard` (Settings › ADE Cloud)
  * shows the saved work no lane row on that page shows, such as a deleted
  * project's, with Delete in its ⋯ menu. Every line and the card share one
- * read of the account's list (`useLaneBackups`), never a poll. Nothing shows
- * when there is no saved work.
+ * read of the account's list (`useLaneBackups`), never a poll. A lane's line
+ * shows nothing when there is no saved work; the card keeps its explanation.
  */
 
 /** The account's saved lane work, read once for every line on screen, for the account that read it. */
@@ -231,25 +231,33 @@ function savedLaneName(backup: Pick<CloudLaneBackup, "laneName">): string | null
  * the computers weren't read), such as the lanes of a project whose computers
  * were deleted. A computer that still exists keeps its own work, so its save
  * at rest (a Mac's stop, a Linux computer's sleep) is not listed as lost.
- * Hidden when there is none.
+ * The card itself always shows, with what lane backups are
+ * (`CLOUD_BACKUP_ABOUT_SENTENCES`, the same words as the website's /security):
+ * backups are always on, and this is where people learn of them.
  */
 export function CloudSavedLaneWorkCard({ shownLaneIds, liveMachineKeys }: { shownLaneIds: ReadonlySet<string>; liveMachineKeys: ReadonlySet<string> | null }) {
   const rows = newestPerLane(useLaneBackups())
     .filter((backup) => !shownLaneIds.has(backup.laneId) && !liveMachineKeys?.has(backup.machineKey.toLowerCase()));
-  if (rows.length === 0) return null;
   return (
     <section className="kit-card adecd-card" aria-label="Saved lane work" data-cloud-saved-lane-work>
       <header className="kit-card-head">
         <ClockCounterClockwise size={14} />
         Saved lane work
-        <span className="kit-card-head-count">{rows.length}</span>
-        <span className="adecd-head-note">Work that wasn't on GitHub when {BRAND.NAME} deleted its computer</span>
+        {rows.length ? <span className="kit-card-head-count">{rows.length}</span> : null}
       </header>
-      <div className="kit-card-body" data-flush="true">
-        {rows.map((backup) => (
-          <SavedWorkRow key={`${backup.machineKey}/${backup.laneId}`} backup={backup} />
-        ))}
+      <div className="kit-card-body">
+        <p className="adecd-lead">
+          {CLOUD_BACKUP_ABOUT_SENTENCES.join(" ")}
+          {rows.length ? " Work saved from computers that are now deleted is listed below; download it, or delete it from its ⋯ menu." : null}
+        </p>
       </div>
+      {rows.length ? (
+        <div className="kit-card-body" data-flush="true">
+          {rows.map((backup) => (
+            <SavedWorkRow key={`${backup.machineKey}/${backup.laneId}`} backup={backup} />
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }
