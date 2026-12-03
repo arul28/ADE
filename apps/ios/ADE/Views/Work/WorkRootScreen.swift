@@ -2202,6 +2202,7 @@ struct WorkRootListScreen: View, Equatable {
       // sessions column is narrow and its rows carry their own insets, so it
       // takes the column's whole width.
       .contentMargins(.horizontal, duoColumn ? 0 : nil, for: .scrollContent)
+      .workListTrailingColumnMargin(enabled: !duoColumn, rowInset: 16)
       .adeScreenBackground()
       .adeNavigationGlass()
     // The filter panel drops from under the header (search and its filter
@@ -3114,5 +3115,43 @@ struct WorkRecentlyDeletedChatsLink: View {
     }
     .buttonStyle(.plain)
     .accessibilityHint("Opens Settings, Deleted and archived")
+  }
+}
+
+// MARK: - The cover display's trailing column
+
+extension View {
+  /// The iPhone Duo's cover display keeps a column down its right edge (the
+  /// status bar, and held upright the tab rail), and iOS's trailing safe area
+  /// already stops the list short of it. The rows' own trailing inset on top
+  /// of that left a wider gap at the column than at the left edge. While the
+  /// trailing safe area is that much larger than the leading one, the list's
+  /// trailing margin gives the rows' inset back, so both sides read alike.
+  /// Equal insets (an iPhone held sideways) change nothing.
+  func workListTrailingColumnMargin(enabled: Bool, rowInset: CGFloat) -> some View {
+    modifier(WorkListTrailingColumnMargin(enabled: enabled, rowInset: rowInset))
+  }
+}
+
+private struct WorkListTrailingColumnMargin: ViewModifier {
+  let enabled: Bool
+  let rowInset: CGFloat
+  @State private var insets = EdgeInsets()
+
+  func body(content: Content) -> some View {
+    let columned = enabled && insets.trailing - insets.leading > rowInset
+    // A plain list's content margins don't move its rows sideways; its rows
+    // follow the safe area. So the list stops taking the window's trailing
+    // safe area and adds back all of it but the rows' inset.
+    content
+      .safeAreaPadding(.trailing, columned ? insets.trailing - rowInset : 0)
+      .ignoresSafeArea(.container, edges: columned ? .trailing : [])
+      // Read outside the ignore: a view that reaches into the safe area
+      // still reports it, so this never flips with its own answer.
+      .onGeometryChange(for: EdgeInsets.self) { proxy in
+        proxy.safeAreaInsets
+      } action: { next in
+        insets = next
+      }
   }
 }
