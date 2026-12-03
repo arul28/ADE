@@ -111,7 +111,9 @@ phone.
    change an account's limits, add a sponsored tester or flip a server switch
    (ads, the Free rule), use `scripts/cloud-owner.mjs` through
    `daex secrets exec --env CLOUD_OWNER_TOKEN`. It is instant and never
-   touches Stripe. Guide: `docs/features/ade-cloud/account-test-tool.md`.
+   touches Stripe. No `CLOUD_OWNER_TOKEN` in `daex secrets list`? Make one
+   yourself with the "Rotate the owner token" workflow (the guide's "No token
+   yet"); never ask the person for it. Guide: `docs/features/ade-cloud/account-test-tool.md`.
 
 ## Ads invariants
 

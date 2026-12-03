@@ -827,6 +827,7 @@ func cloudIphoneDeviceName(_ device: String?) -> String {
   switch device {
   case "ipad": return "iPad Pro 11-inch (M5)"
   case "iphone-pro-max": return "iPhone 17 Pro Max"
+  case "iphone-duo": return "iPhone Duo"
   default: return "iPhone 17 Pro"
   }
 }
@@ -836,6 +837,8 @@ func cloudIphonePointSize(_ device: String?) -> CGSize {
   switch device {
   case "ipad": return CGSize(width: 834, height: 1210)
   case "iphone-pro-max": return CGSize(width: 440, height: 956)
+  // Its outer screen, which it boots on; folded open the stream shows the inner one.
+  case "iphone-duo": return CGSize(width: 466, height: 678)
   default: return CGSize(width: 402, height: 874)
   }
 }

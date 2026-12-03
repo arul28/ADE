@@ -19,7 +19,7 @@ struct CloudIphoneStatus: Decodable, Equatable {
     let id: String
     /// `starting`, `ready` or `ended`.
     let state: String
-    /// `iphone`, `iphone-pro-max` or `ipad`.
+    /// `iphone`, `iphone-pro-max`, `iphone-duo` or `ipad`.
     let device: String
     /// When it became ready, in ms since 1970.
     let readyAt: Double?
