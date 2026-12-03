@@ -10,9 +10,9 @@ export default function ScoutsAnnouncement({ close }: AnnouncementPageProps) {
       close={close}
       place={{ icon: <Robot size={17} weight="fill" color="#8b5cf6" />, name: BRAND.BOTS_NAME }}
       headline="Helpers that remember."
-      sentence={`Give a ${BRAND.BOT_NOUN} a job and it keeps at it: it remembers what you say, works on a schedule and lives on the computer you pick. Every project gets its own CTO.`}
+      sentence={`Give a ${BRAND.BOT_NOUN} a job and it keeps at it. It remembers what you say, works on a schedule and can run on ${BRAND.CLOUD_NAME} for free, even while your computer is off.`}
       action={{ tipId: "cto", label: `Meet your ${BRAND.BOTS_NOUN}` }}
-      picture={{ src: picture, alt: "A research scout answering in its chat, beside the project's CTO and an inbox scout" }}
+      picture={{ src: picture, alt: "A research scout answering in its chat, beside release, build and inbox scouts" }}
     />
   );
 }

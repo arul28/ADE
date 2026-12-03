@@ -10,7 +10,7 @@ export default function DaexMcpAnnouncement({ close }: AnnouncementPageProps) {
       close={close}
       place={{ icon: <ShareNetwork size={17} weight="fill" color="#8b5cf6" />, name: `${BRAND.NAME} MCP` }}
       headline={`Use ${BRAND.NAME} from ChatGPT and Claude.`}
-      sentence="Connect them once, and they can start chats on your computers and follow the work, from anywhere you use them."
+      sentence="It works with Grok Bot, Muse, ChatGPT dots and more too. They can start chats on your computers and follow the work."
       action={{ tipId: "ade-mcp", label: "Connect an app" }}
       picture={{ src: picture, alt: `${BRAND.NAME} MCP in Settings, with claude.ai, ChatGPT and Claude Code connected` }}
     />

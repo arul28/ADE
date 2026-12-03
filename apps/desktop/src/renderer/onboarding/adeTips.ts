@@ -458,8 +458,8 @@ const TIP_LIST = [
   {
     id: "cto", group: "brain", icon: Robot, title: BRAND.BOTS_NAME,
     size: "screen", shot: { src: scoutsShot, alt: "A research scout answering in its chat" },
-    sentence: `Helpers that remember what you tell them, work on a schedule and live on the computer you pick. Every project gets its own CTO.`,
-    action: page("/bots", spot("new-scout", `Make a ${BRAND.BOT_NOUN} here, or open your project's CTO below.`)),
+    sentence: `Helpers that remember what you tell them, work on a schedule and can run on ${BRAND.CLOUD_NAME} for free.`,
+    action: page("/bots", spot("new-scout", `Make a ${BRAND.BOT_NOUN} here and give it its first job.`)),
   },
   {
     id: "automations", group: "brain", icon: Lightning, title: "Automations",
@@ -546,7 +546,7 @@ const TIP_LIST = [
   {
     id: "connect-apps", group: "integrations", icon: SquaresFour, title: "Connect your apps",
     size: "screen", shot: { src: integrationsShot, alt: "Settings, Integrations: GitHub and Gmail connected, and a Connect button beside Google Drive" },
-    sentence: "Connect Gmail, Slack, Notion and dozens more once, and every agent can use them.",
+    sentence: "Connect Gmail, Slack, Notion and 200+ more once, and every agent can use them.",
     action: setting("integrations.apps", "Pick an app and connect it. Every agent can use it."),
   },
   {
