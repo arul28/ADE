@@ -804,10 +804,6 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     if (!target.computer || target.computer.bot_id !== botAsk.botId) {
       return fail(CLOUD_BOT_COMPUTER_GONE_CODE, `This ${BRAND.BOT_NOUN}'s ${BRAND.CLOUD_NAME} computer isn't there. Start it, then ask again.`, 409);
     }
-    // Every bot of the account together, per UTC day, in one upsert (`CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY`).
-    if (!await takeRequest(env, userId, "bot_queue_asks", now)) {
-      return fail("rate_limited", `Your ${BRAND.BOTS_NOUN} asked each other too many times today. Try again tomorrow.`, 429);
-    }
   }
   const missingFile = await attachmentsUploaded(env, userId, attachments);
   if (missingFile) return badRequest(missingFile);
@@ -838,6 +834,11 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
       ? (await deps.wake.heldCheck(computer, asker, landsOn)) ?? { state: "moving" as const }
       : await deps.wake.check(computer, asker.outsideAgent || input.botAsk ? asker : { ...asker, message: { chatId: chat.chat_id, messageId } });
     if (checked instanceof Response) return checked;
+    // Every bot of the account together, per UTC day, in one upsert (`CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY`), after
+    // every refusal above, so an ask that was refused costs no place; nothing is written or woken before it.
+    if (input.botAsk && !await takeRequest(env, userId, "bot_queue_asks", now)) {
+      return fail("rate_limited", `Your ${BRAND.BOTS_NOUN} asked each other too many times today. Try again tomorrow.`, 429);
+    }
     const where: InsertWhere = { instanceId: computer.instance_id, launchId: null, viaLaunch: false };
     // A chat with no saved copy has none for the insert to find.
     const inserted = chat.bare

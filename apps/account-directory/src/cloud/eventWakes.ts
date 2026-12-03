@@ -191,8 +191,14 @@ async function topicsInReadableRepos(env: RelayEnv & GithubAppEnv, computer: Com
  * can't read is none (`normalizeRoutineEventFilters`).
  */
 function filterJsonOf(filters: unknown, topic: string): string | null {
-  if (!filters || typeof filters !== "object" || Array.isArray(filters) || !Object.hasOwn(filters, topic)) return null;
-  const normalized = normalizeRoutineEventFilters((filters as Record<string, unknown>)[topic]);
+  if (!filters || typeof filters !== "object" || Array.isArray(filters)) return null;
+  const byTopic = filters as Record<string, unknown>;
+  // A repository topic is stored in lower case (`eventWakeTopicsOf`); its filters may be keyed as the computer spelled it.
+  const key = Object.hasOwn(byTopic, topic)
+    ? topic
+    : topic.startsWith(GITHUB_REPO_PREFIX) ? Object.keys(byTopic).find((candidate) => candidate.toLowerCase() === topic) : undefined;
+  if (key === undefined) return null;
+  const normalized = normalizeRoutineEventFilters(byTopic[key]);
   return normalized ? JSON.stringify(normalized) : null;
 }
 

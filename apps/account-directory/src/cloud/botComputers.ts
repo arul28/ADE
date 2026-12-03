@@ -75,8 +75,9 @@ export const liveBotComputerBinds = (userId: string, botId: string, except: stri
  * Records the bot an older computer's metadata names on its row, or null when
  * nothing would change. One statement: only while the row has no bot yet and
  * no other live computer of the account is that bot's (a second CTO home an
- * old desktop made stays a plain computer). Updates `computer` in place
- * optimistically; the write decides.
+ * old desktop made stays a plain computer). `computer` is left as it is: the
+ * write decides, so a caller that shows the row applies `botFactsApplied` only
+ * when the statement changed it.
  */
 export function botFactsStatement(
   env: CloudDb,
@@ -88,13 +89,22 @@ export function botFactsStatement(
   if (computer.bot_id) return null;
   const facts = botFactsOf(metadata);
   if (!facts.botId) return null;
-  computer.bot_id = facts.botId;
-  computer.bot_project_origin = computer.bot_project_origin ?? facts.projectOrigin;
   return env.DB.prepare(`
     update cloud_computers set bot_id = ?, bot_project_origin = coalesce(bot_project_origin, ?)
     where instance_id = ? and user_id = ? and deleted_at is null and bot_id is null
       and not ${LIVE_BOT_COMPUTER_SQL}
   `).bind(facts.botId, facts.projectOrigin, instanceId, computer.user_id, ...liveBotComputerBinds(computer.user_id, facts.botId, instanceId, now));
+}
+
+/** What `botFactsStatement` wrote, on the row in hand: call it only when that statement changed the row. */
+export function botFactsApplied(
+  computer: Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>,
+  metadata: Record<string, string> | null | undefined,
+): void {
+  const facts = botFactsOf(metadata);
+  if (!facts.botId) return;
+  computer.bot_id = facts.botId;
+  computer.bot_project_origin = computer.bot_project_origin ?? facts.projectOrigin;
 }
 
 /** The account's live computer home to `botId`, made (not a reservation), or null. */

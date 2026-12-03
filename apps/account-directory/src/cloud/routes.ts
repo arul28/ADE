@@ -31,7 +31,7 @@ import { serverGitCheck } from "./accountVault";
 import { routeAccountSignIns } from "./accountSignIns";
 import { routeAccountSecrets } from "./accountSecrets";
 import { routeBotCopy, routeBotShelf, routeCtoCopy } from "./ctoCopy";
-import { BOT_HAS_COMPUTER_MESSAGE, LIVE_BOT_COMPUTER_SQL, botFactsOf, botFactsStatement, liveBotComputerBinds, type CloudBotFacts } from "./botComputers";
+import { BOT_HAS_COMPUTER_MESSAGE, LIVE_BOT_COMPUTER_SQL, botFactsApplied, botFactsOf, botFactsStatement, liveBotComputerBinds, type CloudBotFacts } from "./botComputers";
 import { handleDeletedAccountsList, isDeletedAccountsListRequest } from "../accountErasure";
 import { handleInternalEventWake, isInternalEventWakeRequest, routeEventWakeSubscription, type EventWakeOutcome, type RestingComputerWake } from "./eventWakes";
 import { routePrWakeSubscription } from "./prWakes";
@@ -2012,14 +2012,24 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
   // A create cancelled or lost in flight: the client finds it by its request tag.
   const now = Date.now();
   // The lane each computer holds, kept on its row (a computer made before the row kept it, or a branch named since).
-  const laneUpdates = all.flatMap((instance) => {
+  // A CTO home made before bots is its project's bot (`botComputers.ts`); the list names it only once its row does.
+  const botBackfills: Array<{ at: number; row: ComputerRow; metadata: Record<string, string> }> = [];
+  const laneUpdates: D1PreparedStatement[] = [];
+  for (const instance of all) {
     const row = rowById.get(instance.id);
-    const statement = row ? laneFactsStatement(env, instance.id, row, instance.metadata) : null;
-    // A CTO home made before bots is its project's bot (`botComputers.ts`).
-    const bot = row ? botFactsStatement(env, instance.id, row, instance.metadata, now) : null;
-    return [...(statement ? [statement] : []), ...(bot ? [bot] : [])];
-  });
-  if (laneUpdates.length) await env.DB.batch(laneUpdates);
+    if (!row) continue;
+    const statement = laneFactsStatement(env, instance.id, row, instance.metadata);
+    if (statement) laneUpdates.push(statement);
+    const bot = botFactsStatement(env, instance.id, row, instance.metadata, now);
+    if (bot) {
+      botBackfills.push({ at: laneUpdates.length, row, metadata: instance.metadata });
+      laneUpdates.push(bot);
+    }
+  }
+  if (laneUpdates.length) {
+    const results = await env.DB.batch(laneUpdates);
+    for (const backfill of botBackfills) if (results[backfill.at]?.meta.changes === 1) botFactsApplied(backfill.row, backfill.metadata);
+  }
   for (const instance of all) {
     const pendingId = pendingRequestIds.get(instance.metadata.ade_request_id ?? "");
     if (pendingId && !owned.has(instance.id) && isOwnEnvironment(env, instance)) {
@@ -2286,7 +2296,8 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
         const instance = await provider.getInstance(instanceId);
         await recordStatus(env, computer, instance.status, now, "seen");
         await laneFactsStatement(env, instanceId, computer, instance.metadata)?.run();
-        await botFactsStatement(env, instanceId, computer, instance.metadata, now)?.run();
+        const backfill = await botFactsStatement(env, instanceId, computer, instance.metadata, now)?.run();
+        if (backfill?.meta.changes === 1) botFactsApplied(computer, instance.metadata);
         const personStopped = await macsStoppedByPerson(env, [computer]);
         return json(withUseFacts(withUpdateFacts(instance, computer, await readUpdateTargets(env)), computer, personStopped.has(instanceId)));
       } catch (error) {

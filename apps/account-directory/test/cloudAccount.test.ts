@@ -8202,8 +8202,14 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     expect(await codeOfResponse(await ask("b-0", { botAsk: { ...botAsk, hops: 4 } }))).toEqual([409, "bot_ask_too_deep"]);
     expect(await codeOfResponse(await ask("b-0", { botAsk: { ...botAsk, botId: `bot_${"d".repeat(26)}` } }))).toEqual([409, "bot_computer_gone"]);
     expect(stored()).toEqual([]);
+    // A refusal past the target check (here a file never uploaded) costs no place in the day's count.
+    const unsent = { launchId: "3f6c2a1e-8b4d-4c7a-9e2f-5a1b0c9d8e7f", fileId: "f-1", name: "notes.png", contentType: "image/png", sizeBytes: 5 };
+    expect((await ask("b-0", { attachments: [unsent] })).status).toBe(400);
+    const counted = () => harness.rows("select count from cloud_request_windows where user_id = ? and bucket = 'bot_queue_asks'", OWNER);
+    expect(counted()).toEqual([]);
     const sent = await ask("b-1");
     expect(sent.status).toBe(201);
+    expect(counted()).toEqual([{ count: 1 }]);
     expect(JSON.stringify(await sent.json())).not.toContain("wt-1");
     const drained = await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`)).json() as { messages: Array<Row> };
     expect(drained.messages).toEqual([expect.objectContaining({ messageId: "b-1", origin: "bot", botAsk })]);
