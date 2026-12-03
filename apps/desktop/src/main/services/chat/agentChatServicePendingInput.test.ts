@@ -3,6 +3,8 @@ import {
   claudeSdkCreateSessionCompat,
   createAgentChatService,
   createService,
+  flushAllQueuedTranscriptWrites,
+  installRealTranscriptParser,
   mockState,
   path,
   readPersistedChatState,
@@ -547,6 +549,49 @@ describe("createAgentChatService", () => {
         });
       },
     );
+
+    // The card outlives the process, its waiter does not: a DAEX Cloud Mac stops
+    // while an approval waits, and a brain can crash on any computer.
+    it("continues a chat whose approval a restart cut off, once", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const first = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await first.service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.4" });
+      await first.service.sendMessage({ sessionId: session.id, text: "Run the checks." }, { awaitDispatch: true });
+      await waitForEvent(events, (event): event is AgentChatEventEnvelope =>
+        event.event.type === "status" && event.event.turnStatus === "started" && event.event.turnId === "turn-1");
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        id: "cut-off-approval",
+        method: "item/commandExecution/requestApproval",
+        params: { itemId: "cut-off-approval", turnId: "turn-1", command: "npm test" },
+      });
+      await waitForEvent(events, (event): event is AgentChatEventEnvelope => event.event.type === "approval_request");
+      await flushAllQueuedTranscriptWrites();
+      installRealTranscriptParser();
+
+      // A second service over the same files, with no clean shutdown of the first.
+      const after: AgentChatEventEnvelope[] = [];
+      const restarted = createService({
+        laneService: first.laneService,
+        sessionService: first.sessionService,
+        onEvent: (event: AgentChatEventEnvelope) => after.push(event),
+      }).service;
+      const sent = () => after.filter((event) => event.event.type === "user_message");
+      const answer = () => restarted.respondToInput({
+        sessionId: session.id,
+        itemId: "cut-off-approval",
+        decision: "accept",
+      });
+      await answer();
+      expect(sent()).toHaveLength(1);
+      expect(after).toContainEqual(expect.objectContaining({
+        event: expect.objectContaining({ type: "pending_input_resolved", itemId: "cut-off-approval", resolution: "accepted" }),
+      }));
+      await answer();
+      expect(sent()).toHaveLength(1);
+      restarted.forceDisposeAll();
+      first.service.forceDisposeAll();
+    });
 
     it("rejects normal chat sends while a pending input request is waiting", async () => {
       const events: AgentChatEventEnvelope[] = [];

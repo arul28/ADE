@@ -1981,6 +1981,10 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   `CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS`), then it stops as usual. A Linux
   sleep keeps the card in memory: the saved row reads Needs you (status
   `waiting`), the saved copy shows the card, and the answer wakes the computer.
+- **A card whose session died with its computer** (a Mac that stopped, a crash)
+  has nothing waiting on it. For a tool approval, a yes tells the agent to go
+  on, and it asks again for what it may not do. Any provider, any computer
+  (`settleUnclaimedPendingInput`).
 - **A chat an agent starts on a new cloud lane** has nobody to answer its
   prompts, so a full-auto chat's one runs at full auto too unless the command
   names a mode (`withCallerAccess`).
