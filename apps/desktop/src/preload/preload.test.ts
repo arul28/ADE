@@ -9805,6 +9805,34 @@ describe("preload built-in browser loopback tunneling", () => {
       },
     });
   });
+
+  it("reads an address on one of its own forwards as the remote port behind it", async () => {
+    // The raw forward address reached the URL bar after the panel remounted,
+    // and Enter on it asked the other machine for port 52413, where nothing
+    // listens ("Nothing is answering on localhost:52413").
+    const { bridge, forwardCalls } = await loadBridge();
+    await bridge.builtInBrowser.navigate({ url: "http://localhost:3000/app" }, REMOTE_PIN);
+
+    // A remounted panel describes the tab again without making a forward.
+    const described = await bridge.builtInBrowser.localizeRemoteUrl(
+      { url: "http://127.0.0.1:52413/settings", knownForwardOnly: true },
+      REMOTE_PIN,
+    );
+    expect(described.forward).toMatchObject({ remotePort: 3000, remoteOrigin: "http://localhost:3000", localPort: 52413 });
+    expect(forwardCalls()).toBe(1);
+
+    // Enter on the raw address goes to the remote port behind it.
+    const retyped = await bridge.builtInBrowser.localizeRemoteUrl({ url: "http://127.0.0.1:52413/settings" }, REMOTE_PIN);
+    expect(retyped.forward?.remotePort).toBe(3000);
+    expect(retyped.url).toBe("http://127.0.0.1:52413/settings");
+
+    // An address that is none of ours is never described as one.
+    const unknown = await bridge.builtInBrowser.localizeRemoteUrl(
+      { url: "http://127.0.0.1:54321/", knownForwardOnly: true },
+      REMOTE_PIN,
+    );
+    expect(unknown.forward).toBeNull();
+  });
 });
 
 describe("preload built-in browser remote requests", () => {

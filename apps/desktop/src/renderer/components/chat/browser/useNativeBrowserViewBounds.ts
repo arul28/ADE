@@ -46,6 +46,8 @@ const BOUNDS_SETTLE_MIN_FRAME_MS = 32;
 const BOUNDS_DRAG_SETTLE_MS = 400;
 /** A snapshot older than this is repainted before the next menu opens. */
 const UNDERLAY_MAX_AGE_MS = 20_000;
+/** At most one re-send of a placement main lost, per this many ms (`reassertIfHidden`). */
+const REASSERT_MIN_INTERVAL_MS = 1_500;
 const OVERLAY_MOTION_EVENTS = ["animationend", "animationstart", "transitioncancel", "transitionend", "transitionrun", "transitionstart"] as const;
 const OVERLAY_CANDIDATE_SELECTOR = [
   '[role="alertdialog"]',
@@ -243,6 +245,11 @@ export type NativeBrowserViewBounds = {
   hideNativeBrowserView: () => Promise<void>;
   /** Warm the frozen frame so the next menu opens instantly. */
   refreshUnderlaySnapshot: () => Promise<void>;
+  /**
+   * Main reported whether the page is on screen. When it says hidden but this
+   * pane last asked for it shown, something else hid it, so ask again.
+   */
+  reassertIfHidden: (serviceVisible: boolean) => void;
   /** The frozen frame the panel paints while the live view is hidden. */
   underlay: { dataUrl: string; visible: boolean } | null;
 };
@@ -283,6 +290,7 @@ export function useNativeBrowserViewBounds({
   const underlaySnapshotRef = useRef<{ dataUrl: string; capturedAt: number } | null>(null);
   const underlayCaptureRef = useRef<Promise<void> | null>(null);
   const underlayFadeTimerRef = useRef<number | null>(null);
+  const lastReassertAtRef = useRef(0);
 
   const reportBounds = useCallback((visibleOverride?: boolean, options?: { force?: boolean }) => {
     const surface = surfaceRef.current;
@@ -344,6 +352,30 @@ export function useNativeBrowserViewBounds({
     if (!pageId) return undefined;
     return () => publishBrowserPageRect(pageId, null);
   }, [pageId]);
+
+  /**
+   * Put the page back after something outside this pane hid it.
+   *
+   * `reportBounds` skips a placement equal to the last one it sent, on the
+   * belief that main still has it. Main does not always: the Work pane hides
+   * the view on its own when it leaves the browser, and other panes on the same
+   * tab collection send their own placements. When one of those landed while
+   * this pane stayed on screen, the page stayed hidden for good: Reload and a
+   * new tab change nothing this pane measures, so nothing was sent again. That
+   * was the blank dark pane after a reconnect. Main reports `visible` with
+   * every status, so a mismatch is seen here and the placement is sent again,
+   * re-measured, so a pane that really is covered still stays hidden.
+   *
+   * Throttled, so two panes that both want the page cannot start a loop.
+   */
+  const reassertIfHidden = useCallback((serviceVisible: boolean) => {
+    if (serviceVisible || !enabled) return;
+    if (!latestBoundsRef.current?.visible) return;
+    const now = window.performance.now();
+    if (now - lastReassertAtRef.current < REASSERT_MIN_INTERVAL_MS) return;
+    lastReassertAtRef.current = now;
+    reportBounds(undefined, { force: true });
+  }, [enabled, reportBounds]);
 
   const hideNativeBrowserView = useCallback(async () => {
     if (!enabled) return;
@@ -653,5 +685,5 @@ export function useNativeBrowserViewBounds({
       }
     };
   }, [enabled, reportBounds, setBounds, stopInspect, surfaceRef, panelRef, stageRef, viewportRef]);
-  return { reportBounds, hideNativeBrowserView, refreshUnderlaySnapshot, underlay };
+  return { reportBounds, hideNativeBrowserView, refreshUnderlaySnapshot, reassertIfHidden, underlay };
 }

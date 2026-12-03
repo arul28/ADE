@@ -365,16 +365,24 @@ export function WorkSidebar({
   // WebContentsView lives in main and keeps painting over whatever replaces it
   // unless it is explicitly parked. Fires on tool switch, on close, on the pane
   // going inactive, and on unmount — the exact contract the tab strip had.
+  //
+  // Only on a real leave. The root is read from a ref, not a dependency: it is
+  // rebuilt from the machine binding, which changes on a reconnect while the
+  // browser stays open, and hiding then left the page hidden under a panel
+  // that did not know to send it again (the blank pane after "Studio froze").
+  // A panel whose own collection changes hides the old one itself.
   const previousBrowserToolRef = useRef(effectiveTool === "browser");
+  const browserViewRootRef = useRef(browserViewRoot);
+  browserViewRootRef.current = browserViewRoot;
   useEffect(() => {
     const wasBrowser = previousBrowserToolRef.current;
     const isBrowser = active && effectiveTool === "browser";
-    if (wasBrowser && !isBrowser) hideBuiltInBrowserView(browserViewRoot);
+    if (wasBrowser && !isBrowser) hideBuiltInBrowserView(browserViewRootRef.current);
     previousBrowserToolRef.current = isBrowser;
-    return () => {
-      if (previousBrowserToolRef.current) hideBuiltInBrowserView(browserViewRoot);
-    };
-  }, [active, browserViewRoot, effectiveTool]);
+  }, [active, effectiveTool]);
+  useEffect(() => () => {
+    if (previousBrowserToolRef.current) hideBuiltInBrowserView(browserViewRootRef.current);
+  }, []);
 
   /**
    * Who owns the shells, asked twice for two different reasons.

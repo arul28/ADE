@@ -295,8 +295,13 @@ tab. Agents drive it with `daex browser …`.
 - **Tab owners** (`browser/browserTabOwnership.ts`): you, a chat, or free. Real
   input on the visible tab, hand navigation, Attach to chat or **Keep** makes an
   agent's tab yours (`keptByPerson`).
-- Agent tabs group under their chat in the strip. One browser per project
-  profile, never per lane; a lane toggle filters.
+- The strip (`BrowserTabStrip.tsx`) is always drawn, even for one tab or
+  none, and the front tab always shows its close button, so the last tab can
+  be closed (that leaves the launchpad). Agent tabs group under their chat;
+  the group label carries a robot and the chat's name. A tab of yours an
+  agent is using right now shows the accent dot. One browser per project
+  profile, never per lane; the **This lane only / All lanes** toggle filters,
+  and in All lanes a dot marks another lane's tab (no lane outline).
 - **Agent tabs clean themselves up**: the brain reports chat lifecycle through
   `chatBrowserLifecycle`; unkept tabs close 15 min after the chat goes idle
   (`CHAT_IDLE_CLOSE_MS`) and at once when the chat ends or its lane is archived;
@@ -309,9 +314,14 @@ tab. Agents drive it with `daex browser …`.
 ### Tabs on other machines
 
 Tabs stay on the machine that opened them. A pane pinned to another machine
-lists its lane tabs (`RemoteBrowserTabs.tsx`); picking one streams frames
-(`work_tools.readBrowserTabFrame`, ~4 fps, 6 s watch) and **Take control** sends
-input as frame fractions (`work_tools.sendBrowserTabInput`). Both are
+lists its lane tabs behind one button at the end of the strip, named for the
+machine with a count (`RemoteMachineTabsButton` in `RemoteBrowserTabs.tsx`),
+never as a second strip. Picking one streams frames
+(`work_tools.readBrowserTabFrame`, ~4 fps, 6 s watch) under "Watching a tab on
+<machine>", and **Control it** sends input as frame fractions
+(`work_tools.sendBrowserTabInput`). A machine that fails three list reads in a
+row lists nothing, and a watched tab that is gone, or a pane that lost its pin,
+stops being watched, because the viewer hides the local page under it. Both are
 person-only (`ADE_ACTION_USER_ONLY`). Remote controller peers can request a
 matching viewport (`builtInBrowserRemoteViewport.ts`): phones request a
 phone-size mobile viewport, while desktop/web viewers request a non-mobile
@@ -319,6 +329,36 @@ viewport (`mobile: false`, gated on `supportsDesktopViewport` for older hosts).
 `workTools.openBrowserTab` opens a lane's dev server from the phone (loopback
 ports the lane serves only). After stopping a browser recording in a chat
 panel, the completion toast offers **Attach to chat** alongside **Reveal**.
+
+### Tunneled tabs
+
+A loopback URL on a remote pin loads through a forward on
+`http://127.0.0.1:<ephemeral>`. The address bar shows the remote address
+(`localhost:5173`) with an "on <machine>" badge, never the forward port. The
+panel keeps which tab is tunneled, and the preload remembers every forward
+this window was handed by its local port (`remotePortForLocalForward`), so:
+a remounted panel describes a tab already on a forward again
+(`localizeRemoteUrl({ knownForwardOnly: true })`, which makes no forward), and
+an address on one of our own forwards, typed or pasted, means the remote port
+behind it, not that port on the other machine.
+
+### The page going blank
+
+The page is a native view over the renderer, so it is hidden whenever
+something must paint over it, and a pane that believes it is shown while main
+has it hidden is a blank box. Rules that keep it from sticking:
+
+- `useNativeBrowserViewBounds` skips a placement equal to the last one it sent.
+  Main reports `visible` with every status, and `reassertIfHidden` sends the
+  placement again (throttled) when main says hidden but the pane asked for
+  shown. Never hide the view from outside a panel without a status following.
+- The Work pane hides the view only when the browser really leaves (tool
+  switch, close, inactive, unmount), never when `browserViewRoot` changes: it
+  is rebuilt from the machine binding on every reconnect.
+- Reload, a new tab, a tab switch and a navigation send the placement again
+  and end watching a remote tab.
+- Main re-attaches the front tab's view when a pane sends the same visible
+  placement while that view is not in the window (`view_reattached` log).
 
 ### New tabs, presets, find, dev servers
 

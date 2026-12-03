@@ -524,7 +524,7 @@ describe("ChatBuiltInBrowserPanel", () => {
 
     // The pill is the tab admitting it is looking at another machine; from here
     // `currentUrl` is the remote origin while `status.url` is the forward.
-    expect(await screen.findByTitle("Tunneled to port 3000 on Mac Studio")).toBeTruthy();
+    expect((await screen.findByTestId("browser-url-tunnel")).textContent).toContain("Mac Studio");
     // And the omnibox never shows the ephemeral forward port, not even for the
     // one status cycle between the navigate and the refresh.
     await waitFor(() => expect(urlInput.value).toBe("http://localhost:3000/app"));
@@ -2415,9 +2415,8 @@ describe("ChatBuiltInBrowserPanel", () => {
 
   describe("closing the active tab", () => {
     /*
-      The tab strip hides itself at one tab and took its × with it, so the last
-      tab could not be closed from anywhere — a page you were done with had to
-      be navigated away from instead.
+      The last tab could not be closed from anywhere once the strip hid at one
+      tab. The strip now always shows its ×; the ⋯ menu and ⌘W close it too.
     */
     it("closes the last tab from the ⋯ menu and lands on the launchpad", async () => {
       const { api, emit } = installBrowserApi();
@@ -2590,15 +2589,19 @@ describe("ChatBuiltInBrowserPanel", () => {
    * switches the tab.
    */
   describe("tab strip accessibility", () => {
-    it("draws no strip at all for a single tab", async () => {
+    it("lets a person close the only tab", async () => {
       const { api, emit } = installBrowserApi();
       render(<ChatBuiltInBrowserPanel sessionId="chat-1" />);
       await screen.findByTestId("browser-toolbar-row");
 
-      // One tab is not a choice, and the tool header above already names the
-      // page — so 28px of furniture restating it is 28px of the page gone.
-      expect(screen.queryByRole("tablist")).toBeNull();
-      expect(screen.queryByRole("tab")).toBeNull();
+      // The strip used to hide at one tab, and its close button went with it,
+      // so the last tab could not be closed at all.
+      expect(await screen.findAllByRole("tab")).toHaveLength(1);
+      fireEvent.click(screen.getByLabelText(`Close ${browserStatus.tabs[0]!.title}`));
+      await waitFor(() => expect(api.closeTab).toHaveBeenCalledWith(
+        expect.objectContaining({ tabId: browserStatus.tabs[0]!.id }),
+        null,
+      ));
 
       const twoTabs = statusWith({
         activeTabId: "tab-1",

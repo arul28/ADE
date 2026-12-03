@@ -5,13 +5,19 @@
  * keyboard semantics to get right — a tablist with roving focus — and that
  * logic was invisible buried in the middle of a 3,000-line render.
  *
- * It renders nothing at all for a single tab. One tab is not a choice, and a
- * strip that draws a lone chip above the address bar is 28px of furniture
- * restating what the tool header already says.
+ * It is always drawn, even for one tab or none. It used to hide at one tab,
+ * and that took the tab's close button with it, so the only tab could not be
+ * closed. Closing the last tab leaves the launchpad.
+ *
+ * Who a tab belongs to reads the same way everywhere: your tabs are plain; an
+ * agent's tabs sit in that chat's group, whose label carries a robot and the
+ * chat's name; a tab of yours that an agent is using right now shows the
+ * accent dot. Tabs open on another machine are not here at all: they sit
+ * behind the machine's button at the end (`trailing`).
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type { Dispatch, KeyboardEvent, MouseEvent, MutableRefObject, SetStateAction } from "react";
-import { ArrowSquareOut, ChatCircleText, Detective, FunnelSimple, Globe, Plus, PushPin, X, XCircle } from "@phosphor-icons/react";
+import { ArrowSquareOut, ChatCircleText, Detective, FunnelSimple, Globe, Plus, PushPin, Robot, X, XCircle } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { tunnelAwareUrl, type TabTunnelMap } from "../browserRemoteTunnels";
 import { browserTabLabel } from "./browserToolbarLabels";
@@ -93,6 +99,8 @@ export type BrowserTabStripProps = {
     hiddenCount: number;
     onToggle: () => void;
   } | null;
+  /** Drawn before `+`: the other machine's tabs (`RemoteMachineTabsButton`). */
+  trailing?: ReactNode;
 };
 
 export function BrowserTabStrip({
@@ -116,6 +124,7 @@ export function BrowserTabStrip({
   onKeepTab,
   onOpenChat,
   laneFilter,
+  trailing,
 }: BrowserTabStripProps) {
   const [tabMenu, setTabMenu] = useState<(NonNullable<ContextMenuState> & { tabId?: string; chatSessionId?: string }) | null>(null);
   const [collapsedChats, setCollapsedChats] = useState<ReadonlySet<string>>(() => new Set());
@@ -236,13 +245,6 @@ export function BrowserTabStrip({
     }
   };
 
-  // One tab is not a choice. The title lives in the tool header above, so the
-  // strip stays out of the way until there is something to switch between —
-  // unless the lane view is hiding tabs (the strip is how you get them back),
-  // or the one tab is an agent's (its chat group and Keep live only here).
-  const loneAgentTab = tabs.length === 1 && browserTabOwnerKind(tabs[0]!) === "chat";
-  if (tabs.length <= 1 && !loneAgentTab && !(laneFilter && laneFilter.mode === "lane" && laneFilter.hiddenCount > 0)) return null;
-
   const renderTab = (tab: BrowserTab, group: { color: string } | null) => {
     const index = reachableTabs.indexOf(tab);
     const active = tab.id === activeTabId;
@@ -253,7 +255,11 @@ export function BrowserTabStrip({
     const kind = browserTabOwnerKind(tab);
     const owningChat = tab.ownerChatSessionId ?? tab.openedByChatSessionId;
     const canKeep = Boolean(onKeepTab) && kind !== "you";
-    const laneColor = laneColorById?.get(browserTabGroupKey(tab) ?? "") ?? null;
+    // Only while every lane's tabs are shown together does a tab need to say
+    // which lane it is from; the lane view already shows just this one.
+    const laneColor = laneFilter?.mode === "all" && !group ? laneColorById?.get(browserTabGroupKey(tab) ?? "") ?? null : null;
+    // Your tab, with an agent working in it right now.
+    const agentInYourTab = kind === "you" && Boolean(tab.ownerChatSessionId) && !tab.handoff;
     return (
       <div
         key={tab.id}
@@ -272,8 +278,6 @@ export function BrowserTabStrip({
           "transition-colors duration-[120ms] ease-out",
           active ? "text-fg/92" : "text-muted-fg/70 hover:bg-fg/[0.04] hover:text-fg/85",
         )}
-        // A lane's own tab outside any chat group keeps the lane outline it had.
-        style={!group && laneColor ? { boxShadow: `inset 0 0 0 1px ${laneColor}` } : undefined}
         title={[
           ownerLine(tab, chatName(owningChat)),
           tab.isolatedProfile ? `Separate sign-in "${tab.isolatedProfile}" · not your cookies` : null,
@@ -319,7 +323,16 @@ export function BrowserTabStrip({
           ) : (
             <Globe size={12} className={cn("shrink-0", active ? "text-fg/70" : "text-muted-fg/50")} />
           )}
+          {laneColor ? (
+            <span aria-hidden="true" className="h-[6px] w-[6px] shrink-0 rounded-full" style={{ background: laneColor }} />
+          ) : null}
           <span className={cn("min-w-0 truncate leading-none", tab.sleeping && !active ? "opacity-60" : null)}>{label}</span>
+          {agentInYourTab ? (
+            <span
+              aria-label={`${chatName(tab.ownerChatSessionId) ?? "An agent"} is using this tab`}
+              className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--color-accent)]"
+            />
+          ) : null}
           {tab.recording ? (
             <span
               aria-label="Recording"
@@ -361,10 +374,13 @@ export function BrowserTabStrip({
           type="button"
           tabIndex={-1}
           aria-label={`Close ${label}`}
+          title="Close tab"
           className={cn(
             "relative -mr-1 inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-[4px]",
-            "text-muted-fg/45 opacity-0 transition-colors duration-[120ms] ease-out",
+            "text-muted-fg/45 transition-colors duration-[120ms] ease-out",
             "hover:bg-fg/[0.1] hover:text-fg/85 group-hover/tab:opacity-100 focus-visible:opacity-100",
+            // The tab in front always shows how to close it, as in Chrome.
+            active ? "opacity-100" : "opacity-0",
             TOOLBAR_FOCUS,
           )}
           onClick={(event) => {
@@ -409,12 +425,13 @@ export function BrowserTabStrip({
             color: `color-mix(in srgb, ${color} 80%, var(--color-fg))`,
           }}
           title={[
-            `Opened by ${name}`,
-            closing ?? (group.tabs.length === 1 ? "Closes 15 min after the chat goes idle" : "These close 15 min after the chat goes idle"),
+            `An agent's tabs: ${name} opened ${group.tabs.length === 1 ? "this tab" : "these tabs"} for its work`,
+            closing ?? (group.tabs.length === 1 ? "Closes 15 min after the chat goes idle. Keep it to make it yours." : "These close 15 min after the chat goes idle. Keep one to make it yours."),
             collapsed ? "Click to show" : "Click to fold away",
           ].join("\n")}
           aria-expanded={!collapsed}
         >
+          <Robot size={11} weight="fill" aria-hidden="true" className="shrink-0" />
           <span className="min-w-0 truncate">{name}</span>
           {collapsed ? <span className="shrink-0 opacity-70">{group.tabs.length}</span> : null}
         </button>
@@ -451,7 +468,7 @@ export function BrowserTabStrip({
           aria-hidden="true"
           className={cn(
             "pointer-events-none absolute top-0 h-full w-6 bg-gradient-to-l from-[var(--color-bg)] to-transparent",
-            laneFilter ? "right-[92px]" : "right-8",
+            laneFilter || trailing ? "right-[120px]" : "right-8",
           )}
         />
       ) : null}
@@ -468,16 +485,17 @@ export function BrowserTabStrip({
             TOOLBAR_FOCUS,
           )}
           title={laneFilter.mode === "lane"
-            ? `Showing this lane's tabs and your own${laneFilter.hiddenCount > 0 ? ` · ${laneFilter.hiddenCount} more in other lanes` : ""}. Click to show every tab.`
-            : "Showing every tab. Click to show only this lane's tabs and your own."}
+            ? `Showing this lane's tabs and your own${laneFilter.hiddenCount > 0 ? ` · ${laneFilter.hiddenCount} more in other lanes` : ""}. Click to show every lane's tabs.`
+            : "Showing every lane's tabs (a dot marks another lane's). Click to show only this lane's tabs and your own."}
         >
           <FunnelSimple size={11} weight={laneFilter.mode === "lane" ? "fill" : "regular"} />
-          <span>{laneFilter.mode === "lane" ? "This lane" : "All tabs"}</span>
+          <span>{laneFilter.mode === "lane" ? "This lane only" : "All lanes"}</span>
           {laneFilter.mode === "lane" && laneFilter.hiddenCount > 0 ? (
             <span className="rounded-full bg-fg/[0.08] px-1 text-[10px] leading-[14px] text-muted-fg/80">+{laneFilter.hiddenCount}</span>
           ) : null}
         </button>
       ) : null}
+      {trailing}
       <button
         type="button"
         disabled={Boolean(busy) || !apiAvailable}

@@ -1,12 +1,14 @@
 /**
- * Browser tabs on another machine: listed beside this computer's, watched live,
- * and taken over when a person wants to.
+ * Browser tabs on another machine: one button beside this computer's tabs,
+ * watched live, and taken over when a person wants to.
  *
  * Tabs stay on the machine that opened them (sign-ins are per machine, and a
  * browser mirrored live between machines would be heavy and fragile). When a
  * chat runs on another machine and its agent used *that* machine's browser —
  * a chat started from the phone, a Mac Studio doing the dev work — its tabs
- * show here as a row named for that machine. Picking one streams it: a few
+ * are listed under one button named for that machine, at the end of the tab
+ * strip. (A second strip of them read as this computer's tabs, and the machine
+ * name at its start looked like a tab that did nothing.) Picking one streams it: a few
  * frames a second, only while you watch (each poll renews a short watch on
  * that machine; stop polling and it stops capturing). Two buttons sit on the
  * picture:
@@ -22,7 +24,8 @@
  * auth), a sign-in form opens here; the answer goes to that machine's page.
  */
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
-import { ArrowSquareIn, CursorClick, Desktop, HandPointing, X } from "@phosphor-icons/react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { ArrowSquareIn, Check, CursorClick, Desktop, Globe, HandPointing, X } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import {
   httpAuthChallengeTarget,
@@ -35,6 +38,7 @@ import { cn } from "../../ui/cn";
 import { Dialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
 import { TOOLBAR_FOCUS } from "./browserChrome";
+import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_LABEL_CLASS, MENU_SEPARATOR_CLASS } from "../../ui/paneMenuTokens";
 import { captureBrowserFact } from "./browserAnalytics";
 import { BRAND } from "../../../../shared/brand";
 
@@ -46,6 +50,8 @@ const REMOTE_TABS_POLL_MS = 5_000;
 const FRAME_POLL_MS = 250;
 /** With no fresh frame for this long, the picture is called lost and input stops. */
 const FRAME_LOST_AFTER_MS = 3_000;
+/** Reads that fail in a row before the list is dropped: that machine is not answering. */
+const REMOTE_TABS_MAX_FAILED_READS = 3;
 /** The stage's size is sent in steps of this many pixels, so a small resize does not re-lay the page out. */
 const STAGE_SIZE_STEP = 16;
 /** A resize settles for this long before the page is laid out at the new size. */
@@ -54,7 +60,14 @@ const STAGE_SIZE_SETTLE_MS = 150;
 export type RemoteBrowserTabsState = {
   tabs: WorkToolsBrowserTab[];
   presence: WorkToolsAgentBrowserPresence[];
+  /**
+   * That machine answered for this machine and lane. Before it, an empty list
+   * means "not read yet", not "no tabs", so a watched tab is not dropped.
+   */
+  loaded: boolean;
 };
+
+const EMPTY_REMOTE_TABS: RemoteBrowserTabsState = { tabs: [], presence: [], loaded: false };
 
 /**
  * The other machine's tabs for this lane, read from its Work-tools mirror
@@ -62,7 +75,7 @@ export type RemoteBrowserTabsState = {
  * Nothing is read for this computer's own lanes.
  */
 export function useRemoteBrowserTabs(pin: RemotePin | null, laneId: string | null): RemoteBrowserTabsState {
-  const [state, setState] = useState<RemoteBrowserTabsState>({ tabs: [], presence: [] });
+  const [state, setState] = useState<RemoteBrowserTabsState>(EMPTY_REMOTE_TABS);
   const pinKey = pin?.key ?? null;
   const pinRef = useRef(pin);
   pinRef.current = pin;
@@ -70,29 +83,40 @@ export function useRemoteBrowserTabs(pin: RemotePin | null, laneId: string | nul
     const getLaneState = window.ade?.workTools?.getLaneState;
     // Another machine's (or lane's) list never shows under this one, even
     // for the few seconds before the first read of the new one lands.
-    setState((current) => (current.tabs.length === 0 && current.presence.length === 0 ? current : { tabs: [], presence: [] }));
+    setState(EMPTY_REMOTE_TABS);
     if (!pinKey || !laneId || typeof getLaneState !== "function") return undefined;
     let cancelled = false;
     let timer: number | null = null;
+    let failedReads = 0;
     const read = async () => {
       timer = null;
       const readPin = pinRef.current;
       if (readPin && document.visibilityState === "visible") {
         try {
           const lane = await getLaneState(laneId, readPin);
+          failedReads = 0;
           if (!cancelled) {
             setState((current) => {
               const tabs = lane?.browser?.tabs ?? [];
               const presence = lane?.agentBrowserPresence ?? [];
-              const same = current.tabs.length === tabs.length
+              const same = current.loaded
+                && current.tabs.length === tabs.length
                 && current.tabs.every((tab, index) => tab.id === tabs[index]?.id && tab.title === tabs[index]?.title && tab.url === tabs[index]?.url)
                 && current.presence.length === presence.length
                 && current.presence.every((entry, index) => entry.chatSessionId === presence[index]?.chatSessionId && entry.tabId === presence[index]?.tabId);
-              return same ? current : { tabs, presence };
+              return same ? current : { tabs, presence, loaded: true };
             });
           }
         } catch {
-          // An unreachable machine just shows no remote tabs.
+          // A machine that stops answering stops listing tabs: its last list
+          // is a picture of tabs nobody can reach, and a watched one among
+          // them would hold the pane on a viewer with nothing to show.
+          failedReads += 1;
+          if (!cancelled && failedReads >= REMOTE_TABS_MAX_FAILED_READS) {
+            setState((current) => (current.loaded && current.tabs.length === 0 && current.presence.length === 0
+              ? current
+              : { tabs: [], presence: [], loaded: true }));
+          }
         }
       }
       if (!cancelled) timer = window.setTimeout(read, REMOTE_TABS_POLL_MS);
@@ -116,8 +140,27 @@ function hostLabel(url: string | null): string {
   }
 }
 
-/** The row of the other machine's tabs, under this computer's strip. */
-export function RemoteBrowserTabRow({
+/** `localhost:5173/settings` for a menu row: where the tab is, without the scheme. */
+function tabWhereLabel(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname === "/" ? "" : parsed.pathname;
+    return `${parsed.host}${path}` || url;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * The other machine's tabs, behind one button at the end of the tab strip.
+ *
+ * The button names the machine and counts its tabs, so it reads as "tabs over
+ * there" and never as one of this computer's tabs. Picking a tab in the menu
+ * watches it live; picking the watched one again stops. A dot on the button
+ * says an agent is working in one of them.
+ */
+export function RemoteMachineTabsButton({
   machineName,
   tabs,
   presence,
@@ -132,48 +175,75 @@ export function RemoteBrowserTabRow({
 }) {
   if (tabs.length === 0) return null;
   const busyTabs = new Set(presence.map((entry) => entry.tabId).filter(Boolean));
+  const watching = selectedTabId != null && tabs.some((tab) => tab.id === selectedTabId);
+  const agentWorking = tabs.some((tab) => busyTabs.has(tab.id));
   return (
-    <div
-      className="flex h-[28px] min-w-0 shrink-0 select-none items-center gap-1 overflow-x-auto px-2 scrollbar-none"
-      role="tablist"
-      aria-label={`Browser tabs on ${machineName}`}
-      data-testid="browser-remote-tabs"
-    >
-      <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-[11px] text-muted-fg/60" title={`These tabs are open in ${BRAND.NAME} on ${machineName}. Pick one to watch it live.`}>
-        <Desktop size={11} />
-        {machineName}
-      </span>
-      {tabs.map((tab) => {
-        const selected = tab.id === selectedTabId;
-        const live = busyTabs.has(tab.id);
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            onClick={() => onSelect(selected ? null : tab.id)}
-            className={cn(
-              "relative inline-flex h-[22px] max-w-[180px] shrink-0 items-center gap-1.5 rounded-md px-2 text-[11.5px]",
-              "transition-colors duration-[120ms] ease-out",
-              selected ? "bg-fg/[0.08] text-fg/90" : "text-muted-fg/70 hover:bg-fg/[0.04] hover:text-fg/85",
-              TOOLBAR_FOCUS,
-            )}
-            title={[
-              tab.title ?? hostLabel(tab.url),
-              tab.url,
-              live ? "An agent is using this tab right now" : null,
-              selected ? "Click to stop watching" : `Watch it live from ${machineName}`,
-            ].filter(Boolean).join("\n")}
-          >
-            {live ? (
-              <span aria-label="Agent is using this tab" className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--color-accent)] [animation:ade-status-pulse_1.6s_steps(1)_infinite] motion-reduce:animate-none" />
-            ) : null}
-            <span className="min-w-0 truncate">{tab.title?.trim() || hostLabel(tab.url)}</span>
-          </button>
-        );
-      })}
-    </div>
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          data-testid="browser-remote-tabs"
+          className={cn(
+            "relative mr-0.5 inline-flex h-6 max-w-[160px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px]",
+            "transition-colors duration-[120ms] ease-out hover:bg-fg/[0.06]",
+            watching ? "bg-fg/[0.07] text-fg/90" : "text-muted-fg/75 hover:text-fg/85",
+            TOOLBAR_FOCUS,
+          )}
+          title={`${tabs.length === 1 ? "1 tab is" : `${tabs.length} tabs are`} open in ${BRAND.NAME} on ${machineName}. Pick one to watch it live.`}
+          aria-label={`Tabs on ${machineName}`}
+        >
+          <Desktop size={11} className="shrink-0" />
+          <span className="min-w-0 truncate">{machineName}</span>
+          <span className="shrink-0 rounded-full bg-fg/[0.08] px-1 text-[10px] leading-[14px] text-muted-fg/85">{tabs.length}</span>
+          {agentWorking ? (
+            <span
+              aria-label="An agent is using a tab there"
+              className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--color-accent)] [animation:ade-status-pulse_1.6s_steps(1)_infinite] motion-reduce:animate-none"
+            />
+          ) : null}
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={6} className={cn(MENU_CONTENT_CLASS, "max-w-[320px]")}>
+          <DropdownMenu.Label className={MENU_LABEL_CLASS}>{`Open on ${machineName} · watch live`}</DropdownMenu.Label>
+          {tabs.map((tab) => {
+            const selected = tab.id === selectedTabId;
+            const live = busyTabs.has(tab.id);
+            const where = tabWhereLabel(tab.url);
+            return (
+              <DropdownMenu.Item
+                key={tab.id}
+                className={MENU_ITEM_CLASS}
+                onSelect={() => onSelect(selected ? null : tab.id)}
+                title={[tab.url, live ? "An agent is using this tab right now" : null].filter(Boolean).join("\n")}
+              >
+                <Check
+                  size={11}
+                  weight="bold"
+                  aria-hidden="true"
+                  className={cn("shrink-0 text-[var(--color-accent)]", selected ? "opacity-100" : "opacity-0")}
+                />
+                <Globe size={12} aria-hidden="true" className="shrink-0 text-muted-fg/60" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{tab.title?.trim() || hostLabel(tab.url)}</span>
+                  {where ? <span className="truncate font-mono text-[10px] text-muted-fg/60">{where}</span> : null}
+                </span>
+                {live ? <span className="shrink-0 text-[10px] text-[var(--color-accent)]">Agent</span> : null}
+              </DropdownMenu.Item>
+            );
+          })}
+          {watching ? (
+            <>
+              <DropdownMenu.Separator className={MENU_SEPARATOR_CLASS} />
+              <DropdownMenu.Item className={MENU_ITEM_CLASS} onSelect={() => onSelect(null)}>
+                <X size={11} aria-hidden="true" className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">Stop watching</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 
@@ -396,7 +466,7 @@ export function RemoteBrowserTabViewer({
       <div className="flex h-8 shrink-0 items-center gap-2 px-3 text-[11.5px]">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-fg/75">
           <span aria-hidden="true" className={cn("h-[6px] w-[6px] shrink-0 rounded-full", lost ? "bg-amber-400/90" : "bg-emerald-400/90")} />
-          <span className="shrink-0">{lost ? `Lost the link to ${machineName} · reconnecting…` : `Live from ${machineName}`}</span>
+          <span className="shrink-0">{lost ? `Lost the link to ${machineName} · reconnecting…` : `Watching a tab on ${machineName}`}</span>
           {snapshot?.title ? <span className="min-w-0 truncate text-fg/80">· {snapshot.title}</span> : null}
         </span>
         <span className="flex-1" />
@@ -414,17 +484,17 @@ export function RemoteBrowserTabViewer({
             "disabled:opacity-40",
             TOOLBAR_FOCUS,
           )}
-          title={controlling ? "Stop controlling (Esc)" : `Click and type in this tab on ${machineName}. The tab becomes yours.`}
+          title={controlling ? "Stop controlling (Esc)" : `Click and type in this tab on ${machineName} from here. The tab becomes yours, so agents stop closing it.`}
         >
           {controlling ? <HandPointing size={12} weight="fill" /> : <CursorClick size={12} />}
-          {controlling ? "In control" : "Take control"}
+          {controlling ? "Controlling" : "Control it"}
         </button>
         <button
           type="button"
           onClick={() => url && onOpenHere(url)}
           disabled={!url}
           className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-fg/75 hover:bg-fg/[0.06] disabled:opacity-40", TOOLBAR_FOCUS)}
-          title="Open this page in this computer's browser"
+          title={`Stop watching and open this page in this computer's browser (a localhost page is reached through a tunnel to ${machineName})`}
         >
           <ArrowSquareIn size={12} />
           Open here

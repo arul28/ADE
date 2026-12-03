@@ -4439,9 +4439,14 @@ declare global {
           args: BuiltInBrowserBoundsArgs,
           pin?: OpenProjectBinding | null,
         ) => Promise<BuiltInBrowserStatus>;
-        /** Resolve a loopback URL onto a forward to the pinned machine. */
+        /**
+         * Resolve a loopback URL onto a forward to the pinned machine. An
+         * address on one of this window's own forwards is read as the remote
+         * port behind it. `knownForwardOnly` only describes such an address
+         * (no forward is made); anything else comes back with `forward: null`.
+         */
         localizeRemoteUrl: (
-          args: { url: string },
+          args: { url: string; knownForwardOnly?: boolean },
           pin?: OpenProjectBinding | null,
         ) => Promise<LocalizedRemoteUrl>;
         /** Tell the pinned machine this desktop took its browser-open request. */

@@ -81,6 +81,7 @@ import {
   wasRemoteBrowserOpenHandled,
 } from "../../lib/pendingRemoteBrowserOpens";
 import {
+  EPHEMERAL_LOOPBACK_PORT_MIN,
   parseLoopbackUrl,
   remoteTunnelApprovalKey,
   type RemoteLoopbackTunnel,
@@ -117,7 +118,7 @@ import { BrowserTabStrip } from "./browser/BrowserTabStrip";
 import { orderBrowserTabsByLane } from "./browser/browserTabGroups";
 import { browserTabVisibleInLane } from "./browser/browserTabOwnership";
 import { BrowserToolbarRow } from "./browser/BrowserToolbarRow";
-import { RemoteBrowserTabRow, RemoteBrowserTabViewer, useRemoteBrowserTabs } from "./browser/RemoteBrowserTabs";
+import { RemoteMachineTabsButton, RemoteBrowserTabViewer, useRemoteBrowserTabs } from "./browser/RemoteBrowserTabs";
 import { captureBrowserFact } from "./browser/browserAnalytics";
 import { BrowserCertificateBanner } from "./browser/BrowserCertificateBanner";
 import { useBrowserSettings } from "./browser/browserSettings";
@@ -448,6 +449,8 @@ export function ChatBuiltInBrowserPanel({
   const captureModeRef = useRef(false);
   /** True while the launchpad owns the surface, so no view paints over it. */
   const launchpadVisibleRef = useRef(false);
+  /** `useNativeBrowserViewBounds().reassertIfHidden`, for `applyStatus`, which is built before the hook. */
+  const reassertIfHiddenRef = useRef<(serviceVisible: boolean) => void>(() => {});
   /*
     Suppression is ref-only on purpose.
 
@@ -730,10 +733,22 @@ export function ChatBuiltInBrowserPanel({
   /** A dev server the other machine already has open: watch it there, or tunnel it here. */
   const [devServerChoice, setDevServerChoice] = useState<{ url: string; port: number; remoteTabId: string } | null>(null);
   const remoteViewTab = remoteViewTabId ? remoteTabs.tabs.find((tab) => tab.id === remoteViewTabId) ?? null : null;
-  // A watched tab that closed over there stops being watched here.
+  /*
+    A watched tab that closed over there, or a machine this pane no longer
+    points at, stops being watched here.
+
+    The remote viewer owns the surface while a tab is watched, so the local
+    page is hidden under it. Keeping a watch whose viewer cannot render (no pin
+    after a reconnect) or whose tab is gone (a list that came back empty) left
+    the pane a blank box that Reload and a new tab could not fix, because both
+    act on the hidden local page. `loaded` is the first answer for this machine
+    and lane: before it the list is empty because nothing was read yet.
+  */
   useEffect(() => {
-    if (remoteViewTabId && remoteTabs.tabs.length > 0 && !remoteViewTab) setRemoteViewTabId(null);
-  }, [remoteTabs.tabs.length, remoteViewTab, remoteViewTabId]);
+    if (!remoteViewTabId) return;
+    if (!remotePin || (remoteTabs.loaded && !remoteViewTab)) setRemoteViewTabId(null);
+  }, [remotePin, remoteTabs.loaded, remoteViewTab, remoteViewTabId]);
+
   // This chat's agent started working in a tab over there: show it, once per
   // tab, so you see what it does without hunting for it. Picking anything
   // else (or closing the viewer) is respected after that.
@@ -875,6 +890,10 @@ export function ChatBuiltInBrowserPanel({
   const applyStatus = useCallback((value: unknown) => {
     const normalized = normalizeStatus(value, statusRef.current);
     statusRef.current = normalized;
+    // Only a payload that says it: an older main's partial event carries no
+    // `visible`, and the normalizer's fallback is not main's answer.
+    const reportedVisible = value && typeof value === "object" ? (value as { visible?: unknown }).visible : undefined;
+    if (typeof reportedVisible === "boolean") reassertIfHiddenRef.current(reportedVisible);
     const nextSelection = normalized.selectedItem;
     selectedItemRef.current = nextSelection;
     setStatus(normalized);
@@ -910,6 +929,45 @@ export function ChatBuiltInBrowserPanel({
     const nextStatus = await api.getStatus(browserScope, runtimePinRef.current);
     applyStatus(nextStatus);
   }, [applyStatus, browserScope]);
+
+  /*
+    Tabs already on a forward when this pane mounted.
+
+    Which tab is tunneled lives in this pane, so a pane that remounted (another
+    tool and back, a reconnect, the Browser tab and the Work pane) knew nothing
+    and showed the raw `127.0.0.1:<ephemeral>` forward; pressing Enter on it
+    then asked the other machine for that port. The preload remembers its own
+    forwards by local port, so each such tab is asked about once and described
+    again. Nothing is loaded and no forward is made by this.
+  */
+  const tunnelRecoveryCheckedRef = useRef(new Set<string>());
+  const remotePinKey = remotePin?.key ?? null;
+  useEffect(() => {
+    const pin = remotePinRef.current;
+    const api = getBrowserApi();
+    if (!pin || !remotePinKey || !api?.localizeRemoteUrl) return;
+    for (const tab of browserTabs) {
+      const url = tab.url ?? "";
+      if (tabTunnelsRef.current[tab.id]) continue;
+      const parsed = parseLoopbackUrl(url);
+      if (!parsed || parsed.port < EPHEMERAL_LOOPBACK_PORT_MIN) continue;
+      const checkKey = `${remotePinKey}|${tab.id}|${parsed.url.host}`;
+      if (tunnelRecoveryCheckedRef.current.has(checkKey)) continue;
+      tunnelRecoveryCheckedRef.current.add(checkKey);
+      void api.localizeRemoteUrl({ url, knownForwardOnly: true }, pin)
+        .then((localized) => {
+          if (!localized.forward || tabTunnelsRef.current[tab.id] || remotePinRef.current?.key !== remotePinKey) return;
+          rememberTabTunnel(tab.id, localized.forward);
+          const current = statusRef.current;
+          if (current?.activeTabId === tab.id && !editingUrlRef.current) {
+            setUrlInput(tunnelAwareUrl(current.url, tabTunnelsRef.current[tab.id] ?? null));
+          }
+        })
+        .catch(() => {
+          // An address we cannot describe keeps showing as it is.
+        });
+    }
+  }, [browserTabs, remotePinKey, rememberTabTunnel]);
 
   /*
     Trusting a local certificate. The browser is this desktop's, so there is
@@ -1035,6 +1093,7 @@ export function ChatBuiltInBrowserPanel({
     reportBounds,
     hideNativeBrowserView,
     refreshUnderlaySnapshot,
+    reassertIfHidden,
     underlay,
   } = useNativeBrowserViewBounds({
     pageId: noticePageId,
@@ -1051,6 +1110,20 @@ export function ChatBuiltInBrowserPanel({
     captureFrame: captureUnderlayFrame,
     onError: reportBoundsError,
   });
+  reassertIfHiddenRef.current = reassertIfHidden;
+
+  /**
+   * A person acted on a local tab, so that page is the one to show.
+   *
+   * Ends watching another machine's tab, and sends the placement again even
+   * when nothing moved: Reload, a new tab or a tab switch is what a person
+   * tries when the page looks wrong, and before this none of them sent
+   * anything that could bring a hidden page back.
+   */
+  const showLocalPage = useCallback(() => {
+    setRemoteViewTabId(null);
+    reportBounds(undefined, { force: true });
+  }, [reportBounds]);
 
   useEffect(() => {
     const api = getBrowserApi();
@@ -1383,10 +1456,11 @@ export function ChatBuiltInBrowserPanel({
         if (prepared.tunnel) {
           rememberTabTunnel(statusRef.current?.activeTabId ?? null, prepared.tunnel);
         }
+        showLocalPage();
         await refreshStatus();
       });
     },
-    [activeGroupLaneId, prepareRemoteNavigation, refreshStatus, rememberTabTunnel, restoreLiveBrowserView, runBusy, searchTemplate, withBrowserScope],
+    [activeGroupLaneId, prepareRemoteNavigation, refreshStatus, rememberTabTunnel, restoreLiveBrowserView, runBusy, searchTemplate, showLocalPage, withBrowserScope],
   );
 
   const handleNavigate = useCallback(
@@ -1427,9 +1501,10 @@ export function ChatBuiltInBrowserPanel({
       if (prepared.tunnel) {
         rememberTabTunnel(next?.activeTabId ?? statusRef.current?.activeTabId ?? null, prepared.tunnel);
       }
+      showLocalPage();
       await refreshStatus();
     });
-  }, [activeGroupLaneId, prepareRemoteNavigation, refreshStatus, rememberTabTunnel, restoreLiveBrowserView, runBusy, withBrowserScope]);
+  }, [activeGroupLaneId, prepareRemoteNavigation, refreshStatus, rememberTabTunnel, restoreLiveBrowserView, runBusy, showLocalPage, withBrowserScope]);
 
   useEffect(() => {
     if (!remotePin) return undefined;
@@ -1467,8 +1542,9 @@ export function ChatBuiltInBrowserPanel({
       }), runtimePinRef.current);
       applyStatus(nextStatus);
       setUrlInput("");
+      showLocalPage();
     });
-  }, [activeGroupLaneId, applyStatus, restoreLiveBrowserView, runBusy, withBrowserScope]);
+  }, [activeGroupLaneId, applyStatus, restoreLiveBrowserView, runBusy, showLocalPage, withBrowserScope]);
 
   const handleSwitchTab = useCallback((tabId: string) => {
     void runBusy("switch-tab", async () => {
@@ -1479,9 +1555,10 @@ export function ChatBuiltInBrowserPanel({
       } else {
         throw new Error(`This ${BRAND.NAME} build does not support browser tab switching.`);
       }
+      showLocalPage();
       await refreshStatus();
     });
-  }, [refreshStatus, restoreLiveBrowserView, runBusy, withBrowserScope]);
+  }, [refreshStatus, restoreLiveBrowserView, runBusy, showLocalPage, withBrowserScope]);
 
   const handleCloseTab = useCallback((tabId: string) => {
     void runBusy("close-tab", async () => {
@@ -1600,9 +1677,10 @@ export function ChatBuiltInBrowserPanel({
     void runBusy("reload", async () => {
       const api = requireBrowserApi();
       await api.reload(browserScope, runtimePinRef.current);
+      showLocalPage();
       await refreshStatus();
     });
-  }, [browserScope, refreshStatus, runBusy]);
+  }, [browserScope, refreshStatus, runBusy, showLocalPage]);
 
   const handleStop = useCallback(() => {
     void runBusy("stop", async () => {
@@ -2862,12 +2940,12 @@ export function ChatBuiltInBrowserPanel({
   useEffect(() => {
     // The remote viewer owns the surface the same way the launchpad does: the
     // native page must not paint over the picture of the other machine's tab.
-    launchpadVisibleRef.current = showLaunchpad || remoteViewTabId != null;
+    launchpadVisibleRef.current = showLaunchpad || (remotePin != null && remoteViewTabId != null);
     reportBounds(undefined, { force: true });
     // A page arrived under a focused, still-empty launchpad field: the omnibox
     // has to say where we are, not sit blank over a loaded page.
     if (!showLaunchpad) setUrlInput((current) => (current.trim() ? current : currentUrl));
-  }, [currentUrl, remoteViewTabId, reportBounds, showLaunchpad]);
+  }, [currentUrl, remotePin, remoteViewTabId, reportBounds, showLaunchpad]);
 
   useEffect(() => {
     if (!showLaunchpad) return undefined;
@@ -3085,21 +3163,20 @@ export function ChatBuiltInBrowserPanel({
           onKeepTab={handleKeepTab}
           onOpenChat={handleOpenTabChat}
           laneFilter={laneFilter}
+          trailing={remotePin ? (
+            <RemoteMachineTabsButton
+              machineName={remoteMachineName}
+              tabs={remoteTabs.tabs}
+              presence={remoteTabs.presence}
+              selectedTabId={remoteViewTabId}
+              onSelect={(tabId) => {
+                // A person picking a tab to watch; the agent's own auto-show is not counted.
+                if (tabId) captureBrowserFact("remote_tab_watched");
+                setRemoteViewTabId(tabId);
+              }}
+            />
+          ) : null}
         />
-
-        {remotePin ? (
-          <RemoteBrowserTabRow
-            machineName={remoteMachineName}
-            tabs={remoteTabs.tabs}
-            presence={remoteTabs.presence}
-            selectedTabId={remoteViewTabId}
-            onSelect={(tabId) => {
-              // A person picking a tab to watch; the agent's own auto-show is not counted.
-              if (tabId) captureBrowserFact("remote_tab_watched");
-              setRemoteViewTabId(tabId);
-            }}
-          />
-        ) : null}
 
         {devServerChoice ? (
           <Banner
