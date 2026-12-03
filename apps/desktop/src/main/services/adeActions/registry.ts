@@ -3901,7 +3901,7 @@ function buildGithubDomainService(runtime: AdeRuntime): OpaqueService | null {
       await githubService.setGhAccountSharing({ enabled });
       // Reached only after the vault accepted the change; a refusal throws above.
       captureGhAccountSharingAnalytics({ analytics: runtime.productAnalyticsService, surface: "api", enabled });
-      if (enabled) markFeatureFound("issues");
+      // Not an "issues" find: most people share their GitHub sign-in for pull requests, not issues.
       return githubService.getStatus();
     },
   };

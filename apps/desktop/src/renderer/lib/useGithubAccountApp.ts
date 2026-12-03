@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GitHubAccountAppAccountStatus } from "../../shared/types";
-import { markFoundHere } from "../onboarding/foundFeatures";
 import { BRAND } from "../../shared/brand";
 
 /**
@@ -127,8 +126,7 @@ function schedulePoll(signInId: string, until: number, onDone: () => void): void
     if (store.phase.kind !== "waiting" || store.phase.signInId !== signInId) return;
     if (result?.ok && result.status === "done") {
       setPhase({ kind: "done", githubLogin: result.githubLogin });
-      // GitHub, the tracker this page connects, is connected to the account.
-      markFoundHere("issues");
+      // Not an "issues" find: most people connect the GitHub app for pull requests, not issues.
       await refreshGithubAccountApp();
       onDone();
       return;
