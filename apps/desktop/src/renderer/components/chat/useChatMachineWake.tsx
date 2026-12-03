@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CLOUD_COMPUTER_UNAVAILABLE_SENTENCE } from "../../../../../account-directory/src/cloud/contract";
-import { WOKEN_MAC_CONNECT_WAIT_MS, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
+import { WOKEN_MACHINE_STILL_STARTING, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { cloudConnectionMachineKey, isCloudConnectionTarget, isSavedChatsMachineId, savedChatComputerGone } from "../../state/cloudSavedChats";
 import { savedChatsMachineKey } from "../../../shared/cloudSavedChats";
 import { useCloudViewOnScreen } from "../../state/crossMachineLanes";
@@ -209,9 +209,7 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
       const mac = box?.os === "mac";
       return await new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(() => {
-          fail(mac
-            ? `Your ${BRAND.CLOUD_NAME} Mac didn't come online within ${Math.round(WOKEN_MAC_CONNECT_WAIT_MS / 60_000)} minutes. It may still be starting: try again in a minute.`
-            : `Your ${BRAND.CLOUD_NAME} computer didn't come back online in time. Try again.`);
+          fail(`Your ${BRAND.CLOUD_NAME} ${mac ? "Mac" : "computer"} hasn't answered yet. ${WOKEN_MACHINE_STILL_STARTING}`);
           settle(false);
         }, wokenMachineConnectWaitMs(mac));
         pendingRef.current = { resolve, timer };
@@ -247,6 +245,8 @@ export function cloudWakeFailureSentence(error: unknown, mac = false): string {
   const reason = ipcErrorMessage(error).trim();
   // The server's whole sentence for a computer it can't wake now: shown as it is.
   if (reason.includes(CLOUD_COMPUTER_UNAVAILABLE_SENTENCE)) return CLOUD_COMPUTER_UNAVAILABLE_SENTENCE;
+  // It was started and is still coming up: not a wake that failed.
+  if (reason.includes(WOKEN_MACHINE_STILL_STARTING)) return `Your ${BRAND.CLOUD_NAME} ${mac ? "Mac" : "computer"} hasn't answered yet. ${WOKEN_MACHINE_STILL_STARTING}`;
   if (mac) return reason ? `Can't start the Mac: ${reason}` : `${BRAND.NAME} couldn't start your ${BRAND.CLOUD_NAME} Mac. Try again.`;
   return reason ? `Can't wake: ${reason}` : `${BRAND.NAME} couldn't wake your ${BRAND.CLOUD_NAME} computer. Try again.`;
 }

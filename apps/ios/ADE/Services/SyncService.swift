@@ -32423,8 +32423,9 @@ extension SyncService {
   }
 
   /// How long an open waits for an ADE Cloud computer it woke: the wake
-  /// starts the computer, and its ADE answers once the computer is up.
-  static let cloudWakeConnectTimeout: Duration = .seconds(120)
+  /// starts the computer, and its ADE answers once the computer is up. After
+  /// a long sleep that takes minutes (the desktop's `WOKEN_MACHINE_CONNECT_WAIT_MS`).
+  static let cloudWakeConnectTimeout: Duration = .seconds(6 * 60)
   /// The same wait for a DAEX Cloud Mac: its session, boot and the brain's
   /// start take minutes (the desktop's `WOKEN_MAC_CONNECT_WAIT_MS`).
   static let cloudMacWakeConnectTimeout: Duration = .seconds(6 * 60)
@@ -32448,7 +32449,7 @@ extension SyncService {
   /// really gave, so a Mac's names its minutes, not a Linux computer's.
   static func cloudWakeTimeoutMessage(name: String, wait: Duration) -> String {
     let minutes = max(1, Int((Double(wait.components.seconds) / 60).rounded()))
-    return "\(name) did not answer within \(minutes) minute\(minutes == 1 ? "" : "s"). Try again."
+    return "\(name) did not answer within \(minutes) minute\(minutes == 1 ? "" : "s"). It may still be starting. Try again in a minute."
   }
 
   /// An ADE Cloud computer that is not connected: the phone asks it to wake

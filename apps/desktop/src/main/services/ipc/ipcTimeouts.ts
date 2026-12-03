@@ -34,7 +34,7 @@ import { MANUAL_DIAGNOSTICS_IPC_TIMEOUT_MS } from "../diagnostics/autoDiagnostic
 import { RUNNING_REQUEST_MAX_EXTENSION_MS } from "../../../shared/runningRequests";
 import { LATE_TIMER_GRACE_MS } from "../../../shared/deadlineTimer";
 import { RPC_LIVENESS_PROBE_TIMEOUT_MS } from "../../../shared/rpcLiveness";
-import { CLOUD_WOKEN_PUSH_WORK_MS, WOKEN_MAC_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
+import { CLOUD_WOKEN_PUSH_WORK_MS, WOKEN_MAC_CONNECT_WAIT_MS, WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -155,9 +155,10 @@ const RUNTIME_ACTION_CHANNEL: Record<string, Record<string, string>> = {
 
 /** The brain's own deadline for `projects.accountList`; the IPC wait adds the local-runtime setup on top. */
 export const PROJECT_ACCOUNT_LIST_TIMEOUT_MS = 10_000;
-/** What a runtime action through a gone connection adds to its own budget: pairing again (a woken computer, up to 2 min) and connecting. */
-const GONE_PIN_PAIRING_BUDGET_MS = 150_000;
-const REMOTE_RUNTIME_BOOTSTRAP_TIMEOUT_MS = 10 * 60_000;
+/** What a runtime action through a gone connection adds to its own budget: pairing again (a woken computer's minutes to come up) and connecting. */
+const GONE_PIN_PAIRING_BUDGET_MS = WOKEN_MACHINE_CONNECT_WAIT_MS + 30_000;
+/** The longest connect: a cloud computer's start request, its minutes to come up, then one last dial. */
+const REMOTE_RUNTIME_BOOTSTRAP_TIMEOUT_MS = 12 * 60_000;
 /** A cloud lane's work check on its computer (a wake, a Mac's start, the check), then a delete's request. */
 const CLOUD_LANE_WORK_CHECK_IPC_TIMEOUT_MS = CLOUD_WOKEN_PUSH_WORK_MS + 60_000;
 /**

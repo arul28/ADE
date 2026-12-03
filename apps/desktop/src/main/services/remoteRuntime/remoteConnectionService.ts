@@ -149,7 +149,7 @@ import { isRuntimeTransportTimeoutError, REMOTE_CONNECT_STOPPED_NOTICE } from ".
 import { findMachineProject } from "../../../shared/projectIdentity";
 import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDomainAnswered, machineScopeUpdateMessage } from "../../../shared/machineScope";
 // How long a woken machine gets to come back online before the call fails as usual.
-import { CLOUD_WAKE_START_MS, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
+import { CLOUD_WAKE_START_MS, WOKEN_MACHINE_STILL_STARTING, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
@@ -212,6 +212,8 @@ type RemoteConnectionServiceOptions = {
     adProof?: { chatId: string; messageId: string } | null;
     cause?: "machine_call";
     onStarting?: (start: { mac: boolean }) => void;
+    /** No link to it is open: a computer that came up a moment ago is waited for too. */
+    notConnected?: boolean;
   }) => Promise<WokeForUse>;
   /**
    * Whether a cloud computer is asleep or stopped. Asked when a call to it
@@ -3226,7 +3228,8 @@ export class RemoteConnectionService {
     // person's start. Anything else here is a call DAEX or an agent made.
     const startCause: "user" | "machine_call" = cause.via === "connect" || adProof != null || cause.wakeCause === "user" ? "user" : "machine_call";
     const why = adProof ? { adProof } : startCause === "machine_call" ? { cause: "machine_call" as const } : undefined;
-    const use = onStarting ? { ...why, onStarting } : why;
+    // Not for a call that failed: the computer may have answered it, so only one that rests is waited for.
+    const use = { ...why, ...(onStarting ? { onStarting } : {}), ...(cause.via !== "action_retry" && !this.pool.hasEntry(target.id) ? { notConnected: true } : {}) };
     const woke = await this.options.wakeForUse(target, use);
     if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, cause: startCause, mac: woke !== true });
     return woke;
@@ -3295,10 +3298,11 @@ export class RemoteConnectionService {
             this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, outcomeUnknown: true, error: errorMessage(error) });
             throw new RemoteActionOutcomeUnknownError(false);
           }
-          if (!mac) throw error;
+          // A short wait is for a computer no wake here started: its own failure says more.
+          if (options.waitMs != null) throw error;
           this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, error: errorMessage(error) });
           throw new AdeExpectedError(
-            `${BRAND.NAME} started ${target.name}, but it didn't answer within ${Math.round(waitMs / 60_000)} minutes, so nothing was run there. A Mac can take several minutes to start; try again in a minute.`,
+            `${BRAND.NAME} started ${target.name}, but it didn't answer within ${Math.round(waitMs / 60_000)} minutes, so nothing was run there. ${WOKEN_MACHINE_STILL_STARTING}`,
             "user",
           );
         }

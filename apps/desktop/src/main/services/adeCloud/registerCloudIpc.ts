@@ -634,7 +634,7 @@ export function registerCloudIpc(args: {
     const client = await savedClient().catch(() => null);
     if (!client) return false;
     // The start's cause is log truth only (the power log): who may wake and the price stay as they are.
-    const result = await wakeCloudMachineForUse(client, { machineKey, hostname: target.hostname }, { logger, adProof: use?.adProof ?? null, ...(use?.cause ? { cause: use.cause } : {}), ...(use?.onStarting ? { onStarting: use.onStarting } : {}) }).catch((error: unknown) => {
+    const result = await wakeCloudMachineForUse(client, { machineKey, hostname: target.hostname }, { logger, adProof: use?.adProof ?? null, ...(use?.cause ? { cause: use.cause } : {}), ...(use?.onStarting ? { onStarting: use.onStarting } : {}), notConnected: use?.notConnected === true }).catch((error: unknown) => {
       logger.warn("cloud.wake_for_use_failed", { error: getErrorMessage(error) });
       return null;
     });
@@ -1123,7 +1123,7 @@ export function registerCloudIpc(args: {
       return null;
     });
     if (!client) return { state: "not_cloud" };
-    const result = await wakeCloudMachineForUse(client, { machineKey }, { logger });
+    const result = await wakeCloudMachineForUse(client, { machineKey }, { logger, notConnected: true });
     if (result.state === "woken") sendToAllWindows(IPC.cloudStatusChanged);
     return result.state === "refused" ? { state: "refused", message: result.message } : { state: result.state };
   };

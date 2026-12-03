@@ -67,8 +67,9 @@ const DEFAULT_PAGE_PARTS = 6;
 const PAGE_TARGET_BYTES = 8 * 1024 * 1024;
 /** A page reads at most this many parts per part it returns, empty ones included. */
 const PAGE_READS_PER_PART = 8;
-/** How many of a project's other chats are asked for a proof the chat itself doesn't hold. */
-const PROOF_HOLDER_COPIES = 20;
+/** How many of a project's other chats are asked for a proof the chat itself doesn't hold, and how many at once. */
+const PROOF_HOLDER_MAX_COPIES = 200;
+const PROOF_HOLDER_BATCH = 20;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -462,15 +463,25 @@ async function handlePutProof(request: Request, env: CloudEnv, userId: string, m
   return json({ ok: true, bytes: sealed.byteLength });
 }
 
-/** The same account's newest other copy in this chat's project that holds the proof, or null. */
+/**
+ * The same account's newest other copy in this chat's project (any address
+ * its repository had) that holds the proof, or null. The newest are asked
+ * first, a few at a time, up to `PROOF_HOLDER_MAX_COPIES`.
+ */
 async function proofHolder(env: CloudEnv, bucket: R2Bucket, own: CopyRow, artifactId: string): Promise<CopyRow | null> {
   if (!own.project_key) return null;
+  const project = inList("project_key", await projectKeysOf(env.DB, own.user_id, own.project_key));
   const { results } = await env.DB.prepare(`
-    select * from cloud_chat_copies where user_id = ? and project_key = ? and r2_key <> ?
+    select * from cloud_chat_copies where user_id = ? and ${project.sql} and r2_key <> ?
     order by updated_at desc limit ?
-  `).bind(own.user_id, own.project_key, own.r2_key, PROOF_HOLDER_COPIES).all<CopyRow>();
-  const held = await Promise.all(results.map((copy) => bucket.head(proofKey(copy.r2_key, artifactId))));
-  return results.find((_copy, index) => held[index] != null) ?? null;
+  `).bind(own.user_id, project.bind, own.r2_key, PROOF_HOLDER_MAX_COPIES).all<CopyRow>();
+  for (let from = 0; from < results.length; from += PROOF_HOLDER_BATCH) {
+    const batch = results.slice(from, from + PROOF_HOLDER_BATCH);
+    const held = await Promise.all(batch.map((copy) => bucket.head(proofKey(copy.r2_key, artifactId))));
+    const holder = batch.find((_copy, index) => held[index] != null);
+    if (holder) return holder;
+  }
+  return null;
 }
 
 /**

@@ -30,6 +30,7 @@ import {
   type MachineConnectResult,
 } from "../../../shared/machineAddress";
 import { BRAND } from "../../../shared/brand";
+import { WOKEN_MACHINE_CONNECT_WAIT_MS, WOKEN_MACHINE_STILL_STARTING } from "../../../shared/wokenMachine";
 
 export type MachineConnectorTarget = { id: string; name: string };
 
@@ -91,8 +92,7 @@ function displayName(...names: Array<string | null | undefined>): string {
   return names.some((name) => name?.trim()) ? `your ${BRAND.CLOUD_NAME} computer` : FALLBACK_NAME;
 }
 
-/** A cloud computer just woken takes this long at most for its ADE to answer a pairing. */
-const WOKEN_PAIR_WAIT_MS = 120_000;
+/** Between two pairing tries with a cloud computer that is coming up. */
 const WOKEN_PAIR_RETRY_MS = 4_000;
 
 function failure(
@@ -106,6 +106,12 @@ function failure(
 /** The connection error's own sentence, without the transport's wrapper or a closing period. */
 function reasonText(error: unknown): string {
   return stripElectronErrorWrapper(getErrorMessage(error)).trim().replace(/\.$/, "");
+}
+
+/** A connect that failed, said once: an error that already names the machine ("Can't reach X. …") is the whole sentence. */
+function unreachableText(name: string, error: unknown): string {
+  const reason = reasonText(error);
+  return reason.includes(name) ? `${reason}.` : `${BRAND.NAME} couldn't reach ${name}: ${reason}.`;
 }
 
 export function createMachineConnector(deps: MachineConnectorDeps): MachineConnector {
@@ -156,8 +162,8 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
         return failure(key, "unreachable", `${BRAND.NAME} couldn't wake ${name}: ${reasonText(error)}.`);
       }
     }
-    // A computer that is still starting answers within a minute or two.
-    const deadline = now() + (woken ? WOKEN_PAIR_WAIT_MS : 0);
+    // A computer that is still starting answers within minutes.
+    const deadline = now() + (woken ? WOKEN_MACHINE_CONNECT_WAIT_MS : 0);
     let lastError: unknown = null;
     do {
       if (lastError) await sleep(WOKEN_PAIR_RETRY_MS);
@@ -170,7 +176,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
       }
     } while (now() < deadline);
     deps.logger?.warn?.("machines.connect_pair_failed", { error: getErrorMessage(lastError), woken });
-    return failure(key, "unreachable", `${BRAND.NAME} couldn't reach ${name}: ${reasonText(lastError)}.`);
+    return failure(key, "unreachable", woken ? `${name} hasn't answered yet. ${WOKEN_MACHINE_STILL_STARTING}` : unreachableText(name, lastError));
   };
 
   /** `onPaired` hears the address (or the failure) as soon as it is known, before any connect. */
@@ -202,7 +208,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
         return failure(key, "declined", `${address.name} stays disconnected until you connect it.`);
       }
       deps.logger?.warn?.("machines.connect_failed", { targetId: address.targetId, error: getErrorMessage(error) });
-      return failure(key, "unreachable", `${BRAND.NAME} couldn't reach ${address.name}: ${reasonText(error)}.`);
+      return failure(key, "unreachable", unreachableText(address.name, error));
     }
     return { ok: true, address };
   };

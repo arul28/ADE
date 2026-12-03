@@ -7,10 +7,18 @@ import { isCloudMacInstanceId } from "./cloudMac";
  * long for the woken machine's link (`remoteConnectionService.ts`); a surface
  * that woke a machine waits the same for it to read online, then says so.
  * A DAEX Cloud Linux computer's DAEX can take minutes to answer after the
- * provider says it runs: 45 s and 190 s measured (2026-12-01/02). A wait of
- * 45 s gave up on the slow one, so a send woke it and still failed.
+ * provider says it runs: 45 s and 190 s measured (2026-12-01/02). After hours
+ * asleep the provider can rebuild the computer and boot it fresh, which took
+ * more than 4 minutes (2026-12-03): a shorter wait said "Can't reach" about a
+ * computer that was still starting.
  */
-export const WOKEN_MACHINE_CONNECT_WAIT_MS = 4 * 60_000;
+export const WOKEN_MACHINE_CONNECT_WAIT_MS = 6 * 60_000;
+
+/**
+ * Ends every "it was started and hasn't answered yet" message, so a surface
+ * that words a failed wake can tell this one from a refusal.
+ */
+export const WOKEN_MACHINE_STILL_STARTING = "It may still be starting: after a long sleep that can take several minutes. Try again in a minute.";
 
 /**
  * The same wait for a DAEX Cloud Mac: NoMac's session, its boot job and the
@@ -24,6 +32,19 @@ export const WOKEN_MAC_CONNECT_WAIT_MS = 6 * 60_000;
  */
 export function wokenMachineConnectWaitMs(mac: boolean): number {
   return mac ? WOKEN_MAC_CONNECT_WAIT_MS : WOKEN_MACHINE_CONNECT_WAIT_MS;
+}
+
+/**
+ * Whether a cloud computer is on its way up, so a connect waits for it: the
+ * provider starts it, or says it runs for less time than its DAEX may need.
+ */
+export function cloudComputerComingUp(
+  computer: Pick<CloudInstance, "id" | "status" | "awakeSince">,
+  now: number = Date.now(),
+): boolean {
+  if (computer.status === "starting" || computer.status === "waking") return true;
+  return computer.status === "running" && computer.awakeSince != null
+    && now - computer.awakeSince < wokenMachineConnectWaitMs(isCloudMacInstanceId(computer.id));
 }
 
 /** A cloud computer's start (or other lifecycle) request: it answers once the computer reached its new state. */
