@@ -13,6 +13,9 @@
  *   keyboard. A page that has its show and never answers is destroyed after
  *   `readyTimeoutMs`, so the next press starts fresh; one still loading gets
  *   up to `loadTimeoutMs` from the press.
+ * - A project picked in the pop-up's own menu (`picked`) is the one later
+ *   presses start in, until the person changes the project in DAEX or the
+ *   pop-up's window goes.
  * - Shown: the key again, Escape, a click into another app, another DAEX
  *   window taking the keyboard, or an open in a project window hides it. Not
  *   while the pop-up's own file dialog has the keyboard. Every hide is logged
@@ -112,6 +115,8 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
   let seqCounter = 0;
   /** The project key the window is bound to now. */
   let boundKey: string | null = null;
+  /** The project picked in the pop-up, and the project window's project it was picked over. */
+  let pick: { target: QuickPromptTarget<Project, Binding>; overKey: string | null } | null = null;
   /** The window's page listens for its show (`onLoaded`); a show sent before that would be lost. */
   let listening = false;
   /** The last show asked for, and whether its page has it yet. */
@@ -138,6 +143,7 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     heldBy = null;
     busyBy = null;
     boundKey = null;
+    pick = null;
     listening = false;
     lastShow = null;
   };
@@ -246,6 +252,14 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
     sendLastShow(handle);
   };
 
+  /** Where a press starts: the pick while the project window still shows what it was picked over, else that window's project. */
+  const pressTarget = (): QuickPromptTarget<Project, Binding> => {
+    const owner = deps.target();
+    if (pick && pick.overKey === owner.key) return { ...pick.target, ownerWindowId: owner.ownerWindowId };
+    pick = null;
+    return owner;
+  };
+
   const onGone = (handle: QuickPromptPopupHandle): void => {
     if (handleOf() !== handle) return;
     clearTimers();
@@ -272,7 +286,7 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
         deps.log?.("quick_prompt.press_no_window", {});
         return "no-window";
       }
-      const target = deps.target();
+      const target = pressTarget();
       if (phase.kind === "hidden" && !phase.handle.isDestroyed()) {
         requestShow(phase.handle, target, pressedAt, !listening);
         return "opening";
@@ -307,6 +321,26 @@ export function createQuickPromptWindowController<Project, Binding>(deps: QuickP
       showNow(phase.handle, phase, zoomFactor);
     },
     hide,
+    /**
+     * The person picked a project in the pop-up, whose window session is bound
+     * to it now. On screen (or about to be), its page gets a new show and draws
+     * that project's box; hidden, the next press does.
+     */
+    picked(webContentsId: number, target: QuickPromptTarget<Project, Binding>): void {
+      const handle = handleOf();
+      if (!handle || handle.webContentsId !== webContentsId) return;
+      const overKey = deps.target().key;
+      pick = target.key === overKey ? null : { target, overKey };
+      boundKey = target.key;
+      if (phase.kind !== "shown" && phase.kind !== "pending") return;
+      const seq = ++seqCounter;
+      if (phase.kind === "pending") {
+        clearTimers();
+        phase = { ...phase, seq, readyTimer: armReadyDeadline(handle, seq) };
+      }
+      lastShow = { seq, projectKey: target.key, sent: false };
+      sendLastShow(handle);
+    },
     /** Another DAEX window took the keyboard: the person is in DAEX now, not in the box. */
     otherWindowFocused(): void {
       const handle = handleOf();

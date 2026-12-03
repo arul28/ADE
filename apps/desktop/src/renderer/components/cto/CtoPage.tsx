@@ -10,7 +10,7 @@ import type {
   CtoSnapshot,
 } from "../../../shared/types";
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
-import { AgentChatPane } from "../chat/AgentChatPane";
+import { AgentChatPane, type AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
@@ -107,7 +107,11 @@ function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
   return [ref, width];
 }
 
-export function CtoPage({ active = true }: { active?: boolean } = {}) {
+export function CtoPage({ active = true, composerHandleRef }: {
+  active?: boolean;
+  /** Lets a host (the quick prompt) attach a file to the thread's composer. */
+  composerHandleRef?: React.Ref<AgentChatPaneComposerHandle>;
+} = {}) {
   const ctoHome = useCtoHome(active);
   const cloudIndex = useAdeCloudLaneComputers();
   /** Every CTO call carries this. Null until the home is reachable: call nothing then. */
@@ -887,6 +891,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
             machineChipAction={machineChipAction}
             emptyTranscript={greeting}
             aboveComposer={waitingOnYou}
+            composerHandleRef={composerHandleRef}
           />
         );
       case "error":

@@ -10,6 +10,7 @@ import {
   readQuickPromptOpenInMain,
   readQuickPromptPopupHideReason,
   sanitizeQuickPromptSettings,
+  type QuickPromptOpenInWindow,
   type QuickPromptSettings,
   type QuickPromptStatus,
 } from "../../../shared/quickPrompt";
@@ -19,6 +20,7 @@ import type { Logger } from "../logging/logger";
 import { readGlobalStateForUpdate, writeGlobalState } from "../state/globalState";
 import { createTrustedIpcHandle } from "../ipc/trustedRendererSender";
 import { createQuickPromptHotkey } from "./quickPromptHotkey";
+import { takeQuickPromptScreenshot } from "./quickPromptScreenshot";
 import { createQuickPromptPopupWindow, isQuickPromptWindow, type QuickPromptPopupWindowHandle } from "./quickPromptWindow";
 import {
   createQuickPromptWindowController,
@@ -70,7 +72,11 @@ export function registerQuickPrompt(args: {
   bringForward: (win: BrowserWindow) => void;
   /** A press with no project window open (macOS keeps running with none): open one, as the Dock icon does. */
   openProjectWindow: () => void;
-}): { dispose: () => void } {
+}): {
+  dispose: () => void;
+  /** The pop-up's own "open project" call bound its window session to another project. */
+  popupProjectPicked: (popupWindowId: number) => void;
+} {
   const { logger } = args;
   const platform = keyboardPlatformOf(process.platform);
   const support = quickPromptSupport({
@@ -87,6 +93,13 @@ export function registerQuickPrompt(args: {
 
   // ── "Check it": one window listens for a press instead of opening the box.
   let checkMode: { webContentsId: number; until: number } | null = null;
+
+  // Each project the pop-up's box was on, by its key: an open for one no
+  // window shows takes it along, so the window opens that project first.
+  const popupProjects = new Map<string, OpenProjectBinding>();
+  const rememberPopupProject = (target: QuickPromptProjectTarget): void => {
+    if (target.key && target.binding) popupProjects.set(target.key, target.binding);
+  };
 
   // ── The pop-up window. Another DAEX window taking the keyboard hides it;
   // that listener exists only while a pop-up does.
@@ -124,12 +137,14 @@ export function registerQuickPrompt(args: {
       popupWindow = handle;
       popupEvents = events;
       args.bindPopupSession(windowId, target);
+      rememberPopupProject(target);
       app.on("browser-window-focus", onOtherWindowFocus);
       return handle;
     },
     bind: (handle, target) => {
       if (popupWindow && popupWindow === handle && !popupWindow.isDestroyed()) {
         args.bindPopupSession(popupWindow.window.id, target);
+        rememberPopupProject(target);
       }
     },
     sendShow: (handle, show) => handle.send(IPC.quickPromptPopupShow, show),
@@ -309,6 +324,9 @@ export function registerQuickPrompt(args: {
     const open = readQuickPromptOpenInMain(input);
     if (!open) return { ok: false };
     const target = windowForOpen(open.projectKey);
+    const project = open.projectKey && args.windowTarget(target).key !== open.projectKey
+      ? popupProjects.get(open.projectKey) ?? null
+      : null;
     // Checked before the hide: with no window to take it, the pop-up stays
     // on screen to say so, and the windows a Mac hid for it stay as they are.
     if (!target || target.isDestroyed() || target.webContents.isDestroyed()) {
@@ -317,9 +335,13 @@ export function registerQuickPrompt(args: {
     }
     controller.hide("open");
     args.bringForward(target);
-    target.webContents.send(IPC.quickPromptOpenInWindow, open);
-    logger.info("quick_prompt.open_in_window", { kind: open.kind, pinned: open.kind === "chat" && open.pin != null });
+    target.webContents.send(IPC.quickPromptOpenInWindow, { ...open, project } satisfies QuickPromptOpenInWindow);
+    logger.info("quick_prompt.open_in_window", { kind: open.kind, pinned: open.kind === "chat" && open.pin != null, opensProject: project != null });
     return { ok: true };
+  });
+  ipcMain.handle(IPC.quickPromptPopupScreenshot, async (event) => {
+    if (!fromPopup(event, IPC.quickPromptPopupScreenshot) || !popupWindow) throw new Error("Only the quick prompt may ask.");
+    return await takeQuickPromptScreenshot(popupWindow.window, log);
   });
 
   let disposed = false;
@@ -332,6 +354,15 @@ export function registerQuickPrompt(args: {
     controller.dispose();
   };
   app.once("will-quit", dispose);
-  return { dispose };
+  return {
+    dispose,
+    popupProjectPicked: (popupWindowId) => {
+      const handle = popupWindow;
+      if (!handle || handle.isDestroyed() || handle.window.id !== popupWindowId) return;
+      const target = args.windowTarget(handle.window);
+      rememberPopupProject(target);
+      controller.picked(handle.webContentsId, target);
+    },
+  };
 }
 

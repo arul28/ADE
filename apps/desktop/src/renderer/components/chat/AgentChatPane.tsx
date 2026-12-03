@@ -1718,6 +1718,8 @@ export type AgentChatPaneComposerHandle = {
   insertDraft: (text: string) => void;
   /** Attach a file already staged in this chat's attachment store. */
   addAttachment: (attachment: AgentChatFileRef) => void;
+  /** Attach files, as a drop on the composer does (with its staging, limits and messages). */
+  attachFiles: (files: readonly File[]) => void;
   /** Add an element picked in the ADE Browser as context on the next message. */
   addBuiltInBrowserContext: (item: unknown) => void;
 };
@@ -1765,6 +1767,8 @@ export type QuickPromptParallelLaunch = {
 export type QuickPromptDraftHost = {
   onDraftLaunched: (launch: QuickPromptDraftLaunch) => void;
   onParallelLaunched: (launch: QuickPromptParallelLaunch) => void;
+  /** Lets the host attach a file to the box. */
+  composerHandleRef: React.Ref<AgentChatPaneComposerHandle>;
 };
 
 /** A launched chat's lane as every screen names it (the primary lane is "Main checkout"); its id when the lane isn't listed. */
@@ -4891,7 +4895,7 @@ export function AgentChatPane({
   onOpenTerminalPane,
   terminalPaneOpen,
   chatScope = null,
-  composerHandleRef,
+  composerHandleRef: hostComposerHandleRef,
   emptyStateAccessory = null,
   emptyStateHero = null,
   emptyTranscript = null,
@@ -5041,6 +5045,7 @@ export function AgentChatPane({
   const onDraftLaunched = popupHost?.onDraftLaunched;
   const onParallelLaunched = popupHost?.onParallelLaunched;
   const popupDraftLayout = popupHost != null;
+  const composerHandleRef = hostComposerHandleRef ?? popupHost?.composerHandleRef;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
@@ -13608,6 +13613,11 @@ export function AgentChatPane({
     setDraft: handleSetDraft,
     insertDraft: handleInsertDraft,
     addAttachment: handleAddAttachment,
+    attachFiles: (files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(file);
+      chatPaneDropTargetRef.current?.handle(transfer);
+    },
     addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
   }), [handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleSetDraft]);
 
