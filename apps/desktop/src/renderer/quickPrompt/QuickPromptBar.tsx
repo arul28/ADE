@@ -6,13 +6,6 @@ import { cn } from "../components/ui/cn";
 import { SmartTooltip } from "../components/ui/SmartTooltip";
 import { QuickPromptProjectMenu } from "./QuickPromptProjectMenu";
 
-export type QuickPromptMode = "chat" | "cto";
-
-const MODES: ReadonlyArray<{ mode: QuickPromptMode; label: string }> = [
-  { mode: "chat", label: QUICK_PROMPT_COPY.modeChat },
-  { mode: "cto", label: QUICK_PROMPT_COPY.modeCto },
-];
-
 /** An opaque plate: the window is see-through, and what is behind it can be anything. */
 const PLATE = "pointer-events-auto flex min-w-0 items-center gap-0.5 rounded-full border border-fg/[0.1] bg-card p-1 shadow-[0_10px_28px_-14px_rgba(0,0,0,0.6)]";
 
@@ -69,16 +62,12 @@ async function screenshotFile(): Promise<File | null> {
   }
 }
 
-/** The bar over the box: the project, New chat or the CTO, and a picture of the screen. */
+/** The bar over the box: the project, and a picture of the screen. */
 export function QuickPromptBar({
-  mode,
-  onModeChange,
   onScreenshot,
   onMenuClosed,
   onPicking,
 }: {
-  mode: QuickPromptMode;
-  onModeChange: (mode: QuickPromptMode) => void;
   /** Attaches the picture to the box it was taken for, false when that is gone; null while there is none. */
   onScreenshot: ((file: File) => boolean) | null;
   onMenuClosed: () => void;
@@ -101,24 +90,6 @@ export function QuickPromptBar({
           <QuickPromptProjectMenu onClosed={onMenuClosed} onPicking={onPicking} />
         </div>
         <div className={cn(PLATE, "shrink-0")} data-quick-prompt-solid="">
-          <div role="group" aria-label="Who to talk to" className="flex items-center gap-0.5">
-            {MODES.map((option) => (
-              <button
-                key={option.mode}
-                type="button"
-                aria-pressed={mode === option.mode}
-                title={option.mode === "cto" ? QUICK_PROMPT_COPY.ctoHint : undefined}
-                onClick={() => onModeChange(option.mode)}
-                className={cn(
-                  "h-7 rounded-full px-3 text-[12px] font-medium transition-colors",
-                  mode === option.mode ? "bg-fg/[0.1] text-fg" : "text-muted-fg hover:text-fg",
-                )}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-          <span aria-hidden className="mx-1 h-4 w-px bg-fg/[0.1]" />
           <SmartTooltip forceEnabled content={{ label: QUICK_PROMPT_COPY.screenshot, description: QUICK_PROMPT_COPY.screenshotHint }}>
             <button
               type="button"

@@ -27,8 +27,8 @@ reason and no switch: the pop-up has not been built or checked on Linux
 and a browser tab has no desktop process. There is no CLI or iPhone
 equivalent.
 
-A bar over the box holds three things: the **project** new chats start in
-(and a menu to change it), **New chat** or **CTO**, and a **screenshot** button.
+A bar over the box holds the **project** new chats start in (and a menu to
+change it) and a **screenshot** button.
 
 ## What it does and does not do
 
@@ -37,8 +37,7 @@ A bar over the box holds three things: the **project** new chats start in
 - Everything the Work box does for a new chat, because it is the Work box
   (`WorkStartSurface` with `popupHost`): the box and its launch shelf, at the
   top of the window, with no wordmark and no activity panel.
-- The CTO: the project's real CTO page in a panel, so its answer shows there.
-- Not yet: sending into an existing chat other than the CTO's.
+- Not yet: the CTO as a target, sending into an existing chat.
 - Known limit, not the pop-up's own: each preference setter saves the whole
   preferences record from the page's copy, so a setting changed in one DAEX
   window can be put back by another window that changes a different setting
@@ -113,13 +112,9 @@ An **Open** carries the pop-up's project (`QuickPromptOpenInWindow.project`).
 When no window shows it, the window that gets the open goes to that project
 first, then opens the chat or route (`QuickPromptOpenListener.showProject`).
 
-**New chat or CTO.** The CTO side mounts the whole `CtoPage`, loaded at the
-first switch, so its home machine, its pins and its model pick are the CTO
-tab's. In the pop-up (`inPopup`) its side panel starts closed.
-
 **Screenshot.** Main takes a picture of the display the pop-up is on
 (`quickPromptScreenshot.ts`, at most 2560 px on the long side) and the page
-attaches it to the box in use (`attachFiles`). The page draws nothing for that
+attaches it to the box (`attachFiles`). The page draws nothing for that
 moment, so the pop-up is not in the picture. On a Mac without the Screen
 Recording permission a notice links to System Settings.
 

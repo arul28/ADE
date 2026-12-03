@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HashRouter, useLocation, useNavigate } from "react-router-dom";
 import { AppearanceRoot } from "../components/app/AppearanceRoot";
 import { DialogHost } from "../components/ui/dialog/confirm";
@@ -35,11 +35,7 @@ import {
 import { useChatLaunchSync } from "../state/useChatLaunchSync";
 import type { AgentChatPaneComposerHandle, QuickPromptDraftHost, QuickPromptDraftLaunch, QuickPromptDraftMove, QuickPromptParallelLaunch } from "../components/chat/AgentChatPane";
 import type { WorkPtyLaunchResult } from "../components/terminals/cliLaunch";
-import type { WorkSessionSelection } from "../lib/workSessionRequests";
-import { QuickPromptBar, type QuickPromptMode } from "./QuickPromptBar";
-
-/** The CTO tab's page, loaded the first time the pop-up switches to the CTO. */
-const CtoPage = lazy(() => import("../components/cto/CtoPage").then((module) => ({ default: module.CtoPage })));
+import { QuickPromptBar } from "./QuickPromptBar";
 
 /** The route the pop-up lives on; anything else is opened in a project window. */
 const POPUP_PATH = QUICK_PROMPT_ROUTE_HASH.slice(1);
@@ -49,9 +45,6 @@ const STARTED_HIDE_MS = 4_000;
 const COMPOSER_SELECTOR = "[data-chat-composer-wrapper]";
 /** Its editable text: on screen once the box takes typing. */
 const COMPOSER_EDITOR_SELECTOR = `${COMPOSER_SELECTOR} ${COMPOSER_TEXT_SELECTOR}`;
-/** The CTO's panel, and the composer in it. */
-const CTO_SELECTOR = "[data-quick-prompt-cto]";
-const CTO_EDITOR_SELECTOR = `${CTO_SELECTOR} ${COMPOSER_TEXT_SELECTOR}`;
 /** Selectors for what the pointer may click; the rest of the window lets clicks through. */
 const SOLID_SELECTOR = [
   COMPOSER_SELECTOR,
@@ -149,21 +142,8 @@ function focusStartedCard(): void {
   buttons[buttons.length - 1]?.focus();
 }
 
-/** A box's handle, and whether the box is there. */
-function useComposerHandle() {
-  const handleRef = useRef<AgentChatPaneComposerHandle | null>(null);
-  const [ready, setReady] = useState(false);
-  const attach = useCallback((handle: AgentChatPaneComposerHandle | null) => {
-    handleRef.current = handle;
-    setReady(handle != null);
-  }, []);
-  return { handleRef, ready, attach };
-}
-
-/** The box on screen takes the keyboard: the CTO's while its panel is up, else the new-chat box. */
 function focusComposer(): void {
-  const onCto = document.querySelector(CTO_SELECTOR) != null;
-  document.querySelector<HTMLElement>(onCto ? CTO_EDITOR_SELECTOR : COMPOSER_EDITOR_SELECTOR)?.focus();
+  document.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR)?.focus();
 }
 
 /**
@@ -205,20 +185,9 @@ function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
       const url = (event as CustomEvent<OpenDeeplinkDetail>).detail?.url;
       if (url) void openInMain({ kind: "deeplink", url, projectKey });
     };
-    // A jump to a chat (a need on the CTO's panel): the Work tab that hears it
-    // is in a project window. With no machine named, it is this project's.
-    const onSelectSession = (event: Event) => {
-      const selection = (event as CustomEvent<WorkSessionSelection>).detail;
-      const pin = selection?.binding ?? useAppStore.getState().projectBinding;
-      if (!selection?.sessionId || !selection.laneId || !pin) return;
-      event.preventDefault();
-      void openInMain({ kind: "chat", sessionId: selection.sessionId, laneId: selection.laneId, pin, projectKey });
-    };
-    window.addEventListener("ade:work:select-session", onSelectSession);
     window.addEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
     window.addEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
     return () => {
-      window.removeEventListener("ade:work:select-session", onSelectSession);
       window.removeEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
       window.removeEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
     };
@@ -235,12 +204,13 @@ function QuickPromptPopup() {
   viewRef.current = view;
   // A new key after "Started": the next prompt starts in a fresh box.
   const [composerKey, setComposerKey] = useState(0);
-  const [mode, setMode] = useState<QuickPromptMode>("chat");
-  // The CTO's panel mounts at the first switch to it and stays, so going back and forth keeps its place.
-  const [ctoOpened, setCtoOpened] = useState(false);
-  // Each box's handle, null while it has none (lanes loading, the CTO waking): no screenshot then.
-  const chatComposer = useComposerHandle();
-  const ctoComposer = useComposerHandle();
+  // The box's handle, null while there is none (lanes loading): no screenshot then.
+  const composerHandleRef = useRef<AgentChatPaneComposerHandle | null>(null);
+  const [composerReady, setComposerReady] = useState(false);
+  const attachComposer = useCallback((handle: AgentChatPaneComposerHandle | null) => {
+    composerHandleRef.current = handle;
+    setComposerReady(handle != null);
+  }, []);
   const seqRef = useRef<number | null>(null);
   const lanes = useAppStore((s) => s.lanes);
   // The press's project as main keys it (`QuickPromptShow`), handed back with
@@ -333,7 +303,7 @@ function QuickPromptPopup() {
     // Main gives the window the keyboard after it shows; the box takes it.
     const onFocus = () => {
       bridge.hold(false);
-      if (viewRef.current.kind === "composer" && !document.activeElement?.closest(`${COMPOSER_SELECTOR}, ${CTO_SELECTOR}`)) focusComposer();
+      if (viewRef.current.kind === "composer" && !document.activeElement?.closest(COMPOSER_SELECTOR)) focusComposer();
     };
     window.addEventListener("focus", onFocus);
     return () => {
@@ -445,7 +415,6 @@ function QuickPromptPopup() {
   // from, so one that answers after the box moved to another project (a
   // Cursor Cloud start takes seconds) never replaces that project's box. It
   // says where it started in a notice instead, naming its project.
-  const attachChatComposer = chatComposer.attach;
   const popupHost = useMemo<QuickPromptDraftHost>(() => ({
     onDraftLaunched: (launch) => {
       if (projectKeyRef.current !== projectKey) {
@@ -472,8 +441,8 @@ function QuickPromptPopup() {
       setView({ kind: "parallel", launch });
     },
     draftMoveRef,
-    composerHandleRef: attachChatComposer,
-  }), [attachChatComposer, projectKey]);
+    composerHandleRef: attachComposer,
+  }), [attachComposer, projectKey]);
 
   const openStarted = useCallback((started: Started, pin: OpenProjectBinding | null): Promise<boolean> => {
     if (!pin) return Promise.resolve(false);
@@ -492,29 +461,6 @@ function QuickPromptPopup() {
   const showComposerAgain = useCallback(() => setView({ kind: "composer" }), []);
 
   const showsComposer = view.kind === "composer" || isCardView(view);
-  const onCto = mode === "cto" && showsComposer;
-  const changeMode = (next: QuickPromptMode) => {
-    if (next === "cto") setCtoOpened(true);
-    // A chat that started gives way to a fresh box; one still starting, or that failed, keeps its card.
-    if (next !== mode && isCardView(view) && !cardAwaitsResult(view)) newPrompt();
-    setMode(next);
-  };
-  // The box switched to takes the keyboard once it is there (the CTO's thread loads first).
-  useEffect(() => {
-    if (!visible) return undefined;
-    let current = true;
-    const startedAt = performance.now();
-    void (async () => {
-      const selector = mode === "cto" ? CTO_EDITOR_SELECTOR : COMPOSER_EDITOR_SELECTOR;
-      while (current && performance.now() - startedAt < 5_000 && !document.querySelector(selector)) await nextFrame();
-      if (current && (document.activeElement === document.body || document.activeElement?.closest("[data-quick-prompt-bar]"))) focusComposer();
-    })();
-    return () => {
-      current = false;
-    };
-    // Only a switch moves the keyboard; a show focuses on its own.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
   const newPrompt = () => {
     setView({ kind: "composer" });
     setComposerKey((key) => key + 1);
@@ -524,14 +470,12 @@ function QuickPromptPopup() {
       <RouteForwarder projectKey={projectKey} />
       {view.kind === "waiting" ? null : (
         <QuickPromptBar
-          mode={mode}
-          onModeChange={changeMode}
           onMenuClosed={focusComposer}
           onPicking={(picking) => { draftMoveRef.current = { picking, carried: null }; }}
-          onScreenshot={(onCto ? ctoComposer.ready : view.kind === "composer" && chatComposer.ready)
+          onScreenshot={view.kind === "composer" && composerReady
             ? (file) => {
                 // Taken over another project's box, or over one that closed meanwhile: not attached.
-                const box = (onCto ? ctoComposer : chatComposer).handleRef.current;
+                const box = composerHandleRef.current;
                 if (!box || projectKeyRef.current !== projectKey) return false;
                 box.attachFiles([file]);
                 focusComposer();
@@ -540,23 +484,10 @@ function QuickPromptPopup() {
             : null}
         />
       )}
-      {ctoOpened && showsComposer ? (
-        <div className="min-h-0 flex-1 px-6 pb-6 pt-3" style={onCto ? undefined : { display: "none" }}>
-          <div
-            className="mx-auto h-full w-full max-w-[650px] overflow-hidden rounded-2xl border border-fg/[0.1] bg-bg shadow-[0_26px_64px_-34px_rgba(0,0,0,0.72)]"
-            data-quick-prompt-solid=""
-            {...(onCto ? { "data-quick-prompt-cto": "" } : {})}
-          >
-            <Suspense fallback={null}>
-              <CtoPage active={visible && onCto} inPopup composerHandleRef={ctoComposer.attach} />
-            </Suspense>
-          </div>
-        </div>
-      ) : null}
       {view.kind === "no-project" ? (
         <NoProjectPlate onOpen={() => void openInMain({ kind: "route", route: "/work", projectKey: null })} />
       ) : null}
-      {view.kind === "started" && !onCto ? (
+      {view.kind === "started" ? (
         <StartedCard
           key={view.started.sessionId}
           started={view.started}
@@ -575,7 +506,7 @@ function QuickPromptPopup() {
           }}
         />
       ) : null}
-      {view.kind === "parallel" && !onCto ? (
+      {view.kind === "parallel" ? (
         <ParallelStartedCard
           key={view.launch.chats.map((chat) => chat.sessionId).join(",")}
           launch={view.launch}
@@ -590,7 +521,7 @@ function QuickPromptPopup() {
         // finishing keeps running; a new key gives the next prompt a fresh box.
         <div
           className="relative min-h-0 flex-1"
-          style={isCardView(view) || onCto ? { display: "none" } : undefined}
+          style={isCardView(view) ? { display: "none" } : undefined}
         >
           <WorkStartSurface
             key={composerKey}

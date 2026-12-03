@@ -10,7 +10,7 @@ import type {
   CtoSnapshot,
 } from "../../../shared/types";
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
-import { AgentChatPane, type AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
+import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
@@ -107,13 +107,7 @@ function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
   return [ref, width];
 }
 
-export function CtoPage({ active = true, inPopup = false, composerHandleRef }: {
-  active?: boolean;
-  /** In the quick prompt: the side panel covers the thread there, so it starts closed and its state is not saved. */
-  inPopup?: boolean;
-  /** Lets a host (the quick prompt) attach a file to the thread's composer. */
-  composerHandleRef?: React.Ref<AgentChatPaneComposerHandle>;
-} = {}) {
+export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const ctoHome = useCtoHome(active);
   const cloudIndex = useAdeCloudLaneComputers();
   /** Every CTO call carries this. Null until the home is reachable: call nothing then. */
@@ -197,7 +191,7 @@ export function CtoPage({ active = true, inPopup = false, composerHandleRef }: {
   const [switchingModel, setSwitchingModel] = useState(false);
   /** A model was just picked from the welcome: hold it while the avatar wakes. */
   const [welcomeWaking, setWelcomeWaking] = useState(false);
-  const [panelOpen, setPanelOpenState] = useState(() => !inPopup && readCtoPanelOpen(scopeKey));
+  const [panelOpen, setPanelOpenState] = useState(() => readCtoPanelOpen(scopeKey));
   const [panelTab, setPanelTab] = useState<CtoPanelTab>("activity");
   const [pageRef, pageWidth] = useContainerWidth();
 
@@ -219,12 +213,12 @@ export function CtoPage({ active = true, inPopup = false, composerHandleRef }: {
   }, [ctoIdentity, look, scopeKey]);
 
   useEffect(() => {
-    setPanelOpenState(!inPopup && readCtoPanelOpen(scopeKey));
-  }, [inPopup, scopeKey]);
+    setPanelOpenState(readCtoPanelOpen(scopeKey));
+  }, [scopeKey]);
   const setPanelOpen = useCallback((open: boolean) => {
     setPanelOpenState(open);
-    if (!inPopup) writeCtoPanelOpen(scopeKey, open);
-  }, [inPopup, scopeKey]);
+    writeCtoPanelOpen(scopeKey, open);
+  }, [scopeKey]);
 
   const currentModelId = session?.modelId
     ?? ctoIdentity?.modelPreferences?.modelId
@@ -893,7 +887,6 @@ export function CtoPage({ active = true, inPopup = false, composerHandleRef }: {
             machineChipAction={machineChipAction}
             emptyTranscript={greeting}
             aboveComposer={waitingOnYou}
-            composerHandleRef={composerHandleRef}
           />
         );
       case "error":
