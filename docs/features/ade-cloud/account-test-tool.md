@@ -90,7 +90,9 @@ Free account acting as Max is never charged for Max.
 
 Things that still follow the real plan: idle cleanup's timing and plan
 cleanup after a real downgrade (it waits while a test of the plan, computers
-or hours runs). The iPhone draws from the credits in force, so a test's hours
+or hours runs). Acting as Free also gives the DAEX Cloud iPhone Free's routes (no
+second provider, Free's refusals); acting as a paid plan never opens paid routes
+to a Free account. The iPhone draws from the credits in force, so a test's hours
 reach it too: a running phone is held to the new credits at once (set,
 cleared, reset, or the test's end).
 

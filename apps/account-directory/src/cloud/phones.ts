@@ -104,6 +104,7 @@ import {
   logCloud,
   planIdOf,
   reportCloudFailure,
+  testPlanOf,
   type AccountRow,
   type CloudEnv,
 } from "./store";
@@ -668,6 +669,14 @@ export async function stopPhonesDue(env: CloudEnv, now: number): Promise<void> {
   }
 }
 
+/**
+ * Free rules for where a phone may start: the real plan's, or a Free test
+ * plan's (the account test tool), so an owner acting as Free sees Free's
+ * routes. A test only ever makes it stricter: a paid test plan never opens
+ * Revyl to a free account, and billing and the Revyl limit keep the real plan.
+ */
+const routesAsFree = (account: AccountRow): boolean => accountRules(account) === "free" || testPlanOf(account) === "free";
+
 /* ---- Routes ---- */
 
 function readDevice(value: unknown): CloudPhoneDevice | null | undefined {
@@ -730,7 +739,7 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
       phone: context.live ? summaryOfSession(context.live.session, context.live.stopNotice) : null,
       recent: recentPhonesOf(context.rows, now, choice !== null),
       abilities: context.live ? [...CLOUD_PHONE_PROVIDER_ABILITIES[context.live.where.provider]] : nextAbilities(env, picked),
-      ...(context.live ? {} : abilitiesByRequest(env, picked, accountRules(context.account) === "free")),
+      ...(context.live ? {} : abilitiesByRequest(env, picked, routesAsFree(context.account))),
       toolchains: await toolchainsOf(env, context, picked, now),
       ...(chat && CLOUD_PHONE_CHAT_ID_PATTERN.test(chat) ? { chatUse: await chatUseOf(env, userId, chat, context.rows, now) } : {}),
     } satisfies CloudPhoneState);
@@ -847,7 +856,7 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
     await recordBuildGap(env, userId, missing.phoneId, missing.need, now);
     if (!builds.includes(missing.need)) builds.push(missing.need);
   }
-  const free = accountRules(context.account) === "free";
+  const free = routesAsFree(context.account);
   const gapped = await buildGaps(env, builds, now, free ? userId : null);
   // A phone from an earlier period ran under that period's terms: it ends, and a new one starts on this period's.
   // Not for `attach` (Keep on): the allowance check ends that phone on its own schedule.
@@ -1092,7 +1101,7 @@ async function buildRefusal(env: CloudEnv, userId: string, body: Record<string, 
   if (context instanceof Response) return context;
   const refusal = await newPhoneRefusal(env, context, now, { freeCap: true, waitUntil });
   if (refusal) return refusal.answer;
-  const free = accountRules(context.account) === "free";
+  const free = routesAsFree(context.account);
   const drives = clientDrives(body.providers);
   const builds = cloudPhoneBuildNeedsOf(body.builds);
   const planned = await routeOfStart(env, userId, context, planIdOf(context.account), picked, free, drives, now);
@@ -1111,7 +1120,7 @@ async function buildRefusal(env: CloudEnv, userId: string, body: Record<string, 
  * Never names a provider.
  */
 async function toolchainsOf(env: CloudEnv, context: PhoneContext, picked: CloudPhoneProvider | null, now: number): Promise<CloudPhoneToolchain[]> {
-  const free = accountRules(context.account) === "free";
+  const free = routesAsFree(context.account);
   const route = context.live ? { order: [context.live.where.provider] } : routeOf(env, { picked, free }, () => true);
   if (route instanceof Response) return [];
   const gaps = await Promise.all(CLOUD_PHONE_BUILD_NEEDS.map(async (need) => ({ need, gapped: await buildGaps(env, [need], now, free ? context.account.user_id : null) })));
