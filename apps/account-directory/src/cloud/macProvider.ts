@@ -79,7 +79,7 @@ import {
 import { CloudProviderError, TRY_AGAIN_CODE, type CloudCreateInput, type CloudProvider } from "./provider";
 import { syncComputerPrice } from "./adPrice";
 import type { GravityEnv } from "./gravity";
-import { earnedLeftForLimits, extraActiveForLimits, includedMilliOf, logCloud, readSetting, reportCloudFailure, statusChangeStatements, type CloudEnv, type ComputerRow, type StatusGuard } from "./store";
+import { COMPUTER_ROW, earnedLeftForLimits, extraActiveForLimits, includedMilliOf, logCloud, readSetting, reportCloudFailure, statusChangeStatements, type CloudEnv, type ComputerRow, type StatusGuard } from "./store";
 import { sha256Hex } from "../sinkUtils";
 
 /* ---- Numbers ---- */
@@ -886,7 +886,7 @@ export async function createMac(env: CloudEnv, input: CloudCreateInput): Promise
   if (!requestId) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 400);
   // The reservation this create is for: a request id is only ever one account's, and one live row of it
   // (`reserveComputer` refuses both), so it names this account's own row.
-  const pending = await env.DB.prepare("select * from cloud_computers where request_id = ? and deleted_at is null and instance_id like 'pending:%' limit 1")
+  const pending = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where request_id = ? and deleted_at is null and instance_id like 'pending:%' limit 1`)
     .bind(requestId).first<ComputerRow>();
   if (!pending) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 409);
   // A retry of this create keeps the id it was given; a new reservation gets its own.
@@ -900,7 +900,7 @@ export async function createMac(env: CloudEnv, input: CloudCreateInput): Promise
     where instance_id = ? and deleted_at is null
   `).bind(macLabelOf(env, instanceId), Date.now(), JSON.stringify(metadata), JSON.stringify(keptEnv), pending.instance_id).run();
   if ((marked.meta?.changes ?? 0) === 0) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 409);
-  const row = await env.DB.prepare("select * from cloud_computers where instance_id = ?").bind(pending.instance_id).first<ComputerRow>();
+  const row = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ?`).bind(pending.instance_id).first<ComputerRow>();
   if (!row) throw new CloudProviderError("DAEX Cloud couldn't make that Mac.", "bad_request", 409);
   // The start writes on the pending row, keyed at NoMac by the Mac's own id: a retry reaches the same session.
   const status = await startMac(env, row, Date.now(), instanceId);
@@ -915,7 +915,7 @@ export async function createMac(env: CloudEnv, input: CloudCreateInput): Promise
  * session is listed by its own id and request tag, so the tick adopts it.
  */
 export async function listMacInstances(env: CloudEnv): Promise<CloudInstance[]> {
-  const rows = await env.DB.prepare("select * from cloud_computers where provider = 'nomac' and deleted_at is null").all<ComputerRow>();
+  const rows = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where provider = 'nomac' and deleted_at is null`).all<ComputerRow>();
   return macInstancesOf(rows.results ?? []);
 }
 
@@ -937,7 +937,7 @@ export function macInstancesOf(rows: readonly ComputerRow[]): CloudInstance[] {
 /** The Mac row for an id, or null for any other computer. */
 export async function macRowOf(env: CloudEnv, id: string): Promise<ComputerRow | null> {
   if (!looksLikeMacId(id)) return null;
-  const row = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(id).first<ComputerRow>();
+  const row = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ? and deleted_at is null`).bind(id).first<ComputerRow>();
   return isMacRow(row) ? row : null;
 }
 
@@ -999,7 +999,7 @@ export async function syncMac(env: CloudEnv, row: ComputerRow, now: number, reas
  */
 export async function runMacTick(env: CloudEnv, now: number): Promise<void> {
   if (!env.NOMAC_API_KEY?.trim()) return;
-  const rows = (await env.DB.prepare("select * from cloud_computers where provider = 'nomac' and deleted_at is null and instance_id not like 'pending:%' and (mac_session_id is not null or mac_state = 'queued')").all<ComputerRow>()).results ?? [];
+  const rows = (await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where provider = 'nomac' and deleted_at is null and instance_id not like 'pending:%' and (mac_session_id is not null or mac_state = 'queued')`).all<ComputerRow>()).results ?? [];
   const settings = await readCloudSettings(env);
   const mode = await macMode(env, settings);
   // Off with nothing live: no NoMac call at all.
@@ -1158,7 +1158,7 @@ export async function handleMacWebhook(env: CloudEnv, type: string, data: Record
 
 /** The account's Macs, stopped (a tester taken off the list). Their drives stay. */
 export async function stopAccountMacs(env: CloudEnv, userId: string, now: number): Promise<void> {
-  const rows = (await env.DB.prepare("select * from cloud_computers where user_id = ? and provider = 'nomac' and deleted_at is null and (mac_session_id is not null or mac_state = 'queued')").bind(userId).all<ComputerRow>()).results ?? [];
+  const rows = (await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and provider = 'nomac' and deleted_at is null and (mac_session_id is not null or mac_state = 'queued')`).bind(userId).all<ComputerRow>()).results ?? [];
   for (const row of rows) {
     await stopMac(env, row, now, "mac_access_removed").catch((error: unknown) => {
       reportCloudFailure("cloud.mac_access_stop_failed", { code: error instanceof CloudProviderError ? error.code : "unknown" }, "cloud-mac");
@@ -1168,7 +1168,7 @@ export async function stopAccountMacs(env: CloudEnv, userId: string, now: number
 
 /** Every Mac drive of a deleted account goes (`accountDeletion.ts`). Throws while NoMac still saves one, so the deletion is retried. */
 export async function forgetAccountMacs(env: CloudEnv, userId: string, now: number): Promise<void> {
-  const rows = (await env.DB.prepare("select * from cloud_computers where user_id = ? and provider = 'nomac'").bind(userId).all<ComputerRow>()).results ?? [];
+  const rows = (await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and provider = 'nomac'`).bind(userId).all<ComputerRow>()).results ?? [];
   for (const row of rows) {
     if (row.deleted_at == null) {
       await deleteMac(env, row, now);

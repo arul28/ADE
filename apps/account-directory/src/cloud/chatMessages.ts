@@ -37,7 +37,7 @@ import { cloudSizeForTier, type CloudSize } from "./plans";
 import { macReaches } from "./macSwitch";
 import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { openJson, sealJson, userKeys, type UserKeys } from "./seal";
-import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, takeRequest, type CloudEnv, type ComputerRow } from "./store";
+import { COMPUTER_ROW, handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, takeRequest, type CloudEnv, type ComputerRow } from "./store";
 import { copyRow, openSummary, type CopyRow } from "./chats";
 import { cliSessionCopy } from "./sessionCopies";
 import { MOVE_HOLDS_MESSAGES_SQL, MOVE_JOB_KIND, moveMessageRouteOf } from "./moves";
@@ -460,13 +460,13 @@ async function resolveTarget(env: CloudEnv, userId: string, machineKey: string, 
 /** The live computer that holds a saved chat now: the one with its machine key, else the one that saved it. */
 async function liveComputerOf(env: CloudEnv, userId: string, chat: QueueTarget): Promise<ComputerRow | null> {
   const byKey = await env.DB.prepare(`
-    select * from cloud_computers where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1
+    select ${COMPUTER_ROW} from cloud_computers where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1
   `).bind(userId, chat.machine_key).first<ComputerRow>();
   if (byKey) return byKey;
   if (!chat.instance_id) return null;
   // A computer whose launch delete waits (a Mac's save, an owed delete) is gone for the person, as the saved chats
   // say (`savedChatComputers`): a message never wakes it.
-  return await env.DB.prepare("select * from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null and mac_delete_after_save_at is null")
+  return await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null and mac_delete_after_save_at is null`)
     .bind(userId, chat.instance_id).first<ComputerRow>();
 }
 

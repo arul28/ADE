@@ -11,6 +11,7 @@ import { cloudReturnPageHtml } from "./returnPage";
 import { checkPlanCleanupPick, planCleanupFor, planCleanupTargetOf, recordPlanCleanupPick, waitingPlanOf, warnPlanCleanupAhead } from "./planCleanup";
 import type { CloudPaidPlanId } from "./plans";
 import {
+  COMPUTER_ROW,
   accountRules,
   applyCloudPlanChange,
   boughtPlanIdOf,
@@ -1504,7 +1505,7 @@ export async function reportExtraHours(env: CloudEnv, now = Date.now()): Promise
   const accounts = (rows.results ?? []).filter((account) => account.stripe_customer_id && account.stripe_subscription_id);
   if (accounts.length === 0) return;
 
-  const awake = await env.DB.prepare("select * from cloud_computers where deleted_at is null and awake_since is not null and user_id in (select value from json_each(?))")
+  const awake = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where deleted_at is null and awake_since is not null and user_id in (select value from json_each(?))`)
     .bind(JSON.stringify(accounts.map((account) => account.user_id))).all<ComputerRow>();
   const awakeByUser = groupByUser(awake.results ?? []);
 

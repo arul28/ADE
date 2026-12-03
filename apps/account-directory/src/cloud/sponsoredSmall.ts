@@ -6,7 +6,7 @@ import { SMALL_NO_CARDS_RATE_MILLI, SMALL_SHAPE, cloudSizeFor, type CloudSize } 
 import { readCloudSettings, type CloudSettings } from "./settings";
 import { readConsent, type ConsentRow, type SponsoredRequester } from "./sponsoredConsent";
 import { gravitySwitches, pricingV3Mode, pricingV3Reaches, switchReaches } from "./sponsoredSwitch";
-import { boughtPlanIdOf, logCloud, reportCloudFailure, restartStretchStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
+import { COMPUTER_ROW, boughtPlanIdOf, logCloud, reportCloudFailure, restartStretchStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
 
 // Free's Small computers: unlimited with sponsored cards, in the US. Where
 // the ad switch reaches a Free account, its Small computers use no credits
@@ -297,7 +297,7 @@ export async function syncSmallRates(
   const why = await smallRule(env, account, settings, now);
   if (why === "pricing_v3") return 0;
   const smallFree = SMALL_FREE_WHYS.has(why);
-  const rows = await env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(account.user_id).all<ComputerRow>();
+  const rows = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null`).bind(account.user_id).all<ComputerRow>();
   const statements: D1PreparedStatement[] = [];
   // Where each rate update sits in the batch: only the ones that wrote count as re-rated.
   const rateUpdates: number[] = [];

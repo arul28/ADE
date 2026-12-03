@@ -6,6 +6,7 @@ import { heldUnder, isCloudSettingValue, readCloudSettings, type CloudSettings }
 import { isTester } from "./sponsoredSwitch";
 import { TURN_TTL_MS } from "./sponsoredTurns";
 import type { AccountRow, ComputerRow } from "./store";
+import { COMPUTER_ROW } from "./store";
 
 /**
  * Timed and routed cards (`gravity.ts` `handleAd`, `phase: "timed" | "routed"`).
@@ -390,7 +391,7 @@ export async function owedRoutedCard(
   if (byInstance.size === 0) return { retryInMs: ROUTED_IDLE_RETRY_MS };
   const ids = JSON.stringify([...byInstance.keys()]);
   const [computers, viewers] = await Promise.all([
-    env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null and instance_id in (select value from json_each(?))").bind(account.user_id, ids).all<ComputerRow>(),
+    env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null and instance_id in (select value from json_each(?))`).bind(account.user_id, ids).all<ComputerRow>(),
     env.DB.prepare("select instance_id from cloud_sponsored_viewers where user_id = ? and seen_at > ? and instance_id in (select value from json_each(?))").bind(account.user_id, now - ROUTED_WATCHED_MS, ids).all<{ instance_id: string }>(),
   ]);
   const watched = new Set((viewers.results ?? []).map((row) => row.instance_id));

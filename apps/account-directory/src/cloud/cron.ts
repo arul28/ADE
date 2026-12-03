@@ -28,6 +28,7 @@ import { computersJoiningLaunches } from "./launches";
 import { computersInJobs } from "./jobs";
 import { runCloudAutoUpdates, updateBootStatements } from "./updates";
 import {
+  computerBotColumns,
   PENDING_TIMEOUT_MS,
   adoptionStatements,
   deleteComputer,
@@ -129,7 +130,7 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
   const key = env.AGENT37_API_KEY?.trim();
   if (!key && !env.NOMAC_API_KEY?.trim()) return;
   const rows = await env.DB.prepare(`
-    select c.*, m.last_seen_at as last_seen_at
+    select c.*, ${computerBotColumns("c")}, m.last_seen_at as last_seen_at
     from cloud_computers c
     left join machines m on m.user_id = c.user_id and m.machine_key = c.machine_key
     where c.deleted_at is null
@@ -176,7 +177,10 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
   if (pendingStatements.length) await env.DB.batch([...pendingStatements, ...await diskDayStatements(env, diskConfirmed, now)]);
   diskConfirmed.clear();
   if (pendingDeletes.length) {
-    await env.DB.batch(pendingDeletes.map((id) => env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(id)));
+    await env.DB.batch(pendingDeletes.flatMap((id) => [
+      env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(id),
+      env.DB.prepare("delete from cloud_bot_computers where instance_id = ?").bind(id),
+    ]));
   }
 
   const statements: D1PreparedStatement[] = [];

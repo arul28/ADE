@@ -11,17 +11,20 @@
  *   `ctoBotIdFor(ctoBotScopeFor({ origin }))`, the same id every machine
  *   computes.
  *
- * The row keeps it in `bot_id` (migration 0096). One live computer per bot
- * and account: the reservation's single insert refuses a second
- * (`liveBotComputerSql`), and the backfill for an older row writes the id only
- * while no other live computer holds it, in the same statement.
+ * `cloud_bot_computers` keeps it (migration 0096; `cloud_computers` is at D1's
+ * column cap), and a whole-row read answers it as the row's `bot_id`
+ * (`COMPUTER_ROW`). One live computer per bot and account: the reservation's
+ * insert refuses a second (`LIVE_BOT_COMPUTER_SQL`) and its link is written in
+ * the same batch under the same guard, and the backfill for an older row
+ * writes the link only while no other live computer holds the bot, in one
+ * statement.
  */
 
 import { BRAND } from "../../../desktop/src/shared/brand";
 import { ctoBotIdFor, ctoBotScopeFor } from "../../../desktop/src/shared/botRegistry";
 import { isBotId } from "../../../desktop/src/shared/types/bots";
 import { CLOUD_BOT_METADATA, CLOUD_CTO_HOME_METADATA, CLOUD_LANE_METADATA } from "./contract";
-import { PENDING_TIMEOUT_MS, type CloudDb, type ComputerRow } from "./store";
+import { COMPUTER_ROW, PENDING_TIMEOUT_MS, type CloudDb, type ComputerRow } from "./store";
 
 export type CloudBotFacts = {
   botId: string | null;
@@ -66,7 +69,8 @@ export function botFactsOf(metadata: Record<string, string> | null | undefined):
  * computer out (a move's source, a backfill's own row). Binds: user id, bot
  * id, except (or ""), cutoff (`now - PENDING_TIMEOUT_MS`).
  */
-export const LIVE_BOT_COMPUTER_SQL = `exists (select 1 from cloud_computers cb where cb.user_id = ? and cb.bot_id = ? and cb.instance_id <> ?
+export const LIVE_BOT_COMPUTER_SQL = `exists (select 1 from cloud_bot_computers bb join cloud_computers cb on cb.instance_id = bb.instance_id
+  where bb.user_id = ? and bb.bot_id = ? and cb.instance_id <> ? and cb.user_id = bb.user_id
   and cb.deleted_at is null and cb.mac_delete_after_save_at is null and (cb.instance_id not like 'pending:%' or cb.created_at > ?))`;
 export const liveBotComputerBinds = (userId: string, botId: string, except: string | null, now: number): unknown[] =>
   [userId, botId, except ?? "", now - PENDING_TIMEOUT_MS];
@@ -90,10 +94,12 @@ export function botFactsStatement(
   const facts = botFactsOf(metadata);
   if (!facts.botId) return null;
   return env.DB.prepare(`
-    update cloud_computers set bot_id = ?, bot_project_origin = coalesce(bot_project_origin, ?)
-    where instance_id = ? and user_id = ? and deleted_at is null and bot_id is null
+    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, created_at)
+    select instance_id, user_id, ?, ?, ? from cloud_computers
+    where instance_id = ? and user_id = ? and deleted_at is null
+      and not exists (select 1 from cloud_bot_computers where instance_id = ?)
       and not ${LIVE_BOT_COMPUTER_SQL}
-  `).bind(facts.botId, facts.projectOrigin, instanceId, computer.user_id, ...liveBotComputerBinds(computer.user_id, facts.botId, instanceId, now));
+  `).bind(facts.botId, facts.projectOrigin, now, instanceId, computer.user_id, instanceId, ...liveBotComputerBinds(computer.user_id, facts.botId, instanceId, now));
 }
 
 /** What `botFactsStatement` wrote, on the row in hand: call it only when that statement changed the row. */
@@ -110,8 +116,9 @@ export function botFactsApplied(
 /** The account's live computer home to `botId`, made (not a reservation), or null. */
 export async function liveBotComputer(env: CloudDb, userId: string, botId: string): Promise<ComputerRow | null> {
   return await env.DB.prepare(`
-    select * from cloud_computers where user_id = ? and bot_id = ? and deleted_at is null and mac_delete_after_save_at is null
-      and instance_id not like 'pending:%'
+    select ${COMPUTER_ROW} from cloud_computers
+    where instance_id in (select instance_id from cloud_bot_computers where user_id = ? and bot_id = ?)
+      and deleted_at is null and mac_delete_after_save_at is null and instance_id not like 'pending:%'
     order by created_at desc limit 1
   `).bind(userId, botId).first<ComputerRow>();
 }

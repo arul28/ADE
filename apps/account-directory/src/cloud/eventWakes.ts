@@ -21,7 +21,7 @@ import { UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { linearOrganizationOf } from "./integrations";
 import { connectionScopesOf } from "./repositoryAddresses";
 import { isMeteredStatus } from "./plans";
-import { logCloud, ownedComputer, reportCloudFailure, takeRequest, type CloudEnv, type ComputerRow } from "./store";
+import { computerBotColumns, logCloud, ownedComputer, reportCloudFailure, takeRequest, type CloudEnv, type ComputerRow } from "./store";
 
 /**
  * Wakes from events: a resting cloud computer names the event topics it acts
@@ -364,7 +364,7 @@ export async function handleInternalEventWake(request: Request, env: EventWakeEn
   // Each account's newest listener first, then each one's next: an account's many rows can't crowd out another's.
   const rows = (await env.DB.prepare(`
     select * from (
-      select c.*, w.filter_json as wake_filter_json,
+      select c.*, ${computerBotColumns("c")}, w.filter_json as wake_filter_json,
         row_number() over (partition by w.user_id order by w.updated_at desc, w.instance_id) as listener_rank, w.updated_at as listened_at
       from cloud_event_wakes w
       join cloud_computers c on c.instance_id = w.instance_id and c.user_id = w.user_id and c.deleted_at is null

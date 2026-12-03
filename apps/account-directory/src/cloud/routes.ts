@@ -131,6 +131,7 @@ import { templateDriveFor } from "./macDrives";
 import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
+  COMPUTER_ROW,
   accountComputerCount,
   accountComputerCountSql,
   cloudOffers,
@@ -835,12 +836,11 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
   // move leaves its source out); a legacy CTO home's create goes ahead and records no bot then (`botComputers.ts`).
   const botId = args.bot?.botId ?? null;
   const liveBot = botId ? { sql: LIVE_BOT_COMPUTER_SQL, binds: liveBotComputerBinds(account.user_id, botId, args.moveFromInstanceId, args.now) } : null;
-  const botColumn = liveBot ? { sql: `case when ${liveBot.sql} then null else ? end`, binds: [...liveBot.binds, botId] } : { sql: "?", binds: [null] };
   const botGuard = liveBot && !args.bot?.legacyCto ? { sql: `and not ${liveBot.sql}`, binds: liveBot.binds } : { sql: "", binds: [] };
-  const result = await env.DB.prepare(`
+  const insert = env.DB.prepare(`
     insert into cloud_computers (instance_id, user_id, request_id, type, cpu, memory_gb, disk_gb, multiplier_milli, template_version, name, status, status_changed_at, last_awake_at, created_at, moving_from, channel,
-      lane_id, lane_name, lane_project_origin, lane_branch, ad_full_milli, ad_first_proof, bot_id, bot_project_origin)
-    select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${botColumn.sql}, ?
+      lane_id, lane_name, lane_project_origin, lane_branch, ad_full_milli, ad_first_proof)
+    select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     where (select count(*) from cloud_computers where user_id = ? and deleted_at is null and ${AWAKE_CAP_COUNT_SQL}) < ?
       and ${count.sql} < ?
       and not exists (select 1 from cloud_computers where request_id = ? and user_id <> ?)
@@ -853,7 +853,6 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
     args.templateVersion, args.name, args.now, args.now, args.now, args.moveFromInstanceId, args.channel,
     args.lane.laneId, args.lane.laneName, args.lane.projectOrigin, args.lane.branch,
     args.adPrice?.rates.fullMilli ?? null, args.adPrice ? JSON.stringify([args.adPrice.proof.chatId, args.adPrice.proof.messageId]) : null,
-    ...botColumn.binds, botId ? args.bot?.projectOrigin ?? null : null,
     account.user_id, cutoff, AWAKE_COMPUTER_CAP,
     account.user_id, ...count.binds, computerLimitOf(account),
     args.requestId, account.user_id,
@@ -861,8 +860,16 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
     args.moveFromInstanceId, args.moveFromInstanceId,
     ...botGuard.binds,
     ...proofGuard.binds,
-  ).run();
-  if (result.meta.changes === 1) return { ok: true, pendingId };
+  );
+  // Its bot link, in the same batch (`cloud_bot_computers`: `cloud_computers` is at D1's column cap): only when the
+  // insert above made the row, and only while no other live computer holds the bot. A bot's own create was refused
+  // above in that case; a legacy CTO home's goes ahead and records no bot.
+  const link = liveBot && botId ? env.DB.prepare(`
+    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, created_at)
+    select ?, ?, ?, ?, ? where exists (select 1 from cloud_computers where instance_id = ? and user_id = ?) and not ${liveBot.sql}
+  `).bind(pendingId, account.user_id, botId, args.bot?.projectOrigin ?? null, args.now, pendingId, account.user_id, ...liveBot.binds) : null;
+  const [result] = link ? await env.DB.batch([insert, link]) : [await insert.run()];
+  if (result?.meta.changes === 1) return { ok: true, pendingId };
   // A twin request with this id got its row in first (D1 runs one write at a
   // time, so only one insert can pass the check): answer as a repeat. A
   // computer whose launch delete waits (a Mac's save, an owed delete) is gone
@@ -907,7 +914,10 @@ const FIRST_PROOF_TAKEN_SQL = `(exists (select 1 from cloud_ad_proofs where user
 const firstProofTakenBinds = (userId: string, messageId: string): string[] => [userId, ...messageTurnIds(messageId), userId, messageId];
 
 async function releasePending(env: CloudEnv, pendingId: string): Promise<void> {
-  await env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(pendingId).run();
+  await env.DB.batch([
+    env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(pendingId),
+    env.DB.prepare("delete from cloud_bot_computers where instance_id = ?").bind(pendingId),
+  ]);
 }
 
 /**
@@ -947,7 +957,7 @@ async function replayAndFinish(env: CloudEnv, provider: CloudProvider, userId: s
  * flight: 409 `create_in_progress`, and the client asks again in a moment.
  */
 async function replayRequest(env: CloudEnv, provider: CloudProvider, userId: string, requestId: string, now: number): Promise<ReplayOutcome | null> {
-  const row = await env.DB.prepare("select * from cloud_computers where user_id = ? and request_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1")
+  const row = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and request_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1`)
     .bind(userId, requestId).first<ComputerRow>();
   if (!row) return null;
   if (!isPendingId(row.instance_id)) {
