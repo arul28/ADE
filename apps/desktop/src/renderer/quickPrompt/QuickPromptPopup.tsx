@@ -518,7 +518,7 @@ function QuickPromptPopup() {
       {ctoOpened && showsComposer ? (
         <div className="min-h-0 flex-1 px-6 pb-6 pt-3" style={onCto ? undefined : { display: "none" }}>
           <div
-            className="mx-auto h-full w-full max-w-[680px] overflow-hidden rounded-2xl border border-fg/[0.1] bg-bg shadow-[0_26px_64px_-34px_rgba(0,0,0,0.72)]"
+            className="mx-auto h-full w-full max-w-[650px] overflow-hidden rounded-2xl border border-fg/[0.1] bg-bg shadow-[0_26px_64px_-34px_rgba(0,0,0,0.72)]"
             data-quick-prompt-solid=""
             {...(onCto ? { "data-quick-prompt-cto": "" } : {})}
           >
