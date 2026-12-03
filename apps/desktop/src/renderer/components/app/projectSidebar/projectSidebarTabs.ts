@@ -5,7 +5,6 @@ import {
   GitBranch,
   GitPullRequest,
   HourglassSimple,
-  House,
   Robot,
   Terminal,
 } from "@phosphor-icons/react";
@@ -25,7 +24,6 @@ export type ProjectSidebarTab = {
 };
 
 export const PROJECT_SIDEBAR_TABS: ProjectSidebarTab[] = [
-  { to: "/home", label: "Home", icon: House },
   { to: "/work", label: "Work", icon: Terminal, keybinding: { id: "shell.tab.work", fallback: "Mod+1" } },
   { to: "/lanes", label: "Lanes", icon: GitBranch, keybinding: { id: "shell.tab.lanes", fallback: "Mod+2" } },
   { to: "/files", label: "Files", icon: FileCode, keybinding: { id: "shell.tab.files", fallback: "Mod+3" } },

@@ -1366,6 +1366,7 @@ ${githubReaderPin.key}`;
           musicRouteActive={isMusicRoute}
           sharedLaneGrantId={sharedLaneGrantId}
           accountRouteActive={isAccountRoute}
+          projectHomeActive={location.pathname === "/home"}
           settingsRouteActive={location.pathname === "/settings"}
           projectSidebarLocked={isSettingsRoute(location.pathname)}
           onNavigate={(path, opts) => navigate(path, opts)}

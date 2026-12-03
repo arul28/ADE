@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowClockwise, Bell, ChatCircleDots, CirclesThree, GitBranch, ListChecks, SlidersHorizontal } from "@phosphor-icons/react";
+import { ArrowClockwise, Bell, ChatCircleDots, CirclesThree, GitBranch, ListChecks, NotePencil, SlidersHorizontal } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import { checkoutSlotId, THIS_MACHINE_ID } from "../../../shared/machineIdentity";
@@ -9,10 +9,12 @@ import type { AgentChatSessionSummary, LaneSummary, OpenProjectBinding, PrSummar
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { callEachMachine, useActiveRepositoryTab, useTabCopyPin } from "../../state/repositoryScope";
 import { useRepositoryCopies } from "../../state/useRepositoryCopies";
-import { useAppStore } from "../../state/appStore";
+import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
 import { accountReadStamp } from "../../state/accountScopedStorage";
 import { isReadStillOwned, useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { openStartChatDraft } from "../../lib/workDraft";
+import { HomeAction } from "./ProjectWelcomeHome";
 import { openChatInWork } from "../../lib/workSessionRequests";
 import { openLaneOnMachinePath } from "../../lib/laneNavigation";
 import { originUrlForBinding } from "../lanes/laneMachines";
@@ -197,7 +199,7 @@ function ProjectIssues({ issues, machine, loading, hasCheckouts, available, retr
     <WelcomeCardHead icon={ListChecks} title="Issues" count={available ? shown.length : null}
       action={shown.length ? { label: "Board", onClick: () => setBoardOpen(true) } : !loading && hasCheckouts && !available ? { label: "Retry", onClick: retry } : null} />
     {machine !== ALL_SCOPE ? <label className="ade-project-home-filter"><input type="checkbox" checked={linkedOnly} onChange={(event) => setLinkedOnly(event.target.checked)} /> Linked to work on this machine</label> : null}
-    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues in the reports received."
+    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues yet."
       : hasCheckouts ? "Couldn’t load linked issues for this project." : "Connect a checkout to see its linked issues."}</Empty>
       : <div className="kit-card-body ade-project-home-scroll" data-flush="true">
       <ul className="ade-project-home-list">{shown.slice(0, MAX_ROWS).map((issue) => <IssueRow key={issue.key} issue={issue} checkoutFor={checkoutFor} />)}</ul>
@@ -367,7 +369,7 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
   const includesCloud = cloud && (selected === ALL_SCOPE || selected === CLOUD_SCOPE);
   const reported = reporting.size;
   const localPossible = possible - Number(includesCloud);
-  const coverage = localPossible > 0 ? `Live reports from ${reported} of ${localPossible} machines` : null;
+  const coverage = localPossible > 0 ? `Live reports from ${reported} of ${localPossible} ${localPossible === 1 ? "machine" : "machines"}` : null;
   const savedCloud = includesCloud && cloudReport?.lanes != null;
   const needsRetry = reports != null && (reported < localPossible || (includesCloud && cloudReport?.lanes === null));
   const refresh = () => setRetry((current) => current + 1);
@@ -391,7 +393,7 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
                   tone={pr.checksStatus === "failing" ? "crit" : "warn"} onClick={() => void openExternalUrl(pr.githubUrl)} />
               </li>)}
             </ul>
-          </div> : <Empty>{!reports ? "Loading work and checks…" : reported ? "Nothing waiting in the reports received." : "Work and checks are unavailable for this machine scope."}</Empty>}
+          </div> : <Empty>{!reports ? "Loading work and checks…" : reported ? "You’re all caught up." : "Work and checks are unavailable for this machine scope."}</Empty>}
         </section>;
       case "projectActive":
         return <section className="kit-card ade-home-card">
@@ -442,6 +444,13 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
           </p>
         </div>
         <div className="ade-home-actions">
+          <HomeAction icon={NotePencil} primary label="New chat" onClick={() => {
+            const state = useAppStore.getState();
+            const key = selectActiveProjectStateKey(state);
+            if (!key) return;
+            openStartChatDraft(state.setWorkViewState, key, "", null);
+            navigate("/work");
+          }} />
           <select aria-label="Project machine scope" className="ade-home-action" value={selected} onChange={(event) => { setScope(event.target.value); savePreference(scopeKey, event.target.value); }}>
             <option value={ALL_SCOPE}>All machines</option>
             {[...machines].map(([id, copy]) => <option value={id} key={id}>{copy.isThisMachine && !isWebClientMode() ? "This machine" : copy.machineName}</option>)}
@@ -455,7 +464,7 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
           </button>
         </div>
       </header>
-      <HomeWidgetGrid fixedItems={showCto ? PROJECT_WIDGETS : PROJECT_WIDGETS_WITHOUT_CTO} onPackedWidth={setPackedWidth}
+      <HomeWidgetGrid minColumnWidth={256} fixedItems={showCto ? PROJECT_WIDGETS : PROJECT_WIDGETS_WITHOUT_CTO} onPackedWidth={setPackedWidth}
         style={homeCardAppearanceStyle(appearance)} renderWidget={renderWidget} />
     </div>
     <Dialog open={customizing} onOpenChange={setCustomizing} title="Customize Project Home"

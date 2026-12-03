@@ -11,8 +11,9 @@
 
 ## Project Home
 
-Choose **Home** inside a repository on desktop or web to see work from its
-checkout copies. DAEX remembers the last page for each open project. Home
+Choose **Home** in the project’s top bar, before the machine indicators, to see
+work from its checkout copies. The sidebar keeps the list you were browsing.
+**New chat** opens the project’s editable Work composer. DAEX remembers the last page for each open project. Home
 starts with **All machines** and marks which machines reported so an offline
 checkout does not look idle. The machine menu scopes chat and lane activity.
 Issues linked to lanes and pull requests appear once across copies. The issue
