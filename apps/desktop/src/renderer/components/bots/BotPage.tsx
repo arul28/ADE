@@ -294,7 +294,9 @@ function BotPageBody({
   }, [botId, home.key, attempt, chatWanted]);
 
   const lockedSummary = home.resting ? restingSummary(bot) : liveSummary;
-  const sessionId = lockedSummary?.sessionId ?? null;
+  // Settings opened straight away makes no chat, but an existing one is still
+  // the scout's: its routines and context read it by the id its status names.
+  const sessionId = lockedSummary?.sessionId ?? (chatWanted ? null : statusSessionId);
 
   // The capture gesture stages its shot here while this page is open and live.
   const liveSessionId = home.live ? liveSummary?.sessionId ?? null : null;

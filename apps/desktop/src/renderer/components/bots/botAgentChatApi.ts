@@ -13,7 +13,7 @@ import type {
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { BRAND } from "../../../shared/brand";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
-import { isBotQueuedSend, type BotChatPushPayload, type BotId, type BotMachineTarget, type BotsCallMethod } from "../../../shared/types/bots";
+import { BOT_ASK_MAX_TEXT_CHARS, isBotQueuedSend, type BotChatPushPayload, type BotId, type BotMachineTarget, type BotsCallMethod } from "../../../shared/types/bots";
 import type { MachineBoundAgentChatApi } from "../chat/agentChatApi";
 import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../chat/chatAttachmentStaging";
 import { boundChatRefusal, boundChatRefusals, type PartialAgentChatApi } from "../chat/boundAgentChatApi";
@@ -460,7 +460,12 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         .map((entry) => {
           // The bubble this window showed when it sent these words: the same one again.
           const index = shown.findIndex((each) => each.text === entry.text);
-          if (index >= 0) return shown.splice(index, 1)[0]!.envelope;
+          // Its send id keeps it one bubble with the one on screen; its words and time
+          // are the kept copy's, so the saved line that later carries it replaces it.
+          if (index >= 0) {
+            const { envelope } = shown.splice(index, 1)[0]!;
+            return { ...envelope, timestamp: entry.at, event: { ...envelope.event, text: entry.text } } as AgentChatEventEnvelope;
+          }
           // Otherwise display only, so no send id: an id here would read as delivered
           // to the pane and hide the queue row the same message gets once it is handed on.
           return heldEnvelope(sessionId, entry.text, entry.at, null);
@@ -536,7 +541,8 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         typeof args.clientSendId === "string" ? args.clientSendId : null,
       );
       // Noted before the call: a history read while it is out matches it too.
-      const shown = { text, at: Date.now(), envelope };
+      // Shaped as the brain keeps it (`chat.startScout`: trimmed, capped), so a read matches it.
+      const shown = { text: text.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS), at: Date.now(), envelope };
       shownHeldStarts.set(botId, [...(shownHeldStarts.get(botId) ?? []), shown]);
       try {
         await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
