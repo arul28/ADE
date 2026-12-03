@@ -34573,14 +34573,15 @@ async function runServe(
     // DAEX Scouts' registry (`botsRegistry.call`, `daex scouts …`): through the
     // scouts host's own store, so a write is heard at once (status events, the
     // asks waiting for a cloud home) and a dev brain's own account stores answer too.
-    const { readBotRegistryWrite, isBotDeleteWrite } = await import("../../desktop/src/main/services/bots/botRegistryWrites");
+    const { readBotRegistryChange, readBotRegistryWrite, isBotDeleteWrite } = await import("../../desktop/src/main/services/bots/botRegistryWrites");
     const registry = scouts.registry;
     const bots = {
       list: () => registry.read(),
       registryWrite: async (args?: unknown) => {
         const raw = isRecord(args) && "write" in args ? args.write : args;
-        const change = readBotRegistryWrite(raw);
-        if (isBotDeleteWrite(change)) throw new Error(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`);
+        // One part of one scout, or the account's pins (`daex scouts pin`).
+        const change = readBotRegistryChange(raw);
+        if (change.part !== "pins" && isBotDeleteWrite(change)) throw new Error(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`);
         await registry.write([change]);
         return { saved: true };
       },

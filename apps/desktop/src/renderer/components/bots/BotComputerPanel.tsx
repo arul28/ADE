@@ -230,6 +230,24 @@ function BotScreenSection({
   onDisplayChange: () => void;
 }) {
   const [watching, setWatching] = useState(false);
+  // A stop from elsewhere (`daex scouts screen stop`, the web client, the
+  // iPhone, the end of a turn) or a window opening or closing reads the screen
+  // again, so a stopped screen never lingers with its old windows. The screen's
+  // own events through the home's pin; no poll.
+  const onDisplayChangeRef = React.useRef(onDisplayChange);
+  onDisplayChangeRef.current = onDisplayChange;
+  const ownerId = screen.ownerId;
+  useEffect(() => {
+    const api = window.ade.macDesktop;
+    if (!api || !pin) return undefined;
+    return api.onEvent((event) => {
+      if ((event.type === "display-destroyed" || event.type === "windows-changed") && event.laneId === ownerId) {
+        onDisplayChangeRef.current();
+      }
+    }, pin);
+    // Keyed on the pin's key: a rebuilt pin for the same copy subscribes nothing again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownerId, pin?.key]);
   const windows = screen.windows;
   const state = [screen.streaming ? "Live" : null, screen.recording ? "Recording" : null].filter(Boolean).join(" · ");
   // The pin reaches the home's own copy of the screen, here or on another computer.
