@@ -7,6 +7,7 @@ import { showToast } from "../app/toast/toastStore";
 import { Button } from "../ui/Button";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_LABEL_CLASS, MENU_SEPARATOR_CLASS } from "../ui/paneMenuTokens";
 import { DangerConfirmMenuItem } from "../ui/DangerConfirmMenuItem";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { confirmAppleDeviceRelease } from "./appleReleaseConfirm";
 import type { AppleLaneDeviceCard } from "./useAppleLaneDeviceCard";
 import { useDeviceMachinePin } from "./useDeviceMachinePin";
@@ -201,6 +202,7 @@ export function AppleToolCardMenu({
               />
             </>
           ) : null}
+          <MenuSettingsFooter variant="dropdown" entryId="apple.auto-record" label="Device display & recording…" pin={runtimePin} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

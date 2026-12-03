@@ -1363,7 +1363,10 @@ describe("ChatBuiltInBrowserPanel", () => {
     });
   });
 
-  it("shows a REC pill from the tab state and stops the recording when it is clicked", async () => {
+  it.each([
+    { name: "a chat on this computer", runtimePin: null, attachable: true },
+    { name: "a chat on another machine", runtimePin: REMOTE_PIN, attachable: false },
+  ])("shows a REC pill from the tab state, stops the recording when it is clicked, and offers the saved clip ($name)", async ({ runtimePin, attachable }) => {
     const { api } = installBrowserApi();
     const recordingStatus = {
       ...browserStatus,
@@ -1373,8 +1376,9 @@ describe("ChatBuiltInBrowserPanel", () => {
       }],
     };
     api.getStatus.mockResolvedValue(recordingStatus);
+    const onAddAttachment = vi.fn();
 
-    render(<ChatBuiltInBrowserPanel sessionId="chat-1" />);
+    render(<ChatBuiltInBrowserPanel sessionId="chat-1" runtimePin={runtimePin} onAddAttachment={onAddAttachment} />);
 
     // No REC chip: the camera turns red, wears a pulsing dot, and stops the
     // recording when clicked. The clock lives in its accessible name.
@@ -1386,6 +1390,28 @@ describe("ChatBuiltInBrowserPanel", () => {
     fireEvent.click(camera);
 
     await waitFor(() => expect(api.stopRecording).toHaveBeenCalled());
+    const toast = await waitFor(() => {
+      const found = getToasts().find((entry) => entry.title === "Recording saved");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    const action = (label: string) => toast.actions?.find((entry) => entry.label === label);
+    // The clip is on this computer: a chat here gets it by path, as its first
+    // action; a chat on another machine could not read that path.
+    if (attachable) {
+      expect(toast.actions?.[0]?.label).toBe("Attach to chat");
+      action("Attach to chat")!.onClick!();
+      expect(onAddAttachment).toHaveBeenCalledWith({
+        path: "/tmp/ade/browser-recording-1.mp4",
+        type: "file",
+        mimeType: "video/mp4",
+      });
+    } else {
+      expect(action("Attach to chat")).toBeUndefined();
+    }
+    // Reveal goes to this computer, never to the chat's machine, which would refuse it.
+    action("Reveal")!.onClick!();
+    expect(window.ade.app.revealPath).toHaveBeenCalledWith("/tmp/ade/browser-recording-1.mp4");
   });
 
   it("says why a recording it did not stop stopped, and clears the pill", async () => {

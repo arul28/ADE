@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7C0FFEE00000000000005A0C /* LaneSharePreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A0B /* LaneSharePreviews.swift */; };
+		7C0FFEE00000000000005A0A /* LaneShareRightsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A09 /* LaneShareRightsEditor.swift */; };
+		7C0FFEE00000000000005A08 /* SettingsSharingPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A07 /* SettingsSharingPage.swift */; };
+		7C0FFEE00000000000005A06 /* LaneShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A05 /* LaneShareSheet.swift */; };
+		7C0FFEE00000000000005A04 /* SyncService+LaneShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A03 /* SyncService+LaneShare.swift */; };
+		7C0FFEE00000000000005A02 /* LaneShareModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A01 /* LaneShareModels.swift */; };
 		C1AE00000000000000B00012 /* LaneMoveSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00012 /* LaneMoveSheet.swift */; };
 		C1AE00000000000000B00013 /* LaneMoveModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00013 /* LaneMoveModel.swift */; };
 		C1AE00000000000000B00014 /* LaneMoveRuns.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00014 /* LaneMoveRuns.swift */; };
@@ -80,6 +86,7 @@
 		CA1A00000000000000000013 /* WorkChatLaunchPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */; };
 		CA1A00000000000000000012 /* ChatLaunchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000002 /* ChatLaunchStore.swift */; };
 		CA1A00000000000000000011 /* ChatLaunchModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000001 /* ChatLaunchModels.swift */; };
+		CA1A0000000000000000B011 /* LaneBranchName.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A0000000000000000B001 /* LaneBranchName.swift */; };
 		EB000000000000000000UI01 /* WorkChatScrollBenchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB000000000000000000UI01 /* WorkChatScrollBenchUITests.swift */; };
 		DCF01D0000000000000004 /* WorkComposerFoldUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF01D0000000000000003 /* WorkComposerFoldUITests.swift */; };
 		E20000000000000000000091 /* LinearBrand.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000091 /* LinearBrand.swift */; };
@@ -265,6 +272,8 @@
 		E10000000000000000000050 /* WorkChatAttachmentTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000050 /* WorkChatAttachmentTray.swift */; };
 		E1000000000000000000AA01 /* WorkComposerAttachmentStaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AA01 /* WorkComposerAttachmentStaging.swift */; };
 		E1000000000000000000AA02 /* WorkChatAttachmentPreviewSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AA02 /* WorkChatAttachmentPreviewSheets.swift */; };
+		E1000000000000000000AA04 /* WorkImageAnnotatorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AA04 /* WorkImageAnnotatorSheet.swift */; };
+		E1000000000000000000AA05 /* WorkDraftAttachmentRestore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AA05 /* WorkDraftAttachmentRestore.swift */; };
 		E1000000000000000000AB01 /* AppleDeviceStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AB01 /* AppleDeviceStream.swift */; };
 		E1000000000000000000AB02 /* AppleDeviceViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AB02 /* AppleDeviceViewer.swift */; };
 		E1000000000000000000AB0E /* AppleDeviceViewerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000AB0E /* AppleDeviceViewerModel.swift */; };
@@ -333,6 +342,8 @@
 		E1000000000000000000003A /* WorkReasoningCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1000000000000000000003A /* WorkReasoningCard.swift */; };
 		E10000000000000000CC0001 /* WorkComputerUseActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0001 /* WorkComputerUseActions.swift */; };
 		E10000000000000000CC0005 /* WorkCommandRedaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0005 /* WorkCommandRedaction.swift */; };
+		E10000000000000000F60001 /* WorkApprovalText.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000F60001 /* WorkApprovalText.swift */; };
+		E10000000000000000F60002 /* WorkMarkdownTableFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000F60002 /* WorkMarkdownTableFormatter.swift */; };
 		E10000000000000000CC0002 /* WorkComputerUseSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0002 /* WorkComputerUseSummary.swift */; };
 		E10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift */; };
 		E10000000000000000CC00F1 /* WorkComputerUseOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000CC00F1 /* WorkComputerUseOutput.swift */; };
@@ -419,6 +430,7 @@
 		D30000000000000000000F71 /* ChatLogStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000F61 /* ChatLogStoreTests.swift */; };
 		D30000000000000000000019 /* WorkComposerTriggerDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000009 /* WorkComposerTriggerDetectorTests.swift */; };
 		D30000000000000000000F32 /* WorkChipDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000F31 /* WorkChipDetectorTests.swift */; };
+		E30000000000000000F60003 /* WorkApprovalTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000F60003 /* WorkApprovalTextTests.swift */; };
 		D31000000000000000000019 /* WorkDraftsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3000000000000000000000A /* WorkDraftsTests.swift */; };
 		DCF01D0000000000000002 /* WorkComposerFoldStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF01D0000000000000001 /* WorkComposerFoldStateTests.swift */; };
 		D31000000000000000000F0D /* WorkToolsContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30000000000000000000F0D /* WorkToolsContractTests.swift */; };
@@ -658,6 +670,12 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		7C0FFEE00000000000005A0B /* LaneSharePreviews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneSharePreviews.swift; path = ADE/Views/Lanes/LaneSharePreviews.swift; sourceTree = "<group>"; };
+		7C0FFEE00000000000005A09 /* LaneShareRightsEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneShareRightsEditor.swift; path = ADE/Views/Lanes/LaneShareRightsEditor.swift; sourceTree = "<group>"; };
+		7C0FFEE00000000000005A07 /* SettingsSharingPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsSharingPage.swift; path = ADE/Views/Settings/SettingsSharingPage.swift; sourceTree = "<group>"; };
+		7C0FFEE00000000000005A05 /* LaneShareSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneShareSheet.swift; path = ADE/Views/Lanes/LaneShareSheet.swift; sourceTree = "<group>"; };
+		7C0FFEE00000000000005A03 /* SyncService+LaneShare.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "SyncService+LaneShare.swift"; path = "ADE/Services/SyncService+LaneShare.swift"; sourceTree = "<group>"; };
+		7C0FFEE00000000000005A01 /* LaneShareModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneShareModels.swift; path = ADE/Models/LaneShareModels.swift; sourceTree = "<group>"; };
 		C1AE00000000000000A00012 /* LaneMoveSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneMoveSheet.swift; path = ADE/Views/Lanes/LaneMoveSheet.swift; sourceTree = "<group>"; };
 		C1AE00000000000000A00013 /* LaneMoveModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneMoveModel.swift; path = ADE/Views/Lanes/LaneMoveModel.swift; sourceTree = "<group>"; };
 		C1AE00000000000000A00014 /* LaneMoveRuns.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneMoveRuns.swift; path = ADE/Services/LaneMoveRuns.swift; sourceTree = "<group>"; };
@@ -731,6 +749,7 @@
 		CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChatLaunchPresentation.swift; path = ADE/Views/Work/WorkChatLaunchPresentation.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000002 /* ChatLaunchStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchStore.swift; path = ADE/Services/ChatLaunchStore.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000001 /* ChatLaunchModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchModels.swift; path = ADE/Models/ChatLaunchModels.swift; sourceTree = "<group>"; };
+		CA1A0000000000000000B001 /* LaneBranchName.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneBranchName.swift; path = ADE/Models/LaneBranchName.swift; sourceTree = "<group>"; };
 		D20000000000000000000091 /* LinearBrand.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LinearBrand.swift; path = ADE/Views/Linear/LinearBrand.swift; sourceTree = "<group>"; };
 		D20000000000000000000F35 /* SettingsMachinesPreviews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsMachinesPreviews.swift; path = ADE/Views/Settings/SettingsMachinesPreviews.swift; sourceTree = "<group>"; };
 		D20000000000000000000F34 /* PrLaneSheets.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PrLaneSheets.swift; path = ADE/Views/PRs/PrLaneSheets.swift; sourceTree = "<group>"; };
@@ -850,6 +869,8 @@
 		D10000000000000000000050 /* WorkChatAttachmentTray.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChatAttachmentTray.swift; path = ADE/Views/Work/WorkChatAttachmentTray.swift; sourceTree = "<group>"; };
 		D1000000000000000000AA01 /* WorkComposerAttachmentStaging.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkComposerAttachmentStaging.swift; path = ADE/Views/Work/WorkComposerAttachmentStaging.swift; sourceTree = "<group>"; };
 		D1000000000000000000AA02 /* WorkChatAttachmentPreviewSheets.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChatAttachmentPreviewSheets.swift; path = ADE/Views/Work/WorkChatAttachmentPreviewSheets.swift; sourceTree = "<group>"; };
+		D1000000000000000000AA04 /* WorkImageAnnotatorSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkImageAnnotatorSheet.swift; path = ADE/Views/Work/WorkImageAnnotatorSheet.swift; sourceTree = "<group>"; };
+		D1000000000000000000AA05 /* WorkDraftAttachmentRestore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkDraftAttachmentRestore.swift; path = ADE/Views/Work/WorkDraftAttachmentRestore.swift; sourceTree = "<group>"; };
 		D1000000000000000000AB01 /* AppleDeviceStream.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AppleDeviceStream.swift; path = ADE/Views/Work/AppleDeviceStream.swift; sourceTree = "<group>"; };
 		D1000000000000000000AB02 /* AppleDeviceViewer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AppleDeviceViewer.swift; path = ADE/Views/Work/AppleDeviceViewer.swift; sourceTree = "<group>"; };
 		D1000000000000000000AB0E /* AppleDeviceViewerModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AppleDeviceViewerModel.swift; path = ADE/Views/Work/AppleDeviceViewerModel.swift; sourceTree = "<group>"; };
@@ -918,6 +939,8 @@
 		D1000000000000000000003A /* WorkReasoningCard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkReasoningCard.swift"; path = "ADE/Views/Work/WorkReasoningCard.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC0001 /* WorkComputerUseActions.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseActions.swift"; path = "ADE/Views/Work/WorkComputerUseActions.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC0005 /* WorkCommandRedaction.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkCommandRedaction.swift"; path = "ADE/Views/Work/WorkCommandRedaction.swift"; sourceTree = "<group>"; };
+		D10000000000000000F60001 /* WorkApprovalText.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkApprovalText.swift; path = ADE/Views/Work/WorkApprovalText.swift; sourceTree = "<group>"; };
+		D10000000000000000F60002 /* WorkMarkdownTableFormatter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkMarkdownTableFormatter.swift; path = ADE/Views/Work/WorkMarkdownTableFormatter.swift; sourceTree = "<group>"; };
 		D10000000000000000CC0002 /* WorkComputerUseSummary.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseSummary.swift"; path = "ADE/Views/Work/WorkComputerUseSummary.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseSummaryAndroid.swift"; path = "ADE/Views/Work/WorkComputerUseSummaryAndroid.swift"; sourceTree = "<group>"; };
 		D10000000000000000CC00F1 /* WorkComputerUseOutput.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "WorkComputerUseOutput.swift"; path = "ADE/Views/Work/WorkComputerUseOutput.swift"; sourceTree = "<group>"; };
@@ -1034,6 +1057,7 @@
 		D30000000000000000000F61 /* ChatLogStoreTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLogStoreTests.swift; path = ADETests/ChatLogStoreTests.swift; sourceTree = "<group>"; };
 		D30000000000000000000009 /* WorkComposerTriggerDetectorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkComposerTriggerDetectorTests.swift; path = ADETests/WorkComposerTriggerDetectorTests.swift; sourceTree = "<group>"; };
 		D30000000000000000000F31 /* WorkChipDetectorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChipDetectorTests.swift; path = ADETests/WorkChipDetectorTests.swift; sourceTree = "<group>"; };
+		D30000000000000000F60003 /* WorkApprovalTextTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkApprovalTextTests.swift; path = ADETests/WorkApprovalTextTests.swift; sourceTree = "<group>"; };
 		D3000000000000000000000A /* WorkDraftsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkDraftsTests.swift; path = ADETests/WorkDraftsTests.swift; sourceTree = "<group>"; };
 		DCF01D0000000000000001 /* WorkComposerFoldStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkComposerFoldStateTests.swift; path = ADETests/WorkComposerFoldStateTests.swift; sourceTree = "<group>"; };
 		D30000000000000000000F0D /* WorkToolsContractTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkToolsContractTests.swift; path = ADETests/WorkToolsContractTests.swift; sourceTree = "<group>"; };
@@ -1455,6 +1479,9 @@
 				A1C10DE00000000000000001 /* LaneKeptCloudRows.swift */,
 				A1000000000000000000000F /* LaneManageSheet.swift */,
 				C1AE00000000000000A00012 /* LaneMoveSheet.swift */,
+				7C0FFEE00000000000005A05 /* LaneShareSheet.swift */,
+				7C0FFEE00000000000005A09 /* LaneShareRightsEditor.swift */,
+				7C0FFEE00000000000005A0B /* LaneSharePreviews.swift */,
 				C1AE00000000000000A00013 /* LaneMoveModel.swift */,
 				C1AE00000000000000A00015 /* LaneMoveSource.swift */,
 				C1AE00000000000000A00016 /* LaneMoveBackend.swift */,
@@ -1652,6 +1679,8 @@
 				D1000000000000000000003A /* WorkReasoningCard.swift */,
 				D10000000000000000CC0001 /* WorkComputerUseActions.swift */,
 				D10000000000000000CC0005 /* WorkCommandRedaction.swift */,
+				D10000000000000000F60001 /* WorkApprovalText.swift */,
+				D10000000000000000F60002 /* WorkMarkdownTableFormatter.swift */,
 				D10000000000000000CC0002 /* WorkComputerUseSummary.swift */,
 				D10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift */,
 				D10000000000000000CC00F1 /* WorkComputerUseOutput.swift */,
@@ -1741,6 +1770,8 @@
 				D10000000000000000000050 /* WorkChatAttachmentTray.swift */,
 				D1000000000000000000AA01 /* WorkComposerAttachmentStaging.swift */,
 				D1000000000000000000AA02 /* WorkChatAttachmentPreviewSheets.swift */,
+				D1000000000000000000AA04 /* WorkImageAnnotatorSheet.swift */,
+				D1000000000000000000AA05 /* WorkDraftAttachmentRestore.swift */,
 				D1000000000000000000AB01 /* AppleDeviceStream.swift */,
 				D1000000000000000000AB02 /* AppleDeviceViewer.swift */,
 				D1000000000000000000AB0E /* AppleDeviceViewerModel.swift */,
@@ -1849,6 +1880,7 @@
 				5E77000000000000000A0006 /* SettingsLanesPage.swift */,
 				5E77000000000000000A00F1 /* SettingsSpendCapPage.swift */,
 				D2000000000000000000DE23 /* SettingsDeletedArchivedPage.swift */,
+				7C0FFEE00000000000005A07 /* SettingsSharingPage.swift */,
 				D2000000000000000000DE22 /* SettingsArchiveSection.swift */,
 				D2000000000000000000DE29 /* SettingsDeletedArchivedPreviews.swift */,
 				F20000000000000000000009 /* SettingsUsageChart.swift */,
@@ -1884,6 +1916,7 @@
 				D20000000000000000000F07 /* SyncService+Fleet.swift */,
 				D20000000000000000000F7A /* SyncService+Artifacts.swift */,
 				7C0FFEE0000000000000A003 /* SyncService+ThreadComments.swift */,
+				7C0FFEE00000000000005A03 /* SyncService+LaneShare.swift */,
 				D20000000000000000000F10 /* SyncService+RemoteLanes.swift */,
 				D1000000000000000000AB0D /* SyncService+AppleDevice.swift */,
 				D2000000000000000000AD03 /* SyncService+AndroidDevice.swift */,
@@ -2094,8 +2127,10 @@
 			isa = PBXGroup;
 			children = (
 				483C5F1818BAE74B19B84617 /* RemoteModels.swift */,
+				7C0FFEE00000000000005A01 /* LaneShareModels.swift */,
 				D2000000000000000000004F /* RemoteRosterModels.swift */,
 				CA1A00000000000000000001 /* ChatLaunchModels.swift */,
+				CA1A0000000000000000B001 /* LaneBranchName.swift */,
 			);
 			name = Models;
 			sourceTree = "<group>";
@@ -2157,6 +2192,7 @@
 				D30000000000000000000F62 /* ChatThreadEngineTests.swift */,
 				D30000000000000000000009 /* WorkComposerTriggerDetectorTests.swift */,
 				D30000000000000000000F31 /* WorkChipDetectorTests.swift */,
+				D30000000000000000F60003 /* WorkApprovalTextTests.swift */,
 				D3000000000000000000000A /* WorkDraftsTests.swift */,
 				DCF01D0000000000000001 /* WorkComposerFoldStateTests.swift */,
 				D30000000000000000000F0D /* WorkToolsContractTests.swift */,
@@ -2558,6 +2594,7 @@
 				B2B52EED21B04E9700000002 /* RemoteProjectAddSheet.swift in Sources */,
 				E2000000000000000000DE0D /* RemoteProjectAddSteps.swift in Sources */,
 				FBEEF09EFB4911FEAC6A7E87 /* RemoteModels.swift in Sources */,
+				7C0FFEE00000000000005A02 /* LaneShareModels.swift in Sources */,
 				26C8992F8D661707E9360503 /* Database.swift in Sources */,
 				E20000000000000000000C10 /* ChatLogStore.swift in Sources */,
 				E2000000000000000000C9F1 /* ScrollDiagnostics.swift in Sources */,
@@ -2578,6 +2615,7 @@
 				E20000000000000000000F07 /* SyncService+Fleet.swift in Sources */,
 				E20000000000000000000F7A /* SyncService+Artifacts.swift in Sources */,
 				7C0FFEE0000000000000A004 /* SyncService+ThreadComments.swift in Sources */,
+				7C0FFEE00000000000005A04 /* SyncService+LaneShare.swift in Sources */,
 				E20000000000000000000F10 /* SyncService+RemoteLanes.swift in Sources */,
 				E1000000000000000000AB0D /* SyncService+AppleDevice.swift in Sources */,
 				E2000000000000000000AD03 /* SyncService+AndroidDevice.swift in Sources */,
@@ -2660,6 +2698,7 @@
 				E2000000000000000000004E /* FilesSearchScreen.swift in Sources */,
 				E2000000000000000000004F /* RemoteRosterModels.swift in Sources */,
 				CA1A00000000000000000011 /* ChatLaunchModels.swift in Sources */,
+				CA1A0000000000000000B011 /* LaneBranchName.swift in Sources */,
 				E20000000000000000000050 /* HubScreen.swift in Sources */,
 				E20000000000000000000F03 /* HubMachineSections.swift in Sources */,
 				E2000000000000000000DE09 /* HubAccountPreviews.swift in Sources */,
@@ -2701,6 +2740,9 @@
 				B1C10DE00000000000000001 /* LaneKeptCloudRows.swift in Sources */,
 				B1000000000000000000000F /* LaneManageSheet.swift in Sources */,
 				C1AE00000000000000B00012 /* LaneMoveSheet.swift in Sources */,
+				7C0FFEE00000000000005A06 /* LaneShareSheet.swift in Sources */,
+				7C0FFEE00000000000005A0A /* LaneShareRightsEditor.swift in Sources */,
+				7C0FFEE00000000000005A0C /* LaneSharePreviews.swift in Sources */,
 				C1AE00000000000000B00013 /* LaneMoveModel.swift in Sources */,
 				C1AE00000000000000B00014 /* LaneMoveRuns.swift in Sources */,
 				C1AE00000000000000B00015 /* LaneMoveSource.swift in Sources */,
@@ -2786,6 +2828,7 @@
 				E20000000000000000000F12 /* LaneMachinePreviews.swift in Sources */,
 				E20000000000000000000F2D /* LaneRecentlyDeleted.swift in Sources */,
 				E2000000000000000000DE23 /* SettingsDeletedArchivedPage.swift in Sources */,
+				7C0FFEE00000000000005A08 /* SettingsSharingPage.swift in Sources */,
 				E2000000000000000000DE22 /* SettingsArchiveSection.swift in Sources */,
 				E2000000000000000000DE21 /* RecentlyDeletedChatSheet.swift in Sources */,
 				E2000000000000000000DE24 /* RecentlyDeletedModel.swift in Sources */,
@@ -2820,6 +2863,8 @@
 				E1000000000000000000003A /* WorkReasoningCard.swift in Sources */,
 				E10000000000000000CC0001 /* WorkComputerUseActions.swift in Sources */,
 				E10000000000000000CC0005 /* WorkCommandRedaction.swift in Sources */,
+				E10000000000000000F60001 /* WorkApprovalText.swift in Sources */,
+				E10000000000000000F60002 /* WorkMarkdownTableFormatter.swift in Sources */,
 				E10000000000000000CC0002 /* WorkComputerUseSummary.swift in Sources */,
 				E10000000000000000CC0006 /* WorkComputerUseSummaryAndroid.swift in Sources */,
 				E10000000000000000CC00F1 /* WorkComputerUseOutput.swift in Sources */,
@@ -2908,6 +2953,8 @@
 				E10000000000000000000050 /* WorkChatAttachmentTray.swift in Sources */,
 				E1000000000000000000AA01 /* WorkComposerAttachmentStaging.swift in Sources */,
 				E1000000000000000000AA02 /* WorkChatAttachmentPreviewSheets.swift in Sources */,
+				E1000000000000000000AA04 /* WorkImageAnnotatorSheet.swift in Sources */,
+				E1000000000000000000AA05 /* WorkDraftAttachmentRestore.swift in Sources */,
 				E1000000000000000000AB01 /* AppleDeviceStream.swift in Sources */,
 				E1000000000000000000AB02 /* AppleDeviceViewer.swift in Sources */,
 				E1000000000000000000AB0E /* AppleDeviceViewerModel.swift in Sources */,
@@ -3043,6 +3090,7 @@
 				D30000000000000000000F72 /* ChatThreadEngineTests.swift in Sources */,
 				D30000000000000000000019 /* WorkComposerTriggerDetectorTests.swift in Sources */,
 				D30000000000000000000F32 /* WorkChipDetectorTests.swift in Sources */,
+				E30000000000000000F60003 /* WorkApprovalTextTests.swift in Sources */,
 				D31000000000000000000019 /* WorkDraftsTests.swift in Sources */,
 				DCF01D0000000000000002 /* WorkComposerFoldStateTests.swift in Sources */,
 				D31000000000000000000F0D /* WorkToolsContractTests.swift in Sources */,

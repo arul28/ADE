@@ -78,7 +78,8 @@ struct WorkInlineMarkdownText: View {
         intermediate: isStreamingTail,
         lookup: entities.lookup,
         lookupRevision: entities.revision,
-        revealedTimes: revealedTimes
+        revealedTimes: revealedTimes,
+        tintChips: foregroundOverride == nil
       )
     )
       .foregroundStyle(foregroundOverride ?? ADEColor.textPrimary)
@@ -181,7 +182,8 @@ func workThreadEntityAttributedString(
   intermediate: Bool,
   lookup: WorkThreadEntityLookup,
   lookupRevision: Int,
-  revealedTimes: Set<String>
+  revealedTimes: Set<String>,
+  tintChips: Bool = true
 ) -> AttributedString {
   let base = markdownAttributedString(text, intermediate: intermediate)
   // Every shape the rules know needs one of these characters somewhere.
@@ -191,7 +193,7 @@ func workThreadEntityAttributedString(
   // The local day is part of the key: a timestamp formatted "today" as a bare
   // time must gain its date after midnight, not stay cached as today's.
   let day = Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
-  let key = "\(workStableDigest(text)):\(lookupRevision):\(day):\(revealedTimes.sorted().joined(separator: "\u{1}"))" as NSString
+  let key = "\(workStableDigest(text)):\(lookupRevision):\(day):\(tintChips ? 1 : 0):\(revealedTimes.sorted().joined(separator: "\u{1}"))" as NSString
   if !intermediate, let cached = workThreadEntityCache.object(forKey: key) {
     return cached.value
   }
@@ -283,8 +285,9 @@ func workThreadEntityAttributedString(
         workChipPill(
           chip,
           facts: lookup.facts(for: chip),
-          foreground: ADEColor.textPrimary,
-          background: ADEColor.textPrimary.opacity(0.1),
+          // The kind's colour, or the surrounding text colour on a surface
+          // that sets its own (a user bubble drawn as markdown is white).
+          foreground: tintChips ? workChipInk(chip, facts: lookup.facts(for: chip)) : nil,
           font: WorkChatTypography.chip
         )
       )
@@ -330,7 +333,8 @@ struct WorkMarkdownRenderer: View {
       ForEach(blocks) { block in
         WorkMarkdownBlockView(
           block: block,
-          isStreamingTail: block.id == streamingTailId
+          isStreamingTail: block.id == streamingTailId,
+          isMessageStreaming: streamingCacheKey != nil
         )
         .padding(.top, block.id == firstBlockId ? 0 : workMarkdownHeadingTopSpacing(block))
       }
@@ -346,6 +350,9 @@ private func workMarkdownHeadingTopSpacing(_ block: WorkMarkdownBlock) -> CGFloa
 struct WorkMarkdownBlockView: View {
   let block: WorkMarkdownBlock
   var isStreamingTail = false
+  /// The whole message is still streaming (not only this block). A Markdown
+  /// fence offers its Preview only once the reply is done.
+  var isMessageStreaming = false
 
   var body: some View {
     // Headings and table cells set their own font closer to the text, which
@@ -380,17 +387,19 @@ struct WorkMarkdownBlockView: View {
       }
       .padding(10)
       .background(ADEColor.surfaceBackground.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    case .table(let headers, let rows):
-      WorkMarkdownTable(headers: headers, rows: rows, isStreamingTail: isStreamingTail)
+    case .table(let headers, let rows, let alignments):
+      WorkMarkdownTable(headers: headers, rows: rows, alignments: alignments, isStreamingTail: isStreamingTail)
     case .code(let language, let code):
       if workIsSceneFenceLanguage(language) {
         // A scene runs for real, in a web view of its own (`WorkSceneView`).
         WorkSceneView(source: code, isStreaming: isStreamingTail)
       } else {
-        WorkCodeBlockView(language: language, code: code)
+        WorkCodeBlockView(language: language, code: code, isStreaming: isMessageStreaming || isStreamingTail)
       }
     case .rule:
-      Divider()
+      // Room on each side, as the desktop gives a reply's divider, so it
+      // never sits flush against the text around it.
+      Divider().padding(.vertical, 8)
     case .proofCitation(let artifactId, let caption):
       WorkProofCitationView(artifactId: artifactId, caption: caption)
         // Its saved-proof state belongs to this id, never to the row's place.
@@ -453,9 +462,123 @@ struct WorkMarkdownListMarkerView: View {
 struct WorkMarkdownTable: View {
   let headers: [String]
   let rows: [[String]]
+  var alignments: [WorkMarkdownTableAlignment] = []
   /// Cells of a still-growing table are throwaway revisions like any other
   /// streaming tail; without this they land in the shared completed-message
   /// cache and evict it, which is the eviction bug this branch fixes for prose.
+  var isStreamingTail = false
+
+  @Environment(\.workMarkdownTableCopyInHostMenu) private var copyInHostMenu
+
+  var body: some View {
+    let grid = ScrollView(.horizontal, showsIndicators: false) {
+      WorkMarkdownTableGrid(headers: headers, rows: rows, isStreamingTail: isStreamingTail)
+    }
+    if copyInHostMenu {
+      // The reply's own long-press menu carries the copy items.
+      grid
+    } else {
+      grid.adeContextMenu {
+        WorkMarkdownTableCopyMenuItems(headers: headers, rows: rows, alignments: alignments)
+      }
+    }
+  }
+}
+
+private struct WorkMarkdownTableCopyInHostMenuKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  /// Set on a reply block whose own long-press menu already offers the table's
+  /// copy items, so the table does not put a second menu over it.
+  var workMarkdownTableCopyInHostMenu: Bool {
+    get { self[WorkMarkdownTableCopyInHostMenuKey.self] }
+    set { self[WorkMarkdownTableCopyInHostMenuKey.self] = newValue }
+  }
+}
+
+/// A table's copy items: the table in the three shapes people paste it in.
+struct WorkMarkdownTableCopyMenuItems: View {
+  let headers: [String]
+  let rows: [[String]]
+  var alignments: [WorkMarkdownTableAlignment] = []
+
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.displayScale) private var displayScale
+
+  var body: some View {
+    Button {
+      UIPasteboard.general.string = workMarkdownTableMarkdown(headers: headers, rows: rows, alignments: alignments)
+      ADEHaptics.light()
+    } label: {
+      Label("Copy as Markdown", systemImage: "doc.plaintext")
+    }
+    Button {
+      UIPasteboard.general.string = workMarkdownTableAlignedText(headers: headers, rows: rows, alignments: alignments)
+      ADEHaptics.light()
+    } label: {
+      Label("Copy as Text", systemImage: "text.alignleft")
+    }
+    Button {
+      copyAsImage()
+    } label: {
+      Label("Copy as Image", systemImage: "photo")
+    }
+  }
+
+  /// Renders the whole table, columns scrolled out of view included, at the
+  /// screen's scale in the current theme, and puts the PNG on the pasteboard.
+  @MainActor
+  private func copyAsImage() {
+    let content = WorkMarkdownTableGrid(headers: headers, rows: rows, isStreamingTail: false)
+      .font(WorkChatTypography.body)
+      .padding(12)
+      .background(workChatCanvasBackground)
+      .environment(\.colorScheme, colorScheme)
+    // Layout only, no bitmap: the table's size in points, so the scale is
+    // capped before anything is drawn and the image is rendered once.
+    let pointSize = UIHostingController(rootView: content).sizeThatFits(
+      in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    )
+    let renderer = ImageRenderer(content: content)
+    renderer.scale = workMarkdownTableImageScale(
+      width: pointSize.width,
+      height: pointSize.height,
+      displayScale: displayScale
+    )
+    guard let png = renderer.uiImage?.pngData() else {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      return
+    }
+    UIPasteboard.general.setData(png, forPasteboardType: "public.png")
+    ADEHaptics.light()
+  }
+}
+
+/// The screen's scale (at most 3x), lowered until the image fits the pixel
+/// budget and the longest side a bitmap may have, whatever the table's shape.
+/// Same limits as desktop `tablePngScale`. A table too big to draw even
+/// at the floor scale is still capped, never drawn past the budget's order.
+private func workMarkdownTableImageScale(width: CGFloat, height: CGFloat, displayScale: CGFloat) -> CGFloat {
+  let maxPixels: CGFloat = 16_777_216
+  let maxSide: CGFloat = 16_384
+  let width = max(1, width.isFinite ? width : maxSide)
+  let height = max(1, height.isFinite ? height : maxSide)
+  let scale = min(
+    min(max(displayScale, 1), 3),
+    maxSide / width,
+    maxSide / height,
+    (maxPixels / (width * height)).squareRoot()
+  )
+  return max(0.05, scale)
+}
+
+/// The table's grid and surface: drawn in the transcript and, unscrolled, into
+/// the image Copy as Image makes.
+private struct WorkMarkdownTableGrid: View {
+  let headers: [String]
+  let rows: [[String]]
   var isStreamingTail = false
 
   /// Widest a column may grow before its cells wrap. A cell with a long
@@ -463,20 +586,18 @@ struct WorkMarkdownTable: View {
   private let maxColumnWidth: CGFloat = 260
 
   var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      WorkMarkdownTableLayout(columns: max(1, headers.count), maxColumnWidth: maxColumnWidth) {
+    WorkMarkdownTableLayout(columns: max(1, headers.count), maxColumnWidth: maxColumnWidth) {
+      ForEach(headers.indices, id: \.self) { index in
+        cell(headers[index], font: WorkChatTypography.tableHeader, isHeader: true)
+      }
+      ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
         ForEach(headers.indices, id: \.self) { index in
-          cell(headers[index], font: WorkChatTypography.tableHeader, isHeader: true)
-        }
-        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-          ForEach(headers.indices, id: \.self) { index in
-            cell(index < row.count ? row[index] : "", font: WorkChatTypography.tableCell, isHeader: false)
-          }
+          cell(index < row.count ? row[index] : "", font: WorkChatTypography.tableCell, isHeader: false)
         }
       }
-      .background(ADEColor.surfaceBackground.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+    .background(ADEColor.surfaceBackground.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
   }
 
   private func cell(_ text: String, font: Font, isHeader: Bool) -> some View {
@@ -567,11 +688,39 @@ struct WorkMarkdownTableLayout: Layout {
   }
 }
 
+/// How deep a Markdown fence's Preview may nest another Markdown fence's
+/// Preview. A reply that quotes Markdown inside Markdown stops offering a
+/// Preview past this depth instead of rendering without bound.
+private let workMarkdownPreviewMaxDepth = 1
+
+private struct WorkMarkdownPreviewDepthKey: EnvironmentKey {
+  static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+  /// How many Markdown fence Previews this view sits inside.
+  var workMarkdownPreviewDepth: Int {
+    get { self[WorkMarkdownPreviewDepthKey.self] }
+    set { self[WorkMarkdownPreviewDepthKey.self] = newValue }
+  }
+}
+
+/// A ```markdown or ```md fence, any case.
+func workIsMarkdownFenceLanguage(_ language: String?) -> Bool {
+  guard let language = language?.trimmingCharacters(in: .whitespaces).lowercased() else { return false }
+  return language == "markdown" || language == "md"
+}
+
 struct WorkCodeBlockView: View {
   let language: String?
   let code: String
+  /// The reply is still streaming: a Markdown fence stays in Code view until
+  /// it is done, so a half-written block never flashes rendered.
+  var isStreaming = false
 
   @State private var copied = false
+  @State private var showsPreview = false
+  @Environment(\.workMarkdownPreviewDepth) private var previewDepth
 
   var detectedLanguage: FilesLanguage {
     FilesLanguage.detect(languageId: language, filePath: "snippet.\(language ?? "txt")")
@@ -582,6 +731,12 @@ struct WorkCodeBlockView: View {
       .map { $0.uppercased() } ?? detectedLanguage.displayName.uppercased()
   }
 
+  private var offersPreview: Bool {
+    workIsMarkdownFenceLanguage(language) && previewDepth < workMarkdownPreviewMaxDepth
+  }
+
+  private var previewShown: Bool { showsPreview && offersPreview && !isStreaming }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
@@ -589,6 +744,19 @@ struct WorkCodeBlockView: View {
           .font(.caption2.weight(.semibold))
           .foregroundStyle(ADEColor.textMuted)
         Spacer()
+        if offersPreview && !isStreaming {
+          Button {
+            showsPreview.toggle()
+          } label: {
+            Text(previewShown ? "Code" : "Preview")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(ADEColor.accentText)
+              .frame(minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(previewShown ? "Show Markdown source" : "Show rendered Markdown")
+        }
         WorkOpenFullOutputButton(
           title: "Code · \(label.lowercased())",
           text: code,
@@ -596,6 +764,7 @@ struct WorkCodeBlockView: View {
           languageId: language
         )
         Button {
+          // Always the source, in either view.
           UIPasteboard.general.string = code
           copied = true
           Task { @MainActor in
@@ -612,13 +781,21 @@ struct WorkCodeBlockView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? "Copied to clipboard" : "Copy code")
       }
-      ScrollView(.horizontal, showsIndicators: false) {
-        Text(SyntaxHighlighter.highlightedAttributedString(code, as: detectedLanguage))
+      if previewShown {
+        WorkMarkdownRenderer(markdown: code)
+          .environment(\.workMarkdownPreviewDepth, previewDepth + 1)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .textSelection(.enabled)
+          .padding(12)
+          .background(ADEColor.recessedBackground.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          Text(SyntaxHighlighter.highlightedAttributedString(code, as: detectedLanguage))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+        }
+        .padding(12)
+        .background(ADEColor.recessedBackground.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
       }
-      .padding(12)
-      .background(ADEColor.recessedBackground.opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     .padding(12)
     .background(ADEColor.surfaceBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

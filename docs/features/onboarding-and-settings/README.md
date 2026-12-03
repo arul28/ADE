@@ -29,6 +29,8 @@ Detail docs:
 - [harness-presets.md](./harness-presets.md): saved harness + model-provider
   pairings.
 - [mcp-servers.md](./mcp-servers.md): account MCP servers.
+- [composio-connections.md](./composio-connections.md): connected third-party
+  apps (Composio) and "This Mac" native apps.
 - [project-health.md](./project-health.md), [project-move.md](./project-move.md):
   project checks and moving a project folder.
 
@@ -211,8 +213,11 @@ Renderer components are under `renderer/components/`.
   `providers/ProviderContextPanel.tsx`, `PiProvidersPanel.tsx`,
   `OAuthConnectModal.tsx`, `providers/cliTools.ts`.
 - Integrations: `integrations/` (`IntegrationsHome.tsx`,
+  `ComposioAppPage.tsx`, `MacAppDetailPage.tsx`, `WhereScopePicker.tsx`,
+  `useComposioConnections.ts`, `useMacApps.ts`,
   `MachineIntegrationWarning.tsx` for a computer stuck on DAEX MCP,
-  `IntegrationChrome.tsx`), `mcp/` (MCP servers and the catalogue dialog;
+  `IntegrationChrome.tsx`; [composio-connections.md](./composio-connections.md)),
+  `mcp/` (MCP servers and the catalogue dialog;
   [mcp-servers.md](./mcp-servers.md)),
   `GitHubIntegrationSection.tsx`, `GitHubSection.tsx`,
   `github/GitHubAppInstallPanel.tsx`, `LinearIntegrationSection.tsx`,
@@ -222,6 +227,8 @@ Renderer components are under `renderer/components/`.
 - Passwords & Secrets: `passwords/PasswordsSection.tsx`, `PasswordDialogs.tsx`
   ([Passwords & Secrets](../passwords/README.md)).
 - Lanes: `lanes/LanesSettingsPage.tsx`, `NewLaneSettingsSection.tsx`,
+  `BranchVarsEditor.tsx` (Branch names → Custom: one row per custom
+  `{variable}` with its source, and "If a variable is missing"),
   `LaneTemplatesSection.tsx`.
 - Deleted & Archived: `RecentlyDeletedSection.tsx`, `ArchiveSection.tsx`,
   `EveryCopyList.tsx`, `state/everyCopyRead.ts`.
@@ -606,7 +613,11 @@ opening a project.
 ### Agent access to settings
 
 `shared/settingsAgentAccess.ts` lists settings an agent may change (lanes, lane
-templates, agent notes, secrets); everything else is the user's. The brain
+templates, agent notes, secrets); everything else is the user's.
+`lanes-git.new-lane-branch-pattern` covers the branch pattern, its custom
+variables and the fallback (`daex lanes defaults set --branch-pattern`,
+`--branch-var`, `--branch-vars-json`, `--branch-fallback`); no variable source
+runs code, so an agent may change all of it. The brain
 enforces it: `ADE_ACTION_CTO_ONLY` on user setting writes (`USER_SETTING_WRITES`
 in `adeActions/actionPolicy.ts`) and `ownerOnlyProjectConfigChange` for an
 agent `project_config.save` touching keys outside

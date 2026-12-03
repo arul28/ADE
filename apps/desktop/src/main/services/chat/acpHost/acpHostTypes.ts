@@ -682,6 +682,18 @@ export type AcpSubagentTranscript = (args: {
   signal?: AbortSignal;
 }) => Promise<AgentChatSubagentTranscriptMessage[]>;
 
+/**
+ * A subagent's own transcript read from what the agent stores on the chat's
+ * machine (Antigravity's conversation logs), with no session to ask. It reads
+ * the same while the subagent runs, after it finished, and with the chat's
+ * agent process closed. `subagentId` is the row's agent or task id; `[]` when
+ * it names nothing this reader serves.
+ */
+export type AcpStoredSubagentTranscript = (args: {
+  subagentId: string;
+  signal?: AbortSignal;
+}) => Promise<AgentChatSubagentTranscriptMessage[]>;
+
 /** The session's goal as the agent reads it back; `null`: no goal is set. */
 export type AcpGoalReading = {
   objective: string;
@@ -919,6 +931,14 @@ export type AcpDialectBase = {
   readonly subagentTranscript?: AcpSubagentTranscript;
 
   /**
+   * A subagent's own transcript read from the agent's stored files, not a
+   * session (`AcpStoredSubagentTranscript`). Asked before `subagentTranscript`
+   * and with no live runtime too. The profile's
+   * `subagents.canViewFullTranscript` states the same decision for the UI.
+   */
+  readonly storedSubagentTranscript?: AcpStoredSubagentTranscript;
+
+  /**
    * Rewind to an earlier prompt through the agent's own checkpoints
    * (`chat.rewindFiles`). Absent: the agent has none. The profile's
    * `rewind` row states the same decision for the UI.
@@ -1057,6 +1077,16 @@ export type AcpDialectBase = {
    * they are the echo of ADE's own send and stay dropped.
    */
   readonly echoRemoteUserMessages?: boolean;
+
+  /**
+   * True when a stored session the agent cannot rejoin is safe to give up for
+   * a new one: its `session/load` failed inside the agent (-32603), or its
+   * process exited during the rejoin. Off by default, because the stored
+   * session may still be good (a Devin Cloud session is paid, remote work), so
+   * the error is the open's error and the id is kept. A session the agent says
+   * it has not got (-32002) opens a new one for every dialect.
+   */
+  readonly loadFailureOpensNewSession?: boolean;
 
   /** Absent when the agent takes no reasoning effort through a config option. */
   readonly reasoningEffortOption?: AcpReasoningEffortOption;

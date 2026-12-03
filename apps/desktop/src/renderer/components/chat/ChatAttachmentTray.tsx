@@ -1,5 +1,5 @@
 import { Suspense, forwardRef, lazy, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { ArrowClockwise, Check, Copy, GithubLogo, Globe, Image, WarningCircle, X } from "@phosphor-icons/react";
+import { ArrowClockwise, Check, Copy, GithubLogo, Globe, Image, PencilSimple, WarningCircle, X } from "@phosphor-icons/react";
 import type { AgentChatContextAttachment, AgentChatFileRef, ChatSurfaceMode } from "../../../shared/types";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { chatContextAttachmentKey } from "../../../shared/chatContextAttachments";
@@ -17,6 +17,11 @@ import { fgTint } from "../lanes/laneDesignTokens";
 import { ChatInlineAudio } from "./ChatInlineMedia";
 import { isInlineAudioAttachment } from "./chatInlineMediaUtils";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
+import {
+  annotationCallbacksFor,
+  type ChatAttachmentAnnotateCallbacks,
+  type ChatAttachmentAnnotationHandlers,
+} from "./chatAttachmentAnnotationTypes";
 /**
  * The preview popup pulls in the whole Files viewer platform — Monaco, the PDF
  * and document renderers, the CSV grid. That is a large amount of code for a
@@ -34,16 +39,21 @@ const ChatAttachmentPreviewModal = lazy(() => import("./ChatAttachmentPreviewMod
  * thumbnail has already loaded bytes, and those are the only way to render an
  * attachment that lives outside every workspace, where the Files viewers
  * cannot reach it. A file chip has no such bytes and passes nothing.
+ *
+ * `annotation` is set for a staged image the user may still change; the popup
+ * then offers Annotate, and `openAnnotate` opens straight into it.
  */
 export function useAttachmentPreview(args: {
   path: string;
   title: string;
   pin: OpenProjectBinding | null;
   fallbackImageDataUrl?: string | null;
-}): { open: () => void; element: ReactNode } {
-  const [expanded, setExpanded] = useState(false);
+  annotation?: ChatAttachmentAnnotateCallbacks | null;
+}): { open: () => void; openAnnotate: () => void; element: ReactNode } {
+  const [expanded, setExpanded] = useState<null | { annotate: boolean }>(null);
   return {
-    open: () => setExpanded(true),
+    open: () => setExpanded({ annotate: false }),
+    openAnnotate: () => setExpanded({ annotate: true }),
     element: expanded ? (
       <Suspense fallback={null}>
         <ChatAttachmentPreviewModal
@@ -51,7 +61,9 @@ export function useAttachmentPreview(args: {
           title={args.title}
           pin={args.pin}
           fallbackImageDataUrl={args.fallbackImageDataUrl}
-          onClose={() => setExpanded(false)}
+          annotation={args.annotation}
+          initialAnnotate={expanded.annotate}
+          onClose={() => setExpanded(null)}
         />
       </Suspense>
     ) : null,
@@ -66,10 +78,13 @@ export function useAttachmentPreview(args: {
 export function ChatAttachmentPreviewDialog({
   target,
   pin,
+  annotation = null,
   onClose,
 }: {
   target: { path: string; title: string; fallbackImageDataUrl?: string | null } | null;
   pin: OpenProjectBinding | null;
+  /** Offer Annotate for this image (a staged image the user may still change). */
+  annotation?: ChatAttachmentAnnotateCallbacks | null;
   onClose: () => void;
 }) {
   if (!target) return null;
@@ -80,6 +95,7 @@ export function ChatAttachmentPreviewDialog({
         title={target.title}
         pin={pin}
         fallbackImageDataUrl={target.fallbackImageDataUrl}
+        annotation={annotation}
         onClose={onClose}
       />
     </Suspense>
@@ -395,6 +411,7 @@ function ImageAttachmentPreview({
   initialPreviewUrl,
   machinePin,
   accepted = false,
+  annotation = null,
   onRemove,
   onFocusPrompt,
   highlighted,
@@ -405,6 +422,8 @@ function ImageAttachmentPreview({
   initialPreviewUrl?: string | null;
   machinePin: OpenProjectBinding | null;
   accepted?: boolean;
+  /** Set for a staged image the user may still mark up. */
+  annotation?: ChatAttachmentAnnotateCallbacks | null;
   onRemove?: (path: string) => void;
   onFocusPrompt?: () => void;
 } & LinkedHoverProps) {
@@ -417,6 +436,7 @@ function ImageAttachmentPreview({
     title: name,
     pin: machinePin,
     fallbackImageDataUrl: dataUrl,
+    annotation,
   });
 
   // The read is keyed on the pin's identity, not the object, so a re-created
@@ -549,6 +569,20 @@ function ImageAttachmentPreview({
           >
             <Copy size={11} weight="bold" />
           </button>
+          {annotation && !previewFailed ? (
+            <button
+              type="button"
+              className="pointer-events-auto absolute bottom-1 left-1 inline-flex h-5 w-5 items-center justify-center rounded border border-fg/10 bg-black/70 text-white/80 transition-colors hover:bg-black hover:text-white"
+              title={`Annotate ${name}`}
+              aria-label={`Annotate ${name}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                preview.openAnnotate();
+              }}
+            >
+              <PencilSimple size={11} weight="bold" />
+            </button>
+          ) : null}
           {onRemove ? (
             <button
               type="button"
@@ -858,6 +892,14 @@ type ChatAttachmentTrayProps = {
   highlightedPath?: string | null;
   /** Hovering a tray item reports its path (null on leave), for the reverse glow. */
   onHoverAttachment?: (path: string | null) => void;
+  /**
+   * Stable draft IDs, index-aligned with `attachments`. Used as the tray item
+   * key, so re-staging a marked-up image under a new path keeps its tile (and
+   * its open preview popup) mounted instead of remounting it mid-save.
+   */
+  attachmentDraftIds?: readonly string[];
+  /** Save, revert and can-revert for marked-up images. Set: image previews offer Annotate. */
+  annotationHandlers?: ChatAttachmentAnnotationHandlers | null;
   className?: string;
 };
 
@@ -878,6 +920,8 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
   onFocusPrompt,
   highlightedPath = null,
   onHoverAttachment,
+  attachmentDraftIds,
+  annotationHandlers = null,
   className,
 }, ref) {
   if (!attachments.length && !contextAttachments.length && !pendingImageAttachments.length) return null;
@@ -891,6 +935,10 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
       chipTone = "border-[color:color-mix(in_srgb,var(--chat-accent)_22%,transparent)] bg-[color:color-mix(in_srgb,var(--chat-accent)_10%,transparent)] text-fg/82";
       break;
   }
+
+  // An id array out of step with `attachments` (mid re-stage) would key a tile
+  // or aim an edit at the wrong attachment; fall back to paths until it lines up.
+  const draftIdsAligned = attachmentDraftIds?.length === attachments.length;
 
   return (
     <div
@@ -916,7 +964,9 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
           onFocusPrompt={onFocusPrompt}
         />
       ))}
-      {attachments.map((attachment) => {
+      {attachments.map((attachment, index) => {
+        const draftId = draftIdsAligned ? attachmentDraftIds?.[index] ?? null : null;
+        const itemKey = draftId ?? attachment.path;
         const highlighted = highlightedPath === attachment.path;
         const onHoverChange = onHoverAttachment
           ? (hovered: boolean) => onHoverAttachment(hovered ? attachment.path : null)
@@ -932,7 +982,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
           })();
           return (
             <ImageUrlAttachmentChip
-              key={attachment.path}
+              key={itemKey}
               path={attachment.path}
               url={attachment.url}
               label={label}
@@ -945,14 +995,16 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
           );
         }
         if (attachment.type === "image") {
+          const annotation = annotationCallbacksFor(annotationHandlers, { id: draftId, path: attachment.path });
           return (
             <ImageAttachmentPreview
-              key={attachment.path}
+              key={itemKey}
               attachment={attachment}
               toneClassName={chipTone}
               initialPreviewUrl={imagePreviewUrls[attachment.path]}
               machinePin={machinePin}
               accepted={accepted}
+              annotation={annotation}
               onRemove={onRemove}
               onFocusPrompt={onFocusPrompt}
               highlighted={highlighted}
@@ -962,7 +1014,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
         }
         return (
           <FileAttachmentChip
-            key={attachment.path}
+            key={itemKey}
             attachment={attachment}
             toneClassName={chipTone}
             sizeBytes={attachmentSizes[attachment.path]}

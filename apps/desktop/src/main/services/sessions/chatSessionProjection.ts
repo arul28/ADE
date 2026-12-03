@@ -284,6 +284,39 @@ export function projectChatSummariesOntoSessions(
     });
 }
 
+/**
+ * The chat rows a list must still hide when its chat summary read failed: the
+ * CTO thread (it has its own page) and side chats (each lives inside its main
+ * chat). Each row is checked by id. A row whose own check also fails stays
+ * listed, as it did before, and the failures are logged once.
+ */
+export async function chatRowsHiddenAfterFailedRead(
+  agentChatService: Pick<
+    NonNullable<ChatProjectionServices["agentChatService"]>,
+    "getSessionIdentityKey" | "getSessionSideChatParentId"
+  >,
+  sessions: readonly TerminalSessionSummary[],
+  logger: ChatProjectionServices["logger"],
+): Promise<Set<string>> {
+  const hidden = new Set<string>();
+  let unchecked = 0;
+  let firstError: string | null = null;
+  for (const session of sessions) {
+    if (!isChatToolType(session.toolType)) continue;
+    try {
+      if (
+        await agentChatService.getSessionIdentityKey(session.id)
+        || await agentChatService.getSessionSideChatParentId(session.id)
+      ) hidden.add(session.id);
+    } catch (error) {
+      unchecked += 1;
+      firstError ??= getErrorMessage(error);
+    }
+  }
+  if (unchecked) logger.warn("sessions.chat_visibility_check_failed", { uncheckedRows: unchecked, error: firstError });
+  return hidden;
+}
+
 export async function listSessionsWithChatProjection(
   services: ChatProjectionServices,
   args: ListSessionsArgs = {},
@@ -307,7 +340,7 @@ export async function listSessionsWithChatProjection(
       });
     }
   }
-  const sessions = services.ptyService
+  let sessions = services.ptyService
     ? services.ptyService.enrichSessions(listedSessions)
     : listedSessions;
   const laneId = typeof args.laneId === "string" ? args.laneId.trim() : "";
@@ -350,6 +383,15 @@ export async function listSessionsWithChatProjection(
         error: getErrorMessage(error),
       });
       if (args.openOnly) throw error;
+      // The read failed, so nothing above hid the CTO thread or a side chat.
+      // Check those rows one by one instead of listing them as Work chats.
+      const summarized = new Set(allChats.map((chat) => chat.sessionId));
+      const hidden = await chatRowsHiddenAfterFailedRead(
+        services.agentChatService,
+        sessions.filter((session) => !summarized.has(session.id)),
+        services.logger,
+      );
+      if (hidden.size) sessions = sessions.filter((session) => !hidden.has(session.id));
     }
   }
   const projected = projectChatSummariesOntoSessions(sessions, allChats, args.openOnly);

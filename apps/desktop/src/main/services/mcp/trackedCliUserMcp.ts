@@ -178,6 +178,7 @@ function trackedCliRegistryServers(args: {
     adeHome: resolveMachineAdeLayout().adeDir,
     projectRoot: args.projectRoot,
     provider: args.provider,
+    cliCommand: args.env.ADE_CLI_PATH,
     readSecret: (vaultKey) => registrySecretReader?.(vaultKey) ?? null,
   });
   if (!registry.servers) return {};

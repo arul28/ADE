@@ -51,14 +51,14 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/draftService.ts`, `draftDelivery.ts`, `draftScheduler.ts` | Drafts and scheduled sends ([doc](drafts-and-scheduled-send.md)). |
 | `main/services/chat/sessionNaming.ts`, `sessionMetadataService.ts`, `selfHostedModel.ts` | Titles, lane names, status lines; no automatic call on a self-hosted model. |
 | `main/services/chat/chatMentionService.ts`, `shared/chatMentions.ts`, `shared/chips.ts` | `@` mentions and chips. |
-| `main/services/chat/slashCommandPromptExpansion.ts`, `markdownSlashCommandDiscovery.ts`, `claudeSlashCommandDiscovery.ts`, `cursorSlashCommandDiscovery.ts` | Slash command discovery and the one pre-expansion path. |
+| `main/services/chat/slashCommandPromptExpansion.ts`, `markdownSlashCommandDiscovery.ts`, `claudeSlashCommandDiscovery.ts`, `cursorSlashCommandDiscovery.ts`, `opencodeSlashCommandDiscovery.ts` | Slash command discovery and the one pre-expansion path. |
 | `shared/mcpRegistry.ts`, `main/services/chat/mcpRegistryLaunch.ts`, `shared/callerMcpServers.ts` | The MCP registry; caller-injected MCP and per-provider support. |
 | `shared/mcpApp.ts`, `main/services/chat/mcpAppHost.ts`, `mcpAppGrants.ts`, `mcpAppStore.ts`, `renderer/components/chat/McpAppFrame.tsx` | MCP Apps. |
 | `shared/chatScene*.ts`, `shared/scene*.ts`, `renderer/components/chat/SceneFrame.tsx`, `main/services/scenes/*` | Scenes (agent-drawn UI) and their stills and previews. |
 | `shared/claudePluginUi.ts`, `main/services/chat/claudePluginUiService.ts` | Claude mod UI for plugins. |
 | `main/services/chat/piSdkUiBridge.ts`, `piSdkEventMapper.ts` | Pi UI bridge (`ask_user`, extensions). |
 | `main/services/chat/externalChatHistoryImport.ts` | Import of external Claude and Codex chats. |
-| `main/services/chat/chatTranscriptEntries.ts`, `chatTranscriptHistoryPager.ts`, `chatTextBatching.ts`, `shared/chatEventCompaction.ts` | Transcript text, paging, batching, compaction ([transcript doc](transcript-and-turns.md)). |
+| `main/services/chat/chatTranscriptEntries.ts`, `chatTranscriptHistoryPager.ts`, `chatTextBatching.ts`, `shared/chatEventCompaction.ts`, `shared/markdownUnclosedCode.ts` | Transcript text, paging, batching, compaction, mid-code-span boundary detection ([transcript doc](transcript-and-turns.md)). |
 | `main/services/chat/runtimeEvents.ts`, `contextCompactionEmitter.ts`, `turnDiffSummary.ts`, `turnFileDiff.ts` | Canonical events, compaction events, turn diffs. |
 | `main/services/chat/pendingInputRecovery.ts`, `shared/pendingInputRequest.ts`, `sessionApprovalGrants.ts`, `codexMcpElicitation.ts` | Pending input after restart, untyped reader, session grants, MCP elicitations. |
 | `main/services/chat/turnEndQuestionCheck.ts`, `turnEndAsk.ts`, `awaitingOwnWorkTracker.ts`, `statusLineStaleCheck.ts`, `settleNudgeSweep.ts` | Jev checks on chats. |
@@ -183,7 +183,14 @@ files are listed in the provider docs; renderer chat files in
 - **Continuity recovery:** a resume failure never silently replaces the saved
   thread. DAEX classifies it and emits a `continuity_recovery` notice
   (`ChatContinuityRecoveryCard`); a `thread_missing` thread is rebuilt once from
-  the conversation. Pointer ledger:
+  the conversation. When another process keeps a Codex thread's writer lock,
+  DAEX first tries to continue on a fork of the existing thread. If the fork
+  cannot be used, DAEX rebuilds from the conversation. A project CTO with a
+  recovery notice can start a fresh provider thread in its existing chat. If
+  an earlier recovery moved it to another chat, its next send starts that
+  fresh thread. Schedules paused by an earlier recovery can be resumed from
+  Scheduled Work. Cancelled schedules need to be recreated. Cursor Cloud
+  keeps its existing recovery flow. Pointer ledger:
   `.ade/cache/chat-sessions/thread-pointers.jsonl` (see
   [Storage and recovery](../storage-and-recovery/README.md#durable-metadata-and-chat-continuity)).
 - **An unchanged head sha is not an empty turn:** `collectTurnDiffSummary`
@@ -198,6 +205,12 @@ files are listed in the provider docs; renderer chat files in
   (`redactCommandLine` / `oneLineRedacted`, `shared/secretRedaction.ts`; shell
   args via `maskShellCommandArgs`). Placeholders like `$TOKEN` stay visible.
   iOS mirrors it in `WorkCommandRedaction.swift`.
+- **Hidden Unicode in approval cards is surfaced visibly**
+  (`shared/approvalText.ts`, `ApprovalText.tsx`, iOS `WorkApprovalText.swift`):
+  invisible control, bidi, and default-ignorable characters render as named
+  runs with a warning chip, while valid emoji sequences stay intact.
+  `acpPermissionBridge.ts` preserves edge control/bidi characters so they are
+  never stripped before display.
 - **Refusals:** `classifyProviderAccountRefusal`
   (`shared/providerAccountRefusal.ts`) returns `plan`, `auth`, `model` or none.
   Only `auth` marks sign-in failed; a usage limit is never `plan`.
@@ -231,7 +244,11 @@ files are listed in the provider docs; renderer chat files in
   skips reasoning, tool output, duplicate answers and queued steers.
 - The pane backfills history, so a chat under the resident cap is searched in
   full; while pages load the count reads `N+`.
-- Moving uses `scrollToRowKey`, which opens a hiding fold first.
+- Moving uses `scrollToRowKey`, which opens a hiding fold first. Jumping to a
+  search result outside the resident window requests a bounded slice via
+  `aroundSequence` (and pages forward with `afterOffset`), showing "Jump to
+  latest" to rejoin the live tail while keeping docked prompt-bar ads anchored
+  to a compacted live tail (`compactSponsoredTailEvents`).
 - Painting uses the CSS Custom Highlight API (`ade-find`, `ade-find-active`),
   never touching reply DOM. Closed, it costs nothing.
 - ⌘K offers `Find "…" in this chat`.
@@ -251,7 +268,11 @@ tab. Agents drive it with `daex browser …`.
   `ADE_ENABLE_TOUCH_ID_WEBAUTHN=1`). Credentials are device-bound, not iCloud
   passkeys. No Apple Passwords or arbitrary Chrome extensions.
 - Cookies stay as the site set them; a clean restart restores tab URLs only.
-- HTTP Basic/proxy auth uses a sandboxed modal; values are never stored.
+- HTTP Basic/proxy auth (`builtInBrowserAuthentication.ts`) opens a sandboxed
+  modal when the tab is shown locally and surfaces `pendingHttpAuth` to remote
+  viewers (web `RemoteBrowserTabs.tsx`, iOS `WorkToolsSheet.swift`) via
+  person-only `httpAuth` input; credentials are never stored or logged, and
+  agent actions fail fast with guidance rather than waiting or answering.
 - **Self-signed local certificates** can be trusted for local/private hosts
   only (`builtInBrowserCertificateTrust.ts`), per profile, host, port,
   fingerprint and error, via **Trust and reload**. Only trusted-renderer IPC can
@@ -262,10 +283,15 @@ tab. Agents drive it with `daex browser …`.
 
 ### Chrome identity, tab ownership, cleanup
 
-- The browser presents a clean Chrome UA and client hints
-  (`builtInBrowserChromeIdentity.ts`, tab preload `installChromeBrandHook`), so
-  Google pages work; Google sign-in may still refuse (login import is the
-  fallback).
+- The browser presents a clean Chrome UA and client hints — including in
+  dedicated and shared web workers (`builtInBrowserChromeIdentity.ts`, tab
+  preload `installChromeBrandHook`) — so Google and Turnstile pages work;
+  Google sign-in may still refuse (login import is the fallback).
+- Unfocused cross-site iframe typing and click-to-focus route through CDP
+  flattened child sessions (`builtInBrowserFocusedFrameInput.ts`,
+  `builtInBrowserPointFrameInput.ts`) so agents and remote viewers can click
+  and type into embedded checkout/captcha iframes even when the tab is
+  unfocused.
 - **Tab owners** (`browser/browserTabOwnership.ts`): you, a chat, or free. Real
   input on the visible tab, hand navigation, Attach to chat or **Keep** makes an
   agent's tab yours (`keptByPerson`).
@@ -286,10 +312,13 @@ Tabs stay on the machine that opened them. A pane pinned to another machine
 lists its lane tabs (`RemoteBrowserTabs.tsx`); picking one streams frames
 (`work_tools.readBrowserTabFrame`, ~4 fps, 6 s watch) and **Take control** sends
 input as frame fractions (`work_tools.sendBrowserTabInput`). Both are
-person-only (`ADE_ACTION_USER_ONLY`). The phone uses the same calls and may ask
-for a phone-size viewport (controller peers only; `builtInBrowserRemoteViewport.ts`).
+person-only (`ADE_ACTION_USER_ONLY`). Remote controller peers can request a
+matching viewport (`builtInBrowserRemoteViewport.ts`): phones request a
+phone-size mobile viewport, while desktop/web viewers request a non-mobile
+viewport (`mobile: false`, gated on `supportsDesktopViewport` for older hosts).
 `workTools.openBrowserTab` opens a lane's dev server from the phone (loopback
-ports the lane serves only).
+ports the lane serves only). After stopping a browser recording in a chat
+panel, the completion toast offers **Attach to chat** alongside **Reveal**.
 
 ### New tabs, presets, find, dev servers
 
@@ -1034,7 +1063,12 @@ the running thread's reported limit is authoritative. See
 - **Lane-scoped:** every session has a `laneId`; `resolveLaneLaunchContext`
   resolves the cwd. Edits stay inside the lane worktree; read-only inspection
   elsewhere is allowed.
-- **Identity sessions** (`identityKey: "cto"`) are left out of the Work list.
+- **Identity sessions** (`identityKey: "cto"`) are left out of the Work list,
+  and so are side chats. When the chat summary read fails, both lists
+  (`session.list` and the phone and web `work.listSessions`) check each chat
+  row by id (`chatRowsHiddenAfterFailedRead`). A row stays listed unless its
+  check finds an identity session or a side chat; a row whose check fails
+  also stays.
 
 ### Plan handoff
 
@@ -1693,6 +1727,9 @@ Unfinished state is recovered and cleaned on reload.
   `model_switch`) invalidate provider pointers; non-terminal (`idle_ttl`,
   `budget_eviction`, `pool_compaction`, `paused_run`, `project_close`,
   `shutdown`) persist state so the next turn resumes the same provider session.
+  A `model_switch` that stays on the same provider, account and route passes
+  `keepProviderThread` and keeps the pointer like a non-terminal reason (see
+  [Switching models and providers](#switching-models-and-providers)).
 - **Unattended release:** with no client connected, the brain releases quiet
   chats after 30 s (`releaseUnattendedRuntimes`, `brainIdleMemory.ts`), keeping
   live turns, pending sends, pending input and claimed background work.
@@ -1997,6 +2034,84 @@ knowing:
 - `ade.agentChat.event` (push) is the envelope stream.
 - Provider connections live on `ade.ai.*` (OpenCode OAuth and keys, Pi login,
   Cursor Cloud fleet); cloud agents on `ade.cloudAgents.*`.
+
+### Switching models and providers
+
+A chat can change model or provider mid-conversation (`updateSession`). What
+the next model gets depends on where it lands:
+
+| Switch | Provider thread | What the next send carries |
+|---|---|---|
+| Same provider, same account and route | Kept (`teardownRuntime(…, { keepProviderThread: true })`); each provider applies the new model when it reopens the session | Nothing extra: the thread already holds the conversation |
+| To a provider the chat never ran on | New thread | A compact replay of the whole chat |
+| Back to a provider the chat ran on before | The thread it left there, resumed (`parkedProviderThreads.ts`) | Only the turns it missed, compact |
+| Back, but the kept thread may not be resumed | New thread | A compact replay of the whole chat |
+
+**Compact replay** (`crossProviderReplayFork.ts`, `detail: "compact"`): every
+message word for word, one line per tool call (`[tool call: Read #16]
+file_path=…`, `[command failed (exit 1) #42: npm test]`), no tool output, and a
+note that turns a trim left out can be read with `daex chat read <id> --page`.
+On 448 real chats it was about 83% smaller than the old full replay, and a
+trim to fit dropped far fewer of the person's own messages. Tool output is
+stale by the time another model reads it; the model re-reads files, or reads
+one call's stored output back with `daex chat read <id> --tool <n>`, where `n`
+is the `#n` on its line (the call's transcript sequence; only a line whose
+call has output gets one). `chat.readToolOutput` scans the transcript
+backwards (48 MB at most, `chatToolResultLookup.ts`) and returns the stored
+row, cut to `--max-chars` (default 20,000) from the start. A call written as
+more than one row before its result (Claude writes one with no arguments as
+it starts) replays once, as its last row.
+The full renderer is kept for counting import turns and for fitting replays
+saved before this change.
+
+**Kept threads.** A move to another provider keeps the thread the chat leaves
+(`parkOutgoingProviderThread`): its pointer, the account, preset, key and
+worktree it ran under, the last turn it finished (`heardThroughSequence`), its
+context size and its prompt-cache lifetime. They are saved with the chat and
+survive a restart. A move back resumes it unless:
+
+- the account, preset, key, Pi profile or worktree changed;
+- the history was rewritten since (an edit or rerun of a turn, a rewind);
+- it already fills more than 80% of the new model's window, or the turns it
+  missed would not all fit in the room it leaves (a thread of unknown size
+  counts as 80% full);
+- it is both cold (past its cache lifetime) and over 100k tokens, where
+  re-reading it at full price costs more than a compact replay. A signed-in
+  Codex thread never goes cold.
+
+A move back that names no account returns to the account the kept thread
+lives in, while that account is still signed in. Cloud agents (Cursor Cloud,
+Devin Cloud), a thread under continuity recovery and a Claude thread never
+written to are not kept.
+
+**Every resume is confirmed.** OpenCode, Droid and the ACP agents open an
+empty session when they cannot reopen a saved one, without an error. Before
+the first send after a move back, or after another model on the same
+provider, uses the thread, `confirmParkedThreadResume`
+compares the session the provider really opened with the kept one; on a
+mismatch it replaces the missed turns with a compact replay of the whole chat.
+Codex, Claude and Pi fail loudly on a failed resume and take their own
+recovery path.
+
+**Native insert.** Codex and Copilot can add earlier messages to a session's
+history without running the model, so a confirmed resume puts the missed
+turns there as real user and assistant messages instead of as text in front
+of the person's message: Codex through `thread/inject_items`, Copilot through
+`importConversation` (`pendingMissedTurnsRange` records which turns, and the
+staged text is dropped only once the provider accepts them; any failure sends
+the text as before). Copilot echoes each imported message as a live event;
+its bridge drops those by exact text (`CopilotRuntime.importedEchoes`). Pi,
+Droid, Claude and OpenCode can append only user-role text, which gives the
+model nothing the text does not, and Cursor, Muse and the ACP agents have no
+way to append history, so they keep the text.
+
+**Providers.** All 13 chat providers go through the same switch path. Claude,
+Codex and Cursor already kept their thread on a same-provider switch;
+OpenCode, Droid, Copilot, Pi, Muse and the ACP agents (Kimi, Qwen, Grok,
+Devin, Antigravity) now do too. A CLI session cannot switch provider
+(`agentCliSessionActions.ts`), so nothing here applies to the CLI surface.
+The CTO gets the same behaviour; a CTO on a new thread still gets its static
+block and the conversation tail instead of a replay.
 
 ### Handoff and fork
 

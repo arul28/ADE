@@ -1,6 +1,6 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
 import { isLaneShareGuestCommand } from "./laneShareGuestPolicy";
-import { fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
+import { chatRowsHiddenAfterFailedRead, fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
 import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { awaitCliProviderLogin } from "../../../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { readGithubContributionCalendar } from "../../../../desktop/src/main/services/usage/githubActivityStats";
@@ -97,7 +97,10 @@ import { projectAttachmentsDir } from "../../../../desktop/src/shared/chatAttach
 import { assertCursorCloudRenameAllowed } from "../../../../desktop/src/shared/cursorCloudNaming";
 import type { AttachmentUploadRegistry, AttachmentUploadTicket } from "./attachmentUploadService";
 import type { SyncPairingRecord } from "./syncPairingStore";
-import { parseCodedErrorMessage } from "../../../../desktop/src/shared/codedError";
+import { codedError, encodeCodedErrorMessage, parseCodedErrorMessage } from "../../../../desktop/src/shared/codedError";
+import { carryExpected } from "../../../../desktop/src/shared/expectedError";
+import { LaneShareError } from "./laneShareError";
+import type { LaneShareHostService } from "./laneShareHostService";
 import { cloudMoveSendRefusal, isSyncMachineWork, isSyncTurnStart } from "../power/cloudMoveMark";
 import { cloudFreezeRefusalError } from "../power/cloudDeleteFreeze";
 import { resolveMachineAdeDir } from "../projects/machineLayout";
@@ -138,6 +141,7 @@ import type {
   AgentChatMainTranscriptArgs,
   AgentChatModelCatalogArgs,
   AgentChatSuggestLaneNameArgs,
+  NewLaneDefaultsPatch,
   AgentChatModelCatalogMode,
   AgentChatModelCatalogRefreshProvider,
   AgentChatParallelLaunchState,
@@ -371,7 +375,9 @@ import { createAndroidRemoteCommandHandlers, type AndroidDeviceRemoteService } f
 import { createProviderAccountRemoteCommandHandlers } from "./providerAccountRemoteCommands";
 import { deriveDeterministicLaneNameFromPrompt } from "../../../../desktop/src/shared/laneNameFallback";
 import type { LaneSummary } from "../../../../desktop/src/shared/types";
-import { normalizeLaneStart, type NewLaneDefaults } from "../../../../desktop/src/shared/laneStart";
+import { normalizeLaneStart } from "../../../../desktop/src/shared/laneStart";
+import { normalizeLaneBranchVarValues } from "../../../../desktop/src/shared/laneBranchName";
+import { parseResolveLaneBranchVarsArgs } from "../../../../desktop/src/main/services/lanes/laneBranchVarResolver";
 import { normalizePrCreationStrategy } from "../../../../desktop/src/shared/prStrategy";
 import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachment";
 import {
@@ -714,6 +720,12 @@ type SyncRemoteCommandServiceArgs = {
    * runtime's action registry, since the runtime is built a little later.
    */
   cloudPhoneActions?: () => Record<string, unknown> | null;
+  /**
+   * The owner's lane sharing for this project's lanes on this machine (the
+   * `lane_share` service the desktop reaches through its runtime pin), for
+   * the phone's share sheet and Settings › Sharing. Null: no sync service.
+   */
+  laneShareService?: LaneShareHostService | null;
   cloudAgentsService?: CloudAgentsService | null;
   personalChatScope?: Pick<PersonalChatScopeContract, "call" | "streamEvents">;
   ctoStateService?: ReturnType<typeof createCtoStateService> | null;
@@ -2186,10 +2198,12 @@ function parseListLanesArgs(value: Record<string, unknown>): ListLanesArgs {
 /** 10 MB of bytes as base64 (4 characters per 3 bytes). */
 const LINEAR_REMOTE_UPLOAD_MAX_BASE64 = Math.ceil((10 * 1024 * 1024) / 3) * 4;
 
+/** The string entries of a record (branch variable values); anything else is dropped. */
 /** `start` omitted: the lane service applies the project's new-lane defaults. A malformed one is refused. */
 function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
   const start = value.start == null ? null : normalizeLaneStart(value.start);
   if (value.start != null && !start) throw new Error("Invalid lane start.");
+  const branchVars = normalizeLaneBranchVarValues(value.branchVars);
   return {
     name: requireString(value.name, "lanes.create requires name."),
     ...(asTrimmedString(value.operationId) ? { operationId: asTrimmedString(value.operationId)! } : {}),
@@ -2197,6 +2211,7 @@ function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
     ...(start ? { start } : {}),
     ...(asTrimmedString(value.branchName) ? { branchName: asTrimmedString(value.branchName)! } : {}),
     ...(value.autoNamedBranch === true ? { autoNamedBranch: true } : {}),
+    ...(branchVars ? { branchVars } : {}),
     ...(asTrimmedString(value.startPoint) ? { startPoint: asTrimmedString(value.startPoint)! } : {}),
     ...(isRecord(value.linearIssue) ? { linearIssue: value.linearIssue as CreateLaneArgs["linearIssue"] } : {}),
     ...(isRecord(value.githubIssue) ? { githubIssue: value.githubIssue as CreateLaneArgs["githubIssue"] } : {}),
@@ -2266,6 +2281,7 @@ function parseSuggestLaneNameArgs(value: Record<string, unknown>): AgentChatSugg
     ...(asTrimmedString(value.fallbackName) ? { fallbackName: asTrimmedString(value.fallbackName)! } : {}),
     ...(asTrimmedString(value.temporaryBranch) ? { temporaryBranch: asTrimmedString(value.temporaryBranch)! } : {}),
     ...(parseAgentChatFileRefs(value.attachments) ? { attachments: parseAgentChatFileRefs(value.attachments)! } : {}),
+    ...(normalizeLaneBranchVarValues(value.branchVars) ? { branchVars: normalizeLaneBranchVarValues(value.branchVars) } : {}),
   };
 }
 
@@ -2877,19 +2893,32 @@ async function listRemoteWorkSessions(
 ) {
   const sessions = args.ptyService.enrichSessions(args.sessionService.list(filters));
   const laneId = typeof filters.laneId === "string" ? filters.laneId.trim() : "";
-  const allChats = await args.agentChatService
-    ?.listSessions(laneId || undefined, { includeIdentity: true })
-    .catch(() => [] as AgentChatSessionSummary[]) ?? [];
-
-  const identitySessionIds = new Set(
-    allChats.filter((chat) => Boolean(chat.identityKey)).map((chat) => chat.sessionId),
-  );
-  const visibleSessions = identitySessionIds.size > 0
-    ? sessions.filter((session) => !identitySessionIds.has(session.id))
+  let allChats: AgentChatSessionSummary[] = [];
+  // The CTO thread has its own page and a side chat lives inside its main
+  // chat, so neither is a Work row (the desktop list hides both the same way).
+  const hiddenSessionIds = new Set<string>();
+  if (args.agentChatService) {
+    try {
+      allChats = await args.agentChatService.listSessions(laneId || undefined, {
+        includeIdentity: true,
+        includeSideChats: true,
+      });
+    } catch (error) {
+      args.logger.warn("sessions.chat_projection_failed", { laneId: laneId || null, error: getErrorMessage(error) });
+      for (const id of await chatRowsHiddenAfterFailedRead(args.agentChatService, sessions, args.logger)) {
+        hiddenSessionIds.add(id);
+      }
+    }
+  }
+  for (const chat of allChats) {
+    if (chat.identityKey || chat.sideChatParentSessionId) hiddenSessionIds.add(chat.sessionId);
+  }
+  const visibleSessions = hiddenSessionIds.size > 0
+    ? sessions.filter((session) => !hiddenSessionIds.has(session.id))
     : sessions;
 
   const chatSummaryBySessionId = new Map(
-    allChats.filter((chat) => !chat.identityKey).map((chat) => [chat.sessionId, chat] as const),
+    allChats.filter((chat) => !hiddenSessionIds.has(chat.sessionId)).map((chat) => [chat.sessionId, chat] as const),
   );
   const withToolUse = (rows: TerminalSessionSummary[]) => args.sessionToolUse?.withToolUse(rows) ?? rows;
   if (chatSummaryBySessionId.size === 0) {
@@ -4685,7 +4714,7 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
   register("lanes.setNewLaneDefaults", { viewerAllowed: true }, async (payload) => {
     const raw = isRecord(payload.defaults) ? payload.defaults : null;
     if (!raw) throw new Error("lanes.setNewLaneDefaults requires defaults.");
-    const defaults: Partial<NewLaneDefaults> = {};
+    const defaults: NewLaneDefaultsPatch = {};
     if (raw.start !== undefined) {
       const start = normalizeLaneStart(raw.start);
       if (!start) throw new Error("Invalid lane start.");
@@ -4700,6 +4729,15 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     if (raw.branchPattern !== undefined) {
       if (typeof raw.branchPattern !== "string") throw new Error("lanes.setNewLaneDefaults branchPattern must be a string.");
       defaults.branchPattern = raw.branchPattern;
+    }
+    // Validated by the lane service (`laneBranchVarsProblem`); null clears.
+    if (raw.branchVars !== undefined) {
+      if (raw.branchVars !== null && !isRecord(raw.branchVars)) throw new Error("lanes.setNewLaneDefaults branchVars must be an object or null.");
+      defaults.branchVars = raw.branchVars as NewLaneDefaultsPatch["branchVars"];
+    }
+    if (raw.branchFallback !== undefined) {
+      if (raw.branchFallback !== null && !isRecord(raw.branchFallback)) throw new Error("lanes.setNewLaneDefaults branchFallback must be an object or null.");
+      defaults.branchFallback = raw.branchFallback as NewLaneDefaultsPatch["branchFallback"];
     }
     return await args.laneService.setNewLaneDefaults({ defaults });
   });
@@ -5649,6 +5687,10 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   register("chat.generateAutoLaneIdentity", { viewerAllowed: true }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.")
       .generateAutoLaneIdentity(parseSuggestLaneNameArgs(payload)));
+  // "Auto-fill" for a branch pattern's custom variables (web and phone).
+  register("chat.resolveBranchVars", { viewerAllowed: true }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.")
+      .resolveBranchVars(parseResolveLaneBranchVarsArgs(payload)));
   register("chat.getImageDataUrl", { viewerAllowed: true }, async (payload) => {
     const filePath = resolveAllowedProjectPath(args, payload.path, "chat.getImageDataUrl");
     const { dataUrl } = await readImageFileAsDataUrl(filePath, { logger: args.logger });
@@ -5893,9 +5935,15 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     // rows with `sequence < beforeSequence`, taking precedence over the byte
     // cursor. Advertised as the `chatHistoryPageBySequence` hello feature.
     const beforeSequence = historyPageBeforeSequence(payload.beforeSequence);
+    // A window around one event (a search hit), or the newer page from a byte
+    // cursor. A host that predates them ignores both and answers the older page.
+    const aroundSequence = historyPageBeforeSequence(payload.aroundSequence);
+    const afterOffset = historyPageBeforeSequence(payload.afterOffset);
     return await agentChatService.getChatEventHistoryPage(sessionId, {
       beforeOffset,
       ...(beforeSequence != null ? { beforeSequence } : {}),
+      ...(aroundSequence != null ? { aroundSequence } : {}),
+      ...(afterOffset != null ? { afterOffset } : {}),
       ...(maxBytes != null ? { maxBytes } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     });
@@ -6150,7 +6198,10 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
 
 }
 
-/** A `beforeSequence` history cursor: a non-negative integer, else absent. */
+/**
+ * A history page cursor (`beforeSequence`, `aroundSequence`, `afterOffset`):
+ * a non-negative integer, else absent.
+ */
 export function historyPageBeforeSequence(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
@@ -9195,6 +9246,53 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     register(`providerLogins.${method}`, { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
       await providerLogins[method](payload), "runtime");
   }
+
+  // The owner's lane sharing on the phone: the same `lane_share` service and
+  // errors the desktop's runtime action gives, for this project's lanes on
+  // this machine. A sync command comes from the person's own paired device
+  // (an agent never reaches sync commands), so the caller is the person, as
+  // the desktop app's own calls are. `list` is a read; a create, a change of
+  // rights, a resend and a stop need a controlling device and are never
+  // replayed from a queue. Never on a lane share guest's allow-list
+  // (`isLaneShareGuestCommand`): a guest cannot share the owner's lane.
+  const laneShareCall = async <T>(call: (service: LaneShareHostService) => Promise<T>): Promise<T> => {
+    const service = args.laneShareService;
+    if (!service) throw new Error("Lane sharing is not available on this computer. Turn on sync here.");
+    try {
+      return await call(service);
+    } catch (error) {
+      if (error instanceof LaneShareError) {
+        // The code a client acts on (`wireCode`), as the runtime action sends it.
+        throw carryExpected(error, codedError(encodeCodedErrorMessage(error.wireCode, error.message), error.wireCode));
+      }
+      throw error;
+    }
+  };
+  register("laneShare.list", { viewerAllowed: true }, async (payload) =>
+    await laneShareCall((service) => service.list({ scope: payload.scope })));
+  register("laneShare.create", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.create({
+      laneId: payload.laneId,
+      receiverEmail: payload.receiverEmail,
+      rights: payload.rights,
+      endsAt: payload.endsAt,
+      confirmHighRisk: payload.confirmHighRisk,
+    }, "person")));
+  register("laneShare.updateRights", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.updateRights({
+      grantId: payload.grantId,
+      rights: payload.rights,
+      endsAt: payload.endsAt,
+      confirmHighRisk: payload.confirmHighRisk,
+    }, "person")));
+  register("laneShare.revoke", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.revoke({
+      grantId: payload.grantId,
+      laneId: payload.laneId,
+      receiverEmail: payload.receiverEmail,
+    }, "person")));
+  register("laneShare.resendInvite", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.resendInvite({ grantId: payload.grantId }, "person")));
 
   register("account.getMachineInventory", { viewerAllowed: true }, async (payload) => {
     const machineKey = asTrimmedString(payload.machineKey);

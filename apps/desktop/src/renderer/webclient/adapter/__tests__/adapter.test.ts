@@ -324,6 +324,7 @@ describe("createAdeWebAdapter", () => {
       "startDeviceLogin",
       "startLogin",
       "status",
+      "wipeMachine",
     ]);
 
     // Present on the surface, deliberately not functional: re-pairing has to run

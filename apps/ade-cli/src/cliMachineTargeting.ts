@@ -44,6 +44,7 @@ import {
   automaticProjectRegistrationParams,
   connectMachineRuntimeDaemon,
   executePlan,
+  firstPositional,
   firstStandalonePositional,
   formatChatLaunch,
   firstArray,
@@ -125,8 +126,13 @@ const MACHINE_TARGETABLE_PRIMARIES: ReadonlySet<string> = new Set([
  */
 const SECRET_VALUE_FLAGS: ReadonlySet<string> = new Set(["--name", "--value", "--value-file", "--secret", "--secret-file"]);
 
-/** The verbs of a command that may run on one other machine; the others stay here. */
-const MACHINE_ONLY_VERBS: Readonly<Record<string, { verbs: readonly string[]; usage: string }>> = {
+/**
+ * The verbs of a command that may run on one other machine; the others stay
+ * here. The allow-list checks the verb that is planned: the first word of the
+ * argv handed on that is no flag, as each of these builders reads it
+ * (`firstPositional`), never a word a reader of its own picked.
+ */
+const MACHINE_ONLY_VERBS: Readonly<Record<string, { verbs: readonly string[]; usage: string; oneMachine?: string }>> = {
   providers: {
     verbs: ["status"],
     usage: "On another machine, daex providers only reads its sign-ins: daex providers status --machine <name>. Accounts and sign-ins are managed on that machine.",
@@ -135,7 +141,30 @@ const MACHINE_ONLY_VERBS: Readonly<Record<string, { verbs: readonly string[]; us
     verbs: ["list", "ls", "copy", "cp"],
     usage: "On another machine, daex secrets lists or copies: daex secrets list --machine <name>, daex secrets copy --from <folder|owner/repo> --machine <name>. Other secret commands run on this machine.",
   },
+  // The other `ade files` verbs act on a workspace (a lane) here; with
+  // --machine they would name a lane the other machine has never heard of.
+  files: {
+    verbs: ["push", "pull"],
+    usage: "On another machine, daex files only copies files: daex files push --machine <name> <local> <remote>, "
+      + "or daex files pull --machine <name> <remote> <local>. Other file commands run on this machine.",
+    oneMachine: "daex files push and pull copy to one machine: use --machine <name>.",
+  },
 };
+
+/**
+ * Refuses a command for another machine whose planned verb may not run there.
+ * `command` is the argv handed on, with the targeting flags already out.
+ */
+function assertMachineOnlyVerb(primary: string, typed: string, command: readonly string[], options: ParsedCli["options"]): void {
+  const onlyVerbs = MACHINE_ONLY_VERBS[primary];
+  if (!onlyVerbs || !(options.machine || options.allMachines)) return;
+  // Exactly as the builder reads it, case included: `STATUS` is no verb there.
+  const verb = firstPositional(command.slice(1)) ?? "";
+  if (!onlyVerbs.verbs.includes(verb)) throw new CliUsageError(onlyVerbs.usage);
+  if (options.allMachines) {
+    throw new CliUsageError(onlyVerbs.oneMachine ?? `ade ${typed} ${verb} reads one machine: use --machine <name>.`);
+  }
+}
 /**
  * Commands whose own `--machine` flag means something else (the machine
  * `ade machines` acts on). They keep the flag.
@@ -228,28 +257,24 @@ const READ_REPAIRED_PRIMARIES: ReadonlySet<string> = new Set(["chat", "secrets",
  * A chat, secrets or providers read whose verb a value flag hid
  * (`chat --session S read`) is handed on as the plan reads it, verb first
  * ({@link commandAsPlanned}), so the lookup, the run here and the run there
- * read one argv. The checks above that read a verb (`secrets` and
- * `providers` on another machine) skip the values of the flags they know;
- * the plan moves a verb only when no other word is a verb of the family, so
- * they read that same verb, or a value and refuse, as they do as typed; and
- * a planned verb that may not run on another machine hands on the argv as
- * typed, so its refusal stands. The repair is applied here without a build
- * first, which is exact only while each of these three builders refuses every
- * first word missing from its verb set in cliFlagValueVerbs.ts.
- * Every other command is handed on as typed.
+ * read one argv. The repair is applied here without a build first, which is
+ * exact only while each of these three builders refuses every first word
+ * missing from its verb set in cliFlagValueVerbs.ts. Every other command is
+ * handed on as typed.
+ *
+ * A command that may run only some verbs on another machine
+ * ({@link MACHINE_ONLY_VERBS}) is checked last, on the argv handed on, with
+ * the reader its builder uses: the allow-list sees the verb that is planned.
+ * A word that is a value flag's value to one reader can be the verb to
+ * another, so no other reader decides it.
  */
 export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
   const targeted = targetAsTyped(parsed);
   const typed = targeted.command[0]?.toLowerCase() ?? "";
   const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
-  if (!READ_REPAIRED_PRIMARIES.has(primary)) return targeted;
-  const planned = commandAsPlanned(targeted.command);
-  const onlyVerbs = MACHINE_ONLY_VERBS[primary];
-  if (onlyVerbs && (targeted.options.machine || targeted.options.allMachines)) {
-    const verb = firstStandalonePositional(planned.slice(1))?.toLowerCase() ?? "";
-    if (!onlyVerbs.verbs.includes(verb)) return targeted;
-  }
-  return { ...targeted, command: planned };
+  const planned = READ_REPAIRED_PRIMARIES.has(primary) ? commandAsPlanned(targeted.command) : targeted.command;
+  assertMachineOnlyVerb(primary, typed, planned, targeted.options);
+  return planned === targeted.command ? targeted : { ...targeted, command: planned };
 }
 
 function targetAsTyped(parsed: ParsedCli): ParsedCli {
@@ -294,28 +319,8 @@ function targetAsTyped(parsed: ParsedCli): ParsedCli {
       );
     }
   }
-  const onlyVerbs = MACHINE_ONLY_VERBS[primary];
-  if (onlyVerbs) {
-    const flags = flagNamesOutsideFreeText(parsed.command);
-    if (flags.has("--machine") || flags.has("--all-machines")) {
-      const verb = firstStandalonePositional(parsed.command.slice(1))?.toLowerCase() ?? "";
-      if (!onlyVerbs.verbs.includes(verb)) throw new CliUsageError(onlyVerbs.usage);
-      if (flags.has("--all-machines")) throw new CliUsageError(`ade ${typed} ${verb} reads one machine: use --machine <name>.`);
-    }
-  }
-  if (primary === "files") {
-    // The other `ade files` verbs act on a workspace (a lane) here; with
-    // --machine they would name a lane the other machine has never heard of.
-    const flags = flagNamesOutsideFreeText(parsed.command);
-    const verb = firstStandalonePositional(parsed.command.slice(1))?.toLowerCase() ?? "";
-    if ((flags.has("--machine") || flags.has("--all-machines")) && verb !== "push" && verb !== "pull") {
-      throw new CliUsageError(
-        "On another machine, daex files only copies files: daex files push --machine <name> <local> <remote>, "
-        + "or daex files pull --machine <name> <remote> <local>. Other file commands run on this machine.",
-      );
-    }
-    if (flags.has("--all-machines")) throw new CliUsageError("daex files push and pull copy to one machine: use --machine <name>.");
-  }
+  // The verbs `providers`, `secrets` and `files` may run on another machine
+  // are checked once the targeting flags are out (`assertMachineOnlyVerb`).
   const kept: string[] = [];
   let machine: string | null = null;
   let allMachines = false;

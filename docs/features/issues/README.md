@@ -58,8 +58,11 @@ Renderer (`apps/desktop/src/renderer/components/issues/`):
   `JiraIssueViewer.tsx` / `JiraIssueView.tsx`; shared parts in
   `issueViewerParts.tsx`, `issueEditing.tsx`, `issueMarkdown.tsx`,
   `IssuePickerMenu.tsx`, `issuePickerChip.tsx`, `issueViewer.css`.
-- Caches: `issueEntryCache.ts` (one read in flight, freshness, LRU, newest edit
-  wins), `linearIssueStore.ts`, `githubIssueStore.ts`, `jiraIssueStore.ts`.
+- Caches and intent prefetch: `issueEntryCache.ts` (one read in flight,
+  freshness, LRU, newest edit wins), `linearIssueStore.ts`,
+  `githubIssueStore.ts`, `jiraIssueStore.ts`, `renderer/hooks/useIntentTarget.ts`
+  (250 ms hover/focus dwell prefetch on GitHub, Jira, and Linear rows, skipped
+  offline via `renderer/lib/browserOnline.ts` and on already-full entries).
 - `IssuesToolPanel.tsx` + `issueTabsStore.ts` — the Work Issues tool;
   `IssueSheetHost.tsx` — the sheet (mounted once in `AppShell`).
 - Panes and buttons: `GitHubIssuesPane.tsx`, `JiraIssuesPane.tsx` and their

@@ -4283,11 +4283,11 @@ final class ADETests: XCTestCase {
     XCTAssertTrue(service.hasCredentialForTesting(currentOwner))
   }
 
-  /// When an account leaves this phone, none of its rows stay in the local
-  /// copy (lists, Activity, widgets), also after a relaunch. A computer still
-  /// paired by code stays paired and syncs again from the start.
+  /// When the person signs out of this phone, none of the account's rows stay
+  /// in the local copy (lists, Activity, widgets), also after a relaunch, and
+  /// every saved computer goes, the one paired by code too.
   @MainActor
-  func testAccountLeavingResetsLocalCopyAndKeepsCodePairedComputer() throws {
+  func testSignOutResetsLocalCopyAndForgetsEveryComputer() throws {
     let baseURL = makeTemporaryDirectory()
     let database = makeProjectLaneForeignKeyDatabase(baseURL: baseURL)
     let service = SyncService(database: database)
@@ -4334,6 +4334,9 @@ final class ADETests: XCTestCase {
     )
     service.installSavedProfileForTesting(studio, token: "studio-secret")
     service.installSavedProfileForTesting(cloud, token: "cloud-secret")
+    guard service.hasCredentialForTesting(studio), service.hasCredentialForTesting(cloud) else {
+      throw XCTSkip("The keychain cannot store a token in this build (unsigned); run it on a signed build.")
+    }
     // Writes that began before the account left: a changeset batch of its
     // connection and a project row, both still waiting for the database.
     let epochBeforeLeave = database.replicaEpoch
@@ -4343,17 +4346,15 @@ final class ADETests: XCTestCase {
       lastOpenedAt: nil, laneCount: 0, isAvailable: true, isCached: true
     )
 
-    service.removeAccountOwnedPairings(ownerId: "user_1")
+    service.removeAllPairingsForSignOut()
 
     XCTAssertThrowsError(try database.applyChanges(formerChanges, replicaEpoch: epochBeforeLeave))
     XCTAssertThrowsError(try database.upsertMobileProjectCache(formerProject, replicaEpoch: epochBeforeLeave))
     XCTAssertEqual(database.listMobileProjects().map(\.id), [])
     XCTAssertEqual(service.projects.map(\.id), [])
     XCTAssertEqual(SyncService(database: makeProjectLaneForeignKeyDatabase(baseURL: baseURL)).projects.map(\.id), [])
-    let remaining = service.savedProfilesForTesting()
-    XCTAssertEqual(remaining.map(\.hostIdentity), ["studio-device"])
-    XCTAssertEqual(remaining.first?.lastRemoteDbVersion, 0)
-    XCTAssertTrue(service.hasCredentialForTesting(studio))
+    XCTAssertEqual(service.savedProfilesForTesting().map(\.hostIdentity), [])
+    XCTAssertFalse(service.hasCredentialForTesting(studio))
     XCTAssertFalse(service.hasCredentialForTesting(cloud))
   }
 
@@ -6115,6 +6116,52 @@ final class ADETests: XCTestCase {
     // A detail carrying more than the two packed halves is malformed, not a
     // handoff with a stray suffix.
     XCTAssertNil(workModelHandoffProviders(fromDetail: "claude|codex|extra"))
+  }
+
+  /// A handed-off row's provider stack: handoff order, consecutive repeats
+  /// collapsed, the current provider last, at most four (desktop
+  /// `modelHandoffProviderSequence`); lenient about the history it decodes.
+  func testModelHandoffProviderSequenceForRowStack() throws {
+    func entry(_ from: String, _ to: String) -> AgentChatModelHandoffEntry {
+      AgentChatModelHandoffEntry(fromProvider: from, toProvider: to)
+    }
+    let cases: [(history: [AgentChatModelHandoffEntry]?, current: String?, expected: [String])] = [
+      (nil, "claude", []),
+      ([], "claude", []),
+      ([entry("codex", "claude")], "claude-chat", ["codex", "claude"]),
+      ([entry("codex", "claude"), entry("claude", "codex")], "codex", ["codex", "claude", "codex"]),
+      // The current provider joins when the last handoff did not reach it yet.
+      ([entry("codex", "claude")], "cursor", ["codex", "claude", "cursor"]),
+      // Same-provider moves (a model change) add nothing.
+      ([entry("claude", "claude"), entry("claude", "codex")], nil, ["claude", "codex"]),
+      // The last four.
+      (
+        [entry("pi", "codex"), entry("codex", "claude"), entry("claude", "cursor"), entry("cursor", "droid")],
+        "droid",
+        ["codex", "claude", "cursor", "droid"]
+      ),
+    ]
+    for testCase in cases {
+      XCTAssertEqual(
+        workModelHandoffProviderSequence(history: testCase.history, currentProvider: testCase.current),
+        testCase.expected,
+        "\(String(describing: testCase.history)) -> \(String(describing: testCase.current))"
+      )
+    }
+
+    let json = Data("""
+    {"id":"s1","laneId":"l1","laneName":"main","tracked":true,"pinned":false,"title":"t","status":"running",
+     "startedAt":"2026-12-01T00:00:00Z","transcriptPath":"/t","runtimeState":"running","toolType":"claude-chat",
+     "modelHandoffHistory":[{"fromProvider":"codex","toProvider":"claude","toModelId":"anthropic/claude-opus-5"}]}
+    """.utf8)
+    let session = try JSONDecoder().decode(TerminalSessionSummary.self, from: json)
+    XCTAssertEqual(session.modelHandoffHistory, [AgentChatModelHandoffEntry(fromProvider: "codex", toProvider: "claude", toModelId: "anthropic/claude-opus-5")])
+
+    // A history this build cannot read drops the stack, never the row.
+    let malformed = Data(String(decoding: json, as: UTF8.self)
+      .replacingOccurrences(of: "\"fromProvider\":\"codex\"", with: "\"fromProvider\":7").utf8)
+    let tolerant = try JSONDecoder().decode(TerminalSessionSummary.self, from: malformed)
+    XCTAssertNil(tolerant.modelHandoffHistory)
   }
 
   /// The new-chat header sheds branding, then the usage carousel, then the
@@ -21350,7 +21397,7 @@ final class ADETests: XCTestCase {
     | Ship | done |  |
     """)
 
-    guard case .table(let headers, let rows) = blocks.first?.kind else {
+    guard case .table(let headers, let rows, _) = blocks.first?.kind else {
       return XCTFail("Expected markdown table block.")
     }
     XCTAssertEqual(headers, ["Name", "Status", "Owner"])
@@ -23454,12 +23501,17 @@ final class ADETests: XCTestCase {
       .steered
     )
     XCTAssertEqual(
-      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false, steerId: "steer-1"),
       .notSteered
+    )
+    XCTAssertEqual(
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      .stoppedUnread
     )
     XCTAssertEqual(WorkDeliveryBadge.State.steering.label, "Steering…")
     XCTAssertEqual(WorkDeliveryBadge.State.steered.label, "Steered")
     XCTAssertEqual(WorkDeliveryBadge.State.notSteered.label, "Not steered — turn ended first")
+    XCTAssertEqual(WorkDeliveryBadge.State.stoppedUnread.label, "Stopped before the agent read it")
   }
 
   func testProviderNeutralRecoveryFeedbackDoesNotAssumeCodex() {
@@ -23488,6 +23540,12 @@ final class ADETests: XCTestCase {
     let presentation = WorkActivityIndicator.derivePresentation(from: transcript)
     XCTAssertEqual(presentation?.label, "Grepping")
     XCTAssertEqual(presentation?.detail, "apps/ios")
+    XCTAssertEqual(presentation?.kind, .searching)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "search_replace"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "ApplyPatch"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "Create"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "SpawnAgent"), .subagent)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "spawn_worker"), .subagent)
   }
 
   func testWorkActivityIndicatorFallsBackToWorkingForActiveStatus() {

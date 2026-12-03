@@ -20,6 +20,14 @@ Database and files:
   `pruneRowsInBatches`.
 - `apps/desktop/src/main/services/state/durableFile.ts` — atomic writes, one
   `.lkg` backup, validated recovery reads.
+- `apps/desktop/src/main/services/logging/logger.ts` — desktop file logger with
+  copy-truncate staging and retry backoff so Windows locked-file rotation never
+  drops writes or truncates `.1`.
+- `apps/ade-cli/src/services/credentials/credentialStore.ts`,
+  `credentialStoreQuarantine.ts` — `ElectronSafeStorageCredentialStore` sets
+  aside an undecryptable store once on key loss in packaged builds (never in
+  dev or custom `ADE_DESKTOP_USER_DATA_PATH` builds) so new sign-ins recover
+  without deleting the original ciphertext.
 - `apps/desktop/src/main/services/chat/threadPointerLedger.ts`,
   `providerResumeClassifier.ts`, `agentChatService.ts` — chat continuity.
 
@@ -527,19 +535,25 @@ minute without a stall while the window is visible clears the incident and
 allows a new warning. **Settings → Advanced → Service status** shows active
 slowdowns, including hidden ones, and the local CPU and memory breakdown.
 
-Each chat and tracked terminal header also surfaces an early memory-pressure
-badge (`MachineStressHeaderButton`) whenever the machine running that session
-is low on memory or nearing its commit/swap limit (`machine_stats.getMemoryPressure`,
-polled at most once per minute per visible online machine without waking resting
-DAEX Cloud computers). Clicking the badge opens a sheet showing the top
-memory-using app groups (`machine_stats.listMemoryHogs`) and lets a person
+The desktop and web top bar also surfaces an early memory-pressure CPU-chip
+badge (`MachineStressHeaderButton`, beside `ResponsivenessIndicator` and
+`StoragePressureIndicator`) whenever this computer or any connected remote
+machine is low on memory or nearing its commit/swap limit
+(`machine_stats.getMemoryPressure`, polled at most once per minute per visible
+online machine without waking resting DAEX Cloud computers). When multiple
+machines need attention, the badge shows their count and hovering lists one
+line per stressed machine (worst first). Clicking the badge opens a sheet
+(with a machine switcher when multiple machines are stressed) showing the top
+memory-using app groups (`machine_stats.listMemoryHogs`) and letting a person
 explicitly close non-protected user apps (`machine_stats.stopProcessGroup`,
 person-only and always behind a confirmation dialog, graceful close first with
 optional force close). OS, remote-access, WSL, Docker, and DAEX processes are
-server-side protected and never closable. Choosing **Hide** dismisses the badge
-until memory stays healthy for 10 minutes; the full Memory panel remains
-available in **Settings → Advanced → Service status** (this computer) and
-**Settings → Machines → \<Machine\>** (any online machine). Process names are
+server-side protected and never closable. Choosing **Hide** dismisses that
+machine from the badge until memory stays healthy for 10 minutes; the full
+Memory panel remains available in **Settings → Advanced → Service status**
+(this computer) and **Settings → Machines → \<Machine\>** (any online
+machine). On iPhone, the matching `memorychip` badge appears in the chat
+header and on **Settings → Machines → \<Machine\>**. Process names are
 returned only over authenticated user-owned `machine_stats.*` RPCs and never
 forwarded to Sentry, PostHog, or logs.
 

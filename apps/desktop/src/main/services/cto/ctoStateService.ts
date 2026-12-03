@@ -41,6 +41,7 @@ import type { AdeDb } from "../state/kvDb";
 import { nowIso, parseIsoToEpoch, safeJsonParse, uniqueStrings, writeTextAtomic } from "../shared/utils";
 import { buildCtoCapabilityManifest } from "./ctoPromptContent";
 import { isKnownTimeZone } from "../../../shared/timeZones";
+import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
 import type { CtoMemoryService, CtoMemorySectionId } from "./ctoMemoryService";
 import { CTO_UNDONE_SECTION_TITLE } from "./ctoLearningService";
 import type { CtoOperatorToolDeps } from "../ai/tools/ctoOperatorTools";
@@ -500,7 +501,22 @@ function normalizeModelPreferences(raw: Record<string, unknown>): CtoIdentity["m
       && isProviderInstanceProvider(resolvePreferredChatProvider(raw))
       ? { instanceId: raw.instanceId.trim() }
       : {}),
+    // A context window choice only exists on Copilot; the runtime still drops
+    // it to the default on a Copilot model with no long tier.
+    ...(raw.copilotContextTier === "long_context" || raw.copilotContextTier === "default"
+      ? isCopilotPreferenceProvider(resolvePreferredChatProvider(raw))
+        ? { copilotContextTier: raw.copilotContextTier }
+        : {}
+      : {}),
+    // Copilot Auto's profile; only Auto reads it, and only on Copilot.
+    ...(isCopilotPreferenceProvider(resolvePreferredChatProvider(raw)) && normalizeCopilotAutoTier(raw.copilotAutoTier)
+      ? { copilotAutoTier: normalizeCopilotAutoTier(raw.copilotAutoTier)! }
+      : {}),
   };
+}
+
+function isCopilotPreferenceProvider(provider: string): boolean {
+  return provider === "copilot" || provider === "github-copilot";
 }
 
 /**

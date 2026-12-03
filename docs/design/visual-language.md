@@ -288,7 +288,7 @@ Visual polish must not cost CPU or GPU while DAEX is idle.
   Working label).
 - A loop with no compositor form (a path morph) becomes a strip of its
   stepped shapes behind a one-shape window, moved by a stepped transform, as
-  the thinking glyph is (`ui/ThinkingIndicator.tsx`). Do not draw such a loop
+  the thinking glyph is (`ui/ThinkingIndicator.tsx`, `ui/daexActivityGlyph.ts`). Do not draw such a loop
   from a worker into an OffscreenCanvas: the canvas sends its own frames, and
   the display draws them apart from the compositor's, so each step costs a
   second window composite.

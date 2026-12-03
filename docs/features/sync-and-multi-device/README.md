@@ -684,11 +684,116 @@ names a chat or run (`callerIdentityIsAgent`) and needs
 raises a user-only card in that chat (`machineRemovalRequest.ts`) and exits 0
 (`removed`), 2 (`kept` / `timed_out`) or 3 (`pending_approval`).
 
-Sign-out removes directory visibility and Relay authorization but keeps the
-device-bound paired secret for LAN/Tailscale; forgetting the machine deletes
-trust. Relay peers that advertise `relayReauthorizeV1` renew their account
+A real sign-out on a computer (no session left, from any surface: the window,
+`daex logout`, or a removal or wipe the brain hears) removes directory
+visibility, Relay authorization and every saved machine and pairing, however
+it was added (account, PIN, link or SSH), so a signed-out computer keeps no way
+into the person's machines. Recent projects that pointed at those machines go
+with them (`forgetRemoteRecentProjectsOn` in `registerIpc.ts`). Signing in
+again re-pairs account machines on Connect with no PIN; a PIN or SSH machine is
+added again by hand. An expired or unreadable session is not a sign-out and
+keeps them all. A switch to another account removes only the previous
+account's machines. Relay peers that advertise `relayReauthorizeV1` renew their account
 authorization in place (`relayAuthorization.ts`); older peers close at token
 expiry.
+
+### Sign out and wipe another computer
+
+**Sign out and wipe…** (the row menu on the Account page's computer list, and
+the machine page on the iPhone) is a removal plus a wipe. The account server
+decides; the computers only carry it out.
+
+1. `DELETE /account/machines/:key?wipe=1&from=<caller>` writes the
+   `revoked_machines` row, a `machine_wipes` row (`0094_machine_wipes.sql`)
+   and the roster delete in one batch, then purges Activity, account project
+   copies and lanes as a removal does (`machineWipes.ts`). Unlike Remove, it
+   does not sign the computer out yet: the revocation has no `sign_out`, its
+   kept grants stay, and the Activity relay gets `?block=1` (blocked, not
+   signed out). A computer signed out early could never make the signed-in
+   register call that hands it the wipe. It refuses the
+   caller's own key (`cannot_wipe_self`) and a DAEX Cloud computer
+   (`cloud_computer`; Delete in DAEX Cloud erases its disk). The confirm dialog
+   copy is `machineWipeConfirmBody` (`shared/machineWipe.ts`).
+2. The machine gate reads, in its one statement, whether the caller's account
+   has an unfinished wipe on the registering key. If so the register answers
+   `403 machine_revoked` with `wipe: { nonce }`, before the account-deleted
+   check and before any re-pair proof: a fresh sign-in does not keep the
+   computer. Never across accounts: a machine key is not a secret, and any
+   account can put any key on its own roster. No new poll: the wipe rides the
+   heartbeat the brain already makes, and the one it makes at every start.
+3. The brain (`machineWipe.ts`) signs the receipt with its machine identity
+   key and writes `machine-wiped.json` before it deletes anything, signs out,
+   and removes the sign-ins DAEX copied in from the account. Its deletion
+   rules put the person's files first:
+   - **Allowlist only.** In a project's DAEX folder only DAEX's own entries
+     go (`DAEX_PROJECT_ENTRIES`: `ade.db*`, `transcripts`, `cache`,
+     `secrets`, `cto`, `agents`, `context`, `history`, `reflections`,
+     `artifacts`, `attachments`, `local*.yaml`), minus anything git tracks
+     (asked with `git -C <folder>`, so a folder that is its own repository or
+     submodule answers for itself), minus anything holding a `.git`. Lane
+     `worktrees`, `remote-work` (worktrees with unpushed agent commits),
+     templates, skills and anything unknown stay. When git cannot answer
+     (dubious ownership, a broken repository), only what no project commits
+     goes (`ade.db*`, `ade.sock`, `local*.yaml`, `secrets`, `cache`); every
+     other DAEX folder stays and is reported.
+   - **Never follow a link.** A linked DAEX folder is never entered (it may
+     lead to `..`, another repository or the project itself) and is reported;
+     links inside DAEX's entries are unlinked, never followed.
+   - **Delete only on the first sweep.** The wiping brain sweeps, and the
+     first start after it sweeps once more, before DAEX can be used again.
+     After that nothing is ever deleted; a held file or a failed keychain
+     delete is reported, never retried over data made since. The same wipe
+     delivered again (same nonce) deletes nothing and only resends the receipt.
+   - **Only a recognised home.** The home is swept only when its real path
+     is named like a DAEX home and holds machine state (`projects.json` or
+     `secrets`, and not a project folder's `ade.db` without `projects.json`),
+     never the user's home, a folder holding it, a filesystem root, a
+     repository, or a folder inside one (`ADE_HOME=<repo>/.daex`); a project
+     root at the user's home or a root is skipped.
+     Home `tools`, `bin`, `sock`, `worktrees` and `runtime/brain-run` stay;
+     personal chats, including their workspace folders, go.
+   - **Keychain (macOS).** DAEX's own Claude account items (named after their
+     folders in this home, both spellings, with overflow parts) always go.
+     The items every DAEX install shares go only when this home is recognised
+     and is the only DAEX home found (default spellings and custom
+     `~/.daex-*`/`~/.ade-*` homes; a home outside the user's home counts as
+     "maybe another"). The other spelling's Claude items are skipped when that
+     spelling is a live home of its own.
+   - Names compare without case on Windows and macOS.
+   What is left travels with the receipt as gap codes (`MACHINE_WIPE_GAPS`,
+   never paths), and the machine list shows "Signed out and wiped … · not
+   removed: …". The receipt, `POST /account/machines/:key/wipe-receipt` (no
+   bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
+   against the stored `pubkey`; compare-then-write in one statement; no
+   receipt without a key), goes from the first start after its sweep. The
+   batch that confirms it also marks the old key `sign_out = 1` and queues its
+   kept grants for revocation (the minute cron retries a failed Clerk call). A start
+   that cannot record that sweep, cannot run it yet (an unreadable home,
+   project list or copied-sign-ins record), or fails unexpectedly while
+   resuming, does not start DAEX. The OS
+   credential deletes run only through a command runner the caller passes
+   (`systemCommandRunner` in production).
+4. The desktop app watches the DAEX home for the marker (`fs.watch`, no
+   timer) and, once per wipe, clears every session's storage, cache and auth
+   cache (the in-app browser's sign-ins), records the attempt, and relaunches
+   signed out (`machineWipeDesktop.ts`). On a home the desktop app uses
+   (`runtime/desktop-app.json`) the receipt waits for that attempt; a failed
+   one is a gap, never retried.
+5. Every other computer's heartbeat answer carries `wipedDeviceIds` (the 50
+   newest, no time window); the brain drops any pairing with those devices and
+   closes their live sockets, on a project host and on the projectless
+   ingress. A wipe of a key whose last wipe finished starts over with a new
+   nonce. Account deletion removes `machine_wipes` rows. The list
+   answer carries `wipes` (30 days), which the desktop and the phone show as
+   **Wipe pending**, **Wiping** or **Wiped** with times.
+
+Provider CLIs' own sign-ins (`~/.claude`, `~/.codex`, …), repositories, git
+data and lane worktrees are never touched. What is not covered: until the
+receipt, the computer's Clerk sign-in stays valid (its grants end only then,
+and an access token already issued lives out its hour). Account routes keyed
+only by user (vault, settings, DAEX Cloud) still answer it until then;
+everything keyed by machine refuses it at once. A wipe that never completes
+leaves the grants in place; Remove ends them at once.
 
 ### Adopting a manual pairing into an account
 

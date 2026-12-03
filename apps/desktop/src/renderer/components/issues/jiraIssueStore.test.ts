@@ -3,11 +3,11 @@
 import vm from "node:vm";
 import v8 from "node:v8";
 import { setImmediate as nextTask } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { JiraIssueSummary } from "../../../shared/types/jira";
-import { loadJiraIssueList, useJiraIssueList } from "./jiraIssueStore";
+import { loadJiraIssue, loadJiraIssueList, prefetchJiraIssue, useJiraIssueList } from "./jiraIssueStore";
 
 // The issue list cache keeps a bounded history of search listings. A pane that
 // has moved on to other searches must not keep every past search's rows in
@@ -117,5 +117,38 @@ describe("Jira issue list cache", () => {
 
     expect(result.current.status).toBe("ready");
     expect(result.current.issues.map((issue) => issue.key)).toEqual(["ACME-NEW"]);
+  });
+});
+
+describe("Jira issue hover prefetch", () => {
+  // A foreign machine's pin: the prefetch must land under the key the viewer
+  // reads through that same machine, or the click reads again.
+  const FOREIGN: OpenProjectBinding = { kind: "local", key: `local-foreign-${Math.random()}`, rootPath: "/repo", displayName: "repo" };
+  const ref = { provider: "jira" as const, siteUrl: "https://acme.atlassian.net", key: "ACME-7" };
+
+  it("reads a list row once, under the viewer's key and machine, and never again while it is whole", async () => {
+    const read = deferred<unknown>();
+    const getIssue = vi.fn(() => read.promise);
+    (window as any).ade = {
+      jira: {
+        listIssues: async () => ({ issues: [summary("ACME-7")], nextCursor: null }),
+        getConnectionStatus: async () => ({ connected: true, siteUrl: "https://acme.atlassian.net" }),
+        getIssue,
+      },
+    };
+    await loadJiraIssueList("/repo", { query: "prefetch" }, { pin: FOREIGN });
+
+    prefetchJiraIssue("/repo", ref, FOREIGN);
+    prefetchJiraIssue("/repo", ref, FOREIGN);
+    await vi.waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+    expect(getIssue).toHaveBeenCalledWith({ key: "ACME-7" }, FOREIGN);
+
+    read.resolve({ ...summary("ACME-7"), description: "Full" });
+    // The viewer's read through the same machine is answered from the cache.
+    const opened = await loadJiraIssue("/repo", ref, { pin: FOREIGN });
+    expect(opened).toEqual(expect.objectContaining({ description: "Full" }));
+    prefetchJiraIssue("/repo", ref, FOREIGN);
+    prefetchJiraIssue("/repo", ref, null);
+    expect(getIssue).toHaveBeenCalledTimes(1);
   });
 });

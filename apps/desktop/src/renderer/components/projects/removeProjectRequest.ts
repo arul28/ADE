@@ -39,13 +39,13 @@ export function notifyProjectCopiesChanged(): void {
 }
 
 /**
- * Asks the top bar to open the copies menu of the tab in front, at a point
- * (the computers tag on the project page). The top bar owns the menu.
+ * Asks the top bar to open the copies menu for a project at a point
+ * (from a Home project row's computers chip). The top bar owns the menu.
  */
 export const REQUEST_COPIES_MENU_EVENT = "ade:request-copies-menu";
 
-/** Where the copies menu opens, and for which project: an account project id (Home), else the tab in front. */
-export type CopiesMenuRequest = { x: number; y: number; projectId?: string | null };
+/** Where the copies menu opens, and which account project it names. */
+export type CopiesMenuRequest = { x: number; y: number; projectId: string };
 
 export function requestCopiesMenu(request: CopiesMenuRequest): void {
   window.dispatchEvent(new CustomEvent<CopiesMenuRequest>(REQUEST_COPIES_MENU_EVENT, { detail: request }));

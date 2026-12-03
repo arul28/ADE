@@ -869,6 +869,8 @@ final class AccountService: ObservableObject {
   @Published private(set) var identity: AccountIdentity?
   @Published private(set) var machines: [AccountMachine] = []
   @Published private(set) var machinesState: MachinesState = .idle
+  /// Computers this account signed out and wiped lately, from the same read as `machines`.
+  @Published private(set) var machineWipes: [AccountMachineWipe] = []
   /// Machines someone chose Forget for, from the same list read, newest
   /// first. They are still signed in; "Show again" lists them once more.
   @Published private(set) var forgottenMachines: [AccountForgottenMachine] = []
@@ -1148,6 +1150,8 @@ final class AccountService: ObservableObject {
       if identity?.userId != nextIdentity.userId {
         invalidatePairingAuthorization()
         clearAttentionSnapshot()
+        // Another account's signed-out computers are not this one's.
+        machineWipes = []
         CrashReporting.setUser(accountId: nextIdentity.userId)
       }
       SyncService.shared?.removeAccountOwnedPairings(exceptOwnerId: nextIdentity.userId)
@@ -1227,6 +1231,7 @@ final class AccountService: ObservableObject {
     SessionReplay.syncIdentity()
     if previousOwnerId != nil { CrashReporting.setUser(accountId: nil) }
     machines = []
+    machineWipes = []
     forgottenMachines = []
     machinesState = .idle
     // An owner signing out takes the saved project list with them.
@@ -1320,7 +1325,9 @@ final class AccountService: ObservableObject {
         )
       }
     }
-    sync.removeFormerAccountData(keepingOwnerId: nil)
+    // The interrupted step was a sign-out, so every saved computer goes, as in
+    // `signOut()`.
+    sync.removeAllPairingsForSignOut()
     UserDefaults.standard.removeObject(forKey: Self.localDataOwnerKey)
     signOutProgress.finish()
   }
@@ -1573,16 +1580,12 @@ final class AccountService: ObservableObject {
     // that request fails, cached Clerk state and subsequent auth events still
     // cannot restore account machines or issue a session token.
     localSignOutState.suppress()
-    let signingOutOwner = identity?.userId ?? revocation?.pending.ownerId
     publishSignedOut()
-    // The person chose to sign out: the computers this phone connected
-    // through the account leave with it, at once, and so does everything they
-    // synced (`resetLocalReplicaAfterAccountLeft`). Only machines paired
-    // directly with a code stay, as the sign-out dialog says. A session that
-    // only expired keeps them (`publishSignedOut` alone).
-    if let signingOutOwner {
-      SyncService.shared?.removeAccountOwnedPairings(ownerId: signingOutOwner)
-    }
+    // The person chose to sign out: every computer this phone saved leaves
+    // with it, at once, however it was paired, and so does everything they
+    // synced (`resetLocalReplicaAfterAccountLeft`), as the sign-out dialog
+    // says. A session that only expired keeps them (`publishSignedOut` alone).
+    SyncService.shared?.removeAllPairingsForSignOut()
     // The chat transcript store closes and deletes its files on its own
     // queue; the marker stays until it has, so a kill before then finishes
     // the sign-out on the next launch.
@@ -2515,6 +2518,7 @@ final class AccountService: ObservableObject {
       let fetched = list.machines
       machines = fetched
       forgottenMachines = list.forgotten
+      machineWipes = list.wipes
       rememberFleetKeys(of: fetched, ownerId: requestedOwnerId)
       SyncService.shared?.adoptVerifiedAccountRelayMetadata(
         from: fetched,
@@ -2668,6 +2672,48 @@ final class AccountService: ObservableObject {
   /// already took it off (a deleted DAEX Cloud computer). No server call.
   func dropMachineLocally(machineKey: String) {
     machines.removeAll { $0.machineKey.caseInsensitiveCompare(machineKey) == .orderedSame }
+  }
+
+  /// "Sign out and wipe" another computer: the account server revokes it now
+  /// and records a wipe it runs the next time it is online. An account call;
+  /// the server decides, and refuses a DAEX Cloud computer.
+  /// Returns false when the server took the wipe but this phone's account
+  /// changed meanwhile: the caller then leaves the current account's local
+  /// state (pairings, hidden machines) alone.
+  @discardableResult
+  func wipeMachineFromAccount(_ machine: AccountMachine) async throws -> Bool {
+    guard isSignedIn,
+          let requestedOwnerId = identity?.userId,
+          let baseURL = AccountConfig.directoryBaseURL,
+          let initialSession = await pairingSession(),
+          initialSession.authorization.ownerId == requestedOwnerId,
+          isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    try await directory.deleteMachine(
+      baseURL: baseURL,
+      token: initialSession.token,
+      machineKey: machine.machineKey,
+      wipe: true,
+      refreshToken: { [weak self] in
+        guard let self,
+              self.isPairingCommitAuthorized(initialSession.authorization) else { return nil }
+        return try? await self.freshRelaySession(
+          expectedAuthorization: initialSession.authorization
+        ).token
+      }
+    )
+    // The server took the wipe. If this phone's account changed meanwhile,
+    // that account's lists are not this one's to change; the wipe still stands.
+    guard isPairingCommitAuthorized(initialSession.authorization) else { return false }
+    // Fence reads that started before the wipe: one could otherwise land
+    // after it and put the computer back.
+    machinesReadsStarted += 1
+    machinesReadApplied = machinesReadsStarted
+    machines.removeAll { $0.machineKey == machine.machineKey }
+    // The status row comes from the server's own answer.
+    await loadMachines()
+    return true
   }
 
   // MARK: - Identity mapping

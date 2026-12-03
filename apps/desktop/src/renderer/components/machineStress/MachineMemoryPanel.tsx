@@ -18,10 +18,10 @@ import { Banner } from "../ui/notice/Banner";
 
 /*
  * One machine's memory stress: how full memory is, the apps using the most,
- * and Close on the ones a person may close. Shown in the header badge's sheet
- * (`MachineStressHeaderButton`) and in Settings (Service status, a machine's
- * own page). DAEX never closes anything on its own; the brain re-checks every
- * Close (`machineStats/memoryHogs.ts`).
+ * and Close on the ones a person may close. Shown in the app top-bar badge's
+ * sheet (`MachineStressHeaderButton`) and in Settings (Service status, a
+ * machine's own page). DAEX never closes anything on its own; the brain
+ * re-checks every Close (`machineStats/memoryHogs.ts`).
  */
 
 /** "1 process", "42 processes". Pure. */

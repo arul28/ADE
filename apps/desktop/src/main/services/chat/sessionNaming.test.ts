@@ -5,7 +5,15 @@ import {
   BACKGROUND_UTILITY_CODEX_MODEL_ID,
   BACKGROUND_UTILITY_CURSOR_MODEL_ID,
 } from "../../../shared/backgroundUtilityModel";
-import { getAvailableModels, type ModelDescriptor } from "../../../shared/modelRegistry";
+import {
+  createDynamicAcpModelDescriptor,
+  createDynamicDroidCliModelDescriptor,
+  createDynamicOpenCodeModelDescriptor,
+  createDynamicPiModelDescriptor,
+  getAvailableModels,
+  getModelById,
+  type ModelDescriptor,
+} from "../../../shared/modelRegistry";
 import {
   buildNamingModelCandidates,
   buildSessionIntelligenceModelCandidates,
@@ -20,6 +28,7 @@ import {
   runSessionMetadataGeneration,
   SESSION_METADATA_SYSTEM_PROMPT,
 } from "./sessionNaming";
+import { branchVarsFallbackModelIds } from "./helperModelSelection";
 
 // The registry is the source of truth for provider grouping, so the fixtures are
 // real descriptors rather than hand-built shapes that could drift from it.
@@ -92,6 +101,23 @@ describe("buildNamingModelCandidates", () => {
   });
 });
 
+const acp = (provider: Parameters<typeof createDynamicAcpModelDescriptor>[0], ...ids: string[]) =>
+  ids.map((id) => createDynamicAcpModelDescriptor(provider, id));
+const droid = (...ids: string[]) => ids.map((id) => createDynamicDroidCliModelDescriptor(id));
+const curated = (...ids: string[]) => ids.map((id) => getModelById(id)!);
+const priced = (descriptor: ModelDescriptor, inputPricePer1M?: number): ModelDescriptor =>
+  inputPricePer1M == null ? descriptor : { ...descriptor, inputPricePer1M };
+const openCode = (providerId: string, modelId: string, price?: number) =>
+  priced(createDynamicOpenCodeModelDescriptor("", { openCodeProviderId: providerId, openCodeModelId: modelId }), price);
+const pi = (providerId: string, modelId: string, price?: number) =>
+  createDynamicPiModelDescriptor(providerId, modelId, price == null ? {} : { inputPricePer1M: price });
+
+const OPENROUTER_SONNET = openCode("openrouter", "anthropic/claude-sonnet-5", 3);
+const OPENROUTER_HAIKU = openCode("openrouter", "anthropic/claude-haiku-5", 1);
+const OPENROUTER_NANO = openCode("openrouter", "openai/gpt-6-nano", 0.05);
+const ADE_FREE = openCode("ade-free", "deepseek-v4.1-flash", 0.01);
+const ZEN_FREE = openCode("opencode", "seaglass-alpha-free");
+
 describe("buildSessionIntelligenceModelCandidates", () => {
   // Exactly one model per chat provider: the cheap helper for Claude, Codex,
   // and Cursor, the chat's own model for everyone else. Never a second
@@ -131,6 +157,58 @@ describe("buildSessionIntelligenceModelCandidates", () => {
     ["muse: the chat's own model",
       { availableModels: [], provider: "muse", sessionModelId: "muse/muse-spark-1.3" },
       ["muse/muse-spark-1.3"]],
+    ["devin: SWE-2 Flash Medium first when the account lists it, then the chat's own model",
+      { availableModels: acp("devin", "adaptive", "swe-2-flash-medium"), provider: "devin", sessionModelId: "devin/adaptive" },
+      ["devin/swe-2-flash-medium", "devin/adaptive"]],
+    ["antigravity: Flash Lite before Flash, never an image model or another runtime's Gemini",
+      {
+        availableModels: [
+          ...acp("antigravity", "gemini-3.1-pro-high", "gemini-3-flash", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-image"),
+          openCode("google", "gemini-3.1-flash-lite", 0.1),
+        ],
+        provider: "antigravity",
+        sessionModelId: "antigravity/gemini-3.1-pro-high",
+      },
+      ["antigravity/gemini-3.1-flash-lite", "antigravity/gemini-3.1-pro-high"]],
+    ["antigravity: Flash when no Flash Lite is listed",
+      { availableModels: acp("antigravity", "gemini-3.1-pro-high", "gemini-3-flash"), provider: "antigravity", sessionModelId: "antigravity/gemini-3.1-pro-high" },
+      ["antigravity/gemini-3-flash", "antigravity/gemini-3.1-pro-high"]],
+    ["antigravity: a chat already on the lightest listed tier keeps it",
+      { availableModels: acp("antigravity", "gemini-3.1-pro-high", "gemini-3.1-flash-lite"), provider: "antigravity", sessionModelId: "antigravity/gemini-3.1-flash-lite" },
+      ["antigravity/gemini-3.1-flash-lite"]],
+    ["droid: Haiku within the Anthropic line, never Luna or Flash",
+      { availableModels: droid("claude-opus-5-5", "claude-haiku-5-5", "gpt-6-luna", "gemini-3-flash"), provider: "droid", sessionModelId: "droid/claude-opus-5-5" },
+      ["droid/claude-haiku-5-5", "droid/claude-opus-5-5"]],
+    ["droid: Luna within the OpenAI line",
+      { availableModels: droid("gpt-6-sol", "claude-haiku-5-5", "gpt-6-luna"), provider: "droid", sessionModelId: "droid/gpt-6-sol" },
+      ["droid/gpt-6-luna", "droid/gpt-6-sol"]],
+    ["droid: a custom model names no vendor, so it keeps its own model",
+      { availableModels: droid("custom:big-model", "custom:mini-model"), provider: "droid", sessionModelId: "droid/custom:big-model" },
+      ["droid/custom:big-model"]],
+    ["qwen: Coder Next before the chat's Coder Plus",
+      { availableModels: curated("qwen/qwen3-coder-plus", "qwen/qwen3-coder-next", "qwen/qwen3.7-plus"), provider: "qwen", sessionModelId: "qwen/qwen3-coder-plus" },
+      ["qwen/qwen3-coder-next", "qwen/qwen3-coder-plus"]],
+    ["kimi: High Speed before Kimi for Coding",
+      { availableModels: curated("moonshot/kimi-for-coding", "moonshot/kimi-for-coding-highspeed"), provider: "kimi", sessionModelId: "moonshot/kimi-for-coding" },
+      ["moonshot/kimi-for-coding-highspeed", "moonshot/kimi-for-coding"]],
+    ["grok: Grok 4.5 before Grok 4.6",
+      { availableModels: curated("xai/grok-4-6", "xai/grok-4-5"), provider: "grok", sessionModelId: "xai/grok-4-6" },
+      ["xai/grok-4-5", "xai/grok-4-6"]],
+    ["opencode: the cheapest model of the same vendor on the same upstream",
+      { availableModels: [OPENROUTER_SONNET, OPENROUTER_HAIKU, OPENROUTER_NANO, ADE_FREE, ZEN_FREE], provider: "opencode", sessionModelId: OPENROUTER_SONNET.id },
+      [OPENROUTER_HAIKU.id, OPENROUTER_SONNET.id]],
+    ["opencode: an ADE Free Models chat gets no helper, whatever else is priced",
+      { availableModels: [OPENROUTER_SONNET, OPENROUTER_HAIKU, ADE_FREE], provider: "opencode", sessionModelId: ADE_FREE.id },
+      []],
+    ["opencode: an OpenCode free model chat runs its helper on a cheap paid model, never an ADE Free Model",
+      { availableModels: [OPENROUTER_SONNET, OPENROUTER_HAIKU, ADE_FREE, ZEN_FREE], provider: "opencode", sessionModelId: ZEN_FREE.id },
+      [OPENROUTER_HAIKU.id]],
+    ["pi: the cheapest priced model of the same Pi provider",
+      { availableModels: [pi("anthropic", "claude-opus-5-5", 5), pi("anthropic", "claude-haiku-5-5", 1), pi("openai", "gpt-6-nano", 0.05)], provider: "pi", sessionModelId: "pi/default/anthropic/claude-opus-5-5" },
+      ["pi/default/anthropic/claude-haiku-5-5", "pi/default/anthropic/claude-opus-5-5"]],
+    ["pi: no prices, the chat's own model",
+      { availableModels: [pi("anthropic", "claude-opus-5-5"), pi("anthropic", "claude-haiku-5-5")], provider: "pi", sessionModelId: "pi/default/anthropic/claude-opus-5-5" },
+      ["pi/default/anthropic/claude-opus-5-5"]],
     ["a session id and a different session model still give one candidate",
       { availableModels: ALL_MODELS, provider: "opencode", sessionModelId: ANTHROPIC_MODELS[0]!.id, sessionModel: OPENAI_MODELS[0]!.id },
       [ANTHROPIC_MODELS[0]!.id]],
@@ -369,6 +447,15 @@ describe("runSessionMetadataGeneration", () => {
       laneName: "Search Answer Path",
       statusLine: "Sources show before generate",
     });
+  });
+  it("selects allowed helper fallbacks for branch-var Auto-fill and excludes DAEX Free and free-tier models", () => {
+    const zenFree = openCode("opencode", "glm-4-free", 0);
+    const haiku = getModelById(BACKGROUND_UTILITY_CLAUDE_MODEL_ID)!;
+    const paidOther = openCode("anthropic", "claude-sonnet-4-5", 3);
+
+    expect(branchVarsFallbackModelIds([ADE_FREE, zenFree])).toEqual([]);
+    expect(branchVarsFallbackModelIds([ADE_FREE, zenFree, paidOther])).toEqual([paidOther.id]);
+    expect(branchVarsFallbackModelIds([ADE_FREE, paidOther, haiku])).toEqual([haiku.id]);
   });
 });
 

@@ -453,6 +453,7 @@ export const IPC = {
   agentChatLaunchCli: "ade.agentChat.launchCli",
   agentChatSuggestLaneName: "ade.agentChat.suggestLaneName",
   agentChatGenerateAutoLaneIdentity: "ade.agentChat.generateAutoLaneIdentity",
+  agentChatResolveBranchVars: "ade.agentChat.resolveBranchVars",
   agentChatParallelLaunchStateGet: "ade.agentChat.parallelLaunchState.get",
   agentChatParallelLaunchStateSet: "ade.agentChat.parallelLaunchState.set",
   agentChatDraftsList: "ade.agentChat.drafts.list",
@@ -836,6 +837,20 @@ export const IPC = {
   // The Messages integration on this Mac (Settings › Integrations › Messages).
   messagesIntegrationStatus: "ade.messagesIntegration.status",
   messagesIntegrationSet: "ade.messagesIntegration.set",
+  // All 7 "This Mac" native integrations (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location).
+  macAppsListStatuses: "ade.macApps.listStatuses",
+  macAppsGetStatus: "ade.macApps.getStatus",
+  macAppsSetSettings: "ade.macApps.setSettings",
+  // Account-wide Composio Platform app connections & 3-tier approvals.
+  composioAppsCatalog: "ade.composioApps.catalog",
+  composioAppsList: "ade.composioApps.list",
+  composioAppsConnect: "ade.composioApps.connect",
+  composioAppsUpdate: "ade.composioApps.update",
+  composioAppsDisconnect: "ade.composioApps.disconnect",
+  composioAppsGetChatPolicy: "ade.composioApps.getChatPolicy",
+  composioAppsSetChatPolicy: "ade.composioApps.setChatPolicy",
+  composioAppsListApprovals: "ade.composioApps.listApprovals",
+  composioAppsResolveApproval: "ade.composioApps.resolveApproval",
   // Passwords for the person in the browser: the key button and "Save to Passwords?".
   builtInBrowserSavedLogins: "ade.builtInBrowser.savedLogins",
   builtInBrowserFillSavedLogin: "ade.builtInBrowser.fillSavedLogin",
@@ -1230,6 +1245,7 @@ export const IPC = {
   accountPairMachineProgress: "account:pairMachineProgress",
   accountGetLocalMachineIdentity: "ade.account.getLocalMachineIdentity",
   accountRemoveMachine: "ade.account.removeMachine",
+  accountWipeMachine: "ade.account.wipeMachine",
   /** "Forget": hide an account machine from the list on every device; it stays signed in. */
   accountForgetMachine: "ade.account.forgetMachine",
   /** "Show again": list a forgotten machine again. */

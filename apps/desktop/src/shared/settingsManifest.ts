@@ -228,10 +228,9 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   // No description. The page is a list of named providers with their status,
   // under one picker for the machine they run on.
   { id: "agents", label: "Providers", group: "app" },
-  // GitHub, Linear and Jira (saved for this project or your account) and the
-  // MCP servers (your account), as one grid of what ADE connects to. A tile
-  // opens its own page.
-  { id: "integrations", label: "Integrations", description: `GitHub, Linear, Jira and MCP servers: the services ${BRAND.NAME} and your agents use.`, group: "app" },
+  // GitHub, Linear, Jira, connected apps (Composio), This Mac apps, and custom
+  // connectors on one unified page.
+  { id: "integrations", label: "Integrations", description: `Connect apps and services your ${BRAND.NAME} chats, bots, and devices use.`, group: "app" },
   // Shown only to an account ADE Cloud lets in: every entry on it is an ADE
   // Cloud entry, and those exist only with access (`isSettingAvailable`).
   { id: "ade-cloud", label: `${BRAND.CLOUD_NAME}`, description: "Your plan and what it has left, cloud computers and lanes, the sizes, and the sign-ins your cloud computers use.", group: "app" },
@@ -429,6 +428,23 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Projects",
   },
 
+  // ── Connected apps (Composio + unified catalogue) ────────────────────────
+  {
+    id: "integrations.apps",
+    label: "Connect apps",
+    keywords: [
+      "apps", "composio", "gmail", "google", "calendar", "drive", "slack", "discord",
+      "instagram", "linkedin", "youtube", "outlook", "microsoft", "zoom", "hubspot",
+      "salesforce", "trello", "messages", "contacts", "notes", "reminders", "mail", "location",
+      "permissions", "read", "write", "delete", "where", "connector",
+    ],
+    tab: "integrations",
+    anchor: "connect-apps",
+    scope: "account",
+    web: "account",
+    group: "Apps",
+  },
+
   // ── MCP servers ──────────────────────────────────────────────────────────
   // Hidden on the hosted web client: a browser has no account-settings or
   // vault bridge, and the checks and the import read files on a computer.
@@ -605,7 +621,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   },
   {
     id: "general.reset",
-    label: `Reset ${BRAND.NAME}`,
+    label: `Reset or uninstall ${BRAND.NAME}`,
     keywords: ["reset", "uninstall", "remove", "wipe", "start over", "fresh install", "broken"],
     tab: "advanced",
     anchor: "reset-ade",
@@ -2338,7 +2354,7 @@ export function settingsScopeForAnchor(anchor: string): SettingScope | null {
   return ENTRIES_BY_ANCHOR.get(anchor)?.scope ?? null;
 }
 
-export function settingsEntryPath(entry: SettingEntry): string {
+export function settingsEntryPath(entry: SettingEntry): `/${string}` {
   return `/settings?tab=${entry.tab}#${entry.anchor}`;
 }
 
@@ -2353,7 +2369,7 @@ export function settingsEntryPath(entry: SettingEntry): string {
  * route from the manifest means a setting can never move out from under a CTA
  * again. Unknown ids fall back to the settings root rather than throwing.
  */
-export function settingsRouteFor(entryId: string): string {
+export function settingsRouteFor(entryId: string): `/${string}` {
   const entry = ENTRIES_BY_ID.get(entryId);
   return entry ? settingsEntryPath(entry) : "/settings";
 }

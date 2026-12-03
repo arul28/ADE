@@ -38,7 +38,9 @@
  * resume as before. A resume of a session agy cannot read (gone, or never
  * saved) is -32603 "Failed to read session …; retry, or load it with
  * session/load" (1.5.19 too); `acpSession.ts` then tries `session/load`,
- * whose -32002 opens a new session with the earlier turns summarized. New:
+ * whose -32002 or -32603, or agy exiting during it, opens a new session
+ * (on a fresh process after an exit) with the earlier turns summarized; the
+ * last two only because this dialect sets `loadFailureOpensNewSession`. New:
  * `agy conversations compact` dedupes idle conversations' repeated turn
  * metadata and keeps the originals in `conversations_precompact/`. The
  * session log reader reads only `steps` and `trajectory_metadata_blob`; a
@@ -90,8 +92,8 @@
  *     to a result streams in that turn. Work after a turn (a daemon task
  *     waking the agent) comes over ACP as it happens (1.5.10). A subagent's
  *     own steps never reach ACP, only its tool calls that need approval, on
- *     the parent's session; subagent cards come from the logs
- *     (`antigravityChildWork.ts`).
+ *     the parent's session; subagent cards and their transcripts come from
+ *     the logs (`antigravityChildWork.ts`, `antigravitySubagentTranscript.ts`).
  */
 
 import {
@@ -120,6 +122,7 @@ import { allocateAcpScratchDir } from "../acpScratchDirs";
 import { watchAntigravityTurnOutcome } from "./antigravityTurnOutcome";
 import { normalizeAntigravitySessionUpdate } from "./antigravitySessionUpdates";
 import { createAntigravityBackgroundWork } from "./antigravityChildWork";
+import { antigravityStoredSubagentTranscript } from "./antigravitySubagentTranscript";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../../../ai/antigravityAuth";
 import type { AntigravityAuthMethod } from "../../../../../shared/types/config";
 
@@ -313,8 +316,14 @@ const readAntigravityAccount: AcpAccountReader = ({ env, sessionMeta }) => {
 /**
  * `ask_question` arguments (verified 1.5.6): `{ questions: [{ question,
  * options: string[], is_multi_select }] }`. The agent marks its pick with a
- * "(Recommended) " prefix on the option.
+ * "(Recommended) " prefix on the option. Every question is kept, in the
+ * array's order: the answer is the next message, and a question left off the
+ * card would go unanswered with no sign it was asked. Only a runaway payload
+ * is cut, at `ASK_QUESTION_LIMIT`, far past any real ask. A multi-select's own
+ * answer ("Other") is the card's free text on the same step.
  */
+const ASK_QUESTION_LIMIT = 50;
+
 function antigravityAskQuestions(toolName: string, args: unknown): AcpAsyncQuestion[] | null {
   if (toolName !== "ask_question" || !args || typeof args !== "object") return null;
   const raw = (args as Record<string, unknown>).questions;
@@ -334,7 +343,7 @@ function antigravityAskQuestions(toolName: string, args: unknown): AcpAsyncQuest
     });
     return [{ question: question.slice(0, 2_000), options: options.slice(0, 20), multiSelect: record.is_multi_select === true }];
   });
-  return questions.length ? questions.slice(0, 8) : null;
+  return questions.length ? questions.slice(0, ASK_QUESTION_LIMIT) : null;
 }
 
 export const antigravityDialect = defineAcpDialect({
@@ -374,10 +383,15 @@ export const antigravityDialect = defineAcpDialect({
   // A PDF sent as a resource (link or blob) never reaches the model; its
   // `read_file` reads one from a path (verified with a PDF, 1.5.6).
   readsBinaryAttachments: true,
+  // A session agy cannot read fails every `session/load` with -32603, and one
+  // that takes agy down does so on every try: either opens a new session.
+  loadFailureOpensNewSession: true,
   // `ask_question` ends the turn; the answer is the next message.
   asyncQuestions: antigravityAskQuestions,
   // Subagent cards, read from agy's session logs (antigravityChildWork.ts).
   backgroundWork: createAntigravityBackgroundWork,
+  // A child's thinking, replies and tools, from its own log (antigravitySubagentTranscript.ts).
+  storedSubagentTranscript: antigravityStoredSubagentTranscript,
   // A message typed during a turn steers it: agy's 1.5.0 release added
   // "steering a running turn by sending another prompt" to `agy acp`, and
   // 1.5.20 refuses that second prompt only while the running one waits on
@@ -385,8 +399,9 @@ export const antigravityDialect = defineAcpDialect({
   // answer; answer it or send session/cancel, then send this prompt
   // again"). It advertises nothing for it at `initialize`, so it is always
   // offered; a refusal stages the message for after the turn and stops the
-  // tries for the session (`AcpSession.sendMidTurn`). Not yet checked in a
-  // signed-in live turn.
+  // tries for the session (`AcpSession.sendMidTurn`). Checked live on
+  // 1.5.20: the steer takes the turn over, so the running prompt answers
+  // `end_turn` at once and the steer's answer ends the turn (`followSteers`).
   midTurnMessage: {
     style: "prompt",
     advertised: () => true,

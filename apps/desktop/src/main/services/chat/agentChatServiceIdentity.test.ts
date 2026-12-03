@@ -1568,7 +1568,7 @@ describe("createAgentChatService", () => {
      * is unknown until after the first send, so only the teardown can know the
      * tail is owed.
      */
-    it("sends the conversation tail on the first CTO send after an OpenCode model switch", async () => {
+    it("keeps the CTO's OpenCode session across a model switch, with no tail re-sent", async () => {
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
       const events: AgentChatEventEnvelope[] = [];
       const { service } = createService({
@@ -1602,11 +1602,11 @@ describe("createAgentChatService", () => {
       await service.updateSession({ sessionId: session.id, modelId: "opencode/anthropic/claude-sonnet-5" });
       const afterSwitch = await turn("Which code word did I give you?");
 
-      expect(afterSwitch.text).toContain("Recent Conversation Tail");
-      expect(afterSwitch.text).toContain("KIWI-7");
-      // Delivered once: the new thread holds it from here on.
-      const next = await turn("Thanks.");
-      expect(next.text).not.toContain("Recent Conversation Tail");
+      // The same session goes on under the new model; it already holds the
+      // conversation, so nothing of it is sent again.
+      expect(afterSwitch.sessionID).toBe(settled.sessionID);
+      expect(afterSwitch.text).not.toContain("Recent Conversation Tail");
+      expect(afterSwitch.text).not.toContain("KIWI-7");
 
       service.forceDisposeAll();
       db.close();

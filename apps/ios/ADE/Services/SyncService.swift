@@ -11694,11 +11694,15 @@ final class SyncService: ObservableObject {
   /// the host-issued device credential for direct routes. The person chose to
   /// sign out, so the local copy is reset even when none of the account's
   /// computers is saved any more: rows it synced earlier may still be there.
-  func removeAccountOwnedPairings(ownerId: String) {
-    let owner = ownerId.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !owner.isEmpty else { return }
-
-    removeAccountOwnedPairings(matching: { $0 == owner }, resetWhenNoneOwned: true)
+  /// The person signed out of this phone: every saved computer leaves,
+  /// however it was paired (account, code, link or SSH), with everything it
+  /// synced, so a signed-out phone can reach none of them. A session that
+  /// only expired never comes here.
+  func removeAllPairingsForSignOut() {
+    removeAccountOwnedPairings(matching: { _ in true }, resetWhenNoneOwned: true, includeDirect: true)
+    // Also a secret no saved profile names (a direct pairing whose first hello
+    // failed): signing out leaves no connection secret behind.
+    _ = keychain.clearAllConnectionTokens()
   }
 
   /// Reconcile saved account-adopted pairings with the current account.
@@ -11786,11 +11790,12 @@ final class SyncService: ObservableObject {
 
   private func removeAccountOwnedPairings(
     matching shouldRemove: (String) -> Bool,
-    resetWhenNoneOwned: Bool = false
+    resetWhenNoneOwned: Bool = false,
+    includeDirect: Bool = false
   ) {
     let profiles = loadSavedProfilesRaw()
     let owned = profiles.filter { _, profile in
-      guard let owner = profile.accountOwnerId else { return false }
+      guard let owner = profile.accountOwnerId else { return includeDirect }
       return shouldRemove(owner)
     }
     guard !owned.isEmpty else {
@@ -11802,7 +11807,8 @@ final class SyncService: ObservableObject {
     forgetAccountAutoPairAttempts()
 
     let active = activeHostProfile ?? loadProfile()
-    let activeIsOwned = active?.accountOwnerId.map(shouldRemove) == true
+    let activeIsOwned = active != nil
+      && (active?.accountOwnerId.map(shouldRemove) ?? includeDirect)
     if activeIsOwned {
       disconnect(clearCredentials: true)
       remoteProjectCatalog = []
@@ -16345,6 +16351,9 @@ final class SyncService: ObservableObject {
     autoNamedBranch: Bool = false,
     startPoint: String? = nil,
     linearIssue: LaneLinearIssue? = nil,
+    // Values for the branch pattern's custom variables (`{version}` →
+    // `v1.6.0`), used when no branchName is sent. Older hosts ignore them.
+    branchVars: [String: String]? = nil,
     targetProjectId: String? = nil,
     targetProjectRootPath: String? = nil,
     // A path with no setup step of its own (a chat in a new lane) asks the
@@ -16377,10 +16386,23 @@ final class SyncService: ObservableObject {
     if let startPoint, !startPoint.isEmpty {
       args["startPoint"] = startPoint
     }
+    if let branchVars, !branchVars.isEmpty, args["branchName"] == nil {
+      args["branchVars"] = branchVars
+    }
     if let linearIssue {
       args["linearIssue"] = try jsonObject(from: linearIssue)
       if args["branchName"] == nil, let branchName = linearIssue.branchName, !branchName.isEmpty {
-        args["branchName"] = branchName
+        // A pattern with custom variables is the project's naming rule and
+        // wins over Linear's branch name, as on the desktop: the host renders
+        // it. Unknown defaults (offline, an older host) keep Linear's name.
+        let defaults = try? await loadNewLaneDefaults(
+          targetProjectId: targetProjectId,
+          targetProjectRootPath: targetProjectRootPath,
+          disconnectOnTimeout: false
+        )
+        if !laneBranchPatternHasCustomVars(defaults?.defaults.branchPattern) {
+          args["branchName"] = branchName
+        }
       }
     }
     return try await sendDecodableCommand(

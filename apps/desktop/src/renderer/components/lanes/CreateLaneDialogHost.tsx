@@ -4,6 +4,7 @@ import { selectActiveProjectRoot, selectActiveProjectStateKey, useAppStore, useA
 import { useLaneMachineChoice } from "./useLaneMachineChoice";
 import { ADE_CLOUD_MACHINE_ID } from "./useAdeCloudLaneTarget";
 import type { CreateLaneAdeCloud } from "./CreateLaneDialog";
+import { useCreateLaneBranchVars } from "./useCreateLaneBranchVars";
 import { cloudLaneStartBlock } from "../../../shared/cloudLaneLaunch";
 import type { CloudTierId } from "../../../shared/cloudTiers";
 import { adeCloudLaunchProblem, adeCloudStartBranchReady, startAdeCloudLaunch } from "../chat/launch/adeCloudLaunch";
@@ -15,7 +16,7 @@ import { startSourceBranch } from "./laneStartOptions";
 import { loadLaneStartMenuData } from "./useLaneStartMenuData";
 import { getNewLaneDefaultsCached, saveNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
 import { linearIssueLaneName, resolveLinearIssueBranchName } from "../../../shared/linearIssueBranch";
-import { branchNameProblem, renderLaneBranchName, renderLaneBranchPrefix } from "../../../shared/laneBranchName";
+import { branchNameProblem } from "../../../shared/laneBranchName";
 import { dismissToast, READABLE_TOAST_DURATION_MS, showToast } from "../app/toast/toastStore";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
 import {
@@ -68,11 +69,30 @@ export type NewLaneDraftConfig = ChatLaunchLaneConfig & {
   name: string;
 };
 
+/** The lane name a recipe gives, trimmed: "" when it has none (only a start was picked). */
+export function laneRecipeName(config: NewLaneDraftConfig | null | undefined): string {
+  return config?.name.trim() ?? "";
+}
+
+/**
+ * A recipe that holds only a start, picked from the composer's start menu:
+ * no name, no branch, template or issue. Once that start is the project's
+ * default, the recipe adds nothing.
+ */
+export function isStartOnlyLaneRecipe(config: NewLaneDraftConfig | null | undefined): boolean {
+  if (!config || laneRecipeName(config)) return false;
+  return Object.keys(config).every((key) => key === "name" || key === "mode" || key === "start");
+}
+
 export type CreateLanePrefill = {
   /** Pre-fill the lane name (e.g. dialog-bus `props.name`). */
   name?: string;
   /** Pre-connect a Linear issue. */
   linearIssue?: LaneLinearIssue | null;
+  /** Start the form on this start instead of the project's default (the composer's per-draft pick). */
+  start?: LaneStart | null;
+  /** Pre-fill typed custom branch variables when reopening "More options…" on a draft recipe. */
+  branchVars?: Record<string, string> | null;
 };
 
 /* ---------------------------------------------------------------------------
@@ -381,6 +401,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   open,
   onOpenChange,
   behavior,
+  configurePin = null,
   prefill,
   onCreateStarted,
   onConfigured,
@@ -388,10 +409,14 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   onOpenLinearSettings,
   adeCloudTierId = null,
   onChooseAdeCloudTier,
+  defaultModelId = null,
+  defaultProvider = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   behavior: CreateLaneBehavior;
+  /** "configure-for-chat" only: the draft's selected machine pin, when different from the tab's. */
+  configurePin?: OpenProjectBinding | null;
   prefill?: CreateLanePrefill | null;
   /**
    * Called when a create starts. The handler it returns is called once the
@@ -411,6 +436,9 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   adeCloudTierId?: CloudTierId | null;
   /** Changes the draft's size (`adeCloudTierId`). */
   onChooseAdeCloudTier?: (tier: CloudTierId) => void;
+  /** The chat's model and provider, so "Auto-fill" tries that family first. */
+  defaultModelId?: string | null;
+  defaultProvider?: string | null;
 }) {
   // Configuring a draft creates nothing and owns no machine.
   const configureForChat = behavior === "configure-for-chat";
@@ -481,8 +509,17 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     repoOriginUrl,
   } = useLaneMachineChoice(open);
   // The tab's own copy is picked: the form already reads it (`readerPin`).
-  const selectedIsTab = machines.some((machine) => machine.id === selectedMachineId && machine.isBound);
-  const formPinKey = selectedIsTab ? null : targetPinKey;
+  // In "configure-for-chat" mode, `configurePin` (the draft's selected machine)
+  // overrides the tab's copy so branch lists, defaults, and checks read from
+  // the machine the draft will actually run on.
+  const effectivePin = configureForChat && configurePin ? configurePin : targetPin;
+  const effectivePinKey = effectivePin?.key ?? null;
+  const effectivePinRef = useRef(effectivePin);
+  effectivePinRef.current = effectivePin;
+  const selectedIsTab = configureForChat && configurePin
+    ? configurePin.key === readerPin?.key
+    : machines.some((machine) => machine.id === selectedMachineId && machine.isBound);
+  const formPinKey = selectedIsTab ? null : effectivePinKey;
 
   const {
     selectedEmoji: createSelectedEmoji,
@@ -494,8 +531,8 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   } = useLaneEmojiSuggestion({
     name: createLaneName,
     enabled: open && !configureForChat,
-    pin: targetPin ?? readerPin,
-    pinKey: targetPinKey ?? readerPin?.key ?? null,
+    pin: effectivePin ?? readerPin,
+    pinKey: effectivePinKey ?? readerPin?.key ?? null,
   });
 
   /**
@@ -506,9 +543,9 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
    */
   const [pinnedLanes, setPinnedLanes] = useState<{ key: string; lanes: LaneSummary[] } | null>(null);
   useEffect(() => {
-    if (!open || !targetPin || selectedIsTab) return;
+    if (!open || !effectivePin || selectedIsTab) return;
     let cancelled = false;
-    const pin = targetPin;
+    const pin = effectivePin;
     void window.ade.lanes.list({ includeStatus: true }, pin)
       .then((next) => {
         if (!cancelled) setPinnedLanes({ key: pin.key, lanes: Array.isArray(next) ? next : [] });
@@ -517,15 +554,31 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     return () => {
       cancelled = true;
     };
-    // `targetPinKey` carries the pin's identity.
+    // `effectivePinKey` carries the pin's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, targetPinKey, selectedIsTab]);
+  }, [open, effectivePinKey, selectedIsTab]);
   const lanes = useMemo<LaneSummary[]>(() => {
-    if (!targetPin || selectedIsTab) return boundLanes;
-    if (pinnedLanes?.key === targetPin.key) return pinnedLanes.lanes;
+    if (!effectivePin || selectedIsTab) return boundLanes;
+    if (pinnedLanes?.key === effectivePin.key) return pinnedLanes.lanes;
     return selectedTarget?.lanes ?? [];
-  }, [boundLanes, pinnedLanes, selectedIsTab, selectedTarget, targetPin]);
+  }, [boundLanes, effectivePin, pinnedLanes, selectedIsTab, selectedTarget]);
   const primaryLane = useMemo(() => lanes.find((l) => l.laneType === "primary") ?? null, [lanes]);
+
+  const getBranchVarsPin = useCallback(() => effectivePinRef.current ?? readerPinRef.current, []);
+  const {
+    followedBranchName,
+    patternNamesBranch,
+    branchNaming,
+    branchVarsForDialog,
+    reset: resetBranchVars,
+  } = useCreateLaneBranchVars({
+    newLaneDefaults,
+    laneName: createLaneName,
+    linearIssue: createSelectedLinearIssue,
+    getPin: getBranchVarsPin,
+    modelId: defaultModelId,
+    provider: defaultProvider,
+  });
 
   const resetCreateDialogState = useCallback(() => {
     createStartUserPickedRef.current = false;
@@ -543,25 +596,16 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     resetLaneEmoji();
     setCreateSelectedLinearIssue(null);
     createLinearIssueAutoNameRef.current = null;
+    resetBranchVars();
     setPickedMachineId("");
     setPinnedLanes(null);
-  }, [resetLaneEmoji, setPickedMachineId]);
+  }, [resetBranchVars, resetLaneEmoji, setPickedMachineId]);
 
   const handleSetCreateLaneName = useCallback((value: string) => {
     setCreateLaneName(value);
     laneNameChangedEmoji();
   }, [laneNameChangedEmoji]);
 
-  // What the branch is called while it follows: an issue keeps its own branch
-  // name; otherwise the project's pattern, rendered on the lane's machine.
-  const followedBranchName = useMemo(() => {
-    if (createSelectedLinearIssue) return resolveLinearIssueBranchName(createSelectedLinearIssue);
-    const name = createLaneName.trim();
-    if (!name) return "";
-    const prefix = newLaneDefaults?.branchPrefix
-      ?? renderLaneBranchPrefix(newLaneDefaults?.defaults.branchPattern ?? "", newLaneDefaults?.branchUser ?? null);
-    return renderLaneBranchName(prefix, name);
-  }, [createLaneName, createSelectedLinearIssue, newLaneDefaults]);
   const createBranchName = editedBranchName ?? followedBranchName;
   const handleSetCreateBranchName = useCallback((value: string) => {
     // Cleared: follow the name again.
@@ -597,9 +641,13 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
    * fetches when it is created.
    */
   const machineDataKeyRef = useRef<string | null>(null);
-  const loadMachineData = useCallback((pin: OpenProjectBinding | null, primary: LaneSummary | null) => {
+  const loadMachineData = useCallback((
+    pin: OpenProjectBinding | null,
+    primary: LaneSummary | null,
+    options?: { preserveStart?: boolean },
+  ) => {
     machineDataKeyRef.current = `${pin?.key ?? "bound"}::${primary?.id ?? ""}`;
-    createStartUserPickedRef.current = false;
+    if (!options?.preserveStart) createStartUserPickedRef.current = false;
     setCreateImportBranch("");
     setCreateBranches([]);
     setCreateBranchPullRequests([]);
@@ -654,7 +702,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   // the lane is being created on (the account setting is shared, but the
   // machine answers with its own branch names).
   const handleMakeStartDefault = useCallback(() => {
-    const pin = targetPinRef.current ?? readerPinRef.current;
+    const pin = effectivePinRef.current ?? readerPinRef.current;
     if (!pin) {
       setCreateError("Connect a computer that has this project to save the default.");
       return;
@@ -667,7 +715,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     })
       .then(setNewLaneDefaults)
       .catch((error: unknown) => setCreateError(errorMessage(error, `${BRAND.NAME} couldn't save the default.`)));
-  }, [createStart, targetPinRef]);
+  }, [createStart]);
 
   const prepareCreateDialog = useCallback((prefillInput?: CreateLanePrefill | null) => {
     setCreateLaneName("");
@@ -680,16 +728,25 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     resetLaneEmoji();
     setCreateSelectedLinearIssue(null);
     createLinearIssueAutoNameRef.current = null;
+    resetBranchVars(prefillInput?.branchVars ?? null);
     setCreateError(null);
     setPickedMachineId("");
-    // Form data starts on the tab's machine; picking another machine reloads it
-    // from there (effect below).
-    loadMachineData(null, boundLanes.find((l) => l.laneType === "primary") ?? null);
+    // Form data starts on the draft's machine (when configuring a draft on
+    // another computer), else the tab's machine; picking another machine reloads
+    // it from there (effect below). Using `null` when `selectedIsTab` keeps the
+    // machine key (`"bound"`) identical to the reload effect below.
+    const initialPin = configureForChat && configurePin && !selectedIsTab ? configurePin : null;
+    const initialPrimary = initialPin
+      ? (pinnedLanes?.key === initialPin.key ? pinnedLanes.lanes.find((l) => l.laneType === "primary") ?? null : null)
+      : (boundLanes.find((l) => l.laneType === "primary") ?? null);
+    loadMachineData(initialPin, initialPrimary);
 
     // Apply caller prefill after resetting to defaults.
     if (prefillInput?.name) setCreateLaneName(prefillInput.name.trim());
     if (prefillInput?.linearIssue) handleSetCreateLinearIssue(prefillInput.linearIssue);
-  }, [boundLanes, handleSetCreateLinearIssue, loadMachineData, resetLaneEmoji, setPickedMachineId]);
+    // Counts as the person's pick, so the defaults read cannot replace it.
+    if (prefillInput?.start) handleSetCreateStart(prefillInput.start);
+  }, [boundLanes, configureForChat, configurePin, handleSetCreateLinearIssue, handleSetCreateStart, loadMachineData, pinnedLanes, resetBranchVars, resetLaneEmoji, selectedIsTab, setPickedMachineId]);
 
   // Prepare on open; reset on close. `open` is the single source of truth, so
   // any external trigger (deeplink, button, dialog bus, Work-tab pane) that sets
@@ -731,10 +788,12 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   const targetPrimaryId = primaryLane?.id ?? null;
   useEffect(() => {
     if (!open) return;
-    const key = `${formPinKey ?? "bound"}::${targetPrimaryId ?? ""}`;
+    const pinPart = formPinKey ?? "bound";
+    const key = `${pinPart}::${targetPrimaryId ?? ""}`;
     if (machineDataKeyRef.current === key) return;
-    loadMachineData(selectedIsTab ? null : targetPinRef.current, primaryLane);
-    // `primaryLane` is read through its id; `targetPinKey` carries the pin.
+    const samePin = machineDataKeyRef.current?.split("::")[0] === pinPart;
+    loadMachineData(selectedIsTab ? null : effectivePinRef.current, primaryLane, { preserveStart: samePin });
+    // `primaryLane` is read through its id; `formPinKey` carries the pin.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, formPinKey, targetPrimaryId]);
 
@@ -752,7 +811,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
    * checkout, or no copy online), or one that listed none, the branches are
    * the repository's on GitHub: the account's own GitHub read, no machine.
    */
-  const copyListsBranches = Boolean(targetPin ?? readerPin) && primaryLane != null
+  const copyListsBranches = Boolean(effectivePin ?? readerPin) && primaryLane != null
     && (createBranchesLoading || createBranches.length > 0);
   const githubBranchesWanted = open && adeCloudOnLane && !copyListsBranches;
   const githubBranchRepo = useMemo(() => githubRepoOfOrigin(repoOriginUrl), [repoOriginUrl]);
@@ -875,7 +934,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
       }
       setCreateError(null);
       const typedBranch = createMode === "new" ? editedBranchName?.trim() ?? "" : "";
-      if (typedBranch && !(await branchNameIsFree(typedBranch, targetPinRef.current))) return;
+      if (typedBranch && !(await branchNameIsFree(typedBranch, effectivePinRef.current))) return;
       onConfigured?.({
         mode: createMode,
         name: createLaneName.trim(),
@@ -883,7 +942,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
         branchRef: createMode === "existing"
           ? (adeCloudFixed ? cloudBranchRef(createImportBranch, formBranches) : createImportBranch)
           : "",
-        ...(typedBranch ? { branchName: typedBranch } : {}),
+        ...(createMode === "new" ? branchNaming(typedBranch) : {}),
         templateId: selectedTemplateId || null,
         color: createSelectedColor,
         linearIssue: createSelectedLinearIssue,
@@ -928,7 +987,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
           : {
             mode: "new" as const,
             start: createStart,
-            ...(typedBranch ? { branchName: typedBranch } : {}),
+            ...branchNaming(typedBranch),
             templateId: selectedTemplateId || null,
             color: createSelectedColor,
             linearIssue: createSelectedLinearIssue,
@@ -1009,10 +1068,10 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
             ...(createSelectedLinearIssue && issueBranchName
               ? {
                 linearIssue: { ...createSelectedLinearIssue, branchName: issueBranchName },
-                branchName: issueBranchName,
+                ...(patternNamesBranch ? {} : { branchName: issueBranchName }),
               }
               : {}),
-            ...(typedBranch ? { branchName: typedBranch } : {}),
+            ...branchNaming(typedBranch),
           },
         },
       color: createSelectedColor,
@@ -1053,6 +1112,8 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     tabStore,
     refreshLanes,
     validateLaneFormExtras,
+    patternNamesBranch,
+    branchNaming,
     selectedMachineId,
     machineTargets,
     adeCloudPicked,
@@ -1073,6 +1134,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
       submittingRef.current = false;
     }
   }, [submitCreate]);
+
 
   return (
     <CreateLaneDialog
@@ -1120,6 +1182,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
       onNavigateToTemplates={onNavigateToTemplates}
       selectedMachineId={selectedMachineId}
       adeCloud={adeCloudDialog}
+      branchVars={branchVarsForDialog}
     />
   );
 });

@@ -387,6 +387,12 @@ export type ChatLaunchLaneConfig = {
   branchRef?: string | null;
   /** new mode: the branch name the user typed; omitted = the project's branch pattern. */
   branchName?: string | null;
+  /**
+   * new mode, no `branchName`: values for the branch pattern's custom
+   * variables (`{version}` → `v1.6.0`). An auto-named lane's agent-filled
+   * values still come from its naming.
+   */
+  branchVars?: Record<string, string> | null;
   /** Lane template applied as this launch's environment; omitted = project default. */
   templateId?: string | null;
   /** Accent color applied once the lane row exists. */

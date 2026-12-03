@@ -55,6 +55,7 @@ import type { AgentChatEvent } from "../../../../shared/types";
 import type { Logger } from "../../logging/logger";
 import { getErrorMessage, settleWithin } from "../../shared/utils";
 import {
+  AcpConnectionClosedError,
   AcpRpcError,
   type AcpConnection,
 } from "./acpConnection";
@@ -68,6 +69,7 @@ import {
 } from "./acpHostTypes";
 import { createAcpEventTranslator, usageSampleToEvents, type AcpEventTranslator } from "./acpEventTranslator";
 import { createAcpTurnTelemetry, type AcpDoneTelemetry } from "./acpTurnTelemetry";
+import { createAcpMidTurnDelivery, type AcpMidTurnArgs, type AcpMidTurnResult } from "./acpMidTurn";
 import {
   createAcpPermissionBridge,
   type AcpPendingPermission,
@@ -304,23 +306,7 @@ export type AcpSession = {
   close(reason: string): Promise<void>;
 };
 
-export type AcpMidTurnArgs = {
-  /** The message as text: what an `ext`-style send carries. */
-  text: string;
-  /** The message as prompt blocks (attachments included): what a `prompt`-style send carries. */
-  blocks: AcpContentBlock[];
-  /** True when the message carries attachments an `ext`-style send cannot. */
-  hasAttachments: boolean;
-  onLateRefusal?: (reason: string) => void;
-  /**
-   * A `drain`-style message the agent never asked for before a Stop ended the
-   * turn. It reached no one: the caller re-stages it or reports it dropped.
-   * Never runs for a `prompt` or `ext` send, which the agent already received.
-   */
-  onDropped?: () => void;
-};
-
-export type AcpMidTurnResult = { delivered: true } | { delivered: false; reason: string };
+export type { AcpMidTurnArgs, AcpMidTurnResult } from "./acpMidTurn";
 
 export type AcpPromptArgs = {
   turnId: string;
@@ -394,7 +380,56 @@ export type OpenAcpSessionArgs = {
   settledUsageWaitMs?: number;
 };
 
+/** JSON-RPC "internal error": the agent failed the call itself. */
+const ACP_RPC_INTERNAL_ERROR = -32603;
+
+/**
+ * The agent's process exited while it rejoined the stored session: that
+ * session takes the agent down with it, so it is not tried again. Thrown only
+ * for a dialect with `loadFailureOpensNewSession`.
+ */
+class AcpRejoinCrashedError extends Error {
+  readonly mode: AcpSessionEntryMode;
+
+  constructor(mode: AcpSessionEntryMode, cause: unknown) {
+    super(`The agent exited during session/${mode}: ${getErrorMessage(cause)}`);
+    this.name = "AcpRejoinCrashedError";
+    this.mode = mode;
+  }
+}
+
+/**
+ * Open a session: rejoin the stored one when there is one, else a new one.
+ *
+ * A stored session the agent cannot give back opens a new session, which
+ * `entryPlan.mode === "new"` tells the caller (it then carries the earlier
+ * turns over and stores the new id): the agent has no such session (-32002).
+ * A dialect with `loadFailureOpensNewSession` also gives the id up when its
+ * `session/load` failed with an internal error (a session it cannot read) or
+ * its process exited during the rejoin. That last one leaves no process, so
+ * the new session opens on a fresh one, once: a failure there is the open's
+ * failure, and the dead id is never tried again. Every other dialect keeps
+ * the stored id and fails the open with the agent's error.
+ */
 export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSession> {
+  try {
+    return await openAcpSessionOnce(args, null);
+  } catch (error) {
+    if (!(error instanceof AcpRejoinCrashedError)) throw error;
+    args.logger?.warn("agent_chat.acp_rejoin_crashed_opening_new", {
+      provider: args.dialect.providerId,
+      mode: error.mode,
+      error: error.message,
+    });
+    // No stored id: this open can only be `session/new`, so it cannot land here again.
+    return openAcpSessionOnce(
+      { ...args, existingSessionId: null },
+      `agent exited during session/${error.mode}; opened a new session on a fresh process`,
+    );
+  }
+}
+
+async function openAcpSessionOnce(args: OpenAcpSessionArgs, freshReason: string | null): Promise<AcpSession> {
   const { dialect, callbacks } = args;
   const pool = args.pool ?? acpSessionPool;
 
@@ -423,35 +458,24 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
    * `prompt()` exits. `idle` otherwise, including after a failed prompt.
    */
   let turnPhase: "idle" | "preparing" | "prompting" | "answered" = "idle";
-  /** Set once the agent refused a mid-turn message on this session. */
-  let midTurnRefused = false;
-  const midTurnOffered = (): boolean => Boolean(
-    dialect.midTurnMessage
-    && !midTurnRefused
-    && dialect.midTurnMessage.advertised(connection.initializeResult ?? null),
-  );
-  /** Messages held for an agent that asks for them itself (`style: "drain"`), oldest first. */
-  let drainWaiting: Array<{
-    text: string;
-    blocks: AcpContentBlock[];
-    onLateRefusal?: (reason: string) => void;
-    onDropped?: () => void;
-  }> = [];
-  /** The turn ended with messages the agent never asked for: hand them back to be sent after it. */
-  const returnUndrained = (): void => {
-    const left = drainWaiting;
-    drainWaiting = [];
-    // A closing session takes its messages with it.
-    if (closed) return;
-    // A Stop ends the turn the message was meant for, but unlike a
-    // `prompt`-style send the agent never read it: the caller decides.
-    if (cancelRequested) {
-      for (const message of left) message.onDropped?.();
-      return;
-    }
-    for (const message of left) message.onLateRefusal?.(`The turn ended before ${dialect.displayName} took the message.`);
-  };
   const unsubscribers: Array<() => void> = [];
+  const midTurn = createAcpMidTurnDelivery({
+    dialect,
+    connection,
+    logger: args.logger ?? null,
+    sessionId: () => sessionId,
+    sendPrompt: (blocks) => connection.request<AcpPromptResponse>(
+      ACP_METHOD.sessionPrompt,
+      { sessionId, prompt: blocks },
+      { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
+    ),
+    turn: {
+      prompting: () => turnPhase === "prompting",
+      cancelRequested: () => cancelRequested,
+      closed: () => closed,
+    },
+  });
+  unsubscribers.push(() => midTurn.dispose());
 
   /** `session/cancel` in the dialect's style. Never throws. */
   const sendSessionCancel = async (): Promise<void> => {
@@ -638,31 +662,6 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     ),
   );
 
-  // An agent that pulls mid-turn messages asks at each safe point of its turn
-  // (Qwen's `craft/drainMidTurnQueue`, which it stops asking for after a
-  // -32601). It gets what waits, and an empty list outside a running turn.
-  const drain = dialect.midTurnMessage?.style === "drain" ? dialect.midTurnMessage : null;
-  if (drain) {
-    unsubscribers.push(
-      connection.onRequest(
-        drain.method,
-        async () => {
-          if (turnPhase !== "prompting" || cancelRequested || !drainWaiting.length) return drain.answer([]);
-          const taken = drainWaiting;
-          drainWaiting = [];
-          return drain.answer(taken.map(({ text, blocks }) => ({ text, blocks })));
-        },
-        {
-          matches: (params) => {
-            if (!params || typeof params !== "object" || Array.isArray(params)) return false;
-            const requestSessionId = (params as { sessionId?: unknown }).sessionId;
-            return typeof requestSessionId === "string" && requestSessionId === sessionId;
-          },
-        },
-      ),
-    );
-  }
-
   for (const [method, read] of Object.entries(dialect.extensionNotifications)) {
     unsubscribers.push(
       connection.onNotification(method, (params) => {
@@ -677,8 +676,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     );
   }
 
+  /** The agent's process exited (not a connection DAEX closed). */
+  let processExited = false;
   unsubscribers.push(
     connection.onExit((exit) => {
+      processExited = true;
       permissionBridge.rejectAll("the agent process exited");
       callbacks.onProcessExit?.({ code: exit.code, signal: exit.signal, stderrTail: exit.stderrTail });
     }),
@@ -690,6 +692,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     adeHasTranscript: args.adeHasTranscript ?? false,
     agentCapabilities,
   });
+  if (freshReason) entryPlan = { ...entryPlan, reason: freshReason };
 
   let initialConfigOptions: AcpSessionConfigOption[] = [];
   let initialModeId: string | null = null;
@@ -718,7 +721,10 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
 
   try {
     let mode = entryPlan.mode;
+    /** The last rejoin method tried on this process, when it fell back to `session/new`. */
+    let rejoinMode: AcpSessionEntryMode | null = null;
     while (mode !== "new") {
+      rejoinMode = mode;
       const storedId = args.existingSessionId as string;
       const behavior =
         mode === "resume"
@@ -737,10 +743,28 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         initialModeId = response.modes?.currentModeId ?? null;
         break;
       } catch (error) {
+        // The process died on the stored session (a crash, the transport
+        // broke with it, or it answered with an error and then exited). For a
+        // dialect that opts in, rejoining again would crash again: give up
+        // the id and open a new session on a fresh process. Asked before the
+        // unreadable-load check, which needs a live process to fall back on.
+        // Others keep the id and fail the open.
+        if (dialect.loadFailureOpensNewSession === true && (processExited || !connection.isAlive())) {
+          throw new AcpRejoinCrashedError(mode, error);
+        }
         // The agent has no such session: it never persisted one that did not
         // finish a turn, or its store was cleared. There is nothing left to
         // rejoin, so open a new session rather than leave the chat unopenable.
-        if (isAcpRejoinSessionMissing(error)) {
+        // For a dialect that opts in, a load that failed inside the agent
+        // (-32603) is the last rejoin method and reads the same: a session it
+        // cannot read gives the same answer every time, and keeping its id
+        // would fail every send.
+        const loadUnreadable = dialect.loadFailureOpensNewSession === true
+          && mode === "load"
+          && error instanceof AcpRpcError
+          && error.code === ACP_RPC_INTERNAL_ERROR
+          && connection.isAlive();
+        if (isAcpRejoinSessionMissing(error) || loadUnreadable) {
           args.logger?.warn("agent_chat.acp_rejoin_session_missing", {
             provider: dialect.providerId,
             mode,
@@ -775,7 +799,21 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         suppressUpdates = false;
       }
     }
-    if (mode === "new") await openNewSession();
+    if (mode === "new") {
+      try {
+        await openNewSession();
+      } catch (error) {
+        // A rejoin that fell back to `session/new` on the same process, and
+        // the process died under it (agy answered the load with -32603 and
+        // then exited): open once on a fresh process, as a crash during the
+        // rejoin does. The fresh open has no stored id, so it cannot come back.
+        const processGone = processExited || !connection.isAlive() || error instanceof AcpConnectionClosedError;
+        if (dialect.loadFailureOpensNewSession === true && rejoinMode && processGone) {
+          throw new AcpRejoinCrashedError(rejoinMode, error);
+        }
+        throw error;
+      }
+    }
   } catch (error) {
     for (const unsubscribe of unsubscribers) unsubscribe();
     permissionBridge.rejectAll("the session could not be opened");
@@ -835,75 +873,10 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     },
 
     get midTurnAvailable() {
-      return midTurnOffered() && turnPhase === "prompting" && !cancelRequested;
+      return midTurn.available;
     },
 
-    sendMidTurn: async ({ text, blocks, hasAttachments, onLateRefusal, onDropped }) => {
-      const midTurn = dialect.midTurnMessage;
-      if (!midTurn || !midTurnOffered()) {
-        return { delivered: false, reason: `${dialect.displayName} does not take a message into the running turn.` };
-      }
-      // Only while the turn's prompt is out: once the agent has answered, a
-      // second prompt would start a turn DAEX is not following.
-      if (turnPhase !== "prompting" || cancelRequested) {
-        return { delivered: false, reason: "The turn is ending." };
-      }
-      if (midTurn.style === "drain") {
-        // Held until the agent asks; one it never asks for goes back at the turn's end.
-        drainWaiting.push({
-          text,
-          blocks,
-          ...(onLateRefusal ? { onLateRefusal } : {}),
-          ...(onDropped ? { onDropped } : {}),
-        });
-        if (midTurn.sendNowMethod) {
-          // Ask it to come for the message now. Best-effort: on a refusal the
-          // message still waits for the next safe point.
-          void connection.request(midTurn.sendNowMethod, { sessionId }, { timeoutMs: 10_000 }).catch((error: unknown) => {
-            args.logger?.warn("agent_chat.acp_mid_turn_send_now_failed", {
-              provider: dialect.providerId,
-              method: midTurn.sendNowMethod,
-              error: getErrorMessage(error),
-            });
-          });
-        }
-        return { delivered: true };
-      }
-      if (midTurn.style === "ext") {
-        if (hasAttachments) return { delivered: false, reason: "Attachments can't join the running turn." };
-        try {
-          await connection.request(midTurn.method, midTurn.params({ sessionId, text }), { timeoutMs: 10_000 });
-          return { delivered: true };
-        } catch (error) {
-          if (error instanceof AcpRpcError && error.isMethodNotFound) midTurnRefused = true;
-          args.logger?.warn("agent_chat.acp_mid_turn_refused", {
-            provider: dialect.providerId,
-            method: midTurn.method,
-            error: getErrorMessage(error),
-          });
-          return { delivered: false, reason: getErrorMessage(error) };
-        }
-      }
-      // A concurrent `session/prompt`: the agent folds it into the running
-      // turn, and its answer comes when that turn ends. Not awaited; written
-      // now, so a refusal the agent sends later is the only failure left.
-      void connection.request<AcpPromptResponse>(
-        ACP_METHOD.sessionPrompt,
-        { sessionId, prompt: blocks },
-        { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-      ).catch((error: unknown) => {
-        // A Stop ends the turn the message joined; nothing to restage.
-        if (cancelRequested) return;
-        if (error instanceof AcpRpcError) midTurnRefused = true;
-        args.logger?.warn("agent_chat.acp_mid_turn_refused", {
-          provider: dialect.providerId,
-          method: ACP_METHOD.sessionPrompt,
-          error: getErrorMessage(error),
-        });
-        onLateRefusal?.(getErrorMessage(error));
-      });
-      return { delivered: true };
-    },
+    sendMidTurn: (message) => midTurn.send(message),
 
     prompt: async ({ turnId, blocks, isInterrupted }) => {
       // DAEX's `/compact` under the agent's own name (`dialect.compactCommand`).
@@ -912,6 +885,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         blocks = [{ ...lead, text: lead.text.trim().replace(/^\/compact/i, `/${compactCommand}`) }, ...blocks.slice(1)];
       }
       cancelRequested = false;
+      midTurn.beginTurn();
       translator.beginTurn(turnId);
       telemetry.beginTurn(turnId);
       try {
@@ -940,11 +914,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
           if (cancelRequested) {
             interrupted = true;
           } else {
-            response = await connection.request<AcpPromptResponse>(
+            response = await midTurn.followSteers(await connection.request<AcpPromptResponse>(
               ACP_METHOD.sessionPrompt,
               { sessionId, prompt: blocks },
               { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-            );
+            ));
             turnPhase = "answered";
             // The verdict, taken once, the moment the agent answered. Client-side
             // accounting: an agent can report `end_turn` for a turn ADE cancelled,
@@ -977,11 +951,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
           try {
             permissionBridge.setTurnId(turnId);
             turnPhase = "prompting";
-            const resumed = await connection.request<AcpPromptResponse>(
+            const resumed = await midTurn.followSteers(await connection.request<AcpPromptResponse>(
               ACP_METHOD.sessionPrompt,
               { sessionId, prompt: [textPromptBlock(failure.resumeWith)] },
               { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
-            );
+            ));
             turnPhase = "answered";
             interrupted = cancelRequested || resumed?.stopReason === "cancelled" || isInterrupted?.() === true;
             // The resumed prompt's tokens belong to the same turn.
@@ -1029,7 +1003,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         // On every exit, a failed prompt included: nothing that arrives
         // between turns may carry this turn's id.
         if (turnPhase === "answered" || turnPhase === "preparing") turnPhase = "idle";
-        returnUndrained();
+        midTurn.endTurn();
         translator.endTurn();
         telemetry.endTurn();
       }
@@ -1085,7 +1059,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     close: async (reason: string) => {
       if (closed) return;
       closed = true;
-      drainWaiting = [];
+      midTurn.close();
       permissionBridge.cancelAll(reason);
       const closeBehavior = hasAcpSessionCapability(agentCapabilities, "close")
         ? behaviorOf(dialect.closeSession)

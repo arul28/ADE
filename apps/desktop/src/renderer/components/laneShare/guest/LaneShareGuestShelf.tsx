@@ -2,6 +2,7 @@ import React from "react";
 import { CaretDown, CaretRight } from "@phosphor-icons/react";
 import type { LaneShareReceivedEntry } from "../../../../shared/types/laneShare";
 import { cn } from "../../ui/cn";
+import { useActiveRepositoryTab } from "../../../state/repositoryScope";
 import type { LaneShareGuestSession } from "./laneShareGuestConnection";
 import {
   activeLaneShares,
@@ -26,13 +27,22 @@ import { laneShareConnectionLabel, laneShareGuestSessionIcon } from "./LaneShare
 
 const EMPTY_SESSIONS: LaneShareGuestSession[] = [];
 
-/** The accepted shares, read once for the sidebar. */
+/**
+ * The accepted shares of this project tab's repository, read once for the
+ * sidebar. A share of another repository is not this project's lane: it opens
+ * in its own tab (`LaneShareTabs`), or in the tab of its repository.
+ */
 export function useLaneShareGuestShelfShares(): LaneShareReceivedEntry[] {
   const received = useLaneShareGuestStore((state) => state.received);
+  const tab = useActiveRepositoryTab();
+  const repoKeys = tab?.kind === "account" ? tab.repoKeys : null;
   React.useEffect(() => {
     void loadLaneShareReceived();
   }, []);
-  return React.useMemo(() => activeLaneShares(received), [received]);
+  return React.useMemo(
+    () => (repoKeys ? activeLaneShares(received).filter((entry) => entry.repoKey != null && repoKeys.includes(entry.repoKey)) : []),
+    [received, repoKeys],
+  );
 }
 
 /**

@@ -10,6 +10,13 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
+import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../shared/composioConnections";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
@@ -61,7 +68,6 @@ import type {
 } from "../shared/types/machineStats";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { HostReachabilityReport } from "../shared/connectionDiagnosis";
-import type { NewLaneDefaults } from "../shared/laneStart";
 import { resolveAppVersionFromArgv, resolveUpdateTrackFromArgv, type UpdateTrack } from "../shared/updateTrack";
 import type {
   ProjectMoveAttention,
@@ -348,6 +354,7 @@ import type {
   ProviderInstanceSetSettingsArgs,
   ProviderInstanceSettings,
   BuiltInBrowserRemoteInputEvent,
+  BuiltInBrowserRemoteViewport,
   BuiltInBrowserRemoteTabFrame,
   FailedFrontSummary,
 } from "../shared/types";
@@ -818,6 +825,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -1076,7 +1084,10 @@ import type {
   LaneTemplate,
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
+  NewLaneDefaultsPatch,
   NewLaneDefaultsSnapshot,
+  ResolveLaneBranchVarsArgs,
+  ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
   SaveLaneTemplateArgs,
   GetLaneDependencyStatusArgs,
@@ -8869,7 +8880,7 @@ const adeBridge = {
         ipcRenderer.invoke(IPC.lanesGetNewLaneDefaults),
       ),
     setNewLaneDefaults: async (
-      args: { defaults: Partial<NewLaneDefaults> },
+      args: { defaults: NewLaneDefaultsPatch },
       pin?: OpenProjectBinding | null,
     ): Promise<NewLaneDefaultsSnapshot> =>
       callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setNewLaneDefaults", { args }, () =>
@@ -9769,6 +9780,18 @@ const adeBridge = {
             { args },
             () => ipcRenderer.invoke(IPC.agentChatGenerateAutoLaneIdentity, args),
           ),
+    /**
+     * Fill the branch pattern's custom variables (`{version}`) with AI on the
+     * lane's machine: "Auto-fill" in the New lane dialog. Never throws for
+     * a missing model; the result's `error` says so.
+     */
+    resolveBranchVars: async (
+      args: ResolveLaneBranchVarsArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<ResolveLaneBranchVarsResult> =>
+      callPinnedOrBoundRuntimeActionOr<ResolveLaneBranchVarsResult>(pin, "chat", "resolveBranchVars", { args }, () =>
+        ipcRenderer.invoke(IPC.agentChatResolveBranchVars, args),
+      ),
     parallelLaunchState: {
       get: async (
         args: AgentChatParallelLaunchStateArgs,
@@ -11065,17 +11088,15 @@ const adeBridge = {
       return ipcRenderer.invoke(IPC.agentChatGetEventHistory, args);
     },
     getEventHistoryPage: async (
-      args: {
-        sessionId: string;
-        beforeOffset: number;
-        maxBytes?: number;
-      },
+      args: AgentChatEventHistoryPageArgs,
       pin?: OpenProjectBinding | null,
     ): Promise<AgentChatEventHistoryPage> => {
       const historyPageArgs = {
         sessionId: args.sessionId,
         beforeOffset: args.beforeOffset,
         ...(args.maxBytes != null ? { maxBytes: args.maxBytes } : {}),
+        ...(args.aroundSequence != null ? { aroundSequence: args.aroundSequence } : {}),
+        ...(args.afterOffset != null ? { afterOffset: args.afterOffset } : {}),
       };
       if (pin) {
         return callPinnedRuntimeAction<AgentChatEventHistoryPage>(pin, "chat", "getChatEventHistoryPage", {
@@ -11102,7 +11123,7 @@ const adeBridge = {
           unavailable: true,
         };
       }
-      return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, args);
+      return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, historyPageArgs);
     },
     /**
      * The chat's goal, every provider with goals: one runtime action per
@@ -15058,6 +15079,8 @@ const adeBridge = {
     },
     removeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
       ipcRenderer.invoke(IPC.accountRemoveMachine, { machineKey }),
+    wipeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
+      ipcRenderer.invoke(IPC.accountWipeMachine, { machineKey }),
     // Account calls: one account-wide answer, so no pin.
     forgetMachine: (machineKey: string): Promise<AdeAccountMachineForgetResult> =>
       ipcRenderer.invoke(IPC.accountForgetMachine, { machineKey }),
@@ -15300,6 +15323,37 @@ const adeBridge = {
         { args },
         async () => ({ missing: [] }),
       ),
+  },
+  macApps: {
+    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
+      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+  },
+  composioApps: {
+    catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
+    list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
+    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
+      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    update: (args: {
+      connectionId: string;
+      label?: string;
+      where?: ComposioWhereScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      allowedActions?: string[];
+    }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),
+    disconnect: (connectionId: string) => ipcRenderer.invoke(IPC.composioAppsDisconnect, { connectionId }),
+    getChatPolicy: (chatSessionId: string) => ipcRenderer.invoke(IPC.composioAppsGetChatPolicy, { chatSessionId }),
+    setChatPolicy: (args: {
+      chatSessionId: string;
+      disabledConnections?: string[];
+      disabledToolkits?: string[];
+      tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
+    }) => ipcRenderer.invoke(IPC.composioAppsSetChatPolicy, args),
+    listApprovals: (args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) =>
+      ipcRenderer.invoke(IPC.composioAppsListApprovals, args ?? {}),
+    resolveApproval: (requestId: string, decision: ComposioApprovalDecision) =>
+      ipcRenderer.invoke(IPC.composioAppsResolveApproval, { requestId, decision }),
   },
   prs: {
     createFromLane: async (args: CreatePrFromLaneArgs, pin?: OpenProjectBinding | null): Promise<PrSummary> =>
@@ -16002,7 +16056,7 @@ const adeBridge = {
      * and the frames stop. Null when that machine has no such tab.
      */
     readBrowserTabFrame: async (
-      args: { tabId: string; maxWidth?: number | null },
+      args: { tabId: string; maxWidth?: number | null; viewport?: BuiltInBrowserRemoteViewport | null },
       pin?: OpenProjectBinding | null,
     ): Promise<BuiltInBrowserRemoteTabFrame | null> => {
       const runtime = await callPinnedOrBoundRuntimeActionIfBound<BuiltInBrowserRemoteTabFrame | null>(pin,
@@ -16012,7 +16066,7 @@ const adeBridge = {
       );
       return runtime.handled ? runtime.result : null;
     },
-    /** A person's click, scroll or typing into that tab (Take control). */
+    /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
     sendBrowserTabInput: async (
       args: { tabId: string; event: BuiltInBrowserRemoteInputEvent },
       pin?: OpenProjectBinding | null,

@@ -4,7 +4,9 @@ import { ADE_SESSION_STATUS_PROTOCOL_GUIDANCE } from "../../../shared/adeCliGuid
 import { buildNativeSubagentRoutingGuidance } from "../ai/tools/systemPrompt";
 
 const TOTAL_BUDGET_BYTES = 3 * 1024;
-const CLI_HELP_BUDGET = 700;
+// Small enough that the subagent routing section stays whole with the packaged
+// help digest, with a little room to spare (about 3,050 of the 3,072 bytes).
+const CLI_HELP_BUDGET = 580;
 const RULES_BUDGET = 500;
 const CONTROL_BUDGET = 850;
 const CLOUD_BUDGET = 900;

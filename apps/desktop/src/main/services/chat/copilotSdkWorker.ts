@@ -647,6 +647,15 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
     const session = requireSession(req.payload.chatId);
     return session.rpc.ui.ephemeralQuery({ question: req.payload.question });
   }
+  if (req.type === "import_conversation") {
+    const session = requireSession(req.payload.chatId);
+    await session.rpc.history.importConversation({
+      events: req.payload.messages.map((message, index) => message.role === "user"
+        ? { type: "user.message" as const, data: { content: message.text } }
+        : { type: "assistant.message" as const, data: { messageId: `daex-imported-${Date.now()}-${index}`, content: message.text } }),
+    });
+    return {};
+  }
   if (req.type === "rewind") {
     const session = requireSession(req.payload.chatId);
     if (req.payload.action === "list") return session.rpc.history.listRewindPoints();

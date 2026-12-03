@@ -17,8 +17,8 @@ export type ChatFindSourceSnapshot = {
   rows: readonly ChatTranscriptGroupedEnvelope[];
   /** Rows the list never draws (an earlier copy of a turn's answer). */
   excludedKeys: ReadonlySet<string>;
-  /** Older history is still being paged in, so counts may grow. */
-  hasOlderHistory: boolean;
+  /** Rows above or below the loaded ones are not in yet, so counts may grow. */
+  hasUnloadedHistory: boolean;
 };
 
 export type ChatFindSource = {
@@ -48,7 +48,7 @@ export function useChatFindIndex({
   const [matches, setMatches] = useState<ChatFindMatches>(EMPTY_CHAT_FIND_MATCHES);
   const matchesRef = useRef(matches);
   const [indexing, setIndexing] = useState(false);
-  const [hasOlderHistory, setHasOlderHistory] = useState(false);
+  const [hasUnloadedHistory, setHasUnloadedHistory] = useState(false);
   const indexRef = useRef<ChatFindIndex | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -128,7 +128,7 @@ export function useChatFindIndex({
     const index = indexRef.current;
     if (!index) return;
     const snapshot = source.get();
-    setHasOlderHistory(snapshot.hasOlderHistory);
+    setHasUnloadedHistory(snapshot.hasUnloadedHistory);
     if (!index.update(snapshot.rows, snapshot.excludedKeys)) return;
     // A streaming reply changes its row on every delta, and a fold parses the
     // whole reply. Its count shows at most every LIVE_RECOUNT_MS, so it folds at
@@ -171,7 +171,7 @@ export function useChatFindIndex({
     matches,
     matchesRef,
     /** Rows are still being folded or older history is still paging in: counts may grow. */
-    partial: indexing || hasOlderHistory,
+    partial: indexing || hasUnloadedHistory,
     /**
      * Read now, not from the last render's `partial`: rows are still being
      * folded for the first time, so a count of 0 is not final yet. A streaming

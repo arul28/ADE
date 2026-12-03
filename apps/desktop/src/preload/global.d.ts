@@ -65,7 +65,6 @@ import type {
   StopProcessGroupArgs,
   StopProcessGroupResult,
 } from "../shared/types/machineStats";
-import type { NewLaneDefaults } from "../shared/laneStart";
 import type { UpdateTrack } from "../shared/updateTrack";
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { MuseBinaryStatus } from "../shared/museBinary";
@@ -415,6 +414,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -989,6 +989,9 @@ import type {
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsSnapshot,
+  NewLaneDefaultsPatch,
+  ResolveLaneBranchVarsArgs,
+  ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
   SaveLaneTemplateArgs,
   GetLaneDependencyStatusArgs,
@@ -1179,6 +1182,9 @@ import type {
   BuiltInBrowserNetworkLogArgs,
   BuiltInBrowserNetworkLoggingResult,
   BuiltInBrowserNetworkLogResult,
+  BuiltInBrowserRemoteInputEvent,
+  BuiltInBrowserRemoteTabFrame,
+  BuiltInBrowserRemoteViewport,
   BuiltInBrowserSetDevToolsArgs,
   BuiltInBrowserSetEmulationArgs,
   BuiltInBrowserSetNetworkLoggingArgs,
@@ -2746,7 +2752,7 @@ declare global {
         ) => Promise<LaneTemplate | null>;
         getNewLaneDefaults: (pin: OpenProjectBinding) => Promise<NewLaneDefaultsSnapshot>;
         setNewLaneDefaults: (
-          args: { defaults: Partial<NewLaneDefaults> },
+          args: { defaults: NewLaneDefaultsPatch },
           pin: OpenProjectBinding,
         ) => Promise<NewLaneDefaultsSnapshot>;
         getDefaultTemplate: (pin: OpenProjectBinding) => Promise<string | null>;
@@ -2944,6 +2950,11 @@ declare global {
           args: AgentChatSuggestLaneNameArgs,
           pin: OpenProjectBinding,
         ) => Promise<AutoLaneIdentitySuggestion>;
+        /** Fill the branch pattern's custom variables with AI on the machine `pin` names. */
+        resolveBranchVars: (
+          args: ResolveLaneBranchVarsArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<ResolveLaneBranchVarsResult>;
         parallelLaunchState: {
           get: (
             args: AgentChatParallelLaunchStateArgs,
@@ -3428,11 +3439,7 @@ declare global {
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistorySnapshot>;
         getEventHistoryPage: (
-          args: {
-            sessionId: string;
-            beforeOffset: number;
-            maxBytes?: number;
-          },
+          args: AgentChatEventHistoryPageArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistoryPage>;
         /**
@@ -5315,6 +5322,7 @@ declare global {
         ) => () => void;
         /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
         /**
          * "Forget": hide a machine from the account's list on every device; it
          * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.
@@ -5642,6 +5650,47 @@ declare global {
          */
         chatStatus?: (args: { chatSessionId: string }, pin: OpenProjectBinding) => Promise<McpRegistryChatStatus>;
       };
+      /** All 7 "This Mac" native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). */
+      macApps?: {
+        listStatuses: () => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
+        getStatus: (id: import("../shared/types/macAppsIntegration").MacAppId) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+        setSettings: (
+          id: import("../shared/types/macAppsIntegration").MacAppId,
+          patch: Partial<import("../shared/types/macAppsIntegration").MacAppSettings>,
+        ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+      };
+      /** Account-wide Composio Platform app connections, Where scoping, and 3-tier approvals. */
+      composioApps?: {
+        catalog: (query?: string) => Promise<{ configured: boolean; items: import("../shared/composioConnections").ComposioCatalogEntry[] }>;
+        list: (sync?: boolean) => Promise<{ configured: boolean; connections: import("../shared/composioConnections").ComposioConnectionRecord[] }>;
+        connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => Promise<{
+          connection: import("../shared/composioConnections").ComposioConnectionRecord;
+          redirectUrl: string;
+        }>;
+        update: (args: {
+          connectionId: string;
+          label?: string;
+          where?: import("../shared/composioConnections").ComposioWhereScope;
+          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
+          allowedActions?: string[];
+        }) => Promise<{ connection: import("../shared/composioConnections").ComposioConnectionRecord }>;
+        disconnect: (connectionId: string) => Promise<{ ok: true; connectionId: string }>;
+        getChatPolicy: (chatSessionId: string) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;
+        setChatPolicy: (args: {
+          chatSessionId: string;
+          disabledConnections?: string[];
+          disabledToolkits?: string[];
+          tierOverrides?: Record<string, Partial<import("../shared/composioConnections").ComposioTierPolicy>>;
+        }) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;
+        listApprovals: (args?: {
+          chatSessionId?: string;
+          status?: import("../shared/composioConnections").ComposioApprovalStatus;
+        }) => Promise<{ approvals: import("../shared/composioConnections").ComposioApprovalRecord[] }>;
+        resolveApproval: (
+          requestId: string,
+          decision: import("../shared/composioConnections").ComposioApprovalDecision,
+        ) => Promise<{ approval: import("../shared/composioConnections").ComposioApprovalRecord }>;
+      };
       prs: {
         createFromLane: (args: CreatePrFromLaneArgs, pin: OpenProjectBinding) => Promise<PrSummary>;
         linkToLane: (args: LinkPrToLaneArgs, pin: OpenProjectBinding) => Promise<PrSummary>;
@@ -5876,14 +5925,22 @@ declare global {
           observationPath: string,
           pin: OpenProjectBinding,
         ) => Promise<WorkToolsObservationPreview | null>;
-        /** A browser tab's newest frame on the pinned machine; renews a short watch there. */
+        /**
+         * A browser tab's newest frame on the pinned machine; renews a short
+         * watch there. `viewport`: lay the page out at the viewer's size while
+         * it watches (an older machine ignores it).
+         */
         readBrowserTabFrame: (
-          args: { tabId: string; maxWidth?: number | null },
+          args: {
+            tabId: string;
+            maxWidth?: number | null;
+            viewport?: BuiltInBrowserRemoteViewport | null;
+          },
           pin?: OpenProjectBinding | null,
-        ) => Promise<import("../shared/types").BuiltInBrowserRemoteTabFrame | null>;
-        /** A person's click, scroll or typing into that tab (Take control). */
+        ) => Promise<BuiltInBrowserRemoteTabFrame | null>;
+        /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
         sendBrowserTabInput: (
-          args: { tabId: string; event: import("../shared/types").BuiltInBrowserRemoteInputEvent },
+          args: { tabId: string; event: BuiltInBrowserRemoteInputEvent },
           pin?: OpenProjectBinding | null,
         ) => Promise<{ ok: boolean }>;
         /** Dev servers on the lane's machine, for the Browser on any machine. */

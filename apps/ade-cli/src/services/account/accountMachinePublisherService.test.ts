@@ -2142,15 +2142,17 @@ describe("account machine registration publisher", () => {
     service.dispose();
   });
 
-  it("stops publishing after a revoked machine response instead of retrying", async () => {
+  it("stops publishing after a revoked machine response instead of retrying, and hands a wipe over once", async () => {
     const fetchImpl = vi.fn(async (
       _input: string | URL | Request,
       _init?: RequestInit,
     ) => new Response(
-      JSON.stringify({ code: "machine_revoked", revokedAt: "2026-07-05T11:00:00.000Z" }),
+      // "Sign out and wipe" from another computer rides the same refusal.
+      JSON.stringify({ code: "machine_revoked", revokedAt: "2026-07-05T11:00:00.000Z", wipe: { nonce: "wipe-nonce", requestedAt: 5 } }),
       { status: 403, headers: { "content-type": "application/json" } },
     ));
     const warn = vi.fn();
+    const onWipeRequested = vi.fn();
     const service = createAccountMachinePublisherService({
       getAccessToken: async () => "account-secret-token",
       getSnapshot: async () => routeSnapshot(),
@@ -2158,6 +2160,7 @@ describe("account machine registration publisher", () => {
       directoryBaseUrl: () => "https://directory.example",
       fetchImpl,
       logger: { warn },
+      onWipeRequested,
     });
 
     await service.publishNow();
@@ -2178,6 +2181,13 @@ describe("account machine registration publisher", () => {
     await service.publishNow();
     await service.publishNow();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(onWipeRequested).toHaveBeenCalledTimes(1);
+    expect(onWipeRequested).toHaveBeenCalledWith({
+      baseUrl: "https://directory.example",
+      machineKey: "machine-studio",
+      nonce: "wipe-nonce",
+      requestedAt: 5,
+    });
 
     // A deliberate re-pair is the one thing that may try again.
     fetchImpl.mockResolvedValue(new Response("{}", { status: 200 }));

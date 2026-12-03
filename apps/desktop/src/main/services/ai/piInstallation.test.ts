@@ -202,10 +202,12 @@ describe("Pi effort choices", () => {
     expect(llama?.capabilities.reasoning).toBe(false);
   });
 
-  it("carries the levels Pi's runtime reports from the inventory probe to the picker", async () => {
+  // Pi's `cost` is USD per million tokens (pi-ai `calculateCost` divides by 1e6),
+  // the unit of `inputPricePer1M`. A zero price (local, subscription) says nothing.
+  it("carries the levels and prices Pi's runtime reports from the inventory probe to the picker", async () => {
     pool.availableModels = [
-      { provider: "openai", id: "gpt-5", reasoning: true, thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"] },
-      { provider: "local", id: "llama", reasoning: false, thinkingLevels: ["off"] },
+      { provider: "openai", id: "gpt-5", reasoning: true, thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 } },
+      { provider: "local", id: "llama", reasoning: false, thinkingLevels: ["off"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
     ];
     const installation = {
       ...profile({}),
@@ -221,6 +223,8 @@ describe("Pi effort choices", () => {
     const byId = new Map(piModelDescriptorsFromInventory(inventory).map((model) => [model.id, model]));
     expect(byId.get("pi/default/openai/gpt-5")?.reasoningTiers).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
     expect(byId.get("pi/default/local/llama")?.reasoningTiers).toBeUndefined();
+    expect([byId.get("pi/default/openai/gpt-5")?.inputPricePer1M, byId.get("pi/default/openai/gpt-5")?.outputPricePer1M]).toEqual([1.25, 10]);
+    expect(byId.get("pi/default/local/llama")?.inputPricePer1M).toBeUndefined();
   });
 
   it("offers no tiers when only Pi's profile files were read", () => {

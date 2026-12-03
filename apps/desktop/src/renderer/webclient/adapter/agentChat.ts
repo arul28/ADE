@@ -1,5 +1,5 @@
 import type { DeletedChatListResult, DeletedChatRemoveResult, DeletedChatReopenResult } from "../../../shared/types/deletedChats";
-import type { AgentCliTypeArgs, AgentCliTypeResult, ExternalSessionDetail } from "../../../shared/types";
+import type { AgentCliTypeArgs, AgentCliTypeResult, ExternalSessionDetail, ResolveLaneBranchVarsResult } from "../../../shared/types";
 import type { ChatMentionSuggestResult } from "../../../shared/types/chatMentions";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../../../shared/types/deviceSources";
 import type { SyncChatEventPayload } from "../../../shared/types/sync";
@@ -280,6 +280,10 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
     generateAutoLaneIdentity: async (args, pin) => {
       guardPin("generateAutoLaneIdentity", pin);
       return await callRequiredMutation<AutoLaneIdentitySuggestion>("chat.generateAutoLaneIdentity", args);
+    },
+    resolveBranchVars: async (args, pin) => {
+      guardPin("resolveBranchVars", pin);
+      return await callRequiredMutation<ResolveLaneBranchVarsResult>("chat.resolveBranchVars", args);
     },
     parallelLaunchState: {
       get: async (args: unknown, pin?: RuntimePinArg) => {

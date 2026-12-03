@@ -103,10 +103,13 @@ may **Continue to your work** on cached data.
 - **Secret kept after adoption.** `syncResolveAccountHelloPairedSecret` mirrors
   `resolveAccountHelloPairing` (`apps/desktop/src/shared/accountDirectory.ts`):
   no `accountPairing` in `hello_ok` means keep the secret already held.
-- **Sign-out** closes Relay and keeps direct trust for LAN/Tailscale. **Forget
-  machine** is the only trust delete. "Sign out of this iPhone" or a different
-  account also runs `SyncService.resetLocalReplicaAfterAccountLeft` (replica
-  file and site id removed, so no change rows sync back).
+- **Sign-out** ("Sign out of this iPhone", or finishing one a kill cut short)
+  forgets every saved computer, paired by account, code, link or SSH
+  (`SyncService.removeAllPairingsForSignOut`). A session that only expired
+  closes Relay and keeps them. A different account removes only the previous
+  account's computers. Both also run
+  `SyncService.resetLocalReplicaAfterAccountLeft` (replica file and site id
+  removed, so no change rows sync back).
 - **Vault boundary.** The phone never receives vault values; it uses only the
   settings commands the host advertises.
 
@@ -213,7 +216,13 @@ The phone sends `mobileChatSlimV1`; the host applies
 - `ADEUITests/WorkChatScrollBenchUITests.swift` is the acceptance test.
 - **Messages render whole**; "Open full response" (`WorkOutputViewerScreen`) is a
   searchable reader. Boxed renderers clip and open the viewer. **Copy is always
-  the full content.**
+  the full content.** Markdown tables offer long-press copy as Markdown, aligned
+  text, or image (`WorkMarkdownTableFormatter.swift`, `adeContextMenu` with a
+  pre-measured pixel cap); settled `markdown`/`md` code fences toggle between
+  rendered Preview and Code (depth-1 cap). Approval cards highlight invisible or
+  non-printable Unicode characters as named runs (`WorkApprovalText.swift`).
+  Work rows show an overlapped provider logo stack when a chat has handoff
+  history (`WorkSessionRowCard.swift`).
 - **Long replies cost O(tail)**: streaming markdown and highlighting reuse a
   stable prefix; block ids are positional; caches drop on memory warnings.
 - Startup diagnostic cards fold into one row (`foldingWorkDiagnosticCards`).

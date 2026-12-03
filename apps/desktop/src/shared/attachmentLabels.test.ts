@@ -6,8 +6,11 @@ import {
   isImageAttachmentRef,
   labelAttachments,
   labelAttachmentsByRef,
+  buildAttachmentOrdinalIds,
   parseAttachmentTokens,
+  remapAttachmentTokensByOrdinalMap,
   renumberAttachmentTokens,
+  renumberAttachmentTokensByIds,
   resolveAttachmentToken,
 } from "./attachmentLabels";
 
@@ -91,6 +94,55 @@ describe("renumberAttachmentTokens", () => {
     const a = image("/lane/a.png");
     expect(renumberAttachmentTokens("literal [Image #9] here", [a], [a]))
       .toBe("literal [Image #9] here");
+  });
+});
+
+describe("renumberAttachmentTokensByIds", () => {
+  it.each([
+    {
+      name: "a path change (a machine switch, a saved annotation) keeps the token on its picture",
+      previous: [image("/a/one.png"), image("/a/two.png")],
+      previousIds: ["one", "two"],
+      next: [image("/b/one.png"), image("/b/two-annotated.png")],
+      nextIds: ["one", "two"],
+      text: "[Image #1] beside [Image #2]",
+      expected: "[Image #1] beside [Image #2]",
+    },
+    {
+      name: "a removal renumbers the rest by id even when every path changed",
+      previous: [image("/a/one.png"), image("/a/two.png"), image("/a/three.png")],
+      previousIds: ["one", "two", "three"],
+      next: [image("/b/two.png"), image("/b/three.png")],
+      nextIds: ["two", "three"],
+      text: "x [Image #1] y [Image #3]",
+      expected: "x  y [Image #2]",
+    },
+    {
+      name: "ids out of step with the list fall back to the path",
+      previous: [image("/a/one.png"), image("/a/two.png")],
+      previousIds: [],
+      next: [image("/a/two.png")],
+      nextIds: [],
+      text: "[Image #2]",
+      expected: "[Image #1]",
+    },
+  ])("$name", ({ previous, previousIds, next, nextIds, text, expected }) => {
+    expect(renumberAttachmentTokensByIds(text, previous, previousIds, next, nextIds)).toBe(expected);
+  });
+});
+
+describe("remapAttachmentTokensByOrdinalMap", () => {
+  it("points a restored draft's tokens at their own attachments after one was dropped", () => {
+    const saved = [image("/a/one.png"), file("/a/notes.txt"), image("/a/two.png")];
+    const ordinalIds = buildAttachmentOrdinalIds(saved, ["one", "notes", "two"]);
+    // The first picture did not come back: the old Image #2 is now Image #1, not text.
+    const restored = [file("/a/notes.txt"), image("/a/two.png")];
+    expect(remapAttachmentTokensByOrdinalMap(
+      "fix [Image #2] per [File #1: notes.txt], not [Image #1]; literal [Image #7]",
+      ordinalIds,
+      restored,
+      ["notes", "two"],
+    )).toBe("fix [Image #1] per [File #1: notes.txt], not ; literal [Image #7]");
   });
 });
 

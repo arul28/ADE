@@ -1,4 +1,5 @@
 import type { ChatMentionKind } from "../../../shared/types/chatMentions";
+import "./chipStyles.css";
 
 // Inline SVG kind marks for composer mention chips. Chips are built with
 // document.createElement inside the contenteditable, so the composer assigns
@@ -40,12 +41,15 @@ export const GLOBE_MARK = svg(
   '<circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" />',
 );
 
-/** The violet pill every composer mention-style chip wears (width left to the chip), and its icon slot. */
-export const COMPOSER_PILL_CHIP_BASE_CLASS =
-  "mx-0.5 inline-flex translate-y-px items-center gap-1 rounded border border-violet-300/22 bg-violet-500/12 px-1 py-px font-sans text-[length:calc(var(--chat-font-size)*11/14)] leading-4 text-violet-100/88 align-baseline";
+/**
+ * The pill every composer mention-style chip wears (width left to the chip),
+ * and its icon slot. The look is the transcript's (`chipStyles.css`), keyed on
+ * the chip's `data-chip-kind`, so a typed chip and the sent one match.
+ */
+export const COMPOSER_PILL_CHIP_BASE_CLASS = "ade-chip";
 export const COMPOSER_MENTION_CHIP_CLASS = `${COMPOSER_PILL_CHIP_BASE_CLASS} max-w-[10.5rem]`;
 export const COMPOSER_TOKEN_CHIP_ICON_CLASS =
-  "inline-flex h-3 w-3 shrink-0 items-center justify-center text-violet-100/75";
+  "inline-flex h-3 w-3 shrink-0 items-center justify-center opacity-80";
 
 export type ComposerAtChipKind = ChatMentionKind | "file";
 

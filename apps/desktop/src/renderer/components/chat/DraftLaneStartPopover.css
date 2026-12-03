@@ -1,0 +1,149 @@
+/* The composer's start-from popover (`DraftLaneStartPopover.tsx`). It is the
+   New lane dialog's branch list (`.cl-pop`, `LaneBranchList`) with the choices
+   that go with it underneath, so the list is a little shorter. */
+
+/* Everything under the list (search, On, the copy, the branch line, the foot)
+   takes about 220px; the list gets the rest of the room Radix reports, so the
+   foot never runs off a short window. */
+.ade-draft-start-pop {
+  max-height: var(--radix-popover-content-available-height, 100vh);
+  overflow-y: auto;
+}
+
+.ade-draft-start-pop .cl-pop-list[data-size="tall"] {
+  height: min(280px, calc(var(--radix-popover-content-available-height, 460px) - 220px));
+  min-height: 96px;
+}
+
+.ade-draft-start-menu {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ade-draft-start-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 4px;
+}
+
+.ade-draft-start-row-label {
+  flex: none;
+  width: 22px;
+  font-size: 11px;
+  color: var(--kit-text-3);
+}
+
+.ade-draft-start-on {
+  flex: 1;
+  max-width: 220px;
+}
+
+.ade-draft-start-check {
+  min-width: 0;
+  padding: 6px 4px 0 36px;
+  font-size: 11.5px;
+}
+
+.ade-draft-start-check b {
+  font-weight: 500;
+  color: var(--color-fg);
+}
+
+.ade-draft-start-meta {
+  justify-content: space-between;
+  min-height: 24px;
+  padding-top: 6px;
+}
+
+.ade-draft-start-pattern {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--kit-text-3);
+}
+
+.ade-draft-start-mono {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--kit-text-2);
+}
+
+.ade-draft-start-default {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--kit-text-3);
+  white-space: nowrap;
+}
+
+.ade-draft-start-default[data-action="true"] {
+  color: var(--kit-text-2);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--kit-rule);
+}
+
+.ade-draft-start-default[data-action="true"]:hover {
+  color: var(--color-fg);
+  text-decoration-color: currentColor;
+}
+
+.ade-draft-start-default[data-action="true"]:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--color-fg) 40%, transparent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.ade-draft-start-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Two quiet text rows on one line; the settings link is a MenuSettingsFooter. */
+.ade-draft-start-foot > button.ade-draft-start-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--kit-text-3);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.ade-draft-start-foot > button.ade-draft-start-foot-btn:hover,
+.ade-draft-start-foot > button.ade-draft-start-foot-btn:focus-visible {
+  background: var(--kit-hover);
+  color: var(--color-fg);
+  outline: none;
+  box-shadow: none;
+}
+
+/* The start-from control marks a pick made for this chat only. */
+.ade-draft-start-dot {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-accent);
+}

@@ -297,6 +297,121 @@ describe("apiKeyStore", () => {
     });
   });
 
+  describe("after the safeStorage key is lost", () => {
+    const storePath = () => path.join(tempRoot, ".daex", "secrets", "api-keys.v1.bin");
+    const copies = () => fs.readdirSync(path.dirname(storePath()))
+      .filter((name) => name.startsWith("api-keys.v1.bin.quarantined-"))
+      .sort();
+    const copyAt = (iso: string) => `${storePath()}.quarantined-${iso.replace(/[:.]/g, "-")}`;
+    const lostKeyStorage = (available: () => boolean) => ({
+      isEncryptionAvailable: available,
+      encryptString: (text: string) => Buffer.from(`new:${text}`),
+      decryptString: (data: Buffer) => {
+        const text = data.toString();
+        if (!text.startsWith("new:")) throw new Error("Error while decrypting the ciphertext");
+        return text.slice("new:".length);
+      },
+    });
+    const openStore = async (available = true) => {
+      const store = await loadStoreModule();
+      store.__setSafeStorageForTests(lostKeyStorage(() => available) as never);
+      store.initApiKeyStore(tempRoot);
+      return store;
+    };
+    const firstAt = "2026-01-01T00:00:00.000Z";
+    let original: Buffer;
+
+    beforeEach(() => {
+      process.env.ADE_API_KEY_STORE_DISABLE_KEYCHAIN = "1";
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(firstAt));
+      fs.mkdirSync(path.dirname(storePath()), { recursive: true });
+      original = Buffer.from("ciphertext sealed with the lost key");
+      fs.writeFileSync(storePath(), original);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("keeps the unreadable store once, then saves keys that read back", async () => {
+      // Overwriting with no copy threw away every saved key for good, even if
+      // the OS key came back later.
+      const store = await openStore();
+      expect(store.getApiKey("openai")).toBeNull();
+      expect(store.getApiKeyStoreStatus().decryptionFailed).toBe(true);
+
+      store.storeApiKey("openai", "sk-new");
+      expect(copies()).toHaveLength(1);
+      expect(fs.readFileSync(copyAt(firstAt)).equals(original)).toBe(true);
+      expect(fs.readFileSync(storePath()).toString()).toContain("sk-new");
+      expect(store.getApiKeyStoreStatus().decryptionFailed).toBe(false);
+
+      vi.setSystemTime(new Date("2026-01-01T00:00:01.000Z"));
+      store.storeApiKey("anthropic", "sk-ant-new");
+      expect(copies()).toHaveLength(1);
+      expect(fs.readFileSync(copyAt(firstAt)).equals(original)).toBe(true);
+
+      const reopened = await openStore();
+      expect(reopened.getApiKey("openai")).toBe("sk-new");
+      expect(reopened.getApiKey("anthropic")).toBe("sk-ant-new");
+      expect(reopened.getApiKeyStoreStatus().decryptionFailed).toBe(false);
+    });
+
+    it("copies the same unreadable bytes once across failed writes, and other bytes again", async () => {
+      // The write fails after the copy, twice: the same bytes get one copy.
+      const store = await openStore();
+      const realWrite = fs.writeFileSync;
+      const spy = vi.spyOn(fs, "writeFileSync").mockImplementation((file, ...rest) => {
+        if (file === storePath()) throw new Error("disk full");
+        return (realWrite as (...args: unknown[]) => void)(file, ...rest);
+      });
+      expect(() => store.storeApiKey("openai", "sk-new")).toThrow();
+      vi.setSystemTime(new Date("2026-01-01T00:00:01.000Z"));
+      expect(() => store.storeApiKey("openai", "sk-new")).toThrow();
+      spy.mockRestore();
+      expect(copies()).toHaveLength(1);
+      expect(fs.readFileSync(storePath()).equals(original)).toBe(true);
+
+      const other = Buffer.from("a different unreadable store");
+      fs.writeFileSync(storePath(), other);
+      const secondAt = "2026-01-01T00:00:02.000Z";
+      vi.setSystemTime(new Date(secondAt));
+      const reopened = await openStore();
+      reopened.storeApiKey("openai", "sk-new");
+      expect(copies()).toHaveLength(2);
+      expect(fs.readFileSync(copyAt(firstAt)).equals(original)).toBe(true);
+      expect(fs.readFileSync(copyAt(secondAt)).equals(other)).toBe(true);
+    });
+
+    it.each([
+      {
+        name: "secure storage is unavailable",
+        available: false,
+        arrange: () => {},
+        error: /secure storage is unavailable/,
+        expectedCopies: 0,
+      },
+      {
+        name: "the copy cannot be made",
+        available: true,
+        // A folder in the copy's place: the copy fails, so the write must too.
+        arrange: () => fs.mkdirSync(copyAt(firstAt)),
+        error: /could not set aside/,
+        expectedCopies: 1,
+      },
+    ])("leaves the store untouched when $name", async ({ available, arrange, error, expectedCopies }) => {
+      arrange();
+      const store = await openStore(available);
+
+      expect(() => store.storeApiKey("openai", "sk-new")).toThrow(error);
+
+      expect(fs.readFileSync(storePath()).equals(original)).toBe(true);
+      expect(copies()).toHaveLength(expectedCopies);
+      expect(store.getApiKeyStoreStatus().decryptionFailed).toBe(true);
+    });
+  });
+
   it("uses the Keychain provider index instead of probing every known provider on cold load", async () => {
     keychain.set("__ade_provider_index__", JSON.stringify(["cursor"]));
     keychain.set("cursor", "crsr_keychain_key");

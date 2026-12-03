@@ -12,6 +12,7 @@ import {
   ArrowLineRight,
   ArrowSquareOut,
   ChatCircleDots,
+  Desktop,
   Globe,
   CircleNotch,
   Folder,
@@ -90,6 +91,8 @@ import {
   projectSidebarShortcutLabel,
 } from "./projectSidebar/projectSidebarTabs";
 import { closeMusicTab, MusicTabContent } from "../music/MusicTabContent";
+import { LaneShareTabs } from "../laneShare/guest/LaneShareTabs";
+import { useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import {
   activeMachineForGroup,
   groupProjectTabs,
@@ -155,6 +158,8 @@ import { useAppResourcePressureSampling } from "../../lib/resourcePressure";
 import { ResponsivenessIndicator } from "./ResponsivenessIndicator";
 import { ShellNavTab } from "./ShellNavTab";
 import { StoragePressureIndicator } from "./StoragePressureIndicator";
+import { MachineStressHeaderButton } from "../machineStress/MachineStressHeaderButton";
+import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
@@ -688,6 +693,7 @@ export function TopBar({
   musicRouteActive = false,
   accountRouteActive = false,
   hubRouteActive = false,
+  sharedLaneGrantId = null,
   settingsRouteActive = false,
   projectSidebarLocked = false,
   onOpenActivityPane,
@@ -700,6 +706,11 @@ export function TopBar({
   musicRouteActive?: boolean;
   accountRouteActive?: boolean;
   hubRouteActive?: boolean;
+  /**
+   * A shared lane's page (`/shared`) is in front: its grant id, or "" for the
+   * page with no grant picked. Null on every other route.
+   */
+  sharedLaneGrantId?: string | null;
   /** The `#/settings` route is in front. Drives the standalone Settings tab. */
   settingsRouteActive?: boolean;
   /** Settings is in front and holds the project sidebar open, so its toggle is disabled. */
@@ -710,7 +721,8 @@ export function TopBar({
 } = {}) {
   const project = useAppStore((s) => s.project);
   // A machine-level tab (Chats, Browser) is in front, not a project surface.
-  const machineRouteActive = personalChatsRouteActive || browserRouteActive || musicRouteActive;
+  const machineRouteActive = personalChatsRouteActive || browserRouteActive || musicRouteActive || sharedLaneGrantId != null;
+  const laneShareTabCount = useLaneShareGuestStore((s) => s.openTabs.length);
   const theme = useAppStore((s) => s.theme);
   const usageHeaderPreferences = useUsageHeaderPreferences();
   const hasProject = Boolean(project?.rootPath);
@@ -2289,6 +2301,7 @@ export function TopBar({
 
   const {
     copiesMenu,
+    openCopiesMenu,
     closeCopiesMenu,
     copiesMenuModel,
     startCopyForRepo,
@@ -2310,7 +2323,6 @@ export function TopBar({
     projectRootPath: project?.rootPath ?? null,
     hasOrigin,
     recentProjects,
-    activeTabBindingKey,
     handleClonedLocally,
   });
 
@@ -2651,6 +2663,13 @@ export function TopBar({
       ...sections.open,
       { kind: "separator", key: "sep-project" },
       ...sections.project,
+      {
+        kind: "item",
+        key: "computers-with-copy",
+        label: "Computers with a copy…",
+        icon: Desktop,
+        onSelect: () => openCopiesMenu({ x: tabMenu.x, y: tabMenu.y }, group.id),
+      },
       { kind: "separator", key: "sep-copy" },
       ...sections.copy,
       {
@@ -2705,6 +2724,7 @@ export function TopBar({
     addLocalCopyFromTab,
     closeTabGroups,
     cloneTargetForGroup,
+    openCopiesMenu,
     openRemoveDialog,
     handleMoveTabToNewWindow,
     hostIconByKey,
@@ -2897,7 +2917,8 @@ export function TopBar({
           isSettingsTabOpen ||
           personalChatsTabOpen ||
           browserTabOpen ||
-          musicTabOpen ? (
+          musicTabOpen ||
+          laneShareTabCount > 0 ? (
             <>
               {tabGroups.map((group) => {
                 const machine = activeMachineForGroup(group);
@@ -3243,6 +3264,11 @@ export function TopBar({
                   <MusicTabContent active={musicRouteActive} />
                 </ShellNavTab>
               ) : null}
+              <LaneShareTabs
+                activeGrantId={sharedLaneGrantId || null}
+                onBeforeActivate={() => { if (remoteOpenPending) cancelRemoteOpen(); }}
+                onNavigate={onNavigate}
+              />
               {isSettingsTabOpen && (
                 <ShellNavTab
                   active
@@ -3418,6 +3444,14 @@ export function TopBar({
           />
         ) : null}
         <StoragePressureIndicator enabled={workspaceProjectOpen} />
+        <MachineStressHeaderButton
+          enabled={projectHydrated === true && showWelcome !== true}
+          webMode={webMode}
+          connections={remoteSnapshot?.connections ?? null}
+          activeMachineId={remoteBinding ? remoteBinding.targetId : THIS_MACHINE_ID}
+          onOpenServiceStatus={() => openSettings(settingsRouteFor("storage.diagnostics"))}
+          focusFallback={trailingControlsRef}
+        />
 
         {/* App-global voice capture — visible from any tab while recording. */}
         <GlobalVoiceCaptureIndicator />

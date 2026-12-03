@@ -121,7 +121,12 @@ import {
   createProjectHealthService,
   createProjectHealthTurnStateReader,
 } from "./services/projects/projectHealth/projectHealthService";
-import { augmentProcessPathWithShellAndKnownCliDirs, setPathEnvValue } from "../../desktop/src/main/services/ai/cliExecutableResolver";
+import {
+  applyShellConfigEnv,
+  augmentProcessPathWithShellAndKnownCliDirs,
+  readCachedShellConfigEnv,
+  setPathEnvValue,
+} from "../../desktop/src/main/services/ai/cliExecutableResolver";
 import { resolveAdeLayout } from "../../desktop/src/shared/adeLayout";
 import { createAgentChatService, flushAllQueuedTranscriptWrites, listMachineProviderAccountChatLoad, writeSessionLinearIssueContextFile } from "../../desktop/src/main/services/chat/agentChatService";
 import { waitForPiSdkCredentialWrites } from "../../desktop/src/main/services/chat/piSdkPool";
@@ -139,7 +144,7 @@ import {
   type PrCardDataSource,
 } from "../../desktop/src/main/services/prs/prChatCards";
 import { createPrPollingService } from "../../desktop/src/main/services/prs/prPollingService";
-import { createPrWatchService } from "../../desktop/src/main/services/prs/prWatchService";
+import { createPrWatchService, type PrWatchService } from "../../desktop/src/main/services/prs/prWatchService";
 import { createTerminalWatchService, type TerminalWatchService } from "../../desktop/src/main/services/pty/terminalWatchService";
 import { createPrShellLinkWatcher, shellPrBodyRepairVia } from "../../desktop/src/main/services/prs/prShellLinkWatcher";
 import { createSettledLaneReleaseActions, createSettledLaneReleaseService } from "../../desktop/src/main/services/sessions/settledLaneReleaseService";
@@ -628,6 +633,8 @@ export type AdeRuntime = {
   ptyService: ReturnType<typeof createPtyService>;
   /** Wakes a chat on new terminal output. Null where no chat service runs. */
   terminalWatchService?: TerminalWatchService | null;
+  /** Wakes a chat when its watched PR changes. Null where no chat service runs. */
+  prWatchService?: PrWatchService | null;
   testService: ReturnType<typeof createTestService>;
   aiIntegrationService?: ReturnType<typeof createAiIntegrationService> | null;
   /** Jev decisions (`ai.jevDecide`); absent on runtimes that never ask. */
@@ -1023,6 +1030,12 @@ export function createHeadlessAdeCliAgentEnv(
     timeoutMs: 1_000,
   });
   if (nextPath) setPathEnvValue(next, nextPath);
+  applyShellConfigEnv({
+    target: next,
+    launchEnv: baseEnv,
+    shellEnv: readCachedShellConfigEnv({ env: next }),
+    applied: {},
+  });
   const cliEntry = options.cliEntry === undefined ? resolveCurrentAdeCliEntry() : options.cliEntry;
   if (cliEntry) {
     const shim = ensureAdeCliShim(cliEntry, options.brain ?? resolveAdeCliShimBrain(process.env));
@@ -5222,6 +5235,7 @@ export async function createAdeRuntime(args: {
       laneWorktreeLockService,
       ptyService,
       terminalWatchService,
+      prWatchService,
       testService,
       searchService,
       externalSessionsService,

@@ -2,6 +2,7 @@ import { cut } from "./cutText";
 import { providerDisplayLabel } from "./pendingInputLabels";
 import type { ProviderAccountRefusal } from "./providerAccountRefusal";
 import { BRAND } from "./brand";
+import { cutTextAtCodePoint, tailTextAtCodePoint } from "./codePointText";
 
 /**
  * Host-emitted failed-turn copy. Clients (desktop, iOS, hosted web, CLI)
@@ -101,12 +102,12 @@ export function sanitizeAgentFailureText(tail: string | null | undefined): strin
     .replace(ACP_ANSI_OSC, "")
     .replace(ACP_ANSI_SIMPLE, "")
     .replace(ACP_CONTROL_CHARS, "");
-  if (text.length > ACP_STDERR_TAIL_LIMIT) text = text.slice(-ACP_STDERR_TAIL_LIMIT);
+  if (text.length > ACP_STDERR_TAIL_LIMIT) text = tailTextAtCodePoint(text, ACP_STDERR_TAIL_LIMIT);
   for (const [pattern, replacement] of ACP_SECRET_RULES) text = text.replace(pattern, replacement);
   text = redactOpaqueTokens(text);
   // A redaction can be longer than the value it replaces, so re-bound the
   // result rather than trusting the pre-redaction cap to hold.
-  if (text.length > ACP_STDERR_TAIL_LIMIT) text = text.slice(-ACP_STDERR_TAIL_LIMIT);
+  if (text.length > ACP_STDERR_TAIL_LIMIT) text = tailTextAtCodePoint(text, ACP_STDERR_TAIL_LIMIT);
   return text.trim();
 }
 
@@ -120,9 +121,18 @@ function isStderrStackFrameLine(line: string): boolean {
   return /^at\s/.test(line) || /^\.{3}/.test(line);
 }
 
+/**
+ * A Rust process that panics or aborts ends its stderr with a hint such as
+ * `note: run with RUST_BACKTRACE=1 environment variable to display a
+ * backtrace`. The hint never names the failure; the line above it does.
+ */
+function isStderrTrailingHintLine(line: string): boolean {
+  return /^note:/i.test(line);
+}
+
 function clampStderrHeadlineLine(line: string): string {
   return line.length > ACP_STDERR_HEADLINE_LINE_LIMIT
-    ? `${line.slice(0, ACP_STDERR_HEADLINE_LINE_LIMIT)}…`
+    ? `${cutTextAtCodePoint(line, ACP_STDERR_HEADLINE_LINE_LIMIT)}…`
     : line;
 }
 
@@ -135,8 +145,9 @@ export type AcpStderrSummary = {
 
 /**
  * Turn an ACP stderr tail into card-ready copy. The headline is the last
- * meaningful line(s) — a trailing stack frame is skipped so a thrown error's
- * own message survives — and the full sanitized tail rides along for the fold.
+ * meaningful line(s) — a trailing stack frame or `note:` hint is skipped so a
+ * thrown error's own message or a Rust panic line survives — and the full
+ * sanitized tail rides along for the fold.
  * Empty or noise-only input yields no headline, which is what keeps the generic
  * card in place instead of inventing text from nothing.
  */
@@ -148,7 +159,13 @@ export function summarizeAcpStderrTail(tail: string | null | undefined): AcpStde
   // frame still beats an empty card, so fall back to those rather than null.
   const contentLines = lines.filter((line) => !isStderrDecorationLine(line));
   const meaningful = contentLines.filter((line) => !isStderrStackFrameLine(line));
-  const headlineSource = meaningful.length ? meaningful : contentLines;
+  // Trailing `note:` hints (Rust's RUST_BACKTRACE advice) are dropped so the
+  // panic or abort line above them stays in the headline; a tail of nothing
+  // but hints still shows them.
+  let meaningfulEnd = meaningful.length;
+  while (meaningfulEnd > 0 && isStderrTrailingHintLine(meaningful[meaningfulEnd - 1]!)) meaningfulEnd -= 1;
+  const failureLines = meaningfulEnd > 0 ? meaningful.slice(0, meaningfulEnd) : meaningful;
+  const headlineSource = failureLines.length ? failureLines : contentLines;
   const headline = headlineSource
     .slice(-ACP_STDERR_HEADLINE_MAX_LINES)
     .map(clampStderrHeadlineLine)

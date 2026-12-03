@@ -1,6 +1,6 @@
 import {
   AgentChatEventEnvelope,
-  CROSS_PROVIDER_REPLAY_HEADER,
+  COMPACT_REPLAY_HEADER,
   CURSOR_SILENCE_WATCHDOG_TRIP_MS,
   acquireCursorSdkConnection,
   createAgentChatService,
@@ -338,7 +338,7 @@ describe("createAgentChatService", () => {
       )).toHaveLength(1);
     });
 
-    it("restages a verbatim transcript replay into its own bucket across a Cursor thread recycle", async () => {
+    it("restages a transcript replay into its own bucket across a Cursor thread recycle", async () => {
       process.env.CURSOR_API_KEY = "cursor-test-key";
       const { service } = createService();
       const session = await service.createSession({
@@ -354,7 +354,7 @@ describe("createAgentChatService", () => {
         expect(session.status).toBe("idle");
       });
 
-      // Out-of-family model switch stages both buckets: the verbatim replay
+      // Out-of-family model switch stages both buckets: the transcript replay
       // and the ADE continuity reconstruction rebuilt from the conversation.
       await service.updateSession({
         sessionId: session.id,
@@ -396,14 +396,14 @@ describe("createAgentChatService", () => {
       const continuityHeader = "System context (DAEX continuity, do not echo verbatim):";
       const retryPrompt = String(mockState.cursorSdkSendCalls[1]?.promptText ?? "");
       expect(retryPrompt.split(continuityHeader).length - 1).toBe(1);
-      expect(retryPrompt).toContain(CROSS_PROVIDER_REPLAY_HEADER);
+      expect(retryPrompt).toContain(COMPACT_REPLAY_HEADER);
       expect(retryPrompt).toContain("Keep the banner aligned with the composer.");
 
       const headerIndex = retryPrompt.indexOf(continuityHeader);
-      const replayIndex = retryPrompt.indexOf(CROSS_PROVIDER_REPLAY_HEADER);
+      const replayIndex = retryPrompt.indexOf(COMPACT_REPLAY_HEADER);
       expect(replayIndex).toBeGreaterThanOrEqual(0);
       expect(replayIndex).toBeLessThan(headerIndex);
-      expect(retryPrompt.slice(headerIndex)).not.toContain(CROSS_PROVIDER_REPLAY_HEADER);
+      expect(retryPrompt.slice(headerIndex)).not.toContain(COMPACT_REPLAY_HEADER);
       expect(readPersistedChatState(session.id).pendingTranscriptReplay).toBeNull();
     });
 
@@ -614,7 +614,7 @@ describe("createAgentChatService", () => {
       // Same stale-token recovery, but the only "real output" belongs to a run
       // this turn already walked away from. Crediting it would tell Cursor to
       // continue from work that never happened on this turn, so the retry must
-      // be the verbatim replay instead.
+      // be the transcript replay instead.
       const staleTokenMessage = "Authentication error If you are logged in, try logging out and back in.";
       mockState.onCursorSendPrompt = (pooled) => {
         if (mockState.cursorSdkSendCalls.length > 1) {
@@ -2396,9 +2396,9 @@ describe("createAgentChatService", () => {
       expect(promptText).toContain("Cursor SDK continuity recovery");
       expect(promptText).toContain("cursor-sdk-agent-1");
       expect(promptText).toContain("cursor-sdk-agent-2");
-      // The rotated agent gets the whole conversation replayed verbatim, not a
+      // The rotated agent gets the whole conversation replayed, not a
       // 20-line tail.
-      expect(promptText).toContain("verbatim replay");
+      expect(promptText).toContain(COMPACT_REPLAY_HEADER);
       expect(promptText).not.toContain("Recent Conversation Tail");
       expect(promptText).toContain("Inspect the mobile files tab parity work.");
       expect(promptText).toContain("Did you finish the prior work?");
@@ -2419,7 +2419,7 @@ describe("createAgentChatService", () => {
       expect(postRotationPrompt).toContain("[DAEX launch directive]");
       // One staged replay, consumed exactly once: the rotation stage is durable,
       // so a turn that did not trigger a rotation must not replay it again.
-      expect(postRotationPrompt).not.toContain("verbatim replay");
+      expect(postRotationPrompt).not.toContain(COMPACT_REPLAY_HEADER);
       expect(postRotationPrompt).not.toContain("Cursor SDK continuity recovery");
 
       await service.runSessionTurn({
@@ -2478,7 +2478,7 @@ describe("createAgentChatService", () => {
       expect(promptText).toContain("Cursor SDK continuity recovery");
       expect(promptText).toContain("cursor-sdk-agent-1");
       expect(promptText).toContain("cursor-sdk-agent-2");
-      expect(promptText).toContain("verbatim replay");
+      expect(promptText).toContain(COMPACT_REPLAY_HEADER);
       expect(promptText).not.toContain("Recent Conversation Tail");
       expect(promptText).toContain("Inspect the runtime compaction lane crash.");
       expect(promptText).toContain("Did the SDK resume bug come back?");

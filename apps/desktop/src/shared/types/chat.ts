@@ -1270,7 +1270,12 @@ export type AgentChatPlanStep = {
   cancelled?: true;
 };
 
-export type CodexPlanState = "active" | "delta" | "updated" | "complete";
+/**
+ * `interrupted`: the turn stopped (Stop, a failure, the process ending) while
+ * the plan was still streaming. The text is the partial plan; it is no longer
+ * live and was never proposed for approval.
+ */
+export type CodexPlanState = "active" | "delta" | "updated" | "complete" | "interrupted";
 
 export type CodexWebSearchAction = {
   type: string;
@@ -3302,6 +3307,36 @@ export type AgentChatEventHistoryPage = {
    * one (personal and cross-project quick looks).
    */
   historyGeneration?: number;
+  /**
+   * Byte offset just past the page's last row: the next NEWER page's
+   * `afterOffset`. Set only on an answer to `aroundSequence` or `afterOffset`
+   * (see {@link AgentChatEventHistoryPageArgs}). A host that predates them
+   * omits it and answers with the plain older page before `beforeOffset`, so
+   * a client tells the two apart by this field.
+   */
+  endOffset?: number;
+  /** Whole rows exist past `endOffset`. Set with `endOffset`. */
+  hasNewer?: boolean;
+};
+
+/**
+ * One history page request. Exactly one direction applies, in this order:
+ *
+ * - `aroundSequence`: a bounded window around the row with that persisted
+ *   sequence, read without paging from the tail. The answer's
+ *   `startOffset`/`hasMore` page older and `endOffset`/`hasNewer` page newer.
+ * - `afterOffset`: the page of rows starting at that byte offset (newer).
+ * - otherwise the page of rows ending before `beforeOffset` (older).
+ *
+ * Send `beforeOffset` with every request: a host that predates the first two
+ * ignores them and answers the older page before it.
+ */
+export type AgentChatEventHistoryPageArgs = {
+  sessionId: string;
+  beforeOffset: number;
+  maxBytes?: number;
+  aroundSequence?: number;
+  afterOffset?: number;
 };
 
 /**
@@ -4241,6 +4276,38 @@ export type AgentChatTranscriptEntry = {
    */
   attachments?: AgentChatTranscriptAttachment[];
 };
+
+/** Why `chat.readToolOutput` found nothing to return. */
+export type AgentChatToolOutputMissingReason = "chat_not_found" | "not_in_transcript" | "no_output";
+
+/**
+ * One tool call's or command's stored output, read back by the transcript
+ * sequence a compact replay prints after `#` (`chat.readToolOutput`).
+ */
+export type AgentChatToolOutputRead =
+  | {
+    sessionId: string;
+    sequence: number;
+    found: true;
+    kind: "tool" | "command";
+    /** The tool's name, or the command line. */
+    tool: string;
+    status?: string;
+    exitCode?: number;
+    output: string;
+    /** The stored output's length before `maxChars` cut it. */
+    outputChars: number;
+    truncated: boolean;
+    /** Bytes the transcript's storage cap already dropped when the row was written. */
+    storedOmittedBytes?: number;
+  }
+  | {
+    sessionId: string;
+    sequence: number;
+    found: false;
+    reason: AgentChatToolOutputMissingReason;
+    tool?: string;
+  };
 
 /** One picture on a transcript entry: where it is saved, never its bytes. */
 export type AgentChatTranscriptAttachment = { path: string; type: "image" };
@@ -6315,6 +6382,8 @@ export type AgentChatSuggestLaneNameArgs = {
   temporaryBranch?: string;
   /** Bounded first-message attachment metadata; image paths use existing chat materialization. */
   attachments?: AgentChatFileRef[];
+  /** Values typed for the branch pattern's custom variables; the AI never overwrites them. */
+  branchVars?: Record<string, string> | null;
 };
 
 export type AutoLaneIdentitySuggestion = {
@@ -6513,6 +6582,20 @@ export function cursorSessionRunsInCloud(session: {
 } | null | undefined): boolean {
   if (session?.provider !== "cursor") return false;
   return (session.cursorRuntime ?? (session.cursorCloudAgentId ? "cloud" : "local")) === "cloud";
+}
+
+/**
+ * Whether a session in continuity recovery gets a fresh provider thread in
+ * the same chat instead of a "(recovered)" copy: the CTO, which is one chat
+ * per project. A CTO on Cursor Cloud keeps its cloud agent and gets no refresh.
+ */
+export function ctoRecoversContinuityInPlace(session: {
+  identityKey?: string | null;
+  provider?: string | null;
+  cursorRuntime?: string | null;
+  cursorCloudAgentId?: string | null;
+} | null | undefined): boolean {
+  return session?.identityKey === "cto" && !cursorSessionRunsInCloud(session);
 }
 
 const QUEUE_ONLY_ACTIVE_TURN_MODES: readonly ActiveTurnSendMode[] = ["queue"];

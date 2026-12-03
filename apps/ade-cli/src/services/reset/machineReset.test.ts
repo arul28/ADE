@@ -279,6 +279,28 @@ describe("machine reset engine", () => {
     expect(branchNames(project)).toContain("ade/clean-lane");
   });
 
+  it("keeps every lane folder when git cannot list the lanes", async () => {
+    const { project, deps } = buildFixture();
+    const noWorktreeList: MachineResetDeps = {
+      ...deps,
+      run: (command, args, options) => {
+        if (command === "git" && args.includes("worktree") && args.includes("list")) {
+          return { status: 128, stdout: "", stderr: "git is broken" };
+        }
+        return deps.run(command, args, options);
+      },
+    };
+
+    const receipt = await executeMachineReset(
+      { rescue: "commit", receiptPath: path.join(deps.tmpDir, "receipt.json") },
+      noWorktreeList,
+    );
+
+    // Not "no lanes": the dirty lane's unsaved file is still there.
+    expect(fs.existsSync(path.join(project, ".ade", "worktrees", "dirty-lane", "wip.txt"))).toBe(true);
+    expect(receipt.failed.some((failure) => failure.error.includes("could not list"))).toBe(true);
+  });
+
   it("reports a clean reset when a failed move is saved by the commit fallback", async () => {
     const { project, deps } = buildFixture();
     const failingMove: MachineResetDeps = {

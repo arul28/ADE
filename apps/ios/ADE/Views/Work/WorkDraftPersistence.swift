@@ -68,6 +68,40 @@ enum WorkComposerDraftStore {
     var rootPath: String?
   }
 
+  /// Which attachment each `[Image #k]` / `[File #k: name]` in the saved text
+  /// meant, by stable attachment id. Index `k - 1` of `image` is the id of
+  /// `[Image #k]`; likewise `file` for `[File #k: …]`.
+  ///
+  /// Taken over the composer's whole numbered list at save time (failed and
+  /// still-loading tiles included, because the text was numbered against
+  /// them). A restore that loses a slot renumbers the text through this map,
+  /// so a surviving image keeps its own token and no token points at the
+  /// wrong picture.
+  struct AttachmentOrdinals: Codable, Equatable {
+    var image: [String] = []
+    var file: [String] = []
+
+    init(image: [String] = [], file: [String] = []) {
+      self.image = image
+      self.file = file
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      image = try container.decodeIfPresent([String].self, forKey: .image) ?? []
+      file = try container.decodeIfPresent([String].self, forKey: .file) ?? []
+    }
+
+    /// The id the token named when the text was saved, or nil when the token
+    /// named nothing then (it stays text, as desktop leaves it).
+    func id(for token: WorkAttachmentToken) -> String? {
+      let ids = token.kind == .image ? image : file
+      let index = token.ordinal - 1
+      guard index >= 0, index < ids.count else { return nil }
+      return ids[index]
+    }
+  }
+
   /// Text plus *references* to staged attachments — never bytes.
   ///
   /// This map is decoded, re-encoded and rewritten whole on every debounced
@@ -77,12 +111,22 @@ enum WorkComposerDraftStore {
   /// data URLs and keeps paths).
   ///
   /// `localFiles` is the offline leg: when the host is unreachable the bytes go
-  /// to a purgeable `Caches` directory and only their names live here.
+  /// to a purgeable `Caches` directory and only their names live here. A slot
+  /// the host already holds may ALSO keep a cached copy, so a ref the host has
+  /// since lost still comes back from this phone.
+  ///
+  /// `attachmentOrder` is the tray order by stable id, across host refs and
+  /// cached files alike; `attachmentIds` is parallel to `attachments`. Both are
+  /// empty on entries written before they existed, which restore in the old
+  /// order (refs, then cache-only files) and leave their text as it was.
   struct Entry: Codable, Equatable {
     var text: String
     var attachments: [AgentChatFileRef] = []
+    var attachmentIds: [String] = []
     var attachmentOwner: AttachmentOwner? = nil
     var localFiles: [WorkComposerDraftAttachmentCache.StoredFile] = []
+    var attachmentOrder: [String] = []
+    var attachmentOrdinals: AttachmentOrdinals? = nil
     var updatedAt: Double
 
     var isEmpty: Bool {
@@ -94,14 +138,20 @@ enum WorkComposerDraftStore {
     init(
       text: String,
       attachments: [AgentChatFileRef] = [],
+      attachmentIds: [String] = [],
       attachmentOwner: AttachmentOwner? = nil,
       localFiles: [WorkComposerDraftAttachmentCache.StoredFile] = [],
+      attachmentOrder: [String] = [],
+      attachmentOrdinals: AttachmentOrdinals? = nil,
       updatedAt: Double
     ) {
       self.text = text
       self.attachments = attachments
+      self.attachmentIds = attachmentIds
       self.attachmentOwner = attachmentOwner
       self.localFiles = localFiles
+      self.attachmentOrder = attachmentOrder
+      self.attachmentOrdinals = attachmentOrdinals
       self.updatedAt = updatedAt
     }
 
@@ -115,11 +165,14 @@ enum WorkComposerDraftStore {
       let container = try decoder.container(keyedBy: CodingKeys.self)
       text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
       attachments = try container.decodeIfPresent([AgentChatFileRef].self, forKey: .attachments) ?? []
+      attachmentIds = try container.decodeIfPresent([String].self, forKey: .attachmentIds) ?? []
       attachmentOwner = try container.decodeIfPresent(AttachmentOwner.self, forKey: .attachmentOwner)
       localFiles = try container.decodeIfPresent(
         [WorkComposerDraftAttachmentCache.StoredFile].self,
         forKey: .localFiles
       ) ?? []
+      attachmentOrder = try container.decodeIfPresent([String].self, forKey: .attachmentOrder) ?? []
+      attachmentOrdinals = try container.decodeIfPresent(AttachmentOrdinals.self, forKey: .attachmentOrdinals)
       updatedAt = try container.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
     }
   }
@@ -187,33 +240,63 @@ enum WorkComposerDraftStore {
     persistEvicting(map)
   }
 
-  /// Persists the staged attachment set for one surface. Refs are capped at the
-  /// composer's own per-message limit so one entry can't grow without bound.
+  /// Persists the staged attachment set for one surface with no slot order or
+  /// numbering. Kept for the projectless composers, which hold bytes only and
+  /// restore them in stored order.
   static func saveAttachments(
     _ attachments: [AgentChatFileRef],
     owner: AttachmentOwner?,
     localFiles: [WorkComposerDraftAttachmentCache.StoredFile],
     for key: String
   ) {
+    saveDraft(text: nil, attachments: attachments, owner: owner, localFiles: localFiles, for: key)
+  }
+
+  /// One write for the text and every piece of attachment metadata, so the
+  /// stored text's `[Image #k]` tokens and the numbering they were written
+  /// against never come from two different moments.
+  ///
+  /// `text` nil leaves the stored text alone (a caller that does not own the
+  /// visible text, like the flush for a chat that was just switched away
+  /// from). Refs are capped at the composer's per-message limit so one entry
+  /// can't grow without bound.
+  static func saveDraft(
+    text: String?,
+    attachments: [AgentChatFileRef],
+    attachmentIds: [String] = [],
+    owner: AttachmentOwner?,
+    localFiles: [WorkComposerDraftAttachmentCache.StoredFile],
+    orderedIds: [String] = [],
+    ordinals: AttachmentOrdinals? = nil,
+    for key: String
+  ) {
     guard !key.isEmpty else { return }
     var map = loadAll()
+    let existing = map[key]
     let capped = Array(attachments.prefix(workChatInputAttachmentLimit))
-    let cappedLocal = Array(localFiles.prefix(WorkComposerDraftAttachmentCache.maxFilesPerKey))
-    var entry = map[key] ?? Entry(text: "", updatedAt: 0)
-    if entry.attachments == capped, entry.localFiles == cappedLocal, entry.attachmentOwner == owner {
-      return
+    var next = existing ?? Entry(text: "", updatedAt: 0)
+    if let text {
+      next.text = String(text.prefix(maxLength))
     }
-    entry.attachments = capped
-    entry.localFiles = cappedLocal
-    entry.attachmentOwner = owner
-    entry.updatedAt = Date().timeIntervalSince1970
-    if entry.isEmpty {
-      guard map.removeValue(forKey: key) != nil else { return }
+    next.attachments = capped
+    // Parallel to `attachments` or empty: a short id list would pair the
+    // wrong id with a ref.
+    next.attachmentIds = attachmentIds.count >= capped.count ? Array(attachmentIds.prefix(capped.count)) : []
+    next.localFiles = Array(localFiles.prefix(WorkComposerDraftAttachmentCache.maxFilesPerKey))
+    next.attachmentOwner = owner
+    next.attachmentOrder = Array(orderedIds.prefix(workChatInputAttachmentLimit))
+    next.attachmentOrdinals = ordinals
+    // Autosave and upload landings both call this; skip the write when
+    // nothing changed so an idle composer costs nothing.
+    if let existing, next == existing { return }
+    next.updatedAt = Date().timeIntervalSince1970
+    if next.isEmpty {
       WorkComposerDraftAttachmentCache.purge(key)
+      guard map.removeValue(forKey: key) != nil else { return }
       WorkDefaultsJSONMap.persist(map, under: storageKey)
       return
     }
-    map[key] = entry
+    map[key] = next
     persistEvicting(map)
   }
 

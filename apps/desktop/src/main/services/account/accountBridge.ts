@@ -42,7 +42,10 @@ import type {
   AccountAuthStatus,
   AccountLoginStartResult,
 } from "../../../../../ade-cli/src/services/account/accountAuthService";
-import type { AccountMachineReconciliationResult } from "../remoteRuntime/remoteConnectionService";
+import type {
+  AccountMachineReconciliationOptions,
+  AccountMachineReconciliationResult,
+} from "../remoteRuntime/remoteConnectionService";
 import type {
   AdeAccountDeviceLoginPoll,
   AdeAccountDeviceLoginStart,
@@ -92,6 +95,7 @@ type AccountBridgeOptions = {
   getProjectRoot: () => string | null;
   reconcileAccountOwnership?: (
     currentOwnerUserId: string | null,
+    options?: AccountMachineReconciliationOptions,
   ) => AccountMachineReconciliationResult;
   /**
    * Clear a removed machine's Activity. Removal deletes one directory row, and
@@ -140,7 +144,8 @@ type AccountBridgeOptions = {
   ) => void;
   /**
    * This computer's account machine key (the directory's key for it), for
-   * "Sign out and remove". Optional: without it that action is unavailable.
+   * "Sign out and remove", and so a wipe can never name the caller itself.
+   * Optional: without it both actions are unavailable.
    */
   getLocalMachineKey?: () => string | null;
   logger?: {
@@ -526,6 +531,13 @@ export type AccountBridge = {
     listener: (progress: AdeAccountPairMachineProgress) => void,
   ): () => void;
   removeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
+  /**
+   * "Sign out and wipe" another computer of the account: the server revokes it
+   * now and records a wipe it runs the next time it is online
+   * (`apps/account-directory/src/machineWipes.ts`). An account call: no pin,
+   * the server is the one place that decides.
+   */
+  wipeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
   /** "Forget": hide a machine from the account's list on every device; it stays signed in. */
   forgetMachine(machineKey: string): Promise<AdeAccountMachineForgetResult>;
   /** "Show again" for a forgotten machine. */
@@ -559,6 +571,8 @@ export type AccountBridge = {
    */
   addAccountProject(origin: string): Promise<AccountProjectChangeResult>;
   removeAccountProject(projectId: string): Promise<AccountProjectChangeResult>;
+  directoryBaseUrl(): string | null;
+  getAccessToken(): Promise<string | null>;
 };
 
 export type AccountBridgePairMachineOptions = {
@@ -651,6 +665,13 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       accountService.onSignedOut?.(() => {
         purgeAccountCredentials();
         lastUserId = null;
+        // Every sign-out lands here, wherever it started: this window, the
+        // CLI, or the brain hearing this computer was removed or wiped. Only
+        // a session that is really gone forgets the saved machines; an
+        // unreadable credential store also reads as signed out for a moment.
+        if (accountService.getStatus().sessionState === "signed_out") {
+          reconcileLocalMachines(null, { signedOut: true });
+        }
       });
       accountService.onSignedIn?.(() => {
         const nextUserId = accountService.getStatus().userId;
@@ -754,8 +775,11 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
     return machineLogger;
   };
 
-  const reconcileLocalMachines = (currentOwnerUserId: string | null): void => {
-    const result = options.reconcileAccountOwnership?.(currentOwnerUserId);
+  const reconcileLocalMachines = (
+    currentOwnerUserId: string | null,
+    reconcileOptions?: AccountMachineReconciliationOptions,
+  ): void => {
+    const result = options.reconcileAccountOwnership?.(currentOwnerUserId, reconcileOptions);
     if (
       result
       && (result.removedTargetIds.length > 0
@@ -951,7 +975,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       const accountService = service();
       const status = accountService.signOut();
       accountMachineNames.clear();
-      reconcileLocalMachines(null);
+      reconcileLocalMachines(null, { signedOut: true });
       return toAccountStatus(status, configured());
     },
 
@@ -982,7 +1006,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       const accountService = service();
       const status = accountService.signOut();
       accountMachineNames.clear();
-      reconcileLocalMachines(null);
+      reconcileLocalMachines(null, { signedOut: true });
       return toAccountStatus(status, configured());
     },
 
@@ -1190,6 +1214,46 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       return result;
     },
 
+    wipeMachine: async (machineKey: string): Promise<AdeAccountMachineRemovalResult> => {
+      // The self guard needs this computer's key: without it, refuse rather
+      // than risk wiping the computer the person is using.
+      let localKey: string | null = null;
+      try {
+        localKey = options.getLocalMachineKey?.()?.trim() || null;
+      } catch (error) {
+        options.logger?.warn("account.machine_wipe_local_key_unreadable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (!localKey) {
+        throw new Error(`${BRAND.NAME} couldn't read this computer's identity, so nothing was signed out. Try again in a moment.`);
+      }
+      if (localKey === machineKey.trim()) {
+        throw new Error(`This is the computer you are using. Sign out of ${BRAND.NAME} here from the Account page instead.`);
+      }
+      const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      try {
+        options.recordMachineRemoved?.("completed");
+      } catch {
+        // Telemetry never masks the result.
+      }
+      try {
+        await options.purgeMachineActivity?.(machineKey);
+      } catch (error) {
+        options.logger?.warn("account.machine_activity_purge_failed", {
+          machineKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // As removal says it: the computer is signed out and its wipe is
+        // recorded, only its Activity is left. Asking again is safe.
+        throw new Error(
+          `The computer was signed out and its wipe is recorded, but its Activity could not be cleared. `
+          + "Try Sign out and wipe again to finish clearing it.",
+        );
+      }
+      return result;
+    },
+
     forgetMachine: async (machineKey: string): Promise<AdeAccountMachineForgetResult> => {
       // Server only: the server drops the row, its project copies and its
       // Activity (without blocking it). No revocation; it stays signed in.
@@ -1245,7 +1309,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       // removal, and this notice ("you did this here") is the right one.
       service().signOut({ reason: "removed_here", removedAt: new Date().toISOString() });
       accountMachineNames.clear();
-      reconcileLocalMachines(null);
+      reconcileLocalMachines(null, { signedOut: true });
       recordMachineAccountAction("this_computer_removed", "completed");
       return { ok: true, machineKey, serverRemoved };
     },
@@ -1324,6 +1388,9 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       options.logger?.info("account.sync_host_start", { ok: result.ok, state: result.state });
       return result;
     },
+
+    directoryBaseUrl: () => laneShareDirectoryAccess.getDirectoryBaseUrl(),
+    getAccessToken: () => laneShareDirectoryAccess.getAccessToken(),
 
     repairMachinePairing: async (): Promise<AdeAccountMachinePairingRepairResult> => {
       if (!options.callBrainAccountAction) {

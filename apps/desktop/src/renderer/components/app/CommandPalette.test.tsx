@@ -320,6 +320,65 @@ describe("CommandPalette", () => {
     ).toBeNull();
   });
 
+  describe("highlight", () => {
+    async function openFilteredTo(query: string) {
+      render(
+        <MemoryRouter initialEntries={["/start"]}>
+          <LocationProbe />
+          <CommandPalette open onOpenChange={vi.fn()} />
+        </MemoryRouter>,
+      );
+      const input = await screen.findByPlaceholderText(/./);
+      fireEvent.change(input, { target: { value: query } });
+      const rows = await waitFor(() => {
+        const found = Array.from(document.querySelectorAll<HTMLElement>("[data-cmd-item]"));
+        expect(found.length).toBeGreaterThan(2);
+        return found;
+      });
+      return { input, rows };
+    }
+    const rowIndex = (rows: HTMLElement[], title: string) => rows.findIndex((row) => row.textContent?.includes(title));
+
+    it("moves with the arrow keys and Enter runs the highlighted command", async () => {
+      const { input, rows } = await openFilteredTo("go to");
+      const target = rowIndex(rows, "Go to Files");
+      expect(target).toBeGreaterThan(0);
+
+      for (let step = 0; step < target; step += 1) {
+        fireEvent.keyDown(input, { key: "ArrowDown" });
+      }
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/files"));
+    });
+
+    it("follows the pointer and Enter runs the hovered command", async () => {
+      const { input, rows } = await openFilteredTo("go to");
+      const target = rowIndex(rows, "Go to Work");
+      expect(target).toBeGreaterThan(0);
+
+      fireEvent.mouseEnter(rows[target]!);
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/work"));
+    });
+
+    it("starts again at the first row when the query changes", async () => {
+      const { input, rows } = await openFilteredTo("go to");
+      const lanesRow = rowIndex(rows, "Go to Lanes");
+      expect(lanesRow).toBeGreaterThanOrEqual(0);
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+
+      // Same rows, new query: the highlight goes back to the top.
+      fireEvent.change(input, { target: { value: "go to " } });
+      for (let step = 0; step < lanesRow; step += 1) fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/lanes"));
+    });
+  });
+
   describe("threads", () => {
     it("shows lifecycle actions on the highlighted Work result and targets that session", async () => {
       const settle = vi.fn(async () => {});

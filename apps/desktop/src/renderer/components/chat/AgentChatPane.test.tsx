@@ -121,6 +121,7 @@ import {
 import { findUserMessageForTurn, parentUserMessageAt } from "./chatTurnState";
 import { clearAllChatSendStarts } from "./chatSendStarts";
 import { APP_WILL_QUIT_EVENT } from "../../../shared/appWillQuit";
+import { draftAttachmentOriginal, rememberDraftAttachmentSource } from "./draftAttachmentSources";
 
 vi.mock("../terminals/TerminalView", () => {
   const ReactMod = require("react") as typeof React;
@@ -134,6 +135,29 @@ vi.mock("./ChatIosSimulatorPanel", () => {
   const ReactMod = require("react") as typeof React;
   return {
     ChatIosSimulatorPanel: () => ReactMod.createElement("div", { "data-testid": "ios-panel" }, "iOS panel mounted"),
+  };
+});
+
+// The annotator draws on a canvas jsdom cannot paint; this stand-in hands the
+// preview popup a finished markup (or a revert), the same callbacks the real one calls.
+vi.mock("./ImageAnnotator", () => {
+  const ReactMod = require("react") as typeof React;
+  return {
+    ImageAnnotator: (props: {
+      onSave: (result: { data: string; mimeType: "image/png"; width: number; height: number }) => Promise<void>;
+      onRevertToOriginal?: () => Promise<void>;
+      canRevertToOriginal?: boolean;
+    }) => ReactMod.createElement(
+      "div",
+      { "data-testid": "image-annotator-stub" },
+      ReactMod.createElement("button", {
+        type: "button",
+        onClick: () => void props.onSave({ data: "QU5OT1RBVEVE", mimeType: "image/png", width: 1, height: 1 }),
+      }, "Save markup"),
+      props.canRevertToOriginal && props.onRevertToOriginal
+        ? ReactMod.createElement("button", { type: "button", onClick: () => void props.onRevertToOriginal?.() }, "Revert to original")
+        : null,
+    ),
   };
 });
 
@@ -3464,7 +3488,7 @@ describe("AgentChatPane submit recovery", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Brief$/ }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Destination lane for handoff" }));
-    fireEvent.click(await screen.findByText("Auto-create lane"));
+    fireEvent.click(await screen.findByText("New lane"));
     fireEvent.click(await screen.findByRole("button", { name: "Start from brief" }));
 
     await waitFor(() => {
@@ -3592,7 +3616,7 @@ describe("AgentChatPane submit recovery", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Brief$/ }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Destination lane for handoff" }));
-    fireEvent.click(await screen.findByText("Auto-create lane"));
+    fireEvent.click(await screen.findByText("New lane"));
     fireEvent.click(await screen.findByRole("button", { name: "Start from brief" }));
 
     await waitFor(() => {
@@ -3710,7 +3734,7 @@ describe("AgentChatPane submit recovery", () => {
       await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
       fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-      fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+      fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
       const textbox = await screen.findByRole("textbox");
       fireEvent.change(textbox, { target: { value: "Keep going even if naming fails." } });
@@ -3747,7 +3771,7 @@ describe("AgentChatPane submit recovery", () => {
     await waitFor(() => expect(onDraftMachineChange).toHaveBeenCalledWith(null));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     expect(onDraftMachineChange).toHaveBeenCalledWith(null);
     expect(onLaneChange).not.toHaveBeenCalled();
@@ -3936,7 +3960,7 @@ describe("AgentChatPane submit recovery", () => {
     // "Start on" puts this computer's copy first, so the draft starts here.
     expect(await screen.findByRole("button", { name: "Choose machine, currently This computer" })).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByText("Auto-create lane"));
+    fireEvent.click(await screen.findByText("New lane"));
 
     expect(switchProjectToPath).not.toHaveBeenCalled();
     expect(switchRemoteProject).not.toHaveBeenCalled();
@@ -3993,7 +4017,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "This first send will fail." } });
@@ -4043,7 +4067,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Failed launch draft." } });
@@ -4086,7 +4110,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "This session create will fail." } });
@@ -4138,7 +4162,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Switch projects mid-launch." } });
@@ -4219,7 +4243,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Roll back to the right project." } });
@@ -4430,6 +4454,36 @@ describe("AgentChatPane submit recovery", () => {
     expect(await screen.findByDisplayValue("Persisted with bad refs.")).toBeTruthy();
     expect(screen.getByText("valid.md")).toBeTruthy();
     expect(screen.queryByText("undefined")).toBeNull();
+  });
+
+  it("restores a saved draft whose stored list lost an entry with every token still on its own attachment", async () => {
+    installAdeMocks({ sessions: [] });
+    const storageKey = composerDraftStorageKeyForTest({
+      projectRoot: "/tmp/project-under-test",
+      companionStateKey: "draft:lane-1",
+    });
+    window.localStorage.setItem(storageKey, JSON.stringify({
+      version: 1,
+      // Saved against all three: the picture is Image #1 and the notes are File #2.
+      text: "Mark up [Image #1] using [File #2: notes.md]",
+      modelId: "openai/gpt-5.5",
+      controls: {},
+      attachments: [
+        { path: 42, type: "file" },
+        { path: "/tmp/project-under-test/shot.png", type: "image" },
+        { path: "/tmp/project-under-test/notes.md", type: "file" },
+      ],
+      attachmentDraftIds: ["gone", "shot", "notes"],
+    }));
+
+    renderAutoCreateDraftPane();
+
+    await waitFor(() => {
+      const saved = JSON.parse(window.localStorage.getItem(storageKey) ?? "{}") as { text?: string; attachmentDraftIds?: string[] };
+      // The malformed entry is gone, with its own id; the notes are now File #1, not plain text.
+      expect(saved.attachmentDraftIds).toEqual(["shot", "notes"]);
+      expect(saved.text).toBe("Mark up [Image #1] using [File #1: notes.md]");
+    });
   });
 
   it("preserves a replacement draft and same-path reattachment through a delayed remounted send", async () => {
@@ -4732,7 +4786,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Launch once even if clicked twice." } });
@@ -5599,7 +5653,7 @@ describe("AgentChatPane Work draft launches", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^OpenAI$/i }));
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: text } });
     if (options.background) {
@@ -9457,5 +9511,245 @@ describe("AgentChatPane Pricing v3: a person's send is the ad-price proof", () =
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(create).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(sponsoredSent).toHaveBeenCalledWith({ instanceId: "inst-c", chatId: "created-session", messageId: "created-session" }));
+  });
+});
+
+describe("AgentChatPane draft image attachments keep their place", () => {
+  const PROJECT = "/tmp/project-under-test";
+  const SHOT = `${PROJECT}/shot.png`;
+  const NOTES = `${PROJECT}/notes.md`;
+
+  const attachmentChips = (root: ParentNode = document) =>
+    Array.from(root.querySelectorAll<HTMLElement>("[data-composer-chip='attachment']"));
+
+  function addToDraft(scope: { draftTargetId?: string; sessionId?: string }, attachment: { path: string; type: "image" | "file" }) {
+    act(() => {
+      window.dispatchEvent(new CustomEvent("ade:agent-chat:add-attachment", { detail: { ...scope, attachment } }));
+    });
+  }
+
+  function readSaved(storageKey: string): { text: string; attachments: Array<{ path: string; type: string }>; attachmentDraftIds: string[] } | null {
+    const raw = window.localStorage.getItem(storageKey);
+    return raw ? JSON.parse(raw) : null;
+  }
+
+  it("puts an unsent send back into an open pane and its saved draft with its attachments and their ids", async () => {
+    const session = buildSession("session-1", { title: "First chat" });
+    const { send } = installAdeMocks({ sessions: [session] });
+    seedDrawerStore();
+    let failSend!: (error: Error) => void;
+    send.mockImplementation(() => new Promise<void>((_, reject) => {
+      failSend = reject;
+    }));
+    // The chat's own draft key (filed under the chat, not the tab's folder).
+    const savedForChat = () => {
+      const key = Object.keys(window.localStorage).find((entry) => entry.startsWith("ade.chat.composerDraft") && entry.includes("session-1"));
+      return key ? readSaved(key) : null;
+    };
+
+    const sender = renderTabbedPane(session);
+    addToDraft({ sessionId: "session-1" }, { path: SHOT, type: "image" });
+    addToDraft({ sessionId: "session-1" }, { path: NOTES, type: "file" });
+    expect(await screen.findByText("notes.md")).toBeTruthy();
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Fix [Image #1] per [File #1: notes.md]" } });
+    await waitFor(() => expect(attachmentChips()).toHaveLength(2));
+    const idsAtSend = attachmentChips().map((chip) => chip.dataset.composerAttachmentId);
+    expect(idsAtSend.every((id) => typeof id === "string" && !id.startsWith("path:"))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(attachmentChips()).toHaveLength(0));
+
+    // The sending pane closes with its send still out; another pane on the chat is open, its box empty.
+    sender.unmount();
+    const receiver = renderTabbedPane(session);
+    await within(receiver.container).findByRole("textbox");
+    expect(within(receiver.container).queryByText("notes.md")).toBeNull();
+    expect(attachmentChips(receiver.container)).toHaveLength(0);
+
+    await act(async () => {
+      failSend(new Error("The chat's machine refused the message."));
+    });
+
+    await waitFor(() => {
+      const saved = savedForChat();
+      expect(saved?.text).toBe("Fix [Image #1] per [File #1: notes.md]");
+      expect(saved?.attachments.map((attachment) => attachment.path)).toEqual([SHOT, NOTES]);
+      expect(saved?.attachmentDraftIds).toEqual(idsAtSend);
+    });
+    // The open pane takes words, files and ids at once: each token is a live chip on its own file.
+    await waitFor(() => {
+      const chips = attachmentChips(receiver.container);
+      expect(chips.map((chip) => chip.dataset.composerAttachmentId)).toEqual(idsAtSend);
+      expect(chips.map((chip) => chip.dataset.composerAttachmentPath)).toEqual([SHOT, NOTES]);
+    });
+    expect(within(receiver.container).getByText("notes.md")).toBeTruthy();
+  });
+
+  it("brings text, attachments and ids back after a chat switch round trip, even when storage is full", async () => {
+    const first = buildSession("session-1", { title: "First chat", lastActivityAt: "2026-03-24T05:57:45.700Z" });
+    const second = buildSession("session-2", { title: "Second chat", lastActivityAt: "2026-03-24T05:57:45.600Z" });
+    installAdeMocks({ sessions: [first, second] });
+    seedDrawerStore();
+    // Every draft write fails as a full disk would: only the pane's memory can bring the draft back.
+    // jsdom's Storage takes an own `setItem` as an item, so the spy sits on the prototype.
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("ade.chat.composerDraft")) throw new DOMException("quota", "QuotaExceededError");
+      realSetItem.call(this, key, value);
+    });
+    try {
+      renderTabbedPane(first);
+      const firstTab = await screen.findByRole("button", { name: /First chat/i });
+      const secondTab = await screen.findByRole("button", { name: /Second chat/i });
+
+      addToDraft({ sessionId: "session-1" }, { path: SHOT, type: "image" });
+      addToDraft({ sessionId: "session-1" }, { path: NOTES, type: "file" });
+      expect(await screen.findByText("notes.md")).toBeTruthy();
+      fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Look at [Image #1] first" } });
+      await waitFor(() => expect(attachmentChips()).toHaveLength(1));
+      const id = attachmentChips()[0]!.dataset.composerAttachmentId;
+      expect(id && !id.startsWith("path:")).toBe(true);
+
+      fireEvent.click(secondTab);
+      await waitFor(() => {
+        expect(attachmentChips()).toHaveLength(0);
+        expect(screen.queryByText("notes.md")).toBeNull();
+      });
+      fireEvent.click(firstTab);
+
+      await waitFor(() => {
+        const chips = attachmentChips();
+        expect(chips).toHaveLength(1);
+        expect(chips[0]!.dataset.composerAttachmentId).toBe(id);
+        expect(chips[0]!.dataset.composerAttachmentPath).toBe(SHOT);
+      });
+      expect(screen.getByText("notes.md")).toBeTruthy();
+      expect(attachmentChips()[0]!.parentElement?.textContent).toContain("first");
+      // The writes were tried and refused: nothing was saved, so the round trip came from memory.
+      expect(setItem.mock.calls.some(([key]) => String(key).startsWith("ade.chat.composerDraft"))).toBe(true);
+      expect(Object.keys(window.localStorage).some((key) => key.startsWith("ade.chat.composerDraft"))).toBe(false);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("brings back the newer draft, not the older saved copy, when storage fills after a save", async () => {
+    const first = buildSession("session-1", { title: "First chat", lastActivityAt: "2026-03-24T05:57:45.700Z" });
+    const second = buildSession("session-2", { title: "Second chat", lastActivityAt: "2026-03-24T05:57:45.600Z" });
+    installAdeMocks({ sessions: [first, second] });
+    seedDrawerStore();
+    const savedForFirst = () => {
+      const key = Object.keys(window.localStorage).find((entry) => entry.startsWith("ade.chat.composerDraft") && entry.includes("session-1"));
+      return key ? readSaved(key) : null;
+    };
+    renderTabbedPane(first);
+    const firstTab = await screen.findByRole("button", { name: /First chat/i });
+    const secondTab = await screen.findByRole("button", { name: /Second chat/i });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Old words" } });
+    // The first save lands.
+    await waitFor(() => expect(savedForFirst()?.text).toBe("Old words"));
+
+    // Then the disk fills: later edits stay in the pane only.
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("ade.chat.composerDraft")) throw new DOMException("quota", "QuotaExceededError");
+      realSetItem.call(this, key, value);
+    });
+    try {
+      addToDraft({ sessionId: "session-1" }, { path: SHOT, type: "image" });
+      fireEvent.change(await screen.findByRole("textbox"), { target: { value: "New words [Image #1]" } });
+      await waitFor(() => expect(attachmentChips()).toHaveLength(1));
+
+      fireEvent.click(secondTab);
+      await waitFor(() => expect(attachmentChips()).toHaveLength(0));
+      fireEvent.click(firstTab);
+
+      await waitFor(() => {
+        const chips = attachmentChips();
+        expect(chips).toHaveLength(1);
+        expect(chips[0]!.dataset.composerAttachmentPath).toBe(SHOT);
+        expect(chips[0]!.parentElement?.textContent).toContain("New words");
+      });
+      expect(screen.getByRole("textbox").textContent).not.toContain("Old words");
+      // The older copy is still what storage holds: the restore came from memory.
+      expect(savedForFirst()?.text).toBe("Old words");
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("annotates an attached image on the chat's machine in place and reverts it under the same id", async () => {
+    if (typeof Blob.prototype.arrayBuffer !== "function") {
+      // jsdom's Blob predates arrayBuffer; staging the flattened picture reads it.
+      Object.defineProperty(Blob.prototype, "arrayBuffer", {
+        configurable: true,
+        value(this: Blob) {
+          return new Promise<ArrayBuffer>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as ArrayBuffer);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsArrayBuffer(this);
+          });
+        },
+      });
+    }
+    const { saveTempAttachment } = installAdeMocks({ sessions: [] });
+    let staged = 0;
+    saveTempAttachment.mockImplementation(async ({ filename }: { filename: string }) => ({
+      path: `${PROJECT}/.ade/attachments/${++staged}-${filename}`,
+    }));
+    (window.ade.agentChat as any).getImageDataUrl = vi.fn().mockResolvedValue({ dataUrl: "data:image/png;base64,T1JJR0lOQUw=" });
+    // The picture was pasted: this window holds its bytes.
+    rememberDraftAttachmentSource(SHOT, { kind: "bytes", data: "T1JJR0lOQUw=", filename: "shot.png" });
+    const draftContextTargetId = "annotate-in-place";
+    const storageKey = composerDraftStorageKeyForTest({ projectRoot: PROJECT, companionStateKey: "draft:work-start" });
+
+    renderAutoCreateDraftPane({ draftContextTargetId });
+    addToDraft({ draftTargetId: draftContextTargetId }, { path: SHOT, type: "image" });
+    addToDraft({ draftTargetId: draftContextTargetId }, { path: NOTES, type: "file" });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Before [Image #1] after" } });
+    await waitFor(() => expect(attachmentChips()).toHaveLength(1));
+    const chip = attachmentChips()[0]!;
+    const id = chip.dataset.composerAttachmentId!;
+
+    fireEvent.click(await screen.findByRole("button", { name: "Annotate shot.png" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save markup" }));
+
+    await waitFor(() => expect(saveTempAttachment).toHaveBeenCalledTimes(1));
+    expect(saveTempAttachment).toHaveBeenLastCalledWith(
+      { data: "QU5OT1RBVEVE", filename: "shot.png" },
+      expect.objectContaining({ key: LOCAL_PROJECT_BINDING.key }),
+    );
+    const annotatedPath = `${PROJECT}/.ade/attachments/1-shot.png`;
+    await waitFor(() => expect(chip.dataset.composerAttachmentPath).toBe(annotatedPath));
+    // The same chip, id, number and spot; the list keeps its order.
+    expect(attachmentChips()).toEqual([chip]);
+    expect(chip.dataset.composerAttachmentId).toBe(id);
+    expect(chip.dataset.composerChipText).toBe("[Image #1]");
+    expect(chip.previousSibling?.textContent).toBe("Before ");
+    expect(draftAttachmentOriginal(id)).toEqual({ kind: "bytes", data: "T1JJR0lOQUw=", filename: "shot.png" });
+    await waitFor(() => {
+      const saved = readSaved(storageKey);
+      expect(saved?.attachments.map((attachment) => attachment.path)).toEqual([annotatedPath, NOTES]);
+      expect(saved?.attachmentDraftIds[0]).toBe(id);
+      expect(saved?.text).toBe("Before [Image #1] after");
+    });
+
+    // Put the original back: its bytes, staged again, under the same id.
+    // The popup now shows the marked-up picture; its own Annotate reopens the annotator, now with Revert.
+    fireEvent.click(await screen.findByTestId("chat-attachment-annotate"));
+    fireEvent.click(await screen.findByRole("button", { name: "Revert to original" }));
+    await waitFor(() => expect(saveTempAttachment).toHaveBeenCalledTimes(2));
+    expect(saveTempAttachment).toHaveBeenLastCalledWith(
+      { data: "T1JJR0lOQUw=", filename: "shot.png" },
+      expect.objectContaining({ key: LOCAL_PROJECT_BINDING.key }),
+    );
+    const revertedPath = `${PROJECT}/.ade/attachments/2-shot.png`;
+    await waitFor(() => expect(chip.dataset.composerAttachmentPath).toBe(revertedPath));
+    expect(attachmentChips()).toEqual([chip]);
+    expect(chip.dataset.composerAttachmentId).toBe(id);
+    expect(draftAttachmentOriginal(id)).toBeNull();
+    await waitFor(() => expect(readSaved(storageKey)?.attachmentDraftIds[0]).toBe(id));
   });
 });

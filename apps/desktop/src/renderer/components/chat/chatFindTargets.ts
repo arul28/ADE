@@ -7,6 +7,11 @@
  *   for that session, and its transcript opens find with them once it mounts
  *   (or right away when it is already on screen). A hand-off that nothing picks
  *   up soon after it was left is dropped, not replayed later.
+ * - A result that names its message (a search hit's event sequence) leaves the
+ *   chat a session anchor for it (`pendingSessionAnchors`), and the hand-off
+ *   records that message. The chat goes straight to it, reading a window of
+ *   history around it when it is not loaded, so the find bar does not page
+ *   the whole chat in from the tail first.
  */
 import { isLiveFindScope } from "../../lib/findScope";
 
@@ -49,23 +54,42 @@ export function preferredChatFindTarget(): ChatFindTarget | null {
 const PENDING_EVENT = "ade:chat-find:pending";
 /** A hand-off older than this is stale: the chat it was left for has moved on. */
 const PENDING_CHAT_FIND_TTL_MS = 10_000;
-const pendingBySession = new Map<string, { query: string; at: number }>();
+const pendingBySession = new Map<string, { query: string; anchorEventSeq: number | null; at: number }>();
 
-/** Leave `query` for `sessionId`'s find bar; it shows the matches without moving the view. */
-export function setPendingChatFind(sessionId: string, query: string): void {
+/** What a palette result left for a chat's find bar. */
+export type PendingChatFind = {
+  query: string;
+  /**
+   * The event sequence of the message the result named, or null. The chat
+   * jumps to it on its own (its session anchor); the bar only counts.
+   */
+  anchorEventSeq: number | null;
+};
+
+/**
+ * Leave `query` for `sessionId`'s find bar; it shows the matches without
+ * moving the view. `eventSeq` is the message the chat's own session anchor
+ * opens it on, if any: the bar then counts what is loaded around it.
+ */
+export function setPendingChatFind(
+  sessionId: string,
+  query: string,
+  eventSeq: number | null = null,
+): void {
   if (!query.trim()) {
     pendingBySession.delete(sessionId);
     return;
   }
-  pendingBySession.set(sessionId, { query, at: Date.now() });
+  const anchorEventSeq = eventSeq != null && Number.isInteger(eventSeq) && eventSeq >= 0 ? eventSeq : null;
+  pendingBySession.set(sessionId, { query, anchorEventSeq, at: Date.now() });
   window.dispatchEvent(new CustomEvent(PENDING_EVENT, { detail: { sessionId } }));
 }
 
-export function takePendingChatFind(sessionId: string): string | null {
+export function takePendingChatFind(sessionId: string): PendingChatFind | null {
   const pending = pendingBySession.get(sessionId);
   pendingBySession.delete(sessionId);
   if (!pending || Date.now() - pending.at > PENDING_CHAT_FIND_TTL_MS) return null;
-  return pending.query;
+  return { query: pending.query, anchorEventSeq: pending.anchorEventSeq };
 }
 
 export function onPendingChatFind(listener: (sessionId: string) => void): () => void {

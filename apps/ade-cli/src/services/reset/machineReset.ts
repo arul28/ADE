@@ -339,7 +339,15 @@ function resetProject(
   if (project.isGitRepo) {
     // Fresh numbers: the brain is stopped now, so nothing changes underneath.
     const lanes = inventoryLanes(deps, project.rootPath, project.adeDir);
-    for (const lane of lanes) {
+    if (lanes === null) {
+      // Git could not list the lanes, so none can be saved: keep the lane
+      // folders (a failure inside the project's folder keeps `worktrees`).
+      receipt.failed.push({
+        target: path.join(project.adeDir, "worktrees"),
+        error: "git could not list this project's lanes, so they were left in place",
+      });
+    }
+    for (const lane of lanes ?? []) {
       let moved = false;
       // A failed move is only a failure if nothing else saves the work; the
       // commit fallback usually does, and then it is a note.

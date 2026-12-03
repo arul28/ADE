@@ -15,13 +15,25 @@
  *   becomes yours, so ADE will not close it on its own.
  * - **Open here**: load the page in this computer's browser instead (a
  *   localhost page goes through a tunnel, as any remote localhost does).
+ *
+ * The page is laid out at the size of the picture's stage while you watch, as
+ * a desktop page, so it fills the stage instead of showing that machine's
+ * window size letterboxed. When the page asks for an HTTP sign-in (Basic
+ * auth), a sign-in form opens here; the answer goes to that machine's page.
  */
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
 import { ArrowSquareIn, CursorClick, Desktop, HandPointing, X } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../../shared/types";
-import type { BuiltInBrowserRemoteInputEvent, BuiltInBrowserRemoteTabFrame } from "../../../../shared/types/builtInBrowser";
+import {
+  httpAuthChallengeTarget,
+  type BuiltInBrowserHttpAuthChallenge,
+  type BuiltInBrowserRemoteInputEvent,
+  type BuiltInBrowserRemoteTabFrame,
+} from "../../../../shared/types/builtInBrowser";
 import type { WorkToolsAgentBrowserPresence, WorkToolsBrowserTab } from "../../../../shared/types/workTools";
 import { cn } from "../../ui/cn";
+import { Dialog } from "../../ui/dialog";
+import { Banner } from "../../ui/notice";
 import { TOOLBAR_FOCUS } from "./browserChrome";
 import { captureBrowserFact } from "./browserAnalytics";
 import { BRAND } from "../../../../shared/brand";
@@ -34,6 +46,10 @@ const REMOTE_TABS_POLL_MS = 5_000;
 const FRAME_POLL_MS = 250;
 /** With no fresh frame for this long, the picture is called lost and input stops. */
 const FRAME_LOST_AFTER_MS = 3_000;
+/** The stage's size is sent in steps of this many pixels, so a small resize does not re-lay the page out. */
+const STAGE_SIZE_STEP = 16;
+/** A resize settles for this long before the page is laid out at the new size. */
+const STAGE_SIZE_SETTLE_MS = 150;
 
 export type RemoteBrowserTabsState = {
   tabs: WorkToolsBrowserTab[];
@@ -207,6 +223,35 @@ export function RemoteBrowserTabViewer({
   const imageRef = useRef<HTMLImageElement | null>(null);
   const pinRef = useRef(pin);
   pinRef.current = pin;
+  // The stage's size in CSS pixels, for the page's layout on that machine. A
+  // ref, so a resize changes the next read without restarting the poll.
+  const stageSizeRef = useRef<{ width: number; height: number } | null>(null);
+  // The sign-in this viewer answered, hidden until the next frame says it is gone.
+  const [answeredAuthId, setAnsweredAuthId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface || typeof ResizeObserver !== "function") return undefined;
+    let settleTimer: number | null = null;
+    const measure = () => {
+      settleTimer = null;
+      const rect = surface.getBoundingClientRect();
+      const width = Math.floor(rect.width / STAGE_SIZE_STEP) * STAGE_SIZE_STEP;
+      const height = Math.floor(rect.height / STAGE_SIZE_STEP) * STAGE_SIZE_STEP;
+      // Too small to lay a page out at (a collapsed pane): the machine keeps its own size.
+      stageSizeRef.current = width > 0 && height > 0 ? { width, height } : null;
+    };
+    const observer = new ResizeObserver(() => {
+      if (settleTimer != null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(measure, STAGE_SIZE_SETTLE_MS);
+    });
+    observer.observe(surface);
+    measure();
+    return () => {
+      observer.disconnect();
+      if (settleTimer != null) window.clearTimeout(settleTimer);
+    };
+  }, []);
 
   useEffect(() => {
     const read = window.ade?.workTools?.readBrowserTabFrame;
@@ -215,19 +260,30 @@ export function RemoteBrowserTabViewer({
     let timer: number | null = null;
     let misses = 0;
     let lastFrameAt = Date.now();
+    // An older machine reads any viewport as a phone or tablet's, so the
+    // stage's size goes only to one whose frame says it lays out desktop pages.
+    let hostSupportsDesktopViewport = false;
     const tick = async () => {
       timer = null;
       if (document.visibilityState === "visible") {
         try {
-          const next = await read({ tabId, maxWidth: 1_440 }, pinRef.current);
+          const stage = hostSupportsDesktopViewport ? stageSizeRef.current : null;
+          // Read now, not cached: moving the window to another display changes it.
+          const viewport = stage ? { ...stage, deviceScaleFactor: window.devicePixelRatio || 1, mobile: false } : null;
+          const next = await read({ tabId, maxWidth: 1_440, ...(viewport ? { viewport } : {}) }, pinRef.current);
           if (cancelled) return;
           if (next) {
+            hostSupportsDesktopViewport = next.supportsDesktopViewport === true;
             misses = 0;
             lastFrameAt = Date.now();
             setGone(false);
             setLost(false);
             setSnapshot((current) => (
-              current && current.frame?.capturedAt === next.frame?.capturedAt && current.url === next.url && current.title === next.title
+              current
+                && current.frame?.capturedAt === next.frame?.capturedAt
+                && current.url === next.url
+                && current.title === next.title
+                && (current.pendingHttpAuth?.id ?? null) === (next.pendingHttpAuth?.id ?? null)
                 ? current
                 : next
             ));
@@ -259,6 +315,30 @@ export function RemoteBrowserTabViewer({
   useEffect(() => {
     if (!canControl) setControlling(false);
   }, [canControl]);
+
+  // A lost link hides the form: an answer could not reach that machine, and
+  // the form must not trap the person. It comes back with the frames.
+  const pendingHttpAuth = gone || lost ? null : (snapshot?.pendingHttpAuth ?? null);
+  const httpAuth = pendingHttpAuth && pendingHttpAuth.id !== answeredAuthId ? pendingHttpAuth : null;
+  /** Sign in (credentials) or cancel (null); false when that machine refused the answer. */
+  const answerHttpAuth = useCallback(async (
+    challenge: BuiltInBrowserHttpAuthChallenge,
+    credentials: { username: string; password: string } | null,
+  ): Promise<boolean> => {
+    const sendInput = window.ade?.workTools?.sendBrowserTabInput;
+    if (typeof sendInput !== "function") return false;
+    const event: BuiltInBrowserRemoteInputEvent = credentials
+      ? { type: "httpAuth", challengeId: challenge.id, username: credentials.username, password: credentials.password }
+      : { type: "httpAuth", challengeId: challenge.id, cancel: true };
+    try {
+      const result = await sendInput({ tabId, event }, pinRef.current);
+      if (!result?.ok) return false;
+      setAnsweredAuthId(challenge.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [tabId]);
 
   const send = useCallback((event: BuiltInBrowserRemoteInputEvent) => {
     void window.ade?.workTools?.sendBrowserTabInput?.({ tabId, event }, pinRef.current).catch(() => {
@@ -391,6 +471,124 @@ export function RemoteBrowserTabViewer({
           </span>
         ) : null}
       </div>
+      {httpAuth ? (
+        <RemoteHttpAuthDialog
+          key={httpAuth.id}
+          challenge={httpAuth}
+          machineName={machineName}
+          onAnswer={(credentials) => answerHttpAuth(httpAuth, credentials)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * The sign-in form for a page on another machine that asks for an HTTP
+ * sign-in (Basic auth). The answer goes straight to that machine's page,
+ * which never stores it. Cancel (or Esc) cancels the sign-in there, and the
+ * page shows what the site sends without one. Answered on that machine or by
+ * another viewer first, the form closes with the next frame.
+ */
+function RemoteHttpAuthDialog({
+  challenge,
+  machineName,
+  onAnswer,
+}: {
+  challenge: BuiltInBrowserHttpAuthChallenge;
+  machineName: string;
+  onAnswer: (credentials: { username: string; password: string } | null) => Promise<boolean>;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState<"sign-in" | "cancel" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const usernameRef = useRef<HTMLInputElement | null>(null);
+  const usernameId = useId();
+  const passwordId = useId();
+  const errorId = useId();
+  const target = httpAuthChallengeTarget(challenge);
+  const insecure = !challenge.isProxy && challenge.url.startsWith("http:");
+
+  const answer = async (credentials: { username: string; password: string } | null) => {
+    if (busy) return;
+    setBusy(credentials ? "sign-in" : "cancel");
+    setError(null);
+    const ok = await onAnswer(credentials);
+    // Answered: this form goes away with the challenge.
+    if (ok) return;
+    setBusy(null);
+    // No machine name: the banner shows in session replay, and the name is the person's.
+    setError("That machine didn't take this. The sign-in may have ended there; check the page.");
+  };
+  const submit = (event?: FormEvent) => {
+    event?.preventDefault();
+    void answer({ username, password });
+  };
+  // Return in either field signs in, as in a browser's own sign-in prompt.
+  const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    submit();
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) void answer(null);
+      }}
+      size="sm"
+      // Static: the title and description show in session replay. The host,
+      // realm and machine name go in the body, which replay masks.
+      title="Sign in"
+      closeOnScrimClick={false}
+      dismissible={busy === null}
+      initialFocusRef={usernameRef}
+      testId="browser-remote-http-auth"
+      actions={[
+        { label: "Cancel", variant: "secondary", busy: busy === "cancel", disabled: busy !== null, onClick: () => void answer(null) },
+        { label: "Sign in", variant: "solid", busy: busy === "sign-in", disabled: busy !== null, onClick: () => submit() },
+      ]}
+    >
+      <form onSubmit={submit} className="flex flex-col gap-2" aria-describedby={error ? errorId : undefined}>
+        <p className="mb-1 text-[12px] leading-relaxed text-muted-fg/80">
+          {[
+            `${target} asks you to sign in.`,
+            challenge.realm ? `The site says: ${challenge.realm}.` : null,
+            insecure ? "This connection is not encrypted." : null,
+            `The page is open on ${machineName}. ${BRAND.NAME} passes what you type to it and does not store it.`,
+          ].filter(Boolean).join(" ")}
+        </p>
+        <label htmlFor={usernameId} className="text-[11.5px] font-medium text-fg/80">Username</label>
+        <input
+          id={usernameId}
+          ref={usernameRef}
+          className="ade-dialog-input"
+          value={username}
+          autoComplete="username"
+          spellCheck={false}
+          disabled={busy !== null}
+          onChange={(event) => setUsername(event.target.value)}
+          onKeyDown={submitOnEnter}
+        />
+        <label htmlFor={passwordId} className="text-[11.5px] font-medium text-fg/80">Password</label>
+        <input
+          id={passwordId}
+          type="password"
+          className="ade-dialog-input"
+          value={password}
+          autoComplete="current-password"
+          disabled={busy !== null}
+          onChange={(event) => setPassword(event.target.value)}
+          onKeyDown={submitOnEnter}
+        />
+        {error ? (
+          <div id={errorId}>
+            <Banner layout="inline" model={{ id: "remote-http-auth-error", tone: "error", title: error, report: false }} />
+          </div>
+        ) : null}
+      </form>
+    </Dialog>
   );
 }

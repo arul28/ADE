@@ -4,6 +4,8 @@
  * popover, so the dialog never grows past one screen.
  */
 
+@import "./branchVarTones.css";
+
 /* Popovers portal out of the composer, so they carry the same palette, and so
    does the start field Settings shows outside it. */
 .cl-composer, .cl-pop, .cl-field[data-mode] {
@@ -229,9 +231,14 @@
 .cl-tag[data-tone="mode"] { --c: var(--cl-mode); }
 .cl-tag[data-tone="ok"] { --c: var(--kit-ok); }
 
-/* A quiet line under a field; wraps instead of cutting off. */
 /* On: equal segments across the control column. */
 .cl-on { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; width: 100%; }
+
+/* Start from: the branch menu, then Remote | Local on the same line, as tall as the field. */
+.cl-start { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cl-start > .cl-field { flex: 1; min-width: 0; }
+.cl-start > .cl-on { flex: none; width: 132px; height: 36px; padding: 3px; border-radius: 9px; }
+.cl-start > .cl-on > button { height: 100%; border-radius: 7px; }
 .cl-on > button { justify-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cl-on > button:disabled { opacity: 0.4; cursor: default; }
 
@@ -250,7 +257,94 @@
 }
 .cl-branch:focus-within { border-color: color-mix(in srgb, var(--color-fg) 22%, transparent); }
 
-/* "Bring my uncommitted changes": a checkbox row under On. */
+/* "Change naming pattern…": a quiet link under the branch, never louder than its hint. */
+.cl-cell .cl-pattern-link {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--kit-text-3);
+  white-space: nowrap;
+  text-decoration-color: var(--kit-rule);
+}
+.cl-cell .cl-pattern-link:hover { color: var(--color-fg); text-decoration-color: currentColor; }
+
+/* Variables: one strip of tinted tokens under the branch, Auto-fill at its end. */
+.cl-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.cl-var {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px 0 7px;
+  border: 1px solid color-mix(in srgb, var(--bv) 28%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bv) 10%, transparent);
+  color: var(--bv-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: text;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+.cl-var > svg { flex: none; color: var(--bv); }
+.cl-var:hover, .cl-var:focus-within, .cl-var[data-state="open"] {
+  border-color: color-mix(in srgb, var(--bv) 55%, transparent);
+  background: color-mix(in srgb, var(--bv) 15%, transparent);
+}
+/* A required variable with no value. */
+.cl-var[data-tone="warn"] { border-color: color-mix(in srgb, var(--kit-warn) 55%, transparent); }
+/* A free value: a bare input that grows with its text (the size attribute). */
+.cl-var > input {
+  width: auto;
+  min-width: 3ch;
+  max-width: 24ch;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.cl-var > input:focus, .cl-var > input:focus-visible { outline: none !important; border: 0 !important; box-shadow: none !important; }
+.cl-var > input::placeholder { color: color-mix(in srgb, var(--bv) 55%, var(--kit-text-3)); }
+/* A value the config or the issue gave, not the person: a shade quieter. */
+.cl-var[data-auto="true"] { color: color-mix(in srgb, var(--bv-text) 80%, var(--kit-text-3)); }
+/* A list of allowed values: the token is a button that opens them. */
+button.cl-var { cursor: pointer; }
+.cl-var-caret { flex: none; margin-left: -1px; opacity: 0.7; }
+.cl-var-empty { font-family: var(--font-sans); font-size: 11px; opacity: 0.75; }
+button.cl-var:focus-visible { outline: 1px solid var(--bv); outline-offset: 1px; }
+
+/* "Auto-fill": the strip's last item, at its right end. */
+.cl-ai {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 9px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+.cl-ai > svg { color: var(--color-accent); }
+.cl-ai:hover:not(:disabled), .cl-ai[data-state="open"] { background: color-mix(in srgb, var(--color-accent) 15%, transparent); border-color: color-mix(in srgb, var(--color-accent) 50%, transparent); }
+.cl-ai:disabled { cursor: progress; }
+.cl-ai:focus-visible { outline: 1px solid color-mix(in srgb, var(--color-fg) 40%, transparent); outline-offset: 1px; }
+.cl-ai-ask { display: flex; align-items: center; gap: 6px; padding: 6px; width: 300px; }
+.cl-ai-ask > input { flex: 1; min-width: 0; }
+
+/* "Bring my uncommitted changes": a checkbox row under Start from. */
 .cl-check { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--kit-text-2); cursor: pointer; }
 .cl-check input { margin: 0; accent-color: var(--cl-mode); }
 .cl-check:has(input:disabled) { opacity: 0.5; cursor: default; }
@@ -277,7 +371,12 @@
 .cl-hint[data-tone="warn"], .cl-hint[data-tone="warn"] code, .cl-hint[data-tone="warn"] b { color: var(--kit-warn); }
 
 /* ── Extras: Attach Linear issue · Use a template ─────────────────────────── */
-.cl-extras { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+/* Linear issue · Template · Machine: equal cells on one row. */
+.cl-extras { display: flex; flex-wrap: wrap; gap: 8px; }
+.cl-extras > * { flex: 1 1 0; min-width: 0; }
+/* The machine chip is a field; here it takes the extras' shape and drops its detail. */
+.cl-extras > .cl-field { height: 40px; padding: 0 8px 0 7px; border-radius: 10px; font-size: 12.5px; }
+.cl-extras > .cl-field .cl-field-meta { display: none; }
 .cl-extra {
   display: flex;
   align-items: center;
@@ -311,8 +410,8 @@
 .cl-extra-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cl-extra-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--kit-text-3); }
 .cl-extra-id { font-family: var(--font-mono); font-size: 10.5px; color: var(--cl-linear); }
-/* A set Linear issue spans both columns so its title has room. */
-.cl-extra[data-wide="true"] { grid-column: 1 / -1; }
+/* A set Linear issue takes the whole row so its title has room. */
+.cl-extras > .cl-extra[data-wide="true"] { flex-basis: 100%; }
 
 .cl-x {
   flex: none;

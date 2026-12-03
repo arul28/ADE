@@ -261,6 +261,13 @@ export const MOBILE_SYNC_OPTIONAL_REMOTE_COMMAND_ACTIONS = [
   "cloud.previewKeptLaneRestore",
   "cloud.restoreKeptLane",
   "cloud.getKeptLaneRestore",
+  // The phone's lane sharing (share sheet, Settings › Sharing), on the lane's
+  // own machine. Optional: an older brain omits them and the phone hides Share.
+  "laneShare.list",
+  "laneShare.create",
+  "laneShare.updateRights",
+  "laneShare.revoke",
+  "laneShare.resendInvite",
   // The account's sign-ins (Settings › Providers and the ADE Cloud page on the
   // phone and the web app); optional so an older brain simply omits them.
   "providerLogins.status",

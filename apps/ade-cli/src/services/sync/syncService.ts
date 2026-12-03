@@ -1165,6 +1165,7 @@ export function createSyncService(args: SyncServiceArgs) {
     cursorCloudFleetService: args.cursorCloudFleetService,
     cloudActions: args.cloudActions,
     cloudPhoneActions: args.cloudPhoneActions,
+    laneShareService,
     cloudAgentsService: args.cloudAgentsService,
     personalChatScope: args.personalChatScope,
     pushPublisherService: args.pushPublisherService,

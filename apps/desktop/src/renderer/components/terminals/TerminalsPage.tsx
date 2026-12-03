@@ -5,6 +5,7 @@ import { cancelChatLaunch } from "../chat/launch/chatLaunchActions";
 import { clearAgentChatSessionViewCacheForSessions } from "../chat/AgentChatPane";
 import { releaseRetainedChatSession } from "../chat/chatSessionRetention";
 import { LaneShareGuestView } from "../laneShare/guest/LaneShareGuestView";
+import { useLaneShareGuestShelfShares } from "../laneShare/guest/LaneShareGuestShelf";
 import { clearLaneShareWorkSelection, selectLaneShareInWork, useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import { Trash } from "@phosphor-icons/react";
 import { useLatestCallback } from "../../lib/stableIdentity";
@@ -2311,9 +2312,10 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // A lane shared with this account, opened from the "Shared with me" group.
   // It takes the view area until a session of this project is picked.
   const guestSelection = useLaneShareGuestStore((state) => state.workSelection);
-  const guestReceived = useLaneShareGuestStore((state) => state.received);
+  // Only a share of this tab's repository: another project's tab never shows it.
+  const guestShelfShares = useLaneShareGuestShelfShares();
   const guestSelectionEntry = guestSelection
-    ? (guestReceived ?? []).find((entry) => entry.grantId === guestSelection.grantId && entry.state === "active") ?? null
+    ? guestShelfShares.find((entry) => entry.grantId === guestSelection.grantId) ?? null
     : null;
 
   const sessionListPane = useMemo(

@@ -281,7 +281,7 @@ export class PersonalChatScope {
   }
 
   /** The cloud busy list's read. Same rule as `activitySummary`: never boots the runtime to answer. */
-  async busyFacts(): Promise<Pick<CloudBusyFacts, "chats" | "terminals">> {
+  async busyFacts(): Promise<Pick<CloudBusyFacts, "chats" | "terminals" | "watchedTerminals">> {
     const runtime = await this.runtimePromise?.catch(() => null);
     return runtime ? readRuntimeBusyFacts(runtime) : { chats: [], terminals: [] };
   }
@@ -756,9 +756,13 @@ export class PersonalChatScope {
         await this.requirePersonalSession(service, sessionId);
         // chatLogV2 durable cursor; takes precedence over the byte cursor.
         const beforeSequence = historyPageBeforeSequence(args.beforeSequence);
+        const aroundSequence = historyPageBeforeSequence(args.aroundSequence);
+        const afterOffset = historyPageBeforeSequence(args.afterOffset);
         result = await service.getChatEventHistoryPage(sessionId, {
           beforeOffset: Number(args.beforeOffset),
           ...(beforeSequence != null ? { beforeSequence } : {}),
+          ...(aroundSequence != null ? { aroundSequence } : {}),
+          ...(afterOffset != null ? { afterOffset } : {}),
           ...(typeof args.maxBytes === "number" ? { maxBytes: args.maxBytes } : {}),
           ...(signal ? { signal } : {}),
         });

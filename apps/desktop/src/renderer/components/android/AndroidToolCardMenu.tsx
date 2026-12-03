@@ -5,6 +5,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import { showToast } from "../app/toast/toastStore";
 import { Button } from "../ui/Button";
 import { DangerConfirmMenuItem } from "../ui/DangerConfirmMenuItem";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_LABEL_CLASS, MENU_SEPARATOR_CLASS } from "../ui/paneMenuTokens";
 import { floatAndroidMiniPlayerForChat } from "./androidMiniPlayerStore";
 import { requestAndroidPicker } from "./androidPickerRequests";
@@ -191,6 +192,7 @@ export function AndroidToolCardMenu({
               />
             </>
           ) : null}
+          <MenuSettingsFooter variant="dropdown" entryId="android.auto-record" label="Device display & recording…" pin={runtimePin} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

@@ -9,6 +9,7 @@ import { Banner } from "../ui/notice";
 // The viewer (and its markdown) loads with the first selected issue.
 const IssueViewer = React.lazy(() => import("./IssueViewer").then((module) => ({ default: module.IssueViewer })));
 import {
+  prefetchGitHubIssue,
   useGitHubIssueList,
   useGitHubIssuePin,
   type GitHubIssueDetail,
@@ -19,6 +20,8 @@ import { buildGitHubLaunchIssue } from "../../lib/linearBatchLaunch";
 import { useIssueLaunchSelection } from "./useIssueLaunchSelection";
 import { IssueNoMachineNotice } from "./issueViewerParts";
 import { DirectIssuesList } from "../prs/DirectPrsList";
+import { useActiveProjectRoot } from "../../state/appStore";
+import { intentTargetProps, useIntentTarget } from "../../hooks/useIntentTarget";
 
 /**
  * The GitHub Issues pane body: the project's issues on the left, the issue
@@ -92,7 +95,14 @@ export function GitHubIssuesPane({
   const list = useGitHubIssueList(repo, state);
   const { refresh } = list;
   // No machine online: the list is not read, and the pane says why.
-  const noMachine = useGitHubIssuePin() == null;
+  const pin = useGitHubIssuePin();
+  const noMachine = pin == null;
+  const projectRoot = useActiveProjectRoot();
+  // Resting on a row reads the whole issue, under the key and machine the
+  // viewer reads, so the click usually opens it filled in.
+  const setRowIntent = useIntentTarget((number: number) => {
+    prefetchGitHubIssue(projectRoot, repo.owner, repo.name, number, pin);
+  });
 
   useEffect(() => {
     if (refreshKey > 0) refresh();
@@ -237,7 +247,12 @@ export function GitHubIssuesPane({
                       {isLaunchSelected(issue.number) ? <Check size={10} weight="bold" className="text-accent-fg" /> : null}
                     </span>
                   </button>
-                  <button type="button" className="flex min-w-0 flex-1 items-start gap-2 text-left" onClick={() => setSelected(issue.number)}>
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    onClick={() => setSelected(issue.number)}
+                    {...intentTargetProps(setRowIntent, issue.number)}
+                  >
                     <span className="mt-[2px]"><GitHubIssueStateIcon state={issue.state} stateReason={issue.stateReason} /></span>
                     <span className="min-w-0 flex-1">
                       <span className="line-clamp-2 text-[12.5px] leading-snug text-fg/90">{issue.title}</span>

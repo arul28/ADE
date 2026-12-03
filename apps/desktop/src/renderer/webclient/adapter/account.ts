@@ -100,6 +100,11 @@ export function createAccountNamespace(
     },
     onPairMachineProgress: () => () => {},
     removeMachine: async (machineKey: string) => await accountClient.removeMachine(machineKey),
+    // "Sign out and wipe" is offered from the desktop app and the phone, which
+    // hold the account machine list it shows its status in. Hidden in web mode.
+    wipeMachine: async () => {
+      throw new Error(`Open ${BRAND.NAME} on one of your computers or your phone to sign a computer out and wipe it.`);
+    },
     // Reconnecting re-registers the machine the ADE brain runs on. A hosted
     // browser has no brain of its own, so it cannot repair anything; the action
     // is hidden in web mode rather than left to fail here.

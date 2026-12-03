@@ -22,6 +22,7 @@ import {
   waitForSessionTitle,
   writeTestTranscriptEnvelopes,
 } from "./agentChatService.testHarness";
+import { COMPACT_REPLAY_HEADER, MISSED_TURNS_REPLAY_HEADER } from "./crossProviderReplayFork";
 import { describe, expect, it, test, vi } from "vitest";
 
 function installAutoTitleAuth(): void {
@@ -306,6 +307,59 @@ describe("createAgentChatService", () => {
           source: "sdk",
         }),
       ]));
+    });
+
+    it("lists OpenCode's own command and skill files for an OpenCode lane before its server starts", async () => {
+      const skillDir = path.join(tmpRoot, ".opencode", "skills", "audit");
+      const commandDir = path.join(tmpRoot, ".opencode", "command");
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.mkdirSync(commandDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, "SKILL.md"), ["---", "name: audit", "description: Audit the lane", "---", "", "Audit.", ""].join("\n"));
+      fs.writeFileSync(path.join(commandDir, "triage.md"), ["---", "description: Triage the inbox", "---", "", "Triage.", ""].join("\n"));
+      const { service } = createService();
+
+      const commands = await service.getSlashCommands({ laneId: "lane-1", provider: "opencode" });
+
+      expect(commands).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "/audit", description: "Audit the lane", kind: "skill", origin: "project" }),
+        expect.objectContaining({ name: "/triage", description: "Triage the inbox", kind: "command", origin: "project" }),
+        expect.objectContaining({ name: "/clear", source: "local" }),
+      ]));
+    });
+
+    it("merges a live OpenCode server's commands and skills, and lists a skill added after the first read once OpenCode announces it", async () => {
+      mockState.openCodeCommands = ["goal"];
+      mockState.openCodeSkills = [{ id: "mcp_docs", name: "docs", description: "Docs from an MCP server" }];
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+
+      const first = await service.getSlashCommands({ sessionId: session.id });
+      expect(first).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "/goal", kind: "command", origin: "provider" }),
+        expect.objectContaining({ name: "/docs", description: "Docs from an MCP server", kind: "skill", origin: "provider" }),
+      ]));
+
+      // A SKILL.md written while the chat is open: listed only after OpenCode
+      // says the directory's skills changed.
+      const reviewPath = path.join(path.dirname(tmpRoot), "opencode-user-config", "skills", "review", "SKILL.md");
+      mockState.openCodeSkills = [...mockState.openCodeSkills, { id: "review", name: "review", path: reviewPath }];
+      expect((await service.getSlashCommands({ sessionId: session.id })).map((command) => command.name)).not.toContain("/review");
+      mockState.openCodeServer!.publish({ type: "skill.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        expect(await service.getSlashCommands({ sessionId: session.id })).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: "/review", kind: "skill", origin: "user" }),
+        ]));
+      });
     });
   });
 
@@ -738,7 +792,16 @@ describe("createAgentChatService", () => {
         openCodeCommands: ["init", "ship"],
         command: { name: "ship", text: "resume for lane x" },
       },
-    ])("$label", async ({ text, prompt, command, openCodeCommands }) => {
+      {
+        // OpenCode's own composer attaches a skill to the prompt; DAEX does
+        // the same for a skill the server lists, over its own expansion.
+        label: "attaches a skill OpenCode lists to the prompt",
+        text: "/ship resume for lane x",
+        prompt: "/ship resume for lane x",
+        openCodeSkills: [{ id: "skill_ship", name: "ship" }],
+        skills: [{ id: "skill_ship" }],
+      },
+    ])("$label", async ({ text, prompt, command, openCodeCommands, openCodeSkills, skills }) => {
       const skillDir = path.join(tmpRoot, ".claude", "skills", "ship");
       fs.mkdirSync(skillDir, { recursive: true });
       fs.writeFileSync(path.join(skillDir, "SKILL.md"), [
@@ -753,6 +816,7 @@ describe("createAgentChatService", () => {
         "",
       ].join("\n"));
       mockState.openCodeCommands = openCodeCommands ?? ["init"];
+      mockState.openCodeSkills = openCodeSkills ?? [];
 
       const events: AgentChatEventEnvelope[] = [];
       const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
@@ -774,7 +838,101 @@ describe("createAgentChatService", () => {
       } else {
         expect(mockState.openCodeCommandCalls).toEqual([]);
         expect(mockState.openCodePromptCalls).toEqual([expect.objectContaining({ text: prompt })]);
+        expect((mockState.openCodePromptCalls[0] as { skills?: unknown }).skills).toEqual(skills);
       }
+    });
+
+    // An OpenCode server older than `skill.list`: its commands are kept, so
+    // each `/` open does not ask (and warn) again until the list changes.
+    it("keeps the command list when the server cannot list skills", async () => {
+      mockState.openCodeCommands = ["init"];
+      mockState.openCodeSkillListError = new Error("Not Found: /skill");
+      const events: AgentChatEventEnvelope[] = [];
+      const { service, logger } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+      const catalogWarnings = () => logger.warn.mock.calls
+        .filter(([event]) => event === "agent_chat.opencode_slash_catalog_failed").length;
+
+      for (let open = 0; open < 2; open += 1) {
+        const commands = await service.getSlashCommands({ sessionId: session.id });
+        expect(commands.map((command) => command.name)).toContain("/init");
+      }
+      expect(catalogWarnings()).toBe(1);
+
+      mockState.openCodeServer!.publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        await service.getSlashCommands({ sessionId: session.id });
+        expect(catalogWarnings()).toBe(2);
+      });
+
+      // A transient error (timeout/500) must NOT poison the cache: once it
+      // clears, the next menu open retries and surfaces MCP skills.
+      mockState.openCodeSkillListError = new Error("OpenCode skill list timed out after 2000ms.");
+      mockState.openCodeServer!.publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        const commands = await service.getSlashCommands({ sessionId: session.id });
+        expect(commands.map((command) => command.name)).toContain("/init");
+        expect(catalogWarnings()).toBe(3);
+      });
+      mockState.openCodeSkillListError = null;
+      mockState.openCodeSkills = [{ id: "mcp:linear:triage", name: "linear-triage", description: "Triage Linear issues" }];
+      const recovered = await service.getSlashCommands({ sessionId: session.id });
+      expect(recovered.map((command) => command.name)).toContain("/linear-triage");
+    });
+
+    // A list read that an update overtook is old: it must not become the
+    // command names a later send routes by when the send's own read fails.
+    it("does not route a send by a command list an update made stale while it was read", async () => {
+      const skillDir = path.join(tmpRoot, ".claude", "skills", "ship");
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, "SKILL.md"), ["---", "name: ship", "description: Ship the lane", "---", "", "Ship the lane.", "", "Task: $ARGUMENTS", ""].join("\n"));
+      mockState.openCodeCommands = ["init"];
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+      const { client, publish } = mockState.openCodeServer!;
+
+      // The `/` menu's read is in flight when OpenCode drops `/ship`.
+      let answerStaleList!: () => void;
+      client.command.list.mockImplementationOnce(() => new Promise((resolve) => {
+        answerStaleList = () => resolve({ data: [{ name: "init" }, { name: "ship" }] });
+      }));
+      const menuRead = service.getSlashCommands({ sessionId: session.id });
+      await vi.waitFor(() => expect(answerStaleList).toBeTypeOf("function"));
+      publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      // The event stream is a microtask chain; one macrotask turn drains it.
+      await new Promise((resolve) => setImmediate(resolve));
+      answerStaleList();
+      await menuRead;
+
+      // The send's own list read fails, so the last good names decide.
+      client.command.list.mockRejectedValueOnce(new Error("list failed"));
+      const before = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "/ship resume" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(before);
+      });
+
+      expect(mockState.openCodeCommandCalls).toEqual([]);
+      expect(mockState.openCodePromptCalls.at(-1)).toEqual(expect.objectContaining({ text: "Ship the lane.\n\nTask: resume" }));
     });
 
     it("logs a failed turn and does not call a harness refusal a missing CLI", async () => {
@@ -1694,66 +1852,224 @@ describe("createAgentChatService", () => {
 
       expect(updated.provider).toBe("codex");
       expect(persisted.pendingTranscriptReplay).toContain("Seamless replay-fork on model change.");
-      expect(persisted.pendingTranscriptReplay).toContain("verbatim replay");
+      expect(persisted.pendingTranscriptReplay).toContain(COMPACT_REPLAY_HEADER);
     });
 
-    it("starts a new Claude thread with the replay on a round trip, never the old one as well", async () => {
+    it("resumes the Claude thread it left on a round trip, with only the turns it missed", async () => {
+      // A restart below reads the conversation back from its file.
+      installRealTranscriptParser();
+      const events: AgentChatEventEnvelope[] = [];
       const { send } = installClaudeResponseFixture({ sdkSessionId: "sdk-round-trip", responseText: "Noted." });
-      const { service } = createService();
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
       const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
       await service.sendMessage({ sessionId: session.id, text: "Remember the round trip." }, { awaitDispatch: true });
-      await vi.waitFor(() => expect(readPersistedChatState(session.id).sdkSessionId).toBe("sdk-round-trip"));
-      // From here on: what the round trip launches.
+      await vi.waitFor(() => {
+        expect(readPersistedChatState(session.id).sdkSessionId).toBe("sdk-round-trip");
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+
+      // A turn on another provider, which the Claude thread never heard.
+      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.4" });
+      mockState.openCodePromptCalls.length = 0;
+      const doneBefore = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "Said while away." }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(mockState.openCodePromptCalls).toHaveLength(1);
+        expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(doneBefore);
+      });
+      // Its first time in the chat: the whole conversation, compact.
+      expect(mockState.openCodePromptCalls[0]!.text).toContain(COMPACT_REPLAY_HEADER);
+      expect(mockState.openCodePromptCalls[0]!.text).toContain("Remember the round trip.");
       vi.mocked(claudeSdkCreateSessionCompat).mockClear();
       vi.mocked(claudeSdkResumeSessionCompat).mockClear();
+      // The kept thread outlives a restart: a new service knows it only from disk.
+      service.forceDisposeAll();
+      const { service: restarted } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
 
-      await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
-      const back = await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+      const back = await restarted.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
 
       expect(back.provider).toBe("claude");
-      // Back on Claude, the chat waits for a new thread, across a restart too:
-      // neither its saved SDK session nor the lane's pointer to it is resumed.
       const persisted = readPersistedChatState(session.id);
-      expect(persisted.claudeFreshThreadPending).toBe(true);
-      expect(persisted.sdkSessionId).toBeUndefined();
+      expect(persisted.claudeFreshThreadPending).not.toBe(true);
+      expect(persisted.sdkSessionId).toBe("sdk-round-trip");
 
-      await service.sendMessage({ sessionId: session.id, text: "Still there?" }, { awaitDispatch: true });
-      // The new thread learns the conversation from the replay instead.
+      await restarted.sendMessage({ sessionId: session.id, text: "Still there?" }, { awaitDispatch: true });
       await vi.waitFor(() => expect(send.mock.calls.some((call) => JSON.stringify(call[0]).includes("Still there?"))).toBe(true));
-      const firstPrompt = send.mock.calls
+      const prompt = send.mock.calls
         .map((call) => JSON.stringify(call[0]))
         .find((sent) => sent.includes("Still there?"));
-      expect(firstPrompt).toContain("Remember the round trip.");
-      // Once: the replay carries the conversation, so no tail repeats it.
-      expect(firstPrompt).not.toContain("Recent Conversation Tail");
-      expect(firstPrompt?.split("Remember the round trip.").length).toBe(2);
-      // A fresh launch, never a resume of the thread it left.
-      expect(claudeSdkCreateSessionCompat).toHaveBeenCalled();
-      expect(claudeSdkResumeSessionCompat).not.toHaveBeenCalled();
+      // Only what it missed: the thread already holds its own turns.
+      expect(prompt).toContain(MISSED_TURNS_REPLAY_HEADER);
+      expect(prompt).toContain("Said while away.");
+      expect(prompt).not.toContain("Remember the round trip.");
+      expect(prompt).not.toContain("Recent Conversation Tail");
+      expect(claudeSdkResumeSessionCompat).toHaveBeenCalled();
+      expect(claudeSdkCreateSessionCompat).not.toHaveBeenCalled();
     });
 
-    it("keeps the replay for the next send when the first turn after a switch fails before Claude gets it", async () => {
-      const { service } = createService();
-      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
-      await service.sendMessage({ sessionId: session.id, text: "Carry this across." }, { awaitDispatch: true });
-      await vi.waitFor(() => expect(session.status).toBe("idle"));
+    it.each([
+      ["accepts the insert", false],
+      ["refuses the insert", true],
+    ])("puts a resumed Codex thread's missed turns in its history natively, or as text when Codex %s", async (_label, refused) => {
+      installRealTranscriptParser();
+      const events: AgentChatEventEnvelope[] = [];
+      installClaudeResponseFixture({ sdkSessionId: "sdk-codex-trip", responseText: "Noted." });
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Remember the Codex thread." }, { awaitDispatch: true });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { threadId: readPersistedChatState(session.id).threadId, turn: { id: `turn-${mockState.codexTurnCounter}`, status: "completed" } },
+      });
+      await vi.waitFor(() => expect(events.some((entry) => entry.event.type === "done")).toBe(true));
+
+      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+      const doneBefore = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "Said while Codex was away." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(doneBefore));
+
+      if (refused) mockState.codexResponseOverrides.set("thread/inject_items", { error: { code: -32601, message: "Method not found" } });
+      mockState.codexRequestPayloads = [];
       await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Back on Codex?" }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
+
+      const inject = mockState.codexRequestPayloads.find((payload) => payload.method === "thread/inject_items");
+      const injected = JSON.stringify(inject?.params ?? null);
+      expect(injected).toContain("Said while Codex was away.");
+      expect(injected).not.toContain("Remember the Codex thread.");
+      const turnInput = JSON.stringify(mockState.codexRequestPayloads.find((payload) => payload.method === "turn/start")?.params);
+      expect(turnInput).toContain("Back on Codex?");
+      if (refused) {
+        // Nothing went in: the missed turns ride the message as text.
+        expect(turnInput).toContain(MISSED_TURNS_REPLAY_HEADER);
+        expect(turnInput).toContain("Said while Codex was away.");
+      } else {
+        // In the thread already: never sent twice, a restart included.
+        expect(turnInput).not.toContain(MISSED_TURNS_REPLAY_HEADER);
+        expect(turnInput).not.toContain("Said while Codex was away.");
+        expect(readPersistedChatState(session.id).pendingTranscriptReplay ?? null).toBeNull();
+      }
+    });
+
+    it("imports a resumed Copilot session's missed turns, dropping only the import's own echoes", async () => {
+      installRealTranscriptParser();
+      const events: AgentChatEventEnvelope[] = [];
+      installClaudeResponseFixture({ sdkSessionId: "sdk-copilot-trip", responseText: "Noted." });
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1", provider: "copilot", model: "auto", modelId: "github-copilot/auto",
+      } as never);
+      const doneCount = () => events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "Remember the Copilot session." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(doneCount()).toBe(1));
+
+      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+      await service.sendMessage({ sessionId: session.id, text: "Said while Copilot was away." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(doneCount()).toBe(2));
+
+      expect(readPersistedChatState(session.id).parkedProviderThreads?.copilot).toBeTruthy();
+      const imported: Array<{ role: string; text: string }> = [];
+      // Copilot's import echoes each imported message as a live event before
+      // the call answers; this turn's real answer has the same text as one.
+      mockState.copilotImportHandler = (pooled, chatId, messages) => {
+        imported.push(...messages);
+        for (const message of messages) {
+          pooled.bridge.onEvent?.(chatId, {
+            type: message.role === "user" ? "user.message" : "assistant.message",
+            data: { content: message.text, messageId: `imported-${imported.length}` },
+          });
+        }
+      };
+      mockState.copilotSendEvents = [{ type: "assistant.message", data: { content: "Noted.", messageId: "real-answer" } }];
+      await service.updateSession({ sessionId: session.id, modelId: "github-copilot/auto" });
+      const shownBefore = events.length;
+      await service.sendMessage({ sessionId: session.id, text: "Back on Copilot?" }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(doneCount()).toBe(3));
+
+      expect(imported.map((message) => message.text).join("\n")).toContain("Said while Copilot was away.");
+      expect(imported.some((message) => message.role === "assistant" && message.text.includes("Noted."))).toBe(true);
+      const prompt = String((mockState.copilotPooled as any).send.mock.calls.at(-1)?.[1] ?? "");
+      expect(prompt).toContain("Back on Copilot?");
+      expect(prompt).not.toContain(MISSED_TURNS_REPLAY_HEADER);
+      const shown = events.slice(shownBefore).map((entry) => entry.event);
+      // The echoes are not this turn's prompt or answer; the real answer is.
+      expect(shown.filter((event) => event.type === "user_message" && String((event as { text?: string }).text).includes("Said while Copilot was away."))).toHaveLength(0);
+      expect(shown.filter((event) => event.type === "text" && (event as { text?: string }).text === "Noted.")).toHaveLength(1);
+    });
+
+    it.each([
+      ["a move back to it", true],
+      ["another model on the same provider", false],
+    ])("sends the whole conversation when OpenCode opens a new session instead of the kept one, after %s", async (_label, viaOtherProvider) => {
+      const events: AgentChatEventEnvelope[] = [];
+      installClaudeResponseFixture({ sdkSessionId: "sdk-kept-gone", responseText: "Noted." });
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      const doneCount = () => events.filter((entry) => entry.event.type === "done").length;
+      const turn = async (text: string) => {
+        const before = doneCount();
+        await service.sendMessage({ sessionId: session.id, text }, { awaitDispatch: true });
+        await vi.waitFor(() => expect(doneCount()).toBeGreaterThan(before));
+      };
+      await turn("First said on Claude.");
+      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.4" });
+      mockState.openCodePromptCalls.length = 0;
+      await turn("Said on OpenCode.");
+      const keptSessionId = mockState.openCodePromptCalls[0]!.sessionID;
+      if (viaOtherProvider) {
+        await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+        await turn("Said on Claude again.");
+      }
+      // OpenCode no longer has the kept session; it opens an empty one.
+      mockState.openCodeMissingSessionIds.add(keptSessionId);
+
+      await service.updateSession({
+        sessionId: session.id,
+        modelId: viaOtherProvider ? "opencode/openai/gpt-5.4" : "opencode/anthropic/claude-sonnet-5",
+      });
+      mockState.openCodePromptCalls.length = 0;
+      await turn("Back on OpenCode.");
+
+      const call = mockState.openCodePromptCalls[0]!;
+      expect(call.sessionID).not.toBe(keptSessionId);
+      // The new session has heard nothing, so it gets all of it, not only
+      // what the kept one missed.
+      expect(call.text).toContain(COMPACT_REPLAY_HEADER);
+      expect(call.text).not.toContain(MISSED_TURNS_REPLAY_HEADER);
+      expect(call.text).toContain("First said on Claude.");
+      expect(call.text).toContain("Said on OpenCode.");
+      if (viaOtherProvider) expect(call.text).toContain("Said on Claude again.");
+    });
+
+    it("keeps the missed turns for the next send when the first turn after a switch back fails before Claude gets it", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      await service.sendMessage({ sessionId: session.id, text: "Said on Claude." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(events.some((entry) => entry.event.type === "done")).toBe(true));
+      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.4" });
+      mockState.openCodePromptCalls.length = 0;
+      const doneBefore = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "Carry this across." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(doneBefore));
       // Claude cannot start: the turn fails before its message is written.
       let launchFailures = 0;
-      vi.mocked(claudeSdkCreateSessionCompat).mockImplementation(() => {
+      const failLaunch = () => {
         launchFailures += 1;
         throw new Error("Claude Code failed to start.");
-      });
+      };
+      vi.mocked(claudeSdkCreateSessionCompat).mockImplementation(failLaunch);
+      vi.mocked(claudeSdkResumeSessionCompat).mockImplementation(failLaunch);
       await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
 
       await service.sendMessage({ sessionId: session.id, text: "First turn on Claude." }).catch(() => undefined);
       await vi.waitFor(() => expect(session.status).toBe("idle"));
-
-      // The injected launch failure is what kept it.
+      // The injected launch failure is what this turn hit.
       expect(launchFailures).toBeGreaterThan(0);
-      expect(readPersistedChatState(session.id).pendingTranscriptReplay).toContain("Carry this across.");
 
-      // The next launch succeeds and carries the replay.
+      // The next launch succeeds and still carries what the Claude thread missed.
       const { send } = installClaudeResponseFixture({ sdkSessionId: "sdk-after-failure", responseText: "Noted." });
       await service.sendMessage({ sessionId: session.id, text: "Second try." }, { awaitDispatch: true });
       await vi.waitFor(() => expect(send.mock.calls.some((call) => JSON.stringify(call[0]).includes("Second try."))).toBe(true));

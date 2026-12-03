@@ -1003,17 +1003,27 @@ export function listScheduledDrafts(db: DraftDb): DraftEntry[] {
 }
 
 /**
- * The soonest fire time this machine still has to wake for, or null when it
- * owns nothing pending. Machine-untargeted rows belong to whichever runtime is
- * running, so they count here; another machine's targeted row does not.
+ * A scheduled send this far past due is stuck retrying (its images never
+ * came, its chat keeps failing), not about to go: a sleeping DAEX Cloud
+ * computer is not woken or kept awake for it.
  */
-export function nextScheduledDraftFireAt(
+export const OVERDUE_DRAFT_WAKE_IGNORE_MS = 10 * 60_000;
+
+type OwnedDraftRow = Pick<DraftRow, "scheduled_at" | "target_machine_key" | "armed_by_site_id" | "move_away_held_at">;
+
+/**
+ * The soonest fire time of an armed send this machine owns that `counts`
+ * keeps. Machine-untargeted rows belong to whichever runtime is running, so
+ * they count here; another machine's targeted row does not.
+ */
+function soonestOwnedDraftFireAt(
   db: DraftDb,
   machineKey: string | null,
+  counts: (row: OwnedDraftRow, fireAt: number) => boolean,
 ): number | null {
-  const rows = db.all<Pick<DraftRow, "scheduled_at" | "target_machine_key" | "armed_by_site_id">>(
+  const rows = db.all<OwnedDraftRow>(
     `
-      select scheduled_at, target_machine_key, armed_by_site_id
+      select scheduled_at, target_machine_key, armed_by_site_id, move_away_held_at
       from prompt_stashes
       where kind = 'scheduled'
         and status = 'scheduled'
@@ -1030,8 +1040,44 @@ export function nextScheduledDraftFireAt(
       if (armedBy != null && armedBy !== localSite) continue;
     }
     const fireAt = row.scheduled_at ? Date.parse(row.scheduled_at) : Number.NaN;
-    if (Number.isFinite(fireAt)) return fireAt;
+    if (Number.isFinite(fireAt) && counts(row, fireAt)) return fireAt;
   }
   return null;
+}
+
+/**
+ * The soonest fire time this machine still has to fire, retries included, or
+ * null when it owns nothing pending. The scheduler arms its timer on it.
+ */
+export function nextScheduledDraftFireAt(
+  db: DraftDb,
+  machineKey: string | null,
+): number | null {
+  return soonestOwnedDraftFireAt(db, machineKey, () => true);
+}
+
+/**
+ * The soonest fire time worth waking a sleeping DAEX Cloud computer for, or
+ * keeping it awake for. A send held because its chat moved to another machine
+ * waits on that machine, not on this one's clock, and one more than
+ * {@link OVERDUE_DRAFT_WAKE_IGNORE_MS} past due is stuck: neither counts, or
+ * it would keep a paid computer running for good. Both still fire when the
+ * computer is awake for anything else. `minAt` is the caller's own cutoff
+ * for overdue timers: a send due before it does not count, so it never hides
+ * a later one the caller would keep.
+ */
+export function nextWakeableDraftFireAt(
+  db: DraftDb,
+  machineKey: string | null,
+  nowMs: number,
+  minAt?: number,
+): number | null {
+  return soonestOwnedDraftFireAt(
+    db,
+    machineKey,
+    (row, fireAt) => !row.move_away_held_at
+      && fireAt > nowMs - OVERDUE_DRAFT_WAKE_IGNORE_MS
+      && (minAt == null || fireAt >= minAt),
+  );
 }
 

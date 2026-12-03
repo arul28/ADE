@@ -307,4 +307,37 @@ describe("the guest chat adapter", () => {
     if (action === "chat.createDraft") expect(socket.sentOfType("command").some((c) => (c.payload as { action: string }).action === "chat.steer")).toBe(false);
     api.dispose();
   });
+
+  // The owner refuses a send into a chat whose model or mode the share does
+  // not allow. With the drafts right the words become a draft for the owner
+  // (never a send); any other refusal, or no drafts right, stays a refusal.
+  it.each<[string, boolean, string, boolean]>([
+    ["keeps a locked send as a draft for the owner", true, "lane_share_permission_locked", true],
+    ["refuses a locked send without the drafts right", false, "lane_share_model_locked", false],
+    ["never turns another refusal into a draft", true, "lane_share_limit", false],
+  ])("%s", async (_label, drafts, refusal, keptAsDraft) => {
+    const { connection, socket } = await connectedGuest();
+    const rights = laneSharePresetRights("collaborate");
+    rights.speak.drafts = drafts;
+    const noted = vi.fn();
+    const api = createLaneShareGuestAgentChatApi(connection, () => ({ rights } as never), noted);
+    const commands = () => socket.sentOfType("command").map((c) => c.payload as { commandId: string; action: string; args: Record<string, unknown> });
+    const before = commands().length;
+    const sent = api.send({ sessionId: "chat-mine", text: "please run it" } as never, null as never).then(() => "sent", (error: Error) => error.message);
+    await vi.waitFor(() => expect(commands().length).toBe(before + 1));
+    expect(commands().at(-1)!.action).toBe("chat.send");
+    socket.deliver("command_result", { commandId: commands().at(-1)!.commandId, ok: false, error: { code: refusal, message: "Not on this shared lane." } });
+    if (keptAsDraft) {
+      await vi.waitFor(() => expect(commands().length).toBe(before + 2));
+      expect(commands().at(-1)).toMatchObject({ action: "chat.createDraft", args: { originSessionId: "chat-mine", text: "please run it" } });
+      socket.deliver("command_result", { commandId: commands().at(-1)!.commandId, ok: true, result: { id: "draft-1" } });
+    }
+    expect(await sent).toBe(keptAsDraft ? "sent" : `${refusal}: Not on this shared lane.`);
+    expect(commands().length).toBe(before + (keptAsDraft ? 2 : 1));
+    expect(noted).toHaveBeenCalledTimes(keptAsDraft ? 1 : 0);
+    // The pane drops its optimistic bubble once, for a draft only.
+    expect(api.consumeSavedAsDraft?.("chat-mine")).toBe(keptAsDraft);
+    expect(api.consumeSavedAsDraft?.("chat-mine")).toBe(false);
+    api.dispose();
+  });
 });

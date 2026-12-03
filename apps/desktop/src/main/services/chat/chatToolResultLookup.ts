@@ -187,3 +187,103 @@ async function readHintedToolResult(args: {
     return null;
   }
 }
+
+/**
+ * How far back an agent's `daex chat read --tool` looks. A compact replay
+ * names a tool call by its transcript sequence; the call can sit anywhere in a
+ * long chat, so this budget is wider than the phone's tail lookup above.
+ */
+export const CHAT_TOOL_OUTPUT_LOOKUP_MAX_BYTES = 48 * 1024 * 1024;
+export const CHAT_TOOL_OUTPUT_LOOKUP_MAX_PAGES = 256;
+
+export type ChatToolOutputLookupHit =
+  | {
+    kind: "tool";
+    call: Extract<AgentChatEvent, { type: "tool_call" }>;
+    result: Extract<AgentChatEvent, { type: "tool_result" }> | null;
+  }
+  | { kind: "command"; command: Extract<AgentChatEvent, { type: "command" }> };
+
+/**
+ * The output of the tool call or command at transcript `sequence`, the number
+ * a compact replay prints after `#` on its line.
+ *
+ * Scans backwards from the end, keeping only tool rows (the result of a call
+ * comes after it, so every candidate is already in hand when the call is
+ * reached). A call's result is the last one with its id before that id is
+ * called again after a result: a retry reuses the id, and each attempt
+ * answers only its own call. Null when no row covers `sequence` within the
+ * budget.
+ */
+export async function findStoredToolOutputAtSequence(options: {
+  transcriptPath: string;
+  sessionId: string;
+  sequence: number;
+  signal?: AbortSignal;
+}): Promise<ChatToolOutputLookupHit | null> {
+  const wanted = Math.floor(options.sequence);
+  if (!Number.isFinite(wanted) || wanted < 0) return null;
+  // Newest first: results seen so far, and the calls that cut a result off
+  // from an older call with the same id.
+  // A call is kept as a marker only: its arguments can hold a whole file.
+  const laterRows: Array<{ id: string; result: Extract<AgentChatEvent, { type: "tool_result" }> | null }> = [];
+  let beforeOffset = await readHistoryFileSize(options.transcriptPath);
+  let scannedBytes = 0;
+  for (let page = 0; page < CHAT_TOOL_OUTPUT_LOOKUP_MAX_PAGES; page += 1) {
+    if (options.signal?.aborted || beforeOffset <= 0) return null;
+    const read = await readTranscriptHistoryPage({
+      transcriptPath: options.transcriptPath,
+      sessionId: options.sessionId,
+      beforeOffset,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    for (let index = read.envelopes.length - 1; index >= 0; index -= 1) {
+      const envelope = read.envelopes[index]!;
+      const event = envelope.event;
+      if (!event) continue;
+      const sequence = envelope.sequence;
+      const start = typeof envelope.sequenceStart === "number" ? envelope.sequenceStart : sequence;
+      const covers = typeof sequence === "number" && typeof start === "number" && wanted >= start && wanted <= sequence;
+      if (covers) {
+        if (event.type === "command") return { kind: "command", command: event };
+        if (event.type === "tool_result") {
+          return { kind: "tool", call: { type: "tool_call", tool: event.tool, args: null, itemId: event.itemId }, result: event };
+        }
+        if (event.type === "tool_call") {
+          const id = toolRowId(event);
+          let result: Extract<AgentChatEvent, { type: "tool_result" }> | null = null;
+          // Oldest first from just after the call.
+          for (let later = laterRows.length - 1; later >= 0; later -= 1) {
+            const row = laterRows[later]!;
+            if (row.id !== id) continue;
+            // Another call row before any result is this call again (Claude
+            // writes one as the call starts and one with its arguments);
+            // after a result, it is a retry with its own answer.
+            if (!row.result) {
+              if (result) break;
+              continue;
+            }
+            result = row.result;
+          }
+          return { kind: "tool", call: event, result };
+        }
+        return null;
+      }
+      if (event.type === "tool_result" || event.type === "tool_call") {
+        const id = toolRowId(event);
+        if (id) laterRows.push({ id, result: event.type === "tool_result" ? event : null });
+      }
+    }
+    scannedBytes += Math.max(0, beforeOffset - read.startOffset);
+    if (!read.hasMore || scannedBytes >= CHAT_TOOL_OUTPUT_LOOKUP_MAX_BYTES) return null;
+    beforeOffset = read.startOffset;
+  }
+  return null;
+}
+
+function toolRowId(event: Extract<AgentChatEvent, { type: "tool_result" | "tool_call" }>): string | null {
+  const logical = typeof event.logicalItemId === "string" ? event.logicalItemId.trim() : "";
+  if (logical) return logical;
+  const itemId = typeof event.itemId === "string" ? event.itemId.trim() : "";
+  return itemId || null;
+}

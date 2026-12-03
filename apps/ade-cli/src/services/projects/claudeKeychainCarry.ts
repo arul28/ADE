@@ -47,7 +47,7 @@ const DONE_MARKER = "daex-claude-keychain-carry.json";
  * folder under `claude/`. Other folders hold no Claude login, and each
  * candidate costs a `security` call.
  */
-function candidateFolders(root: string): string[] {
+export function candidateFolders(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, depth: number) => {
     if (depth > MAX_DEPTH) return;

@@ -346,6 +346,9 @@ export function extraHoursIncomeMicros(planId: CloudPaidPlanId, fromMilli: numbe
 /** ADE's wake URL (`CLOUD_WAKE_PORT` on the desktop): the only public port allowed. */
 export const WAKE_PORT = 7337;
 
+/** A DAEX Cloud Mac's row (NoMac), by its `provider`. */
+export const isMacRow = (row: { provider?: string | null } | null | undefined): boolean => row?.provider === "nomac";
+
 /** What the meter counts as awake, and `cloudKeepAwake`'s "running" side of a stretch. */
 const METERED_STATUSES = new Set(["running", "restarting", "updating"]);
 export function isMeteredStatus(status: string): boolean {

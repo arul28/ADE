@@ -71,6 +71,11 @@ import {
 import type { MachineScopeLaterDomain } from "../../../shared/machineScope";
 import { WebSettingsSection } from "./WebScopePill";
 import { IntegrationsHome, type IntegrationsPageId } from "./integrations/IntegrationsHome";
+import { ComposioAppPage } from "./integrations/ComposioAppPage";
+import { MacAppDetailPage } from "./integrations/MacAppDetailPage";
+import { useComposioConnections } from "./integrations/useComposioConnections";
+import { useMacApps } from "./integrations/useMacApps";
+import { MAC_APP_IDS, type MacAppId } from "../../../shared/types/macAppsIntegration";
 import { isIntegrationId } from "./integrations/integrationBrand";
 import { SettingsMachineScopeProvider, useSettingsMachineScope } from "./SettingsMachineScope";
 import { NoProjectCopyNotice, ProjectCopyBar, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
@@ -226,8 +231,17 @@ function AgentsTabContent() {
   );
 }
 
+function isMacAppPageId(value: string | null | undefined): value is `mac-${MacAppId}` {
+  if (!value || !value.startsWith("mac-")) return false;
+  return (MAC_APP_IDS as readonly string[]).includes(value.slice(4));
+}
+
+function isComposioAppPageId(value: string | null | undefined): value is `app-${string}` {
+  return Boolean(value && value.startsWith("app-") && value.length > 4);
+}
+
 function isIntegrationsPageId(value: string | null | undefined): value is IntegrationsPageId {
-  return value === "mcp" || isIntegrationId(value);
+  return value === "mcp" || isIntegrationId(value) || isMacAppPageId(value) || isComposioAppPageId(value);
 }
 
 /**
@@ -272,6 +286,8 @@ function IntegrationsTabContent({
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { pin } = useSettingsMachineScope();
+  const composio = useComposioConnections();
+  const macApps = useMacApps();
   const requested = openIntegrationFromUrl(searchParams, location.hash);
   const sections = (TAB_SECTIONS.integrations ?? []).filter((section) => noCopy
     // No copy online: only the account's own pages, which call no computer.
@@ -291,6 +307,34 @@ function IntegrationsTabContent({
     navigate({ pathname: location.pathname, search: `?${nextParams.toString()}`, hash: "" }, { replace: true });
   }, [location.pathname, navigate, searchParams]);
 
+  if (requested && isComposioAppPageId(requested)) {
+    const slug = requested.slice(4);
+    return (
+      <SettingsColumn wide>
+        <div className="ade-ig-route">
+          <button type="button" className="ade-ig-back" onClick={() => open(null)}>
+            <CaretLeft size={12} weight="bold" /> All integrations
+          </button>
+          <ComposioAppPage slug={slug} state={composio} />
+        </div>
+      </SettingsColumn>
+    );
+  }
+
+  if (requested && isMacAppPageId(requested)) {
+    const macId = requested.slice(4) as MacAppId;
+    return (
+      <SettingsColumn wide>
+        <div className="ade-ig-route">
+          <button type="button" className="ade-ig-back" onClick={() => open(null)}>
+            <CaretLeft size={12} weight="bold" /> All integrations
+          </button>
+          <MacAppDetailPage id={macId} state={macApps} />
+        </div>
+      </SettingsColumn>
+    );
+  }
+
   if (!section) {
     return (
       <SettingsColumn wide>
@@ -298,6 +342,8 @@ function IntegrationsTabContent({
           pin={pin}
           machineOnline={!noCopy && (!machine || machine.online)}
           integrations={standalone ? sections.flatMap((entry) => (isIntegrationId(entry.group) ? [entry.group] : [])) : undefined}
+          composio={composio}
+          macApps={macApps}
           onOpen={open}
         />
       </SettingsColumn>
@@ -521,7 +567,7 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
       entryIds: ["general.reset"],
       render: () => <ResetAdeSection />,
       machine: "local",
-      title: `Reset ${BRAND.NAME}`,
+      title: `Reset or uninstall ${BRAND.NAME}`,
       group: "danger",
     },
   ],

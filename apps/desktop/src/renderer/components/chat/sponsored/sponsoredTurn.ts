@@ -234,6 +234,193 @@ function turnRefusedForCards(events: readonly AgentChatEventEnvelope[], doneInde
   return false;
 }
 
+const MAX_SPONSORED_TAIL_TEXT_EVENTS = 500;
+const MAX_SPONSORED_TAIL_USER_MESSAGES = 20;
+const MAX_SPONSORED_TAIL_STARTS = 4;
+const MAX_SPONSORED_TAIL_ERRORS = 10;
+
+function keepTrailingText(
+  events: readonly AgentChatEventEnvelope[],
+  fromInclusive: number,
+  toExclusive: number,
+  keep: Set<number>,
+): void {
+  const charsByTurn = new Map<string, number>();
+  const seenNonWsByTurn = new Map<string, boolean>();
+  let kept = 0;
+  for (let index = toExclusive - 1; index >= fromInclusive; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type !== "text") continue;
+    const key = event.turnId ?? "";
+    const chars = charsByTurn.get(key) ?? 0;
+    if (chars >= CLOUD_SPONSORED_MESSAGE_MAX_CHARS || kept >= MAX_SPONSORED_TAIL_TEXT_EVENTS) continue;
+    keep.add(index);
+    kept += 1;
+    const hasNonWs = seenNonWsByTurn.get(key) ?? false;
+    if (hasNonWs) {
+      charsByTurn.set(key, chars + event.text.length);
+    } else {
+      const trimmedEnd = event.text.trimEnd();
+      if (trimmedEnd.length > 0) {
+        seenNonWsByTurn.set(key, true);
+        charsByTurn.set(key, trimmedEnd.length);
+      }
+    }
+  }
+}
+
+/**
+ * Compact a live event tail for `SponsoredReplySlot` while the message list is
+ * detached in older history. Preserves the current turn's message/start info,
+ * the last finished turn, and bounded trailing text even across turns with
+ * hundreds of tool calls or streamed chunks, so timed and end-of-reply ad
+ * requests never lose their turn context.
+ */
+export function compactSponsoredTailEvents(
+  events: readonly AgentChatEventEnvelope[],
+): AgentChatEventEnvelope[] {
+  if (!events.length) return [];
+  let lastDone = -1;
+  let prevDone = -1;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index]!.event.type === "done") {
+      if (lastDone < 0) lastDone = index;
+      else {
+        prevDone = index;
+        break;
+      }
+    }
+  }
+
+  const keep = new Set<number>();
+  if (prevDone >= 0) keep.add(prevDone);
+  if (lastDone >= 0) keep.add(lastDone);
+
+  const activeStart = lastDone + 1;
+  let firstReachingUser = -1;
+  let newestTextUser = -1;
+  const activeUserIndexes: number[] = [];
+  const activeStartIndexes: number[] = [];
+  const activeErrorIndexes: number[] = [];
+  for (let index = activeStart; index < events.length; index += 1) {
+    const event = events[index]!.event;
+    if (event.type === "user_message") {
+      activeUserIndexes.push(index);
+      if (reachesModel(event)) {
+        if (firstReachingUser < 0) firstReachingUser = index;
+        if (tail(event.displayText ?? event.text)) newestTextUser = index;
+      }
+    } else if (event.type === "status" && event.turnStatus === "started") {
+      activeStartIndexes.push(index);
+    } else if (event.type === "ade_card" && event.variant === SPONSORED_PICK_CARD_VARIANT) {
+      keep.add(index);
+    } else if (event.type === "error") {
+      const code = typeof event.errorInfo === "object" ? event.errorInfo?.code : undefined;
+      if (adeFreeModelsRefusalOf(code, event.message, event.detail) === "no_cards") keep.add(index);
+      else activeErrorIndexes.push(index);
+    }
+  }
+
+  if (firstReachingUser >= 0) keep.add(firstReachingUser);
+  if (newestTextUser >= 0) keep.add(newestTextUser);
+  for (let index = Math.max(0, activeUserIndexes.length - MAX_SPONSORED_TAIL_USER_MESSAGES); index < activeUserIndexes.length; index += 1) {
+    keep.add(activeUserIndexes[index]!);
+  }
+  if (activeStartIndexes.length) {
+    const afterFirst = firstReachingUser >= 0
+      ? activeStartIndexes.filter((idx) => idx > firstReachingUser)
+      : activeStartIndexes;
+    const firstStartAfterUser = afterFirst[0];
+    if (firstStartAfterUser !== undefined) {
+      keep.add(firstStartAfterUser);
+      const firstNamed = afterFirst.find((idx) => {
+        const ev = events[idx]!.event;
+        return ev.type === "status" && Boolean(ev.turnId);
+      });
+      if (firstNamed !== undefined) keep.add(firstNamed);
+      for (let index = firstStartAfterUser + 1; index < events.length; index += 1) {
+        if (TURN_ITEMS.has(events[index]!.event.type)) {
+          keep.add(index);
+          break;
+        }
+      }
+    }
+    for (let index = Math.max(0, activeStartIndexes.length - MAX_SPONSORED_TAIL_STARTS); index < activeStartIndexes.length; index += 1) {
+      keep.add(activeStartIndexes[index]!);
+    }
+  }
+  if (firstReachingUser >= 0) {
+    for (let index = firstReachingUser + 1; index < events.length; index += 1) {
+      const event = events[index]!.event;
+      if (event.type !== "user_message" && !(event.type === "status" && event.turnStatus === "started")) {
+        keep.add(index);
+        break;
+      }
+    }
+  }
+  for (let index = Math.max(0, activeErrorIndexes.length - MAX_SPONSORED_TAIL_ERRORS); index < activeErrorIndexes.length; index += 1) {
+    keep.add(activeErrorIndexes[index]!);
+  }
+  if (newestTextUser >= 0) {
+    keepTrailingText(events, newestTextUser + 1, events.length, keep);
+    let prevUser = -1;
+    for (let index = newestTextUser - 1; index >= activeStart; index -= 1) {
+      if (events[index]!.event.type === "user_message") {
+        prevUser = index;
+        break;
+      }
+    }
+    if (prevUser >= 0) {
+      keep.add(prevUser);
+      keepTrailingText(events, prevUser + 1, newestTextUser, keep);
+    } else {
+      keepTrailingText(events, activeStart, newestTextUser, keep);
+    }
+  } else {
+    keepTrailingText(events, activeStart, events.length, keep);
+  }
+
+  if (lastDone >= 0) {
+    let prevTurnUser = -1;
+    let errorsKept = 0;
+    for (let index = lastDone - 1; index >= 0; index -= 1) {
+      const event = events[index]!.event;
+      if (event.type === "user_message") {
+        prevTurnUser = index;
+        keep.add(index);
+        break;
+      }
+      if (event.type === "ade_card" && event.variant === SPONSORED_PICK_CARD_VARIANT) {
+        keep.add(index);
+      } else if (event.type === "error") {
+        const code = typeof event.errorInfo === "object" ? event.errorInfo?.code : undefined;
+        if (adeFreeModelsRefusalOf(code, event.message, event.detail) === "no_cards") {
+          keep.add(index);
+        } else if (errorsKept < MAX_SPONSORED_TAIL_ERRORS) {
+          keep.add(index);
+          errorsKept += 1;
+        }
+      }
+    }
+    keepTrailingText(events, prevTurnUser + 1, lastDone, keep);
+  }
+
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "user_message" && reachesModel(event) && tail(event.displayText ?? event.text)) {
+      keep.add(index);
+      break;
+    }
+  }
+
+  if (keep.size === events.length) return [...events];
+  const compacted: AgentChatEventEnvelope[] = [];
+  for (let index = 0; index < events.length; index += 1) {
+    if (keep.has(index)) compacted.push(events[index]!);
+  }
+  return compacted;
+}
+
 /** Each OS by its user-agent mark, with where its version sits (`_` turns into `.`). */
 const OS_MARKS: ReadonlyArray<{ os: CloudSponsoredDevice["os"]; mark: RegExp; version?: RegExp }> = [
   { os: "ios", mark: /iPhone|iPad|iPod/, version: /OS ([\d_]+) like Mac OS X/ },

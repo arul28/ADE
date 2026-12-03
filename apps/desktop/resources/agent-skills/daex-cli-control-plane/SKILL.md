@@ -338,8 +338,10 @@ list only when the user settles it, or when its PR merges.
 
 What to do instead when you finish: say so in your final message, and use
 `daex chat note "<one-line status>"` to leave a durable status line on the Work
-row. If your reply asks the user anything, `daex chat ask "<question>"` raises
-the row's hand. Update the note along the way as the state changes; do not wait until the end.
+row. When you need the person (an answer, a choice, a sign-in, their hands),
+ask with your question tool if you have one: it shows a card in the chat and
+already raises the row's hand. Otherwise say it in your reply and run
+`daex chat ask "<what you need>"`. Update the note along the way as the state changes; do not wait until the end.
 
 Lane and chat names are yours to keep accurate. When the work changes
 direction or moves to a new branch, rename the lane or the chat without asking.
@@ -361,10 +363,14 @@ They are two separate signals on the row the user is looking at:
   summary of the current state; it does not change the row's phase. Keep it to six words or fewer with the decisive state first; DAEX cuts a note at 72 characters.
   Good: `CI green; awaiting Codex review`
   Bad: `Working`, `Still looking`, `Blocked`, or `Done`.
-- **`daex chat ask` raises the row's hand**, moving it to **Needs you**. Because
-  a note alone never changes the phase, an idle row with only a note can read as
-  **Done** — whenever your reply asks the user a question or for a decision,
-  call `note` for the context and then `ask` for the exact question.
+- **`daex chat ask` raises the row's hand**, moving it to **Needs you**. It shows
+  **no card in the chat**: the person sees the flag and its text only on the
+  Work row, so never tell them you "sent a card". Put what you need in your
+  reply too. A question tool (Claude's `AskUserQuestion`, Codex's
+  `request_user_input`, DAEX's `ask_user`) does show a card and raises the hand
+  by itself, so prefer it when you need an answer. Because a note alone never
+  changes the phase, an idle row with only a note can read as **Done**: whenever
+  you need the person, call `note` for the context and then ask.
 - **Subagents do not ask the user.** A subagent asks in its report instead of
   `daex chat ask`: put the question in your final reply; it reaches your parent,
   which asks the user if it cannot answer.
