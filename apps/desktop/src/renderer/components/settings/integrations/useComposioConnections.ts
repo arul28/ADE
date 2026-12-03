@@ -2,26 +2,39 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ComposioCatalogEntry,
   ComposioConnectionRecord,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../../../../shared/composioConnections";
-import { DAEX_CLOUD_WHERE_KEY, type WhereMachineOption } from "../../../../shared/whereScope";
 import { captureError } from "../../../../shared/sentry/capture";
 import { subscribeAccountStatus } from "../../../lib/account";
 import { ipcErrorMessage } from "../../../lib/format";
+import { showToast } from "../../app/toast/toastStore";
 
 export type ComposioConnectionsState = {
   phase: "loading" | "ready" | "error";
   configured: boolean;
   connections: ComposioConnectionRecord[];
   remoteCatalog: ComposioCatalogEntry[];
-  machines: WhereMachineOption[];
   error: string | null;
   reload: (sync?: boolean) => Promise<void>;
-  connect: (args: { toolkitSlug: string; appName?: string; label?: string }) => Promise<{ connection: ComposioConnectionRecord; redirectUrl: string } | null>;
+  connect: (args: {
+    toolkitSlug: string;
+    appName?: string;
+    label?: string;
+    where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
+    permissions?: Partial<ComposioTierPolicy>;
+  }) => Promise<{ connection: ComposioConnectionRecord; redirectUrl: string } | null>;
   update: (
     connectionId: string,
-    patch: { label?: string; where?: ComposioWhereScope; permissions?: Partial<ComposioTierPolicy>; allowedActions?: string[] },
+    patch: {
+      label?: string;
+      where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      allowedActions?: string[];
+    },
   ) => Promise<ComposioConnectionRecord | null>;
   disconnect: (connectionId: string) => Promise<boolean>;
 };
@@ -32,9 +45,6 @@ export function useComposioConnections(): ComposioConnectionsState {
   const [configured, setConfigured] = useState(true);
   const [connections, setConnections] = useState<ComposioConnectionRecord[]>([]);
   const [remoteCatalog, setRemoteCatalog] = useState<ComposioCatalogEntry[]>([]);
-  const [machines, setMachines] = useState<WhereMachineOption[]>([
-    { key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud" },
-  ]);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async (sync = false) => {
@@ -72,26 +82,6 @@ export function useComposioConnections(): ComposioConnectionsState {
           });
         });
       }
-      // Load the account's computers for the Where picker (DAEX Cloud always included as one machine).
-      const listMachines = window.ade?.account?.listMachines;
-      if (listMachines) {
-        void listMachines().then((res) => {
-          if (!active) return;
-          const own: WhereMachineOption[] = (res?.machines ?? [])
-            .filter((m) => m.deviceType !== "cloud" && m.machineKey)
-            .map((m) => ({
-              key: m.machineKey,
-              name: m.customName?.trim() || m.name?.trim() || m.machineKey.slice(0, 8),
-            }));
-          setMachines([...own, { key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud" }]);
-        }).catch((err: unknown) => {
-          captureError(err, {
-            tags: { feature: "composio_connections", action: "list_machines" },
-            fingerprint: ["composio_connections", "list_machines"],
-            handled: true,
-          });
-        });
-      }
     };
     loadSupporting();
     const unsub = subscribeAccountStatus((status) => {
@@ -103,7 +93,6 @@ export function useComposioConnections(): ComposioConnectionsState {
       if (!status.signedIn) {
         setConnections([]);
         setRemoteCatalog([]);
-        setMachines([{ key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud" }]);
         setError(null);
         setPhase("ready");
       } else if (prevKey !== undefined) {
@@ -116,7 +105,14 @@ export function useComposioConnections(): ComposioConnectionsState {
     };
   }, [api, reload]);
 
-  const connect = useCallback(async (args: { toolkitSlug: string; appName?: string; label?: string }) => {
+  const connect = useCallback(async (args: {
+    toolkitSlug: string;
+    appName?: string;
+    label?: string;
+    where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
+    permissions?: Partial<ComposioTierPolicy>;
+  }) => {
     if (!api) return null;
     try {
       const started = await api.connect({ ...args, openBrowser: true });
@@ -131,13 +127,27 @@ export function useComposioConnections(): ComposioConnectionsState {
 
   const update = useCallback(async (
     connectionId: string,
-    patch: { label?: string; where?: ComposioWhereScope; permissions?: Partial<ComposioTierPolicy>; allowedActions?: string[] },
+    patch: {
+      label?: string;
+      where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      allowedActions?: string[];
+    },
   ) => {
     if (!api) return null;
     try {
       const res = await api.update({ connectionId, ...patch });
       setConnections((prev) => prev.map((c) => (c.id === connectionId ? res.connection : c)));
       setError(null);
+      if (patch.where !== undefined || patch.projects !== undefined) {
+        showToast({
+          id: "integration-scope-updated",
+          tone: "info",
+          title: "Scope updated",
+          message: "Chats pick this up on their next message.",
+        });
+      }
       return res.connection;
     } catch (failure) {
       setError(ipcErrorMessage(failure) || "Could not update connection settings.");
@@ -163,7 +173,6 @@ export function useComposioConnections(): ComposioConnectionsState {
     configured,
     connections,
     remoteCatalog,
-    machines,
     error,
     reload,
     connect,

@@ -258,6 +258,11 @@ export async function runAppsMcpStdio(
   const chatSessionId = (process.env.ADE_CHAT_SESSION_ID ?? "").trim();
   const subjectId = (process.env.ADE_BOT_SUBJECT_ID || process.env.ADE_SUBJECT_ID || "").trim();
   const trigger = (process.env.ADE_TRIGGER_KIND || "person").trim();
+  const rawProjectKeys = (process.env.ADE_PROJECT_REPO_KEYS ?? "").trim();
+  const projectKeys = rawProjectKeys
+    ? rawProjectKeys.split(",").map((k) => k.trim()).filter(Boolean)
+    : [];
+  const isPersonalChat = (process.env.ADE_IS_PERSONAL_CHAT ?? "").trim() === "1";
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const writeLine = (payload: unknown) => {
@@ -288,6 +293,8 @@ export async function runAppsMcpStdio(
         rpcBody: msg,
         chatSessionId,
         ...(subjectId ? { subjectId } : {}),
+        ...(projectKeys.length ? { projectKeys } : {}),
+        ...(isPersonalChat ? { isPersonalChat: true } : {}),
         trigger,
       });
       if (response && typeof response === "object" && "jsonrpc" in response) {

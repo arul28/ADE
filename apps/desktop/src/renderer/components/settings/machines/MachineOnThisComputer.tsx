@@ -11,18 +11,24 @@
  *    (`passwords.list`, through its machine route; This computer without a
  *    pin). Summaries only, never a value. Offline or an older DAEX there: not
  *    known, and it says so.
- *  - MCP servers: the account's list and that computer's own off list, both
- *    account settings this computer already holds (no call to that computer).
+ *  - Connected apps: active Composio accounts and vendor/custom connectors whose
+ *    Where scope includes this computer (both read from account data with no
+ *    call to that computer), plus on a Mac its connected Mac native apps via
+ *    its `mac_apps` machine route.
  *
  * Everything reads once when the page opens; Refresh asks again. No timer.
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ArrowClockwise, CaretRight, Key, Password, Plug, UserCircle } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretRight, Key, Password, Plug, SquaresFour, UserCircle } from "@phosphor-icons/react";
 import type { AiSettingsStatus } from "../../../../shared/types";
 import { getAiStatusCached, peekAiStatusCached } from "../../../lib/aiDiscoveryCache";
 import type { PasswordItemSummary, PasswordsStatus } from "../../../../shared/types/passwords";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey } from "../../../../shared/accountSettingsScope";
-import { MCP_OFF_SETTING_KEY, MCP_SERVERS_SETTING_KEY, MCP_TRANSPORT_LABEL, normalizeMcpOffList, normalizeMcpRegistry, type McpRegistryServer } from "../../../../shared/mcpRegistry";
+import { MCP_OFF_SETTING_KEY, MCP_SERVERS_SETTING_KEY, MCP_TRANSPORT_LABEL, normalizeMcpOffList, normalizeMcpRegistry } from "../../../../shared/mcpRegistry";
+import { matchMcpCatalogue } from "../../../../shared/mcpCatalogue";
+import { composioCuratedApp } from "../../../../shared/composioConnections";
+import { DEFAULT_WHERE_SCOPE, normalizeProjectsScope, normalizeWhereScope, whereAllowsMachine } from "../../../../shared/whereScope";
+import { MAC_APPS_META, type MacAppId } from "../../../../shared/types/macAppsIntegration";
 import { WEB_PASSWORDS_SENTENCE } from "../../../../shared/adeCloud/accountCalls";
 import { BRAND } from "../../../../shared/brand";
 import type { ProjectMachine } from "../../../state/projectMachines";
@@ -37,6 +43,7 @@ import { useComputerSignIns } from "../providers/computers/useComputerSignIns";
 import { computerRow, noAnswerGap } from "../providers/computers/computerSignInsModel";
 import { SIGN_IN_PROVIDERS } from "../providers/descriptors";
 import { providerSignedIn } from "../providers/providerConnected";
+import { ComposioAppIcon, MacAppIcon } from "../integrations/appIcons";
 import { useSettingsMachines } from "./settingsMachinesContext";
 import "../providers/computers/computerSignIns.css";
 
@@ -48,9 +55,18 @@ type PasswordsRead =
   | { state: "ok"; status: PasswordsStatus | null; items: PasswordItemSummary[] }
   | { state: "unknown"; why: string };
 
-type McpRead =
+type ConnectedAppItem = {
+  key: string;
+  title: string;
+  value: string | null;
+  side: string | null;
+  icon: ReactNode;
+  openAnchor: string;
+};
+
+type ConnectedAppsRead =
   | { state: "loading" }
-  | { state: "ok"; on: McpRegistryServer[]; offHere: number; offList: boolean }
+  | { state: "ok"; items: ConnectedAppItem[]; excludedCount: number; macNote: string | null }
   | { state: "unknown"; why: string };
 
 /** That computer's Passwords summaries, through its machine route; This computer's without a pin. */
@@ -104,53 +120,191 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
   return read?.owner === owner && (read.tick === tick || read.read.state === "ok") ? read.read : { state: "loading" };
 }
 
-/** The account's MCP servers on for that computer: the account list less its own off list (account settings, read here). */
-function useMcpOn(machine: ProjectMachine | null, tick: number): McpRead {
+/**
+ * Active Composio accounts, vendor/custom connectors, and (on a Mac) Mac
+ * native apps reachable on this computer. Account-scoped items never wake or
+ * contact the remote computer.
+ */
+function useConnectedAppsOn(
+  scope: SettingsMachinePage,
+  machine: ProjectMachine | null,
+  isMac: boolean,
+  tick: number,
+): ConnectedAppsRead {
   const deviceId = machine?.deviceId ?? null;
-  // The list is the account's: another account's answer is never shown.
+  const macRoutePage = useMemo(
+    () => (isMac && !scope.isThisMachine ? routedPageFor(scope, "mac_apps") : null),
+    [isMac, scope],
+  );
+  const macPin = scope.isThisMachine ? null : macRoutePage?.pin ?? null;
+  const macPinKey = macPin?.key ?? null;
+  const macNeedsUpdate = isMac && !scope.isThisMachine && machineRouteNeedsUpdate(scope, "mac_apps");
   const epoch = useAccountOwnedDropEpoch();
-  const [answer, setAnswer] = useState<{ epoch: number; read: McpRead } | null>(null);
+  const owner = `${scope.machineId}|${deviceId ?? ""}|${macPinKey ?? "local"}|${isMac ? "mac" : "nonmac"}|${epoch}`;
+  const [answer, setAnswer] = useState<{ owner: string; tick: number; read: ConnectedAppsRead } | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     const stamp = accountReadStamp();
-    const setRead = (read: McpRead) => {
-      if (!cancelled && isAccountReadCurrent(stamp)) setAnswer({ epoch, read });
+    const setRead = (read: ConnectedAppsRead) => {
+      if (!cancelled && isAccountReadCurrent(stamp)) setAnswer({ owner, tick, read });
     };
-    const settings = window.ade?.accountSettings;
-    if (typeof settings?.get !== "function") {
-      setRead({ state: "unknown", why: `This ${BRAND.NAME} can't read MCP servers` });
-      return undefined;
-    }
-    const offKey = accountDeviceSettingKey(deviceId, MCP_OFF_SETTING_KEY);
-    void Promise.all([
-      settings.get({ scope: ACCOUNT_SCOPE_ALL, key: MCP_SERVERS_SETTING_KEY }),
-      offKey ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: offKey }) : Promise.resolve(null),
-    ]).then(
-      ([serversRow, offRow]) => {
-        if (!serversRow.ok) {
-          // Its message can be a raw error.
-          console.warn(`[machines] reading MCP servers failed: ${serversRow.message}`);
-          setRead({ state: "unknown", why: "Didn't answer" });
-          return;
+
+    const run = async () => {
+      // 1. Resolve this computer's account machineKey and keptSeparate flag.
+      const [localId, listedMachines] = await Promise.all([
+        scope.isThisMachine
+          ? Promise.resolve(window.ade?.account?.getLocalMachineIdentity?.()).catch(() => null)
+          : Promise.resolve(null),
+        typeof window.ade?.account?.listMachines === "function"
+          ? window.ade.account.listMachines().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      let machineKey: string | null = scope.isThisMachine
+        ? (localId?.machineKey?.trim() || null)
+        : (scope.machineId || null);
+      let keptSeparate = false;
+      const accountMachines = listedMachines?.state === "ok" ? listedMachines.machines : [];
+      const matchedAccountMachine = accountMachines.find((m) =>
+        (machineKey && m.machineKey === machineKey)
+        || (deviceId && m.machineKey === deviceId),
+      );
+      if (matchedAccountMachine) {
+        machineKey = matchedAccountMachine.machineKey;
+        keptSeparate = Boolean((matchedAccountMachine as { keptSeparate?: boolean }).keptSeparate);
+      }
+
+      // 2. Read Composio connections + MCP registry (both account-wide; zero call to remote machine).
+      const settings = window.ade?.accountSettings;
+      const offKey = accountDeviceSettingKey(deviceId, MCP_OFF_SETTING_KEY);
+      const [composioRes, serversRow, offRow] = await Promise.all([
+        typeof window.ade?.composioApps?.list === "function"
+          ? window.ade.composioApps.list(false).catch(() => null)
+          : Promise.resolve(null),
+        typeof settings?.get === "function"
+          ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: MCP_SERVERS_SETTING_KEY }).catch(() => null)
+          : Promise.resolve(null),
+        typeof settings?.get === "function" && offKey
+          ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: offKey }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const items: ConnectedAppItem[] = [];
+      let excludedCount = 0;
+
+      if (composioRes && !("error" in composioRes)) {
+        for (const conn of composioRes.connections) {
+          if (conn.status !== "active") continue;
+          const where = normalizeWhereScope(conn.where);
+          if (!whereAllowsMachine(where, machineKey, false, keptSeparate)) {
+            excludedCount += 1;
+            continue;
+          }
+          const proj = normalizeProjectsScope(conn.projects);
+          const projSide = proj.mode === "only"
+            ? (proj.projects.length === 1 ? "1 project" : `${proj.projects.length} projects`)
+            : proj.mode === "except" && proj.projects.length > 0
+              ? "Some projects"
+              : null;
+          const appName = composioCuratedApp(conn.toolkitSlug)?.name ?? conn.toolkitSlug;
+          const accountSub = conn.label && conn.label.toLowerCase() !== appName.toLowerCase()
+            ? [conn.label, conn.accountHint].filter(Boolean).join(" · ")
+            : (conn.accountHint ?? null);
+          items.push({
+            key: `composio:${conn.id}`,
+            title: appName,
+            value: accountSub,
+            side: projSide,
+            icon: <ComposioAppIcon slug={conn.toolkitSlug} name={appName} size={15} />,
+            openAnchor: `app-${conn.toolkitSlug}`,
+          });
         }
+      }
+
+      if (serversRow?.ok) {
         const servers = normalizeMcpRegistry(serversRow.value).filter((server) => server.enabled);
         const off = offRow?.ok ? new Set(normalizeMcpOffList(offRow.value)) : new Set<string>();
-        setRead({
-          state: "ok",
-          on: servers.filter((server) => !off.has(server.name)),
-          offHere: servers.filter((server) => off.has(server.name)).length,
-          offList: Boolean(offRow?.ok),
-        });
-      },
-      () => {
+        for (const server of servers) {
+          const where = normalizeWhereScope(server.where ?? DEFAULT_WHERE_SCOPE);
+          if (off.has(server.name) || !whereAllowsMachine(where, machineKey, false, keptSeparate)) {
+            excludedCount += 1;
+            continue;
+          }
+          const entry = matchMcpCatalogue(server);
+          const proj = normalizeProjectsScope(server.projects);
+          const projSide = proj.mode === "only"
+            ? (proj.projects.length === 1 ? "1 project" : `${proj.projects.length} projects`)
+            : proj.mode === "except" && proj.projects.length > 0
+              ? "Some projects"
+              : null;
+          items.push({
+            key: `mcp:${server.name}`,
+            title: entry?.name || server.label || server.name,
+            value: entry
+              ? (server.label && server.label.toLowerCase() !== entry.name.toLowerCase() ? server.label : null)
+              : (MCP_TRANSPORT_LABEL[server.transport] ?? null),
+            side: projSide,
+            icon: <Plug size={14} />,
+            openAnchor: entry ? `vendor-${entry.id}` : "mcp",
+          });
+        }
+      }
+
+      // 3. On a Mac, also read its connected Mac native apps via its pin.
+      let macNote: string | null = null;
+      if (isMac) {
+        if (!scope.isThisMachine && !scope.online) {
+          macNote = "Mac apps: not known while offline";
+        } else if (macNeedsUpdate) {
+          macNote = `Update ${BRAND.NAME} on ${scope.machineName} to see Mac apps`;
+        } else if (typeof window.ade?.macApps?.listStatuses === "function" && (scope.isThisMachine || macPin)) {
+          try {
+            const statuses = await withMachineTimeout(
+              window.ade.macApps.listStatuses(macPin),
+              scope.machineName,
+            );
+            for (const s of statuses) {
+              if (!s.connected) continue;
+              const meta = MAC_APPS_META[s.id as MacAppId];
+              if (!meta) continue;
+              items.push({
+                key: `mac:${s.id}`,
+                title: meta.name,
+                value: s.access === "needs_full_disk_access" ? "Needs Full Disk Access" : "On this Mac",
+                side: null,
+                icon: <MacAppIcon id={s.id as MacAppId} size={15} />,
+                openAnchor: `mac-${s.id}`,
+              });
+            }
+          } catch {
+            macNote = `Couldn't check Mac apps on ${scope.machineName}`;
+          }
+        }
+      }
+
+      if (!composioRes && !serversRow?.ok && !isMac) {
         setRead({ state: "unknown", why: "Didn't answer" });
-      },
-    );
+        return;
+      }
+
+      setRead({ state: "ok", items, excludedCount, macNote });
+    };
+
+    void run().catch(() => {
+      setRead({ state: "unknown", why: "Didn't answer" });
+    });
+
     return () => {
       cancelled = true;
     };
-  }, [deviceId, epoch, tick]);
-  return answer?.epoch === epoch ? answer.read : { state: "loading" };
+    // Keyed on owner (which includes pinKey) rather than object references.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owner, scope.online, macNeedsUpdate, tick]);
+
+  return answer?.owner === owner && (answer.tick === tick || answer.read.state === "ok")
+    ? answer.read
+    : { state: "loading" };
 }
 
 /** What the AI tools say of themselves on This computer, as Settings › Providers counts it; null on another machine's page. */
@@ -179,7 +333,7 @@ function useAiStatusHere(scope: SettingsMachinePage, tick: number): AiSettingsSt
 }
 
 type Tile = {
-  id: "ai" | "logins" | "secrets" | "mcp";
+  id: "ai" | "logins" | "secrets" | "apps";
   label: string;
   icon: ReactNode;
   /** null: not known. */
@@ -225,7 +379,15 @@ function namesPeek(names: readonly string[]): string {
   return names.length ? names.join(", ") : "None";
 }
 
-export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachinePage; machine: ProjectMachine | null }) {
+export function MachineOnThisComputer({
+  scope,
+  machine,
+  isMac = false,
+}: {
+  scope: SettingsMachinePage;
+  machine: ProjectMachine | null;
+  isMac?: boolean;
+}) {
   const { openMachine, openTab } = useSettingsMachines();
   const [tick, setTick] = useState(0);
   const [openId, setOpenId] = useState<Tile["id"] | null>(null);
@@ -233,7 +395,7 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
   const signIns = useComputerSignIns({ accounts: true, onlyMachineId: scope.machineId });
   const aiStatus = useAiStatusHere(scope, tick);
   const passwords = usePasswordsOn(scope, tick);
-  const mcp = useMcpOn(machine, tick);
+  const connectedApps = useConnectedAppsOn(scope, machine, isMac, tick);
   const computer = signIns.computers.find((entry) => entry.id === scope.machineId) ?? null;
   const read = signIns.reads.get(scope.machineId) ?? { state: "loading" as const };
 
@@ -260,13 +422,17 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
       : passwordsOff
         ? "Passwords & Secrets is off"
         : null;
-  const refreshing = signIns.refreshing || passwords.state === "loading" || mcp.state === "loading";
+  const refreshing = signIns.refreshing || passwords.state === "loading" || connectedApps.state === "loading";
   const refresh = () => {
     signIns.refresh();
     setTick((value) => value + 1);
   };
   const hereWords = scope.isThisMachine ? "this computer" : scope.machineName;
-  const mcpWhy = mcp.state === "unknown" ? mcp.why : mcp.state === "loading" ? "Checking…" : null;
+  const appsWhy = connectedApps.state === "unknown"
+    ? connectedApps.why
+    : connectedApps.state === "loading"
+      ? "Checking…"
+      : null;
 
   const tiles: Tile[] = [
     {
@@ -340,23 +506,44 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
       more: { count: secrets.length, label: "Open Passwords & Secrets", onOpen: () => openTab("passwords", "passwords-secrets") },
     },
     {
-      id: "mcp",
-      label: "MCP servers",
-      icon: <Plug size={14} />,
-      count: mcp.state === "ok" ? mcp.on.length : null,
-      dim: mcp.state === "unknown",
-      peek: <span className="ade-on-tile-text">{mcpWhy ?? (mcp.state === "ok" ? namesPeek(mcp.on.map((server) => server.name)) : null)}</span>,
-      rows: mcp.state === "ok" ? mcp.on.slice(0, ROWS_SHOWN).map((server) => (
-        <ItemRow
-          key={server.name}
-          icon={<Plug size={14} />}
-          title={server.name}
-          value={MCP_TRANSPORT_LABEL[server.transport] ?? null}
-          side={mcp.offList ? null : "Its own off list couldn't be read"}
-        />
-      )) : [],
-      empty: mcpWhy ?? (mcp.state === "ok" && mcp.offHere > 0 ? `None on: ${mcp.offHere} turned off here` : "None"),
-      more: mcp.state === "ok" ? { count: mcp.on.length, label: "Open MCP servers", onOpen: () => openTab("integrations") } : null,
+      id: "apps",
+      label: "Connected apps",
+      icon: <SquaresFour size={14} />,
+      count: connectedApps.state === "ok" ? connectedApps.items.length : null,
+      dim: connectedApps.state === "unknown",
+      peek: (
+        <span className="ade-on-tile-text">
+          {appsWhy ?? (connectedApps.state === "ok" ? namesPeek(connectedApps.items.map((item) => item.title)) : null)}
+        </span>
+      ),
+      rows: connectedApps.state === "ok" ? [
+        ...connectedApps.items.slice(0, ROWS_SHOWN).map((item) => (
+          <ItemRow
+            key={item.key}
+            icon={item.icon}
+            title={item.title}
+            value={item.value}
+            side={item.side}
+            openLabel={`Open ${item.title} in Connect apps`}
+            onOpen={() => openTab("integrations", item.openAnchor)}
+          />
+        )),
+        ...(connectedApps.macNote ? [
+          <ItemRow
+            key="mac-note"
+            icon={<SquaresFour size={14} />}
+            title={connectedApps.macNote}
+          />,
+        ] : []),
+      ] : [],
+      empty: appsWhy ?? (
+        connectedApps.state === "ok" && connectedApps.excludedCount > 0
+          ? `None allowed here (${connectedApps.excludedCount} kept off this computer)`
+          : "None"
+      ),
+      more: connectedApps.state === "ok"
+        ? { count: connectedApps.items.length, label: "Open Integrations", onOpen: () => openTab("integrations") }
+        : null,
     },
   ];
   const open = tiles.find((tile) => tile.id === openId) ?? null;

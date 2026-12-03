@@ -291,11 +291,19 @@ export function useMcpRegistry(): McpRegistryApi {
     });
     if (written) return written;
     if (mode === "create") markFoundHere("mcp-once");
+    if (mode === "edit" && server.where) {
+      const target = offTarget("machine");
+      if (target) await writeOff(target, server.name, false);
+    }
+    if (mode === "edit" && server.projects) {
+      const target = offTarget("project");
+      if (target) await writeOff(target, server.name, false);
+    }
     // Values the server no longer names. A failure here leaves an unused
     // value in the vault, not a broken server, so it does not fail the save.
     await registry.pruneSecrets({ server: server.name, keep: server });
     return null;
-  }), [mutate, writeServers]);
+  }), [mutate, offTarget, writeOff, writeServers]);
 
   const removeServer = useCallback((name: string) => mutate(async () => {
     const registry = window.ade?.mcpRegistry;

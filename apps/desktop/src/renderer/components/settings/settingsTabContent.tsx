@@ -21,7 +21,6 @@ import { KeyboardPage } from "./keyboard/KeyboardPage";
 import { BudgetCapSettings } from "./BudgetCapEditor";
 import { AdeCliSection } from "./AdeCliSection";
 import { AdeUsageSection } from "./AdeUsageSection";
-import { GitHubIntegrationSection } from "./GitHubIntegrationSection";
 import { GITHUB_BRAND } from "../lanes/githubBrand";
 import { LinearMark, LINEAR_BRAND } from "../lanes/linearBrand";
 import { JiraMark } from "../lanes/jiraBrand";
@@ -32,11 +31,11 @@ import { SharingSettingsPage } from "../laneShare/SharingSettingsPage";
 import { ProjectsSettingsPage } from "./projects/ProjectsSettingsPage";
 import { BackgroundServiceSection } from "./BackgroundServiceSection";
 import { CaptureGestureSection } from "./CaptureGestureSection";
-import { LinearIntegrationSection } from "./LinearIntegrationSection";
-import { JiraSection } from "./JiraSection";
 import { CloudSection } from "./CloudSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { McpServersSection } from "./mcp/McpServersSection";
+import { useMcpRegistry } from "./mcp/useMcpRegistry";
+import { mcpCatalogueEntry } from "../../../shared/mcpCatalogue";
 import { BrowserLinksSection } from "./BrowserLinksSection";
 import { BrowserAgentAccessSection } from "./BrowserAgentAccessSection";
 import { BrowserAutoGrantSection, BrowserSettingsSection } from "./BrowserSettingsSection";
@@ -72,12 +71,15 @@ import type { MachineScopeLaterDomain } from "../../../shared/machineScope";
 import { WebSettingsSection } from "./WebScopePill";
 import { IntegrationsHome, type IntegrationsPageId } from "./integrations/IntegrationsHome";
 import { ComposioAppPage } from "./integrations/ComposioAppPage";
+import { VendorMcpAppPage } from "./integrations/VendorMcpAppPage";
 import { MacAppDetailPage } from "./integrations/MacAppDetailPage";
+import { UnifiedGitHubPage, UnifiedProjectTrackerPage } from "./integrations/UnifiedBuiltInPages";
 import { useComposioConnections } from "./integrations/useComposioConnections";
-import { useMacApps } from "./integrations/useMacApps";
+import { useAllMacApps } from "./integrations/useAllMacApps";
+import { useIntegrationScopes } from "./integrations/useIntegrationScopes";
 import { MAC_APP_IDS, type MacAppId } from "../../../shared/types/macAppsIntegration";
 import { isIntegrationId } from "./integrations/integrationBrand";
-import { SettingsMachineScopeProvider, useProvidersPlace, useSettingsMachineScope } from "./SettingsMachineScope";
+import { SettingsMachineScopeProvider, useProvidersPlace } from "./SettingsMachineScope";
 import { NoProjectCopyNotice, ProjectCopyBar, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
 import {
   SETTINGS_ENTRIES,
@@ -244,18 +246,31 @@ function isComposioAppPageId(value: string | null | undefined): value is `app-${
   return Boolean(value && value.startsWith("app-") && value.length > 4);
 }
 
+function isVendorMcpPageId(value: string | null | undefined): value is `vendor-${string}` {
+  if (!value || !value.startsWith("vendor-") || value.length <= 7) return false;
+  const entry = mcpCatalogueEntry(value.slice(7));
+  return Boolean(entry && !entry.native);
+}
+
 function isIntegrationsPageId(value: string | null | undefined): value is IntegrationsPageId {
-  return value === "mcp" || isIntegrationId(value) || isMacAppPageId(value) || isComposioAppPageId(value);
+  return (
+    value === "mcp"
+    || isIntegrationId(value)
+    || isMacAppPageId(value)
+    || isComposioAppPageId(value)
+    || isVendorMcpPageId(value)
+  );
 }
 
 /**
  * The Integrations page a settings anchor or `#hash` deeplink belongs to:
- * every integration anchor starts with its integration's id
- * (`github-connection`, `jira-projects`, the legacy bare `#github`), and
- * every MCP servers anchor with `mcp`.
+ * exact app anchors (`app-<slug>`, `vendor-<id>`, `mac-<id>`), integration
+ * anchors (`github-connection`, `jira-projects`, `#github`), and `mcp`.
  */
 export function integrationPageForAnchor(anchorOrHash: string): IntegrationsPageId | null {
-  const head = decodeSettingsHash(anchorOrHash).split("-")[0] ?? "";
+  const decoded = decodeSettingsHash(anchorOrHash);
+  if (isIntegrationsPageId(decoded)) return decoded;
+  const head = decoded.split("-")[0] ?? "";
   return isIntegrationsPageId(head) ? head : null;
 }
 
@@ -265,42 +280,36 @@ export function integrationPageForAnchor(anchorOrHash: string): IntegrationsPage
  * `integration=` from the page open before it must not override its target.
  */
 export function openIntegrationFromUrl(searchParams: URLSearchParams, hash: string): IntegrationsPageId | null {
-  // A quick setup's tile is on the home grid.
-  if (mcpCatalogueIdFromAnchor(decodeSettingsHash(hash))) return null;
+  const decoded = decodeSettingsHash(hash);
+  const catalogueId = mcpCatalogueIdFromAnchor(decoded);
+  if (catalogueId) {
+    const entry = mcpCatalogueEntry(catalogueId);
+    if (entry && !entry.native) return `vendor-${entry.id}`;
+    return null;
+  }
   const param = searchParams.get("integration")?.trim().toLowerCase();
   return integrationPageForAnchor(hash) ?? (isIntegrationsPageId(param) ? param : null);
 }
 
 /**
- * Integrations. Like Providers, one integration's page is a sub-view of the
- * tab, `?integration=<github|linear|jira|mcp>`; a `#hash` naming one of its
- * settings opens it too. With none open, the tab is the Integrations home.
+ * Integrations. Unified account-wide "Connect apps" home with zero top-level
+ * machine switcher. Sub-views route off `?integration=<id>` (built-in,
+ * `app-<slug>`, `vendor-<id>`, `mac-<id>`, `mcp`).
  */
 function IntegrationsTabContent({
-  machine,
   standalone,
-  noCopy = false,
 }: {
-  machine: SettingsMachinePage | null;
   standalone: boolean;
-  /** No computer with a copy of the open project is online: the integrations wait and make no call. */
-  noCopy?: boolean;
 }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { pin } = useSettingsMachineScope();
+  const copy = useProjectCopyPage(settingsCopyScope("integrations"), !standalone);
   const composio = useComposioConnections();
-  const macApps = useMacApps();
+  const scopes = useIntegrationScopes();
+  const macApps = useAllMacApps(scopes.machines);
+  const registry = useMcpRegistry();
   const requested = openIntegrationFromUrl(searchParams, location.hash);
-  const sections = (TAB_SECTIONS.integrations ?? []).filter((section) => noCopy
-    // No copy online: only the account's own pages, which call no computer.
-    ? section.machine === undefined
-    : standalone
-    // No project: only the account's pages (the provider, MCP servers) can load.
-    ? standaloneSection(section)
-    : !machine || !section.machine || machineSectionAvailable(section.machine, machine));
-  const section = requested ? sections.find((entry) => entry.group === requested) : undefined;
 
   const open = useCallback((next: IntegrationsPageId | null, server?: string) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -311,18 +320,41 @@ function IntegrationsTabContent({
     navigate({ pathname: location.pathname, search: `?${nextParams.toString()}`, hash: "" }, { replace: true });
   }, [location.pathname, navigate, searchParams]);
 
+  const backButton = (
+    <button type="button" className="ade-ig-back" onClick={() => open(null)}>
+      <CaretLeft size={12} weight="bold" /> Connect apps
+    </button>
+  );
+
   if (requested && isComposioAppPageId(requested)) {
     const slug = requested.slice(4);
     return (
       <SettingsColumn wide>
         <div className="ade-ig-route">
-          <button type="button" className="ade-ig-back" onClick={() => open(null)}>
-            <CaretLeft size={12} weight="bold" /> All integrations
-          </button>
-          <ComposioAppPage slug={slug} state={composio} />
+          {backButton}
+          <ComposioAppPage slug={slug} state={composio} scopes={scopes} />
         </div>
       </SettingsColumn>
     );
+  }
+
+  if (requested && isVendorMcpPageId(requested)) {
+    const entry = mcpCatalogueEntry(requested.slice(7));
+    if (entry) {
+      return (
+        <SettingsColumn wide>
+          <div className="ade-ig-route">
+            {backButton}
+            <VendorMcpAppPage
+              entry={entry}
+              registry={registry}
+              scopes={scopes}
+              onOpenAdvanced={() => open("mcp")}
+            />
+          </div>
+        </SettingsColumn>
+      );
+    }
   }
 
   if (requested && isMacAppPageId(requested)) {
@@ -330,38 +362,77 @@ function IntegrationsTabContent({
     return (
       <SettingsColumn wide>
         <div className="ade-ig-route">
-          <button type="button" className="ade-ig-back" onClick={() => open(null)}>
-            <CaretLeft size={12} weight="bold" /> All integrations
-          </button>
+          {backButton}
           <MacAppDetailPage id={macId} state={macApps} />
         </div>
       </SettingsColumn>
     );
   }
 
-  if (!section) {
+  if (requested === "github") {
     return (
       <SettingsColumn wide>
-        <IntegrationsHome
-          pin={pin}
-          machineOnline={!noCopy && (!machine || machine.online)}
-          integrations={standalone ? sections.flatMap((entry) => (isIntegrationId(entry.group) ? [entry.group] : [])) : undefined}
-          composio={composio}
-          macApps={macApps}
-          onOpen={open}
-        />
+        <div className="ade-ig-route">
+          {backButton}
+          <WebSettingsSection entryIds={["integrations.github", "integrations.github-issues-top-bar"]}>
+            <UnifiedGitHubPage />
+          </WebSettingsSection>
+        </div>
       </SettingsColumn>
     );
   }
-  const entryIds = section.entryIds === "tab" ? settingsEntryIdsForTab("integrations") : section.entryIds;
+
+  if (requested === "linear") {
+    return (
+      <SettingsColumn wide>
+        <div className="ade-ig-route">
+          {backButton}
+          <WebSettingsSection entryIds={["integrations.linear", "integrations.linear-top-bar"]}>
+            <UnifiedProjectTrackerPage kind="linear" standalone={standalone} />
+          </WebSettingsSection>
+        </div>
+      </SettingsColumn>
+    );
+  }
+
+  if (requested === "jira") {
+    return (
+      <SettingsColumn wide>
+        <div className="ade-ig-route">
+          {backButton}
+          <WebSettingsSection entryIds={["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"]}>
+            <UnifiedProjectTrackerPage kind="jira" standalone={standalone} />
+          </WebSettingsSection>
+        </div>
+      </SettingsColumn>
+    );
+  }
+
+  if (requested === "mcp") {
+    return (
+      <SettingsColumn wide>
+        <div className="ade-ig-route">
+          {backButton}
+          <WebSettingsSection entryIds={["mcp.servers", "mcp.found"]}>
+            <McpServersSection />
+          </WebSettingsSection>
+        </div>
+      </SettingsColumn>
+    );
+  }
+
   return (
     <SettingsColumn wide>
-      <div className="ade-ig-route">
-        <button type="button" className="ade-ig-back" onClick={() => open(null)}>
-          <CaretLeft size={12} weight="bold" /> All integrations
-        </button>
-        <WebSettingsSection entryIds={entryIds}>{section.render()}</WebSettingsSection>
-      </div>
+      <IntegrationsHome
+        pin={copy.page?.pin ?? null}
+        machineOnline={standalone || Boolean(copy.page?.online)}
+        integrations={standalone ? ["github"] : undefined}
+        composio={composio}
+        macApps={macApps}
+        registry={registry}
+        scopes={scopes}
+        onOpen={open}
+      />
     </SettingsColumn>
   );
 }
@@ -655,16 +726,12 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   location: [
     { entryIds: "tab", render: () => <SettingsColumn wide><LocationPage /></SettingsColumn>, machine: "routed", title: "Location" },
   ],
-  // Connections live in the credential store of the machine of the picked
-  // copy and are read by its runtime. Every call takes that copy's pin.
-  // Browser steps (device codes, OAuth pages) still open on This computer.
-  //
-  // The MCP servers page is the account's (settings store and vault), read
-  // through this desktop's own brain, so it carries no machine kind.
+  // Integrations is an account-wide sub-view router (`IntegrationsTabContent`),
+  // kept in `TAB_SECTIONS` so `STANDALONE_TAB_IDS` and search entries resolve.
   integrations: [
-    { entryIds: ["integrations.github", "integrations.github-issues-top-bar"], render: () => <GitHubIntegrationSection />, machine: "routed", title: "GitHub", group: "github" },
-    { entryIds: ["integrations.linear", "integrations.linear-top-bar"], render: () => <LinearIntegrationSection />, machine: "routed", title: "Linear", group: "linear" },
-    { entryIds: ["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"], render: () => <JiraSection />, machine: "routed", title: "Jira", group: "jira" },
+    { entryIds: ["integrations.github", "integrations.github-issues-top-bar"], render: () => <UnifiedGitHubPage />, title: "GitHub", group: "github" },
+    { entryIds: ["integrations.linear", "integrations.linear-top-bar"], render: () => <UnifiedProjectTrackerPage kind="linear" standalone={false} />, title: "Linear", group: "linear" },
+    { entryIds: ["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"], render: () => <UnifiedProjectTrackerPage kind="jira" standalone={false} />, title: "Jira", group: "jira" },
     { entryIds: ["mcp.servers", "mcp.found"], render: () => <McpServersSection />, title: "MCP servers", group: "mcp" },
   ],
   // Account-wide: the plan, hours and computers are the account's, so the page
@@ -758,30 +825,19 @@ export function TabContent({
 /**
  * Settings › Project: the page names the computer whose copy it reads and
  * offers the other online copies. Every section reads the copy's pin. With no
- * copy online the page says so and calls nothing; Integrations still shows the
- * account's own pages.
+ * copy online the page says so and calls nothing.
  */
 function ProjectCopyTabContent({ tab }: { tab: SettingsTabId }) {
   const copy = useProjectCopyPage(settingsCopyScope(tab));
-  const location = useLocation();
-  const [params] = useSearchParams();
-  const accountMcp = tab === "integrations" && openIntegrationFromUrl(params, location.hash) === "mcp";
   if (!copy.page) {
-    return (
-      <>
-        {accountMcp ? null : <SettingsColumn wide><NoProjectCopyNotice /></SettingsColumn>}
-        {tab === "integrations" ? <IntegrationsTabContent machine={null} standalone noCopy /> : null}
-      </>
-    );
+    return <SettingsColumn wide><NoProjectCopyNotice /></SettingsColumn>;
   }
   return (
     <ProjectCopyScopeProvider page={copy.page}>
       {/* Not a SettingsColumn: its bottom padding would push the page down. */}
-      {accountMcp ? null : (
-        <div className="ade-settings-column ade-settings-column--wide ade-copy-scope-column">
-          <ProjectCopyBar copy={copy} subject={tab === "integrations" ? "integrations" : "settings"} />
-        </div>
-      )}
+      <div className="ade-settings-column ade-settings-column--wide ade-copy-scope-column">
+        <ProjectCopyBar copy={copy} subject="settings" />
+      </div>
       <MachineTabContent tab={tab} machine={copy.page} standalone={false} />
     </ProjectCopyScopeProvider>
   );
@@ -841,11 +897,9 @@ function MachineTabContent({
   // A machine's own page lists every machine, offline ones included, and says
   // so itself.
   if (tab === "machines") return <SettingsColumn wide><MachinesPage machine={machine} /></SettingsColumn>;
-  // Integrations routes between its home and one integration's page off
-  // `?integration=`; its sections are the pages. It stays open with the
-  // machine offline: the MCP servers are the account's, and the machine's
-  // own integrations say they wait for it.
-  if (tab === "integrations") return <IntegrationsTabContent machine={machine} standalone={standalone} />;
+  // Integrations is account-wide and routes between its home and one app's
+  // page off `?integration=`. It never waits on a machine picker.
+  if (tab === "integrations") return <IntegrationsTabContent standalone={standalone} />;
   if (machine && !machine.online) {
     return <MachineUnavailableNotice machine={machine} />;
   }

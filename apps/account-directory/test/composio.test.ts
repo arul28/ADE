@@ -3,6 +3,7 @@ import {
   classifyComposioToolTier,
   DAEX_CLOUD_WHERE_KEY,
   effectiveTierPolicy,
+  projectsAllowsProject,
   whereAllowsMachine,
 } from "../src/composio/contract";
 import { safeComposioReturnUrl } from "../src/composio/pages";
@@ -21,6 +22,35 @@ describe("Composio connections security and MCP gateway contract", () => {
     expect(whereAllowsMachine({ mode: "only", machines: [DAEX_CLOUD_WHERE_KEY] }, "cloud-box-99", true)).toBe(true);
     expect(whereAllowsMachine({ mode: "only", machines: [DAEX_CLOUD_WHERE_KEY] }, "mac-1", false)).toBe(false);
     expect(whereAllowsMachine({ mode: "except", machines: [DAEX_CLOUD_WHERE_KEY] }, "cloud-box-99", true)).toBe(false);
+
+    // Projects scoping: all, only, except, rename aliases, and personal chats
+    expect(projectsAllowsProject({ mode: "all", projects: [], personalChats: true }, ["repo:github.com/acme/app"], false)).toBe(true);
+    expect(projectsAllowsProject({ mode: "all", projects: [], personalChats: false }, [], true)).toBe(false);
+    expect(projectsAllowsProject(
+      { mode: "only", projects: ["repo:github.com/acme/old-name"], personalChats: false },
+      ["repo:github.com/acme/new-name", "repo:github.com/acme/old-name"],
+      false,
+    )).toBe(true);
+    expect(projectsAllowsProject(
+      { mode: "only", projects: ["repo:github.com/acme/app"], personalChats: false },
+      ["repo:github.com/acme/other"],
+      false,
+    )).toBe(false);
+    expect(projectsAllowsProject(
+      { mode: "only", projects: ["repo:github.com/acme/app"], personalChats: false },
+      [],
+      true,
+    )).toBe(false);
+    expect(projectsAllowsProject(
+      { mode: "only", projects: ["repo:github.com/acme/app"], personalChats: true },
+      [],
+      true,
+    )).toBe(true);
+    expect(projectsAllowsProject(
+      { mode: "except", projects: ["repo:github.com/acme/secret"], personalChats: true },
+      ["repo:github.com/acme/secret"],
+      false,
+    )).toBe(false);
 
     // Stricter-only chat/bot tier policy floor (can tighten, never loosen)
     const tightened = effectiveTierPolicy(
@@ -267,6 +297,74 @@ describe("Composio connections security and MCP gateway contract", () => {
       env,
     )).status).toBe(200);
     expect((await handleComposioRequest(mcpReq(sendCall), env)).status).toBe(202);
+
+    // 3d. Project scope enforcement on /composio/mcp + PATCH projects update:
+    // Scope ca_work strictly to repo:github.com/acme/alpha (personalChats: false).
+    expect((await handleComposioRequest(
+      new Request("https://directory.test/composio/connections/ca_work", {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          projects: { mode: "only", projects: ["repo:github.com/acme/alpha"], personalChats: false },
+        }),
+      }),
+      env,
+    )).status).toBe(200);
+    // Calling from a different project fails closed without exposing ca_work.
+    const wrongProjectRes = await handleComposioRequest(
+      new Request("https://directory.test/composio/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "x-ade-machine-key": "mac-work",
+          "x-ade-project-key": "repo:github.com/acme/beta",
+          "x-ade-chat-session-id": "chat-beta",
+          "x-ade-trigger-kind": "person",
+        },
+        body: JSON.stringify(sendCall),
+      }),
+      env,
+    );
+    expect(wrongProjectRes.status).toBe(200);
+    const wrongProjectJson = await wrongProjectRes.json() as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    expect(wrongProjectJson.result?.isError).toBe(true);
+    // Personal chat also fails closed when personalChats is false.
+    const personalChatRes = await handleComposioRequest(
+      new Request("https://directory.test/composio/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "x-ade-machine-key": "mac-work",
+          "x-ade-is-personal-chat": "1",
+          "x-ade-chat-session-id": "chat-personal",
+          "x-ade-trigger-kind": "person",
+        },
+        body: JSON.stringify(sendCall),
+      }),
+      env,
+    );
+    expect(personalChatRes.status).toBe(200);
+    const personalChatJson = await personalChatRes.json() as { result?: { isError?: boolean } };
+    expect(personalChatJson.result?.isError).toBe(true);
+    // Matching project (via rename alias comma-separated header) reaches the normal approval gate (202).
+    const rightProjectRes = await handleComposioRequest(
+      new Request("https://directory.test/composio/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "x-ade-machine-key": "mac-work",
+          "x-ade-project-key": "repo:github.com/acme/alpha-renamed,repo:github.com/acme/alpha",
+          "x-ade-chat-session-id": "chat-alpha",
+          "x-ade-trigger-kind": "person",
+        },
+        body: JSON.stringify(sendCall),
+      }),
+      env,
+    );
+    expect(rightProjectRes.status).toBe(202);
 
     // 4. Account deletion erases connections, approvals, AND daily usage rows.
     await deleteComposioAccount(env, userId);

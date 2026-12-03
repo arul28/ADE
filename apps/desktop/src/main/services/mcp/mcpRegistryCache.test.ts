@@ -3,6 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCachedMcpRegistry } from "./mcpRegistryCache";
+import {
+  mcpRegistryToCallerServers,
+  nextUniqueMcpServerName,
+  type McpRegistryServer,
+} from "../../../shared/mcpRegistry";
+import { defaultProjectScopeForMcpCatalogue, mcpCatalogueEntry } from "../../../shared/mcpCatalogue";
+import { defaultProjectScopeForComposioApp } from "../../../shared/composioConnections";
 
 const OLD = "repo:github.com/acme/project";
 const NEW = "repo:github.com/acme/renamed";
@@ -51,5 +58,71 @@ describe("MCP servers switched off for a project", () => {
     expect(registry.cached?.off.project).toEqual(off);
     // A change here is saved to the repository's current address.
     expect(registry.repoScope).toBe(NEW);
+  });
+});
+
+describe("Vendor MCP multi-account naming and Computers/Projects scoping", () => {
+  it("generates unique registry names and filters servers by computer, project, and personal chat scope", () => {
+    const workSentry: McpRegistryServer = {
+      name: "sentry",
+      label: "Work Sentry",
+      catalogueId: "sentry",
+      transport: "http",
+      url: "https://mcp.sentry.dev/mcp",
+      envNames: [],
+      headerNames: [],
+      enabled: true,
+      where: { mode: "only", machines: ["mac-work"] },
+      projects: { mode: "only", projects: [OLD], personalChats: false },
+    };
+    const personalSentry: McpRegistryServer = {
+      name: nextUniqueMcpServerName("sentry", "Personal", [workSentry.name]),
+      label: "Personal Sentry",
+      catalogueId: "sentry",
+      transport: "http",
+      url: "https://mcp.sentry.dev/mcp",
+      envNames: [],
+      headerNames: [],
+      enabled: true,
+      where: { mode: "only", machines: ["mac-home"] },
+      projects: { mode: "all", projects: [], personalChats: true },
+    };
+    expect(personalSentry.name).toBe("sentry-personal");
+
+    // Work computer in renamed repo matches Work Sentry via alias, never Personal Sentry.
+    const workLaunch = mcpRegistryToCallerServers(
+      [workSentry, personalSentry],
+      { machine: [], project: [] },
+      () => null,
+      Date.now(),
+      { machineKey: "mac-work", projectKeys: [NEW, OLD], isPersonalChat: false },
+    );
+    expect(Object.keys(workLaunch.servers ?? {})).toEqual(["sentry"]);
+
+    // Work computer in a different project gets neither Sentry instance.
+    const otherProjectLaunch = mcpRegistryToCallerServers(
+      [workSentry, personalSentry],
+      { machine: [], project: [] },
+      () => null,
+      Date.now(),
+      { machineKey: "mac-work", projectKeys: ["repo:github.com/acme/other"], isPersonalChat: false },
+    );
+    expect(otherProjectLaunch.servers).toBeNull();
+
+    // Home computer in a personal chat gets Personal Sentry only.
+    const homePersonalLaunch = mcpRegistryToCallerServers(
+      [workSentry, personalSentry],
+      { machine: [], project: [] },
+      () => null,
+      Date.now(),
+      { machineKey: "mac-home", projectKeys: [], isPersonalChat: true },
+    );
+    expect(Object.keys(homePersonalLaunch.servers ?? {})).toEqual(["sentry-personal"]);
+
+    // Smart per-project defaults: Sentry & Asana default to current_project; Gmail & Notion default to all_projects.
+    expect(defaultProjectScopeForMcpCatalogue(mcpCatalogueEntry("sentry")!)).toBe("current_project");
+    expect(defaultProjectScopeForMcpCatalogue(mcpCatalogueEntry("notion")!)).toBe("all_projects");
+    expect(defaultProjectScopeForComposioApp("asana")).toBe("current_project");
+    expect(defaultProjectScopeForComposioApp("gmail")).toBe("all_projects");
   });
 });

@@ -30,12 +30,16 @@ import {
   effectiveTierPolicy,
   formatComposioActionFields,
   humanizeComposioToolSlug,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
   whereAllowsMachine,
   type ComposioApprovalActionItem,
   type ComposioApprovalDecision,
   type ComposioApprovalStatus,
   type ComposioApprovalTrigger,
   type ComposioConnectionRecord,
+  type ComposioProjectsScope,
   type ComposioTierPolicy,
   type ComposioWhereScope,
 } from "./contract";
@@ -272,6 +276,25 @@ async function dispatchRoute(
       }
       const label = shortString(body.label, 80) ?? "";
       const appName = shortString(body.appName, 64) ?? toolkitSlug;
+      const where = body.where && typeof body.where === "object" ? normalizeWhereScope(body.where) : undefined;
+      const projects = body.projects && typeof body.projects === "object" ? normalizeProjectsScope(body.projects) : undefined;
+      const permissions: Partial<ComposioTierPolicy> | undefined = body.permissions && typeof body.permissions === "object"
+        ? {
+            ...((body.permissions as Record<string, unknown>).read === "auto" || (body.permissions as Record<string, unknown>).read === "off"
+              ? { read: (body.permissions as Record<string, unknown>).read as "auto" | "off" }
+              : {}),
+            ...((body.permissions as Record<string, unknown>).write === "ask"
+              || (body.permissions as Record<string, unknown>).write === "auto"
+              || (body.permissions as Record<string, unknown>).write === "off"
+              ? { write: (body.permissions as Record<string, unknown>).write as "ask" | "auto" | "off" }
+              : {}),
+            ...((body.permissions as Record<string, unknown>).delete === "ask"
+              || (body.permissions as Record<string, unknown>).delete === "auto"
+              || (body.permissions as Record<string, unknown>).delete === "off"
+              ? { delete: (body.permissions as Record<string, unknown>).delete as "ask" | "auto" | "off" }
+              : {}),
+          }
+        : undefined;
       const allowedOrigin = trustedHttpsOrigin(env.WEB_CLIENT_ORIGIN, { requireExactOrigin: true });
       const returnUrl = safeComposioReturnUrl(shortString(body.returnUrl, 240), allowedOrigin);
       const callback = new URL(COMPOSIO_PATHS.callback, url.origin);
@@ -289,6 +312,9 @@ async function dispatchRoute(
         connectionId: link.connectionId,
         toolkitSlug,
         label,
+        where,
+        projects,
+        permissions,
       });
       if (label) {
         await updateRemoteComposioAlias(env, link.connectionId, label);
@@ -306,6 +332,7 @@ async function dispatchRoute(
         const patch: {
           label?: string;
           where?: ComposioWhereScope;
+          projects?: ComposioProjectsScope;
           permissions?: Partial<ComposioTierPolicy>;
           allowedActions?: string[];
         } = {};
@@ -313,10 +340,13 @@ async function dispatchRoute(
         if (body.where && typeof body.where === "object") {
           const w = body.where as Record<string, unknown>;
           if (w.mode === "everywhere" || w.mode === "only" || w.mode === "except") {
-            patch.where = {
-              mode: w.mode,
-              machines: Array.isArray(w.machines) ? w.machines.filter((m): m is string => typeof m === "string") : [],
-            };
+            patch.where = normalizeWhereScope(w);
+          }
+        }
+        if (body.projects && typeof body.projects === "object") {
+          const pr = body.projects as Record<string, unknown>;
+          if (pr.mode === "all" || pr.mode === "only" || pr.mode === "except") {
+            patch.projects = normalizeProjectsScope(pr);
           }
         }
         if (body.permissions && typeof body.permissions === "object") {
@@ -463,6 +493,33 @@ function mcpToolError(id: unknown, text: string): Response {
   });
 }
 
+async function expandProjectRepoKeys(
+  db: D1Database,
+  userId: string,
+  keys: readonly string[],
+): Promise<string[]> {
+  if (keys.length === 0) return [];
+  const expanded = new Set<string>(keys);
+  try {
+    for (const key of keys.slice(0, 8)) {
+      if (!key.startsWith("repo:")) continue;
+      const rows = await db.prepare(`
+        SELECT repo_key FROM account_project_aliases
+        WHERE user_id = ? AND project_id = (SELECT project_id FROM account_project_aliases WHERE user_id = ? AND repo_key = ?)
+        UNION
+        SELECT repo_key FROM account_projects
+        WHERE user_id = ? AND merged_into IS NULL AND id = (SELECT project_id FROM account_project_aliases WHERE user_id = ? AND repo_key = ?)
+      `).bind(userId, userId, key, userId, userId, key).all<{ repo_key: string | null }>();
+      for (const row of rows.results ?? []) {
+        if (row.repo_key) expanded.add(row.repo_key.trim().toLowerCase());
+      }
+    }
+  } catch {
+    // Best-effort: older test DBs or transient errors still match the caller's provided keys.
+  }
+  return [...expanded].slice(0, 40);
+}
+
 async function handleMcpGateway(
   request: Request,
   env: ComposioEnv,
@@ -477,6 +534,14 @@ async function handleMcpGateway(
   const machineKey = request.headers.get("x-ade-machine-key")?.trim() || null;
   const chatSessionId = request.headers.get("x-ade-chat-session-id")?.trim() || "";
   const subjectId = request.headers.get("x-ade-subject-id")?.trim() || null;
+  const rawProjectKeys = request.headers.get("x-ade-project-key")?.trim() || "";
+  const parsedProjectKeys = rawProjectKeys
+    ? rawProjectKeys.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean).slice(0, 16)
+    : [];
+  const projectKeys = parsedProjectKeys.length > 0
+    ? await expandProjectRepoKeys(env.DB, userId, parsedProjectKeys)
+    : [];
+  const isPersonalChat = request.headers.get("x-ade-is-personal-chat")?.trim() === "1";
   const policyKey = subjectId || chatSessionId;
   const askedBy = shortString(request.headers.get("x-ade-asked-by"), 80);
   const rawTrigger = request.headers.get("x-ade-trigger-kind")?.trim() || "person";
@@ -489,10 +554,11 @@ async function handleMcpGateway(
     ? await getChatPolicyOverride(env.DB, userId, policyKey)
     : null;
 
-  // Filter to active connections allowed on THIS machine (Where) and THIS chat/bot!
+  // Filter to active connections allowed on THIS computer (Where), THIS project (Projects), and THIS chat/bot!
   const activeConnections = allConnections.filter((conn) => {
     if (conn.status !== "active") return false;
     if (!whereAllowsMachine(conn.where, machineKey, isCloud)) return false;
+    if (!projectsAllowsProject(conn.projects, projectKeys, isPersonalChat)) return false;
     if (chatOverride) {
       if (chatOverride.disabledConnections.includes(conn.id)) return false;
       if (chatOverride.disabledToolkits.includes(conn.toolkitSlug)) return false;

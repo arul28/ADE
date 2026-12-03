@@ -179,6 +179,7 @@ async function readRegistryForWrite(deps: McpServerRequestDeps, orElse: string):
 function readRegistry(deps: McpServerRequestDeps): {
   servers: McpRegistryServer[];
   off: { machine: string[]; project: string[] };
+  context: ReturnType<McpServerRequestDeps["registry"]["context"]>;
   live: boolean;
 } {
   const context = deps.registry.context(deps.projectRoot);
@@ -186,6 +187,7 @@ function readRegistry(deps: McpServerRequestDeps): {
     return {
       servers: context.cached?.servers ?? [],
       off: context.cached?.off ?? { machine: [], project: [] },
+      context,
       live: false,
     };
   }
@@ -195,6 +197,7 @@ function readRegistry(deps: McpServerRequestDeps): {
       machine: context.deviceOffKey ? normalizeMcpOffList(deps.settings.get(ACCOUNT_SCOPE_ALL, context.deviceOffKey)) : [],
       project: context.repoScope ? normalizeMcpOffList(deps.settings.get(context.repoScope, MCP_OFF_SETTING_KEY)) : [],
     },
+    context,
     live: true,
   };
 }
@@ -266,9 +269,15 @@ function serverForAgent<T extends Pick<McpRegistryServer, "transport" | "command
  * or the URL is hidden.
  */
 export function listMcpRegistry(deps: McpServerRequestDeps): McpRegistryListing {
-  const { servers, off, live } = readRegistry(deps);
+  const { servers, off, context, live } = readRegistry(deps);
   const scan = deps.scanConfigs(deps.projectRoot);
   const known = new Set(servers.map((server) => server.name));
+  const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
+  const scope = {
+    machineKey: context.machineKey ?? null,
+    isCloud,
+    projectKeys: context.projectKeys ?? [],
+  };
   return {
     servers: servers.map(serverForAgent).map((server) => ({
       name: server.name,
@@ -280,7 +289,7 @@ export function listMcpRegistry(deps: McpServerRequestDeps): McpRegistryListing 
       enabled: server.enabled,
       offOnThisMachine: off.machine.includes(server.name),
       offInThisProject: off.project.includes(server.name),
-      state: mcpRegistryState(server, off),
+      state: mcpRegistryState(server, off, scope),
       secrets: [
         ...server.envNames.map((name) => ({ field: "env" as const, name, set: secretIsSet(deps, server.name, "env", name) })),
         ...server.headerNames.map((name) => ({ field: "header" as const, name, set: secretIsSet(deps, server.name, "header", name) })),

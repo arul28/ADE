@@ -214,16 +214,35 @@ export function createMcpRegistryAuthTokenResolver(args: {
     const url = serverUrl.trim();
     if (!url) return { registryConfigured: false };
     try {
-      const { cached } = readCachedMcpRegistry(args.adeHome, null);
+      const context = readCachedMcpRegistry(args.adeHome, null);
+      const { cached } = context;
       if (!cached) return { registryConfigured: false };
-      const server = cached.servers.find((candidate) => sameMcpServerUrl(candidate.url, url));
-      if (!server) return { registryConfigured: false };
-      if (mcpRegistryState(server, { machine: cached.off.machine, project: cached.off.project }) !== "on") {
-        return { registryConfigured: true, serverName: server.name, off: true };
+      const matches = cached.servers.filter((candidate) => sameMcpServerUrl(candidate.url, url));
+      if (!matches.length) return { registryConfigured: false };
+      const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
+      const scope = { machineKey: context.machineKey ?? null, isCloud };
+      const activeMatches = matches.filter(
+        (candidate) => mcpRegistryState(candidate, { machine: cached.off.machine, project: cached.off.project }, scope) === "on",
+      );
+      if (!activeMatches.length) {
+        return { registryConfigured: true, serverName: matches[0]!.name, off: true };
+      }
+      // Multiple accounts can share one vendor URL (e.g. `sentry` and `sentry-personal`).
+      // Prefer the first active match that already holds an OAuth token for this URL.
+      let server = activeMatches[0]!;
+      let raw: string | null = null;
+      let token: McpOAuthToken | null = null;
+      for (const candidate of activeMatches) {
+        const candidateRaw = await args.readSecret(mcpOAuthVaultKey(candidate.name));
+        const candidateToken = parseMcpOAuthToken(candidateRaw);
+        if (candidateToken && mcpOAuthTokenState(candidateToken, candidate) !== "none") {
+          server = candidate;
+          raw = candidateRaw;
+          token = candidateToken;
+          break;
+        }
       }
       const key = mcpOAuthVaultKey(server.name);
-      const raw = await args.readSecret(key);
-      const token = parseMcpOAuthToken(raw);
       // A provider's runtime met this server's sign-in challenge: the account
       // now knows it wants one, so the next launch on any computer holds it
       // back until it is signed in rather than handing over its bare URL.

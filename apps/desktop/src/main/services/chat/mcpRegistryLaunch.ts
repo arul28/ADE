@@ -8,7 +8,11 @@
 
 import { registryMcpSupport, type CallerMcpServers } from "../../../shared/callerMcpServers";
 import { BRAND } from "../../../shared/brand";
-import { mcpRegistryToCallerServers, type McpRegistryWithheld } from "../../../shared/mcpRegistry";
+import {
+  mcpRegistryToCallerServers,
+  type McpLaunchScope,
+  type McpRegistryWithheld,
+} from "../../../shared/mcpRegistry";
 import type { AgentChatProvider } from "../../../shared/types/chat";
 import { readCachedMcpRegistry } from "../mcp/mcpRegistryCache";
 import { hasActiveComposioApps } from "../composio/composioAppsCache";
@@ -16,13 +20,24 @@ import { hasActiveComposioApps } from "../composio/composioAppsCache";
 /** Secret-free stdio MCP bridge for Composio-connected apps (works on all 13 providers). */
 export const DAEX_APPS_MCP_SERVER_NAME = "daex-apps" as const;
 
-export function daexAppsBridgeServer(cliCommand?: string | null): CallerMcpServers[string] {
+export function daexAppsBridgeServer(
+  cliCommand?: string | null,
+  scope?: { projectKeys?: readonly string[]; isPersonalChat?: boolean },
+): CallerMcpServers[string] {
   // Canonical ADE_CLI_PATH: envAliasesInit folds DAEX_CLI_PATH into ADE_CLI_PATH at startup.
   const cli = cliCommand?.trim() || process.env.ADE_CLI_PATH?.trim() || "daex";
+  const env: Record<string, string> = {};
+  if (scope?.projectKeys && scope.projectKeys.length > 0) {
+    env.ADE_PROJECT_REPO_KEYS = scope.projectKeys.filter(Boolean).slice(0, 16).join(",");
+  }
+  if (scope?.isPersonalChat) {
+    env.ADE_IS_PERSONAL_CHAT = "1";
+  }
   return {
     type: "stdio",
     command: cli,
     args: ["apps", "mcp"],
+    ...(Object.keys(env).length > 0 ? { env } : {}),
   };
 }
 
@@ -51,17 +66,32 @@ export function resolveMcpRegistryForLaunch(args: {
   cliCommand?: string | null;
   /** One vault value by key, or null when this machine does not hold it. */
   readSecret: (vaultKey: string) => string | null;
+  /** True when launching a projectless personal chat or Scout. */
+  isPersonalChat?: boolean;
 }): McpRegistryLaunch {
   const support = registryMcpSupport(args.provider);
   // A provider with no MCP surface gets nothing, silently: the registry is
   // "every agent that can", not a reason to refuse a chat.
   if (!support) return NONE;
-  const includeDaexApps = hasActiveComposioApps(args.adeHome) && !support.unsupportedTransports.includes("stdio");
-  const { cached } = readCachedMcpRegistry(args.adeHome, args.projectRoot);
+  const context = readCachedMcpRegistry(args.adeHome, args.projectRoot);
+  const { cached } = context;
+  const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
+  const launchScope: McpLaunchScope = {
+    machineKey: context.machineKey ?? null,
+    isCloud,
+    projectKeys: context.projectKeys ?? [],
+    isPersonalChat: args.isPersonalChat === true,
+  };
+  const includeDaexApps =
+    hasActiveComposioApps(args.adeHome, launchScope) && !support.unsupportedTransports.includes("stdio");
+  const bridgeScope = {
+    projectKeys: launchScope.projectKeys,
+    isPersonalChat: launchScope.isPersonalChat,
+  };
   if (!cached?.servers.length) {
     if (!includeDaexApps) return NONE;
     return {
-      servers: { [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(args.cliCommand) },
+      servers: { [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(args.cliCommand, bridgeScope) },
       missing: [],
       unsupported: [],
       withheld: [],
@@ -71,9 +101,9 @@ export function resolveMcpRegistryForLaunch(args: {
   const blockedTransports: readonly string[] = support.unsupportedTransports;
   const unsupported = all.filter((server) => blockedTransports.includes(server.transport)).map((server) => server.name);
   const deliverable = all.filter((server) => !blockedTransports.includes(server.transport));
-  const resolved = mcpRegistryToCallerServers(deliverable, off, args.readSecret);
+  const resolved = mcpRegistryToCallerServers(deliverable, off, args.readSecret, Date.now(), launchScope);
   const servers: CallerMcpServers | null = includeDaexApps
-    ? { ...(resolved.servers ?? {}), [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(args.cliCommand) }
+    ? { ...(resolved.servers ?? {}), [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(args.cliCommand, bridgeScope) }
     : resolved.servers;
   return { servers, missing: resolved.missing, unsupported, withheld: resolved.withheld };
 }

@@ -637,6 +637,12 @@ struct ComposioWhereScopeDTO: Codable, Equatable {
   var machines: [String]
 }
 
+struct ComposioProjectsScopeDTO: Codable, Equatable {
+  var mode: String
+  var projects: [String]
+  var personalChats: Bool?
+}
+
 struct ComposioConnectionItem: Codable, Identifiable, Equatable {
   let id: String
   let toolkitSlug: String
@@ -644,11 +650,12 @@ struct ComposioConnectionItem: Codable, Identifiable, Equatable {
   let accountHint: String?
   let status: String
   var whereScope: ComposioWhereScopeDTO?
+  var projects: ComposioProjectsScopeDTO?
   var permissions: ComposioTierPolicyDTO
   var allowedActions: [String]
 
   enum CodingKeys: String, CodingKey {
-    case id, toolkitSlug, label, accountHint, status, permissions, allowedActions
+    case id, toolkitSlug, label, accountHint, status, projects, permissions, allowedActions
     case whereScope = "where"
   }
 }
@@ -1060,6 +1067,7 @@ private struct SettingsComposioAccountCard: View {
     ADESettingsRows {
       header
       whereRow
+      projectsRow
       tierRow("Read", \.read, Self.readOptions)
       tierRow("Write & send", \.write, Self.actionOptions)
       tierRow("Delete", \.delete, Self.actionOptions)
@@ -1174,21 +1182,21 @@ private struct SettingsComposioAccountCard: View {
     }
   }
 
-  // MARK: - Where
+  // MARK: - Computers & Projects
 
-  /// The phone sets "Everywhere" or the cloud. A scope that names computers
-  /// belongs to the desktop, so the phone shows it and does not change it.
+  /// The phone sets "All computers" or the cloud. A scope that names specific
+  /// computers belongs to the desktop, so the phone shows it read-only.
   @ViewBuilder
   private var whereRow: some View {
     if let choice = whereChoice {
-      menuRow("Where", value: whereSummary, options: [("everywhere", "Everywhere"), ("cloud", "\(Brand.cloudName) only")], selected: choice) { next in
+      menuRow("Computers", value: whereSummary, options: [("everywhere", "All computers"), ("cloud", "Only \(Brand.cloudName)")], selected: choice) { next in
         save(whereScope: ComposioWhereScopeDTO(
           mode: next == "cloud" ? "only" : "everywhere",
           machines: next == "cloud" ? ["__ade_cloud__"] : []
         ))
       }
     } else {
-      ADESettingsValueRow(title: "Where", value: whereSummary, hint: "Set on your computer")
+      ADESettingsValueRow(title: "Computers", value: whereSummary, hint: "Set on your computer")
     }
   }
 
@@ -1200,13 +1208,38 @@ private struct SettingsComposioAccountCard: View {
 
   private var whereSummary: String {
     switch whereChoice {
-    case "everywhere": return "Everywhere"
-    case "cloud": return "\(Brand.cloudName) only"
+    case "everywhere": return "All computers"
+    case "cloud": return "Only \(Brand.cloudName)"
     default: break
     }
     let count = account.whereScope?.machines.count ?? 0
-    if account.whereScope?.mode == "except" { return "All but \(count)" }
-    return count == 1 ? "1 computer" : "\(count) computers"
+    if account.whereScope?.mode == "except" {
+      return count == 1 ? "All but 1 computer" : "All but \(count) computers"
+    }
+    return count == 1 ? "Only 1 computer" : "Only \(count) computers"
+  }
+
+  @ViewBuilder
+  private var projectsRow: some View {
+    ADESettingsValueRow(
+      title: "Projects",
+      value: projectsSummary,
+      hint: account.projects == nil || account.projects?.mode == "all" ? nil : "Set on your computer"
+    )
+  }
+
+  private var projectsSummary: String {
+    guard let scope = account.projects else { return "All projects" }
+    if scope.mode == "all" { return "All projects" }
+    let count = scope.projects.count
+    if scope.mode == "except" {
+      if count == 0 { return "All projects" }
+      return count == 1 ? "All but 1 project" : "All but \(count) projects"
+    }
+    if count == 0 {
+      return (scope.personalChats ?? false) ? "Personal chats only" : "No projects"
+    }
+    return count == 1 ? "Only 1 project" : "Only \(count) projects"
   }
 
   private func save(whereScope: ComposioWhereScopeDTO) {

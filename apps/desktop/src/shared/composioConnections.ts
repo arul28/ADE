@@ -17,6 +17,8 @@ export {
   COMPOSIO_PATHS,
   DAEX_CLOUD_WHERE_KEY,
   DEFAULT_COMPOSIO_TIER_POLICY,
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
   classifyComposioToolTier,
   composioApprovalResolvePath,
   composioChatPolicyPath,
@@ -25,6 +27,10 @@ export {
   effectiveTierPolicy,
   formatComposioActionFields,
   humanizeComposioToolSlug,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
+  projectsScopeAllowsPersonalChats,
   whereAllowsMachine,
   type ComposioActionPolicy,
   type ComposioApprovalActionItem,
@@ -38,13 +44,17 @@ export {
   type ComposioConnectionRecord,
   type ComposioConnectionStatus,
   type ComposioDailySpendRow,
+  type ComposioProjectsScope,
   type ComposioRateTier,
   type ComposioReadPolicy,
   type ComposioTierPolicy,
   type ComposioToolTier,
   type ComposioWhereMode,
   type ComposioWhereScope,
+  type ProjectsScope,
+  type ProjectsScopeMode,
 } from "../../../account-directory/src/composio/contract";
+import type { DefaultAppProjectScope } from "./whereScope";
 
 import type {
   ComposioApprovalActionItem,
@@ -125,6 +135,8 @@ export type ComposioCuratedApp = {
   popular?: boolean;
   /** Optional short hint shown on the detail screen (e.g. Meta Business account note). */
   note?: string;
+  /** Default project scope when connecting with a project open (`current_project` for project-bound trackers/ops tools). */
+  defaultScope?: DefaultAppProjectScope;
 };
 
 export const COMPOSIO_CURATED_APPS: readonly ComposioCuratedApp[] = [
@@ -138,8 +150,8 @@ export const COMPOSIO_CURATED_APPS: readonly ComposioCuratedApp[] = [
   { slug: "googlemeet", name: "Google Meet", description: "Create and manage video meetings.", category: "google", accent: "#00897B" },
   { slug: "googletasks", name: "Google Tasks", description: "View and manage your task lists.", category: "google", accent: "#4285F4" },
   { slug: "googlephotos", name: "Google Photos", description: "Search and manage photos and albums.", category: "google", accent: "#EA4335" },
-  { slug: "google_analytics", name: "Google Analytics", description: "Query traffic and conversion reports.", category: "google", accent: "#E37400" },
-  { slug: "google_search_console", name: "Search Console", description: "Check search rankings and indexing.", category: "google", accent: "#4285F4" },
+  { slug: "google_analytics", name: "Google Analytics", description: "Query traffic and conversion reports.", category: "google", accent: "#E37400", defaultScope: "current_project" },
+  { slug: "google_search_console", name: "Search Console", description: "Check search rankings and indexing.", category: "google", accent: "#4285F4", defaultScope: "current_project" },
   { slug: "google_maps", name: "Google Maps", description: "Look up places, routes, and directions.", category: "google", accent: "#34A853" },
   { slug: "notebook_lm", name: "NotebookLM", description: "Work with notebooks and sources.", category: "google", accent: "#4285F4" },
 
@@ -172,21 +184,21 @@ export const COMPOSIO_CURATED_APPS: readonly ComposioCuratedApp[] = [
   { slug: "eventbrite", name: "Eventbrite", description: "Manage events and attendees.", category: "social", accent: "#F05537" },
 
   // Productivity & Work
-  { slug: "asana", name: "Asana", description: "Track projects and tasks.", category: "productivity", accent: "#F06A6A", popular: true },
+  { slug: "asana", name: "Asana", description: "Track projects and tasks.", category: "productivity", accent: "#F06A6A", popular: true, defaultScope: "current_project" },
   { slug: "calendly", name: "Calendly", description: "Check availability and bookings.", category: "productivity", accent: "#006BFF" },
-  { slug: "basecamp", name: "Basecamp", description: "Read projects, to-dos, and messages.", category: "productivity", accent: "#1D2D35" },
-  { slug: "wrike", name: "Wrike", description: "Manage folders, projects, and tasks.", category: "productivity", accent: "#08CF65" },
+  { slug: "basecamp", name: "Basecamp", description: "Read projects, to-dos, and messages.", category: "productivity", accent: "#1D2D35", defaultScope: "current_project" },
+  { slug: "wrike", name: "Wrike", description: "Manage folders, projects, and tasks.", category: "productivity", accent: "#08CF65", defaultScope: "current_project" },
   { slug: "ticktick", name: "TickTick", description: "View and create tasks and reminders.", category: "productivity", accent: "#4772FA" },
   { slug: "typeform", name: "Typeform", description: "Inspect forms and read responses.", category: "productivity", accent: "#262627" },
-  { slug: "productboard", name: "Productboard", description: "Review features, notes, and roadmaps.", category: "productivity", accent: "#0065FF" },
-  { slug: "dub", name: "Dub", description: "Create and track short links.", category: "productivity", accent: "#111111" },
+  { slug: "productboard", name: "Productboard", description: "Review features, notes, and roadmaps.", category: "productivity", accent: "#0065FF", defaultScope: "current_project" },
+  { slug: "dub", name: "Dub", description: "Create and track short links.", category: "productivity", accent: "#111111", defaultScope: "current_project" },
 
   // Files & Design
   { slug: "figma", name: "Figma", description: "Inspect files, comments, and components.", category: "design", accent: "#F24E1E", popular: true },
   { slug: "canva", name: "Canva", description: "Browse designs, folders, and export assets.", category: "design", accent: "#00C4CC" },
   { slug: "dropbox", name: "Dropbox", description: "Search, read, and organize files.", category: "design", accent: "#0061FF" },
   { slug: "box", name: "Box", description: "Browse folders, files, and shared links.", category: "design", accent: "#0061D5" },
-  { slug: "zeplin", name: "Zeplin", description: "Inspect design specs and comments.", category: "design", accent: "#FDBD39" },
+  { slug: "zeplin", name: "Zeplin", description: "Inspect design specs and comments.", category: "design", accent: "#FDBD39", defaultScope: "current_project" },
 
   // CRM, Support & Marketing
   { slug: "hubspot", name: "HubSpot", description: "Manage contacts, deals, and tickets.", category: "crm", accent: "#FF7A59", popular: true },
@@ -207,9 +219,9 @@ export const COMPOSIO_CURATED_APPS: readonly ComposioCuratedApp[] = [
   { slug: "wakatime", name: "WakaTime", description: "View coding activity and stats.", category: "finance", accent: "#1F2937" },
 
   // Dev & Ops (not covered by direct vendor MCPs)
-  { slug: "pagerduty", name: "PagerDuty", description: "Check incidents and on-call schedules.", category: "dev", accent: "#06AC38" },
-  { slug: "bitbucket", name: "Bitbucket", description: "Browse repositories and pull requests.", category: "dev", accent: "#0052CC" },
-  { slug: "crowdin", name: "Crowdin", description: "Manage translation projects.", category: "dev", accent: "#2E3340" },
+  { slug: "pagerduty", name: "PagerDuty", description: "Check incidents and on-call schedules.", category: "dev", accent: "#06AC38", defaultScope: "current_project" },
+  { slug: "bitbucket", name: "Bitbucket", description: "Browse repositories and pull requests.", category: "dev", accent: "#0052CC", defaultScope: "current_project" },
+  { slug: "crowdin", name: "Crowdin", description: "Manage translation projects.", category: "dev", accent: "#2E3340", defaultScope: "current_project" },
 ];
 
 const CURATED_BY_SLUG = new Map(COMPOSIO_CURATED_APPS.map((app) => [app.slug, app]));
@@ -217,6 +229,12 @@ const CURATED_BY_SLUG = new Map(COMPOSIO_CURATED_APPS.map((app) => [app.slug, ap
 export function composioCuratedApp(slug: string | null | undefined): ComposioCuratedApp | null {
   if (!slug) return null;
   return CURATED_BY_SLUG.get(slug.trim().toLowerCase()) ?? null;
+}
+
+/** Whether a Composio app should default to the current project when connected inside a project. */
+export function defaultProjectScopeForComposioApp(slug: string | null | undefined): DefaultAppProjectScope {
+  const app = composioCuratedApp(slug);
+  return app?.defaultScope ?? "all_projects";
 }
 
 export function composioLogoUrl(slug: string): string {

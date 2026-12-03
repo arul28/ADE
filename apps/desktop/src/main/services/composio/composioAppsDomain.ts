@@ -32,6 +32,7 @@ import {
   type ComposioApprovalStatus,
   type ComposioApprovalTrigger,
   type ComposioConnectionRecord,
+  type ComposioProjectsScope,
   type ComposioTierPolicy,
   type ComposioWhereScope,
   type ConnectionApprovalCardMetadata,
@@ -224,6 +225,9 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
         appName: typeof input.appName === "string" && input.appName.trim() ? input.appName.trim() : (app?.name ?? toolkitSlug),
         label: typeof input.label === "string" ? input.label.trim() : undefined,
         returnUrl: typeof input.returnUrl === "string" ? input.returnUrl.trim() : undefined,
+        ...(input.where && typeof input.where === "object" ? { where: input.where as ComposioWhereScope } : {}),
+        ...(input.projects && typeof input.projects === "object" ? { projects: input.projects as ComposioProjectsScope } : {}),
+        ...(input.permissions && typeof input.permissions === "object" ? { permissions: input.permissions as Partial<ComposioTierPolicy> } : {}),
       });
       return result;
     },
@@ -295,9 +299,12 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
       const updated = await deps.client.updateConnection(connectionId, {
         ...(typeof input.label === "string" ? { label: input.label } : {}),
         ...(input.where && typeof input.where === "object" ? { where: input.where as ComposioWhereScope } : {}),
+        ...(input.projects && typeof input.projects === "object" ? { projects: input.projects as ComposioProjectsScope } : {}),
         ...(input.permissions && typeof input.permissions === "object" ? { permissions: input.permissions as Partial<ComposioTierPolicy> } : {}),
         ...(Array.isArray(input.allowedActions) ? { allowedActions: input.allowedActions as string[] } : {}),
       });
+      const refreshed = await deps.client.listConnections(false).catch(() => null);
+      if (refreshed) syncCache(refreshed.connections);
       return { connection: updated };
     },
 
@@ -375,8 +382,20 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
       const askedBy = typeof input.askedBy === "string" && input.askedBy.trim()
         ? input.askedBy.trim()
         : (chatSessionId && deps.resolveChatTitle ? deps.resolveChatTitle(chatSessionId) : null);
+      const projectKeys = Array.isArray(input.projectKeys)
+        ? input.projectKeys.filter((k): k is string => typeof k === "string" && k.trim().length > 0).map((k) => k.trim())
+        : undefined;
+      const isPersonalChat = input.isPersonalChat === true;
 
-      const first = await deps.client.callMcp({ rpcBody, chatSessionId, subjectId, askedBy, trigger });
+      const first = await deps.client.callMcp({
+        rpcBody,
+        chatSessionId,
+        subjectId,
+        askedBy,
+        trigger,
+        projectKeys,
+        isPersonalChat,
+      });
       if (first.kind === "rpc") {
         return first.payload;
       }
@@ -473,7 +492,15 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
       }
 
       // User approved within 45 s -> immediately re-run the exact tool call so it completes in the same turn!
-      const second = await deps.client.callMcp({ rpcBody, chatSessionId, subjectId, askedBy, trigger });
+      const second = await deps.client.callMcp({
+        rpcBody,
+        chatSessionId,
+        subjectId,
+        askedBy,
+        trigger,
+        projectKeys,
+        isPersonalChat,
+      });
       if (second.kind === "rpc") return second.payload;
       return {
         jsonrpc: "2.0",

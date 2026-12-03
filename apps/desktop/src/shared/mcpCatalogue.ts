@@ -15,6 +15,7 @@
 
 import type { ConnectProviderId } from "./integrationConnect";
 import type { McpRegistryServer, McpRegistryTransport } from "./mcpRegistry";
+import type { DefaultAppProjectScope, ProjectsScope, WhereScope } from "./whereScope";
 import { MCP_CATALOGUE_ENTRIES } from "./mcpCatalogueEntries";
 
 /** How a server signs in. `oauth`: ADE's browser sign-in (`mcpOAuth.ts`). */
@@ -70,7 +71,89 @@ export type McpCatalogueEntry = {
   };
   /** ADE has this as an integration; asking for it opens the connect card. */
   native?: ConnectProviderId;
+  /** Default project scope when connecting with a project open. */
+  defaultScope?: DefaultAppProjectScope;
 };
+
+/**
+ * Catalogue entries that belong to a specific codebase / product by default
+ * (observability, databases, hosting, payments, CI, project trackers). When a
+ * project is open, connecting one pre-fills "Only <current project>" so it
+ * doesn't silently leak across unrelated repositories.
+ */
+export const PER_PROJECT_MCP_CATALOGUE_IDS: ReadonlySet<string> = new Set([
+  // Issue & project management
+  "clickup",
+  "monday",
+  "trello",
+  "linear",
+  "atlassian",
+  // Observability, errors & logs
+  "sentry",
+  "datadog",
+  "grafana",
+  "honeycomb",
+  "axiom",
+  "betterstack",
+  "newrelic",
+  "jam",
+  // Databases, backends, auth, CMS, hosting, CI & feature flags
+  "supabase",
+  "neon",
+  "mongodb",
+  "firebase",
+  "prisma",
+  "convex",
+  "clerk",
+  "planetscale",
+  "cloudflare",
+  "netlify",
+  "render",
+  "railway",
+  "heroku",
+  "digitalocean",
+  "azure",
+  "terraform",
+  "pulumi",
+  "circleci",
+  "buildkite",
+  "pinecone",
+  "clickhouse",
+  "motherduck",
+  "launchdarkly",
+  "statsig",
+  "workos",
+  "expo",
+  "sanity",
+  "contentful",
+  "cloudinary",
+  "mux",
+  "webflow",
+  "wix",
+  "wordpress",
+  "gitlab",
+  "postman",
+  // Product analytics, payments, transactional email & customer messaging
+  "posthog",
+  "mixpanel",
+  "amplitude",
+  "stripe",
+  "square",
+  "plaid",
+  "resend",
+  "intercom",
+  "customerio",
+  "klaviyo",
+  "hex",
+]);
+
+export function defaultProjectScopeForMcpCatalogue(
+  entry: Pick<McpCatalogueEntry, "id" | "defaultScope"> | null | undefined,
+): DefaultAppProjectScope {
+  if (!entry) return "all_projects";
+  if (entry.defaultScope) return entry.defaultScope;
+  return PER_PROJECT_MCP_CATALOGUE_IDS.has(entry.id) ? "current_project" : "all_projects";
+}
 
 export const MCP_CATALOGUE: readonly McpCatalogueEntry[] = MCP_CATALOGUE_ENTRIES;
 
@@ -81,10 +164,21 @@ export function mcpCatalogueEntry(id: string | null | undefined): McpCatalogueEn
 }
 
 /** The registry definition an entry adds. Names only; values go to the vault. */
-export function mcpCatalogueServer(entry: McpCatalogueEntry): McpRegistryServer {
+export function mcpCatalogueServer(
+  entry: McpCatalogueEntry,
+  options?: {
+    name?: string;
+    label?: string;
+    where?: WhereScope;
+    projects?: ProjectsScope;
+  },
+): McpRegistryServer {
   const names = (entry.secrets ?? []).map((secret) => secret.name);
+  const label = options?.label?.trim();
   return {
-    name: entry.id,
+    name: options?.name?.trim() || entry.id,
+    ...(label ? { label } : {}),
+    catalogueId: entry.id,
     transport: entry.transport,
     ...(entry.transport === "stdio"
       ? { command: entry.command ?? "", args: [...(entry.args ?? [])] }
@@ -92,6 +186,8 @@ export function mcpCatalogueServer(entry: McpCatalogueEntry): McpRegistryServer 
     envNames: entry.transport === "stdio" ? names : [],
     headerNames: entry.transport === "stdio" ? [] : names,
     enabled: true,
+    ...(options?.where ? { where: options.where } : {}),
+    ...(options?.projects ? { projects: options.projects } : {}),
   };
 }
 
@@ -143,8 +239,12 @@ function runnerPackage(command: string | undefined, args: readonly string[] | un
  * when it really is the vendor's server.
  */
 export function matchMcpCatalogue(
-  server: Pick<McpRegistryServer, "transport" | "url" | "command" | "args">,
+  server: Pick<McpRegistryServer, "transport" | "url" | "command" | "args" | "catalogueId">,
 ): McpCatalogueEntry | null {
+  if (server.catalogueId) {
+    const byId = mcpCatalogueEntry(server.catalogueId);
+    if (byId) return byId;
+  }
   if (server.transport === "stdio") {
     const pkg = runnerPackage(server.command, server.args);
     if (!pkg) return null;

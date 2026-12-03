@@ -9,14 +9,36 @@
 
 import {
   DAEX_CLOUD_WHERE_KEY,
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
+  projectsScopeAllowsPersonalChats,
   whereAllowsMachine,
+  type ProjectsScope,
+  type ProjectsScopeMode,
   type WhereMode,
   type WhereScope,
 } from "../whereScope";
 
-export { DAEX_CLOUD_WHERE_KEY, whereAllowsMachine, type WhereMode, type WhereScope };
+export {
+  DAEX_CLOUD_WHERE_KEY,
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
+  projectsScopeAllowsPersonalChats,
+  whereAllowsMachine,
+  type ProjectsScope,
+  type ProjectsScopeMode,
+  type WhereMode,
+  type WhereScope,
+};
 export type ComposioWhereMode = WhereMode;
 export type ComposioWhereScope = WhereScope;
+export type ComposioProjectsScope = ProjectsScope;
 
 export const COMPOSIO_PATHS = {
   root: "/composio",
@@ -86,6 +108,7 @@ export type ComposioConnectionRecord = {
   accountHint: string | null;
   status: ComposioConnectionStatus;
   where: ComposioWhereScope;
+  projects: ComposioProjectsScope;
   permissions: ComposioTierPolicy;
   /** Exact tool slugs approved via "Always allow this action". */
   allowedActions: string[];

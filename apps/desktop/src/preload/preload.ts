@@ -10,10 +10,11 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
-import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type { MacAppId, MacAppSettings, MacAppStatus } from "../shared/types/macAppsIntegration";
 import type {
   ComposioApprovalDecision,
   ComposioApprovalStatus,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../shared/composioConnections";
@@ -15548,20 +15549,40 @@ const adeBridge = {
       ),
   },
   macApps: {
-    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
-    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
-    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
-      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+    listStatuses: (pin?: OpenProjectBinding | null): Promise<MacAppStatus[]> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus[]>(pin, "mac_apps", "listStatuses", {})
+        : ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: MacAppId, pin?: OpenProjectBinding | null): Promise<MacAppStatus> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus>(pin, "mac_apps", "getStatus", { args: { id } })
+        : ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (
+      id: MacAppId,
+      patch: Partial<MacAppSettings>,
+      pin?: OpenProjectBinding | null,
+    ): Promise<MacAppStatus> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus>(pin, "mac_apps", "setSettings", { args: { id, patch } })
+        : ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
   },
   composioApps: {
     catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
     list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
-    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
-      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    connect: (args: {
+      toolkitSlug: string;
+      appName?: string;
+      label?: string;
+      where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      openBrowser?: boolean;
+    }) => ipcRenderer.invoke(IPC.composioAppsConnect, args),
     update: (args: {
       connectionId: string;
       label?: string;
       where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
       permissions?: Partial<ComposioTierPolicy>;
       allowedActions?: string[];
     }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),

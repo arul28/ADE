@@ -637,6 +637,7 @@ import {
 import { crossMachineRouteFor, crossMachineRouteNotice, launchRouteTransition, readCrossMachineRoute, readPresetLaunchTarget } from "./chatLaunchRoute";
 import { DAEX_APPS_MCP_SERVER_NAME, daexAppsBridgeServer, mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
 import { hasActiveComposioApps } from "../composio/composioAppsCache";
+import { readLocalMachineKey } from "../mcp/mcpRegistryCache";
 import { assembleAdeChatContextParts, type AdeChatContextPart, type AdeChatContextPreview, type AdeChatMainText } from "./adeChatContextPreview";
 import { providerOwnMcpServerNames } from "../mcp/mcpProviderConfigScan";
 import {
@@ -14253,11 +14254,13 @@ export function createAgentChatService(args: {
     // A personal chat runs outside any project, on its own MCP rules; still attach
     // the secret-free `daex-apps` bridge when account-wide connected apps are active.
     if (isPersonalSession(managed.session)) {
-      if (!hasActiveComposioApps(adeHome)) return null;
+      const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
+      const machineKey = readLocalMachineKey(adeHome);
+      if (!hasActiveComposioApps(adeHome, { machineKey, isCloud, isPersonalChat: true })) return null;
       const support = registryMcpSupport(managed.session.provider);
       if (!support || support.unsupportedTransports.includes("stdio")) return null;
       return withScoutAppsSubject(managed, chatUserMcp.registryServers(chatMcpTarget(managed), {
-        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(),
+        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(undefined, { isPersonalChat: true }),
       }));
     }
     const registry = resolveMcpRegistryForLaunch({
@@ -96356,17 +96359,24 @@ ${schedule.prompt}`
       if (mcpMentionRowsCache && Date.now() - mcpMentionRowsCache.at < 1500) return mcpMentionRowsCache.rows;
       const adeHome = args.machineAdeHome?.trim();
       if (!adeHome) return [];
-      const registry = readCachedMcpRegistry(adeHome, projectRoot).cached;
+      const context = readCachedMcpRegistry(adeHome, projectRoot);
+      const registry = context.cached;
       if (!registry) {
         mcpMentionRowsCache = { at: Date.now(), rows: [] };
         return [];
       }
+      const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
+      const scope = {
+        machineKey: context.machineKey ?? null,
+        isCloud,
+        projectKeys: context.projectKeys ?? [],
+      };
       const rows = registry.servers.map((server) => {
         const readSecret = args.readAccountSecret;
         const runtimeStatus = mcpMentionStatusByServer.get(server.name);
         return {
           server,
-          state: mcpRegistryState(server, registry.off),
+          state: mcpRegistryState(server, registry.off, scope),
           needsSignIn: readSecret != null && mcpRegistrySignInGap(server, readSecret) != null,
           toolNames: runtimeStatus?.toolNames ?? [],
           toolCount: runtimeStatus?.toolCount ?? null,

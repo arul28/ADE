@@ -1,20 +1,26 @@
-# Connected Apps (Composio) and "This Mac" Native Apps
+# Connected Apps (Composio), Vendor Connectors, and Mac Native Apps
 
-**Settings › Integrations** is the unified **Connect apps** hub across desktop,
-hosted web, and iPhone. A person connects third-party accounts once on their
-DAEX account (via Composio Platform managed OAuth), adds vendor MCP servers
-(including official Trello), and — on macOS — enables the seven **This Mac**
-native apps.
+**Settings › Integrations** is the unified account-wide **Connect apps** hub
+across desktop, hosted web, and iPhone (with no top-level machine switcher). A
+person connects third-party accounts once on their DAEX account (via Composio
+Platform managed OAuth), connects multi-account direct vendor MCP servers
+(including Sentry, Supabase, Stripe, Notion, and Trello), manages built-in
+GitHub, Linear, and Jira integrations, and — whenever the account has at least
+one Mac — manages the seven **Mac apps** per Mac.
 
 ## Source file map
 
 - Account server (`apps/account-directory/`):
-  - `migrations/0094_composio_connections.sql`: D1 tables for
-    `composio_connections`, `composio_chat_policies`, `composio_approvals`,
+  - `migrations/0094_composio_connections.sql`,
+    `migrations/0095_composio_project_scope.sql`: D1 tables for
+    `composio_connections` (including `projects_mode`, `projects_json`,
+    `personal_chats`), `composio_chat_policies`, `composio_approvals`,
     `composio_sessions`, `composio_usage_days`, and `composio_burst_events`.
   - `src/whereScope.ts`: neutral `WhereScope` (`everywhere`, `only`, `except`),
-    `DAEX_CLOUD_WHERE_KEY` (`__ade_cloud__`), and `whereAllowsMachine` (with
-    `keptSeparate` support for the secrets/sign-ins trust model).
+    `ProjectsScope` (`all`, `only`, `except`, plus `personalChats`),
+    `DAEX_CLOUD_WHERE_KEY` (`__ade_cloud__`), `whereAllowsMachine` (with
+    `keptSeparate` support), and `projectsAllowsProject` (matching canonical
+    `repo:<host>/<owner>/<repo>` keys and rename aliases).
   - `src/composio/contract.ts`: shared types, curated catalog, stricter-wins
     tier classification (`classifyComposioToolTier`), stricter-only policy
     merging (`effectiveTierPolicy`), and card field formatting.
@@ -26,35 +32,43 @@ native apps.
     account erasure (`deleteComposioAccount`).
   - `src/composio/pages.ts`: public OAuth completion callback page with exact
     trusted-origin redirect validation (`safeComposioReturnUrl`).
-  - `src/composio/routes.ts`: `/composio/*` HTTP routes and fail-closed
-    `/composio/mcp` gateway.
+  - `src/composio/routes.ts`: `/composio/*` HTTP routes (accepting initial
+    `where`, `projects`, and `permissions` during connect) and fail-closed
+    `/composio/mcp` gateway (enforcing `X-ADE-Machine-Key`, `X-ADE-Project-Key`,
+    and `X-ADE-Is-Personal-Chat`).
 - Desktop shared & preload (`apps/desktop/src/`):
   - `shared/whereScope.ts`, `shared/composioConnections.ts`,
-    `shared/composioAccountClient.ts`, `shared/types/macAppsIntegration.ts`.
-  - `shared/mcpCatalogueEntries.ts`: adds official Trello vendor MCP.
-  - `shared/settingsManifest.ts`: `integrations.apps` (`web: "account"`).
+    `shared/composioAccountClient.ts`, `shared/types/macAppsIntegration.ts`,
+    `shared/machineScope.ts` (`mac_apps` machine route).
+  - `shared/mcpCatalogue.ts`, `shared/mcpCatalogueEntries.ts`: vendor connector
+    catalog with per-project default scope hints (`defaultProjectScopeForMcpCatalogue`).
+  - `shared/settingsManifest.ts`: `"integrations"` is in `ACCOUNT_ONLY_TAB_IDS`
+    (never shows `ProjectCopyBar`), `integrations.apps` (`web: "account"`).
   - `shared/adeActionAccess.ts`, `shared/ipc.ts`, `preload/preload.ts`,
     `preload/global.d.ts`.
 - Desktop main, brain & CLI:
   - `main/services/composio/composioAppsCache.ts`: secret-free machine-local
-    `<adeHome>/composio-active.json` cache (warmed in the background, cleared on
-    sign-out and account delete).
+    `<adeHome>/composio-active.json` cache (stores scoped connection entries so
+    the `daex-apps` bridge only attaches when at least one active account
+    matches the chat's computer and project).
   - `main/services/composio/composioAppsDomain.ts`: brain domain
     `composio_apps` with the 45-second bounded approval wait and delayed
     wake-on-approve.
   - `main/services/macApps/macAppsService.ts`, `macAppsDomain.ts`: all seven
     macOS native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail,
-    Location).
+    Location), reachable remotely through each Mac's `mac_apps` machine route.
   - `main/services/chat/mcpRegistryLaunch.ts`,
     `main/services/mcp/trackedCliUserMcp.ts`,
     `main/services/chat/agentChatService.ts`: injects the secret-free
     `daex-apps` stdio MCP bridge (`daex apps mcp`) across all 13 providers and
-    personal chats whenever active connections exist.
+    personal chats whenever active connections match the launch's computer and
+    project scope, forwarding `ADE_PROJECT_REPO_KEYS` and `ADE_IS_PERSONAL_CHAT`.
   - `apps/ade-cli/src/cliApps.ts`: `daex apps` and `daex contacts|notes|reminders|calendar|mail|location`.
 - UI clients:
   - Desktop & hosted web:
-    `renderer/components/settings/integrations/{IntegrationsHome,ComposioAppPage,MacAppDetailPage,WhereScopePicker,useComposioConnections,useMacApps}.tsx`,
-    `connectApps.css`, `renderer/components/chat/ConnectionApprovalCard.tsx`,
+    `renderer/components/settings/integrations/{IntegrationsHome,ComposioAppPage,VendorMcpAppPage,MacAppDetailPage,UnifiedBuiltInPages,WhereScopePicker,ProjectScopePicker,useComposioConnections,useAllMacApps,useIntegrationScopes}.tsx`,
+    `connectApps.css`, `renderer/components/settings/machines/MachineOnThisComputer.tsx`
+    ("Connected apps" tile), `renderer/components/chat/ConnectionApprovalCard.tsx`,
     `renderer/webclient/adapter/index.ts`.
   - App icons (desktop & hosted web):
     `renderer/components/settings/integrations/appIcons.tsx` and `appIcons.css`,
@@ -69,18 +83,38 @@ native apps.
 
 ## How connected apps work
 
-- **Multi-account & Where scoping.** Each app supports multiple connected
-  accounts (for example Work and Personal) with editable labels. Each account
-  has a `Where` scope (`Everywhere`, `Only on…`, or `Everywhere except…`) where
-  **DAEX Cloud** is listed as one machine (`__ade_cloud__`). A computer with
-  "Keep this computer separate" enabled (`keptSeparate: true`) receives an
-  account only when explicitly named in `Only on…`.
+- **Multi-account, Computers, and Projects scoping.** Both Composio apps and
+  direct vendor MCP connectors support multiple accounts per app (for example
+  Work and Personal) with editable labels. Each account carries two orthogonal
+  scopes, shown and editable right before connecting as well as afterward:
+  - **Computers (`WhereScope`):** `All computers`, `Only…`, or `All but…`, with
+    **DAEX Cloud** listed as one computer (`__ade_cloud__`). A computer with
+    "Keep this computer separate" enabled (`keptSeparate: true`) receives an
+    account only when explicitly named in `Only…`, and new connections made from
+    that computer default to `Only <this computer>`.
+  - **Projects (`ProjectsScope`):** `All projects`, `Only…`, or `All but…`,
+    stored by canonical repository identity (`repo:<host>/<owner>/<repo>`) so
+    renamed repos keep working, plus a **Personal chats & Scouts** toggle.
+    Clearly project-bound tools (such as Asana, Basecamp, Wrike, Productboard,
+    PagerDuty, Bitbucket, Sentry, Supabase, Stripe, PostHog, Cloudflare, Neon,
+    Vercel, Datadog, ClickUp, monday.com, Trello) default to `Only <open project>`
+    when a project is open; general tools default to `All projects`.
+- **Per-computer audit under Machines.** Settings › Machines › `<Computer>`
+  includes a read-only **Connected apps** tile showing every active Composio
+  account and vendor/custom connector whose `Where` scope includes that computer
+  (computed purely from account data without waking a cloud computer), plus its
+  connected Mac apps if it is a Mac. Each row links directly to the app's page.
+- **Built-in GitHub, Linear, and Jira without a top switcher.** GitHub shows an
+  "On each computer" status list when the account has two or more computers,
+  while Linear and Jira show the active project context ("Connected for
+  `<Project>` · synced across your computers and DAEX Cloud").
 - **App icons.** Every row draws its app's own artwork from the bundle first, so
   an icon shows offline and needs no request; only an app from the live
   catalogue falls back to `https://logos.composio.dev`.
-- **Where on the phone.** The phone sets `Everywhere` or `DAEX Cloud only`. A
-  scope that names single computers stays read-only there, with the hint "Set on
-  your computer", so the phone never overwrites the desktop's machine list.
+- **Computers & Projects on the phone.** The phone sets `All computers` or
+  `Only DAEX Cloud`. Scopes naming specific computers or projects stay
+  read-only there with the hint "Set on your computer", so the phone never
+  overwrites the desktop's lists.
 - **3-tier permissions (Read / Write & send / Delete).** Enforced on the account
   server at `/composio/mcp` before any call reaches Composio, so all 13 agent
   providers get the same gate. Defaults are **Read: Run automatically**,
@@ -110,11 +144,14 @@ native apps.
   at 50%, 80%, and 95% of the monthly managed-call cap. Account erasure deletes
   all connections, policies, approvals, sessions, and daily usage rows.
 
-## "This Mac" native apps
+## Mac native apps
 
-On macOS desktop, Settings › Integrations lists seven native apps: **Messages**,
-**Contacts**, **Notes**, **Reminders**, **Calendar**, **Mail**, and
-**Location**. Each app has its own Read / Write / Delete policy and uses the
-same user-only approval card (`mac_apps` domain). Messages shares its existing
-bridge and Contacts lookup. On Windows, Linux, hosted web, and iPhone, the
-"This Mac" section is hidden (not applicable outside macOS).
+Whenever the account has at least one Mac (even when viewing from Windows,
+Linux, or hosted web), Settings › Integrations includes a **Mac apps** category
+listing seven native apps: **Messages**, **Contacts**, **Notes**,
+**Reminders**, **Calendar**, **Mail**, and **Location**. Opening any Mac app
+shows one card per paired Mac (this Mac first, then online Macs, then offline
+Macs), naming each Mac explicitly and routing reads and edits over that Mac's
+`mac_apps` machine route. Each app has its own Read / Write / Delete policy and
+uses the same user-only approval card (`mac_apps` domain). On accounts with no
+Macs, the **Mac apps** category is hidden.

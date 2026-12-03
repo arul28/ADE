@@ -94,8 +94,8 @@ export function MachineSettings({
 
   return (
     <div className="ade-mx-groups">
-      {/* What it has: AI sign-ins, logins and passkeys, secrets, MCP servers (read-only). */}
-      <MachineOnThisComputer scope={scope} machine={machine} />
+      {/* What it has: AI sign-ins, logins and passkeys, secrets, connected apps (read-only). */}
+      <MachineOnThisComputer scope={scope} machine={machine} isMac={mac} />
 
       <MachineGroup title="Updates">
         <MachineRow icon={<ArrowsClockwise size={14} />} title="Version"
