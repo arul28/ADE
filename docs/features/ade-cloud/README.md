@@ -1605,12 +1605,14 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   access-only copy; the computer that signed in renews ahead of expiry (it
   makes OpenCode renew by loading an empty folder; checked on 2.0.29 and 2.4.2).
 - A card per account picks the freshest usable copy (`cloudPlacePicks`).
-- **Where each sign-in is** (read-only): a provider's page lists "On each
-  computer" and puts a "where" label on each sign-in; a computer's Machines page
-  lists "On this computer" (AI sign-ins, logins, secrets, MCP servers). Each
-  online computer is asked once on open and on Refresh, by its pin
-  (`providerLogins.status`, Claude's `providerInstances.list`,
-  `passwords.status`/`list`); the DAEX Cloud row comes from the account's answer
+- **Where each sign-in is** (read-only): a provider's page has one Accounts
+  list, each account once with the computers it is on (a click shows how it got
+  there). An account that is only on another computer has no actions there,
+  only "Open" for that computer's page. A computer's Machines page has four "On
+  this computer" tiles (AI sign-ins, logins, secrets, MCP servers). Each online
+  computer is asked once on open and on Refresh, by its pin
+  (`providerLogins.status`, Claude's and Codex's `providerInstances.list`,
+  `passwords.status`/`list`); what DAEX Cloud has comes from the account's answer
   and never wakes a cloud computer; an offline computer shows only what the
   account kept from it, called that (`settings/providers/computers/`).
 

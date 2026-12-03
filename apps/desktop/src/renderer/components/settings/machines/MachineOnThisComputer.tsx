@@ -1,9 +1,10 @@
 /**
  * Settings › Machines › a computer › "On this computer": what that computer
- * has, by kind, with counts (stage 1 of the "where" design: read-only).
+ * has, as four tiles with counts. A tile opens its list under them; all are
+ * closed at first, and one is open at a time. Read-only.
  *
- *  - AI sign-ins: the computer's own `provider_logins.status` and Claude
- *    accounts, through its pin (`useComputerSignIns`, that computer only).
+ *  - AI sign-ins: the computer's own `provider_logins.status` and its Claude
+ *    and Codex accounts, through its pin (`useComputerSignIns`, that computer only).
  *    Offline, it shows what the account kept from it, named as such.
  *  - Logins and passkeys, Secrets: that computer's own Passwords list
  *    (`passwords.list`, through its machine route; This computer without a
@@ -14,7 +15,7 @@
  *
  * Everything reads once when the page opens; Refresh asks again. No timer.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ArrowClockwise, Key, Password, Plug, UserCircle } from "@phosphor-icons/react";
 import type { PasswordItemSummary, PasswordsStatus } from "../../../../shared/types/passwords";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey } from "../../../../shared/accountSettingsScope";
@@ -24,8 +25,8 @@ import { BRAND } from "../../../../shared/brand";
 import type { ProjectMachine } from "../../../state/projectMachines";
 import { withMachineTimeout } from "../../../state/projectMachines";
 import { isWebClientMode } from "../../../lib/webClientMode";
-import { accountReadStamp } from "../../../state/accountScopedStorage";
-import { isReadStillOwned, useAccountOwnedReadEpoch } from "../../../state/accountOwnedCaches";
+import { accountReadStamp, isAccountReadCurrent } from "../../../state/accountScopedStorage";
+import { isReadStillOwned, useAccountOwnedDropEpoch, useAccountOwnedReadEpoch } from "../../../state/accountOwnedCaches";
 import { ProviderLogo } from "../../shared/ProviderLogos";
 import { humanizeProvider } from "../../usage/usageProviderNames";
 import { machineRouteNeedsUpdate, routedPageFor, type SettingsMachinePage } from "../SettingsMachinesNav";
@@ -59,7 +60,7 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
   const why = web
     ? WEB_PASSWORDS_SENTENCE
     : !scope.isThisMachine && !scope.online
-      ? "Not known while it is offline"
+      ? "Not known while offline"
       : needsUpdate
         ? `Update ${BRAND.NAME} on ${scope.machineName} to see this`
         : !scope.isThisMachine && !pin
@@ -99,21 +100,26 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
 /** The account's MCP servers on for that computer: the account list less its own off list (account settings, read here). */
 function useMcpOn(machine: ProjectMachine | null, tick: number): McpRead {
   const deviceId = machine?.deviceId ?? null;
-  const [read, setRead] = useState<McpRead>({ state: "loading" });
+  // The list is the account's: another account's answer is never shown.
+  const epoch = useAccountOwnedDropEpoch();
+  const [answer, setAnswer] = useState<{ epoch: number; read: McpRead } | null>(null);
   useEffect(() => {
+    let cancelled = false;
+    const stamp = accountReadStamp();
+    const setRead = (read: McpRead) => {
+      if (!cancelled && isAccountReadCurrent(stamp)) setAnswer({ epoch, read });
+    };
     const settings = window.ade?.accountSettings;
     if (typeof settings?.get !== "function") {
       setRead({ state: "unknown", why: `This ${BRAND.NAME} can't read MCP servers` });
       return undefined;
     }
-    let cancelled = false;
     const offKey = accountDeviceSettingKey(deviceId, MCP_OFF_SETTING_KEY);
     void Promise.all([
       settings.get({ scope: ACCOUNT_SCOPE_ALL, key: MCP_SERVERS_SETTING_KEY }),
       offKey ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: offKey }) : Promise.resolve(null),
     ]).then(
       ([serversRow, offRow]) => {
-        if (cancelled) return;
         if (!serversRow.ok) {
           setRead({ state: "unknown", why: serversRow.message });
           return;
@@ -128,62 +134,33 @@ function useMcpOn(machine: ProjectMachine | null, tick: number): McpRead {
         });
       },
       () => {
-        if (!cancelled) setRead({ state: "unknown", why: `${BRAND.NAME} couldn't read your MCP servers` });
+        setRead({ state: "unknown", why: `${BRAND.NAME} couldn't read your MCP servers` });
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [deviceId, tick]);
-  return read;
+  }, [deviceId, epoch, tick]);
+  return answer?.epoch === epoch ? answer.read : { state: "loading" };
 }
 
-function countText(value: number | null): string {
-  return value == null ? "—" : String(value);
-}
-
-function KindGroup({
-  title,
-  count,
-  icon,
-  children,
-  more,
-  empty,
-}: {
-  title: string;
-  count: number | null;
+type Tile = {
+  id: "ai" | "logins" | "secrets" | "mcp";
+  label: string;
   icon: ReactNode;
-  children: ReactNode[];
-  more: { count: number; label: string; onOpen: () => void } | null;
+  /** null: not known. */
+  count: number | null;
+  /** One line under the count: a few names or logos, or why nothing is known. */
+  peek: ReactNode;
+  /** Not known, or only what was known before it went offline. */
+  dim: boolean;
+  rows: ReactNode[];
+  /** Instead of rows. */
   empty: string;
-}) {
-  return (
-    <section className="ade-mx-group">
-      <h3 className="kit-eyebrow ade-mx-group-title">
-        {title}
-        {count != null ? <span className="kit-num" style={{ marginLeft: 8 }}>{count}</span> : null}
-      </h3>
-      <div className="ade-mx-group-rows">
-        {children.length ? children : (
-          <div className="ade-mx-srow">
-            <span className="ade-mx-srow-icon" aria-hidden>{icon}</span>
-            <span className="ade-mx-srow-text"><span className="ade-mx-srow-value">{empty}</span></span>
-            <span className="ade-mx-srow-control" />
-          </div>
-        )}
-        {more && more.count > 0 ? (
-          <div className="ade-mx-srow">
-            <span className="ade-mx-srow-icon" aria-hidden>{icon}</span>
-            <span className="ade-mx-srow-text"><span className="ade-mx-srow-value">{`and ${more.count} more`}</span></span>
-            <span className="ade-mx-srow-control">
-              <button type="button" className="ade-mx-srow-link" onClick={more.onOpen}>{more.label}</button>
-            </span>
-          </div>
-        ) : null}
-      </div>
-    </section>
-  );
-}
+  more: { count: number; label: string; onOpen: () => void } | null;
+};
+
+const PEEK_LOGOS = 6;
 
 function ItemRow({ icon, title, value, side }: { icon: ReactNode; title: string; value?: string | null; side?: string | null }) {
   return (
@@ -191,34 +168,40 @@ function ItemRow({ icon, title, value, side }: { icon: ReactNode; title: string;
       <span className="ade-mx-srow-icon" aria-hidden>{icon}</span>
       <span className="ade-mx-srow-text">
         <span className="ade-mx-srow-title" data-ph-mask="">{title}</span>
-        {value ? <span className="ade-mx-srow-value" data-ph-mask="">{value}</span> : null}
+        {value ? <span className="ade-mx-srow-value" data-ph-mask="" title={value}>{value}</span> : null}
       </span>
       <span className="ade-mx-srow-control">{side ? <span className="ade-mx-srow-hint">{side}</span> : null}</span>
     </div>
   );
 }
 
+function namesPeek(names: readonly string[]): string {
+  return names.length ? names.join(", ") : "None";
+}
+
 export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachinePage; machine: ProjectMachine | null }) {
   const { openTab } = useSettingsMachines();
   const [tick, setTick] = useState(0);
-  const signIns = useComputerSignIns({ claude: true, onlyMachineId: scope.machineId });
+  const [openId, setOpenId] = useState<Tile["id"] | null>(null);
+  const listId = useId();
+  const signIns = useComputerSignIns({ accounts: true, onlyMachineId: scope.machineId });
   const passwords = usePasswordsOn(scope, tick);
   const mcp = useMcpOn(machine, tick);
   const computer = signIns.computers.find((entry) => entry.id === scope.machineId) ?? null;
   const read = signIns.reads.get(scope.machineId) ?? { state: "loading" as const };
 
-  const aiRows = useMemo(() => {
+  const ai = useMemo(() => {
     if (!computer) return [];
     const now = Date.now();
     return WHERE_PROVIDERS
       .map((provider) => ({ provider, row: computerRow(provider, computer, read, signIns.account, signIns.names, now) }))
       // What it has: a sign-in it uses, or one the account kept from it while it can't be asked.
-      .filter(({ row }) => row.tone === "own" || row.tone === "from" || row.accounts.length > 0);
+      .filter(({ row }) => row.held.length > 0);
   }, [computer, read, signIns.account, signIns.names]);
   const aiKnown = read.state === "ok";
   // Why nothing is known (offline, unreachable, no answer): the same words for every provider.
-  const unknownHow = computer && read.state !== "ok" ? computerRow("claude", computer, read, null, signIns.names, Date.now()).how : null;
-  const hereWords = scope.isThisMachine ? "this computer" : scope.machineName;
+  const unknown = computer && read.state !== "ok" ? computerRow("claude", computer, read, null, signIns.names, Date.now()).gap : null;
+  const unknownWords = unknown ? [unknown.label, unknown.detail].filter(Boolean).join(", ") : "Not known";
 
   const logins = passwords.state === "ok" ? passwords.items.filter((item) => item.kind === "login" || item.kind === "passkey") : [];
   const secrets = passwords.state === "ok" ? passwords.items.filter((item) => item.kind === "secret") : [];
@@ -228,114 +211,154 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
     : passwords.state === "loading"
       ? "Checking…"
       : passwordsOff
-        ? `Passwords & Secrets is off on ${scope.isThisMachine ? "this computer" : scope.machineName}`
+        ? "Passwords & Secrets is off"
         : null;
   const refreshing = signIns.refreshing || passwords.state === "loading" || mcp.state === "loading";
   const refresh = () => {
     signIns.refresh();
     setTick((value) => value + 1);
   };
+  const hereWords = scope.isThisMachine ? "this computer" : scope.machineName;
+  const mcpWhy = mcp.state === "unknown" ? mcp.why : mcp.state === "loading" ? "Checking…" : null;
 
-  const stats: Array<{ label: string; value: number | null }> = [
-    // Not asked: what the account kept from it, called that, never a count of what it has now.
-    { label: aiKnown || read.state === "loading" ? "AI sign-ins" : "AI sign-ins, last known", value: aiKnown || aiRows.length ? aiRows.length : null },
-    { label: "Logins and passkeys", value: passwords.state === "ok" && !passwordsOff ? logins.length : null },
-    { label: "Secrets", value: passwords.state === "ok" && !passwordsOff ? secrets.length : null },
-    { label: "MCP servers", value: mcp.state === "ok" ? mcp.on.length : null },
+  const tiles: Tile[] = [
+    {
+      id: "ai",
+      label: "AI sign-ins",
+      icon: <UserCircle size={14} />,
+      count: aiKnown || ai.length ? ai.length : null,
+      dim: !aiKnown && read.state !== "loading",
+      peek: (
+        <>
+          {ai.slice(0, PEEK_LOGOS).map(({ provider }) => <ProviderLogo key={provider} family={provider} size={14} />)}
+          {ai.length > PEEK_LOGOS ? <span>+{ai.length - PEEK_LOGOS}</span> : null}
+          {aiKnown && ai.length ? null : (
+            <span className="ade-on-tile-text">
+              {read.state === "loading" ? "Checking…" : aiKnown ? "None" : ai.length ? "Last known" : unknownWords}
+            </span>
+          )}
+        </>
+      ),
+      rows: ai.map(({ provider, row }) => (
+        <ItemRow
+          key={provider}
+          icon={<ProviderLogo family={provider} size={15} />}
+          title={humanizeProvider(provider)}
+          value={row.held.map((held) => held.name).filter(Boolean).join(", ") || null}
+          side={[...new Set(row.held.map((held) => held.how))].join(" · ")}
+        />
+      )),
+      empty: read.state === "loading" ? "Checking…" : aiKnown ? "None" : unknownWords,
+      more: null,
+    },
+    {
+      id: "logins",
+      label: "Logins and passkeys",
+      icon: <Password size={14} />,
+      count: passwordsWhy ? null : logins.length,
+      dim: passwordsWhy != null && passwords.state !== "loading",
+      peek: <span className="ade-on-tile-text" data-ph-mask="">{passwordsWhy ?? namesPeek(logins.map((item) => item.title))}</span>,
+      rows: logins.slice(0, ROWS_SHOWN).map((item) => (
+        <ItemRow
+          key={item.id}
+          icon={<Password size={14} />}
+          title={item.title}
+          value={[item.kind === "passkey" ? "Passkey" : item.username, item.sites.join(", ")].filter(Boolean).join(" · ")}
+        />
+      )),
+      empty: passwordsWhy ?? "None",
+      more: { count: logins.length, label: "Open Passwords & Secrets", onOpen: () => openTab("passwords", "passwords-logins") },
+    },
+    {
+      id: "secrets",
+      label: "Secrets",
+      icon: <Key size={14} />,
+      count: passwordsWhy ? null : secrets.length,
+      dim: passwordsWhy != null && passwords.state !== "loading",
+      peek: <span className="ade-on-tile-text" data-ph-mask="">{passwordsWhy ?? namesPeek(secrets.map((item) => item.title))}</span>,
+      rows: secrets.slice(0, ROWS_SHOWN).map((item) => (
+        <ItemRow
+          key={item.id}
+          icon={<Key size={14} />}
+          title={item.title}
+          value={item.projectScope ? "For one project" : null}
+          side={item.deviceOnly ? `Only on ${hereWords}` : null}
+        />
+      )),
+      empty: passwordsWhy ?? "None",
+      more: { count: secrets.length, label: "Open Passwords & Secrets", onOpen: () => openTab("passwords", "passwords-secrets") },
+    },
+    {
+      id: "mcp",
+      label: "MCP servers",
+      icon: <Plug size={14} />,
+      count: mcp.state === "ok" ? mcp.on.length : null,
+      dim: mcp.state === "unknown",
+      peek: <span className="ade-on-tile-text">{mcpWhy ?? (mcp.state === "ok" ? namesPeek(mcp.on.map((server) => server.name)) : null)}</span>,
+      rows: mcp.state === "ok" ? mcp.on.slice(0, ROWS_SHOWN).map((server) => (
+        <ItemRow
+          key={server.name}
+          icon={<Plug size={14} />}
+          title={server.name}
+          value={MCP_TRANSPORT_LABEL[server.transport] ?? null}
+          side={mcp.offList ? null : "Its own off list couldn't be read"}
+        />
+      )) : [],
+      empty: mcpWhy ?? (mcp.state === "ok" && mcp.offHere > 0 ? `None on: ${mcp.offHere} turned off here` : "None"),
+      more: mcp.state === "ok" ? { count: mcp.on.length, label: "Open MCP servers", onOpen: () => openTab("integrations") } : null,
+    },
   ];
+  const open = tiles.find((tile) => tile.id === openId) ?? null;
 
   return (
-    <section className="ade-mx-group ade-where-card" aria-label="On this computer" data-testid="machine-on-this-computer">
+    <section className="ade-mx-group ade-on-tiles" aria-label="On this computer" data-testid="machine-on-this-computer">
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <h2 className="kit-eyebrow ade-mx-group-title" style={{ flex: 1 }}>On this computer</h2>
-        <button type="button" className="ade-mx-srow-link" onClick={refresh} disabled={refreshing} aria-busy={refreshing || undefined}>
-          <ArrowClockwise size={11} weight="bold" aria-hidden />
-          {refreshing ? "Checking…" : "Refresh"}
+        <button
+          type="button"
+          className="kit-icon-btn"
+          onClick={refresh}
+          disabled={refreshing}
+          aria-busy={refreshing || undefined}
+          aria-label={refreshing ? "Checking…" : "Check again"}
+          title={refreshing ? "Checking…" : "Check again"}
+        >
+          <ArrowClockwise size={13} className={refreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
         </button>
       </div>
-      <div className="ade-mx-group-rows">
-        <div className="ade-where-stats">
-          {stats.map((stat) => (
-            <div key={stat.label} className="ade-where-stat">
-              <span className="kit-num ade-where-stat-figure" data-face="ui">{countText(stat.value)}</span>
-              <span className="ade-where-stat-label">{stat.label}</span>
-            </div>
-          ))}
-        </div>
+      <div className="ade-on-tiles-grid">
+        {tiles.map((tile) => (
+          <button
+            key={tile.id}
+            type="button"
+            className="ade-on-tile"
+            data-dim={tile.dim || undefined}
+            aria-expanded={openId === tile.id}
+            aria-controls={openId === tile.id ? listId : undefined}
+            onClick={() => setOpenId((current) => (current === tile.id ? null : tile.id))}
+          >
+            <span className="ade-on-tile-head">{tile.icon}<span className="ade-on-tile-text">{tile.label}</span></span>
+            <span className="kit-num ade-on-tile-count" data-face="ui">{tile.count ?? "–"}</span>
+            <span className="ade-on-tile-peek">{tile.peek}</span>
+          </button>
+        ))}
       </div>
-
-      <KindGroup
-        title="AI sign-ins"
-        count={stats[0]!.value}
-        icon={<UserCircle size={14} />}
-        empty={read.state === "loading" ? "Checking…" : aiKnown ? "None" : unknownHow ?? "Not known"}
-        more={null}
-      >
-        {aiRows.map(({ provider, row }) => (
-          <div key={provider} className="ade-mx-srow">
-            <span className="ade-mx-srow-icon" aria-hidden style={{ background: "transparent" }}><ProviderLogo family={provider} size={16} /></span>
-            <span className="ade-mx-srow-text">
-              <span className="ade-mx-srow-title">{humanizeProvider(provider)}</span>
-              <span className="ade-mx-srow-value" data-ph-mask="">{[row.accounts.join(", "), row.note].filter(Boolean).join(". ") || "—"}</span>
-            </span>
-            <span className="ade-mx-srow-control"><span className="ade-mx-srow-hint">{row.how}</span></span>
-          </div>
-        ))}
-      </KindGroup>
-
-      <KindGroup
-        title="Logins and passkeys"
-        count={stats[1]!.value}
-        icon={<Password size={14} />}
-        empty={passwordsWhy ?? "None"}
-        more={passwordsWhy ? null : { count: logins.length - ROWS_SHOWN, label: "Open Passwords & Secrets", onOpen: () => openTab("passwords", "passwords-logins") }}
-      >
-        {passwordsWhy ? [] : logins.slice(0, ROWS_SHOWN).map((item) => (
-          <ItemRow
-            key={item.id}
-            icon={<Password size={14} />}
-            title={item.title}
-            value={[item.kind === "passkey" ? "Passkey" : item.username, item.sites.join(", ")].filter(Boolean).join(" · ")}
-            side="From your account"
-          />
-        ))}
-      </KindGroup>
-
-      <KindGroup
-        title="Secrets"
-        count={stats[2]!.value}
-        icon={<Key size={14} />}
-        empty={passwordsWhy ?? "None"}
-        more={passwordsWhy ? null : { count: secrets.length - ROWS_SHOWN, label: "Open Passwords & Secrets", onOpen: () => openTab("passwords", "passwords-secrets") }}
-      >
-        {passwordsWhy ? [] : secrets.slice(0, ROWS_SHOWN).map((item) => (
-          <ItemRow
-            key={item.id}
-            icon={<Key size={14} />}
-            title={item.title}
-            value={item.projectScope ? "For one project" : "For every project"}
-            side={item.deviceOnly ? `Only on ${hereWords}` : "From your account"}
-          />
-        ))}
-      </KindGroup>
-
-      <KindGroup
-        title="MCP servers"
-        count={stats[3]!.value}
-        icon={<Plug size={14} />}
-        empty={mcp.state === "unknown" ? mcp.why : mcp.state === "loading" ? "Checking…" : mcp.offHere > 0 ? `None on: ${mcp.offHere} turned off here` : "None"}
-        more={mcp.state === "ok" ? { count: mcp.on.length - ROWS_SHOWN, label: "Open MCP servers", onOpen: () => openTab("integrations") } : null}
-      >
-        {mcp.state === "ok" ? mcp.on.slice(0, ROWS_SHOWN).map((server) => (
-          <ItemRow
-            key={server.name}
-            icon={<Plug size={14} />}
-            title={server.name}
-            value={MCP_TRANSPORT_LABEL[server.transport] ?? null}
-            side={mcp.offList ? "From your account" : "From your account (its own off list couldn't be read)"}
-          />
-        )) : []}
-      </KindGroup>
+      {open ? (
+        <div id={listId} className="ade-mx-group-rows ade-on-list" role="region" aria-label={open.label}>
+          {open.rows.length ? open.rows : <ItemRow icon={open.icon} title={open.empty} />}
+          {open.rows.length && open.more ? (
+            <div className="ade-mx-srow">
+              <span className="ade-mx-srow-icon" aria-hidden />
+              <span className="ade-mx-srow-text">
+                <span className="ade-mx-srow-value">{open.more.count > ROWS_SHOWN ? `and ${open.more.count - ROWS_SHOWN} more` : null}</span>
+              </span>
+              <span className="ade-mx-srow-control">
+                <button type="button" className="kit-btn" data-size="sm" onClick={open.more.onOpen}>{open.more.label}</button>
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

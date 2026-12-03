@@ -9,7 +9,7 @@
 import React, { useState } from "react";
 import { CaretRight, CheckCircle, MagnifyingGlass } from "@phosphor-icons/react";
 import { ProviderLogo } from "../shared/ProviderLogos";
-import { COLORS, MONO_FONT, SANS_FONT, SECTION_LABEL_STYLE } from "../lanes/laneDesignTokens";
+import { COLORS, MONO_FONT, SANS_FONT } from "../lanes/laneDesignTokens";
 import { Dialog } from "../ui/dialog";
 
 export function panel(overrides?: React.CSSProperties): React.CSSProperties {
@@ -39,6 +39,7 @@ export function ProviderPanel({
   bodyStyle,
   autoCollapsed = false,
   summary,
+  lead,
   children,
 }: {
   title: string;
@@ -57,23 +58,17 @@ export function ProviderPanel({
   autoCollapsed?: boolean;
   /** One muted phrase shown beside the title while collapsed. */
   summary?: React.ReactNode;
+  /** Between the header and the body, and never folded away. */
+  lead?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? !autoCollapsed;
   return (
-    <section style={panel({ padding: 0, display: "flex", flexDirection: "column", minWidth: 0 })}>
+    <section className="kit-card">
       <header
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          flexWrap: "wrap",
-          minHeight: 40,
-          padding: "6px 14px",
-          borderBottom: open ? `1px solid ${COLORS.border}` : "none",
-        }}
+        className="kit-card-head"
+        style={{ justifyContent: "space-between", flexWrap: "wrap", height: "auto", minHeight: 40, padding: "6px 14px" }}
       >
         <button
           type="button"
@@ -87,7 +82,8 @@ export function ProviderPanel({
             border: "none",
             background: "transparent",
             cursor: "pointer",
-            ...SECTION_LABEL_STYLE,
+            color: "inherit",
+            font: "inherit",
           }}
         >
           <CaretRight
@@ -99,7 +95,7 @@ export function ProviderPanel({
           {title}
           {count != null ? ` · ${count}` : ""}
           {!open && summary ? (
-            <span style={{ marginLeft: 6, fontWeight: 400, textTransform: "none", letterSpacing: 0, color: COLORS.textDim }}>
+            <span style={{ marginLeft: 6, fontWeight: 400, color: COLORS.textDim }}>
               {summary}
             </span>
           ) : null}
@@ -113,8 +109,9 @@ export function ProviderPanel({
           </div>
         ) : null}
       </header>
+      {lead}
       {open ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 14, minWidth: 0, ...bodyStyle }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "2px 14px 14px", minWidth: 0, ...bodyStyle }}>
           {children}
         </div>
       ) : null}

@@ -2,10 +2,10 @@
  * One provider's page, in the provider's own colors.
  *
  * A banner on top carries the logo, the name, the state and this machine's
- * 30-day usage (and a "Sign in" while the provider is not signed in). Every
- * provider's own sign-in comes next, full width, then its accounts: Claude's
- * and Codex's on this computer, or the sign-ins the person's account keeps for
- * their computers. Below them, the left column holds the state details, the
+ * 30-day usage (and a "Sign in" while the provider is not signed in). Its
+ * accounts come next, full width: the provider's own sign-in, then each account
+ * once with the computers it is on. (OpenCode and Pi sign in to many model
+ * providers, so that list is its own card first.) Below them, the left column holds the state details, the
  * models and troubleshooting; the right column holds whatever else that
  * provider has (a bespoke body, compaction, API keys), then the initial
  * context window. The page scrolls as one column; the model list scrolls
@@ -20,7 +20,6 @@ import {
   outlineButton,
 } from "../../lanes/laneDesignTokens";
 import { settingsRouteFor } from "../settingsManifest";
-import { panel } from "../providerSectionPrimitives";
 import {
   CopyReportButton,
   PathLine,
@@ -56,8 +55,8 @@ import { signInMachineWords } from "./signInSheetParts";
 import { ReportIssueButton } from "../../app/ReportIssueButton";
 import { useSettingsMachines } from "../machines/settingsMachinesContext";
 import { useComputerSignIns } from "./computers/useComputerSignIns";
-import { providerWhere, WHERE_PROVIDERS } from "./computers/computerSignInsModel";
-import { ProviderComputersPanel } from "./computers/ProviderComputersPanel";
+import { providerAccounts, WHERE_PROVIDERS } from "./computers/computerSignInsModel";
+import type { AccountsWhere } from "./computers/AccountPlaces";
 
 /**
  * Whether the status payload already says this provider's runtime is on the
@@ -180,7 +179,7 @@ export function ProviderDetailPage({
   descriptor: ProviderDescriptor;
   ctx: ProvidersViewContext;
 }) {
-  const { pin, isThisMachine, machineName } = useSettingsMachineScope();
+  const { machineId, pin, isThisMachine, machineName } = useSettingsMachineScope();
   const status = providerStatusFor(descriptor, ctx);
   const disabled = ctx.disabledProviders.has(descriptor.id);
   const version = normalizeProviderVersion(descriptor.version?.(ctx));
@@ -193,17 +192,24 @@ export function ProviderDetailPage({
   // login, so they are the only ones with an Accounts panel.
   const multiAccountProvider = isProviderInstanceProvider(descriptor.id) ? descriptor.id : null;
   const signInsProvider = !multiAccountProvider && descriptor.id !== "claude" && isProviderLoginProvider(descriptor.id) ? descriptor.id : null;
-  // Where each sign-in of this provider is, on every computer of the account
+  // Where each account of this provider is, on every computer of the account
   // (read-only). One read per computer on open and on Refresh; never DAEX Cloud's.
   const whereProvider = isProviderLoginProvider(descriptor.id) && WHERE_PROVIDERS.includes(descriptor.id) ? descriptor.id : null;
-  const computerSignIns = useComputerSignIns({ claude: whereProvider === "claude", enabled: whereProvider != null });
+  const computerSignIns = useComputerSignIns({ accounts: multiAccountProvider != null, enabled: whereProvider != null });
   const { computers, reads, account: signInAccount, names: signInNames } = computerSignIns;
-  const where = useMemo(
-    () => (whereProvider && computerSignIns.available && computers.length > 0
-      ? providerWhere({ provider: whereProvider, computers, reads, account: signInAccount, names: signInNames, now: Date.now() })
+  const { refresh: askComputers, refreshing: askingComputers } = computerSignIns;
+  const pageComputerId = computers.find((computer) => computer.id === machineId || (isThisMachine && computer.kind === "this"))?.id ?? null;
+  // With one computer there is nothing to tell apart; a cloud computer's page shows that computer's own sign-ins only.
+  const showWhere = whereProvider != null && computerSignIns.available && pageComputerId != null && computers.length > 1;
+  const accountsWhere = useMemo(
+    () => (whereProvider && showWhere
+      ? providerAccounts({ provider: whereProvider, computers, reads, account: signInAccount, names: signInNames, now: Date.now() })
       : null),
-    [computerSignIns.available, computers, reads, signInAccount, signInNames, whereProvider],
+    [computers, reads, showWhere, signInAccount, signInNames, whereProvider],
   );
+  const where: AccountsWhere | null = accountsWhere && pageComputerId
+    ? { ...accountsWhere, computerId: pageComputerId, refreshing: askingComputers, refresh: askComputers }
+    : null;
   // The sign-in below acts on the page's computer: say which one when the account has more than one.
   const { machines } = useSettingsMachines();
   const namesSignInMachine = machines.filter((machine) => !machine.isAdeCloud).length > 1;
@@ -269,6 +275,43 @@ export function ProviderDetailPage({
     section.focus({ preventScroll: true });
   }, []);
 
+  // The provider's own sign-in. One account: part of the accounts list. A list
+  // of model providers (OpenCode, Pi): its own card. Hidden while what it holds
+  // renders nothing (the first status read).
+  const signInTitle = descriptor.signInTitle ?? (connected ? `${descriptor.label} account` : `Sign in to ${descriptor.label}`);
+  const ownSignInCard = Boolean(SignInList) || !(multiAccountProvider || signInsProvider);
+  const signInWords = connected ? "Account" : "Sign in";
+  const signIn = hasSignIn ? (
+    <section
+      ref={signInRef}
+      tabIndex={-1}
+      className={ownSignInCard ? "kit-card ade-pv-signin" : "ade-pv-signin ade-pv-signin-strip"}
+      aria-label={signInTitle}
+      data-testid="provider-sign-in"
+    >
+      {ownSignInCard ? (
+        <header className="kit-card-head">
+          <SignIn size={14} />
+          {signInTitle}
+          {namesSignInMachine ? (
+            <span className="kit-tag" title={`Sign-in and sign-out here act on ${signInMachineWords(isThisMachine, machineName)}`} data-ph-mask="">
+              {isThisMachine ? "This computer" : machineName}
+            </span>
+          ) : null}
+        </header>
+      ) : (
+        <span className="ade-pv-signin-words" data-ph-mask="">
+          {namesSignInMachine ? `${signInWords} on ${signInMachineWords(isThisMachine, machineName)}` : signInWords}
+        </span>
+      )}
+      <div className={ownSignInCard ? "kit-card-body ade-pv-signin-body" : "ade-pv-signin-body"}>
+        {SignInList ? <SignInList ctx={ctx} /> : null}
+        {AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
+        {SignInExtra ? <SignInExtra ctx={ctx} /> : null}
+      </div>
+    </section>
+  ) : null;
+
   return (
     <div className="ade-pv-provider" style={providerThemeVars(brand)}>
       <ProviderHero
@@ -285,50 +328,11 @@ export function ProviderDetailPage({
         ) : null}
       />
 
-      {/* First under the banner, full width: the provider's own sign-in.
-          Hidden while what it holds renders nothing (the first status read). */}
-      {hasSignIn ? (
-        <section
-          ref={signInRef}
-          tabIndex={-1}
-          className="kit-card ade-pv-signin"
-          aria-label={descriptor.signInTitle ?? `Sign in to ${descriptor.label}`}
-          data-testid="provider-sign-in"
-        >
-          <header className="kit-card-head">
-            <SignIn size={14} />
-            {descriptor.signInTitle ?? (connected ? `${descriptor.label} account` : `Sign in to ${descriptor.label}`)}
-            {namesSignInMachine ? (
-              <span className="kit-tag" title={`Sign-in and sign-out here act on ${signInMachineWords(isThisMachine, machineName)}`} data-ph-mask="">
-                {isThisMachine ? "This computer" : machineName}
-              </span>
-            ) : null}
-          </header>
-          <div className="kit-card-body ade-pv-signin-body">
-            {SignInList ? <SignInList ctx={ctx} /> : null}
-            {AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
-            {SignInExtra ? <SignInExtra ctx={ctx} /> : null}
-          </div>
-        </section>
-      ) : null}
-
-      {/* Then, full width: Claude's and Codex's accounts on this computer (which
-          one a chat runs as decides what quota it spends), or a one-account
-          provider's sign-ins kept in the person's account for their computers. */}
+      {ownSignInCard ? signIn : null}
       {multiAccountProvider ? (
-        <ProviderAccountsPanel provider={multiAccountProvider} providerLabel={descriptor.label} />
+        <ProviderAccountsPanel provider={multiAccountProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} />
       ) : signInsProvider ? (
-        <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} whereOf={where?.whereOf ?? null} />
-      ) : null}
-
-      {where ? (
-        <ProviderComputersPanel
-          providerLabel={descriptor.label}
-          where={where}
-          showSignIns={!signInsProvider}
-          refreshing={computerSignIns.refreshing}
-          onRefresh={computerSignIns.refresh}
-        />
+        <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} />
       ) : null}
 
       <div className="ade-pv-provider-body">
@@ -459,7 +463,7 @@ export function ProviderDetailPage({
               keys: it is what makes this provider different, keys are generic.
               Hidden when it renders nothing. */}
           {Body ? (
-            <section className="ade-pv-provider-extra" style={panel({ padding: 14 })}>
+            <section className="kit-card ade-pv-provider-extra" style={{ padding: 14 }}>
               <Body ctx={ctx} />
             </section>
           ) : null}

@@ -1,178 +1,160 @@
-/* "On each computer" (a provider's page) and "On this computer" (a machine's page). */
+/* A provider's accounts and the computers each one is on; "On this computer" on a machine's page. */
 
-.ade-where-card {
-  container: where / inline-size;
-}
+.ade-where-account { min-width: 0; }
 
-.ade-where-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.ade-where-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 1fr) minmax(0, 1.3fr);
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--kit-rule);
-  min-width: 0;
-}
-
-.ade-where-row:first-child {
-  border-top: none;
-}
-
-.ade-where-who {
+.ade-where-line {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   min-width: 0;
 }
 
-.ade-where-name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ade-where-accounts {
+.ade-where-toggle {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--color-fg);
-}
-
-.ade-where-accounts > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ade-where-how {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  min-width: 0;
-  text-align: right;
-  font-size: 12px;
-  color: var(--kit-text-2);
-}
-
-.ade-where-how[data-tone="none"],
-.ade-where-how[data-tone="unknown"],
-.ade-where-how[data-tone="off"] {
-  color: var(--kit-text-3);
-}
-
-.ade-where-note {
-  font-size: 11px;
-  color: var(--kit-text-3);
-}
-
-.ade-where-muted {
-  color: var(--kit-text-3);
-}
-
-.ade-where-label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ade-where-signin {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--kit-rule);
-  min-width: 0;
-}
-
-.ade-where-signin:first-child {
-  border-top: none;
-}
-
-.ade-where-signin-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
   min-width: 0;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  text-align: left;
 }
+button.ade-where-toggle { cursor: pointer; }
+button.ade-where-toggle:hover { background: var(--kit-hover); }
 
-.ade-where-signin-title {
+.ade-where-account[data-row] .ade-where-toggle { min-height: 40px; }
+
+.ade-where-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
-  color: var(--color-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.ade-where-sub {
-  font-size: 11px;
-  color: var(--kit-text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ade-where-chips {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
 }
+.ade-where-account[data-row] .ade-where-chips { justify-content: flex-end; }
 
-.ade-where-group-title {
-  padding: 10px 14px 0;
-  font-size: 11px;
-  font-weight: 600;
+.ade-where-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
   color: var(--kit-text-2);
 }
+.ade-where-chip[data-dim] { color: var(--kit-text-3); }
+.ade-where-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ade-where-cloud { display: inline-grid; place-items: center; flex: none; }
 
-.ade-where-sectiontitle {
-  padding: 12px 14px 4px;
+.ade-where-caret { flex: none; color: var(--kit-text-3); transition: transform 120ms ease; }
+.ade-where-account[data-open] .ade-where-caret { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .ade-where-caret { transition: none; }
 }
 
-.ade-where-stats {
+.ade-where-details {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--kit-panel-bg);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--kit-text-3);
+}
+.ade-where-detail { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ade-where-detail-text { display: grid; flex: 1; min-width: 0; }
+.ade-where-detail-name { color: var(--color-fg); }
+.ade-where-lines { display: grid; gap: 4px; }
+
+/* Rows under the usage cards. */
+.ade-where-rest { display: grid; min-width: 0; }
+.ade-where-rest > .ade-where-account + .ade-where-account { border-top: 1px solid var(--kit-rule); }
+
+.ade-where-gaps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--kit-text-3);
+}
+.ade-where-gaps > span { display: inline-flex; align-items: center; gap: 4px; }
+
+/* ── Machines › a computer › "On this computer" ── */
+
+.ade-on-tiles {
+  container: on-tiles / inline-size;
+}
+.ade-on-tiles-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  background: var(--kit-rule);
+  gap: 10px;
 }
-
-.ade-where-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 12px 14px;
-  background: var(--kit-panel-bg);
+@container on-tiles (max-width: 640px) {
+  .ade-on-tiles-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.ade-on-tile {
+  display: grid;
+  align-content: start;
+  gap: 8px;
   min-width: 0;
-}
-
-.ade-where-stat-figure {
-  font-size: 20px;
-  font-weight: 600;
+  padding: 12px 14px;
+  border: 1px solid var(--kit-panel-edge);
+  border-radius: 12px;
+  background: var(--kit-panel-bg);
   color: var(--color-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
 }
-
-.ade-where-stat-label {
-  font-size: 11px;
+.ade-on-tile:hover { background: var(--kit-hover); }
+.ade-on-tile[aria-expanded="true"] {
+  background: var(--kit-active);
+  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+.ade-on-tile[data-dim] > :not(.ade-on-tile-peek) { opacity: 0.55; }
+.ade-on-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
   color: var(--kit-text-2);
 }
-
-@container where (max-width: 560px) {
-  .ade-where-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
-  .ade-where-how {
-    align-items: flex-start;
-    text-align: left;
-  }
-  .ade-where-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.ade-on-tile-head > svg { flex: none; color: var(--kit-text-3); }
+.ade-on-tile-count { font-size: 22px; line-height: 1; font-weight: 600; }
+.ade-on-tile-peek {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--kit-text-3);
 }
+.ade-on-tile-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-on-list .ade-mx-srow { min-height: 40px; padding: 5px 14px; }
+.ade-on-list .ade-mx-srow-icon { width: 20px; height: 20px; border-radius: 6px; background: transparent; color: var(--kit-text-3); }
+.ade-on-list .ade-mx-srow-text { grid-template-columns: minmax(0, auto) minmax(0, 1fr); align-items: baseline; gap: 10px; justify-content: start; }
+.ade-on-list .ade-mx-srow-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

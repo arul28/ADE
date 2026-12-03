@@ -1,13 +1,12 @@
 /**
- * A computer's provider page (one-account providers: Grok, Cursor, Droid,
- * Copilot, Kimi, Devin, Qwen, Antigravity, OpenCode, Pi): the provider's
- * sign-ins in the ADE account, as cards, and which one this computer uses.
+ * The accounts list of a one-account provider (Grok, Cursor, Droid, Copilot,
+ * Kimi, Devin, Qwen, Antigravity, OpenCode, Pi, Muse): its own sign-in on the
+ * page's computer, then each account once, with the computers it is on.
  *
- * - On an own computer, "In use here" is the sign-in this computer has: its
- *   own, or the account's that came down where it had none. The other cards
- *   say how to use them there, with no button that would fail.
- * - On a cloud computer, "In use here" is the one it applied, and the others
- *   offer "Use on ADE Cloud" (the choice is account-wide).
+ * - A row the DAEX account has a copy of has a menu to remove that copy; on a
+ *   cloud computer's page it can also be picked for DAEX Cloud (the choice is
+ *   account-wide). A row with no copy (a GitHub CLI login, a saved key) has no
+ *   actions here.
  * - Antigravity on a person's own computer: its OS keyring state (the
  *   Keychain, Credential Manager or the keyring), with "Allow on this
  *   computer" only on this computer's own page.
@@ -27,7 +26,6 @@ import { useSettingsMachineScope } from "../../SettingsMachineScope";
 import { signInMachineWords } from "../signInSheetParts";
 import { COPILOT_REPO_LINE, keyringAllowWords } from "./adeCloudSignInModel";
 import { inUseCard, previousPick, signInCardGroups, type SignInCardModel } from "./adeCloudPageModel";
-import { SignInAccountCard } from "./SignInAccountCard";
 import { confirmRemoveSignIn, confirmUseOnCloud, useSignInWrites } from "./signInWrites";
 import { useAllowAntigravityKeychain } from "./useAllowKeychain";
 import { Banner } from "../../../ui/notice/Banner";
@@ -38,19 +36,24 @@ import { useThisComputerPin } from "./useAdeCloudSignIns";
 import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useAccountMachineNames, withMachineNames } from "./useAccountMachineNames";
 import { BRAND } from "../../../../../shared/brand";
-import type { WhereLabel } from "../computers/computerSignInsModel";
+import { AccountPlaces, AccountRows, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
+import { CardOverflowMenu } from "./accountCardParts";
+import { NoticeBadge } from "../../../ui/notice/NoticeParts";
 
 const noteStyle: React.CSSProperties = { fontSize: 12, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.45 };
 
 export function ProviderSignInsPanel({
   provider,
   providerLabel,
-  whereOf = null,
+  signIn = null,
+  where = null,
 }: {
   provider: ProviderLoginProvider;
   providerLabel: string;
-  /** Each card's read-only "where" (the computers it is on), from "On each computer". */
-  whereOf?: ((keys: readonly string[]) => WhereLabel) | null;
+  /** The provider's own sign-in on the page's machine. Stays mounted: it can hold an open sheet. */
+  signIn?: React.ReactNode;
+  /** The computers each account is on. */
+  where?: AccountsWhere | null;
 }) {
   const { pin, isThisMachine, machineName } = useSettingsMachineScope();
   const pageKey = pin?.key ?? null;
@@ -94,28 +97,31 @@ export function ProviderSignInsPanel({
     [account, held, provider],
   );
 
-  if (!status) return null;
-  const row = status.providers.find((entry) => entry.provider === provider) ?? null;
-  // Copilot (and any provider) follows its carry state: a provider the account doesn't carry has no cards.
-  if (row?.carry !== "carried") return null;
-  const cardCount = groups.reduce((sum, group) => sum + group.cards.length, 0);
-  const cloudComputer = status.thisComputer.cloudComputer;
-  const keychain = provider === "antigravity" ? row.keychain ?? null : null;
+  const row = status?.providers.find((entry) => entry.provider === provider) ?? null;
+  // A provider the account doesn't carry (Muse) has no copies to manage: only where it is signed in.
+  const carried = status != null && row?.carry === "carried";
+  const cards = carried ? groups.flatMap((group) => group.cards.map((card) => ({ card, group: group.title }))) : [];
+  const cloudComputer = status?.thisComputer.cloudComputer === true;
+  const keychain = carried && provider === "antigravity" ? row.keychain ?? null : null;
   // Copilot's GitHub CLI login: on an own computer its row, on a cloud computer where to turn it on.
-  // Only Copilot on ADE Cloud uses the copy, so without ADE Cloud there is no row.
-  const ghCli = provider === "copilot" && cloudOn ? row.ghCli ?? null : null;
-  const ghCliCloudLine = provider === "copilot" && !ghCli && cloudComputer;
-  // This computer's copy in the account can't be read here (another key wrote it, or a newer ADE):
+  // Only Copilot on DAEX Cloud uses the copy, so without DAEX Cloud there is no row.
+  const ghCli = carried && provider === "copilot" && cloudOn ? row.ghCli ?? null : null;
+  const ghCliCloudLine = carried && provider === "copilot" && !ghCli && cloudComputer;
+  // This computer's copy in the account can't be read here (another key wrote it, or a newer DAEX):
   // capture keeps it, so the person removes it, and this computer saves its own sign-in again.
-  const unreadableKey = row.local.state === "account_unreadable" ? row.local.key : null;
-  // Nothing to show: no sign-in in the account, nothing is captured here, no keyring to allow, no GitHub CLI login.
-  if (cardCount === 0 && status.thisComputer.capture === "off" && !keychain && !ghCli && !ghCliCloudLine && !unreadableKey) return null;
+  const unreadableKey = carried && row.local.state === "account_unreadable" ? row.local.key : null;
+  /** The computers a card's account is on. */
+  const accountOf = (card: SignInCardModel) => where?.accounts.find((entry) => entry.keys.some((key) => card.keys.includes(key)));
+  const matched = new Set(cards.map(({ card }) => accountOf(card)));
+  const elsewhere = where?.accounts.filter((account) => !matched.has(account)) ?? [];
+  // Nothing to show: no sign-in to offer, no account anywhere, no keyring to allow, no GitHub CLI login.
+  if (!signIn && !where && !cards.length && !keychain && !ghCli && !ghCliCloudLine && !unreadableKey) return null;
 
   const machineWords = signInMachineWords(isThisMachine, machineName);
   const keyringWords = keyringAllowWords(keychain?.store);
   const inUseHere = (card: SignInCardModel): boolean => {
-    if (!cloudComputer) return row.local.key != null && card.keys.includes(row.local.key);
-    const applied = (status.applied ?? []).find((entry) => entry.place === card.place);
+    if (!cloudComputer) return row?.local.key != null && card.keys.includes(row.local.key);
+    const applied = (status?.applied ?? []).find((entry) => entry.place === card.place);
     return applied?.state === "applied" && applied.key != null && card.keys.includes(applied.key);
   };
 
@@ -137,17 +143,14 @@ export function ProviderSignInsPanel({
 
   return (
     <section className="kit-card" data-testid="provider-sign-ins-panel" data-provider={provider}>
-      {/* Not the provider's sign-in (that comes first on the page): the
-          copies the person's account keeps for their computers. */}
       <header className="kit-card-head">
         <UserCircle size={14} />
-        {providerLabel} sign-ins across your computers
-        {cardCount ? <span className="kit-card-head-count">{cardCount}</span> : null}
+        Accounts
+        {cards.length + elsewhere.length ? <span className="kit-card-head-count">{cards.length + elsewhere.length}</span> : null}
+        {where ? <span style={{ marginLeft: "auto", display: "inline-flex" }}><AskComputersButton where={where} /></span> : null}
       </header>
-      <div className="kit-card-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <span style={noteStyle}>
-          Your {BRAND.NAME} account keeps a copy of each {providerLabel} sign-in, so your other computers can use it.
-        </span>
+      {signIn}
+      <div className="kit-card-body ade-accounts-body">
         {unreadableKey ? (
           <Banner
             layout="inline"
@@ -174,46 +177,76 @@ export function ProviderSignInsPanel({
             }}
           />
         ) : null}
-        {cardCount === 0 ? (
-          unreadableKey ? null : <span style={noteStyle}>None yet.</span>
-        ) : (
-          groups.map((group) => (
-            <div key={group.place} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {group.title ? (
-                <span style={{ fontSize: 12, fontWeight: 600, fontFamily: SANS_FONT, color: COLORS.textSecondary }}>{group.title}</span>
-              ) : null}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12, alignItems: "stretch" }}>
-                {group.cards.map((card) => (
-                  <SignInAccountCard
-                    key={card.key}
-                    card={card}
-                    busy={busy.has(`use:${card.key}`) || busy.has(`remove:${card.key}`)}
-                    whereLabel={whereOf ? whereOf(card.keys) : null}
-                    where={cloudComputer
-                      ? { kind: "cloud-computer", inUseHere: inUseHere(card) }
-                      : { kind: "own-computer", inUseHere: inUseHere(card), machineWords }}
-                    onUse={cloudComputer ? () => pickOnCloud(card) : undefined}
-                    onRemove={() => {
-                      void confirmRemoveSignIn({
-                        keys: card.keys,
-                        name: card.name,
-                        providerLabel,
-                        origin: card.origin,
-                        originIsThisComputer: card.originIsThisComputer,
-                        pin: accountPin,
-                        hold,
-                        runWrite,
-                      });
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-        {provider === "copilot" && cardCount > 0 ? <span style={noteStyle}>{COPILOT_REPO_LINE}</span> : null}
+        <AccountRows accounts={elsewhere} where={where}>
+          {cards.length ? cards.map(({ card, group }) => {
+            const places = accountOf(card)?.places ?? [];
+            // Pi holds one sign-in per model provider, and its local state names only one of them.
+            const here = inUseHere(card) || places.some((place) => place.computer.id === where?.computerId);
+            return (
+              <AccountPlaces
+                key={card.key}
+                account={card.title}
+                title={group ? `${card.title} · ${group.replace(/^Pi · /, "")}` : card.title}
+                places={places}
+                badge={(
+                  <>
+                    {here && cards.length > 1 ? <NoticeBadge tone="accent">In use here</NoticeBadge> : null}
+                    {card.expiredLine ? <NoticeBadge tone="warning">Expired</NoticeBadge> : null}
+                  </>
+                )}
+                actions={(
+                  <>
+                    {cloudComputer && !here && !card.inUse && card.on ? (
+                      <button
+                        type="button"
+                        className="kit-btn"
+                        data-size="sm"
+                        disabled={busy.has(`use:${card.key}`)}
+                        aria-busy={busy.has(`use:${card.key}`) || undefined}
+                        aria-label={`Use ${card.title} on ${BRAND.CLOUD_NAME}`}
+                        onClick={() => pickOnCloud(card)}
+                      >
+                        Use on {BRAND.CLOUD_NAME}
+                      </button>
+                    ) : null}
+                    <CardOverflowMenu
+                      title={card.title}
+                      busy={busy.has(`use:${card.key}`) || busy.has(`remove:${card.key}`)}
+                      items={[{
+                        label: `Remove from ${BRAND.NAME} account`,
+                        danger: true,
+                        onSelect: () => {
+                          void confirmRemoveSignIn({
+                            keys: card.keys,
+                            name: card.name,
+                            providerLabel,
+                            origin: card.origin,
+                            originIsThisComputer: card.originIsThisComputer,
+                            pin: accountPin,
+                            hold,
+                            runWrite,
+                          });
+                        },
+                      }]}
+                    />
+                  </>
+                )}
+                lines={(
+                  <>
+                    <span>{card.sourceLine}</span>
+                    {card.renewedLine ? <span>{card.renewedLine}</span> : null}
+                    {card.renewsNowLine ? <span>{card.renewsNowLine}</span> : null}
+                    {card.expiredLine ? <span style={{ color: COLORS.warning }}>{card.expiredLine}.</span> : null}
+                    {cloudComputer || here ? null : <span>To use it here, sign in on {machineWords}.</span>}
+                  </>
+                )}
+              />
+            );
+          }) : null}
+        </AccountRows>
+        {provider === "copilot" && cards.length > 0 ? <span style={noteStyle}>{COPILOT_REPO_LINE}</span> : null}
         {provider === "pi" ? <span style={noteStyle}>Pi's Claude sign-in stays on each computer.</span> : null}
-        {ghCli ? (
+        {ghCli && row && status ? (
           <GitHubCliLoginRow
             row={row}
             gh={ghCli}

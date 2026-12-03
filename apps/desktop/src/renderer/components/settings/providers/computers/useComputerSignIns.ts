@@ -1,8 +1,8 @@
 /**
- * The reads behind "On each computer" (a provider's page) and "On this
- * computer" (a machine's page): one `provider_logins.status` per computer the
- * person can reach, through that computer's own pin, and for Claude its
- * accounts (`provider_instances.list`). DAEX Cloud is never asked: its row
+ * The reads behind a provider's accounts list (which computers each account is
+ * on) and "On this computer" (a machine's page): one `provider_logins.status`
+ * per computer the person can reach, through that computer's own pin, and its
+ * Claude and Codex accounts (`provider_instances.list`). DAEX Cloud is never asked: its row
  * comes from the account part (this computer's read), so drawing these
  * screens never wakes a cloud computer.
  *
@@ -10,17 +10,17 @@
  * Refresh. No timer and no poll. This computer reads again on its own
  * `providerLogins.onChanged` (a sign-in made here); another computer only on
  * Refresh. Each read keeps its answer only for the pin key it started with,
- * and only while the account that started it is still signed in
- * (`isReadStillOwned`); an account change clears every answer and reads again.
+ * and only while the account that started it is still signed in: every answer
+ * holds the account's sign-ins, this computer's own too (`isAccountReadCurrent`).
+ * An account change clears every answer and reads again.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AdeAccountMachine, OpenProjectBinding } from "../../../../../shared/types";
-import type { ProviderInstance } from "../../../../../shared/types/providerInstances";
 import type { ProviderLoginStatus } from "../../../../../shared/types/providerLogins";
 import { BRAND } from "../../../../../shared/brand";
 import { fetchAccountMachines } from "../../../../lib/account";
-import { accountReadStamp } from "../../../../state/accountScopedStorage";
-import { isReadStillOwned, useAccountOwnedDropEpoch } from "../../../../state/accountOwnedCaches";
+import { accountReadStamp, isAccountReadCurrent } from "../../../../state/accountScopedStorage";
+import { useAccountOwnedDropEpoch } from "../../../../state/accountOwnedCaches";
 import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useRemoteConnectionSnapshot, withMachineTimeout, type ProjectMachine } from "../../../../state/projectMachines";
 import { routedPageFor, settingsMachinePageFor } from "../../SettingsMachinesNav";
@@ -29,7 +29,7 @@ import { useThisComputerColorKey } from "../../machines/machineFacts";
 import { useAccountMachineNames } from "../cloud/useAccountMachineNames";
 import { machinePlatform } from "../../../remoteTargets/MachineIdentity";
 import { rendererRuntimeTarget } from "../../../../lib/platform";
-import { DAEX_CLOUD_COMPUTER_ID, originNames, type ComputerRead, type SignInComputer } from "./computerSignInsModel";
+import { DAEX_CLOUD_COMPUTER_ID, computerLabel, originNames, type ComputerRead, type SignInComputer } from "./computerSignInsModel";
 
 type Target = { computer: SignInComputer; pin: OpenProjectBinding | null; read: "ask" | "offline" | "unreachable" };
 
@@ -44,8 +44,6 @@ export type ComputerSignIns = {
   names: ReturnType<typeof originNames>;
   refreshing: boolean;
   refresh: () => void;
-  /** The pin each computer is read through (null: not asked). */
-  pinOf: (computerId: string) => OpenProjectBinding | null;
 };
 
 /** A remote machine's account machine key: its paired key, else the account row with its device id. */
@@ -61,12 +59,12 @@ function machineKeyOf(
 }
 
 export function useComputerSignIns({
-  claude,
+  accounts,
   onlyMachineId = null,
   enabled = true,
 }: {
-  /** Also read each computer's Claude accounts. */
-  claude: boolean;
+  /** Also read each computer's Claude and Codex accounts. */
+  accounts: boolean;
   /** Read only this machine (and This computer, for the account part). */
   onlyMachineId?: string | null;
   enabled?: boolean;
@@ -79,13 +77,17 @@ export function useComputerSignIns({
   const bridge = typeof window === "undefined" ? undefined : window.ade?.providerLogins;
   const available = typeof bridge?.status === "function";
 
-  const [accountMachines, setAccountMachines] = useState<readonly AdeAccountMachine[]>([]);
+  const dropEpoch = useAccountOwnedDropEpoch();
+  const [machineRows, setMachineRows] = useState<{ epoch: number; machines: readonly AdeAccountMachine[] } | null>(null);
+  // Another account's computers are never matched against this one's sign-ins.
+  const accountMachines = useMemo(() => (machineRows?.epoch === dropEpoch ? machineRows.machines : []), [dropEpoch, machineRows]);
   useEffect(() => {
     if (!enabled) return undefined;
     let cancelled = false;
+    const stamp = accountReadStamp();
     void fetchAccountMachines().then(
       (result) => {
-        if (!cancelled && result.state === "ok") setAccountMachines(result.machines);
+        if (!cancelled && result.state === "ok" && isAccountReadCurrent(stamp)) setMachineRows({ epoch: dropEpoch, machines: result.machines });
       },
       // Only the "last seen" words and the key match need it.
       () => undefined,
@@ -93,7 +95,7 @@ export function useComputerSignIns({
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
+  }, [dropEpoch, enabled]);
 
   const pairedKeys = useMemo(() => {
     const keys = new Map<string, string>();
@@ -150,7 +152,6 @@ export function useComputerSignIns({
   const [tick, setTick] = useState(0);
   const [thisTick, setThisTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const dropEpoch = useAccountOwnedDropEpoch();
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
   const askKey = targets.map((target) => `${target.computer.id}|${target.read}|${target.pin?.key ?? ""}`).join("\n");
@@ -166,12 +167,12 @@ export function useComputerSignIns({
         console.warn(`[providers] reading sign-ins on ${name} failed`, error);
         return null;
       }),
-      claude && typeof window.ade?.providerInstances?.list === "function"
-        ? withMachineTimeout(window.ade.providerInstances.list({ provider: "claude" }, pin), name).catch(() => null)
+      accounts && typeof window.ade?.providerInstances?.list === "function"
+        ? withMachineTimeout(window.ade.providerInstances.list({}, pin), name).catch(() => null)
         : Promise.resolve(null),
     ]);
-    return status ? { state: "ok", status, claude: instances as ProviderInstance[] | null } : { state: "failed" };
-  }, [bridge, claude]);
+    return status ? { state: "ok", status, instances } : { state: "failed" };
+  }, [accounts, bridge]);
 
   // Every computer on open, on Refresh, and after an account change.
   useEffect(() => {
@@ -199,7 +200,7 @@ export function useComputerSignIns({
     void Promise.all(list.map(async (target) => {
       const read = await readOne(target);
       const pinKey = target.pin?.key ?? null;
-      if (cancelled || !isReadStillOwned(pinKey, stamp)) return;
+      if (cancelled || !isAccountReadCurrent(stamp)) return;
       setAnswers((current) => new Map(current).set(target.computer.id, { pinKey, read }));
     })).finally(() => {
       if (!cancelled && requestRef.current === request) setRefreshing(false);
@@ -224,8 +225,9 @@ export function useComputerSignIns({
     const target = targetsRef.current.find((entry) => entry.computer.kind === "this");
     if (!target) return undefined;
     let cancelled = false;
+    const stamp = accountReadStamp();
     void readOne(target).then((read) => {
-      if (!cancelled) setAnswers((current) => new Map(current).set(target.computer.id, { pinKey: target.pin?.key ?? null, read }));
+      if (!cancelled && isAccountReadCurrent(stamp)) setAnswers((current) => new Map(current).set(target.computer.id, { pinKey: target.pin?.key ?? null, read }));
     });
     return () => {
       cancelled = true;
@@ -236,10 +238,10 @@ export function useComputerSignIns({
     const map = new Map<string, ComputerRead>();
     for (const target of targets) {
       const answer = answers.get(target.computer.id);
-      map.set(target.computer.id, answer && answer.pinKey === (target.pin?.key ?? null) ? answer.read : { state: target.read === "ask" ? "loading" : target.read });
+      map.set(target.computer.id, answer && answer.pinKey === (target.pin?.key ?? null) ? answer.read : { state: target.read !== "ask" ? target.read : available ? "loading" : "failed" });
     }
     return map;
-  }, [answers, targets]);
+  }, [answers, available, targets]);
 
   const account = useMemo<ProviderLoginStatus | null>(() => {
     const thisRead = thisTarget ? reads.get(thisTarget.computer.id) : undefined;
@@ -249,14 +251,14 @@ export function useComputerSignIns({
   }, [reads, thisTarget]);
 
   // Each computer by the name this page gives it; the rest as the account names them now.
+  // On another machine's own page "this computer" would read as that machine.
   const names = useMemo(() => {
     const byKey = new Map(accountNames);
-    for (const target of targets) if (target.computer.machineKey) byKey.set(target.computer.machineKey, target.computer.name);
+    for (const target of targets) if (target.computer.machineKey) byKey.set(target.computer.machineKey, onlyMachineId ? target.computer.name : computerLabel(target.computer));
     return originNames(byKey);
-  }, [accountNames, targets]);
+  }, [accountNames, onlyMachineId, targets]);
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
-  const pinOf = useCallback((computerId: string) => targetsRef.current.find((target) => target.computer.id === computerId)?.pin ?? null, []);
 
-  return { available, computers, reads, account, names, refreshing, refresh, pinOf };
+  return { available, computers, reads, account, names, refreshing, refresh };
 }

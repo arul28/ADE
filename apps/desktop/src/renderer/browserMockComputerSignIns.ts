@@ -1,6 +1,6 @@
 /**
  * The browser preview's "where" screens (Settings › Providers › a provider's
- * "On each computer", Settings › Machines › a computer's "On this computer"):
+ * accounts and the computers each one is on, Settings › Machines › a computer's "On this computer"):
  * the person's own computers, each with its own sign-ins. Fake data only: no
  * real token, email or key.
  *
@@ -12,6 +12,7 @@
  * (online, Windows, its own work account for Codex, Cursor and Claude, and its
  * own GitHub CLI login) and Old PC (offline for 3 days, with an OpenCode
  * sign-in it saved to the account). They replace the preview's other machines.
+ * Claude, Codex and Copilot are signed in here, with a few sample models.
  */
 import type { ProviderInstance } from "../shared/types/providerInstances";
 import type {
@@ -64,7 +65,9 @@ function extraSignIns(): ProviderLoginSignIn[] {
 function accountSignIns(base: ProviderLoginSignIn[], viewerKey: string): ProviderLoginSignIn[] {
   return [...base, ...extraSignIns()].map((signIn) => {
     const machineKey = signIn.origin.machineKey ?? ORIGIN_KEYS[signIn.origin.label] ?? undefined;
-    return { ...signIn, origin: { ...signIn.origin, ...(machineKey ? { machineKey } : {}), thisComputer: machineKey === viewerKey } };
+    // The preview's own Codex account (its usage) is dev@example.com.
+    const account = signIn.provider === "codex" && machineKey === THIS_KEY ? { email: "dev@example.com", id: null } : signIn.account;
+    return { ...signIn, account, origin: { ...signIn.origin, ...(machineKey ? { machineKey } : {}), thisComputer: machineKey === viewerKey } };
   });
 }
 
@@ -76,6 +79,7 @@ const LOCALS: Record<string, Partial<Record<ProviderLoginProvider, Local>>> = {
     kimi: { state: "from_account", key: "kimi/macbook.default" },
     devin: { state: "from_account", key: "devin/macbook.default" },
     opencode: { state: "from_account", key: "opencode/old-pc.default" },
+    antigravity: { state: "os_store", key: null },
   },
   mk_macbook: {
     grok: { state: "captured", key: "grok/macbook.default" },
@@ -108,7 +112,8 @@ const LOCALS: Record<string, Partial<Record<ProviderLoginProvider, Local>>> = {
 function rowsFor(base: ProviderLoginProviderStatus[], machineKey: string): ProviderLoginProviderStatus[] {
   const locals = LOCALS[machineKey] ?? {};
   return base.map((row) => {
-    const local = locals[row.provider];
+    // As the brain answers: a provider it never copies (Muse) is not looked at.
+    const local: Local | undefined = row.carry === "carried" ? locals[row.provider] : { state: "not_checked", key: null };
     const next: ProviderLoginProviderStatus = local ? { ...row, local: { ...local } } : row;
     if (row.provider !== "copilot" || machineKey === THIS_KEY) return next;
     // MacBook has no GitHub CLI login; Work server has one, never turned on there.
@@ -155,9 +160,15 @@ function connection(computer: MockComputer, repo: { rootPath: string; displayNam
   };
 }
 
-function claudeAccount(email: string): ProviderInstance {
-  return { id: "claude", provider: "claude", label: email, configHome: "~/.claude", isDefault: true, createdAt: iso(Date.now() - 60 * DAY), account: { email, plan: "max" }, signedIn: true };
+function accountOf(provider: "claude" | "codex", email: string, plan: string): ProviderInstance {
+  return { id: provider, provider, label: email, configHome: `~/.${provider}`, isDefault: true, createdAt: iso(Date.now() - 60 * DAY), account: { email, plan }, signedIn: true };
 }
+
+const SAMPLE_MODELS: Record<string, Array<{ id: string; label: string }>> = {
+  claude: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]].map(([id, label]) => ({ id: id!, label: label! })),
+  codex: [["gpt-6.2-sol", "GPT-6.2 Sol"], ["gpt-6.2-astra", "GPT-6.2 Astra"], ["gpt-6-luna", "GPT-6 Luna"]].map(([id, label]) => ({ id: id!, label: label! })),
+  copilot: [["gpt-6.2-sol", "GPT-6.2 Sol"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"]].map(([id, label]) => ({ id: id!, label: label! })),
+};
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function applyBrowserMockComputerSignIns(ade: any): void {
@@ -188,8 +199,35 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
       const computer = targetOf(pin);
       if (!computer) return baseList(args, pin);
       await wait(300);
-      if (args?.provider && args.provider !== "claude") return [];
-      return [claudeAccount(computer.id === "mock-work-server" ? "work@company.example" : "ada@example.com")];
+      const work = computer.id === "mock-work-server";
+      return [
+        accountOf("claude", work ? "work@company.example" : "ada@example.com", "max"),
+        accountOf("codex", work ? "work@company.example" : "dev@example.com", "pro"),
+      ].filter((account) => !args?.provider || account.provider === args.provider);
+    };
+  }
+
+  if (ade.ai?.getStatus) {
+    const baseAi = ade.ai.getStatus;
+    ade.ai.getStatus = async (...args: unknown[]) => {
+      const status = await baseAi(...args);
+      const signedIn = { authAvailable: true, runtimeAvailable: true, runtimeDetected: true, signInState: "signed-in" };
+      return {
+        ...status,
+        availableProviders: {
+          ...status.availableProviders,
+          claude: { ...status.availableProviders?.claude, auth: { ready: true, mode: "subscription", detail: "Claude Max" } },
+          codex: true,
+          copilot: true,
+        },
+        providerConnections: {
+          ...status.providerConnections,
+          codex: { ...status.providerConnections?.codex, ...signedIn, blocker: null },
+          claude: { ...status.providerConnections?.claude, ...signedIn, blocker: null },
+          copilot: { ...status.providerConnections?.copilot, ...signedIn, blocker: null },
+        },
+        models: { ...status.models, ...SAMPLE_MODELS },
+      };
     };
   }
 

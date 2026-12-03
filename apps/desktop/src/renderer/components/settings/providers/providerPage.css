@@ -312,6 +312,25 @@
 .ade-pv-signin { scroll-margin-top: 12px; }
 .ade-pv-signin:focus { outline: none; }
 .ade-pv-signin:focus-visible { outline: 2px solid var(--provider-accent); outline-offset: 2px; }
+/* One account: a quiet line at the top of the accounts list. */
+.ade-pv-signin-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px 16px;
+  margin: 2px 14px 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--kit-panel-bg);
+}
+/* A lone button sits on the same line as its words. */
+.ade-pv-signin-strip:has(> .ade-pv-signin-body > button:only-child) {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.ade-pv-signin-words { font-size: 12.5px; font-weight: 500; color: var(--color-fg); }
+.ade-accounts-body { display: flex; flex-direction: column; gap: 12px; }
+.ade-accounts-body:empty { display: none; }
 .ade-pv-signin-body { display: flex; flex-direction: column; gap: 12px; }
 /* A lone sign-in button keeps its own width on a full-width card. */
 .ade-pv-signin-body > button { align-self: flex-start; }
