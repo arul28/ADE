@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cloudPlanIdOf, isPaidPlanId } from "../../../shared/adeCloud";
 import { githubRepoOf } from "../../../shared/cloudLaneLaunch";
@@ -83,11 +84,11 @@ export function useCtoCloudHome(args: {
     }
     let cancelled = false;
     const off = api?.onCtoHomeEvent?.((event) => {
-      if (event.type === "updated" && event.snapshot.projectOrigin === identity) {
+      if (event.type === "updated" && sameRepositoryNow(event.snapshot.projectOrigin, identity)) {
         setJob((current) => (current && current.jobId === event.snapshot.jobId && current.updatedAt > event.snapshot.updatedAt
           ? current
           : event.snapshot));
-      } else if (event.type === "removed" && event.projectOrigin === identity) {
+      } else if (event.type === "removed" && sameRepositoryNow(event.projectOrigin, identity)) {
         setJob((current) => (current?.jobId === event.jobId ? null : current));
       }
     });

@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -100,6 +101,11 @@ function readOriginRemoteUrl(rootPath: string): string | null {
   return remoteUrl;
 }
 
+/**
+ * The folder here a GitHub link opens. A renamed repository answers to all its
+ * addresses (`sameRepositoryHere`), and its main folder wins: an exact match
+ * alone opened a second clone made under the new name.
+ */
 export async function findRecentProjectForRepo(
   recentProjects: RecentProjectSummary[],
   repo: ProjectFindForRepoArgs,
@@ -122,9 +128,9 @@ export async function findRecentProjectForRepo(
   });
   // A plain GitHub origin answers from the file alone. Only when none matches
   // does an origin that is not plainly GitHub cost an `ssh -G` alias lookup.
-  for (const { project, slug } of candidates) {
-    if (githubRepoSlugsEqual(slug, targetSlug)) return match(project);
-  }
+  const matches = candidates.filter(({ slug }) => isSameGithubRepo(slug, targetSlug));
+  const found = matches.find(({ project }) => project.isMain) ?? matches.find(({ slug }) => githubRepoSlugsEqual(slug, targetSlug)) ?? matches[0];
+  if (found) return match(found.project);
   // Concurrent, so several alias origins cost one lookup's time, not the sum.
   const aliased = candidates.filter((candidate) => !candidate.slug);
   const resolved = await Promise.all(aliased.map(({ remoteUrl }) => resolveGithubRemoteRepo(remoteUrl)));
@@ -142,7 +148,12 @@ export type RepoProjectCopyOnMachine = {
   rootPath: string;
   displayName: string;
   gitOriginUrl: string | null | undefined;
+  isMain?: boolean;
 };
+
+function isSameGithubRepo(left: GithubRepoSlug | null, right: GithubRepoSlug): boolean {
+  return left !== null && sameRepositoryHere(`github.com/${left.owner}/${left.repo}`, `github.com/${right.owner}/${right.repo}`);
+}
 
 /**
  * The copy of `repo` on another machine, when this computer has none. The
@@ -163,9 +174,9 @@ export async function findProjectCopyOnMachineForRepo(
     displayName: copy.displayName,
     remote: { targetId: copy.targetId, projectId: copy.projectId, machineName: copy.machineName },
   });
-  for (const { copy, origin } of withOrigin) {
-    if (githubRepoSlugsEqual(parseGithubRemoteUrl(origin), targetSlug)) return result(copy);
-  }
+  const matches = withOrigin.filter(({ origin }) => isSameGithubRepo(parseGithubRemoteUrl(origin), targetSlug));
+  const found = matches.find(({ copy }) => copy.isMain) ?? matches[0];
+  if (found) return result(found.copy);
   const aliased = withOrigin.filter(({ origin }) => !parseGithubRemoteUrl(origin));
   const resolved = await Promise.all(aliased.map(({ origin }) => resolveGithubRemoteRepo(origin)));
   const index = resolved.findIndex((slug) => githubRepoSlugsEqual(slug, targetSlug));

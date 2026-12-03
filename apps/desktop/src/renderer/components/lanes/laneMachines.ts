@@ -16,6 +16,7 @@
  * it already means the git base-branch source ("Use fetched upstream").
  */
 
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import {
   normalizeGitRemoteIdentity,
   pickLiveCheckout,
@@ -348,7 +349,7 @@ function resolveProjectMatch(
     // first registry entry, which is often a deleted temp copy of the repo.
     const joined = pickLiveCheckout(projects.filter((project) =>
       (!!repoAccountProjectId && project.accountProjectId === repoAccountProjectId)
-      || (!!repoIdentity && cachedGitRemoteIdentity(project.gitOriginUrl) === repoIdentity),
+      || (!!repoIdentity && sameRepositoryNow(cachedGitRemoteIdentity(project.gitOriginUrl), repoIdentity)),
     ));
     if (joined) {
       return {
@@ -370,7 +371,7 @@ function resolveProjectMatch(
     // a machine rebinds the whole app tab to the wrong repository, so a
     // contradicted candidate must never be offered as a match.
     const candidateIdentity = cachedGitRemoteIdentity(project.gitOriginUrl);
-    if (repoIdentity && candidateIdentity && candidateIdentity !== repoIdentity) return false;
+    if (repoIdentity && candidateIdentity && !sameRepositoryNow(candidateIdentity, repoIdentity)) return false;
     return true;
   }));
   if (!byName) return null;
@@ -410,7 +411,7 @@ export function otherMatchedCheckouts(
       && project.catalogVisibility !== "system"
       && (
         (!!repoAccountProjectId && project.accountProjectId === repoAccountProjectId)
-        || (!!repoIdentity && cachedGitRemoteIdentity(project.gitOriginUrl) === repoIdentity)
+        || (!!repoIdentity && sameRepositoryNow(cachedGitRemoteIdentity(project.gitOriginUrl), repoIdentity))
       ))
     .map((project) => ({ projectId: project.projectId, rootPath: project.rootPath, displayName: project.displayName }))
     .sort((a, b) => a.projectId.localeCompare(b.projectId));
@@ -440,10 +441,11 @@ function thisMachineOption(input: LaneMachineDerivationInput): LaneMachineOption
   const localRoots = input.localProjectRoots ?? [];
   let project: LaneMachineProjectRef | null = isBound ? (input.boundProject ?? null) : null;
   if (!project && repoIdentity) {
-    const matched = input.localProjects?.find((candidate) =>
+    const matches = (input.localProjects ?? []).filter((candidate) =>
       candidate.kind !== "remote"
       && candidate.exists !== false
-      && cachedGitRemoteIdentity(candidate.gitOriginUrl) === repoIdentity);
+      && sameRepositoryNow(cachedGitRemoteIdentity(candidate.gitOriginUrl), repoIdentity));
+    const matched = matches.find((candidate) => candidate.isMain) ?? matches[0];
     if (matched) {
       project = {
         projectId: null,

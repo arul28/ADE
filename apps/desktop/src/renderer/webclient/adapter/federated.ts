@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import type {
   AdeAccountMachine,
   AdeAccountMachinePairResult,
@@ -668,7 +669,7 @@ export function createFederatedWebAdapter({
       })();
     const origin = normalizeGitRemoteIdentity(copy?.gitOriginUrl ?? null);
     if (!copy || !origin) return null;
-    const open = workspace.openBindings.find((entry) => isAdeCloudBinding(entry) && normalizeGitRemoteIdentity(entry.gitOriginUrl ?? null) === origin);
+    const open = workspace.openBindings.find((entry) => isAdeCloudBinding(entry) && sameRepositoryNow(normalizeGitRemoteIdentity(entry.gitOriginUrl ?? null), origin));
     if (open) return open;
     let accountProjectId = `repo:${origin}`;
     try {

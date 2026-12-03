@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { cursorCloudErrorMessage, repoMatchKey, type CursorCloudExistingPr } from "../../lib/cursorCloudUtils";
@@ -194,7 +195,9 @@ export function useCursorCloudDraftState({
   const cursorCloudRepoUrl = useMemo(() => {
     const target = repoMatchKey(laneGitRemote);
     if (!target || repoState.status !== "ready") return null;
-    return repoState.urls.find((url) => repoMatchKey(url) === target) ?? null;
+    return repoState.urls.find((url) => repoMatchKey(url) === target)
+      ?? repoState.urls.find((url) => sameRepositoryNow(repoMatchKey(url), target))
+      ?? null;
   }, [laneGitRemote, repoState]);
 
   /**

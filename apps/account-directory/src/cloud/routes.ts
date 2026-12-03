@@ -3002,7 +3002,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
       }
       return routeBotCopy(request, url, env, caller.userId, botId);
     }
-    return routeBotShelf(request, url, env);
+    return routeBotShelf(request, url, env, userId);
   }
   if (path === CLOUD_EDGE_PATHS.linearQuery) return routeLinearQuery(request, env, caller.userId, now, waitUntil);
   if (path === CLOUD_EDGE_PATHS.jiraSearch) return routeJiraSearch(request, env, caller.userId, now);

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { BotSummary } from "../../../shared/types/bots";
 import { BOTS_SCOPE_PROJECT_ID, botScreenPin, type BotComputerScreen } from "../../../shared/botScreen";
 import type { OpenProjectBinding, RecentProjectSummary } from "../../../shared/types";
-import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { normalizeGitRemoteIdentity, pickCtoCheckout } from "../../../shared/crossMachineHandoff";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { useRemoteConnectionSnapshot } from "../../state/projectMachines";
 import { resolveThisMachineBindingForOrigin } from "../../state/crossMachineLanes";
@@ -32,16 +32,15 @@ export function useBotHomeProjectPin(bot: BotSummary, home: BotHomeView): OpenPr
     if (!origin || !home.live) return null;
     const origins = [origin, ...addressKey.split(" ").filter(Boolean).map((address) => `https://${address.slice("repo:".length)}`)];
     if (home.kind === "this") {
-      for (const at of recent ? origins : []) {
-        const binding = resolveThisMachineBindingForOrigin(recent!, at);
-        if (binding) return binding;
-      }
-      return null;
+      const here = (recent ?? []).filter((row) => origins.some((at) => resolveThisMachineBindingForOrigin([row], at)));
+      const folder = here.find((row) => row.holdsCto) ?? here.find((row) => row.isMain) ?? here[0];
+      return folder ? resolveThisMachineBindingForOrigin([folder], folder.gitOriginUrl) : null;
     }
     const targetId = home.target?.machineId ?? null;
     const connection = targetId ? snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null : null;
     const identities = origins.map(normalizeGitRemoteIdentity);
-    const project = connection?.projects.find((entry) => entry.exists !== false && identities.includes(normalizeGitRemoteIdentity(entry.gitOriginUrl))) ?? null;
+    const project = pickCtoCheckout((connection?.projects ?? []).filter((entry) =>
+      entry.exists !== false && identities.includes(normalizeGitRemoteIdentity(entry.gitOriginUrl))));
     if (!connection || !project) return null;
     return {
       kind: "remote",

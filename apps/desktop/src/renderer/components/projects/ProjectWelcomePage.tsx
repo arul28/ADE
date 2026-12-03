@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useLaneShareHomeRows } from "../laneShare/guest/LaneShareHomeRows";
 import { useNavigate } from "react-router-dom";
@@ -420,7 +421,7 @@ export function ProjectWelcomePage() {
         // as the repository's ADE Cloud tab.
         const origin = normalizeGitRemoteIdentity(rp.gitOriginUrl ?? null);
         const unreachableTab = [...useAppStore.getState().openRemoteProjectTabs, ...webStoppedTabCopies()].find((binding) => (
-          (origin ? normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null) === origin : binding.rootPath === rp.rootPath)
+          (origin ? sameRepositoryNow(normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null), origin) : binding.rootPath === rp.rootPath)
           && !webMachines.some((machine) => machine.session?.targetId === binding.targetId && machine.session.state === "live")
         ));
         if (unreachableTab) {

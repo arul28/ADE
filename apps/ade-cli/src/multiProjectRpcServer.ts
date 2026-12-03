@@ -8,7 +8,7 @@ import { runBotsRemoteCommand, type BotsSyncHost } from "./services/sync/botRemo
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
 import { recordMachinesForgotten } from "../../desktop/src/main/services/remoteRuntime/machinesForgottenMarker";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
-import { repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
+import { repositoryKeysOnThisComputer, sameRepositoryOnThisComputer, withMainFolders } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
 import { brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { CHAT_LAUNCH_KINDS } from "../../desktop/src/shared/types/chatLaunch";
@@ -1970,10 +1970,11 @@ function publicProjectRecord<T extends { accountProjectId?: string; accountProje
 function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: string): ProjectRecord | undefined {
   const accountUserId = getMachineAccountStores(machineProjectLogger).accountUserId();
   if (!accountUserId) return undefined;
-  return records.find((record) => {
+  const checkouts = withMainFolders(records, accountUserId).filter((record) => {
     const theirs = gitRemoteIdentity(record.gitOriginUrl ?? null);
     return Boolean(theirs) && sameRepositoryOnThisComputer(theirs, identity, accountUserId);
   });
+  return checkouts.find((record) => record.isMain) ?? checkouts[0];
 }
 
 async function cloneRepositoryForRemoteAgent(
@@ -1994,12 +1995,12 @@ async function cloneRepositoryForRemoteAgent(
   // machine's projects (the web and phone catalogs show only those), as a clone
   // from the desktop is. An earlier agent clone was registered hidden.
   const asked: ProjectRegistrationIntent = { catalogVisibility: "recent", registrationSource: "cli-explicit" };
-  // The same address first; else a checkout under another address the
-  // account's project list joins to it (a rename), so a renamed repository is
-  // never cloned a second time beside the checkout already here.
+  // Its main folder first, under any address the account's project list joins
+  // to it (a rename), so a renamed repository is never cloned a second time
+  // beside the checkout already here. Signed out: the same address only.
   const records = projectRegistry.list();
-  const existing = records.find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity)
-    ?? sameRepositoryCheckout(records, identity);
+  const existing = sameRepositoryCheckout(records, identity)
+    ?? records.find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity);
   if (existing) {
     return existing.catalogVisibility === "recent"
       ? existing
@@ -5226,9 +5227,9 @@ export function createMultiProjectRpcRequestHandler(
       const accountUserId = records.some((record) => record.accountProjectId)
         ? getMachineAccountStores(machineProjectLogger).accountUserId()
         : null;
-      // Additive: older callers ignore `exists`, `accountProjectId` and
-      // `githubRepoId`, and an unknown answer is left out.
-      return decorated.map((record, index) => {
+      // Additive: older callers ignore `exists`, `isMain`, `holdsCto`,
+      // `accountProjectId` and `githubRepoId`, and an unknown answer is left out.
+      return withMainFolders(decorated, accountUserId).map((record, index) => {
         const linked = publicProjectRecord(record, accountUserId);
         const sharedName = projectRecords?.name(record) ?? null;
         const named = sharedName ? { ...linked, displayName: sharedName } : linked;

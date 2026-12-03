@@ -2036,6 +2036,8 @@ export function coerceProjects(value: unknown): RemoteRuntimeProjectRecord[] {
           ? record.registrationSource
           : undefined,
       ...(typeof record.exists === "boolean" ? { exists: record.exists } : {}),
+      ...(record.isMain === true ? { isMain: true } : {}),
+      ...(record.holdsCto === true ? { holdsCto: true } : {}),
       ...(typeof record.accountProjectId === "string" && ACCOUNT_PROJECT_ID_PATTERN.test(record.accountProjectId)
         ? { accountProjectId: record.accountProjectId }
         : {}),

@@ -992,6 +992,9 @@ export type RecentProjectSummary = {
   gitOriginUrl?: string | null;
   /** Pinned recents sort above the recency order. */
   pinned?: boolean;
+  /** The repository's main folder on this computer, and the folder its CTO lives in (`RegisteredCheckoutRank`). */
+  isMain?: boolean;
+  holdsCto?: boolean;
 };
 
 export type ProjectFindForRepoArgs = {

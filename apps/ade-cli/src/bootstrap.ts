@@ -4049,6 +4049,13 @@ export async function createAdeRuntime(args: {
       return ctoOriginCache.keys;
     };
     const ctoRepoScope = (): string | null => ctoRepoKeys()?.write ?? null;
+    // This computer can hold two folders of one repository (renamed on GitHub
+    // and cloned again). Its CTO lives in one of them; the other runs none and
+    // saves nothing over it.
+    const ctoInOtherFolder = (): string | null => {
+      const folder = projectScoutId ? readScoutsLink()?.ctoInOtherFolder(projectScoutId, scoutRegistryProjectId) : null;
+      return folder ? `This project's CTO lives in its other folder on this computer, ${folder.rootPath}. Open the project there to talk to it.` : null;
+    };
     const chatServiceForCtoCopy = agentChatService;
     // The bots scope's scouts each have their own copy (`createBotServices`).
     const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore && !botsScopeArgs
@@ -4064,7 +4071,7 @@ export async function createAdeRuntime(args: {
                 sync: () => accountSettingsStore.sync(),
               }
             : null,
-          deviceId: readSyncDeviceId,
+          deviceId: () => (ctoInOtherFolder() ? null : readSyncDeviceId()),
           deviceName: () => {
             try {
               return syncService?.getDeviceRegistryService().ensureLocalDevice().name ?? null;
@@ -4097,10 +4104,11 @@ export async function createAdeRuntime(args: {
         : null);
       chatServiceForCtoCopy.setCtoAccountCopyHooks({
         homeGate: async (ctoName) => {
-          const message = ctoDeleted();
+          const message = ctoDeleted() ?? ctoInOtherFolder();
           return message ? { ok: false, message } : await ctoAccountCopy.homeGate(ctoName);
         },
-        routineHoldReason: () => ctoDeleted() ?? ctoAccountCopy.routineHoldReason(),
+        routineHoldReason: () => ctoDeleted() ?? ctoInOtherFolder() ?? ctoAccountCopy.routineHoldReason(),
+        noNewChatReason: ctoInOtherFolder,
         carriedTail: () => ctoAccountCopy.carriedTail(),
         dropCarriedTail: () => ctoAccountCopy.dropCarriedTail(),
         applyCarriedRoutines: () => ctoAccountCopy.applyCarriedRoutines(),
@@ -4117,7 +4125,11 @@ export async function createAdeRuntime(args: {
     if (projectScoutId && agentChatService) {
       const chatForScouts = agentChatService;
       const link = scoutsLinkAtOpen ?? readScoutsLink();
-      if (link) {
+      void link?.claimCtoFolder(projectScoutId, scoutRegistryProjectId).catch((error: unknown) => {
+        logger.warn("bots.cto_folder_claim_failed", { error: error instanceof Error ? error.message : String(error) });
+      });
+      // A folder that runs no CTO reports no status and no model for it.
+      if (link && !ctoInOtherFolder()) {
         teardown.push(link.attachChatService(chatForScouts));
         const mirrorLook = () => { if (projectScoutId) link.mirrorLegacyAvatar(projectScoutId, ctoStateService); };
         // Its model: the account's brain row and the CTO's own pick, kept the same here.

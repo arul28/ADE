@@ -13320,6 +13320,8 @@ export type CtoAccountCopyHooks = {
   dropCarriedTail: () => void;
   applyCarriedRoutines: () => Promise<void>;
   save: (reason: string) => Promise<void>;
+  /** Why no CTO chat may start here (it lives in another folder of this repository), or null. */
+  noNewChatReason?: () => string | null;
 };
 
 export type ChatHandoffReplayOutcome = "fit" | "truncated" | "refused" | "retried" | "gave_up";
@@ -85192,6 +85194,9 @@ export function createAgentChatService(args: {
     if (newChatBotId && !scoutState) {
       throw new AdeExpectedError(`No ${BRAND.BOT_NOUN} ${newChatBotId} lives on this machine.`, "user");
     }
+    // A repository has one CTO: its second folder on a computer never starts another.
+    const noNewChat = scout?.accountCopy?.noNewChatReason?.() ?? null;
+    if (noNewChat) throw new AdeExpectedError(noNewChat, "user");
     const ctoIdentity = scoutState?.getIdentity();
     // Where the new chat runs: a scout's chat in the bots scope carries its id.
     const newChatScope = { botId: newChatBotId };

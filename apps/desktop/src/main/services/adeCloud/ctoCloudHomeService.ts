@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -353,7 +354,7 @@ export function createCtoCloudHomeService(deps: Deps) {
     const targetId = await pairAndConnect(job, signal);
     assertActive(job, signal);
     const sameRepo = (project: RemoteRuntimeProjectRecord) =>
-      project.exists !== false && normalizeGitRemoteIdentity(project.gitOriginUrl) === job.identity;
+      project.exists !== false && sameRepositoryHere(normalizeGitRemoteIdentity(project.gitOriginUrl), job.identity);
     let project = (await deps.listProjects(targetId)).find(sameRepo) ?? null;
     if (!project) {
       const parentDir = await deps.defaultParentDir(targetId);

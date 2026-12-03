@@ -27,7 +27,7 @@ type ChatFake = Record<string, (...args: never[]) => unknown>;
 function setup(
   rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; deleted?: boolean; createdBy?: { kind: "person" } | { kind: "bot"; botId: BotId }; status?: { sessionId: string } }[],
   chat: ChatFake | null = null,
-  options: { cloudApi?: unknown; stateDir?: string } = {},
+  options: { cloudApi?: unknown; stateDir?: string; projects?: BotHostRouterDeps["projects"] } = {},
 ) {
   const bots = new Map(rows.filter((row) => !row.deleted).map((row) => [row.id, {
     id: row.id,
@@ -59,7 +59,7 @@ function setup(
   const router = createBotHostRouter({
     registry: registry as unknown as BotHostRouterDeps["registry"],
     // This machine has the app's checkout.
-    projects: { list: () => [{ projectId: "project-app", rootPath: "/p/app", displayName: "app", gitOriginUrl: ORIGIN, lastOpenedAt: 1 }] },
+    projects: options.projects ?? { list: () => [{ projectId: "project-app", rootPath: "/p/app", displayName: "app", gitOriginUrl: ORIGIN, lastOpenedAt: 1 }] },
     scopes: { get: scopesGet as never, getIfBooted: () => null },
     botsScope: () => ({ hostScout, laneId: async () => "lane-1" }) as never,
     localDeviceId: () => HERE,
@@ -129,6 +129,39 @@ describe("where a scout's calls go", () => {
     await expect(offline.router.port.call({ botId: SCOUT, method: "getState" })).rejects.toMatchObject({ code: "home_offline" });
     expect(offline.bridgeCall).not.toHaveBeenCalled();
     expect([scopesGet, hostScout, offline.scopesGet, offline.hostScout].every((fn) => fn.mock.calls.length === 0)).toBe(true);
+  });
+});
+
+// A repository renamed on GitHub and cloned again: two folders, and one CTO
+// whose saved notes a second CTO would overwrite.
+describe("a repository with two folders here has one CTO", () => {
+  it.each([
+    { lives: "in the main folder", main: "old", notes: ["old", "new"], expected: "old" },
+    { lives: "in the only folder whose CTO has notes, though another is main", main: "new", notes: ["old"], expected: "old" },
+    { lives: "where it was, after another folder became main", main: "new", holds: "old", notes: ["old", "new"], expected: "old" },
+    { lives: "in the folder that is left, after its own was deleted", main: "old", holds: "old", notes: ["old"], gone: "old", expected: "new" },
+  ])("it lives $lives", async ({ main, notes, holds, gone, expected }) => {
+    for (const order of [["old", "new"], ["new", "old"]]) {
+      const folders = ["old", "new"].map((id, index) => ({
+        projectId: id, rootPath: `/p/${id}`, displayName: id, gitOriginUrl: ORIGIN, lastOpenedAt: index,
+        isMain: id === main, holdsCto: id === holds,
+      }));
+      const { router } = setup([{ id: CTO, home: machineHome(HERE) }], null, {
+        projects: {
+          list: () => folders,
+          setHoldsCto: (links) => {
+            for (const link of links) folders.find((folder) => folder.projectId === link.projectId)!.holdsCto = link.holdsCto;
+          },
+          folderGone: async (folder) => folder.rootPath === `/p/${gone}`,
+          hasCtoNotes: (folder) => notes.some((id) => folder.rootPath === `/p/${id}`),
+        },
+      });
+      for (const id of order) if (id !== gone) await router.claimCtoFolder(CTO, id);
+
+      expect(router.resolve(CTO)).toMatchObject({ kind: "local", projectId: expected });
+      expect(router.ctoInOtherFolder(CTO, expected)).toBeNull();
+      expect(router.ctoInOtherFolder(CTO, expected === "old" ? "new" : "old")).toEqual({ rootPath: `/p/${expected}` });
+    }
   });
 });
 

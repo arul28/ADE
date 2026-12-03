@@ -16,7 +16,7 @@ import {
 } from "./contract";
 import { readVaultItem, readVaultKeys, readVaultScope, relayFetch, type RelayEnv, type VaultRecord } from "./accountVault";
 import { fail, json } from "./http";
-import { connectionScopesOf } from "./repositoryAddresses";
+import { connectionScopesOf, repositoryAddresses } from "./repositoryAddresses";
 import { logCloud } from "./store";
 
 /**
@@ -243,13 +243,14 @@ const SHELF_READ_BATCH = 10;
  * (`CLOUD_BOT_SHELF_VAULT`) with the caller's own bearer. Nothing wakes. With
  * `origin`, only untagged skills and those tagged for that repository.
  */
-export async function routeBotShelf(request: Request, url: URL, env: RelayEnv): Promise<Response> {
+export async function routeBotShelf(request: Request, url: URL, env: RelayEnv, userId: string): Promise<Response> {
   if (request.method !== "GET") return notFoundRoute();
   const authorization = request.headers.get("authorization");
   if (!authorization) return signedOut();
   if (!relayFetch(env)) return botCopyUnavailable();
   const originParam = url.searchParams.get("origin");
-  const wanted = originParam ? accountRepoScopeKey(originParam) : null;
+  // Every address of the repository: a skill keeps the one it was tagged with.
+  const wanted = originParam ? (await repositoryAddresses(env.DB, userId, originParam))?.scopes ?? null : null;
   if (originParam && !wanted) return fail("bad_request", "That isn't a repository DAEX can name.", 400);
   const { scope, kind, aboutYouKey, skillKeyPrefix } = CLOUD_BOT_SHELF_VAULT;
   const keys = await readVaultKeys(env, authorization, scope, kind);
@@ -285,7 +286,7 @@ export async function routeBotShelf(request: Request, url: URL, env: RelayEnv): 
     const value = item ? await openShelfValue(item.value) : null;
     if (!item || !value) continue;
     const projectOrigin = typeof value.projectOrigin === "string" && accountRepoScopeKey(value.projectOrigin) ? value.projectOrigin : null;
-    if (wanted && projectOrigin && accountRepoScopeKey(projectOrigin) !== wanted) continue;
+    if (wanted && projectOrigin && !wanted.includes(accountRepoScopeKey(projectOrigin) ?? "")) continue;
     const description = typeof value.description === "string" && value.description.trim()
       ? value.description.trim()
       : /^---\r?\n[\s\S]*?^description:\s*(.*)$/m.exec(text(value.text))?.[1]?.trim() ?? "";
