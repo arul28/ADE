@@ -2,7 +2,14 @@ import { useSyncExternalStore } from "react";
 import { ADE_SUGGESTIONS, isSuggestionId, type AdeSuggestionId } from "./adeTipsSuggestions";
 import { createLocalStore, finiteNumber, storedRecord } from "./localStore";
 import { isTourOpen, onboardingSettledBeforeThisLaunch, subscribeOnboardingProgress } from "./onboardingProgress";
-import { markUnaskedShown, nextUnaskedAt, subscribeUnaskedBudget } from "./unaskedBudget";
+import {
+  UNASKED_GAP_MS,
+  lastUnaskedAt,
+  markUnaskedShown,
+  nextUnaskedAt,
+  subscribeUnaskedBudget,
+  unaskedAccountAgeMs,
+} from "./unaskedBudget";
 
 /**
  * The rules every situational suggestion (tier 3 of onboarding) shares, and
@@ -14,7 +21,9 @@ import { markUnaskedShown, nextUnaskedAt, subscribeUnaskedBudget } from "./unask
  *   definition's `repeatAfterMs`. Ignoring a card counts as having seen it.
  * - **One at a time, and rarely.** At most one new suggestion per launch, and
  *   none for four hours after the last one showed, so a busy day never turns
- *   into a stream of cards.
+ *   into a stream of cards. In the account's first week, none while anything
+ *   unasked showed in the last 20 hours: at most one a day while the person
+ *   is new.
  * - **Never during onboarding.** Nothing while the tour runs, and nothing
  *   until onboarding finished (or was skipped) on an earlier launch: the
  *   first session belongs to the tour.
@@ -32,8 +41,8 @@ import { markUnaskedShown, nextUnaskedAt, subscribeUnaskedBudget } from "./unask
  *
  * Both sit under the shared unasked budget (`unaskedBudget.ts`): a tip card
  * waits for it (one unasked thing a day, none in a new account's first three
- * days); a suggestion answers a real signal, so it is not held back, but it
- * spends the budget.
+ * days); a suggestion answers a real signal, so it is not held back (except by
+ * the day's gap in the account's first week), but it spends the budget.
  *
  * Stored per computer in this renderer's localStorage; only the tips already
  * offered or tried follow the account (`onboardingSync.ts`). Only ids, signal
@@ -46,6 +55,8 @@ export const LEGACY_LANE_TEMPLATE_KEY = "ade.laneTemplateSuggestion.v1";
 /** The old lane template snooze: two weeks from "Not now". */
 const LEGACY_LANE_TEMPLATE_SNOOZE_MS = 14 * 24 * 3_600_000;
 const COOLDOWN_MS = 4 * 3_600_000;
+/** While the account is this young, a suggestion also waits out the unasked budget's daily gap. */
+const FIRST_WEEK_MS = 7 * 24 * 3_600_000;
 const NOT_NOW_SNOOZE_MS = 14 * 24 * 3_600_000;
 const MAX_SHOWN = 60;
 /** Up to two feature tip cards a week, at least two days apart. */
@@ -281,6 +292,9 @@ function canClaim(id: AdeSuggestionId, signalKey: string, scopeKey: string | nul
   const kind = current.kinds[id];
   if (kind?.snoozedUntil && now < kind.snoozedUntil) return false;
   if (now - current.lastShownAt < COOLDOWN_MS) return false;
+  // First week: at most one a day. An account of unknown age is treated as an existing one.
+  const age = unaskedAccountAgeMs(now);
+  if (age !== null && age < FIRST_WEEK_MS && now - lastUnaskedAt() < UNASKED_GAP_MS) return false;
   const shownAt = current.shown[shownKey(id, signalKey)];
   if (shownAt === undefined) return true;
   const { repeatAfterMs } = ADE_SUGGESTIONS[id];

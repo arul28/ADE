@@ -522,8 +522,9 @@ interruptions: the toast is bound by the budget, not by the count.
 Everything DAEX shows unasked (What's new opening by itself, tip cards,
 "Found" toasts, surveys, situational suggestions) shares one budget
 (`renderer/onboarding/unaskedBudget.ts`): at most one per 20 hours, nothing in
-a new account's first three days. A suggestion is never held back by it, but
-spends it. The sidebar nudges (invite, star) have their own schedule
+a new account's first three days. A suggestion is not held back by it, but
+spends it; only in the account's first seven days does a suggestion also wait
+until 20 hours have passed since the last unasked showing. The sidebar nudges (invite, star) have their own schedule
 (`lib/nudgePill.ts`) and wait while the tour runs.
 
 Onboarding progress is one account setting, `onboarding.progress`
@@ -543,7 +544,9 @@ suggest again**).
 - Rules (`renderer/onboarding/situationalSuggestions.ts`, per computer): one
   card per signal, at most one new card per launch, none for four hours after
   the last, none during the tour or before onboarding ended on an earlier
-  launch.
+  launch. While the account is less than seven days old, none within 20 hours
+  of anything unasked (`unaskedAccountAgeMs`); an account of unknown age keeps
+  the usual rules.
 - `app/suggestions/SituationalSuggestions.tsx` (in `AppShell`) holds one hook
   per signal; the signals include a low plan limit, `@machine` mentions, a
   secret pasted into a chat, an unconnected tracker link, three working chats
