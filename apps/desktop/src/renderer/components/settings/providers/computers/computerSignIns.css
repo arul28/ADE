@@ -61,6 +61,10 @@ button.ade-onpc-chip:hover { background: var(--kit-hover); color: var(--color-fg
 }
 .ade-onpc-more:hover { background: var(--kit-hover); }
 .ade-onpc-gap-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
   padding: 0;
   border: 0;
   background: transparent;
@@ -79,7 +83,8 @@ button.ade-onpc-chip:hover { background: var(--kit-hover); color: var(--color-fg
 .ade-onpc-cloud { display: inline-grid; place-items: center; flex: none; }
 
 .ade-onpc-caret { flex: none; color: var(--kit-text-3); transition: transform 120ms ease; }
-.ade-onpc-account[data-open] .ade-onpc-caret { transform: rotate(180deg); }
+.ade-onpc-account[data-open] .ade-onpc-caret,
+[aria-expanded="true"] > .ade-onpc-caret { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) {
   .ade-onpc-caret { transition: none; }
 }

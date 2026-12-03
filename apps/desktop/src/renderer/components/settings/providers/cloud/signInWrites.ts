@@ -155,7 +155,7 @@ export async function confirmRemoveSignIn(args: {
   const ok = await confirmDialog({
     title: `Remove the ${what} from ${several ? `your ${BRAND.NAME} account` : from}?`,
     message: several
-      ? `${BRAND.NAME} removes its copies from all ${keys.length} computers. ${BRAND.CLOUD_NAME} stops using it, and each cloud computer drops it. ${keeps}`
+      ? `${BRAND.NAME} removes every copy of it from your account. ${BRAND.CLOUD_NAME} stops using it, and each cloud computer drops it. ${keeps}`
       : `${BRAND.CLOUD_NAME} stops using it, and each cloud computer drops it. ${keeps}`,
     confirmLabel: "Remove",
     destructive: true,

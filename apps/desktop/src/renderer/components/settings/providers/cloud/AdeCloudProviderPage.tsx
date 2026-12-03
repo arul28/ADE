@@ -30,6 +30,7 @@ import { COPILOT_REPO_LINE, accountUnreadable, type AdeCloudTile } from "./adeCl
 import { confirmRemoveSignIn, confirmUseOnCloud, type RunWrite } from "./signInWrites";
 import {
   inUseCard,
+  mainSignInCards,
   previousPick,
   providerPageLine,
   savedKeyRow,
@@ -82,7 +83,9 @@ export function AdeCloudProviderPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [account, held, provider],
   );
-  const cardCount = groups.reduce((sum, group) => sum + group.cards.length, 0);
+  const [showOlder, setShowOlder] = useState(false);
+  const cardCount = groups.reduce((sum, group) => sum + mainSignInCards(group.cards).length, 0);
+  const olderCount = groups.reduce((sum, group) => sum + group.cards.length, 0) - cardCount;
   const keyRow = savedKeyRow(provider, account, saved);
   const line = providerPageLine(tile, account, cloud);
 
@@ -199,7 +202,7 @@ export function AdeCloudProviderPage({
                     <span style={{ fontSize: 12, fontWeight: 600, fontFamily: SANS_FONT, color: COLORS.textSecondary }}>{group.title}</span>
                   ) : null}
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12, alignItems: "stretch" }}>
-                    {group.cards.map((card) => {
+                    {(showOlder ? group.cards : mainSignInCards(group.cards)).map((card) => {
                       const pending = switching.get(card.key);
                       const shown = pending === undefined ? card : { ...card, on: pending, inUse: pending ? card.inUse : false };
                       return (
@@ -217,6 +220,11 @@ export function AdeCloudProviderPage({
                 </div>
               ))
             )}
+            {olderCount > 0 ? (
+              <button type="button" className="kit-btn" data-size="sm" aria-expanded={showOlder} style={{ alignSelf: "flex-start" }} onClick={() => setShowOlder((open) => !open)}>
+                {showOlder ? "Hide older sign-ins" : `${olderCount} older ${olderCount === 1 ? "sign-in" : "sign-ins"}`}
+              </button>
+            ) : null}
             {provider === "copilot" && cardCount > 0 ? <span style={noteStyle}>{COPILOT_REPO_LINE}</span> : null}
             {provider === "pi" ? <span style={noteStyle}>Pi's Claude sign-in stays on each computer.</span> : null}
           </div>

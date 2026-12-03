@@ -12,6 +12,8 @@ import { accountMachineDisplayName } from "../../../../../shared/accountDirector
 import type { AdeAccountMachine } from "../../../../../shared/types/account";
 import type { ProviderLoginStatus } from "../../../../../shared/types/providerLogins";
 import { fetchAccountMachines } from "../../../../lib/account";
+import { ADE_CLOUD_NAME } from "../../../../../shared/adeCloudMachine";
+import { GONE_COMPUTER_NAME, signInOriginName } from "./adeCloudSignInModel";
 import { machineLabelForMachine, useAdeCloudLaneComputers } from "../../../../state/adeCloudLaneIndex";
 
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
@@ -45,13 +47,15 @@ export function useAccountMachineNames(): ReadonlyMap<string, string> {
   }, [computers, machines]);
 }
 
-/** The status with each sign-in's origin named as the account names that machine now. */
+/** The status with each sign-in's origin named as the account names that machine now; one it doesn't list is "another computer". */
 export function withMachineNames(status: ProviderLoginStatus, names: ReadonlyMap<string, string>): ProviderLoginStatus {
   if (names.size === 0) return status;
   let changed = false;
   const signIns = status.signIns.map((signIn) => {
-    const name = signIn.origin.machineKey ? names.get(signIn.origin.machineKey) : undefined;
-    if (!name || name === signIn.origin.label) return signIn;
+    const { origin } = signIn;
+    const name = (origin.machineKey ? names.get(origin.machineKey) : undefined)
+      ?? (origin.thisComputer || signInOriginName(origin) === ADE_CLOUD_NAME ? origin.label : GONE_COMPUTER_NAME);
+    if (name === signIn.origin.label) return signIn;
     changed = true;
     return { ...signIn, origin: { ...signIn.origin, label: name } };
   });

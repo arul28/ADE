@@ -4,7 +4,7 @@
  * accounts list draws it inside a usage card (no title) and as a slim row (a
  * title, and the actions its caller gives it).
  */
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowsClockwise, CaretDown, Plus } from "@phosphor-icons/react";
 import type { ProviderLoginProvider } from "../../../../../shared/types/providerLogins";
 import { AnchoredMenu } from "../../../ui/AnchoredMenu";
@@ -13,7 +13,7 @@ import { CloudMark } from "../../../remoteTargets/cloudBrand";
 import { useSettingsMachines } from "../../machines/settingsMachinesContext";
 import { useProvidersPlace } from "../../SettingsMachineScope";
 import { HintDot } from "../accounts/HintDot";
-import { computerLabel, type AccountPlace, type ProviderAccount, type ProviderAccounts, type SignInComputer } from "./computerSignInsModel";
+import { computerLabel, NAMES_SHOWN, type AccountPlace, type ProviderAccount, type ProviderAccounts, type SignInComputer } from "./computerSignInsModel";
 import "../../machines/machinesPage.css";
 import "./computerSignIns.css";
 
@@ -111,6 +111,11 @@ export function AddAccountButton({ where, style, onAddHere }: { where: AccountsW
   );
 }
 
+/** An account no listed computer has: the copy in the account is all there is. */
+export const SAVED_ONLY = "Saved to your account";
+/** More chips than this read as "+3"; the details list every one. */
+const CHIPS_SHOWN = 4;
+
 export function AccountPlaces({
   provider,
   account,
@@ -139,6 +144,7 @@ export function AccountPlaces({
   const detailsId = useId();
   const openOn = useOpenOnComputer(provider);
   if (!title && !places.length) return null;
+  const chips = places.length > CHIPS_SHOWN ? places.slice(0, CHIPS_SHOWN - 1) : places;
   return (
     <div className="ade-onpc-account" data-row={title ? "true" : undefined} data-open={open || undefined}>
       <div className="ade-onpc-line">
@@ -146,7 +152,7 @@ export function AccountPlaces({
         {badge}
         <span className="ade-onpc-chips">
           {note ? <span className="ade-onpc-note" data-ph-mask="">{note}</span> : null}
-          {places.map(({ computer, how, lastKnown }) => {
+          {chips.map(({ computer, how, lastKnown }) => {
             const label = computerLabel(computer);
             const onOpen = openOn(computer);
             const face = (
@@ -163,6 +169,7 @@ export function AccountPlaces({
               <span key={computer.id} className="ade-onpc-chip" data-dim={lastKnown || undefined} title={how}>{face}</span>
             );
           })}
+          {places.length > chips.length ? <span className="ade-onpc-note">+{places.length - chips.length}</span> : null}
         </span>
         {places.length || lines != null ? (
           <button type="button" className="ade-onpc-more" aria-expanded={open} aria-controls={detailsId} aria-label={`${account}: details`} title="Details" onClick={() => setOpen((value) => !value)}>
@@ -189,27 +196,58 @@ export function AccountPlaces({
   );
 }
 
-/** "Not signed in: Work server · Offline: Old PC (last seen 3 days ago)". Each name opens the provider there. */
+/** "Not signed in: Work server", or "6 computers offline", which opens to their names. Each name opens the provider there. */
 function ComputerGaps({ provider, gaps }: { provider: ProviderLoginProvider; gaps: ProviderAccounts["gaps"] }) {
   const openOn = useOpenOnComputer(provider);
+  const namesId = useId();
+  const [openLabel, setOpenLabel] = useState<string | null>(null);
   if (!gaps.length) return null;
+  const opened = gaps.find((gap) => gap.label === openLabel && gap.computers.length > NAMES_SHOWN) ?? null;
+  const name = (computer: SignInComputer, after = "") => {
+    const onOpen = openOn(computer);
+    const text = `${computerLabel(computer)}${after}`;
+    return onOpen
+      ? <button type="button" className="ade-onpc-gap-link" data-ph-mask="" onClick={onOpen}>{text}</button>
+      : <span data-ph-mask="">{text}</span>;
+  };
   return (
-    <p className="ade-onpc-gaps">
-      {gaps.map((gap) => (
-        <span key={`${gap.label}|${gap.detail ?? ""}`}>
-          {gap.label}:
-          {gap.computers.map((computer, index) => {
-            const onOpen = openOn(computer);
-            const name = `${computerLabel(computer)}${index < gap.computers.length - 1 ? "," : ""}`;
-            return onOpen
-              ? <button key={computer.id} type="button" className="ade-onpc-gap-link" data-ph-mask="" onClick={onOpen}>{name}</button>
-              : <span key={computer.id} data-ph-mask="">{name}</span>;
-          })}
-          {gap.detail ? ` (${gap.detail})` : ""}
-          {gap.note ? <HintDot label={gap.label} text={gap.note} /> : null}
-        </span>
-      ))}
-    </p>
+    <>
+      <div className="ade-onpc-gaps">
+        {gaps.map((gap) => (
+          <span key={gap.label}>
+            {gap.computers.length > NAMES_SHOWN ? (
+              <button
+                type="button"
+                className="ade-onpc-gap-link"
+                aria-expanded={gap === opened}
+                aria-controls={namesId}
+                onClick={() => setOpenLabel(gap === opened ? null : gap.label)}
+              >
+                {gap.computers.length} computers {gap.many}
+                <CaretDown size={10} weight="bold" className="ade-onpc-caret" aria-hidden />
+              </button>
+            ) : (
+              <>
+                {gap.label}:
+                {gap.computers.map(({ computer }, index) => <Fragment key={computer.id}>{name(computer, index < gap.computers.length - 1 ? "," : "")}</Fragment>)}
+              </>
+            )}
+            {gap.note ? <HintDot label={gap.label} text={gap.note} /> : null}
+          </span>
+        ))}
+      </div>
+      {opened ? (
+        <div id={namesId} className="ade-onpc-details">
+          {opened.computers.map(({ computer, detail }) => (
+            <div key={computer.id} className="ade-onpc-detail">
+              <ComputerTile computer={computer} size={20} />
+              <span className="ade-onpc-detail-text">{name(computer)}</span>
+              {detail ? <span>{detail}</span> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -229,8 +267,9 @@ export function AccountRows({ provider, accounts, where, children = null }: {
           key={account.id}
           provider={provider}
           account={account.title}
-          title={account.group ? `${account.title} · ${account.group}` : account.title}
+          title={account.group ? (account.named ? `${account.title} · ${account.group}` : account.group) : account.title}
           places={account.places}
+          note={account.places.length ? null : SAVED_ONLY}
         />
       ))}
       {where?.passes.length ? (

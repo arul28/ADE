@@ -36,6 +36,7 @@ import { ProviderContextPanel } from "./ProviderContextPanel";
 import { providerBrand, providerThemeVars } from "./providerBrand";
 import "./providerPage.css";
 import { providerStatusFor } from "./descriptors";
+import { providerSignedIn } from "./providerConnected";
 import { ProviderAccountsPanel } from "./accounts/ProviderAccountsPanel";
 import { CompactionSettings } from "./CompactionSettings";
 import { ProviderMachineSettingsPanel } from "./ProviderMachineSettingsPanel";
@@ -337,9 +338,9 @@ export function ProviderDetailPage({
   const showWhere = whereProvider != null && place !== "computer" && computerSignIns.available && pageComputerId != null && computers.length > 1;
   const accountsWhere = useMemo(
     () => (whereProvider && showWhere
-      ? providerAccounts({ provider: whereProvider, computers, reads, account: signInAccount, names: signInNames, now: Date.now() })
+      ? providerAccounts({ provider: whereProvider, computers, reads, account: signInAccount, names: signInNames, now: Date.now(), live: providerSignedIn(descriptor.id, ctx.status) })
       : null),
-    [computers, reads, showWhere, signInAccount, signInNames, whereProvider],
+    [computers, ctx.status, descriptor.id, reads, showWhere, signInAccount, signInNames, whereProvider],
   );
   const where: AccountsWhere | null = accountsWhere && pageComputerId && whereProvider
     ? { ...accountsWhere, provider: whereProvider, computers, computerId: pageComputerId, refreshing: askingComputers, refresh: askComputers }
@@ -384,7 +385,7 @@ export function ProviderDetailPage({
   // Not set up here, but on another computer: neither "Not signed in" nor a push to sign in is true of the provider.
   const notHere = status.state === "sign-in" || status.state === "unknown" || status.state === "not-installed";
   const found = everywhere && notHere && where ? providerWhere(where, computers) : null;
-  const signedIn = found ? signedInWhere(found, null, { state: status.state, signedIn: false }) : null;
+  const signedIn = found ? signedInWhere(found, status.state) : null;
   const elsewhere = signedIn && !signedIn.again ? signedIn.elsewhere : [];
   const ownElsewhere = elsewhere.filter((computer) => computer.kind !== "cloud");
   // Its models are on a computer of the person's own; DAEX Cloud's follow its sign-ins.
@@ -472,7 +473,7 @@ export function ProviderDetailPage({
       {multiAccountProvider ? (
         <ProviderAccountsPanel provider={multiAccountProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} onAddOpened={onAddOpened} />
       ) : signInsProvider ? (
-        <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} />
+        <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} signIn={ownSignInCard ? null : signIn} where={where} live={providerSignedIn(descriptor.id, ctx.status)} />
       ) : null}
 
       <div className="ade-pv-provider-body">

@@ -18,6 +18,8 @@
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ArrowClockwise, CaretRight, Key, Password, Plug, UserCircle } from "@phosphor-icons/react";
+import type { AiSettingsStatus } from "../../../../shared/types";
+import { getAiStatusCached, peekAiStatusCached } from "../../../lib/aiDiscoveryCache";
 import type { PasswordItemSummary, PasswordsStatus } from "../../../../shared/types/passwords";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey } from "../../../../shared/accountSettingsScope";
 import { MCP_OFF_SETTING_KEY, MCP_SERVERS_SETTING_KEY, MCP_TRANSPORT_LABEL, normalizeMcpOffList, normalizeMcpRegistry, type McpRegistryServer } from "../../../../shared/mcpRegistry";
@@ -34,6 +36,7 @@ import { machineRouteNeedsUpdate, routedPageFor, type SettingsMachinePage } from
 import { useComputerSignIns } from "../providers/computers/useComputerSignIns";
 import { computerRow, noAnswerGap } from "../providers/computers/computerSignInsModel";
 import { SIGN_IN_PROVIDERS } from "../providers/descriptors";
+import { providerSignedIn } from "../providers/providerConnected";
 import { useSettingsMachines } from "./settingsMachinesContext";
 import "../providers/computers/computerSignIns.css";
 
@@ -125,7 +128,9 @@ function useMcpOn(machine: ProjectMachine | null, tick: number): McpRead {
     ]).then(
       ([serversRow, offRow]) => {
         if (!serversRow.ok) {
-          setRead({ state: "unknown", why: serversRow.message });
+          // Its message can be a raw error.
+          console.warn(`[machines] reading MCP servers failed: ${serversRow.message}`);
+          setRead({ state: "unknown", why: "Didn't answer" });
           return;
         }
         const servers = normalizeMcpRegistry(serversRow.value).filter((server) => server.enabled);
@@ -138,7 +143,7 @@ function useMcpOn(machine: ProjectMachine | null, tick: number): McpRead {
         });
       },
       () => {
-        setRead({ state: "unknown", why: `${BRAND.NAME} couldn't read your MCP servers` });
+        setRead({ state: "unknown", why: "Didn't answer" });
       },
     );
     return () => {
@@ -146,6 +151,31 @@ function useMcpOn(machine: ProjectMachine | null, tick: number): McpRead {
     };
   }, [deviceId, epoch, tick]);
   return answer?.epoch === epoch ? answer.read : { state: "loading" };
+}
+
+/** What the AI tools say of themselves on This computer, as Settings › Providers counts it; null on another machine's page. */
+function useAiStatusHere(scope: SettingsMachinePage, tick: number): AiSettingsStatus | null {
+  const pin = scope.isThisMachine ? routedPageFor(scope)?.pin ?? null : null;
+  const pinKey = pin?.key ?? null;
+  const enabled = scope.isThisMachine && typeof window.ade?.ai?.getStatus === "function";
+  const [status, setStatus] = useState<AiSettingsStatus | null>(() => (enabled ? peekAiStatusCached(null, pin) : null));
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let cancelled = false;
+    void getAiStatusCached({ projectRoot: null, pin, revalidate: tick > 0 }).then(
+      (next) => {
+        if (!cancelled) setStatus(next);
+      },
+      // The sign-ins read still says what it knows.
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+    // The pin's key, never the object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, pinKey, tick]);
+  return status;
 }
 
 type Tile = {
@@ -201,6 +231,7 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
   const [openId, setOpenId] = useState<Tile["id"] | null>(null);
   const listId = useId();
   const signIns = useComputerSignIns({ accounts: true, onlyMachineId: scope.machineId });
+  const aiStatus = useAiStatusHere(scope, tick);
   const passwords = usePasswordsOn(scope, tick);
   const mcp = useMcpOn(machine, tick);
   const computer = signIns.computers.find((entry) => entry.id === scope.machineId) ?? null;
@@ -210,11 +241,11 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
     if (!computer) return [];
     const now = Date.now();
     return SIGN_IN_PROVIDERS
-      .map((provider) => ({ provider, row: computerRow(provider, computer, read, signIns.account, signIns.names, now) }))
+      .map((provider) => ({ provider, row: computerRow(provider, computer, read, signIns.account, signIns.names, now, providerSignedIn(provider, aiStatus)) }))
       // What it has: a sign-in it uses, or one the account kept from it while it can't be asked.
       .filter(({ row }) => row.held.length > 0);
-  }, [computer, read, signIns.account, signIns.names]);
-  const aiKnown = read.state === "ok";
+  }, [aiStatus, computer, read, signIns.account, signIns.names]);
+  const aiKnown = read.state === "ok" || (aiStatus != null && read.state !== "loading");
   // Why nothing is known (offline, unreachable, no answer): the same words for every provider.
   const unknown = computer && read.state !== "ok" ? noAnswerGap(computer, read, Date.now()) : null;
   const unknownWords = unknown ? [unknown.label, unknown.detail].filter(Boolean).join(", ") : "Not known";

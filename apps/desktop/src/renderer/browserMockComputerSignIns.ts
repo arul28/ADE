@@ -11,8 +11,10 @@
  *
  * The computers: This computer (Mac Studio), MacBook (online), Work server
  * (online, Windows, its own work account for Codex, Cursor and Claude, and its
- * own GitHub CLI login) and Old PC (offline for 3 days, with an OpenCode
- * sign-in it saved to the account). They replace the preview's other machines.
+ * own GitHub CLI login), Old PC (offline for 3 days, with an OpenCode sign-in
+ * it saved to the account) and three more that are offline. They replace the
+ * preview's other machines. The account also keeps sign-ins of computers that
+ * are gone: a deleted DAEX Cloud one and a PC, known only by their host names.
  * Claude, Codex, Copilot, Cursor, Pi, Grok and Antigravity are signed in here,
  * with a few sample models.
  */
@@ -46,9 +48,18 @@ const COMPUTERS: readonly MockComputer[] = [
   { id: "mock-macbook", name: "MacBook", machineKey: "mk_macbook", deviceId: "dev_macbook", arch: "darwin-arm64", platform: "darwin", online: true, lastSeenAt: Date.now() - 60_000 },
   { id: "mock-work-server", name: "Work server", machineKey: "mk_work_server", deviceId: "dev_work_server", arch: "win32-x64", platform: "win32", online: true, lastSeenAt: Date.now() - 30_000 },
   { id: "mock-old-pc", name: "Old PC", machineKey: "mk_old_pc", deviceId: "dev_old_pc", arch: "win32-x64", platform: "win32", online: false, lastSeenAt: Date.now() - 3 * DAY },
+  { id: "mock-studio-mac", name: "Studio iMac", machineKey: "mk_studio_mac", deviceId: "dev_studio_mac", arch: "darwin-arm64", platform: "darwin", online: false, lastSeenAt: Date.now() - 60_000 },
+  { id: "mock-gaming-pc", name: "Gaming PC", machineKey: "mk_gaming_pc", deviceId: "dev_gaming_pc", arch: "win32-x64", platform: "win32", online: false, lastSeenAt: Date.now() - DAY },
+  { id: "mock-build-box", name: "Build box", machineKey: "mk_build_box", deviceId: "dev_build_box", arch: "linux-x64", platform: "linux", online: false, lastSeenAt: Date.now() - 40 * DAY },
 ];
 
 const OTHERS = ONE ? [] : COMPUTERS;
+
+/** Not in the account's list any more; only the host name they saved under is left. */
+const GONE = [
+  { name: "k3f9x2mzq7", machineKey: "mk_gone_cloud", platform: "linux" },
+  { name: "DESKTOP-7QK2L4P", machineKey: "mk_gone_pc", platform: "win32" },
+];
 
 const THIS_KEY = "mk_studio";
 
@@ -57,7 +68,7 @@ const ORIGIN_KEYS: Record<string, string> = { "Mac Studio": THIS_KEY, MacBook: "
 
 function extraSignIns(): ProviderLoginSignIn[] {
   const now = Date.now();
-  const origin = (computer: MockComputer) => ({ label: computer.name, machineKey: computer.machineKey, platform: computer.platform, thisComputer: false });
+  const origin = (computer: Pick<MockComputer, "name" | "machineKey" | "platform">) => ({ label: computer.name, machineKey: computer.machineKey, platform: computer.platform, thisComputer: false });
   const work = COMPUTERS[1]!;
   const old = COMPUTERS[2]!;
   const base = { class: "renewing" as const, capturedAt: iso(now - 9 * DAY), renewedAt: null, renewedBy: null, expiresAt: null, onForCloud: true, inUseOnCloud: false };
@@ -65,6 +76,13 @@ function extraSignIns(): ProviderLoginSignIn[] {
     { ...base, key: "codex/work-server.default", provider: "codex", slot: "default", origin: origin(work), account: { email: "work@company.example", id: "ws-team" } },
     { ...base, key: "cursor/work-server.default", provider: "cursor", slot: "default", class: "fixed", origin: origin(work), account: { email: "work@company.example", id: null } },
     { ...base, key: "opencode/old-pc.default", provider: "opencode", slot: "default", origin: origin(old), account: { email: "ada@example.com", id: null } },
+    // Gone computers: the same account as here, one no listed computer has, and some that name nobody.
+    ...GONE.flatMap((gone) => [
+      { ...base, key: `codex/${gone.machineKey}.default`, provider: "codex" as const, slot: "default", origin: origin(gone), account: { email: "dev@example.com", id: null } },
+      { ...base, key: `grok/${gone.machineKey}.default`, provider: "grok" as const, slot: "default", origin: origin(gone), account: { email: "old@example.com", id: null } },
+      { ...base, key: `qwen/${gone.machineKey}.default`, provider: "qwen" as const, slot: "default", origin: origin(gone), account: null },
+      { ...base, key: `droid/${gone.machineKey}.default`, provider: "droid" as const, slot: "default", origin: origin(gone), account: null },
+    ]),
   ];
 }
 

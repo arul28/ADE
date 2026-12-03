@@ -272,10 +272,11 @@ export function useComputerSignIns({
     return null;
   }, [reads, thisTarget]);
 
-  // Each computer by the name this page gives it; the rest as the account names them now.
-  // On another machine's own page "this computer" would read as that machine.
+  // Each computer by the name this page gives it. On one machine's own page the
+  // rest keep the account's names ("this computer" would read as that machine);
+  // on every computer's, one that isn't listed has no name.
   const names = useMemo(() => {
-    const byKey = new Map(accountNames);
+    const byKey = new Map(onlyMachineId ? accountNames : []);
     for (const target of targets) if (target.computer.machineKey) byKey.set(target.computer.machineKey, onlyMachineId ? target.computer.name : computerLabel(target.computer));
     return originNames(byKey);
   }, [accountNames, onlyMachineId, targets]);

@@ -17,17 +17,17 @@ import { ADE_CLOUD_PLACE_ID, useSettingsMachineScope } from "../SettingsMachineS
 import { ComputerTile } from "./computers/AccountPlaces";
 import {
   computerLabel,
+  NAMES_SHOWN,
   providerAccounts,
   providerWhere,
   signedInWhere,
   type ProviderWhere,
-  type SignInComputer,
 } from "./computers/computerSignInsModel";
 import { useComputerSignIns } from "./computers/useComputerSignIns";
 import { providerStatusFor } from "./descriptors";
+import { providerSignedIn } from "./providerConnected";
 import { providerBrand } from "./providerBrand";
 import { providerSignIn } from "./providerSignInCommands";
-import { SIGNED_IN_LABEL } from "./providerSignInView";
 import { ProviderTileView, providerListMark } from "./ProviderTileView";
 import { normalizeProviderVersion } from "./providerUi";
 import { signInMachineWords } from "./signInSheetParts";
@@ -186,7 +186,6 @@ type CardView = {
 };
 
 type Everywhere = {
-  thisComputer: SignInComputer | null;
   where: ReadonlyMap<string, ProviderWhere>;
   /** Computers that gave no answer, so "Not set up" can't speak for them. */
   unasked: string[];
@@ -196,7 +195,7 @@ function cardView(descriptor: ProviderDescriptor, ctx: ProvidersViewContext, eve
   const status = providerStatusFor(descriptor, ctx);
   const where = everywhere?.where.get(descriptor.id) ?? null;
   if (!everywhere || !where || status.state === "checking") return { status, where: null };
-  const { computers, elsewhere, again } = signedInWhere(where, everywhere.thisComputer, { state: status.state, signedIn: status.label === SIGNED_IN_LABEL });
+  const { computers, elsewhere, again } = signedInWhere(where, status.state);
   const shown = { ...where, computers };
   if (status.state === "connected" || status.state === "attention") return { status, where: shown };
   // Its sign-in here stopped working: a real problem, beside where it still works.
@@ -218,24 +217,23 @@ function cardView(descriptor: ProviderDescriptor, ctx: ProvidersViewContext, eve
 
 /** The list for every computer: one read per reachable computer when it opens. */
 export function EverywhereGrid(props: Omit<Parameters<typeof ProviderGrid>[0], "everywhere">) {
-  const { descriptors } = props;
+  const { descriptors, ctx } = props;
   const { available, computers, reads, account, names } = useComputerSignIns({ accounts: true });
   const everywhere = useMemo((): Everywhere | null => {
     if (!available) return null;
     const now = Date.now();
     const where = new Map<string, ProviderWhere>();
     for (const { id } of descriptors) {
-      if (isProviderLoginProvider(id)) where.set(id, providerWhere(providerAccounts({ provider: id, computers, reads, account, names, now }), computers));
+      if (isProviderLoginProvider(id)) where.set(id, providerWhere(providerAccounts({ provider: id, computers, reads, account, names, now, live: providerSignedIn(id, ctx.status) }), computers));
     }
     return {
-      thisComputer: computers.find((computer) => computer.kind === "this") ?? null,
       where,
       unasked: computers.flatMap((computer) => {
         const state = reads.get(computer.id)?.state;
         return state === "offline" || state === "unreachable" || state === "failed" ? [computerLabel(computer)] : [];
       }),
     };
-  }, [account, available, computers, descriptors, names, reads]);
+  }, [account, available, computers, ctx.status, descriptors, names, reads]);
   return <ProviderGrid {...props} everywhere={everywhere} />;
 }
 
@@ -298,7 +296,7 @@ export function ProviderGrid({
             {unset.slice(0, 10).map((row) => <span key={row.descriptor.id}>{providerListMark(row.descriptor, 18)}</span>)}
           </span>
         )}
-        {everywhere?.unasked.length ? <span className="ade-pvl-divider-note" data-ph-mask="">Not checked: {everywhere.unasked.join(", ")}</span> : null}
+        {everywhere?.unasked.length ? <span className="ade-pvl-divider-note" data-ph-mask="">Not checked: {everywhere.unasked.length > NAMES_SHOWN ? `${everywhere.unasked.length} computers` : everywhere.unasked.join(", ")}</span> : null}
         <CaretDown size={11} weight="bold" className="ade-pvl-divider-caret" style={{ transform: open ? "rotate(180deg)" : undefined }} aria-hidden />
       </button>,
     );

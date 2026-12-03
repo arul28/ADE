@@ -362,9 +362,11 @@ export function ProviderAccountsPanel({
   const carded = new Set(whereOf.values());
   const elsewhere = !where || (loading && instances.length === 0)
     ? []
-    : where.accounts.filter((account) => !carded.has(account) && account.places.some((entry) => entry.computer.id !== where.computerId));
-  // A saved key is no account with usage: it stays a slim row.
-  const elsewhereCards = elsewhere.filter((account) => account.kind === "account");
+    : where.accounts.filter((account) => !carded.has(account)
+      && (!account.named || !account.places.length || account.places.some((entry) => entry.computer.id !== where.computerId)));
+  // A card shows an account's usage; a saved key, a copy in the account alone and a sign-in that names nobody are slim rows.
+  const elsewhereCards = elsewhere.filter((account) => account.kind === "account" && account.named && account.places.length > 0);
+  const elsewhereRows = elsewhere.filter((account) => !elsewhereCards.includes(account));
   const columns = balancedColumns(instances.length + elsewhereCards.length, gridWidth);
   const titles = where?.accounts.map((account) => account.title) ?? [];
   /** Usage is kept per email, so two accounts with one email have none to show apart. */
@@ -527,7 +529,7 @@ export function ProviderAccountsPanel({
           ))}
         </div>
 
-        {where ? <AccountRows provider={provider} accounts={elsewhere.filter((account) => account.kind !== "account")} where={where} /> : null}
+        {where ? <AccountRows provider={provider} accounts={elsewhereRows} where={where} /> : null}
       </ProviderPanel>
 
       {/* Outside the panel: a folded panel must still open its own sheet. */}

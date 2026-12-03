@@ -39,8 +39,8 @@ import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useAccountMachineNames, withMachineNames } from "./useAccountMachineNames";
 import { BRAND } from "../../../../../shared/brand";
 import { formatPiProviderLabel } from "../../../../../shared/modelRegistry";
-import { AccountPlaces, AccountRows, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
-import { accountTitle, computerRow, originNames, type SignInComputer } from "../computers/computerSignInsModel";
+import { AccountPlaces, AccountRows, AskComputersButton, SAVED_ONLY, type AccountsWhere } from "../computers/AccountPlaces";
+import { accountTitle, computerRow, countedAccounts, originNames, type LiveSignIn, type SignInComputer } from "../computers/computerSignInsModel";
 import { CardOverflowMenu } from "./accountCardParts";
 import { NoticeBadge } from "../../../ui/notice/NoticeParts";
 
@@ -51,6 +51,7 @@ export function ProviderSignInsPanel({
   providerLabel,
   signIn = null,
   where = null,
+  live,
 }: {
   provider: ProviderLoginProvider;
   providerLabel: string;
@@ -58,6 +59,8 @@ export function ProviderSignInsPanel({
   signIn?: React.ReactNode;
   /** The computers each account is on. */
   where?: AccountsWhere | null;
+  /** The provider's own answer on the page's computer. */
+  live: LiveSignIn | null;
 }) {
   const { machineId, pin, isThisMachine, machineName } = useSettingsMachineScope();
   const oneComputer = useProvidersPlace() === "computer";
@@ -96,10 +99,11 @@ export function ProviderSignInsPanel({
   );
   const now = Date.now();
   const groups = useMemo(
-    () => signInCardGroups(provider, account, held, now),
+    // A cloud computer's page picks which sign-in it uses, so each one is its own there.
+    () => signInCardGroups(provider, account, held, now, { oneUnnamed: status?.thisComputer.cloudComputer !== true }),
     // `now` changes every render; the cards only need it when a read lands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [account, held, provider],
+    [account, held, provider, status],
   );
 
   const row = status?.providers.find((entry) => entry.provider === provider) ?? null;
@@ -111,7 +115,7 @@ export function ProviderSignInsPanel({
   // One computer's own page: what that computer itself is signed in with, from its own read.
   const computer: SignInComputer = { id: machineId, name: machineName, kind: isThisMachine ? "this" : "own", online: true, lastSeenAt: null, machineKey: null, platform: "unknown" };
   const hereNow = oneComputer && status
-    ? computerRow(provider, computer, { state: "ok", status, instances: null }, status, originNames(machineNames), now).held
+    ? computerRow(provider, computer, { state: "ok", status, instances: null }, status, originNames(machineNames), now, live).held
     : [];
   const heldAs = (card: SignInCardModel) => hereNow.find((entry) => entry.keys.some((key) => card.keys.includes(key)));
   const cards = (carried ? groups.flatMap((group) => group.cards) : [])
@@ -128,7 +132,7 @@ export function ProviderSignInsPanel({
   const accountOf = (card: SignInCardModel) => where?.accounts.find((entry) => entry.keys.some((key) => card.keys.includes(key)));
   const matched = new Set(cards.map(accountOf));
   const elsewhere = where?.accounts.filter((account) => !matched.has(account)) ?? [];
-  const accountCount = cards.length + uncopied.length + elsewhere.filter((account) => account.kind !== "key").length;
+  const accountCount = where ? countedAccounts(where.accounts).length : cards.length + uncopied.length;
   // Nothing to show: no sign-in to offer, no account anywhere, no keyring to allow, no GitHub CLI login.
   if (!signIn && !where && !cards.length && !uncopied.length && !keychain && !ghCli && !ghCliCloudLine && !unreadableKey) return null;
 
@@ -194,19 +198,21 @@ export function ProviderSignInsPanel({
         ) : null}
         <AccountRows provider={provider} accounts={elsewhere} where={where}>
           {cards.length || uncopied.length ? [...uncopied.map((entry) => (
-            <AccountPlaces key={entry.id} provider={provider} account={accountTitle(entry, computer)} title={accountTitle(entry, computer)} places={[]} note={entry.how} lines={entry.note} />
+            <AccountPlaces key={entry.id} provider={provider} account={accountTitle(entry)} title={accountTitle(entry)} places={[]} note={entry.how} lines={entry.note} />
           )), ...cards.map((card) => {
             const places = accountOf(card)?.places ?? [];
+            const group = provider === "pi" ? formatPiProviderLabel(card.slot) : null;
+            const title = card.named ? [card.title, group].filter(Boolean).join(" · ") : group ?? (card.expiredLine ? "Sign-in" : "Signed in");
             // Pi holds one sign-in per model provider, and its local state names only one of them.
             const here = oneComputer || inUseHere(card) || places.some((place) => place.computer.id === where?.computerId);
             return (
               <AccountPlaces
                 key={card.key}
                 provider={provider}
-                account={card.title}
-                title={provider === "pi" ? `${card.title} · ${formatPiProviderLabel(card.slot)}` : card.title}
+                account={title}
+                title={title}
                 places={places}
-                note={heldAs(card)?.how}
+                note={heldAs(card)?.how ?? (where && !places.length ? SAVED_ONLY : null)}
                 badge={(
                   <>
                     {here && !where && !oneComputer && cards.length > 1 ? <NoticeBadge tone="accent">In use here</NoticeBadge> : null}
@@ -252,7 +258,8 @@ export function ProviderSignInsPanel({
                 )}
                 lines={(
                   <>
-                    <span>{card.sourceLine}</span>
+                    {/* The computers above say it. */}
+                    {places.length ? null : <span>{card.sourceLine}</span>}
                     {card.renewedLine ? <span>{card.renewedLine}</span> : null}
                     {card.renewsNowLine ? <span>{card.renewsNowLine}</span> : null}
                     {card.expiredLine ? <span style={{ color: COLORS.warning }}>{card.expiredLine}.</span> : null}

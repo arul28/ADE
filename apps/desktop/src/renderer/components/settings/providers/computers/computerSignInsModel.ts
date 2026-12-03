@@ -12,6 +12,11 @@
  * the sign-ins it saved to the account, marked last known. Never a guess shown
  * as fact, and "offline" is never worded as "not signed in".
  *
+ * A computer that isn't listed (deleted, or not the person's any more) is never
+ * named: its sign-ins are "saved to your account", and add nothing to a count
+ * when no listed computer has them. Sign-ins that name nobody are one row, not
+ * an account each.
+ *
  * Pure: no reads, no React.
  */
 import { isProviderInstanceProvider, type ProviderInstance } from "../../../../../shared/types/providerInstances";
@@ -26,7 +31,7 @@ import { cloudChoiceKey } from "../../../../../shared/providerLoginsCloudSetting
 import { formatPiProviderLabel } from "../../../../../shared/modelRegistry";
 import { BRAND } from "../../../../../shared/brand";
 import { agoText } from "../cloud/adeCloudTime";
-import { signInOriginName } from "../cloud/adeCloudSignInModel";
+import { GONE_COMPUTER_NAME, signInOriginName } from "../cloud/adeCloudSignInModel";
 import type { ProviderStatusView } from "../types";
 
 export type SignInComputer = {
@@ -79,9 +84,11 @@ export type HeldAccount = {
  *  - `none`: it answered, and has none.
  *  - `unsure`: it answered, and can't say.
  *  - `unasked`: it gave no answer (offline, unreachable, an error).
+ *  - `ended`: it has one, and it stopped working.
  *  - `checking`: its answer is on the way.
+ * `many` is the label after a count: "6 computers offline".
  */
-export type ComputerGap = { kind: "none" | "unsure" | "unasked" | "checking"; label: string; detail: string | null; note: string | null };
+export type ComputerGap = { kind: "none" | "unsure" | "unasked" | "ended" | "checking"; label: string; many: string; detail: string | null; note: string | null };
 
 export type ComputerRow = {
   computer: SignInComputer;
@@ -97,8 +104,11 @@ export type ProviderAccount = {
   id: string;
   kind: AccountKind;
   title: string;
+  /** False when no sign-in of it names an account. */
+  named: boolean;
   group: string | null;
   keys: string[];
+  /** Empty: only a copy in the account has it. */
   places: AccountPlace[];
 };
 
@@ -109,8 +119,12 @@ export type ProviderAccounts = {
   passes: ClaudePassLine[];
   /** Where the Claude passes are in use (DAEX Cloud, or nowhere). */
   passPlaces: AccountPlace[];
-  gaps: Array<ComputerGap & { computers: SignInComputer[] }>;
+  /** One per label, with each computer's own detail. */
+  gaps: Array<Omit<ComputerGap, "detail"> & { computers: Array<{ computer: SignInComputer; detail: string | null }> }>;
 };
+
+/** What the provider itself reports on a computer (`providerSignedIn`); never set when it can't tell. */
+export type LiveSignIn = { signedIn: boolean; account: string | null };
 
 type Names = (signIn: ProviderLoginSignIn) => string;
 
@@ -133,6 +147,9 @@ export function computerLabel(computer: SignInComputer): string {
   return computer.kind === "this" ? "This computer" : computer.name;
 }
 
+/** More names than this read as a count. */
+export const NAMES_SHOWN = 2;
+
 /** A computer's name inside a sentence: "from this computer", not "from This computer". */
 function inSentence(name: string): string {
   return name === "This computer" ? "this computer" : name;
@@ -154,10 +171,14 @@ function signInName(signIn: Pick<ProviderLoginSignIn, "provider" | "slot" | "acc
   return id && signIn.provider !== "codex" ? id : null;
 }
 
-/** One account per place, else this copy alone. */
+/** The same account has one id on every computer, and so do the sign-ins that name nobody. */
+function accountIdIn(provider: ProviderLoginProvider, slot: string, account: Parameters<typeof accountIdentityOf>[1]): string {
+  const identity = accountIdentityOf(provider, account) ?? "unnamed";
+  return isProviderInstanceProvider(provider) ? identity : `${cloudChoiceKey(provider, slot)}|${identity}`;
+}
+
 function signInId(signIn: ProviderLoginSignIn): string {
-  const identity = accountIdentityOf(signIn.provider, signIn.account) ?? `key:${signIn.key}`;
-  return isProviderInstanceProvider(signIn.provider) ? identity : `${cloudChoiceKey(signIn.provider, signIn.slot)}|${identity}`;
+  return accountIdIn(signIn.provider, signIn.slot, signIn.account);
 }
 
 function signInsOf(status: ProviderLoginStatus | null, provider: ProviderLoginProvider): ProviderLoginSignIn[] {
@@ -180,14 +201,14 @@ function heldSignIn(signIn: ProviderLoginSignIn, how: string | null, note: strin
   };
 }
 
-function instanceAccountId(instance: ProviderInstance, computerId: string): string {
+function instanceAccountId(instance: ProviderInstance): string {
   const { email = null, id = null } = instance.account ?? {};
-  return accountIdentityOf(instance.provider, { email, id }) ?? `instance:${computerId}:${instance.id}`;
+  return accountIdIn(instance.provider, "", { email, id });
 }
 
 /** The account an entry of the Accounts panel is; undefined when it is none of these. */
 export function accountOfInstance(accounts: readonly ProviderAccount[], instance: ProviderInstance, computerId: string): ProviderAccount | undefined {
-  const id = instanceAccountId(instance, computerId);
+  const id = instanceAccountId(instance);
   return accounts.find((account) => account.id === id)
     ?? accounts.find((account) => sameAccountId(account.id, id) && account.places.some((place) => place.computer.id === computerId));
 }
@@ -196,8 +217,8 @@ export function accountOfInstance(accounts: readonly ProviderAccount[], instance
 
 const SAVED_KEY: HeldAccount = { id: "saved-key", kind: "key", name: "Saved API key", group: null, keys: [], ...cameBy("From your account"), note: null };
 
-function gap(kind: ComputerGap["kind"], label: string, detail: string | null = null, note: string | null = null): ComputerGap {
-  return { kind, label, detail, note };
+function gap(kind: ComputerGap["kind"], label: string, detail: string | null = null, note: string | null = null, many = label.charAt(0).toLowerCase() + label.slice(1)): ComputerGap {
+  return { kind, label, many, detail, note };
 }
 
 /** Why nothing newer is known about a computer, the same for every provider. */
@@ -241,7 +262,7 @@ function cloudRow(provider: ProviderLoginProvider, computer: SignInComputer, acc
     .map((signIn) => heldSignIn(signIn, `Copied from ${inSentence(names(signIn))}`));
   if (savedKey) held.push(SAVED_KEY);
   if (held.length) return row(held, null);
-  return row([], provider === "muse" ? gap("unsure", "Signs in separately") : gap("none", "Not signed in"));
+  return row([], provider === "muse" ? gap("unsure", "Signs in separately", null, null, "with their own sign-in") : gap("none", "Not signed in"));
 }
 
 /** Claude and Codex: that computer's accounts, and how its own login got there. */
@@ -254,7 +275,7 @@ function instanceRow(
   const held = new Map<string, HeldAccount>();
   for (const instance of instances) {
     if (instance.provider !== provider || !(instance.signedIn || instance.loginBroken === true)) continue;
-    const read = instanceAccountId(instance, computer.id);
+    const read = instanceAccountId(instance);
     const own = base != null && sameAccountId(base.id, read) ? base : null;
     // The longer of the two names the workspace too.
     const id = own && own.id.length > read.length ? own.id : read;
@@ -288,7 +309,7 @@ function askedRow(
     ? status.signIns.find((signIn) => signIn.key === key) ?? account?.signIns.find((signIn) => signIn.key === key) ?? null
     : null;
   const unnamed = (how: string | null, note: string | null): HeldAccount => ({
-    id: `computer:${computer.id}`, kind: "account", name: null, group: null, keys: key ? [key] : [], ...cameBy(how), note,
+    id: accountIdIn(provider, "", null), kind: "account", name: null, group: null, keys: key ? [key] : [], ...cameBy(how), note,
   });
   // What DAEX can see of Copilot is the GitHub CLI login; `copilot login` is not read.
   if (provider === "copilot" && !OWN_STATES.has(state)) {
@@ -296,7 +317,7 @@ function askedRow(
     if (gh?.present) {
       const user = gh.user?.trim() || null;
       return row([{
-        id: user ? `copilot|id:${user}` : `computer:${computer.id}`,
+        id: accountIdIn(provider, "", { email: null, id: user }),
         kind: "github",
         name: user,
         group: null,
@@ -306,7 +327,7 @@ function askedRow(
       }], null);
     }
     return row([], gh
-      ? gap("none", "No GitHub CLI login", null, `${BRAND.NAME} can't see a sign-in made with the copilot login command.`)
+      ? gap("none", "No GitHub CLI login", null, `${BRAND.NAME} can't see a sign-in made with the copilot login command.`, "without a GitHub CLI login")
       : gap("unsure", "Not checked"));
   }
   if (OWN_STATES.has(state)) {
@@ -333,11 +354,49 @@ function askedRow(
   }
   if (state === "not_signed_in") return row([], gap("none", "Not signed in"));
   if (state === "settling") return row([], gap("checking", "Checking"));
-  if (entry.carry !== "carried") return row([], gap("unsure", "Signs in separately", null, entry.message));
+  if (entry.carry !== "carried") return row([], gap("unsure", "Signs in separately", null, entry.message, "with their own sign-in"));
   return row([], gap("unsure", "Not checked", null, status.thisComputer.message));
 }
 
+/** What the provider itself says on that computer (`live`) counts over "not checked" and "not signed in". */
+function withLive(row: ComputerRow, provider: ProviderLoginProvider, live: LiveSignIn | null): ComputerRow {
+  if (!live) return row;
+  if (!live.signedIn) {
+    if (row.gap?.kind === "unsure") return { ...row, gap: gap("none", "Not signed in", null, row.gap.note) };
+    // Claude's and Codex's accounts each say it themselves.
+    return isProviderInstanceProvider(provider) || !row.held.length ? row
+      : { ...row, held: [], gap: gap("ended", "Needs a new sign-in", null, null, "with an old sign-in"), lastKnown: false };
+  }
+  const named = live.account && provider !== "pi"
+    ? { id: accountIdIn(provider, "", { email: live.account, id: null }), name: live.account }
+    : null;
+  const unnamed = { id: accountIdIn(provider, "", null), name: null };
+  const held = row.held.length
+    ? row.held.map((entry) => ({
+        ...entry,
+        // A sign-in the account has no copy of, and can't name.
+        ...(named && !entry.name && entry.kind === "account" && !entry.keys.length ? named : null),
+        ...(row.lastKnown ? cameBy(null) : null),
+      }))
+    : [{ ...(named ?? unnamed), kind: "account" as const, group: null, keys: [], ...cameBy(null), note: null }];
+  return { ...row, held, gap: null, lastKnown: false };
+}
+
+/** What one computer has. `live`: what the provider itself says there. */
 export function computerRow(
+  provider: ProviderLoginProvider,
+  computer: SignInComputer,
+  read: ComputerRead,
+  account: ProviderLoginStatus | null,
+  names: Names,
+  now: number,
+  live: LiveSignIn | null = null,
+): ComputerRow {
+  const row = readRow(provider, computer, read, account, names, now);
+  return read.state === "loading" ? row : withLive(row, provider, live);
+}
+
+function readRow(
   provider: ProviderLoginProvider,
   computer: SignInComputer,
   read: ComputerRead,
@@ -359,9 +418,9 @@ function activePasses(account: ProviderLoginStatus) {
   return (account.claudePasses ?? []).flatMap((pass) => (!pass.unreadable && pass.on && pass.state !== "ended" ? [pass] : []));
 }
 
-export function accountTitle(held: HeldAccount, computer: SignInComputer): string {
+export function accountTitle(held: Pick<HeldAccount, "kind" | "name">): string {
   if (held.kind === "github") return held.name ? `GitHub CLI login (${held.name})` : "GitHub CLI login";
-  return held.name ?? `Sign-in on ${inSentence(computerLabel(computer))}`;
+  return held.name ?? "Signed in";
 }
 
 /** Each account once, with the computers it is on. */
@@ -372,6 +431,7 @@ export function providerAccounts({
   account,
   names,
   now,
+  live,
 }: {
   provider: ProviderLoginProvider;
   computers: readonly SignInComputer[];
@@ -379,9 +439,11 @@ export function providerAccounts({
   account: ProviderLoginStatus | null;
   names: Names;
   now: number;
+  /** The provider's own answer on this computer. */
+  live: LiveSignIn | null;
 }): ProviderAccounts {
   const rows = computers.map((computer) =>
-    computerRow(provider, computer, reads.get(computer.id) ?? { state: "loading" }, account, names, now));
+    computerRow(provider, computer, reads.get(computer.id) ?? { state: "loading" }, account, names, now, computer.kind === "this" ? live : null));
   const ids = new Set([...rows.flatMap((row) => row.held.map((held) => held.id)), ...signInsOf(account, provider).map(signInId)]);
   // An email with no workspace is the one account of that email; with several, it is its own row.
   const accountId = (id: string): string => {
@@ -389,42 +451,31 @@ export function providerAccounts({
     return longer.length === 1 ? longer[0]! : id;
   };
   const accounts = new Map<string, ProviderAccount>();
-  const add = (held: HeldAccount, place: AccountPlace) => {
+  const add = (held: HeldAccount, place: AccountPlace | null) => {
     const id = accountId(held.id);
     const known = accounts.get(id);
     if (!known) {
-      accounts.set(id, { id, kind: held.kind, title: accountTitle(held, place.computer), group: held.group, keys: [...held.keys], places: [place] });
+      accounts.set(id, { id, kind: held.kind, title: accountTitle(held), named: held.name != null, group: held.group, keys: [...held.keys], places: place ? [place] : [] });
       return;
     }
     known.keys.push(...held.keys.filter((key) => !known.keys.includes(key)));
-    if (!known.places.some((entry) => entry.computer.id === place.computer.id)) known.places.push(place);
+    if (place && !known.places.some((entry) => entry.computer.id === place.computer.id)) known.places.push(place);
   };
   for (const row of rows) {
     // Seen from another computer, "here" would be the one in front of the person.
     const how = (held: HeldAccount) => (held.own && row.computer.kind !== "this" ? "Signed in there" : held.how);
     for (const held of row.held) add(held, { computer: row.computer, how: how(held), note: held.note, lastKnown: row.lastKnown });
   }
-  // A computer this window doesn't list still has the sign-in it saved to the account.
-  const listed = new Set(computers.map((computer) => computer.machineKey).filter(Boolean));
-  for (const signIn of signInsOf(account, provider)) {
-    if (signIn.origin.thisComputer || (signIn.origin.machineKey && listed.has(signIn.origin.machineKey))) continue;
-    const name = names(signIn);
-    if (computers.some((computer) => computer.name === name)) continue;
-    add(heldSignIn(signIn, "Signed in there when last seen"), {
-      computer: { id: `origin:${signIn.origin.machineKey ?? name}`, name, kind: "own", online: false, lastSeenAt: null, machineKey: signIn.origin.machineKey ?? null, platform: "unknown" },
-      how: "Signed in there when last seen",
-      note: null,
-      lastKnown: true,
-    });
-  }
+  // Every copy in the account, from a listed computer or not, is one of these accounts.
+  for (const signIn of signInsOf(account, provider)) add(heldSignIn(signIn, null), null);
 
-  const gaps = new Map<string, ComputerGap & { computers: SignInComputer[] }>();
-  for (const row of rows) {
-    if (!row.gap) continue;
-    const id = `${row.gap.label}|${row.gap.detail ?? ""}`;
-    const same = gaps.get(id);
-    if (same) same.computers.push(row.computer);
-    else gaps.set(id, { ...row.gap, computers: [row.computer] });
+  const gaps = new Map<string, ProviderAccounts["gaps"][number]>();
+  for (const { computer, gap: why } of rows) {
+    if (!why) continue;
+    const { detail, ...rest } = why;
+    const same = gaps.get(why.label);
+    if (same) same.computers.push({ computer, detail });
+    else gaps.set(why.label, { ...rest, computers: [{ computer, detail }] });
   }
 
   const passes = provider === "claude" && account
@@ -453,30 +504,36 @@ export type ProviderWhere = {
   checking: boolean;
   /** A computer answered, and can't say whether this provider is signed in there. */
   unsure: boolean;
+  /** The sign-in on this computer stopped working. */
+  ended: boolean;
 };
+
+/**
+ * The accounts a count stands for, on every page: one a listed computer has.
+ * A sign-in that names nobody counts only when no account is named beside it:
+ * it may be one of those.
+ */
+export function countedAccounts(accounts: readonly ProviderAccount[]): ProviderAccount[] {
+  const held = accounts.filter((account) => account.kind !== "key" && account.places.length > 0);
+  return held.filter((account) => account.named || !held.some((other) => other.named && other.group === account.group));
+}
 
 export function providerWhere({ accounts, passPlaces, gaps }: ProviderAccounts, listed: readonly SignInComputer[]): ProviderWhere {
   const found = new Map<string, SignInComputer>();
   for (const { computer } of [...accounts.flatMap((account) => account.places), ...passPlaces]) found.set(computer.id, computer);
   return {
-    accounts: accounts.filter((account) => account.kind !== "key").length,
+    accounts: countedAccounts(accounts).length,
     // The same order on every card.
     computers: [...listed.filter((computer) => found.delete(computer.id)), ...found.values()],
+    ended: gaps.some((entry) => entry.kind === "ended"),
     checking: gaps.some((entry) => entry.kind === "checking"),
     unsure: gaps.some((entry) => entry.kind === "unsure"
-      && entry.computers.some((computer) => computer.kind === "own")),
+      && entry.computers.some(({ computer }) => computer.kind === "own")),
   };
 }
 
-/**
- * The computers a provider is signed in on, as its card and its page both say
- * it. What this computer says now (`live`) counts over what it had saved.
- */
-export function signedInWhere(
-  where: ProviderWhere,
-  thisComputer: SignInComputer | null,
-  live: { state: ProviderStatusView["state"]; signedIn: boolean },
-): {
+/** The computers a provider is signed in on, as its card and its page both say it. `state`: what it says on this computer. */
+export function signedInWhere(where: ProviderWhere, state: ProviderStatusView["state"]): {
   computers: SignInComputer[];
   /** `computers` less this one. */
   elsewhere: SignInComputer[];
@@ -484,17 +541,17 @@ export function signedInWhere(
   again: boolean;
 } {
   const elsewhere = where.computers.filter((computer) => computer.kind !== "this");
-  const saved = elsewhere.length < where.computers.length;
-  const works = live.state === "connected" || live.state === "attention";
-  const again = saved && live.state === "sign-in";
-  const here = works ? saved || live.signedIn : saved && !again;
-  return { computers: here && thisComputer ? [thisComputer, ...elsewhere] : elsewhere, elsewhere, again };
+  const again = where.ended || (state === "sign-in" && elsewhere.length < where.computers.length);
+  return { computers: again ? elsewhere : where.computers, elsewhere, again };
 }
 
-/** The origin name of a sign-in: the account's name for that computer now, else what it was called at capture. */
+/** The computer a sign-in came from, as the person knows it now: never the host name of one that is gone. */
 export function originNames(machineNames: ReadonlyMap<string, string>): Names {
-  return (signIn) => {
-    const named = signIn.origin.machineKey ? machineNames.get(signIn.origin.machineKey) : undefined;
-    return named ?? signInOriginName(signIn.origin);
+  const known = new Set(machineNames.values());
+  return ({ origin }) => {
+    const name = signInOriginName(origin);
+    if (name === BRAND.CLOUD_NAME) return name;
+    const now = origin.machineKey ? machineNames.get(origin.machineKey) : undefined;
+    return now ?? (known.has(name) || origin.thisComputer ? name : GONE_COMPUTER_NAME);
   };
 }
