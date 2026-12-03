@@ -18597,7 +18597,10 @@ export function AgentChatPane({
         && pendingToDecline.length === blockingPending.length;
       if (
         (blockingPending.length > 0 && !sendRedirectsPending)
-        || (blockingPending.length === 0 && selectedSession?.awaitingInput === true)
+        || (blockingPending.length === 0
+          && selectedSession?.awaitingInput === true
+          // A closed card's answer is on its way: the send waits for it (below).
+          && closingPendingInputsOf(peekClosingPendingInputs(), selectedSessionId).length === 0)
         || (sendRedirectsPending && crossMachineSendsElsewhere(selectedSession?.crossMachineHandoff))
       ) {
         setError({ message: PENDING_INPUT_SEND_BLOCKED_MESSAGE, kind: "status" });
@@ -23872,7 +23875,7 @@ export function AgentChatPane({
               const isActive = session.sessionId === selectedSessionId;
               const sessionNeedsInput = (resolvedPendingInputsBySession[session.sessionId] ?? [])
                 .some((entry) => !isNonBlockingPendingRequest(entry.request))
-                || session.awaitingInput === true;
+                || (session.awaitingInput === true && closingPendingInputsOf(closingInputs, session.sessionId).length === 0);
               const isRunning = !sessionNeedsInput && turnActiveBySession[session.sessionId] === true;
               const sessionReadyForPrompt = !sessionNeedsInput && !isRunning && session.status === "idle";
               const sessionIndicatorStatus = sessionNeedsInput || sessionReadyForPrompt
