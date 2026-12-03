@@ -32,6 +32,7 @@ import type { FirstRunAgent, FirstRunAgentStatus } from "./firstRunAgentModel";
 import "./firstRunAgentRail.css";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { settingsTabLabel } from "../settings/settingsManifest";
 
 export type RailTile = { agent: FirstRunAgent; status: FirstRunAgentStatus };
 
@@ -820,7 +821,7 @@ function standing(tile: RailTile, primary: boolean): { line: string; state: stri
   }
   if (status.state === "checking") return { line: "Checking this computer…", state: "checking" };
   if (primary) return { line: `${status.detail} on this computer`, state: "sign-in" };
-  return { line: "Set this one up later, in Settings › Agents & Models", state: "later" };
+  return { line: `Set this one up later, in Settings › ${settingsTabLabel("agents")}`, state: "later" };
 }
 
 /** Under the rail: the faced agent on its provider-page banner, with what it can do here. */

@@ -48,6 +48,7 @@ import { TOUR_WATCH_IGNORE_STREAMING_CONTENT, watchTourDom, type TourWatch } fro
 import { useGoTo } from "../spotlight/useGoTo";
 import { captureOnboarding } from "../../../onboarding/onboardingAnalytics";
 import { useOnboardingSync } from "../../../onboarding/onboardingSync";
+import { settingsTabLabel } from "../../settings/settingsManifest";
 import "./onboardingTour.css";
 
 /**
@@ -186,7 +187,7 @@ function firstChatLine(setup: FirstChatSetup): string | null {
   }
   if (setup.noAgents) {
     return "Connect an agent first: the model menu here shows what's set up, "
-      + "and Settings › Agents & Models adds more.";
+      + `and Settings › ${settingsTabLabel("agents")} adds more.`;
   }
   return null;
 }
