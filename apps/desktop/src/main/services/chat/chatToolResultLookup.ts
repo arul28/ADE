@@ -225,7 +225,8 @@ export async function findStoredToolOutputAtSequence(options: {
   if (!Number.isFinite(wanted) || wanted < 0) return null;
   // Newest first: results seen so far, and the calls that cut a result off
   // from an older call with the same id.
-  const laterRows: Array<{ id: string; event: Extract<AgentChatEvent, { type: "tool_result" | "tool_call" }> }> = [];
+  // A call is kept as a marker only: its arguments can hold a whole file.
+  const laterRows: Array<{ id: string; result: Extract<AgentChatEvent, { type: "tool_result" }> | null }> = [];
   let beforeOffset = await readHistoryFileSize(options.transcriptPath);
   let scannedBytes = 0;
   for (let page = 0; page < CHAT_TOOL_OUTPUT_LOOKUP_MAX_PAGES; page += 1) {
@@ -258,11 +259,11 @@ export async function findStoredToolOutputAtSequence(options: {
             // Another call row before any result is this call again (Claude
             // writes one as the call starts and one with its arguments);
             // after a result, it is a retry with its own answer.
-            if (row.event.type === "tool_call") {
+            if (!row.result) {
               if (result) break;
               continue;
             }
-            result = row.event;
+            result = row.result;
           }
           return { kind: "tool", call: event, result };
         }
@@ -270,7 +271,7 @@ export async function findStoredToolOutputAtSequence(options: {
       }
       if (event.type === "tool_result" || event.type === "tool_call") {
         const id = toolRowId(event);
-        if (id) laterRows.push({ id, event });
+        if (id) laterRows.push({ id, result: event.type === "tool_result" ? event : null });
       }
     }
     scannedBytes += Math.max(0, beforeOffset - read.startOffset);

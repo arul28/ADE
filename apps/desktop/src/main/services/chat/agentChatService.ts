@@ -705,7 +705,7 @@ import {
   resolveCodexComputerUseMcpConfig,
   type CodexComputerUseMcpConfig,
 } from "../../utils/codexComputerUse";
-import { redactGitOutput } from "../../utils/redaction";
+import { redactGitOutput, redactOutgoingChatText } from "../../utils/redaction";
 import type {
   AgentChatApprovalDecision,
   AgentChatAcceptCrossMachineHandoffArgs,
@@ -4634,11 +4634,11 @@ type CopilotShellAuthPending = {
 type CopilotRuntime = {
   kind: "copilot";
   /**
-   * The text of each message DAEX imported into the session's history
-   * (`importConversation`) whose live echo has not arrived yet. Copilot
-   * echoes every imported message as a `user.message` / `assistant.message`
-   * event; the bridge drops those, or they would show again as this turn's
-   * prompt and answer (and take the turn's rewind point).
+   * While an `importConversation` call is out: the trimmed text of each
+   * imported message whose live echo has not arrived yet. Copilot echoes
+   * every imported message as a `user.message` / `assistant.message` event
+   * before the call answers; the bridge drops those, or they would show again
+   * as this turn's prompt and answer (and take the turn's rewind point).
    */
   importedEchoes?: string[];
   poolKey: string;
@@ -20251,9 +20251,19 @@ export function createAgentChatService(args: {
     sourceEnvelopes: readonly AgentChatEventEnvelope[],
     contextWindow: number | null | undefined,
     targetProvider: AgentChatProvider,
+    options?: {
+      /**
+       * The rows are another transcript's, numbered there and numbered again
+       * when this chat appends them (a restore, an import): their sequences
+       * would name the wrong rows of this chat, so the replay names none.
+       */
+      foreignSequences?: boolean;
+    },
   ): AgentChatReplayForkDisclosure | undefined => {
     const fit = buildFittedTranscriptReplay(
-      sourceEnvelopes,
+      options?.foreignSequences
+        ? sourceEnvelopes.map(({ sequence: _sequence, sequenceStart: _sequenceStart, ...envelope }) => envelope)
+        : sourceEnvelopes,
       contextWindow,
       replayMaxCharsForProvider(targetProvider),
       compactReplayOptions(managed.session.id),
@@ -20729,7 +20739,11 @@ export function createAgentChatService(args: {
         : { type: "message", role: "assistant", content: [{ type: "output_text", text: message.text }] }),
     ];
     try {
-      await runtime.request("thread/inject_items", { threadId, items }, { timeoutMs: CODEX_INLINE_COMMAND_TIMEOUT_MS });
+      // A large history takes Codex longer to write; a timeout falls back to
+      // the text, and one that Codex then applied anyway doubles those turns.
+      const chars = insert.messages.reduce((total, message) => total + message.text.length, insert.header.length);
+      const timeoutMs = Math.min(60_000, CODEX_INLINE_COMMAND_TIMEOUT_MS + Math.ceil(chars / 100_000) * 5_000);
+      await runtime.request("thread/inject_items", { threadId, items }, { timeoutMs });
     } catch (error) {
       failNativeMissedTurnsInsert(managed, "codex", error);
       return;
@@ -20807,19 +20821,20 @@ export function createAgentChatService(args: {
     const insert = missedTurnsForNativeInsert(managed, "copilot");
     if (!insert) return;
     const messages = [{ role: "user" as const, text: insert.header }, ...insert.messages];
-    const echoes = messages.map((message) => message.text);
-    runtime.importedEchoes = [...(runtime.importedEchoes ?? []), ...echoes];
+    // Copilot echoes each imported message before the import call answers,
+    // over the same ordered worker channel, so the filter lives exactly as
+    // long as the call: a message with the same text after it is real.
+    runtime.importedEchoes = messages.map((message) => message.text.trim());
     try {
       await runtime.sdk.importConversation(managed.session.id, messages);
     } catch (error) {
-      // Nothing went in, so nothing echoes: forget what was expected.
-      for (const text of echoes) {
-        const at = runtime.importedEchoes?.indexOf(text) ?? -1;
-        if (at >= 0) runtime.importedEchoes!.splice(at, 1);
-      }
+      runtime.importedEchoes = undefined;
       failNativeMissedTurnsInsert(managed, "copilot", error);
       return;
     }
+    const missedEchoes = runtime.importedEchoes?.length ?? 0;
+    runtime.importedEchoes = undefined;
+    if (missedEchoes) logger.warn("agent_chat.copilot_import_echoes_missing", { sessionId: managed.session.id, missedEchoes });
     settleNativeMissedTurnsInsert(managed, "copilot", insert);
   };
 
@@ -62313,7 +62328,7 @@ export function createAgentChatService(args: {
         }
       }
       if (restoredWith === "replay") {
-        stageTranscriptReplayOnSession(managed, seeded, descriptor.contextWindow, provider);
+        stageTranscriptReplayOnSession(managed, seeded, descriptor.contextWindow, provider, { foreignSequences: true });
         if (provider === "claude" || provider === "codex" || provider === "opencode") {
           emitChatEvent(managed, {
             type: "system_notice",
@@ -64678,6 +64693,7 @@ export function createAgentChatService(args: {
         seeded,
         options.targetDescriptor.contextWindow,
         options.targetProvider,
+        { foreignSequences: true },
       );
       persistChatState(managed);
       return await persistedImportedChatResult(managed, options.targetProvider, externalSessionId, replayFork);
@@ -71432,7 +71448,7 @@ export function createAgentChatService(args: {
             && !(typeof echoed.agentId === "string" && echoed.agentId)
             && typeof content === "string"
           ) {
-            const at = current.importedEchoes.indexOf(content);
+            const at = current.importedEchoes.indexOf(content.trim());
             if (at >= 0) {
               current.importedEchoes.splice(at, 1);
               return;
@@ -72201,17 +72217,26 @@ export function createAgentChatService(args: {
             const reconstructionContext = undispatchedTurnContext?.composed;
             if (reconstructionContext) promptText = `${reconstructionContext}\n\n${promptText}`;
           }
-          copilotBreadcrumb("turn sent", {
-            model: managed.session.modelId ?? managed.session.model,
-            agentMode: agentMode ?? "interactive",
-            permissionMode: managed.session.copilotPermissionMode ?? null,
-            attachments: attachments.length,
-            command: displayPrompt ? displayPrompt.split(/\s/)[0] : null,
-          });
-          await runtime.sdk.send(managed.session.id, promptText, attachments, undefined, agentMode, displayPrompt);
-          undispatchedTurnContext = null;
-          // Copilot has the prompt: messages a limit held queue behind it.
-          restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
+          if (runtime.interrupted || managed.runtime !== runtime) {
+            // A Stop or a teardown while the missed turns went in: the prompt
+            // never goes out, and what the turn consumed is staged again.
+            if (undispatchedTurnContext) restoreConsumedTurnContext(managed, undispatchedTurnContext);
+            undispatchedTurnContext = null;
+            runtime.interrupted = true;
+            settleTurn(true);
+          } else {
+            copilotBreadcrumb("turn sent", {
+              model: managed.session.modelId ?? managed.session.model,
+              agentMode: agentMode ?? "interactive",
+              permissionMode: managed.session.copilotPermissionMode ?? null,
+              attachments: attachments.length,
+              command: displayPrompt ? displayPrompt.split(/\s/)[0] : null,
+            });
+            await runtime.sdk.send(managed.session.id, promptText, attachments, undefined, agentMode, displayPrompt);
+            undispatchedTurnContext = null;
+            // Copilot has the prompt: messages a limit held queue behind it.
+            restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
+          }
         }
         runtime.interrupted = runtime.interrupted || await turnIdle;
         const metricsAfter = await runtime.sdk.request<{ totalPremiumRequestCost?: number }>("usage_metrics", { chatId: managed.session.id }).catch(() => null);
@@ -93269,11 +93294,13 @@ export function createAgentChatService(args: {
     });
     if (!hit) return notFound("not_in_transcript");
     const maxChars = Math.max(200, Math.min(200_000, Math.floor(args.maxChars ?? 20_000)));
-    const cut = (text: string): { output: string; outputChars: number; truncated: boolean } => (
-      text.length <= maxChars
+    // Redacted before the cut, so a secret the cut splits is still found whole.
+    const cut = (raw: string): { output: string; outputChars: number; truncated: boolean } => {
+      const text = redactOutgoingChatText(raw);
+      return text.length <= maxChars
         ? { output: text, outputChars: text.length, truncated: false }
-        : { output: text.slice(0, maxChars), outputChars: text.length, truncated: true }
-    );
+        : { output: text.slice(0, maxChars), outputChars: text.length, truncated: true };
+    };
     if (hit.kind === "command") {
       const command = hit.command;
       return {

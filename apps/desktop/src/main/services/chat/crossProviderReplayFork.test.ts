@@ -128,6 +128,15 @@ describe("compact transcript replay", () => {
     expect(document.text).not.toContain("SECRET TEST OUTPUT");
   });
 
+  it("names no sequence that two rows share (an older host restarted the count)", () => {
+    const document = buildTranscriptReplayDocument([
+      ...conversation,
+      envelope(2, { type: "user_message", text: "A later generation reuses 2." }),
+    ], { detail: "compact", sourceSessionId: "chat-9" });
+    expect(document.text).toContain("[tool call: Read] file_path=src/Banner.tsx");
+    expect(document.text).toContain("[command failed (exit 1) #4: npm test]");
+  });
+
   it("names no sequence when there is no chat to read the output from", () => {
     const document = buildTranscriptReplayDocument(conversation, { detail: "compact" });
     expect(document.text).toContain("[tool call: Read] file_path=src/Banner.tsx");

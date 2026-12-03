@@ -25395,6 +25395,9 @@ const VALUE_CARRIER_FLAGS: ValueCarrierFlags = new Set([
   // after them must not be read as their value.
   "--item",
   "--item-id",
+  // `chat read --tool <n>`: a session after it is not its value.
+  "--tool",
+  "--tool-output",
   "--option",
   "--choice",
   "--answer",

@@ -397,8 +397,16 @@ export function buildTranscriptReplayDocument(
   // chat to read it from, and only for a call that has output.
   const readsOutputBack = compact && Boolean(options?.sourceSessionId?.trim());
   const toolCallsWithOutput = new Set<string>();
+  // Older hosts restarted the count on every rehydration, so one number can
+  // name two rows; the lookup could only guess which, so neither gets a ref.
+  const seenSequences = new Set<number>();
+  const repeatedSequences = new Set<number>();
   if (readsOutputBack) {
     for (const envelope of envelopes) {
+      if (typeof envelope?.sequence === "number") {
+        if (seenSequences.has(envelope.sequence)) repeatedSequences.add(envelope.sequence);
+        seenSequences.add(envelope.sequence);
+      }
       const event = envelope?.event;
       if (event?.type !== "tool_result") continue;
       const id = nonEmpty(event.logicalItemId) ?? nonEmpty(event.itemId);
@@ -406,7 +414,7 @@ export function buildTranscriptReplayDocument(
     }
   }
   const outputRefFor = (envelope: AgentChatEventEnvelope, event: AgentChatEvent): string => {
-    if (!readsOutputBack || typeof envelope.sequence !== "number") return "";
+    if (!readsOutputBack || typeof envelope.sequence !== "number" || repeatedSequences.has(envelope.sequence)) return "";
     if (event.type === "tool_call") {
       const id = nonEmpty(event.logicalItemId) ?? nonEmpty(event.itemId);
       return id && toolCallsWithOutput.has(id) ? ` #${envelope.sequence}` : "";
