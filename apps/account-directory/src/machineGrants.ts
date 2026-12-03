@@ -40,9 +40,9 @@ export const MAX_REFRESH_TOKEN_CHARS = 4_096;
 export const MAX_GRANTS_PER_MACHINE = 10;
 /** One revoke call is held this long, so the cron and a request never both send it. */
 const REVOKE_LEASE_MS = 2 * 60_000;
-/** Waits between failed revokes; the last repeats. */
 const DAY_MS = 24 * 60 * 60_000;
-const REVOKE_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 12 * 60 * 60_000, 24 * 60 * 60_000];
+/** Waits between failed revokes; the last repeats. */
+const REVOKE_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 12 * 60 * 60_000, DAY_MS];
 /** After this many failed calls a grant stops being retried and is reported once. */
 const MAX_REVOKE_ATTEMPTS = 12;
 /** Grants the minute cron revokes per tick. */
