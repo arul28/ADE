@@ -699,7 +699,11 @@ decides; the computers only carry it out.
 1. `DELETE /account/machines/:key?wipe=1&from=<caller>` writes the
    `revoked_machines` row, a `machine_wipes` row (`0094_machine_wipes.sql`)
    and the roster delete in one batch, then purges Activity, account project
-   copies and lanes as a removal does (`machineWipes.ts`). It refuses the
+   copies and lanes as a removal does (`machineWipes.ts`). Unlike Remove, it
+   does not sign the computer out yet: the revocation has no `sign_out`, its
+   kept grants stay, and the Activity relay gets `?block=1` (blocked, not
+   signed out). A computer signed out early could never make the signed-in
+   register call that hands it the wipe. It refuses the
    caller's own key (`cannot_wipe_self`) and a DAEX Cloud computer
    (`cloud_computer`; Delete in DAEX Cloud erases its disk). The confirm dialog
    copy is `machineWipeConfirmBody` (`shared/machineWipe.ts`).
@@ -754,7 +758,9 @@ decides; the computers only carry it out.
    removed: …". The receipt, `POST /account/machines/:key/wipe-receipt` (no
    bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
    against the stored `pubkey`; compare-then-write in one statement; no
-   receipt without a key), goes from the first start after its sweep. A start
+   receipt without a key), goes from the first start after its sweep. The
+   batch that confirms it also marks the old key `sign_out = 1` and queues its
+   kept grants for revocation (the minute cron retries a failed Clerk call). A start
    that cannot record that sweep, cannot run it yet (an unreadable home,
    project list or copied-sign-ins record), or fails unexpectedly while
    resuming, does not start DAEX. The OS
@@ -775,11 +781,12 @@ decides; the computers only carry it out.
    **Wipe pending**, **Wiping** or **Wiped** with times.
 
 Provider CLIs' own sign-ins (`~/.claude`, `~/.codex`, …), repositories, git
-data and lane worktrees are never touched. What is not covered: the Clerk OAuth
-grant on the revoked computer stays valid until it signs out, because DAEX's
-JWT access tokens cannot be revoked and the server never holds the refresh
-token. Account routes keyed only by user (vault, settings, DAEX Cloud) still
-answer that token until then; everything keyed by machine refuses it at once.
+data and lane worktrees are never touched. What is not covered: until the
+receipt, the computer's Clerk sign-in stays valid (its grants end only then,
+and an access token already issued lives out its hour). Account routes keyed
+only by user (vault, settings, DAEX Cloud) still answer it until then;
+everything keyed by machine refuses it at once. A wipe that never completes
+leaves the grants in place; Remove ends them at once.
 
 ### Adopting a manual pairing into an account
 

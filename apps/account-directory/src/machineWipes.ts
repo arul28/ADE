@@ -373,12 +373,31 @@ export async function handleWipeReceipt(
   // Compare and write in one statement: a second receipt changes nothing.
   // The gaps are the computer's word (not covered by the signature, which it
   // made before it knew them); they only ever weaken the "wiped" claim.
-  const confirmed = await db.prepare(`
-    update machine_wipes
-       set confirmed_at = ?, delivered_at = coalesce(delivered_at, ?), gaps = ?
-     where user_id = ? and machine_key = ? and nonce = ? and confirmed_at is null
-  `).bind(nowMs, nowMs, JSON.stringify(parseGaps(record?.gaps)), row.user_id, machineKey, nonce).run();
-  if (onConfirmed && Number(confirmed.meta?.changes ?? 0) > 0) {
+  // The same batch signs the old key out (as Remove does) and queues its kept
+  // grants for the minute cron, so a confirmed wipe never leaves a sign-in
+  // with nothing left to end it. Both run only when this receipt confirmed.
+  const confirmedNow = `exists (
+        select 1 from machine_wipes w
+         where w.user_id = ?1 and w.machine_key = ?2 and w.nonce = ?3 and w.confirmed_at = ?4
+      )`;
+  const [confirmed] = await db.batch([
+    db.prepare(`
+      update machine_wipes
+         set confirmed_at = ?4, delivered_at = coalesce(delivered_at, ?4), gaps = ?5
+       where user_id = ?1 and machine_key = ?2 and nonce = ?3 and confirmed_at is null
+    `).bind(row.user_id, machineKey, nonce, nowMs, JSON.stringify(parseGaps(record?.gaps))),
+    db.prepare(`
+      update revoked_machines set reason = 'removed', sign_out = 1
+       where user_id = ?1 and machine_key = ?2 and ${confirmedNow}
+    `).bind(row.user_id, machineKey, nonce, nowMs),
+    db.prepare(`
+      update machine_grants
+         set revoke_requested_at = coalesce(revoke_requested_at, ?4),
+             revoke_next_at = case when revoke_next_at is null or revoke_next_at > ?4 then ?4 else revoke_next_at end
+       where user_id = ?1 and machine_key = ?2 and ${confirmedNow}
+    `).bind(row.user_id, machineKey, nonce, nowMs),
+  ]);
+  if (onConfirmed && Number(confirmed?.meta?.changes ?? 0) > 0) {
     try {
       await onConfirmed(row.user_id);
     } catch {

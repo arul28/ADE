@@ -31,7 +31,7 @@ function setup() {
 
 describe("sign out and wipe a computer", () => {
   it("revokes at once, hands the wipe to the computer's next register, and takes only its own signed receipt", async () => {
-    const { data, call, registerAs } = setup();
+    const { data, relay, call, registerAs } = setup();
     const owner = await mintToken({ sub: "user_1" });
     const laptop = machineKeyPair();
     const desk = machineKeyPair();
@@ -44,6 +44,11 @@ describe("sign out and wipe a computer", () => {
     // Off the roster and revoked in the same batch.
     expect(data.rows("select machine_key from machines where user_id = 'user_1'")).toEqual([{ machine_key: "desk" }]);
     expect(data.rows("select machine_key from revoked_machines")).toEqual([{ machine_key: "laptop" }]);
+    // Its Activity is blocked at the relay without signing it out there.
+    expect(relay.calls.map((call) => new URL(call.url).search)).toEqual(["?block=1"]);
+    // A sign-in it kept: ended only once the wipe is done.
+    data.exec("insert into machine_grants (user_id, machine_key, grant_id, sealed_refresh_token, oauth_client_id, created_at) values ('user_1', 'laptop', 'grant-1', 'sealed', 'client', 1)");
+    expect(data.rows("select revoke_requested_at from machine_grants")).toEqual([{ revoke_requested_at: null }]);
 
     // The laptop's token is still a valid Clerk token; the server refuses it
     // anyway and hands it the wipe. A fresh sign-in with `pairing` does not
@@ -95,7 +100,9 @@ describe("sign out and wipe a computer", () => {
     const signed = await receipt(sign(null, message, laptop.privateKey).toString("base64"));
     expect(signed.status).toBe(200);
     expect((await listed()).wipes?.[0]).toMatchObject({ state: "wiped", confirmedAt: expect.any(Number), gaps: ["held_files", "keychain_shared"] });
-    // Wiped: now its old key is signed out like a removed computer's.
+    // Wiped: its kept sign-in is queued to end (the cron retries a failed call),
+    expect(data.rows("select revoke_requested_at from machine_grants")).toEqual([{ revoke_requested_at: expect.any(Number) }]);
+    // and its old key is signed out like a removed computer's.
     const signedOut = await fromLaptop();
     expect(signedOut.status).toBe(403);
     expect(await signedOut.json()).toMatchObject({ code: "machine_signed_out" });

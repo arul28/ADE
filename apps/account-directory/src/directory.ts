@@ -1604,9 +1604,9 @@ async function handleDelete(
   const purged = await callActivityRelay(request, env, {
     // `remove` tells the relay this key is signed out too, so its vault and
     // settings refuse the key; a key this account never had is only purged.
-    // A wipe only purges: `remove` would sign the computer out at the relay
-    // before it collects the wipe.
-    operation: known ? "remove" : "purge",
+    // A wipe blocks without signing out: `remove` would sign the computer out
+    // at the relay before it collects the wipe.
+    operation: wipe ? "block" : known ? "remove" : "purge",
     machineKey,
     correlationId,
     options: relayOptions,
@@ -1640,16 +1640,12 @@ async function handleDelete(
 }
 
 /**
- * A wiped computer's receipt arrived: now it is signed out like a removed one.
- * Its kept sign-ins end (a grant Clerk did not confirm stays queued for the
- * minute cron) and its key is refused as signed out on every route.
+ * A wiped computer's receipt arrived. The receipt's own batch already marked
+ * its key signed out and queued its kept grants; this ends them at Clerk now
+ * instead of on the minute cron, which retries whatever fails here.
  */
 async function endWipedMachineSignIn(env: Env, userId: string, machineKey: string): Promise<void> {
   try {
-    await env.DB.prepare(`
-      update revoked_machines set reason = 'removed', sign_out = 1
-       where user_id = ? and machine_key = ?
-    `).bind(userId, machineKey).run();
     const grants = await revokeMachineGrants(env, { userId, machineKey, nowMs: Date.now() });
     logCloud("directory.machine_wipe_signed_out", {
       grantsRevoked: grants.revoked,
