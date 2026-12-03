@@ -83,6 +83,27 @@ export function ChatTerminalsReadNotice({
   // The read that really failed, if any; the shells read speaks first.
   const failure = [shellsFailure, watchesFailure].find((entry) => entry != null && !entry.unreachable) ?? null;
   if (!failure) {
+    // Not read at all, the computer resting: say why, calmly, with nothing to retry.
+    const away = shellsFailure?.away ?? watchesFailure?.away ?? null;
+    if (away) {
+      return (
+        <div className="px-2 pb-3">
+          <Banner
+            layout="inline"
+            testId="chat-terminals-away"
+            announce={false}
+            model={{
+              id: "chat-terminals-away",
+              tone: "info",
+              title: away === "gone" ? "This chat’s computer was deleted." : "This chat’s computer is asleep.",
+              detail: away === "gone"
+                ? "Its shells and terminal watches went with it."
+                : "Its shells and terminal watches show when it wakes.",
+            }}
+          />
+        </div>
+      );
+    }
     return (
       <div className="px-2 pb-3">
         <Banner

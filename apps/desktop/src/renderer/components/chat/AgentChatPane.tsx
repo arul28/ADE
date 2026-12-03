@@ -280,7 +280,7 @@ import { FallbackChainMark, FallbackChainRow } from "./fallbackChain/FallbackCha
 import { ChatWorkspacePathProvider, useWorkspacePathOpener } from "./chatWorkspacePaths";
 import { ChatRuntimeScopeProvider, useChatScopeDerivation } from "./ChatRuntimeScope";
 import { ChatActionsToggleBadge } from "./ChatActionsToggleBadge";
-import { chatApiPin, chatReadFailure, requireChatPin, withChatPin, type ChatReadFailure } from "./chatMachinePin";
+import { chatApiPin, chatComputerAwayFailure, chatReadFailure, requireChatPin, withChatPin, type ChatReadFailure } from "./chatMachinePin";
 import { beginChatSendTiming, noteChatSendBubbleShown, noteChatSendTimingEvent, type ChatSendTimingHandle } from "./chatSendTiming";
 import {
   deliveredSendsFor,
@@ -6643,6 +6643,8 @@ export function AgentChatPane({
   chatMachineEntryRef.current = chatMachineEntry;
   const chatComputerAwayRef = useRef(false);
   chatComputerAwayRef.current = chatComputerResting || chatComputerGone;
+  /** Why the chat's computer can't be read now without waking it, for the reads that never wake it. */
+  const chatComputerAway: "asleep" | "gone" | null = chatComputerGone ? "gone" : chatComputerResting ? "asleep" : null;
   const chatComputerGoneRef = useRef(false);
   chatComputerGoneRef.current = chatComputerGone;
   // A size change or a move of the chat's ADE Cloud lane, while it runs: ADE
@@ -18234,9 +18236,19 @@ export function AgentChatPane({
     const fastModeChanged = whole
       || (selectedSession?.fastMode === true) !== fastMode
       || (selectedSession?.fastTier === "ultrafast") !== (fastMode && fastTier === "ultrafast");
-    const reasoningChanged = whole
-      || (selectedSession?.reasoningEffort ?? null) !== reasoningEffort
-      || (routeChanged && reasoningEffort !== null && reasoningTiers.includes(reasoningEffort));
+    // The level a send carries. An empty composer level never clears the
+    // chat's own: it is empty while the chat's summary loads, or after a
+    // model switch reset it, and writing that null lost the chat's level
+    // (it then read "Auto" and ran on the provider's default). A chat with
+    // no level yet takes the one the control shows, the model's default,
+    // so what runs is what the person sees.
+    const sessionEffort = selectedSession?.reasoningEffort ?? null;
+    const sendEffort = reasoningEffort ?? (sessionEffort === null ? effectiveReasoningEffort : null);
+    const reasoningChanged = sendEffort !== null && (
+      whole
+      || sessionEffort !== sendEffort
+      || (routeChanged && reasoningTiers.includes(sendEffort))
+    );
     const modelUpdate: { modelId?: string; presetId?: string | null } = !modelChanged
       ? {}
       // A preset names its own model.
@@ -18247,19 +18259,20 @@ export function AgentChatPane({
     return {
       modelChanged,
       fastModeChanged,
+      reasoningChanged,
       update: {
         ...modelUpdate,
         ...(fastModeChanged
           ? { fastMode, fastTier: fastMode && fastTier === "ultrafast" ? "ultrafast" as const : null }
           : {}),
-        ...(reasoningChanged ? { reasoningEffort } : {}),
+        ...(reasoningChanged ? { reasoningEffort: sendEffort } : {}),
         ...(modelChanged ? summarizeNativeControls(sessionProvider, nativeControls) : {}),
         ...(modelChanged && sessionProvider === "cursor"
           ? { cursorConfigValues: nativeControls.cursorConfigValues }
           : {}),
       },
     };
-  }, [fastMode, fastTier, modelId, reasoningEffort, reasoningTiers, selectedSession, selectedSessionModelId, sessionProvider]);
+  }, [effectiveReasoningEffort, fastMode, fastTier, modelId, reasoningEffort, reasoningTiers, selectedSession, selectedSessionModelId, sessionProvider]);
 
   /**
    * Sends the composer's text to an ADE Cloud chat whose computer is gone,
@@ -19384,6 +19397,8 @@ export function AgentChatPane({
       const shouldPromoteLightSession = shouldPromoteSessionForComputerUse(selectedSession);
       const selectedModelChanged = deferredUpdate?.modelChanged === true;
       const selectedFastModeChanged = deferredUpdate?.fastModeChanged === true;
+      // A chat with no level of its own takes the one its control shows.
+      const selectedReasoningChanged = deferredUpdate?.reasoningChanged === true;
       const selectedAttachments = isLiteralSlashCommand ? [] : attachmentsSnapshot;
       const selectedContextAttachments = isLiteralSlashCommand ? [] : contextAttachmentsSnapshot;
       const optimisticEnvelope = (nextSessionId: string): AgentChatEventEnvelope => ({
@@ -19407,6 +19422,7 @@ export function AgentChatPane({
       if (sessionId && !turnActive && (
         selectedModelChanged
         || selectedFastModeChanged
+        || selectedReasoningChanged
         || hasComputerUseSelectionChanged
         || shouldPromoteLightSession
       )) {
@@ -22595,6 +22611,13 @@ export function AgentChatPane({
     // pretends the chat has none.
     const listSessions = window.ade?.sessions?.list;
     if (typeof listSessions !== "function") return undefined;
+    // An asleep (or deleted) ADE Cloud computer is not asked: the read would
+    // only wait on the relay, and listing shells must never wake it. The pane
+    // says it is asleep; the read runs once the computer is awake.
+    if (chatComputerAway) {
+      setShellsLoadFailure(chatComputerAwayFailure(chatComputerAway));
+      return undefined;
+    }
     let cancelled = false;
     // Session changes can start overlapping reads: only the newest one lands.
     let latest = 0;
@@ -22664,13 +22687,14 @@ export function AgentChatPane({
     // `shellsReloadNonce` is the Retry action; `chatRuntimePinKey` re-reads and
     // re-subscribes when the chat's machine resolves or changes; `shellsRetryKey`
     // reads again once a lost link to it is back.
-  }, [selectedSessionId, chatRuntimePinKey, shellsReloadNonce, shellsRetryKey, beginShellsRead, isBoundScopePane]);
+  }, [selectedSessionId, chatRuntimePinKey, shellsReloadNonce, shellsRetryKey, beginShellsRead, isBoundScopePane, chatComputerAway]);
 
   // The chat's terminal watches, read on (and stopped on) the chat's machine.
   const chatTerminalWatches = useChatTerminalWatches(
     isBoundScopePane ? null : selectedSessionId,
     chatRuntimePin,
     chatRuntimePinKey,
+    chatComputerAway,
   );
 
   // Held while its five flags hold: an inline object here is a fresh prop on

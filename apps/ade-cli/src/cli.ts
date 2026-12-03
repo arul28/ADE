@@ -34747,7 +34747,7 @@ async function runServe(
 
   // ADE Cloud computer: the rest save and the queue of messages for its chats.
   if (!embedded && cloudInstanceId && cloudRest && cloudKeepAwake) {
-    const [{ createCloudRestSave }, { createCloudChatMessageQueue }, { uploadPendingCloudChats, uploadSubagentCloudCopy, savedCloudChats }, laneBackup, { normalizeGitRemoteIdentity }, { readGitOriginUrl }] = await Promise.all([
+    const [{ createCloudRestSave }, { createCloudChatMessageQueue }, { uploadPendingCloudChats, uploadSubagentCloudCopy, savedCloudChats, onCloudChatCitedProof }, laneBackup, { normalizeGitRemoteIdentity }, { readGitOriginUrl }] = await Promise.all([
       import("./services/cloudChats/cloudRestSave"),
       import("./services/cloudChats/cloudChatMessageQueue"),
       import("./services/cloudChats/cloudChatUploader"),
@@ -34793,6 +34793,22 @@ async function runServe(
         projectKey: projectKeyOf,
         logger: headlessProjectLogger,
       }),
+    });
+    // A saved part that cites proof: its pictures go up a few seconds later
+    // (one save for the chats noted meanwhile), so a client shows them from
+    // the account and never wakes this computer for them.
+    const citedProofChats = new Set<string>();
+    let citedProofTimer: ReturnType<typeof setTimeout> | null = null;
+    onCloudChatCitedProof((sessionId) => {
+      citedProofChats.add(sessionId);
+      if (citedProofTimer) return;
+      citedProofTimer = setTimeout(() => {
+        citedProofTimer = null;
+        const chatIds = [...citedProofChats];
+        citedProofChats.clear();
+        void restSave.saveProof({ chatIds, budgetMs: 120_000 });
+      }, 3_000);
+      citedProofTimer.unref?.();
     });
     const chatQueue = createCloudChatMessageQueue({
       instanceId: cloudInstanceId,

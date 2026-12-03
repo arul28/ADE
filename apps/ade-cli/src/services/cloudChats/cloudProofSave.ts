@@ -306,8 +306,10 @@ export function buildChatProofTasks(input: {
   idle: () => boolean;
   findFfmpeg: () => Promise<ProofFfmpeg | null>;
   logger: { warn: (event: string, meta?: Record<string, unknown>) => void };
+  /** Only these chats (a save right after an answer cited proof); every saved chat when left out. */
+  onlyChats?: ReadonlySet<string>;
 }): ChatProofTasks {
-  const { runtimes, savedChats, state, api, machineKey, instanceId, deadline, idle, logger } = input;
+  const { runtimes, savedChats, state, api, machineKey, instanceId, deadline, idle, logger, onlyChats } = input;
   const result: ChatProofTasks = { tasks: [], counts: { sent: 0 } };
   if (!savedChats?.size) return result;
   const proofs = (state.proofs ??= {});
@@ -397,6 +399,7 @@ export function buildChatProofTasks(input: {
     for (const row of rows) {
       const generation = savedChats.get(row.id);
       if (!isChatToolType(row.toolType) || generation === undefined) continue;
+      if (onlyChats && !onlyChats.has(row.id)) continue;
       result.tasks.push(async () => {
         if (!idle() || accountFull) return;
         try {
