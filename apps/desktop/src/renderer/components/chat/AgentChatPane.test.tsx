@@ -4321,7 +4321,7 @@ describe("AgentChatPane submit recovery", () => {
   // The quick prompt's box stays mounted as it goes from project to project.
   it("keeps each project's draft when the quick prompt's box changes project, and takes the typed text along on a pick", async () => {
     installAdeMocks({ sessions: [] });
-    let picked = false;
+    const draftMoveRef = { current: { picking: false, carried: null } };
     const draft = (text: string) => JSON.stringify({
       version: 1, text, modelId: "openai/gpt-5.5", reasoningEffort: null, fastMode: false, executionMode: "focused", controls: {},
       attachments: [], contextAttachments: [], iosContextItems: [], appControlContextItems: [], builtInBrowserContextItems: [],
@@ -4342,7 +4342,7 @@ describe("AgentChatPane submit recovery", () => {
         onDraftLaunched: vi.fn(),
         onParallelLaunched: vi.fn(),
         composerHandleRef: { current: null },
-        takeDraftMove: () => { const taken = picked; picked = false; return taken; },
+        draftMoveRef,
       },
     });
     expect(await screen.findByDisplayValue("Draft A")).toBeTruthy();
@@ -4353,7 +4353,7 @@ describe("AgentChatPane submit recovery", () => {
     await show("/tmp/project-under-test");
     await waitFor(() => expect(box().value).toBe("Typed in A"));
 
-    picked = true;
+    draftMoveRef.current = { picking: true, carried: null };
     await show("/tmp/project-b");
     await waitFor(() => expect(box().value).toBe("Draft B\n\nTyped in A"));
     await show("/tmp/project-under-test");

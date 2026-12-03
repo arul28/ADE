@@ -33,7 +33,7 @@ import {
   useChatLaunchStatusLine,
 } from "../state/chatLaunchStore";
 import { useChatLaunchSync } from "../state/useChatLaunchSync";
-import type { AgentChatPaneComposerHandle, QuickPromptDraftHost, QuickPromptDraftLaunch, QuickPromptParallelLaunch } from "../components/chat/AgentChatPane";
+import type { AgentChatPaneComposerHandle, QuickPromptDraftHost, QuickPromptDraftLaunch, QuickPromptDraftMove, QuickPromptParallelLaunch } from "../components/chat/AgentChatPane";
 import type { WorkPtyLaunchResult } from "../components/terminals/cliLaunch";
 import type { WorkSessionSelection } from "../lib/workSessionRequests";
 import { QuickPromptBar, type QuickPromptMode } from "./QuickPromptBar";
@@ -149,6 +149,17 @@ function focusStartedCard(): void {
   buttons[buttons.length - 1]?.focus();
 }
 
+/** A box's handle, and whether the box is there. */
+function useComposerHandle() {
+  const handleRef = useRef<AgentChatPaneComposerHandle | null>(null);
+  const [ready, setReady] = useState(false);
+  const attach = useCallback((handle: AgentChatPaneComposerHandle | null) => {
+    handleRef.current = handle;
+    setReady(handle != null);
+  }, []);
+  return { handleRef, ready, attach };
+}
+
 /** The box on screen takes the keyboard: the CTO's while its panel is up, else the new-chat box. */
 function focusComposer(): void {
   const onCto = document.querySelector(CTO_SELECTOR) != null;
@@ -227,8 +238,9 @@ function QuickPromptPopup() {
   const [mode, setMode] = useState<QuickPromptMode>("chat");
   // The CTO's panel mounts at the first switch to it and stays, so going back and forth keeps its place.
   const [ctoOpened, setCtoOpened] = useState(false);
-  const chatComposerRef = useRef<AgentChatPaneComposerHandle | null>(null);
-  const ctoComposerRef = useRef<AgentChatPaneComposerHandle | null>(null);
+  // Each box's handle, null while it has none (lanes loading, the CTO waking): no screenshot then.
+  const chatComposer = useComposerHandle();
+  const ctoComposer = useComposerHandle();
   const seqRef = useRef<number | null>(null);
   const lanes = useAppStore((s) => s.lanes);
   // The press's project as main keys it (`QuickPromptShow`), handed back with
@@ -242,7 +254,7 @@ function QuickPromptPopup() {
   const boxProjectKey = useAppStore((s) => s.projectBinding?.key ?? null);
   const [machinePick, setMachinePick] = useState<{ projectKey: string | null; machineId: string | null } | null>(null);
   // A project picked in the menu takes what is typed along; a press on another project does not.
-  const draftMovesRef = useRef(false);
+  const draftMoveRef = useRef<QuickPromptDraftMove>({ picking: false, carried: null });
   const draftMachineId = machinePick?.projectKey === boxProjectKey ? machinePick.machineId : null;
   // On screen, what a DAEX window runs while in use runs here too, and it
   // stops while the pop-up is hidden: other machines' lanes for "Run on", and
@@ -308,7 +320,7 @@ function QuickPromptPopup() {
     });
     const offHidden = bridge.onHidden(() => {
       seqRef.current = null;
-      draftMovesRef.current = false;
+      draftMoveRef.current = { picking: false, carried: null };
       setVisible(false);
       // A launch still starting, or one that failed, keeps its card: the next
       // show says how it went. One that started gives way to a fresh box.
@@ -433,6 +445,7 @@ function QuickPromptPopup() {
   // from, so one that answers after the box moved to another project (a
   // Cursor Cloud start takes seconds) never replaces that project's box. It
   // says where it started in a notice instead, naming its project.
+  const attachChatComposer = chatComposer.attach;
   const popupHost = useMemo<QuickPromptDraftHost>(() => ({
     onDraftLaunched: (launch) => {
       if (projectKeyRef.current !== projectKey) {
@@ -458,13 +471,9 @@ function QuickPromptPopup() {
       }
       setView({ kind: "parallel", launch });
     },
-    takeDraftMove: () => {
-      const moves = draftMovesRef.current;
-      draftMovesRef.current = false;
-      return moves;
-    },
-    composerHandleRef: chatComposerRef,
-  }), [projectKey]);
+    draftMoveRef,
+    composerHandleRef: attachChatComposer,
+  }), [attachChatComposer, projectKey]);
 
   const openStarted = useCallback((started: Started, pin: OpenProjectBinding | null): Promise<boolean> => {
     if (!pin) return Promise.resolve(false);
@@ -518,10 +527,10 @@ function QuickPromptPopup() {
           mode={mode}
           onModeChange={changeMode}
           onMenuClosed={focusComposer}
-          onPicking={(picking) => { draftMovesRef.current = picking; }}
-          onScreenshot={view.kind === "composer" || onCto
+          onPicking={(picking) => { draftMoveRef.current = { picking, carried: null }; }}
+          onScreenshot={(onCto ? ctoComposer.ready : view.kind === "composer" && chatComposer.ready)
             ? (file) => {
-                (onCto ? ctoComposerRef : chatComposerRef).current?.attachFiles([file]);
+                (onCto ? ctoComposer : chatComposer).handleRef.current?.attachFiles([file]);
                 focusComposer();
               }
             : null}
@@ -535,7 +544,7 @@ function QuickPromptPopup() {
             {...(onCto ? { "data-quick-prompt-cto": "" } : {})}
           >
             <Suspense fallback={null}>
-              <CtoPage active={visible && onCto} inPopup composerHandleRef={ctoComposerRef} />
+              <CtoPage active={visible && onCto} inPopup composerHandleRef={ctoComposer.attach} />
             </Suspense>
           </div>
         </div>
