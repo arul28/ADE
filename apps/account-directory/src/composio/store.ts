@@ -404,13 +404,19 @@ export async function updateConnectionSettings(
     options?.invalidateAlwaysGrants !== false
     && (patch.allowedActions !== undefined || patch.permissions !== undefined)
   ) {
-    // Removing or changing saved permissions invalidates any unconsumed `always_action` grants
-    // so a previously saved action cannot replay once revoked.
-    await db.prepare(`
-      UPDATE composio_approvals
-      SET consumed_at = ?
+    // Removing or changing saved permissions invalidates unconsumed `always_action` grants
+    // involving this connection so a revoked action cannot replay without affecting other apps.
+    const pendingGrants = (await db.prepare(`
+      SELECT request_id, actions_json FROM composio_approvals
       WHERE user_id = ? AND status = 'approved' AND decision_mode = 'always_action' AND consumed_at IS NULL
-    `).bind(now, userId).run();
+    `).bind(userId).all<{ request_id: string; actions_json: string }>()).results ?? [];
+    for (const grant of pendingGrants) {
+      const actions = parseJsonArray<ComposioApprovalActionItem>(grant.actions_json);
+      if (actions.some((a) => a.connectionId === connectionId)) {
+        await db.prepare("UPDATE composio_approvals SET consumed_at = ? WHERE request_id = ? AND consumed_at IS NULL")
+          .bind(now, grant.request_id).run();
+      }
+    }
   }
   return getConnection(db, userId, connectionId);
 }
