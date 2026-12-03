@@ -124,7 +124,14 @@ export function githubReaderPins(chatBinding: OpenProjectBinding | null): OpenPr
 }
 
 /** `title` and `state` are null when GitHub did not answer (the coordinates still hold). */
-export type GitHubPrFacts = { owner: string; repo: string; title: string | null; state: PrState | null };
+export type GitHubPrFacts = {
+  owner: string;
+  repo: string;
+  title: string | null;
+  state: PrState | null;
+  /** The copy that answered; null when none did. */
+  readerKey: string | null;
+};
 
 /**
  * What GitHub says the PR is: its repository (the chip's, else the project's),
@@ -147,7 +154,7 @@ export async function readGitHubPr(
         });
       if (!issue) continue;
       if (!issue.isPullRequest) return null;
-      return { owner: target.owner, repo: target.repo, title: issue.title, state: githubPrState(issue) };
+      return { owner: target.owner, repo: target.repo, title: issue.title, state: githubPrState(issue), readerKey: pin.key };
     }
     const resolved = await resolveProjectGitHubNumber(projectRoot, target.number, pin).catch((error: unknown) => {
       console.warn("[chips] GitHub lookup of a PR number failed", error);
@@ -155,10 +162,10 @@ export async function readGitHubPr(
     });
     if (!resolved?.issue) continue;
     if (!resolved.issue.isPullRequest) return null;
-    return { owner: resolved.owner, repo: resolved.repo, title: resolved.issue.title, state: githubPrState(resolved.issue) };
+    return { owner: resolved.owner, repo: resolved.repo, title: resolved.issue.title, state: githubPrState(resolved.issue), readerKey: pin.key };
   }
   // No copy answered: a known repository still opens the PR by its coordinates.
-  return target.owner && target.repo ? { owner: target.owner, repo: target.repo, title: null, state: null } : null;
+  return target.owner && target.repo ? { owner: target.owner, repo: target.repo, title: null, state: null, readerKey: null } : null;
 }
 
 function githubPrState(issue: { state: "open" | "closed"; mergedAt?: string | null }): PrState {

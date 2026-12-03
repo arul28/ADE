@@ -128,6 +128,7 @@ async function openPullRequest(
         mergeBlockedReason: null,
         laneId: lane.id,
         laneMachineId: null,
+        sourceKeys: [],
         laneName: laneDisplayName(lane),
         ownerSessionId: latestChat?.id ?? null,
         ownerTitle: latestChat?.title?.trim() || null,
@@ -170,6 +171,7 @@ async function openPrFromElsewhere(
     prNumber: target.number,
     laneId: found?.pr.laneId ?? null,
     laneMachineId: found?.machine.machineId ?? null,
+    sourceKeys: found?.machine.pin ? [found.machine.pin.key] : [],
     laneName: found?.lane ? laneDisplayName(found.lane) : null,
     ownerSessionId: owner?.id ?? null,
     ownerTitle: owner?.title?.trim() || null,
@@ -198,6 +200,7 @@ async function openPrFromElsewhere(
   if (!facts) return false;
   openVisitingPr(hostSessionId, {
     ...common,
+    sourceKeys: [...common.sourceKeys, ...(facts.readerKey ? [facts.readerKey] : [])],
     prId: githubVisitingPrId(facts.owner, facts.repo, target.number),
     prPin: null,
     github: {

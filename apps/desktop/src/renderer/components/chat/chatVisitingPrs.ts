@@ -36,6 +36,12 @@ export type VisitingPr = {
   laneId: string | null;
   /** The machine that owns the lane, when it is not `prPin`'s (a GitHub-only PR whose owner is offline). */
   laneMachineId: string | null;
+  /**
+   * Every copy the entry's facts were read through (the GitHub reader, the
+   * owner's lane list). Any of them another machine's: the entry is the
+   * account's and goes with it.
+   */
+  sourceKeys: readonly string[];
   /** The lane's name as the UI shows it, read at the click (a fallback when the live list is not there). */
   laneName: string | null;
   /** The chat working on the PR: the lane's most recent chat. Null when the lane has none. */
@@ -145,7 +151,7 @@ export function githubVisitingPrId(owner: string, repo: string, number: number):
 registerAccountOwnedCache("chatVisitingPrs", () => {
   let dropped = false;
   for (const [host, entry] of [...visitingByHostSessionId]) {
-    if (isAccountOwnedCopyKey(entry.pinKey) || isAccountOwnedCopyKey(entry.prPin?.key)) {
+    if ([entry.pinKey, entry.prPin?.key, ...entry.sourceKeys].some((key) => isAccountOwnedCopyKey(key))) {
       visitingByHostSessionId.delete(host);
       dropped = true;
     }

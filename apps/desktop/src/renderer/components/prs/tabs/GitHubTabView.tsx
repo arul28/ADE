@@ -119,7 +119,7 @@ type GitHubTabViewDetail = {
    * pane says it is looking instead of asking the person to pick one.
    */
   pendingTargetNumber?: number | null;
-  /** The list has loaded and still cannot place that PR (no repository to read it from). */
+  /** The list has loaded with no repository to read that PR from. */
   pendingTargetMissing?: boolean;
   selectedBucketMismatch: boolean;
   selectedStack: GitHubPrStack | null;

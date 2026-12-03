@@ -1002,7 +1002,9 @@ export function GitHubTab({
         detail={{
           selectedItem,
           pendingTargetNumber: !selectedItem ? selectedPrTarget?.prNumber ?? null : null,
-          pendingTargetMissing: Boolean(snapshot) && !loading,
+          // Only a list with no repository cannot place a number: with one,
+          // the target always gets its coordinate pane (and history keeps looking).
+          pendingTargetMissing: Boolean(snapshot) && !snapshot?.repo,
           selectedBucketMismatch,
           selectedStack,
           displayedItems,
