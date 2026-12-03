@@ -728,6 +728,11 @@ function laneComputerLane(computer: { laneId: string; laneName: string; laneColo
 const machineOnline = (machineId: string): boolean =>
   rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId]?.online === true;
 
+/** Whether the chat API answers this chat from its saved copy: its computer is not live in this window. */
+export function chatReadsSavedCopy(pin: OpenProjectBinding | null, sessionId: string): boolean {
+  return savedChatLocation(pin, sessionId, machineOnline) != null;
+}
+
 /** Sends in flight per chat that wake its computer; the mark ends with the last one. */
 const wakeHolds = new Map<string, number>();
 /** A send that never settles still ends its mark (and its store watch) after twice its computer's wake wait. */

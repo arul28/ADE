@@ -9754,6 +9754,10 @@ describe("ADE Free Models", () => {
       ids.some((id) => id.startsWith("opencode/ade-free/")),
       opencode.models.some((model) => model.free?.badge === "ad-supported"),
     ]).toEqual([zenRows, adeFreeRows, adeFreeRows]);
+    // Antigravity ships curated fallback rows so DAEX Cloud drafts on desktop, web, and iOS can pick it.
+    const antigravity = catalog.providers.find((provider) => provider.provider === "antigravity")!;
+    expect(antigravity.defaultModelId).toBe("antigravity/gemini-4-neon");
+    expect(antigravity.models.map((model) => model.id)).toContain("antigravity/gemini-4-neon");
   });
 
   it("the account state has them only while the switch and keys reach the account; a no on one machine stops them and forgets where the person watched from", async () => {

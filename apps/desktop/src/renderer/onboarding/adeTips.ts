@@ -46,6 +46,7 @@ import {
   MusicNotes,
   PaintBrush,
   Palette,
+  PaperPlaneTilt,
   PiggyBank,
   Play,
   Plug,
@@ -695,6 +696,12 @@ const TIP_LIST = [
     action: page("/work", spot("search", "Search everything from here.")),
   },
   {
+    id: "quick-prompt", group: "yours", icon: PaperPlaneTilt, title: "Quick prompt", size: "wide",
+    sentence: "Press a key in any app to send your CTO a message, with a screenshot if you want.",
+    desktopOnly: true,
+    action: setting("keyboard.quick-prompt", "Turn it on here and pick its keys."),
+  },
+  {
     id: "capture-gesture", group: "yours", icon: CornersOut, title: "Show your CTO the screen", size: "wide",
     sentence: "Press two keys in any app to send what is on your screen to your CTO.",
     desktopOnly: true,
@@ -790,8 +797,6 @@ export function foundProgress(found: FoundFeatures, group?: AdeTipGroupId): { fo
  * Which tips answer a moment (`tipMoments.ts`), best first. Tips that cannot
  * run or be offered here are skipped, so a list can name the tip for a Mac and
  * the one for every other computer.
- *
- * "came-back" is also where a tip for the quick prompt belongs.
  */
 const MOMENT_TIPS: Record<TipMoment, readonly AdeTipId[]> = {
   "apple-app": ["cloud-iphone", "cloud-mac", "ios-simulator"],
@@ -825,7 +830,7 @@ const MOMENT_TIPS: Record<TipMoment, readonly AdeTipId[]> = {
   "long-message": ["voice"],
   "usage-limit": ["backup-models", "free-models", "another-account"],
   "finished-while-away": ["notifications", "phone"],
-  "came-back": ["capture-gesture"],
+  "came-back": ["quick-prompt", "capture-gesture"],
   "deleted-chat": ["recently-deleted"],
   "credits-low": ["invite"],
   "month-turn": ["your-month"],

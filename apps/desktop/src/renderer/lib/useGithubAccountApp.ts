@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GitHubAccountAppAccountStatus } from "../../shared/types";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 import { BRAND } from "../../shared/brand";
 
 /**
@@ -51,6 +52,8 @@ type Store = {
   loaded: boolean;
   /** Epoch ms of the last answer (0 before the first). */
   loadedAt: number;
+  /** Bumped on account changes so an older account's in-flight read cannot land. */
+  generation: number;
   inFlight: Promise<GitHubAccountAppAccountStatus | null> | null;
   phase: GithubAccountAppSignInPhase;
   pollTimer: number | null;
@@ -61,6 +64,7 @@ const store: Store = {
   status: null,
   loaded: false,
   loadedAt: 0,
+  generation: 0,
   inFlight: null,
   phase: { kind: "idle" },
   pollTimer: null,
@@ -91,19 +95,38 @@ export function refreshGithubAccountApp(): Promise<GitHubAccountAppAccountStatus
     return Promise.resolve(null);
   }
   if (store.inFlight) return store.inFlight;
+  const generation = store.generation;
   const pending = api.getStatus()
     .then((status) => {
+      if (store.generation !== generation) return null;
+      // Do not overwrite a previously known-good account sign-in with a
+      // transient directory outage; sign-out / account switches clear via resetStore.
+      if (!status.available && status.error === "unavailable" && store.status?.available) {
+        return store.status;
+      }
       store.status = status;
-      store.loadedAt = Date.now();
+      if (status.available || status.error !== "unavailable") {
+        store.loadedAt = Date.now();
+      }
       return status;
-    }, () => store.status)
+    }, () => (store.generation === generation ? store.status : null))
     .finally(() => {
+      if (store.generation !== generation) return;
       store.loaded = true;
       if (store.inFlight === pending) store.inFlight = null;
       emit();
     });
   store.inFlight = pending;
   return pending;
+}
+
+/** Refreshes only when stale (>30 s), never loaded, or last answer was unavailable. */
+export function refreshGithubAccountAppIfStale(): Promise<GitHubAccountAppAccountStatus | null> {
+  const stale = !store.loaded
+    || !store.status?.available
+    || Date.now() - store.loadedAt > STATUS_STALE_AFTER_MS;
+  if (!stale || store.inFlight) return Promise.resolve(store.status);
+  return refreshGithubAccountApp();
 }
 
 function setPhase(phase: GithubAccountAppSignInPhase): void {
@@ -127,7 +150,9 @@ function schedulePoll(signInId: string, until: number, onDone: () => void): void
     if (result?.ok && result.status === "done") {
       setPhase({ kind: "done", githubLogin: result.githubLogin });
       // Not an "issues" find: most people connect the GitHub app for pull requests, not issues.
+      const generation = store.generation;
       await refreshGithubAccountApp();
+      if (store.generation !== generation) return;
       onDone();
       return;
     }
@@ -157,8 +182,10 @@ function schedulePoll(signInId: string, until: number, onDone: () => void): void
 export async function startGithubAccountAppSignIn(onDone: () => void): Promise<void> {
   const api = accountAppApi();
   if (!api || store.phase.kind === "starting" || store.phase.kind === "waiting") return;
+  const generation = store.generation;
   setPhase({ kind: "starting" });
   const result = await api.start().catch(() => ({ ok: false as const, error: "unavailable", message: null }));
+  if (store.generation !== generation) return;
   if (!result.ok) {
     const reason = result.error === "unsupported" || result.error === "signed_out" || result.error === "rate_limited"
       ? result.error
@@ -178,12 +205,27 @@ export function cancelGithubAccountAppSignIn(): void {
 }
 
 /** Disconnects GitHub from the ADE account; every machine of the account stops using it. */
-export async function signOutGithubAccountApp(): Promise<{ ok: boolean; deletedAtGitHub: boolean; revokeAtGitHubUrl: string | null }> {
+export async function signOutGithubAccountApp(): Promise<{
+  ok: boolean;
+  superseded?: boolean;
+  deletedAtGitHub: boolean;
+  revokeAtGitHubUrl: string | null;
+}> {
   const api = accountAppApi();
   if (!api) return { ok: false, deletedAtGitHub: false, revokeAtGitHubUrl: null };
+  const generation = store.generation;
   const result = await api.signOut().catch(() => ({ ok: false as const, error: "unavailable" }));
-  stopPolling();
-  setPhase({ kind: "idle" });
+  if (store.generation !== generation) {
+    return { ok: false, superseded: true, deletedAtGitHub: false, revokeAtGitHubUrl: null };
+  }
+  if (result.ok) {
+    // Invalidate the removed authorization and any earlier in-flight read so a
+    // subsequent transient "unavailable" status read cannot retain it.
+    resetStore(false);
+  } else {
+    stopPolling();
+    setPhase({ kind: "idle" });
+  }
   await refreshGithubAccountApp();
   return result.ok
     ? { ok: true, deletedAtGitHub: result.deletedAtGitHub, revokeAtGitHubUrl: result.revokeAtGitHubUrl }
@@ -200,10 +242,7 @@ export function useGithubAccountApp() {
     // Connect flow without a window reload. A usable answer is kept for a short
     // time only: a disconnect or a new connect on another computer must show
     // here too. The old answer stays on screen until the new one arrives.
-    const stale = !store.loaded
-      || !store.status?.available
-      || Date.now() - store.loadedAt > STATUS_STALE_AFTER_MS;
-    if (stale && !store.inFlight) void refreshGithubAccountApp();
+    void refreshGithubAccountAppIfStale();
     return () => {
       store.listeners.delete(listener);
     };
@@ -213,13 +252,41 @@ export function useGithubAccountApp() {
   return {
     /** The account directory answered and has the GitHub App sign-in. */
     supported: Boolean(status?.available),
-    loaded: store.loaded,
+    loaded: store.loaded || accountAppApi() === null,
     status,
     connected: Boolean(status?.available && status.connected && status.state === "active"),
     needsReauth: Boolean(status?.available && status.connected && status.state === "needs_reauth"),
     phase: store.phase,
     refresh,
   };
+}
+
+function resetStore(clearListeners: boolean): void {
+  stopPolling();
+  store.generation += 1;
+  store.status = null;
+  store.loaded = false;
+  store.loadedAt = 0;
+  store.inFlight = null;
+  store.phase = { kind: "idle" };
+  if (clearListeners) {
+    store.listeners.clear();
+  } else {
+    emit();
+  }
+}
+
+/** Drops cached account App status on sign-out or account change, and re-reads for mounted views. */
+registerAccountOwnedCache("githubAccountApp", () => {
+  resetStore(false);
+  if (store.listeners.size > 0) {
+    void refreshGithubAccountApp();
+  }
+});
+
+/** Drops module-level state so one test cannot leak into the next. */
+export function resetGithubAccountAppForTests(): void {
+  resetStore(true);
 }
 
 /** Why a GitHub sign-in that failed didn't finish, and what to do next. */

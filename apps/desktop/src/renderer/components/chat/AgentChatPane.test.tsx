@@ -1118,6 +1118,7 @@ function renderAutoCreateDraftPane(args?: {
   onDraftMachineChange?: React.ComponentProps<typeof AgentChatPane>["onDraftMachineChange"];
   onImportedSession?: React.ComponentProps<typeof AgentChatPane>["onImportedSession"];
   initialDraftMachineId?: string | null;
+  popupHost?: React.ComponentProps<typeof AgentChatPane>["popupHost"];
   laneId?: string | null;
   lanes?: any[];
   project?: { rootPath: string; displayName?: string };
@@ -1164,6 +1165,7 @@ function renderAutoCreateDraftPane(args?: {
                 onLaneChange={args?.onLaneChange ?? vi.fn()}
                 onDraftMachineChange={args?.onDraftMachineChange}
                 initialDraftMachineId={args?.initialDraftMachineId}
+                popupHost={args?.popupHost}
                 onSessionCreated={args?.onSessionCreated}
                 onLaunchCliSession={args?.onLaunchCliSession}
                 onImportedSession={args?.onImportedSession}
@@ -3290,6 +3292,101 @@ describe("AgentChatPane submit recovery", () => {
     }), expect.anything());
   });
 
+  it.each(["wakes", "fails to wake"] as const)("a send that waits for its cloud computer stays in its chat when another chat opens: the computer %s", async (outcome) => {
+    // The calls before the message wait for the wake, and the person opens a chat on this computer.
+    const cloud: OpenProjectBinding = {
+      kind: "remote", key: "remote:cloud:project-1", targetId: "cloud", runtimeName: "DAEX Cloud",
+      projectId: "project-1", rootPath: "/home/node/project", displayName: "project",
+    };
+    const onCloud = buildSession("session-cloud", { sessionProfile: "light" });
+    const here = buildSession("session-here");
+    const { send, updateSession } = installAdeMocks({ sessions: [onCloud, here] });
+    let settleWake: () => void = () => {};
+    updateSession.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settleWake = () => (outcome === "wakes" ? resolve(onCloud as never) : reject(new Error("The computer did not start.")));
+    }));
+    const paneFor = (session: AgentChatSessionSummary, runtimePin: OpenProjectBinding) => (
+      <MemoryRouter>
+        <AgentChatPane
+          laneId={session.laneId}
+          lockSessionId={session.sessionId}
+          hideSessionTabs
+          initialSessionSummary={session}
+          onSessionCreated={vi.fn()}
+          runtimePin={runtimePin}
+        />
+      </MemoryRouter>
+    );
+    const view = render(paneFor(onCloud, cloud));
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Apply my notes." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(updateSession).toHaveBeenCalledTimes(1));
+
+    view.rerender(paneFor(here, LOCAL_PROJECT_BINDING));
+    // The open chat is free to send while the other one waits.
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(""));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Meanwhile here." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "session-here", text: "Meanwhile here." }),
+      LOCAL_PROJECT_BINDING,
+    ));
+
+    await act(async () => { settleWake(); });
+    if (outcome === "wakes") {
+      await waitFor(() => expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "session-cloud", text: "Apply my notes." }),
+        cloud,
+      ));
+      return;
+    }
+    // Its failure is not the open chat's, and its words wait in its own box.
+    expect(screen.queryByText(/did not start/)).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    view.rerender(paneFor(onCloud, cloud));
+    await waitFor(() => expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Apply my notes."));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a new chat's first message to the computer that made the chat when another chat opens meanwhile", async () => {
+    const cloud: OpenProjectBinding = {
+      kind: "remote", key: "remote:cloud:project-1", targetId: "cloud", runtimeName: "DAEX Cloud",
+      projectId: "project-1", rootPath: "/home/node/project", displayName: "project",
+    };
+    const here = buildSession("session-here");
+    const { create, send } = installAdeMocks({ sessions: [here] });
+    seedDrawerStore();
+    let finishCreate: () => void = () => {};
+    create.mockImplementationOnce(() => new Promise((resolve) => {
+      finishCreate = () => resolve({ ...buildSession("session-new"), id: "session-new" } as never);
+    }));
+    const paneFor = (session: AgentChatSessionSummary | null, runtimePin: OpenProjectBinding) => (
+      <MemoryRouter>
+        <AgentChatPane
+          laneId="lane-1"
+          {...(session ? { lockSessionId: session.sessionId, initialSessionSummary: session } : { forceDraftMode: true })}
+          hideSessionTabs
+          onSessionCreated={vi.fn()}
+          runtimePin={runtimePin}
+        />
+      </MemoryRouter>
+    );
+    const view = render(paneFor(null, cloud));
+    // A new chat can send once its model is in; the timeout is only a guard.
+    await screen.findByRole("button", { name: /^Select model \(current: / }, { timeout: 10_000 });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Start here." } });
+    await waitFor(() => expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false), { timeout: 10_000 });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.anything(), cloud));
+
+    view.rerender(paneFor(here, LOCAL_PROJECT_BINDING));
+    await act(async () => { finishCreate(); });
+    await waitFor(() => expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "session-new", text: "Start here." }),
+      cloud,
+    ));
+  });
+
   it("creates a sibling handoff chat and opens the returned work tab", async () => {
     const session = buildSession("session-1", { status: "idle" });
     const onSessionCreated = vi.fn().mockResolvedValue(undefined);
@@ -4314,6 +4411,69 @@ describe("AgentChatPane submit recovery", () => {
         { path: "/tmp/project-under-test/pasted-text.txt", type: "file", intent: "user_prompt" },
       ]));
     });
+  });
+
+  // The quick prompt's box stays mounted as it goes from project to project.
+  it("keeps each project's draft when the quick prompt's box changes project, and takes the typed text along on a pick", async () => {
+    installAdeMocks({ sessions: [] });
+    const draftMoveRef = { current: { picking: false, carried: null } };
+    const draft = (text: string) => JSON.stringify({
+      version: 1, text, modelId: "openai/gpt-5.5", reasoningEffort: null, fastMode: false, executionMode: "focused", controls: {},
+      attachments: [], contextAttachments: [], iosContextItems: [], appControlContextItems: [], builtInBrowserContextItems: [],
+      draftLaunchTargetId: null, updatedAt: "2026-05-27T00:00:00.000Z",
+    });
+    for (const [projectRoot, text] of [["/tmp/project-under-test", "Draft A"], ["/tmp/project-b", "Draft B"]] as const) {
+      window.localStorage.setItem(composerDraftStorageKeyForTest({ projectRoot, companionStateKey: "draft:lane-1" }), draft(text));
+    }
+    const show = (rootPath: string) => act(async () => {
+      useAppStore.setState({
+        project: { rootPath } as any,
+        projectBinding: { kind: "local", key: `local:${rootPath}`, rootPath, displayName: rootPath },
+      });
+    });
+    const box = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
+    renderAutoCreateDraftPane({
+      popupHost: {
+        onDraftLaunched: vi.fn(),
+        onParallelLaunched: vi.fn(),
+        composerHandleRef: { current: null },
+        draftMoveRef,
+      },
+    });
+    expect(await screen.findByDisplayValue("Draft A")).toBeTruthy();
+    fireEvent.change(box(), { target: { value: "Typed in A" } });
+
+    await show("/tmp/project-b");
+    await waitFor(() => expect(box().value).toBe("Draft B"));
+    await show("/tmp/project-under-test");
+    await waitFor(() => expect(box().value).toBe("Typed in A"));
+
+    draftMoveRef.current = { picking: true, carried: null };
+    await show("/tmp/project-b");
+    await waitFor(() => expect(box().value).toBe("Draft B\n\nTyped in A"));
+    await show("/tmp/project-under-test");
+    await waitFor(() => expect(box().value).toBe(""));
+
+    // Project B's saves are refused (storage full): its unsaved words stay, and A keeps its copy of what moved.
+    await show("/tmp/project-b");
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key.includes(encodeURIComponent("/tmp/project-b"))) throw new DOMException("full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    try {
+      fireEvent.change(box(), { target: { value: "Unsaved B" } });
+      await show("/tmp/project-under-test");
+      fireEvent.change(box(), { target: { value: "More from A" } });
+      draftMoveRef.current = { picking: true, carried: null };
+      await show("/tmp/project-b");
+      await waitFor(() => expect(box().value).toBe("Unsaved B\n\nMore from A"));
+      expect(window.localStorage.getItem(composerDraftStorageKeyForTest({
+        projectRoot: "/tmp/project-under-test", companionStateKey: "draft:work-start",
+      }))).toContain("More from A");
+    } finally {
+      full.mockRestore();
+    }
   });
 
   it("hydrates persisted draft context without keeping screenshot data URLs in storage", async () => {

@@ -264,6 +264,7 @@ function normalizeResumeMetadata(raw: unknown): TerminalResumeMetadata | null {
   const codexApprovalPolicy = launchRecord.codexApprovalPolicy === "untrusted"
     || launchRecord.codexApprovalPolicy === "on-request"
     || launchRecord.codexApprovalPolicy === "on-failure"
+    || launchRecord.codexApprovalPolicy === "auto-review"
     || launchRecord.codexApprovalPolicy === "never"
     ? launchRecord.codexApprovalPolicy
     : null;

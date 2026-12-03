@@ -2522,7 +2522,7 @@ declare global {
         setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
         onCheckPressed: (cb: () => void) => () => void;
         /** A project window: a chat or route the pop-up hands it (a chat carries its own pin). */
-        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => () => void;
+        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => void) => () => void;
         /** The pop-up window's own half; main refuses these from any other window. */
         popup: {
           /** Main is about to show the pop-up. Read the window session, then answer `ready` once the box is usable. */
@@ -2538,6 +2538,8 @@ declare global {
           setPointerThrough: (through: boolean) => void;
           /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
           openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
+          pickProject: (picks: readonly import("../shared/quickPrompt").QuickPromptProjectPick[]) => Promise<void>;
+          screenshot: () => Promise<import("../shared/quickPrompt").QuickPromptScreenshot>;
         };
       };
       usage: {

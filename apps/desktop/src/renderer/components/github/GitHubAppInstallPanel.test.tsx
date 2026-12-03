@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { GitHubAppInstallationStatus } from "../../../shared/types";
 import { GitHubAppInstallPanel } from "./GitHubAppInstallPanel";
 import { resetGithubAppUserAuthForTests } from "../../lib/useGithubAppUserAuth";
+import { resetGithubAccountAppForTests } from "../../lib/useGithubAccountApp";
 import { makeAppAuth } from "../../lib/githubIntegrationStatus.testFixtures";
 
 function installedStatus(): GitHubAppInstallationStatus {
@@ -40,6 +41,7 @@ describe("GitHubAppInstallPanel", () => {
     // The App account status is shared across surfaces, so it outlives one
     // render and would otherwise carry into the next test.
     resetGithubAppUserAuthForTests();
+    resetGithubAccountAppForTests();
   });
 
   it("does not claim account authorization while a repo check is rate limited", async () => {

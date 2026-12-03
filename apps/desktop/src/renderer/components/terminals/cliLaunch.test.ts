@@ -549,6 +549,8 @@ describe("ACP CLI providers", () => {
 
   it("rejects the permission modes each ACP provider has no mapping for", () => {
     expect(() => validateLaunchProfilePermissionMode("copilot", "auto")).toThrow(/GitHub Copilot/u);
+    expect(() => validateLaunchProfilePermissionMode("droid", "auto")).toThrow(/no automatic reviewer/u);
+    expect(() => validateLaunchProfilePermissionMode("opencode", "auto")).toThrow(/no automatic reviewer/u);
     expect(() => validateLaunchProfilePermissionMode("kimi", "config-toml")).toThrow(/Kimi/u);
     expect(() => validateLaunchProfilePermissionMode("qwen", "config-toml")).toThrow(/qwen/u);
     expect(() => validateLaunchProfilePermissionMode("grok", "config-toml")).toThrow(/grok/u);
@@ -1478,17 +1480,6 @@ describe("buildTrackedCliStartupCommand", () => {
       expect(launch.startupCommand).toBe("cursor-agent --mode ask --model cursor-fast");
     });
 
-    it("rejects Cursor permissionMode auto rather than passing --mode auto", () => {
-      expect(() => validateLaunchProfilePermissionMode("cursor", "auto")).toThrow(
-        /permissionMode auto is only supported for Claude/u,
-      );
-      expect(() => buildTrackedCliLaunchCommand({
-        provider: "cursor",
-        permissionMode: "auto",
-        model: "cursor-fast",
-      })).toThrow(/permissionMode auto is only supported for Claude/u);
-    });
-
     it("normalizes Cursor registry model ids and forces full-auto interactive workspaces", () => {
       const launch = buildTrackedCliLaunchCommand({
         provider: "cursor",
@@ -1661,16 +1652,14 @@ describe("buildTrackedCliStartupCommand", () => {
       );
     });
 
-    it("rejects auto for non-Claude CLI providers", () => {
-      expect(() => buildTrackedCliLaunchCommand({ provider: "codex", permissionMode: "auto" })).toThrow(
-        "auto is only supported for Claude",
-      );
-      expect(() => buildTrackedCliLaunchCommand({ provider: "cursor", permissionMode: "auto" })).toThrow(
-        "auto is only supported for Claude",
-      );
-      expect(() => buildTrackedCliLaunchCommand({ provider: "droid", permissionMode: "auto" })).toThrow(
-        "auto is only supported for Claude",
-      );
+    it.each([
+      ["codex", ["--ask-for-approval", "on-request", "approvals_reviewer=auto_review"]],
+      ["cursor", ["--auto-review"]],
+    ] as const)("runs %s's own reviewer in Auto, never its full access", (provider, flags) => {
+      const { args } = buildTrackedCliLaunchCommand({ provider, permissionMode: "auto" });
+      expect(args).toEqual(expect.arrayContaining([...flags]));
+      expect(args).not.toContain("--force");
+      expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
     });
   });
 

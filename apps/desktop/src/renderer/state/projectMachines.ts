@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { LaneSummary, OpenProjectBinding, RemoteRuntimeConnectionSnapshot } from "../../shared/types";
-import { isRemoteMachineAwayError } from "../../shared/runtimeErrors";
+import { isRelayHostOfflineError, isRemoteMachineAwayError } from "../../shared/runtimeErrors";
 import { isProjectHostTransportDrop } from "../../shared/syncHostRecoveryUi";
 import { isPersonFixConnectionFailure, type RemoteRuntimeConnectionStatus } from "../../shared/types/remoteRuntime";
 import { connectionPhaseKind, type RemoteConnectionPhase } from "../../shared/remoteConnectionPhase";
@@ -134,7 +134,7 @@ function linkEpoch(targetId: string | null): number {
 
 /** The read lost its way to the machine (the link dropped, or was not up yet), not an answer from it. */
 export function isLinkLostReadError(error: unknown): boolean {
-  return isRemoteMachineAwayError(error) || isProjectHostTransportDrop(error);
+  return isRemoteMachineAwayError(error) || isProjectHostTransportDrop(error) || isRelayHostOfflineError(error);
 }
 
 function startSharedSnapshot(): () => void {

@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { CloudModelCatalog } from "../../shared/accountCloudLaunches";
+import { listModelDescriptorsForProvider } from "../../shared/modelRegistry";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import { BRAND } from "../../shared/brand";
 
@@ -99,4 +100,29 @@ export function defaultCloudModel(catalog: CloudModelCatalog | null): CloudModel
     ?? first?.models[0]?.id
     ?? null;
   return first && modelId ? { provider: first.provider, modelId } : null;
+}
+
+/**
+ * Model ids a new DAEX Cloud draft may pick from, from `GET /cloud/models`.
+ *
+ * Every client (desktop, web, iPhone) reads the same server catalog so two
+ * devices never disagree and local-only endpoints never leak onto DAEX Cloud.
+ * If an older `account-directory` deploy returns no Antigravity rows yet,
+ * fall back to this build's curated Antigravity rows until the Worker deploys.
+ */
+export function resolveAdeCloudDraftModelIds(
+  catalog: CloudModelCatalog | null | undefined,
+): string[] {
+  if (!catalog) return [];
+  const ids: string[] = [];
+  for (const provider of catalog.providers) {
+    if (provider.provider === "antigravity" && provider.models.length === 0) {
+      for (const descriptor of listModelDescriptorsForProvider("antigravity")) {
+        if (!descriptor.deprecated) ids.push(descriptor.id);
+      }
+      continue;
+    }
+    for (const model of provider.models) ids.push(model.id);
+  }
+  return [...new Set(ids)];
 }

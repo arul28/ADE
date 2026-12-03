@@ -136,6 +136,18 @@ export function isRemoteMachineAwayError(error: unknown): boolean {
     || /Can't reach .+ it may be asleep|Remote target is not connected/i.test(errorMessage(error));
 }
 
+const RELAY_HOST_OFFLINE = new RegExp(String.raw`isn['’]t connected to ${PRODUCT_NAME_PATTERN}['’]s relay`, "i");
+
+/**
+ * The relay answered, and the other computer is not connected to it (the web
+ * client's `relay_host_offline`): asleep, offline, or DAEX closed there. The
+ * call never reached it.
+ */
+export function isRelayHostOfflineError(error: unknown): boolean {
+  if (error && typeof error === "object" && (error as { code?: unknown }).code === "relay_host_offline") return true;
+  return RELAY_HOST_OFFLINE.test(errorMessage(error));
+}
+
 export function isRuntimeTransportTimeoutError(error: unknown): boolean {
   const message = errorMessage(error);
   return /IPC handler for .+ timed out after \d+ms/i.test(message) || isRemoteServiceTimeout(message);

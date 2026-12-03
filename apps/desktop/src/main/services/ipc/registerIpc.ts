@@ -5173,33 +5173,50 @@ export function registerIpc({
       // A tab bound to another machine may hold no origin (restored from older
       // saved state). That machine's project list, already in the connection
       // snapshot, still names it: no network call, so this stays synchronous.
-      const peerOrigin = (): string | null => {
+      const peerProject = () => {
         if (binding?.kind !== "remote") return null;
         try {
           const connection = runtimeBridge.snapshot().connections.find((entry) => entry.target.id === binding.targetId);
-          const origin = connection?.projects?.find((project) => project.projectId === binding.projectId)?.gitOriginUrl;
-          return typeof origin === "string" && origin.trim() ? origin.trim() : null;
+          return connection?.projects?.find((project) => project.projectId === binding.projectId) ?? null;
         } catch {
           // The bridge is still being built (a check during its own setup): no snapshot yet.
           return null;
         }
+      };
+      const peerOrigin = (): string | null => {
+        const origin = peerProject()?.gitOriginUrl;
+        return typeof origin === "string" && origin.trim() ? origin.trim() : null;
       };
       const activeOrigin = binding?.gitOriginUrl
         ?? (binding?.kind === "local" ? readGitOriginUrl(binding.rootPath) : peerOrigin())
         ?? (session?.project?.rootPath
           ? readGitOriginUrl(session.project.rootPath)
           : null);
+      // A renamed repository's two origins join through the registry's links
+      // (GitHub repository id, account project): this tab's folder's own, or
+      // the ones its machine reported for a tab on another machine.
+      const peer = binding?.kind === "remote" ? peerProject() : null;
       return authorizeRecentProjectRuntimeRoot({
         requestedRootPath,
         activeGitOriginUrl: activeOrigin,
         activeOriginIsPeer: binding?.kind === "remote",
+        activeRootPath: binding?.kind === "local" ? binding.rootPath : session?.project?.rootPath ?? null,
+        activePeerLinks: peer ? { githubRepoId: peer.githubRepoId ?? null, accountProjectId: peer.accountProjectId ?? null } : null,
         localRecentProjects: listLocalRecentProjectSummaries(),
         // A chat on another machine keeps its work copy in this machine's
         // checkout of the repository, which this window may never have opened
         // (not a recent project). Still the same repository as the binding.
         findRegisteredProject: (rootPath) => {
           const record = (localProjectRegistryForAuthorization ??= new ProjectRegistry()).findAtRootPath(rootPath);
-          return record ? { rootPath: record.rootPath, gitOriginUrl: record.gitOriginUrl } : null;
+          return record
+            ? {
+              rootPath: record.rootPath,
+              gitOriginUrl: record.gitOriginUrl,
+              ...(record.githubRepoId ? { githubRepoId: record.githubRepoId } : {}),
+              ...(record.accountProjectId ? { accountProjectId: record.accountProjectId } : {}),
+              ...(record.accountProjectUserId ? { accountProjectUserId: record.accountProjectUserId } : {}),
+            }
+            : null;
         },
         logger: getCtx().logger,
       });

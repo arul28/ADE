@@ -330,6 +330,7 @@ const RUNTIME_CATALOG_AUTHORITATIVE_FAMILIES: readonly ProviderFamily[] = [
   "moonshot",
   "xai",
   "github-copilot",
+  "antigravity",
   // Codex is not ACP, but its app server's `model/list` is the same kind of
   // live verdict: a registry row it does not report cannot run on the account.
   "openai",

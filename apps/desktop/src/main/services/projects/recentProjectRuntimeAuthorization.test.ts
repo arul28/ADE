@@ -145,5 +145,46 @@ describe("authorizeRecentProjectRuntimeRoot", () => {
         expect(fs.existsSync(answer)).toBe(true);
       }
     });
+
+    // arul28/ADE became arul28/DAEX: this machine holds a checkout on each
+    // origin. The registry's links (GitHub id, account project) join them,
+    // but only while each folder still has the origin its link was recorded for.
+    describe("a renamed repository's checkout on its other origin", () => {
+      const renamed = checkout("renamed", "git@github.com:arul28/DAEX.git");
+      // A folder with no git config to read: only its recorded origin names it.
+      const unreadable = path.join(temp, "unreadable");
+      fs.mkdirSync(unreadable, { recursive: true });
+      const links = { githubRepoId: 7, accountProjectId: "ap_" + "a".repeat(32), accountProjectUserId: "user_1" };
+      type Links = { githubRepoId?: number; accountProjectId?: string; accountProjectUserId?: string };
+      const registry = (records: Record<string, { gitOriginUrl: string } & Links>) => (rootPath: string) =>
+        records[rootPath] ? { rootPath, ...records[rootPath] } : null;
+      const adeOrigin = "git@github.com:arul28/ADE.git";
+      const daexOrigin = "git@github.com:arul28/DAEX.git";
+
+      it.each([
+        ["the same GitHub repository id", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, renamed],
+        ["the same account project of the same account", registry({ [renamed]: { gitOriginUrl: daexOrigin, ...links, githubRepoId: undefined }, [ade]: { gitOriginUrl: adeOrigin, ...links, githubRepoId: undefined } }), null, renamed],
+        ["the same account project of another account", registry({ [renamed]: { gitOriginUrl: daexOrigin, ...links, githubRepoId: undefined }, [ade]: { gitOriginUrl: adeOrigin, ...links, githubRepoId: undefined, accountProjectUserId: "user_2" } }), null, null],
+        ["another GitHub repository id", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 8 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, null],
+        ["a requested folder's link recorded for an origin it no longer has", registry({ [repointed]: { gitOriginUrl: adeOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, null, repointed],
+        ["the tab folder's link recorded for an origin it no longer has", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: "git@github.com:arul28/Versic.git", githubRepoId: 7 } }), null, null],
+        ["a requested folder whose origin cannot be read, on its recorded origin's link", registry({ [unreadable]: { gitOriginUrl: daexOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, null, unreadable],
+        ["the tab folder not registered", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 } }), null, null],
+        ["a peer tab whose copy has the same GitHub id", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 } }), { githubRepoId: 7 }, renamed],
+        ["a peer tab whose copy has the same account project", registry({ [renamed]: { gitOriginUrl: daexOrigin, ...links } }), { accountProjectId: links.accountProjectId }, renamed],
+        ["a peer tab whose copy names another repository", registry({ [renamed]: { gitOriginUrl: daexOrigin, ...links } }), { githubRepoId: 8, accountProjectId: "ap_" + "b".repeat(32) }, null],
+      ] as const)("%s", (_label, findRegisteredProject, activePeerLinks, expected, requestedRootPath: string = renamed) => {
+        expect(authorizeRecentProjectRuntimeRoot({
+          requestedRootPath,
+          activeGitOriginUrl: activePeerLinks ? "https://github.com/arul28/ade" : adeOrigin,
+          activeOriginIsPeer: Boolean(activePeerLinks),
+          activeRootPath: activePeerLinks ? null : ade,
+          activePeerLinks,
+          localRecentProjects: [],
+          findRegisteredProject,
+          logger: { warn: () => {} },
+        })).toBe(expected);
+      });
+    });
   });
 });

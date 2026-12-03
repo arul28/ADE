@@ -11,7 +11,7 @@
 // cautious one.
 //
 // This module states the one thing the user actually means — how much the agent
-// may do without asking — as four ordered levels, and maps each level onto every
+// may do without asking — as five ordered levels, and maps each level onto every
 // provider's own vocabulary. Switching family keeps the level.
 //
 // Two rules keep it honest:
@@ -46,8 +46,13 @@ import type {
 import { ACP_PROVIDER_IDS } from "./acpProviderMetadata";
 import { devinChatModeFromFields, devinTerminalModeFromFields } from "./modelPermissions";
 
-/** Ordered from most cautious to most autonomous. The order is the contract. */
-export const PERMISSION_LEVELS = ["plan", "ask", "auto-edit", "full-auto"] as const;
+/**
+ * Ordered from most cautious to most autonomous. The order is the contract.
+ * `auto` is a provider's own reviewer answering its requests: above `auto-edit`
+ * because it also runs commands no person saw, below `full-auto` because it
+ * still asks or refuses.
+ */
+export const PERMISSION_LEVELS = ["plan", "ask", "auto-edit", "auto", "full-auto"] as const;
 
 export type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
 
@@ -77,6 +82,7 @@ const CLAUDE_BY_LEVEL: Record<PermissionLevel, AgentChatClaudePermissionMode> = 
   "plan": "plan",
   "ask": "default",
   "auto-edit": "acceptEdits",
+  "auto": "auto",
   "full-auto": "bypassPermissions",
 };
 
@@ -87,21 +93,25 @@ const CODEX_BY_LEVEL: Record<PermissionLevel, { approvalPolicy: AgentChatCodexAp
   // `codexApprovalPolicy.ts`). `ask` is the nearest lower rung, and on Codex it
   // already lets the sandbox write in the workspace.
   "auto-edit": null,
+  "auto": { approvalPolicy: "auto-review", sandbox: "workspace-write" },
   "full-auto": { approvalPolicy: "never", sandbox: "danger-full-access" },
 };
 
 const OPENCODE_BY_LEVEL: Record<PermissionLevel, AgentChatOpenCodePermissionMode | null> = {
   "plan": "plan",
   "ask": "edit",
-  // OpenCode has no separate auto-edit tier; `edit` is the nearest lower rung.
+  // OpenCode has no separate auto-edit tier and no reviewer; `edit` is the nearest lower rung.
   "auto-edit": null,
+  "auto": null,
   "full-auto": "full-auto",
 };
 
-const DROID_BY_LEVEL: Record<PermissionLevel, AgentChatDroidPermissionMode> = {
+const DROID_BY_LEVEL: Record<PermissionLevel, AgentChatDroidPermissionMode | null> = {
   "plan": "read-only",
   "ask": "auto-low",
   "auto-edit": "auto-medium",
+  // Droid has no reviewer.
+  "auto": null,
   "full-auto": "auto-high",
 };
 
@@ -109,25 +119,29 @@ const ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode> = {
   "plan": "plan",
   "ask": "default",
   "auto-edit": "auto-edit",
+  "auto": "auto",
   "full-auto": "yolo",
 };
 
 /**
- * Kimi has no accept-edits tier: its next mode up (`yolo`) runs commands
- * unasked too, and its dialect refuses `auto-edit`. The rung steps down to ask.
+ * Kimi has no accept-edits tier: its next mode up (`yolo`, DAEX's Auto) runs
+ * commands unasked too, and its dialect refuses `auto-edit`. The rung steps
+ * down to ask.
  */
 const KIMI_ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode | null> = {
   "plan": "plan",
   "ask": "default",
   "auto-edit": null,
+  "auto": "auto",
   "full-auto": "yolo",
 };
 
 const CURSOR_BY_LEVEL: Record<PermissionLevel, string | null> = {
   "plan": "ask",
   "ask": "agent",
-  // Cursor's `agent` covers both asking and auto-editing.
+  // Cursor's `agent` covers asking, auto-editing and its own reviewer.
   "auto-edit": null,
+  "auto": null,
   "full-auto": "full-auto",
 };
 
@@ -139,6 +153,7 @@ const MUSE_BY_LEVEL: Record<PermissionLevel, AgentChatMusePermissionMode> = {
   "plan": "denyUnmatched",
   "ask": "promptUnmatched",
   "auto-edit": "onRequest",
+  "auto": "onRequest",
   "full-auto": "allowAll",
 };
 
@@ -150,8 +165,22 @@ const DEVIN_BY_LEVEL: Record<PermissionLevel, AgentChatDevinPermissionMode> = {
   "plan": "plan",
   "ask": "normal",
   "auto-edit": "accept-edits",
+  "auto": "smart",
   "full-auto": "bypass",
 };
+
+/** Copilot's own levels are the ladder's words; its reviewer is Assisted. */
+const COPILOT_BY_LEVEL: Record<PermissionLevel, AgentChatCopilotPermissionMode> = {
+  "plan": "plan",
+  "ask": "ask",
+  "auto-edit": "auto-edit",
+  "auto": "assisted",
+  "full-auto": "full-auto",
+};
+
+function permissionLevelForCopilot(mode: AgentChatCopilotPermissionMode | null | undefined): PermissionLevel {
+  return mode === "assisted" ? "auto" : mode ?? "ask";
+}
 
 export function permissionLevelForDevin(mode: AgentChatDevinPermissionMode): PermissionLevel {
   switch (mode) {
@@ -159,9 +188,8 @@ export function permissionLevelForDevin(mode: AgentChatDevinPermissionMode): Per
     case "ask":
       return "plan";
     case "normal": return "ask";
-    case "accept-edits":
-    case "smart":
-      return "auto-edit";
+    case "accept-edits": return "auto-edit";
+    case "smart": return "auto";
     case "bypass": return "full-auto";
   }
 }
@@ -173,8 +201,7 @@ export function permissionLevelForClaude(mode: AgentChatClaudePermissionMode): P
     case "default": return "ask";
     case "acceptEdits": return "auto-edit";
     case "bypassPermissions": return "full-auto";
-    // `auto` predates the ladder and behaves as an accept-edits tier.
-    case "auto": return "auto-edit";
+    case "auto": return "auto";
   }
 }
 
@@ -188,6 +215,7 @@ export function permissionLevelForCodex(sandbox: AgentChatCodexSandbox, approval
   if (sandbox === "danger-full-access" && approvalPolicy === "never") return "full-auto";
   if (sandbox === "read-only" || approvalPolicy === "untrusted") return "plan";
   if (approvalPolicy === "never") return "auto-edit";
+  if (approvalPolicy === "auto-review") return "auto";
   // `on-failure` too: a session that still stores it runs as `on-request`
   // (`codexApprovalPolicy.ts`), so reading it as auto-edit would hand a child
   // or a moved chat more than this session has.
@@ -196,6 +224,8 @@ export function permissionLevelForCodex(sandbox: AgentChatCodexSandbox, approval
 
 export function permissionLevelForOpenCode(mode: AgentChatOpenCodePermissionMode): PermissionLevel {
   if (mode === "plan") return "plan";
+  // Only the ACP agents store it; OpenCode itself runs it as `edit`.
+  if (mode === "auto") return "auto";
   if (mode === "full-auto") return "full-auto";
   // `config-toml` defers to the user's own file; treat it as the ask tier
   // rather than claiming a freedom the file may not grant.
@@ -217,7 +247,7 @@ export function permissionLevelForAcp(mode: AgentChatAcpPermissionMode): Permiss
     case "plan": return "plan";
     case "default": return "ask";
     case "auto-edit": return "auto-edit";
-    case "auto": return "auto-edit";
+    case "auto": return "auto";
     case "yolo": return "full-auto";
   }
 }
@@ -264,9 +294,7 @@ export function permissionLevelForFamily(family: PermissionLadderFamily, control
     case "opencode":
     case "acp": return permissionLevelForOpenCode(controls.opencodePermissionMode);
     case "droid": return permissionLevelForDroid(controls.droidPermissionMode);
-    case "copilot": return controls.copilotPermissionMode === "assisted"
-      ? "auto-edit"
-      : controls.copilotPermissionMode ?? "ask";
+    case "copilot": return permissionLevelForCopilot(controls.copilotPermissionMode);
     case "cursor": return permissionLevelForCursorMode(controls.cursorModeId);
     case "muse": return permissionLevelForMuse(controls.musePermissionMode ?? "onRequest");
   }
@@ -286,6 +314,14 @@ function nearestSupported<T>(table: Record<PermissionLevel, T | null>, level: Pe
   // Every table defines "plan", so this is unreachable in practice; returning
   // the most cautious rung is still the right failure direction.
   return { level: "plan", value: table.plan as T };
+}
+
+/**
+ * The OpenCode word an ACP agent's picker shows at `level`. OpenCode itself has
+ * no reviewer, so its own table steps Auto down; the ACP agents have one.
+ */
+export function acpPickerModeForLevel(level: PermissionLevel): AgentChatOpenCodePermissionMode {
+  return level === "auto" ? "auto" : nearestSupported(OPENCODE_BY_LEVEL, level).value;
 }
 
 export type ResolvedPermission = {
@@ -308,10 +344,11 @@ export function resolvePermissionLevel(level: PermissionLevel, family?: Permissi
   const opencode = nearestSupported(OPENCODE_BY_LEVEL, level);
   const cursor = nearestSupported(CURSOR_BY_LEVEL, level);
   const codex = nearestSupported(CODEX_BY_LEVEL, level);
+  const droid = nearestSupported(DROID_BY_LEVEL, level);
 
   // Only the family being switched TO can be downgraded; the other tables are
   // filled in for whatever the surface reads.
-  const downgradable: Partial<Record<PermissionLadderFamily, { level: PermissionLevel }>> = { opencode, cursor, codex };
+  const downgradable: Partial<Record<PermissionLadderFamily, { level: PermissionLevel }>> = { opencode, cursor, codex, droid };
   const appliedLevel = (family ? downgradable[family]?.level : undefined) ?? level;
   const downgraded = appliedLevel !== level;
 
@@ -322,7 +359,7 @@ export function resolvePermissionLevel(level: PermissionLevel, family?: Permissi
     codexApprovalPolicy: codex.value.approvalPolicy,
     codexSandbox: codex.value.sandbox,
     opencodePermissionMode: opencode.value,
-    droidPermissionMode: DROID_BY_LEVEL[level],
+    droidPermissionMode: droid.value,
     acpPermissionMode: ACP_BY_LEVEL[level],
     cursorModeId: cursor.value,
     musePermissionMode: MUSE_BY_LEVEL[level],
@@ -375,8 +412,8 @@ const ACP_LADDER_PROVIDERS: ReadonlySet<string> = new Set(ACP_PROVIDER_IDS);
 function levelForGenericMode(mode: string | null | undefined): PermissionLevel | null {
   switch (mode) {
     case "plan": return "plan";
-    case "edit":
-    case "auto": return "auto-edit";
+    case "edit": return "auto-edit";
+    case "auto": return "auto";
     case "full-auto": return "full-auto";
     case "config-toml": return null;
     default: return "ask";
@@ -416,6 +453,8 @@ export function sessionPermissionLevel(
     if (mode === "ask" || mode === "plan") return "plan";
     if (fields.permissionMode === "full-auto" && !mode) return "full-auto";
     if (fields.permissionMode === "plan" && !mode) return "plan";
+    // Cursor's terminal has its own Auto (`--auto-review`); its chat's is Agent.
+    if (fields.permissionMode === "auto" && options.surface === "terminal") return "auto";
     // `agent` reads as `ask` on both sides: it is what the ceiling writes for
     // `ask` (CURSOR_BY_LEVEL), so a clamped Cursor child must read back at the
     // level it was clamped to, or every later check would refuse it.
@@ -425,12 +464,13 @@ export function sessionPermissionLevel(
     return fields.droidPermissionMode ? permissionLevelForDroid(fields.droidPermissionMode) : unknown;
   }
   if (provider === "copilot") {
-    return fields.copilotPermissionMode === "assisted" ? "auto-edit" : fields.copilotPermissionMode ?? "ask";
+    return permissionLevelForCopilot(fields.copilotPermissionMode);
   }
   if (provider === "opencode") {
     if (!fields.opencodePermissionMode || fields.opencodePermissionMode === "config-toml") {
       return levelForGenericMode(fields.permissionMode) ?? unknown;
     }
+    if (fields.opencodePermissionMode === "auto") return "ask";
     return permissionLevelForOpenCode(fields.opencodePermissionMode);
   }
   if (provider === "devin") {
@@ -466,16 +506,19 @@ export function sessionPermissionLevel(
   return unknown;
 }
 
-const GENERIC_BY_LEVEL: Record<PermissionLevel, "plan" | "default" | "edit" | "full-auto"> = {
+/** DAEX's generic word for each level. */
+export type GenericPermissionWord = "plan" | "default" | "edit" | "auto" | "full-auto";
+export const GENERIC_BY_LEVEL: Record<PermissionLevel, GenericPermissionWord> = {
   "plan": "plan",
   "ask": "default",
   "auto-edit": "edit",
+  "auto": "auto",
   "full-auto": "full-auto",
 };
 
 /** Concrete fields a ceiling writes; each is a value the provider accepts. */
 export type PermissionFieldsPatch = {
-  permissionMode?: "plan" | "default" | "edit" | "full-auto";
+  permissionMode?: GenericPermissionWord;
   claudePermissionMode?: AgentChatClaudePermissionMode;
   codexApprovalPolicy?: AgentChatCodexApprovalPolicy;
   codexSandbox?: AgentChatCodexSandbox;
@@ -524,20 +567,21 @@ export function permissionFieldsForLevel(
     case "droid":
       return { droidPermissionMode: resolved.droidPermissionMode, interactionMode: level === "plan" ? "plan" : "default" };
     case "copilot":
-      return { copilotPermissionMode: level };
+      return { copilotPermissionMode: COPILOT_BY_LEVEL[level] };
     case "opencode":
       return { opencodePermissionMode: resolved.opencodePermissionMode };
     case "muse":
       return { musePermissionMode: resolved.musePermissionMode, interactionMode: level === "plan" ? "plan" : "default" };
     case "pi":
-      return { permissionMode: GENERIC_BY_LEVEL[level] };
+      // Pi has no reviewer (it reads `auto` as ask first), so Auto is its edit tier.
+      return { permissionMode: level === "auto" ? "edit" : GENERIC_BY_LEVEL[level] };
     case "devin":
       return { devinPermissionMode: DEVIN_BY_LEVEL[level], acpPermissionMode: resolved.acpPermissionMode };
     case "kimi":
-      return { acpPermissionMode: nearestSupported(KIMI_ACP_BY_LEVEL, level).value };
+      return { acpPermissionMode: nearestSupported(KIMI_ACP_BY_LEVEL, level).value, opencodePermissionMode: acpPickerModeForLevel(level) };
     default:
       return ACP_LADDER_PROVIDERS.has(provider ?? "")
-        ? { acpPermissionMode: resolved.acpPermissionMode }
+        ? { acpPermissionMode: resolved.acpPermissionMode, opencodePermissionMode: acpPickerModeForLevel(level) }
         : { permissionMode: GENERIC_BY_LEVEL[level] };
   }
 }
@@ -564,12 +608,28 @@ export function capPermissionsForProviderSwitch(session: SessionPermissionFields
   }
 }
 
+/**
+ * The level a chat may give the chats it starts. The same as its own, except
+ * where its everyday mode already has a reviewer that the ladder rounds down:
+ * Cursor's Agent and Muse's Auto. Those may start Auto chats, or their workers
+ * stop on prompts nobody sees. Only for a chat a person started: an agent's
+ * child at `ask` runs Cursor's Agent too, and must not climb back to Auto.
+ */
+export function sessionGrantLevel(fields: SessionPermissionFields, startedByPerson: boolean): PermissionLevel {
+  const level = sessionPermissionLevel(fields, "ask");
+  if (!startedByPerson || fields.interactionMode === "plan") return level;
+  const ownReviewer = fields.provider === "cursor" ? level === "ask"
+    : fields.provider === "muse" && (fields.musePermissionMode ?? "onRequest") === "onRequest" && level === "auto-edit";
+  return ownReviewer ? "auto" : level;
+}
+
 /** Human label for a ladder level, for notices and errors. */
 export function permissionLevelLabel(level: PermissionLevel): string {
   switch (level) {
     case "plan": return "plan only";
     case "ask": return "ask before changes";
     case "auto-edit": return "auto-accept edits";
+    case "auto": return "auto";
     case "full-auto": return "full auto";
   }
 }
@@ -610,7 +670,7 @@ export function clampCliNativePermissionModes(
   const above = (level: PermissionLevel) => permissionLevelRank(level) > permissionLevelRank(ceiling);
   const clamped: CliNativePermissionModes = {};
   const { droidPermissionMode: droid, musePermissionMode: muse, devinPermissionMode: devin } = modes;
-  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? DROID_BY_LEVEL[ceiling] : droid;
+  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? nearestSupported(DROID_BY_LEVEL, ceiling).value : droid;
   if (muse) clamped.musePermissionMode = above(permissionLevelForMuse(muse)) ? MUSE_BY_LEVEL[ceiling] : muse;
   if (devin) clamped.devinPermissionMode = above(permissionLevelForDevin(devin)) ? DEVIN_BY_LEVEL[ceiling] : devin;
   return clamped;
@@ -641,7 +701,7 @@ export function lowerPermissionCeiling(
 export function clampGenericPermissionMode<T extends string>(
   mode: T | null | undefined,
   ceiling: PermissionLevel,
-): T | "plan" | "default" | "edit" | "full-auto" | null | undefined {
+): T | GenericPermissionWord | null | undefined {
   const level = levelForGenericMode(mode ?? "default") ?? "full-auto";
   return permissionLevelRank(level) <= permissionLevelRank(ceiling) ? mode : GENERIC_BY_LEVEL[ceiling];
 }
