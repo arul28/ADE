@@ -26,6 +26,18 @@ final class MacDesktopLiveSession: ObservableObject {
   let subscriptionId: String
   let viewerLabel: String?
 
+  /// A scout's own screen instead of a lane's: the stream goes through its
+  /// home's `bots.screen*` commands on `machineKey`'s socket. The same pushes
+  /// and the same player.
+  struct BotScreen: Equatable {
+    let botId: String
+    let machineKey: String
+    let width: Int
+    let height: Int
+  }
+
+  let botScreen: BotScreen?
+
   /// The label the host records for this viewer. Deliberately generic: the
   /// device's own name ("Arul's iPhone") is user-identifying, and the host
   /// only uses this to say who is watching.
@@ -44,10 +56,15 @@ final class MacDesktopLiveSession: ObservableObject {
   /// on a session that was torn down while it waited.
   private var generation = 0
 
-  init(laneId: String, subscriptionId: String, viewerLabel: String?) {
+  init(laneId: String, subscriptionId: String, viewerLabel: String?, botScreen: BotScreen? = nil) {
     self.laneId = laneId
     self.subscriptionId = subscriptionId
     self.viewerLabel = viewerLabel
+    self.botScreen = botScreen
+    if let botScreen, botScreen.width > 0, botScreen.height > 0 {
+      pictureWidth = botScreen.width
+      pictureHeight = botScreen.height
+    }
   }
 
   /// The picture's shape for the card's aspect ratio. The config record and the
@@ -73,6 +90,27 @@ final class MacDesktopLiveSession: ObservableObject {
     generation += 1
     let token = generation
     phase = .connecting
+    if let botScreen {
+      // The home refuses a scout with no screen open: watching never starts one.
+      do {
+        let reply = try await service.botScreenSubscribe(
+          botId: botScreen.botId,
+          machineKey: botScreen.machineKey,
+          subscriptionId: subscriptionId,
+          viewerLabel: viewerLabel
+        )
+        guard token == generation else { return }
+        if let width = reply.width, let height = reply.height, width > 0, height > 0 {
+          pictureWidth = width
+          pictureHeight = height
+        }
+        phase = .waitingForKeyframe
+      } catch {
+        guard token == generation else { return }
+        phase = .failed(error.localizedDescription)
+      }
+      return
+    }
     do {
       let status = try await service.macDesktopGetStatus(laneId: laneId)
       guard token == generation else { return }
@@ -109,7 +147,10 @@ final class MacDesktopLiveSession: ObservableObject {
     generation += 1
     isStarting = false
     service.unregisterMacDesktopStream(subscriptionId: subscriptionId)
-    if service.isLaneMachineConnected(laneId: laneId), service.supportsMacDesktopStream(laneId: laneId) {
+    if let botScreen {
+      let id = subscriptionId
+      Task { await service.botScreenUnsubscribe(machineKey: botScreen.machineKey, subscriptionId: id) }
+    } else if service.isLaneMachineConnected(laneId: laneId), service.supportsMacDesktopStream(laneId: laneId) {
       let id = subscriptionId
       let lane = laneId
       Task { try? await service.macDesktopStreamUnsubscribe(laneId: lane, subscriptionId: id) }

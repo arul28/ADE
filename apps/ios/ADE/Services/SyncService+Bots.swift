@@ -1881,3 +1881,225 @@ func botsChatMethod(for projectAction: String) -> String {
   default: return projectAction
   }
 }
+
+// MARK: - A scout's screen
+
+/// A scout's own screen, as `bots.call` `computerView` names it (desktop
+/// `BotComputerScreen`). What is open, never a live picture.
+struct BotComputerScreen: Decodable, Equatable {
+  struct Window: Decodable, Equatable, Identifiable {
+    var id: Int
+    var title: String?
+    var appName: String
+    var minimized: Bool
+
+    private enum CodingKeys: String, CodingKey { case id, title, appName, minimized }
+
+    init(id: Int, title: String?, appName: String, minimized: Bool) {
+      self.id = id
+      self.title = title
+      self.appName = appName
+      self.minimized = minimized
+    }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      id = try c.decode(Int.self, forKey: .id)
+      title = try? c.decodeIfPresent(String.self, forKey: .title)
+      appName = (try? c.decode(String.self, forKey: .appName)) ?? "Window"
+      minimized = (try? c.decode(Bool.self, forKey: .minimized)) ?? false
+    }
+
+    /// What a row says: the window's title, else its app.
+    var shownTitle: String { nonEmptyTrimmed(title) ?? appName }
+  }
+
+  /// The `laneId` every stream action of this screen takes.
+  var ownerId: String
+  /// `bot`: the scout's own screen. `lane`: a project CTO's lane screen.
+  var ownerKind: String
+  var projectId: String
+  /// "Linux Desktop", "Mac Desktop" or "Windows Desktop".
+  var product: String
+  var width: Int
+  var height: Int
+  var windows: [Window]
+  /// Someone is watching it now.
+  var streaming: Bool
+  var recording: Bool
+
+  private enum CodingKeys: String, CodingKey { case ownerId, ownerKind, projectId, product, width, height, windows, streaming, recording }
+
+  init(ownerId: String, ownerKind: String, projectId: String, product: String, width: Int, height: Int, windows: [Window], streaming: Bool, recording: Bool) {
+    self.ownerId = ownerId
+    self.ownerKind = ownerKind
+    self.projectId = projectId
+    self.product = product
+    self.width = width
+    self.height = height
+    self.windows = windows
+    self.streaming = streaming
+    self.recording = recording
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    ownerId = try c.decode(String.self, forKey: .ownerId)
+    ownerKind = (try? c.decode(String.self, forKey: .ownerKind)) ?? "bot"
+    projectId = (try? c.decode(String.self, forKey: .projectId)) ?? ""
+    product = (try? c.decode(String.self, forKey: .product)) ?? "Desktop"
+    width = (try? c.decode(Int.self, forKey: .width)) ?? 0
+    height = (try? c.decode(Int.self, forKey: .height)) ?? 0
+    windows = (try? c.decode([Window].self, forKey: .windows)) ?? []
+    streaming = (try? c.decode(Bool.self, forKey: .streaming)) ?? false
+    recording = (try? c.decode(Bool.self, forKey: .recording)) ?? false
+  }
+}
+
+extension SyncService {
+  /// The machine a scout's screen is watched from: its home's live link.
+  /// Nil while the home is not live (a resting cloud scout is never woken
+  /// to watch it).
+  func botScreenMachineKey(_ bot: BotSummary) -> String? {
+    let view = botHomeView(bot)
+    guard view.live, let fleetKey = view.fleetKey else { return nil }
+    return fleetKey
+  }
+
+  /// Whether the home serves `bots.screen*` (an older home does not; the
+  /// Computer screen then lists the windows without Watch).
+  func supportsBotScreen(machineKey: String) -> Bool {
+    if machineKey == focusedMachineKey {
+      return connectionState == .connected && supportsRemoteAction("bots.screenSubscribe")
+    }
+    guard let connection = machineFleet?.connection(for: machineKey), connection.isLive else { return false }
+    return connection.supportsAction("bots.screenSubscribe")
+  }
+
+  /// Starts streaming the scout's screen to this socket. Never starts a
+  /// screen: a home with none open answers a sentence.
+  func botScreenSubscribe(botId: String, machineKey: String, subscriptionId: String, viewerLabel: String?) async throws -> MacDesktopStreamSubscribeResult {
+    guard supportsBotScreen(machineKey: machineKey) else {
+      throw BotRegistryRefusal(message: "Watching a \(Brand.botNoun)'s screen needs a newer \(Brand.name) on its computer.")
+    }
+    var args: [String: Any] = ["botId": botId, "subscriptionId": subscriptionId]
+    if let viewerLabel = nonEmptyTrimmed(viewerLabel) { args["viewerLabel"] = viewerLabel }
+    return try decode(try await sendBotScreenCommand("bots.screenSubscribe", args: args, machineKey: machineKey), as: MacDesktopStreamSubscribeResult.self)
+  }
+
+  /// Ends this viewer's stream. Best effort: a closed socket already ended it.
+  func botScreenUnsubscribe(machineKey: String, subscriptionId: String) async {
+    guard supportsBotScreen(machineKey: machineKey) else { return }
+    _ = try? await sendBotScreenCommand("bots.screenUnsubscribe", args: ["subscriptionId": subscriptionId], machineKey: machineKey)
+  }
+
+  /// Stops the scout's screen on its home (windows close).
+  func botScreenStop(botId: String, machineKey: String) async throws {
+    guard supportsBotScreen(machineKey: machineKey) else {
+      throw BotRegistryRefusal(message: "Stopping a \(Brand.botNoun)'s screen needs a newer \(Brand.name) on its computer.")
+    }
+    _ = try await sendBotScreenCommand("bots.screenStop", args: ["botId": botId], machineKey: machineKey)
+  }
+
+  /// Runtime-scoped (no project) on the home's own socket.
+  private func sendBotScreenCommand(_ action: String, args: [String: Any], machineKey: String) async throws -> Any {
+    if machineKey == focusedMachineKey {
+      return try await sendCommand(
+        action: action,
+        args: args,
+        disconnectOnTimeout: false,
+        attemptedLiveFailurePolicy: .preserveForManualRetry,
+        queueWhenOffline: false
+      )
+    }
+    return try await sendCommand(
+      action: action,
+      args: args,
+      disconnectOnTimeout: false,
+      targetProjectId: syncFleetMarkedProjectId(machineKey: machineKey, projectId: ""),
+      attemptedLiveFailurePolicy: .preserveForManualRetry,
+      queueWhenOffline: false
+    )
+  }
+}
+
+/// What a resting DAEX Cloud scout last had open, from the account's copy
+/// (`GET /cloud/bots/:botId/copy`): a record of its last save, never live.
+struct BotCopyToolUse: Decodable {
+  struct Copy: Decodable {
+    var toolUse: [SessionToolUse]?
+    var savedAt: String?
+  }
+  var available: Bool
+  var copy: Copy?
+}
+
+extension CloudServerClient {
+  /// The scout's account copy's tool list; reads with no wake. A project
+  /// CTO's copy is its project's (`origin`).
+  func botCopyToolUse(botId: String, origin: String?) async throws -> BotCopyToolUse {
+    var query: [URLQueryItem] = []
+    if let origin = nonEmptyTrimmed(origin) { query.append(URLQueryItem(name: "origin", value: origin)) }
+    return try decode(BotCopyToolUse.self, from: try await send("GET", "cloud/bots/\(segment(botId))/copy", query: query))
+  }
+}
+
+// MARK: - Which models a scout runs on
+
+/// Providers a scout in its home's bots scope can't run on, with the reason a
+/// person reads (desktop `BOTS_SCOPE_UNSUPPORTED_PROVIDERS`). A project's CTO
+/// runs in its project runtime and is not limited by these.
+let botsScopeUnsupportedProviders: [String: String] = [
+  "opencode": "its shells don't say which chat they belong to, so its own commands would be refused",
+]
+
+/// Whether a scout can run on `provider`: the CTO's providers, less the bots
+/// scope's exceptions when it runs there (every scout but a project's CTO).
+func botProviderAllowed(_ provider: String, inBotsScope: Bool) -> Bool {
+  let family = providerFamilyKey(provider)
+  guard providerSupportsLiveRedirect(family) else { return false }
+  return !(inBotsScope && botsScopeUnsupportedProviders[family] != nil)
+}
+
+/// Why a scout can't run on this model, as one plain sentence, or nil when it
+/// can (desktop `botBrainRefusal`). An id this build can't place is nil: the
+/// home checks it against its own list.
+func botBrainRefusal(modelId: String?, inBotsScope: Bool) -> String? {
+  guard let id = nonEmptyTrimmed(modelId) else { return nil }
+  let provider = providerFamilyKey(workComposerRuntimeProvider(forModelId: id, currentProvider: ""))
+  if botProviderAllowed(provider, inBotsScope: inBotsScope) { return nil }
+  if inBotsScope, let reason = botsScopeUnsupportedProviders[provider] {
+    return "A \(Brand.botNoun) can run on \(providerLabel(provider)) only as a project's CTO on a computer with that project: \(reason)."
+  }
+  let allowed = ctoLiveRedirectProviders.filter { botProviderAllowed($0, inBotsScope: inBotsScope) }
+  return "This \(Brand.botNoun) runs only on \(botProviderListText(allowed)) models, which take a new message mid-turn."
+}
+
+/// What a screen shows for a scout whose stored model its home won't run, or
+/// nil when it is fine: it keeps working on its home's default model until
+/// the person picks another (desktop `botBrainNotice`).
+func botBrainNotice(_ brain: BotBrain?, inBotsScope: Bool) -> String? {
+  botBrainRefusal(modelId: brain?.modelId, inBotsScope: inBotsScope)
+    .map { "\($0) It uses its home's default model until you pick another." }
+}
+
+/// "Claude, Codex, Cursor or Copilot" (desktop `fallbackProviderListText`).
+private func botProviderListText(_ providers: [String]) -> String {
+  let labels = providers.map { provider -> String in
+    switch provider {
+    case "copilot": return "Copilot"
+    case "cursor": return "Cursor"
+    default: return providerLabel(provider)
+    }
+  }
+  guard labels.count > 1, let last = labels.last else { return labels.first ?? "" }
+  return "\(labels.dropLast().joined(separator: ", ")) or \(last)"
+}
+
+extension BotSummary {
+  /// Every scout but a project's CTO runs in its home's bots scope, and so
+  /// does a project's CTO on a DAEX Cloud computer (desktop
+  /// `botRunsInBotsScope`). A CTO on one of the person's computers runs in its
+  /// project when that computer has the checkout; only that home knows.
+  var runsInBotsScope: Bool { !id.hasPrefix("cto_") || home?.isCloud == true }
+}

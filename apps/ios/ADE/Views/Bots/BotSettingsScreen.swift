@@ -354,8 +354,24 @@ struct BotBrainPage: View {
 
   private var provider: String { model.identity?.modelPreferences?.provider ?? "claude" }
 
+  /// The stored model its home won't run: one sentence, and the home's default runs meanwhile.
+  private var brainNotice: String? { botBrainNotice(bot.brain, inBotsScope: bot.runsInBotsScope) }
+
   var body: some View {
     List {
+      if let brainNotice {
+        Section {
+          Label {
+            Text(brainNotice)
+              .font(.subheadline)
+              .foregroundStyle(ADEColor.textPrimary)
+              .fixedSize(horizontal: false, vertical: true)
+          } icon: {
+            Image(systemName: "exclamationmark.circle")
+              .foregroundStyle(ADEColor.warning)
+          }
+        }
+      }
       Section {
         Button {
           picking = true
@@ -403,7 +419,8 @@ struct BotBrainPage: View {
         // The scout's home's own catalog: the models that machine can run.
         personalMachineKey: home.fleetKey == syncService.focusedMachineKey ? nil : home.fleetKey,
         isBusy: busy,
-        modelFilter: { providerSupportsLiveRedirect($0.provider) },
+        // The providers this scout can run on where it runs (a project's CTO in its project, the rest in the bots scope).
+        modelFilter: { [inBotsScope = bot.runsInBotsScope] in botProviderAllowed($0.provider, inBotsScope: inBotsScope) },
         onSelect: { option, reasoning, runtimeProvider, _ in
           picking = false
           Task { await choose(option: option, reasoning: reasoning, provider: workNormalizedChatProvider(runtimeProvider)) }

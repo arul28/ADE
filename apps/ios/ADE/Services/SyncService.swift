@@ -20055,6 +20055,24 @@ final class SyncService: ObservableObject {
     macDesktopStreamEndedHandlers[subscriptionId] = onEnded
   }
 
+  /// The same registration for a stream that is not a lane's (a scout's own
+  /// screen): `machineKey` is the machine whose socket carries the records,
+  /// nil or the focused machine for the focused socket.
+  func registerMacDesktopStream(
+    machineKey: String?,
+    subscriptionId: String,
+    onRecord: @escaping (MacDesktopStreamRecord) -> Void,
+    onEnded: @escaping (MacDesktopStreamEnded) -> Void
+  ) {
+    if let machineKey, machineKey != focusedMachineKey {
+      macDesktopStreamMachineKeys[subscriptionId] = machineKey
+    } else {
+      macDesktopStreamMachineKeys.removeValue(forKey: subscriptionId)
+    }
+    macDesktopStreamRecordHandlers[subscriptionId] = onRecord
+    macDesktopStreamEndedHandlers[subscriptionId] = onEnded
+  }
+
   func unregisterMacDesktopStream(subscriptionId: String) {
     macDesktopStreamMachineKeys.removeValue(forKey: subscriptionId)
     macDesktopStreamRecordHandlers.removeValue(forKey: subscriptionId)

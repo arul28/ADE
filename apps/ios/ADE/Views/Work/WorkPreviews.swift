@@ -1880,6 +1880,7 @@ enum ADEPreviewScreen: String, CaseIterable {
   case botScreenOffline = "bot-screen-offline"
   case botScreenFirst = "bot-screen-first"
   case botProfileComputer = "bot-profile-computer"
+  case botProfileComputerResting = "bot-profile-computer-resting"
   case botProfileApps = "bot-profile-apps"
   case botSettings = "bot-settings"
   case botSettingsLook = "bot-settings-look"
@@ -2293,6 +2294,8 @@ struct ADEPreviewScreenHost: View {
       BotScreenPreviewScreen(variant: .firstMessage)
     case .botProfileComputer:
       BotScreenPreviewScreen(variant: .profileComputer)
+    case .botProfileComputerResting:
+      BotScreenPreviewScreen(variant: .profileComputerResting)
     case .botProfileApps:
       BotScreenPreviewScreen(variant: .profileApps)
     case .botSettings:

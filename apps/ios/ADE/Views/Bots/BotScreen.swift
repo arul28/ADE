@@ -13,20 +13,29 @@ import SwiftUI
 // - One of the person's own computers that can't be reached: "Machine
 //   offline", and nothing is called until it is back.
 
-/// What `bots.call` `computerView` answers.
+/// What `bots.call` `computerView` answers. `screen` is its own screen (or a
+/// project CTO's lane screen) from homes that know it; `resting` is the
+/// answer for a DAEX Cloud home that was not woken to answer.
 struct BotComputerSnapshot: Decodable, Equatable {
   var botId: String
   var sessionId: String?
   var laneId: String?
   var toolUse: [SessionToolUse]
+  var screen: BotComputerScreen?
+  /// The home names its screen (null or not); an older home leaves it out.
+  var knowsScreen: Bool
+  var resting: Bool
 
-  private enum CodingKeys: String, CodingKey { case botId, sessionId, laneId, toolUse }
+  private enum CodingKeys: String, CodingKey { case botId, sessionId, laneId, toolUse, screen, resting }
 
-  init(botId: String, sessionId: String?, laneId: String?, toolUse: [SessionToolUse]) {
+  init(botId: String, sessionId: String?, laneId: String?, toolUse: [SessionToolUse], screen: BotComputerScreen? = nil, knowsScreen: Bool = false, resting: Bool = false) {
     self.botId = botId
     self.sessionId = sessionId
     self.laneId = laneId
     self.toolUse = toolUse
+    self.screen = screen
+    self.knowsScreen = knowsScreen || screen != nil
+    self.resting = resting
   }
 
   init(from decoder: Decoder) throws {
@@ -35,6 +44,15 @@ struct BotComputerSnapshot: Decodable, Equatable {
     sessionId = try? container.decodeIfPresent(String.self, forKey: .sessionId)
     laneId = try? container.decodeIfPresent(String.self, forKey: .laneId)
     toolUse = (try? container.decodeIfPresent([SessionToolUse].self, forKey: .toolUse)) ?? []
+    knowsScreen = container.contains(.screen)
+    screen = try? container.decodeIfPresent(BotComputerScreen.self, forKey: .screen)
+    resting = (try? container.decodeIfPresent(Bool.self, forKey: .resting)) ?? false
+  }
+
+  /// The tools open now, less its own screen when that has a section of its own.
+  var listedUses: [SessionToolUse] {
+    guard knowsScreen else { return toolUse }
+    return toolUse.filter { !($0.tool == "desktop" && nonEmptyTrimmed($0.machineKey) == nil) }
   }
 }
 
@@ -85,6 +103,8 @@ final class BotPageModel: ObservableObject {
   @Published var children: [AgentChatSessionSummary] = []
   @Published var needs: [CtoNeed] = []
   @Published var computer: BotComputerSnapshot?
+  /// A resting cloud scout's last saved tools (the account copy); nil until read.
+  @Published var savedToolUse: [SessionToolUse]?
   @Published var routines: [AgentChatScheduledWorkItem] = []
   @Published var loading: Set<String> = []
   @Published var errors: [String: String] = [:]
@@ -124,8 +144,26 @@ final class BotPageModel: ObservableObject {
   }
 
   func loadComputer(_ bot: BotSummary, sync: SyncService) async {
-    guard sync.botHomeView(bot).live else { return }
+    let view = sync.botHomeView(bot)
+    if view.resting {
+      await loadSavedToolUse(bot, sync: sync)
+      return
+    }
+    guard view.live else { return }
     await read("computer", { try await sync.botsCall(bot, method: "computerView", as: BotComputerSnapshot.self) }) { computer = $0 }
+    // A home that answers for a computer it did not wake: what the copy saved.
+    if computer?.resting == true { await loadSavedToolUse(bot, sync: sync) }
+  }
+
+  /// What a resting cloud scout last had open, from the account copy. Never wakes it.
+  private func loadSavedToolUse(_ bot: BotSummary, sync: SyncService) async {
+    guard !isFixture else { return }
+    await read("saved", {
+      guard let client = await sync.cloudServerClient() else { return [SessionToolUse]() }
+      let origin = bot.kind == .cto ? bot.project?.origin : nil
+      let summary = try await client.botCopyToolUse(botId: bot.id, origin: origin)
+      return summary.available ? (summary.copy?.toolUse ?? []) : []
+    }) { savedToolUse = $0 }
   }
 
   func loadRoutines(_ bot: BotSummary, sync: SyncService) async {
@@ -875,53 +913,261 @@ struct BotProfileSheet: View {
 
   @ViewBuilder
   private var computer: some View {
-    CtoSectionTitle(title: "Open now")
-    // A viewer only, as on desktop; the screen itself streams on a computer.
-    Text("The phone shows what \(bot.name) has open; watching its screen needs \(Brand.name) on a computer.")
-      .font(.footnote)
-      .foregroundStyle(ADEColor.textMuted)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.bottom, 8)
     if home.offline {
       CtoEmptyLine(symbol: "display", text: "\(home.label) is offline.")
+    } else if home.resting || model.computer?.resting == true {
+      savedComputer
     } else if !home.live {
       CtoEmptyLine(symbol: "display", text: "Nothing open", hint: "It shows what \(bot.name) has open while its computer is awake.")
     } else if let error = model.errors["computer"] {
       CtoEmptyLine(symbol: "display", text: "Couldn't read what it has open", hint: error)
+    } else if let snapshot = model.computer {
+      let uses = snapshot.listedUses
+      if snapshot.screen == nil && uses.isEmpty {
+        CtoEmptyLine(symbol: "display", text: "Nothing open")
+      } else {
+        if let screen = snapshot.screen {
+          BotScreenWatchSection(
+            bot: bot,
+            homeLabel: home.label,
+            screen: screen,
+            machineKey: syncService.botScreenMachineKey(bot),
+            fixture: model.isFixture
+          )
+          // A rebuilt screen (another owner, a new size) is a new viewer.
+          .id("\(screen.ownerId)|\(screen.width)x\(screen.height)")
+        }
+        if !uses.isEmpty {
+          CtoSectionTitle(title: "Open now")
+          toolRows(uses, saved: false)
+        }
+      }
     } else {
-      let uses = model.computer?.toolUse ?? []
-      if uses.isEmpty {
-        CtoEmptyLine(symbol: "display", text: model.computer == nil ? "Loading…" : "Nothing open")
+      CtoEmptyLine(symbol: "display", text: "Loading…")
+    }
+  }
+
+  /// A resting DAEX Cloud scout: what its computer had open at its last save,
+  /// from the account copy. A record, never live, and it never wakes it.
+  @ViewBuilder
+  private var savedComputer: some View {
+    if let uses = model.savedToolUse, !uses.isEmpty {
+      CtoSectionTitle(title: "Last had open")
+      toolRows(uses, saved: true)
+      Text("Its live view opens while its \(Brand.cloudName) computer works.")
+        .font(.footnote)
+        .foregroundStyle(ADEColor.textMuted)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, 8)
+    } else {
+      CtoEmptyLine(
+        symbol: "display",
+        text: model.savedToolUse == nil && model.errors["saved"] == nil ? "Loading…" : "Nothing open",
+        hint: "What it opens shows here while its \(Brand.cloudName) computer works."
+      )
+    }
+  }
+
+  private func toolRows(_ uses: [SessionToolUse], saved: Bool) -> some View {
+    ADESettingsRows {
+      ForEach(uses, id: \.self) { use in
+        HStack(spacing: 10) {
+          Group {
+            switch sessionToolUseGlyph(use) {
+            case .symbol(let name): Image(systemName: name)
+            case .asset(let name): Image(name).renderingMode(.template).resizable().scaledToFit().frame(width: 15, height: 15)
+            case .simulator, .cloudPhone: Image(systemName: "iphone")
+            }
+          }
+          .font(.system(size: 14))
+          .foregroundStyle(ADEColor.textSecondary)
+          .frame(width: 24)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(sessionToolUseLabel(use))
+              .font(.subheadline)
+              .foregroundStyle(ADEColor.textPrimary)
+              .lineLimit(1)
+            Text(!saved && use.held ? "Held now" : "Used \(relativeTimestamp(use.lastUsedAt))")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, ADEKit.inset)
+        .frame(minHeight: 48)
+      }
+    }
+  }
+}
+
+/// The scout's screen on its home: its windows, and Watch for the live view.
+/// Watching never starts a screen (the home refuses one with none open); the
+/// viewer unsubscribes when this leaves the screen or the app goes to the
+/// background, and subscribes again when it comes back while still watching.
+private struct BotScreenWatchSection: View {
+  let bot: BotSummary
+  let homeLabel: String
+  let screen: BotComputerScreen
+  /// The home's live link; nil while it can't be reached.
+  let machineKey: String?
+  /// The preview screens: Watch shows, nothing is called.
+  var fixture = false
+
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var watching = false
+  @State private var session: MacDesktopLiveSession?
+  @State private var subscriptionId = "bot-screen-\(UUID().uuidString.lowercased())"
+  @State private var confirmClose = false
+  @State private var closeError: String?
+
+  private var canWatch: Bool {
+    fixture || (machineKey.map { syncService.supportsBotScreen(machineKey: $0) } ?? false)
+  }
+
+  private var stateLine: String {
+    var parts = ["\(screen.width) × \(screen.height)"]
+    if screen.streaming { parts.append("Live") }
+    if screen.recording { parts.append("Recording") }
+    return parts.joined(separator: ", ")
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      CtoSectionTitle(title: screen.product) {
+        if canWatch {
+          Button(watching ? "Stop watching" : "Watch") { toggle() }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ADEColor.accent)
+            .accessibilityHint(watching ? "Stops the live view." : "Shows \(bot.name)'s screen live.")
+        }
+      }
+      Text(stateLine)
+        .font(.footnote)
+        .foregroundStyle(ADEColor.textMuted)
+        .padding(.bottom, 8)
+      if watching {
+        Group {
+          if let session {
+            MacDesktopLivePicture(session: session)
+          } else {
+            // Paused while the app is away; it picks up again on return.
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .fill(Color.black.opacity(0.12))
+              .aspectRatio(screen.height > 0 ? CGFloat(screen.width) / CGFloat(screen.height) : 16 / 9, contentMode: .fit)
+          }
+        }
+        .accessibilityLabel("\(bot.name)'s screen")
+        .padding(.bottom, 10)
+      }
+      if screen.windows.isEmpty {
+        CtoEmptyLine(symbol: "macwindow", text: "No windows open")
       } else {
         ADESettingsRows {
-          ForEach(uses, id: \.self) { use in
+          ForEach(screen.windows) { window in
             HStack(spacing: 10) {
-              Group {
-                switch sessionToolUseGlyph(use) {
-                case .symbol(let name): Image(systemName: name)
-                case .asset(let name): Image(name).renderingMode(.template).resizable().scaledToFit().frame(width: 15, height: 15)
-                case .simulator, .cloudPhone: Image(systemName: "iphone")
-                }
-              }
-              .font(.system(size: 14))
-              .foregroundStyle(ADEColor.textSecondary)
-              .frame(width: 24)
+              Image(systemName: "macwindow")
+                .font(.system(size: 14))
+                .foregroundStyle(ADEColor.textSecondary)
+                .frame(width: 24)
               VStack(alignment: .leading, spacing: 1) {
-                Text(sessionToolUseLabel(use))
+                Text(window.shownTitle)
                   .font(.subheadline)
                   .foregroundStyle(ADEColor.textPrimary)
                   .lineLimit(1)
-                Text(use.held ? "Held now" : "Used \(relativeTimestamp(use.lastUsedAt))")
+                Text(window.minimized ? "\(window.appName), minimized" : window.appName)
                   .font(.footnote)
                   .foregroundStyle(ADEColor.textMuted)
+                  .lineLimit(1)
               }
               Spacer(minLength: 0)
             }
             .padding(.horizontal, ADEKit.inset)
             .frame(minHeight: 48)
+            .opacity(window.minimized ? 0.7 : 1)
           }
         }
       }
+      if !canWatch {
+        Text(machineKey == nil
+          ? "Its live view opens while \(homeLabel) is connected."
+          : "Watching its screen from the phone needs a newer \(Brand.name) on \(homeLabel).")
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textMuted)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, 8)
+      } else if watching, !fixture {
+        Button("Close its screen", role: .destructive) { confirmClose = true }
+          .font(.footnote.weight(.medium))
+          .padding(.top, 10)
+      }
+      if let closeError {
+        Text(closeError).font(.footnote).foregroundStyle(ADEColor.danger).padding(.top, 6)
+      }
+    }
+    .confirmationDialog("Close \(bot.name)'s screen?", isPresented: $confirmClose, titleVisibility: .visible) {
+      Button("Close screen", role: .destructive) { Task { await closeScreen() } }
+    } message: {
+      Text("Its windows close on \(homeLabel).")
+    }
+    .onDisappear {
+      watching = false
+      stopSession()
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        if watching { startSession() }
+      } else {
+        stopSession()
+      }
+    }
+    .onChange(of: machineKey) { _, _ in
+      // The home's link changed (a new socket or none): watch again on the new one.
+      stopSession()
+      if watching { startSession() }
+    }
+  }
+
+  private func toggle() {
+    ADEHaptics.light()
+    if watching {
+      watching = false
+      stopSession()
+    } else {
+      watching = true
+      startSession()
+    }
+  }
+
+  private func startSession() {
+    guard !fixture, session == nil, scenePhase == .active, let machineKey else { return }
+    let mounted = mountBotScreenLiveSession(
+      screen: .init(botId: bot.id, machineKey: machineKey, width: screen.width, height: screen.height),
+      ownerId: screen.ownerId,
+      subscriptionId: subscriptionId,
+      using: syncService
+    )
+    session = mounted
+    Task { await mounted.start(using: syncService) }
+  }
+
+  private func stopSession() {
+    guard let session else { return }
+    session.stop(using: syncService)
+    self.session = nil
+  }
+
+  @MainActor
+  private func closeScreen() async {
+    guard let machineKey else { return }
+    closeError = nil
+    do {
+      try await syncService.botScreenStop(botId: bot.id, machineKey: machineKey)
+      watching = false
+      stopSession()
+    } catch {
+      closeError = error.localizedDescription
     }
   }
 }

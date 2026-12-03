@@ -170,10 +170,35 @@ enum BotsPreviewData {
     model.memory = CtoPreviewData.memory
     model.routines = CtoPreviewData.routines
     model.needs = Array(CtoPreviewData.needs.prefix(2))
-    model.computer = BotComputerSnapshot(botId: id, sessionId: "fixture-scout", laneId: "lane-release", toolUse: [
-      SessionToolUse(tool: "browser", since: iso(minutesAgo: 6), lastUsedAt: iso(minutesAgo: 1), held: false),
-      SessionToolUse(tool: "ios-simulator", target: "iPhone 17 Pro", since: iso(minutesAgo: 12), lastUsedAt: iso(minutesAgo: 2), held: true),
-    ])
+    model.computer = BotComputerSnapshot(
+      botId: id,
+      sessionId: "fixture-scout",
+      laneId: "lane-release",
+      toolUse: [
+        SessionToolUse(tool: "browser", since: iso(minutesAgo: 6), lastUsedAt: iso(minutesAgo: 1), held: false),
+        SessionToolUse(tool: "ios-simulator", target: "iPhone 17 Pro", since: iso(minutesAgo: 12), lastUsedAt: iso(minutesAgo: 2), held: true),
+      ],
+      screen: BotComputerScreen(
+        ownerId: id,
+        ownerKind: "bot",
+        projectId: "daex-bots-scope",
+        product: "Linux Desktop",
+        width: 1600,
+        height: 1000,
+        windows: [
+          .init(id: 1, title: "Release checklist, Google Docs", appName: "Chromium", minimized: false),
+          .init(id: 2, title: "Terminal", appName: "xterm", minimized: false),
+          .init(id: 3, title: nil, appName: "Files", minimized: true),
+        ],
+        streaming: false,
+        recording: false
+      )
+    )
+    // What a resting copy saved (the resting variant reads it).
+    model.savedToolUse = [
+      SessionToolUse(tool: "desktop", since: iso(minutesAgo: 190), lastUsedAt: iso(minutesAgo: 95), held: false),
+      SessionToolUse(tool: "browser", since: iso(minutesAgo: 200), lastUsedAt: iso(minutesAgo: 98), held: false),
+    ]
     return model
   }
 }
@@ -206,7 +231,7 @@ struct NewBotPreviewScreen: View {
 }
 
 struct BotScreenPreviewScreen: View {
-  enum Variant { case chat, offline, firstMessage, profileComputer, profileApps }
+  enum Variant { case chat, offline, firstMessage, profileComputer, profileComputerResting, profileApps }
   let variant: Variant
   @StateObject private var live: CtoLiveModel
 
@@ -222,7 +247,7 @@ struct BotScreenPreviewScreen: View {
 
   private var fixture: BotScreenFixture {
     switch variant {
-    case .chat, .profileComputer, .profileApps:
+    case .chat, .profileComputer, .profileComputerResting, .profileApps:
       let bot = BotsPreviewData.bot(BotsPreviewData.releaseId)
       var view = workPreviewChatSessionView(transcript: BotsPreviewData.transcript, isStreaming: false, ctoLive: live)
       view.compactComposer = true
@@ -230,10 +255,10 @@ struct BotScreenPreviewScreen: View {
       return BotScreenFixture(
         bot: bot,
         phase: .chat(botRestingSummary(bot, sessionId: "fixture-scout")),
-        home: BotsPreviewData.cloudLive,
+        home: variant == .profileComputerResting ? BotsPreviewData.cloudResting : BotsPreviewData.cloudLive,
         thread: AnyView(view),
         model: BotsPreviewData.model(bot.id),
-        profileTab: variant == .profileComputer ? .computer : (variant == .profileApps ? .apps : nil)
+        profileTab: variant == .profileComputer || variant == .profileComputerResting ? .computer : (variant == .profileApps ? .apps : nil)
       )
     case .offline:
       return BotScreenFixture(bot: BotsPreviewData.bot(BotsPreviewData.docsId), phase: .loading, home: BotsPreviewData.laptopOffline)
