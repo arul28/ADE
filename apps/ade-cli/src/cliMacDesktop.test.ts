@@ -926,6 +926,11 @@ describe("mac-desktop hover, quit formatting, and identifier fallback", () => {
     });
     expect(params.arguments?.args).toMatchObject({ x: -2460, y: 50, silent: false });
     expect(params.arguments?.args?.local).toBeUndefined();
+
+    const newerParams = (resultStep.params as (values: Record<string, unknown>) => { arguments?: { args?: Record<string, unknown> } })({
+      status: { domain: "mac_desktop", action: "getStatus", result: { display: { origin: { x: -2560, y: 0 } }, capabilities: ["target.local", "move.local"] } },
+    });
+    expect(newerParams.arguments?.args).toMatchObject({ x: 100, y: 50, local: true, silent: false });
   });
 
   it("formats `screen quit` as clean text instead of truncated JSON", () => {

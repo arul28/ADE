@@ -5881,38 +5881,46 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     let accessibilityScreen: IosInspectableScreen | null = null;
     try {
       // Freshly booted simulators can take a moment after app launch before
-      // accessibilityd answers `ax-describe`; retry once on transient errors
-      // when the helper itself is present and compatible.
-      const canRetryAccessibility = (error: unknown): boolean => {
-        if (inspectorElements.length > 0) return false;
-        if (!helperToolInfo().present || helperClient?.refusedProtocol() != null) return false;
+      // accessibilityd answers `ax-describe` (either throwing transiently or
+      // returning an empty tree); retry once when the helper is healthy and
+      // refresh the screenshot so image and elements match the same frame.
+      const helperHealthy = () => !disposed && inspectorElements.length === 0
+        && helperToolInfo().present && helperClient?.refusedProtocol() == null;
+      const canRetryAccessibilityError = (error: unknown): boolean => {
+        if (!helperHealthy()) return false;
         if (error instanceof SimHelperError && (error.code === "unknown-command" || error.code === "unsupported")) {
           return false;
         }
         return true;
       };
-      let accessibilityRead: Awaited<ReturnType<typeof readAccessibilityElements>>;
-      try {
-        accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
-      } catch (firstError) {
-        if (!canRetryAccessibility(firstError)) throw firstError;
-        args.logger.debug("apple.snapshot_ax_retry", {
-          deviceUdid: shot.deviceUdid,
-          error: firstError instanceof Error ? firstError.message : String(firstError),
-        });
+      const retryAccessibilityAfterWarmup = async (reason: string): Promise<Awaited<ReturnType<typeof readAccessibilityElements>>> => {
+        args.logger.debug("apple.snapshot_ax_retry", { deviceUdid: shot.deviceUdid, reason });
         await new Promise((resolve) => setTimeout(resolve, 1_000));
-        // Refresh the screenshot after the warm-up delay so image and elements match the same frame.
+        if (disposed) throw new Error("iOS simulator service has been disposed.");
         shot = await captureScreenshot(
           { deviceUdid: shot.deviceUdid },
           projectRoot,
           runtime,
         );
+        if (disposed) throw new Error("iOS simulator service has been disposed.");
         providers[0] = {
           source: "screenshot",
           available: true,
           generatedAt: shot.capturedAt,
         };
+        return await readAccessibilityElements(shot.deviceUdid);
+      };
+      let accessibilityRead: Awaited<ReturnType<typeof readAccessibilityElements>>;
+      try {
         accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
+        if (accessibilityRead.elements.length === 0 && helperHealthy()) {
+          accessibilityRead = await retryAccessibilityAfterWarmup("empty_tree");
+        }
+      } catch (firstError) {
+        if (!canRetryAccessibilityError(firstError)) throw firstError;
+        accessibilityRead = await retryAccessibilityAfterWarmup(
+          firstError instanceof Error ? firstError.message : String(firstError),
+        );
       }
       const rawAccessibilityElements = accessibilityRead.elements;
       // The live stream knows the point size of the screen on show; with no

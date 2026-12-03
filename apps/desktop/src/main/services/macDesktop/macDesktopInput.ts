@@ -734,6 +734,7 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
       ...actionShape(args.payload),
       lease: leases.checkRealInput({ laneId, holderId }),
       realInputNeedsNoCard,
+      hoverSupported: seatOf(laneId, display) !== "windows-shared",
       backgroundAvailable: onMacSeat,
     }) ?? (args.action === "drag"
       ? macDesktopWindowDragNextStep({

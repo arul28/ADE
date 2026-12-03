@@ -634,7 +634,7 @@ export function buildMacDesktopPlan(args: string[]): CliPlan {
     };
     return movePayload.local === true
       ? desktopActionAfterStatus("screen move", "move", movePayload, "mac-desktop-action", (payload, status) =>
-        globalizeMacDesktopLocalPoints(payload, status, null))
+        globalizeMacDesktopLocalPoints(payload, status, "move.local"))
       : desktopAction("screen move", "move", movePayload, "mac-desktop-action");
   }
   if (sub === "wait" || sub === "wait-for") {

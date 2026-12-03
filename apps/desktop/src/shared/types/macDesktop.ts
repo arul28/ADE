@@ -1182,8 +1182,10 @@ export type MacDesktopStatus = {
  *   points by the brain from the lane display's origin. Every seat. The CLI
  *   sends `local: true` when the brain says this, and converts `--local`
  *   itself only for a brain that does not.
+ * - `move.local`: display-local `x/y` (`local: true`) on `macDesktop.move`,
+ *   converted to global points by the brain from the live display origin.
  */
-export const MAC_DESKTOP_BRAIN_CAPABILITIES = ["open.newInstance", "proof.plain", "target.local"] as const;
+export const MAC_DESKTOP_BRAIN_CAPABILITIES = ["open.newInstance", "proof.plain", "target.local", "move.local"] as const;
 export type MacDesktopBrainCapability = (typeof MAC_DESKTOP_BRAIN_CAPABILITIES)[number];
 
 /** The host-aware summary at the top of `ade screen status`. */

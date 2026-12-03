@@ -165,6 +165,12 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
    */
   const sharedConsentChats = new Map<string, Set<string>>();
   /**
+   * Holder id last confirmed written to the Mac driver per lane. Cleared on
+   * driver error or `clearLease`, so `takeCloudMacLease` retries a failed push
+   * instead of taking the synchronized fast path.
+   */
+  const syncedDriverLeases = new Map<string, string>();
+  /**
    * Tells the helper who holds the lease.
    *
    * The driver refuses a `CGEvent` post itself rather than trusting its caller,
@@ -174,14 +180,20 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
   async function pushLease(laneId: string, lease: MacDesktopLeaseState | null): Promise<void> {
     if (!deps.isDarwin) return;
     const provider = deps.activeProvider();
-    if (!provider) return;
+    if (!provider) {
+      syncedDriverLeases.delete(laneId);
+      return;
+    }
     try {
       if (lease) {
         await provider.setLease({ laneId, holderId: lease.holderId, expiresAt: lease.expiresAt });
+        syncedDriverLeases.set(laneId, lease.holderId);
       } else {
         await provider.clearLease({ laneId });
+        syncedDriverLeases.delete(laneId);
       }
     } catch (error) {
+      syncedDriverLeases.delete(laneId);
       deps.logger.warn("mac_desktop.lease_push_failed", {
         laneId,
         error: error instanceof Error ? error.message : String(error),
@@ -244,7 +256,12 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
      */
     async takeCloudMacLease(laneId: string, holderId: string): Promise<void> {
       const current = deps.leases.checkRealInput({ laneId, holderId });
-      if (current.ok) return;
+      if (current.ok) {
+        if (syncedDriverLeases.get(laneId) !== holderId && current.lease) {
+          await pushLease(laneId, current.lease);
+        }
+        return;
+      }
       if (current.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE) {
         throw serviceError(current.code, current.message);
       }

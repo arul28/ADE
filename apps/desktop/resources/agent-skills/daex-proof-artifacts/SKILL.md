@@ -81,9 +81,11 @@ proof you did not file.
    shows. Every visible change gets its own beat; do nothing unscripted on
    camera. A mistake means record again, not carry on.
 6. **Check it.** Every still and every video: `daex proof review <id> --text`,
-   then open the image it prints and look at it yourself. If a video review
-   sheet's tiles are too small to read text, zoom in on a window with
-   `daex proof review <id> --from <sec> --to <sec> --text`. Anything from
+   then open the image it prints and look at it yourself. To inspect a short
+   moment in finer time detail, narrow the window with
+   `daex proof review <id> --from <sec> --to <sec> --text` (if text is still
+   too small on a 2560×1440 screen, use `daex proof step --focus x,y,w,h` when
+   recording or verify the text via `observe`/`wait`). Anything from
    step 2's list still showing, the subject cut off or too small: fix the
    screen, capture again, `daex proof rm` the old one. Cite only proof you
    looked at. (Filed artifacts live under the project root's shared

@@ -59,8 +59,10 @@ export type MacDesktopNextStepInput = {
   amount?: number | null;
   /** Whether this caller may post real input right now. */
   lease: MacDesktopLeaseDecision;
-  /** A Windows seat: `--real` needs no approval card, so none is suggested. */
+  /** A Windows seat or Cloud Mac: `--real` needs no approval card, so none is suggested. */
   realInputNeedsNoCard?: boolean;
+  /** Whether agent pointer hover/move is supported on this seat (false on Windows shared desktop). */
+  hoverSupported?: boolean;
   /** This seat delivers background pointer input (a Mac). */
   backgroundAvailable?: boolean;
 };
@@ -243,9 +245,11 @@ export function macDesktopNextStep(args: MacDesktopNextStepInput): ComputerUseAc
   if (args.mode === "background") {
     return {
       method: "observe",
-      reason: args.realInputNeedsNoCard
-        ? "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real (or daex screen hover)"
-        : "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real, which moves the user's pointer and needs their approval",
+      reason: args.hoverSupported === false
+        ? "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — pointer hover is only supported on a private Windows seat"
+        : args.realInputNeedsNoCard
+          ? "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real (or daex screen hover)"
+          : "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real, which moves the user's pointer and needs their approval",
       command: null,
     };
   }

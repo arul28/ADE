@@ -375,7 +375,9 @@ On a **DAEX Cloud Mac**, a Windows private seat, or Linux, the lane owns the
 screen and its pointer, so real input and `hover` need **no lease** (a remote
 viewer who clicks Take Control still wins with `MAC_DESKTOP_USER_HAS_CONTROL`).
 On a **local Mac**, real input sits behind a lease the user grants once per
-chat (on the Windows shared seat the user's yes covers it). Use it only for
+chat. On the **Windows shared seat**, the user's consent covers supported
+real-input actions (clicks, drags, keys), while agent `hover` and `move`
+require a private Windows seat (or Mac / Cloud Mac / Linux). Use it only for
 what background input cannot reach: a control that appears only on hover, or a
 drop onto another app or the Dock. On a local Mac, tell the user their pointer
 will move before you ask:

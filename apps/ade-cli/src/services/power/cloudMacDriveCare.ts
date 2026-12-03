@@ -550,12 +550,8 @@ export function createCloudMacDriveCare(options: {
             ? childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages")
             : [folder]))
           : [];
-        const daexIosTargets = daexIosDerivedDataRoots().flatMap((folder) => {
-          const parts = childDirs(folder);
-          return parts.some((part) => path.basename(part) === "SourcePackages")
-            ? parts.filter((part) => path.basename(part) !== "SourcePackages")
-            : [folder];
-        });
+        const daexIosTargets = daexIosDerivedDataRoots().flatMap((folder) =>
+          childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages"));
         return [...xcodeTargets, ...daexIosTargets].map((target) => ({ path: target, recreate: false }));
       },
     },
