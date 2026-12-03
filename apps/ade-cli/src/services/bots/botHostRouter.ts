@@ -81,6 +81,8 @@ import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachm
 import { declaresImage, saveFileTempAttachment } from "../personalChats/personalChatScope";
 import { CLOUD_BOT_COMPUTER_GONE_CODE } from "../../../../account-directory/src/cloud/contract";
 import { writeFileAtomic } from "../../../../desktop/src/main/services/state/durableFile";
+import { botComputerScreenOf, type BotComputerScreen } from "../../../../desktop/src/shared/botScreen";
+import { BOTS_SCOPE_PROJECT_ID } from "./botsScopeRouting";
 import type { BotRegistryStore } from "./botRegistryStore";
 import { projectCtoBotId } from "./botMigration";
 
@@ -174,6 +176,8 @@ type LocalHost = {
   set: Pick<BotServiceSet, "state" | "memory" | "accountCopy">;
   laneId: () => Promise<string>;
   host: "project" | "bots";
+  /** The runtime's id a client addresses it by (the project's registry id, or the bots scope's). */
+  projectId: string;
 };
 
 /** `bots.subscribeEvents`'s listener. */
@@ -369,6 +373,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         },
         laneId: () => primaryLaneId(runtime),
         host: "project",
+        projectId: resolution.projectId,
       };
     }
     const scope = deps.botsScope();
@@ -376,10 +381,24 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const { runtime, set } = await scope.hostScout(botId);
     const chat = runtime.agentChatService;
     if (!chat) throw new BotCallError(`The ${BRAND.BOTS_NOUN}' chat service isn't running here.`, "unavailable");
-    return { runtime, chat, set, laneId: () => scope.laneId(runtime), host: "bots" };
+    return { runtime, chat, set, laneId: () => scope.laneId(runtime), host: "bots", projectId: BOTS_SCOPE_PROJECT_ID };
   };
 
   /* ── One method on a scout hosted here ── */
+
+  /**
+   * The screen the scout has open, or null. In the bots scope it is the
+   * scout's own (keyed by its id); a project's CTO acts on its lane's. Read
+   * from what the seat service already holds: with no display it touches
+   * nothing (no helper is started, no screen made).
+   */
+  const scoutScreen = async (botId: BotId, host: LocalHost, chatLaneId: string | null): Promise<BotComputerScreen | null> => {
+    const seat = host.runtime.macDesktopService ?? null;
+    const ownerId = host.host === "bots" ? botId : chatLaneId;
+    if (!seat || !ownerId || !seat.hasDisplaySync(ownerId)) return null;
+    const status = await seat.getStatus({ laneId: ownerId }).catch(() => null);
+    return botComputerScreenOf(status, { ownerId, ownerKind: host.host === "bots" ? "bot" : "lane", projectId: host.projectId });
+  };
 
   /** The scout's chat id, made when it has none (`ensureIdentitySession` is serialized per scout). */
   const scoutSessionId = async (botId: BotId, host: LocalHost, options: { create: boolean }): Promise<string | null> => {
@@ -518,7 +537,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
               currentTurnStartedAt: summary.currentTurnStartedAt ?? null,
             }) ?? []
           : [];
-        return { botId, sessionId, laneId: summary?.laneId ?? null, toolUse };
+        return { botId, sessionId, laneId: summary?.laneId ?? null, toolUse, screen: await scoutScreen(botId, host, summary?.laneId ?? null) };
       }
       case "ask":
         // An ask is always an ask, whatever its request id: never the person's message.

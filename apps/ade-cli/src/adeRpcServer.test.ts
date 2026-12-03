@@ -6834,6 +6834,67 @@ describe("adeRpcServer", () => {
     }));
   });
 
+  it("pins a scout's chat in the bots scope to its own screen, never the shared lane or another owner's", async () => {
+    // Every scout's chat in the bots scope sits on that scope's one lane, so
+    // the lane cannot be the screen's owner: each scout owns its own screen,
+    // keyed by its id. One owner's screen is never driven by another.
+    setPlatform("linux");
+    const scoutA = `bot_${"a".repeat(26)}`;
+    const scoutB = `bot_${"b".repeat(26)}`;
+    const fixture = createRuntime();
+    fixture.runtime.sessionService.get.mockImplementation((sessionId: string) => (
+      ["chat-a", "chat-a-child", "chat-b", "chat-plain"].includes(sessionId) ? { id: sessionId, laneId: "bots-lane" } : null
+    ));
+    const owners: Record<string, string> = { "chat-a": scoutA, "chat-a-child": scoutA, "chat-b": scoutB };
+    (fixture.runtime as any).seatOwnerOfChat = (chatSessionId: string) => owners[chatSessionId] ?? null;
+    const observe = vi.fn(async (args: unknown) => args);
+    const open = vi.fn(async (args: unknown) => args);
+    fixture.runtime.macDesktopService = { getStatus: vi.fn(async () => ({ supported: true })), observe, open } as any;
+    const agent = async (chatSessionId: string) => {
+      const handler = createAdeRpcRequestHandler({ runtime: fixture.runtime, serverVersion: "test" });
+      await initialize(handler, { callerId: chatSessionId, role: "agent", chatSessionId });
+      return handler;
+    };
+    const a = await agent("chat-a");
+
+    // The CLI names the shared lane by default (`ADE_LANE_ID`): that means "my own screen".
+    for (const args of [{ laneId: "bots-lane" }, {}]) {
+      observe.mockClear();
+      const own = await callTool(a, "run_ade_action", { domain: "mac_desktop", action: "observe", args });
+      expect(own?.isError).toBeUndefined();
+      expect(observe).toHaveBeenCalledWith(expect.objectContaining({ laneId: scoutA, chatSessionId: "chat-a" }));
+    }
+    // A child chat works on its scout's screen.
+    open.mockClear();
+    const child = await callTool(await agent("chat-a-child"), "run_ade_action", { domain: "mac_desktop", action: "open", args: { target: "browser" } });
+    expect(child?.isError).toBeUndefined();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ laneId: scoutA }));
+
+    // Another scout's screen, or a project lane's, is refused and never reached.
+    observe.mockClear();
+    open.mockClear();
+    for (const laneId of [scoutB, "lane-a"]) {
+      for (const action of ["observe", "open"] as const) {
+        const foreign = await callTool(a, "run_ade_action", { domain: "mac_desktop", action, args: { laneId, target: "browser" } });
+        expect(foreign?.isError, `${action} ${laneId}`).toBe(true);
+      }
+    }
+    expect(observe).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+
+    // Scout B's own call lands on scout B's screen only.
+    const b = await callTool(await agent("chat-b"), "run_ade_action", { domain: "mac_desktop", action: "observe", args: { laneId: "bots-lane" } });
+    expect(b?.isError).toBeUndefined();
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({ laneId: scoutB, chatSessionId: "chat-b" }));
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ laneId: scoutA }));
+
+    // A chat in the scope that is no scout's owns no screen: the shared lane is never one.
+    observe.mockClear();
+    const plain = await callTool(await agent("chat-plain"), "run_ade_action", { domain: "mac_desktop", action: "observe", args: { laneId: "bots-lane" } });
+    expect(plain?.isError).toBe(true);
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   it("refuses CTO-only mac_desktop actions to an agent-shaped CTO caller, not to user clients", async () => {
     // A chat identity is clamped to `agent`, but a run/step identity keeps the
     // CTO role it asked for, and the role gate alone let it through:

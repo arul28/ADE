@@ -287,6 +287,7 @@ import {
   type MacDesktopService,
 } from "../../desktop/src/main/services/macDesktop/macDesktopService";
 import { createMacDesktopLogger } from "../../desktop/src/main/services/macDesktop/macDesktopLogger";
+import type { BotSeatOwners } from "./services/bots/botsScopeRouting";
 import { createAndroidEmulatorService } from "../../desktop/src/main/services/android/androidEmulatorService";
 import {
   AndroidEmulatorOwnersStore,
@@ -683,6 +684,13 @@ export type AdeRuntime = {
   /** The attached desktop's cloud machine making (create, copy, move), or null with no desktop. */
   getCloudDesktop?: () => CloudDesktopBridge | null;
   macDesktopService?: MacDesktopService | null;
+  /**
+   * The bots scope only: whose screen a chat acts on. A scout's chat, its
+   * child chats and their shells answer the scout's id; any other chat
+   * answers null and acts on no screen. Absent on a project runtime, where a
+   * chat's screen is its lane's.
+   */
+  seatOwnerOfChat?: ((chatSessionId: string) => string | null) | null;
   /**
    * One Android emulator per lane (`android_emulator` domain, `ade android`).
    * Null on a chat-only runtime and on a host that built no service.
@@ -1227,6 +1235,12 @@ export async function createAdeRuntime(args: {
       services: MutableBotServiceRegistry;
       /** A chat event in the bots scope (a scout's turn ended: its account copy saves). */
       noteChatEvent?: (sessionId: string, eventType: string) => void;
+      /**
+       * Each scout's own screen (`daex screen`). In the bots scope every
+       * scout's chat sits on the scope's one lane, so the screen's owner is
+       * the scout, never that lane: one display per scout.
+       */
+      seats?: BotSeatOwners | null;
     } | null;
   } | null;
 } | string): Promise<AdeRuntime> {
@@ -2928,7 +2942,11 @@ export async function createAdeRuntime(args: {
      * reading rather than by catching a throw.
      */
     const macDesktopLogger = createMacDesktopLogger(logger, getMacDesktopMachineLogger());
-    const macDesktopService = chatOnlyRuntime
+    // The bots scope is a chat runtime, but each scout there owns a screen of
+    // its own, keyed by its id (`BotSeatOwners`). Nothing starts until a
+    // scout's chat asks: the helper is spawned on the first screen call.
+    const scoutSeats = botsScopeArgs?.seats ?? null;
+    const macDesktopService = chatOnlyRuntime && !scoutSeats
       ? null
       : createMacDesktopService({
         projectRoot,
@@ -2959,6 +2977,7 @@ export async function createAdeRuntime(args: {
         }),
         onEvent: (event) => pushEvent("runtime", { type: "mac_desktop_event", event }),
         resolveLaneWorktreePath: (laneId: string): string | null => {
+          if (scoutSeats) return scoutSeats.workspace(laneId);
           try {
             return laneService.getLaneWorktreePath(laneId);
           } catch {
@@ -2966,14 +2985,15 @@ export async function createAdeRuntime(args: {
           }
         },
         resolveLaneName: async (laneId: string): Promise<string | null> => {
+          if (scoutSeats) return scoutSeats.name(laneId);
           const lane = await laneService.getSummary(laneId).catch(() => null);
           return lane?.name ?? null;
         },
         // The lane's primary pull request becomes a `github_pr` proof owner
         // with the existing `published_to` relation, exactly as the browser and
-        // simulator proof paths do.
+        // simulator proof paths do. A scout has no pull request of its own.
         resolvePrimaryPrUrl: (laneId: string): string | null =>
-          prServiceRef?.getForLane(laneId)?.githubUrl ?? null,
+          scoutSeats ? null : prServiceRef?.getForLane(laneId)?.githubUrl ?? null,
         ingestArtifacts: (request) => computerUseArtifactBrokerService.ingest(request),
         // A lane may not claim another lane's App Control app onto its screen.
         appControlLaneForProcess: (pid: number): Promise<string | null> | null =>
@@ -2990,8 +3010,9 @@ export async function createAdeRuntime(args: {
         writeSetting: (key: string, value: unknown) => db.setJson(key, value),
         // This brain's exits are restarts (an update, a service restart): the
         // lanes' apps wait on the main screen and the next brain takes them
-        // back, instead of quitting with their unsaved work.
-        handOffAppsOnExit: true,
+        // back, instead of quitting with their unsaved work. A scout's screen
+        // always goes when the brain stops (nothing waits for it).
+        handOffAppsOnExit: !scoutSeats,
         captureAnalytics: (properties) => captureMacDesktopAnalytics({
           analytics: productAnalyticsService,
           properties,
@@ -3110,12 +3131,20 @@ export async function createAdeRuntime(args: {
       }
       return browserMachineName.current;
     };
-    const browserSurface = chatOnlyRuntime
+    // The bots scope gets the browser too: a scout on a computer with the
+    // desktop app open browses in DAEX's browser as a project's CTO does, and
+    // with none attached an open says to use the scout's own screen.
+    const browserSurface = chatOnlyRuntime && !scoutSeats
       ? null
       : {
         remoteBrowserForwarder: createRemoteBrowserForwarder({
           emitEvent: (payload) => pushEvent("runtime", payload),
           logger,
+          noDesktopNextStep: (url) => (macDesktopService?.supportsLaneDisplaySync()
+            ? scoutSeats
+              ? `No ${BRAND.NAME} Desktop is attached to this computer. Open the page on your own screen instead: daex screen open ${url} --text (then daex screen observe --text).`
+              : `Or open the page on this lane's own screen: daex screen open ${url} --text (then daex screen observe --text).`
+            : null),
           machineName: resolveBrowserMachineName,
           describeOwners: async ({ chatSessionIds, laneIds }) => {
             const chats: Record<string, string> = {};
@@ -3819,6 +3848,12 @@ export async function createAdeRuntime(args: {
             // Each scout's own copy (the scope knows which scout a chat is).
             if (event.event.type === "done" || event.event.type === "scheduled_work_update") {
               botsScopeArgs.noteChatEvent?.(event.sessionId, event.event.type);
+            }
+            // The scout's turn ended: its screen goes unless something is
+            // still open on it, watched or recording (`releaseIfUnused`).
+            const seatScout = event.event.type === "done" ? botsScopeArgs.seats?.scoutOfMainChat(event.sessionId) ?? null : null;
+            if (seatScout && macDesktopService?.hasDisplaySync(seatScout)) {
+              void macDesktopService.releaseIfUnused(seatScout).catch(() => undefined);
             }
           } else if ((event.event.type === "done" || event.event.type === "scheduled_work_update") && ctoAccountCopyRef.current && agentChatServiceHolder.current?.sessionIdentityKeyNow(event.sessionId) === "cto") {
             ctoAccountCopyRef.current.noteTurnEnded();
@@ -5516,6 +5551,7 @@ export async function createAdeRuntime(args: {
       getScenePreviewer: () => (desktopBridgeAttached() ? desktopBridgeHolder.scenePreview : null),
       getCloudDesktop: () => (desktopBridgeAttached() ? desktopBridgeHolder.cloud : null),
       macDesktopService,
+      seatOwnerOfChat: scoutSeats ? (chatSessionId: string) => scoutSeats.ownerOfChat(chatSessionId) : null,
       androidEmulatorService,
       builtInBrowserService: builtInBrowserBridge,
       userBrowserAttachService,

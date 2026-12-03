@@ -22,7 +22,7 @@ import type { AdeRuntime } from "../../bootstrap";
 import type { BufferedEvent } from "../../eventBuffer";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { botCopyRef, botHomeToCtoHomeRecord, ctoBotScopeFor } from "../../../../desktop/src/shared/botRegistry";
-import type { BotId, BotSummary } from "../../../../desktop/src/shared/types/bots";
+import { isBotId, type BotId, type BotSummary } from "../../../../desktop/src/shared/types/bots";
 import type { RuntimeActivityCounts } from "../../../../desktop/src/shared/types";
 import {
   botMemoryRoot,
@@ -39,13 +39,12 @@ import type { CloudBusyFacts } from "../power/cloudKeepAwake";
 import { resolveBotsStateRoot, resolveBotsWorkspacesRoot, resolveMachineAdeLayout } from "../projects/machineLayout";
 import type { BotsScopeHandle, ScoutsLink } from "./botHostRouter";
 import type { BotRegistryStore } from "./botRegistryStore";
+import type { BotSeatOwners } from "./botsScopeRouting";
 
-/**
- * The bots scope runtime's own project id (its database rows and runtime
- * identity). Never a real project's id (those are `project_…`). Where a chat's
- * scope is named, the bots scope is `{ kind: "bots" }`, never this id.
- */
-export const BOTS_SCOPE_PROJECT_ID = "daex-bots-scope";
+// The bots scope runtime's own project id; defined with the routing that
+// answers it (`botsScopeRouting.ts`, kept light for the RPC server) and
+// re-exported here, its home for every other reader.
+export { BOTS_SCOPE_PROJECT_ID } from "./botsScopeRouting";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -69,6 +68,8 @@ export type BotsScopeOptions = {
 
 export class BotsScope implements BotsScopeHandle {
   private runtimePromise: Promise<AdeRuntime> | null = null;
+  /** The runtime once it is up, for the screen's synchronous owner reads. */
+  private bootedRuntimeNow: AdeRuntime | null = null;
   /** Which scout each chat is (filled when a scout's chat is made or found). */
   private readonly sessionBots = new Map<string, BotId>();
   /** One host step per scout at a time (set, then its chat). */
@@ -139,6 +140,8 @@ export class BotsScope implements BotsScopeHandle {
       this.brains.get(set.botId)?.stop();
       this.brains.delete(set.botId);
       for (const [sessionId, botId] of this.sessionBots) if (botId === set.botId) this.sessionBots.delete(sessionId);
+      // A scout deleted or moved away takes its screen with it.
+      await this.bootedRuntimeNow?.macDesktopService?.destroyForLane(set.botId).catch(() => undefined);
       this.options.logger.info("bots.scope_released", { botId: set.botId });
       await disposeBotServices(set);
     }
@@ -265,6 +268,20 @@ export class BotsScope implements BotsScopeHandle {
     return primary.id;
   }
 
+  /**
+   * Each scout as the owner of its own screen (`BotSeatOwners`). Only a scout
+   * hosted here owns one; a chat that is no scout's owns none.
+   */
+  readonly seats: BotSeatOwners = {
+    ownerOfChat: (chatSessionId) => {
+      const owner = this.bootedRuntimeNow?.agentChatService?.sessionScoutOwnerNow?.(chatSessionId) ?? null;
+      return owner && this.services.get(owner) ? owner : null;
+    },
+    scoutOfMainChat: (chatSessionId) => this.sessionBots.get(chatSessionId) ?? null,
+    workspace: (botId) => (isBotId(botId) ? path.join(resolveBotsWorkspacesRoot(resolveMachineAdeLayout()), botId) : null),
+    name: (botId) => (isBotId(botId) ? this.options.registry.get(botId)?.name ?? null : null),
+  };
+
   /** The runtime if booted; never boots it. */
   async bootedRuntime(): Promise<AdeRuntime | null> {
     return await this.runtimePromise?.catch(() => null) ?? null;
@@ -317,6 +334,7 @@ export class BotsScope implements BotsScopeHandle {
     this.runtimePromise = this.createRuntime();
     try {
       const runtime = await this.runtimePromise;
+      this.bootedRuntimeNow = runtime;
       this.attachStatus(runtime);
       return runtime;
     } catch (error) {
@@ -346,6 +364,7 @@ export class BotsScope implements BotsScopeHandle {
         botsScope: {
           services: this.services,
           noteChatEvent: (sessionId) => this.noteChatEvent(sessionId),
+          seats: this.seats,
         },
       },
     });
@@ -363,6 +382,7 @@ export class BotsScope implements BotsScopeHandle {
     await Promise.all(sets.map((set) => disposeBotServices(set)));
     const pending = this.runtimePromise;
     this.runtimePromise = null;
+    this.bootedRuntimeNow = null;
     const runtime = await pending?.catch(() => null);
     await runtime?.dispose();
   }

@@ -1,6 +1,7 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
+import { BOTS_SCOPE_PROJECT_ID, botsScopeProjectCommandRefusal, isBotsScopeRoot } from "./services/bots/botsScopeRouting";
 import { botsCallRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
@@ -433,6 +434,14 @@ export type MultiProjectRpcHandlerOptions = {
    * changes, machine-level). Absent: no scouts on this runtime.
    */
   bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port">> | null;
+  /**
+   * DAEX Scouts: the bots scope's folder and its runtime when it is already
+   * up. A scout's own `daex` commands carry its folder as their project
+   * (`projects.add` answers `BOTS_SCOPE_PROJECT_ID` for it and registers
+   * nothing), and a call with that id reaches this runtime only, never boots
+   * it. Absent: no scouts on this brain.
+   */
+  botsScopeRuntime?: { stateRoot: string; bootedRuntime(): Promise<AdeRuntime | null> } | null;
   personalChatScope?: Pick<
     PersonalChatScope,
     "capabilities" | "call" | "streamEvents" | "dispose"
@@ -2161,6 +2170,8 @@ export function createMultiProjectRpcRequestHandler(
    * ownership checks (PTYs, devices, proof) see a distinct, non-local chat.
    */
   const foreignHandlers = new Map<string, Promise<HandlerEntry>>();
+  /** The one handler for the bots scope's runtime, rebuilt when that runtime is replaced. */
+  let botsScopeHandler: { runtime: AdeRuntime; entry: Promise<HandlerEntry> } | null = null;
   const foreignHandlerKey = (projectId: ProjectId, foreignSessionId: string): string =>
     `${projectId}\u0000${foreignSessionId}`;
   const eventSubscriptions = new Map<string, RuntimeEventSubscription>();
@@ -3385,6 +3396,62 @@ export function createMultiProjectRpcRequestHandler(
       return conditionalActionResult(result, params[CONDITIONAL_ACTION_IF_NONE_MATCH_PARAM]);
     }
     return result;
+  };
+
+  /**
+   * A call a scout's own chat makes (`params.projectId` is
+   * `BOTS_SCOPE_PROJECT_ID`): it runs in the bots scope's runtime under the
+   * same request handler and policy as any project call. Only a chat that
+   * lives in that runtime (a scout's chat, its child chats, the shells they
+   * start) reaches it; anyone else, another machine's agents included, is
+   * refused. It never boots the scope: a computer that hosts no scout says so.
+   * Lane, Git, PR and test commands are refused with the scout's way instead.
+   */
+  const routeBotsScopeCall = async (request: JsonRpcRequest, params: Record<string, unknown>): Promise<unknown> => {
+    const method = typeof request.method === "string" ? request.method : "";
+    if (isAgentRemoteClientName(callerClientName())) {
+      throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, `${BRAND.BOTS_NAME} on this computer are not open to another machine's agents.`);
+    }
+    const runtime = options.botsScopeRuntime ? await options.botsScopeRuntime.bootedRuntime().catch(() => null) : null;
+    if (!runtime) {
+      throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, `No ${BRAND.BOT_NOUN} lives on this computer.`);
+    }
+    const callerChat = callerChatSessionId();
+    const scoutChat = Boolean(callerChat && runtime.sessionService.get(callerChat));
+    // The person's own client on this computer (no chat, the trusted role)
+    // may reach a scout's screen to watch it, and nothing else here.
+    const envelope = method === "ade/actions/call" && params.name === "run_ade_action" ? safeParams(params.arguments) : null;
+    const personViewingScreen = !callerChat
+      && callerHasRoleAtLeast(callerRole(), "cto")
+      && envelope?.domain === "mac_desktop";
+    if (!scoutChat && !personViewingScreen) {
+      throw new JsonRpcError(
+        JsonRpcErrorCode.policyDenied,
+        `Only a ${BRAND.BOT_NOUN}'s own chat can run commands in the ${BRAND.BOTS_NAME} scope. Reach a ${BRAND.BOT_NOUN} with \`daex scouts\` instead.`,
+        { kind: "session_scope_denied", method, callerSessionId: callerChat ?? null },
+      );
+    }
+    const refusal = botsScopeProjectCommandRefusal(method, params);
+    if (refusal) {
+      throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, refusal, { kind: "bots_scope_no_project", method });
+    }
+    if (botsScopeHandler?.runtime !== runtime) {
+      const previous = botsScopeHandler;
+      const entry = (async (): Promise<HandlerEntry> => {
+        const scoped = createAdeRpcRequestHandler({ runtime, serverVersion: options.serverVersion });
+        if (initializedParams) {
+          await scoped({ jsonrpc: "2.0", id: "initialize-bots-scope", method: "ade/initialize", params: initializedParams });
+        }
+        return { handler: scoped };
+      })();
+      botsScopeHandler = { runtime, entry };
+      entry.catch(() => {
+        if (botsScopeHandler?.entry === entry) botsScopeHandler = null;
+      });
+      void previous?.entry.then((old) => old.handler.dispose?.()).catch(() => {});
+    }
+    const { handler: scoped } = await botsScopeHandler.entry;
+    return await scoped({ ...request, params: omitProjectId(omitRemoteCaller(params)) });
   };
 
   const handler = (async (request: JsonRpcRequest): Promise<unknown | null> => {
@@ -4989,6 +5056,12 @@ export function createMultiProjectRpcRequestHandler(
           "projects.add requires rootPath.",
         );
       }
+      // A scout's own folder is no project: its id routes to the bots scope
+      // (`routeBotsScopeCall`), and nothing is registered, listed or synced.
+      const botsStateRoot = options.botsScopeRuntime?.stateRoot ?? null;
+      if (botsStateRoot && isBotsScopeRoot(rootPath, botsStateRoot)) {
+        return { projectId: BOTS_SCOPE_PROJECT_ID, rootPath: botsStateRoot, displayName: BRAND.BOTS_NAME };
+      }
       const requestedName = readRequestedProjectDisplayName(params);
       const added = withRequestedDisplayName(projectRegistry.add(rootPath, readProjectRegistrationIntent(params)), requestedName);
       // A caller that only needs the project id (the desktop opening a project)
@@ -5612,6 +5685,7 @@ export function createMultiProjectRpcRequestHandler(
       );
     }
     if (projectId === MACHINE_SCOPE_PROJECT_ID) return await routeMachineScopeCall(request, params);
+    if (projectId === BOTS_SCOPE_PROJECT_ID) return await routeBotsScopeCall(request, params);
     // A call that names the repository it means runs only in a checkout this
     // machine proves is that repository, before anything else reads it.
     assertProjectIsExpectedRepository(projectId, params);
@@ -5771,6 +5845,8 @@ export function createMultiProjectRpcRequestHandler(
       void cached.then((entry) => entry.handler.dispose?.()).catch(() => {});
     }
     foreignHandlers.clear();
+    void botsScopeHandler?.entry.then((entry) => entry.handler.dispose?.()).catch(() => {});
+    botsScopeHandler = null;
     removeScopeDisposeListener?.();
     removeSyncScopeReadyListener?.();
     if (options.disposeScopesOnDispose ?? !options.scopeRegistry) {

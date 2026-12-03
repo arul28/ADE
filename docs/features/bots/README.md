@@ -27,6 +27,8 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/desktop/src/main/services/chat/agentChatService.ts`, `botHostPort.ts`, `botAskRelay.ts` | A session carries `botId`; `ensureIdentitySession({ botId })`; `acceptBotAsk`; the seam to the brain; an ask's answer through the cross-scope outbox. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts` | A scout's own tools: `listBots`, `askBot`, `createBot`, `updateBot` (core pack). |
 | `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout), `cloudBootBot.ts`. |
+| `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | `BOTS_SCOPE_PROJECT_ID`; a scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; `BotSeatOwners` (a scout as the owner of its screen). |
+| `apps/desktop/src/shared/botScreen.ts` | `BotComputerScreen`, the screen `computerView` names. |
 | `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` for the web client, the iPhone and other machines. |
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
@@ -52,6 +54,49 @@ folder at `$ADE_HOME/bots/workspaces/<botId>`. The scope boots only when this
 machine hosts such a scout. The account copy (vault kind `cto_copy`, key
 `bot.<id>`) carries memory between homes and is what screens read for a
 resting DAEX Cloud scout.
+
+### A scout's own commands
+
+A scout's chat in the bots scope runs with `$ADE_HOME/bots/state` as its
+project root. The CLI's first step, `projects.add(<that folder>)`, answers
+`BOTS_SCOPE_PROJECT_ID` and registers nothing (no project row, nothing in any
+project list, nothing on the account), and a call with that id goes to the bots
+scope's runtime only while it is up: a computer that hosts no scout answers
+"No scout lives on this computer", never boots it. Only a chat that lives in
+that runtime (a scout's chat, its child chats, the shells they start) reaches
+it; the person's own client (trusted role, no chat) may reach `mac_desktop`
+there to watch a scout's screen; another machine's agents and every other
+caller are refused. Inside, the ordinary request handler and action policy
+decide. Lane, Git, PR and test commands are refused with the scout's way (start
+a lane in the project with `createLane`).
+
+Not reached yet: an OpenCode scout's shell carries no chat identity (one
+`opencode serve` serves every chat), so its `daex` commands are refused in the
+bots scope.
+
+### A scout's screen
+
+A scout owns a screen of its own on its home, keyed by its id where a lane's
+screen is keyed by the lane's: the same seat service, lease, proof, streaming
+and takeover ([Mac Desktop](../mac-desktop/README.md)), one X server and one
+browser profile per scout on Linux, one virtual display per scout on a Mac;
+Windows has one private seat per PC, shared with lanes as before. `daex screen
+…` in the scout's chat acts on it with no lane to name (the chat's session id
+says which scout; a child chat acts on its parent scout's screen). Its state
+lives under `$ADE_HOME/bots/state/.ade/cache`. Nothing starts because a scout
+exists. The screen goes when the scout's turn ends with nothing open, watched
+or recording; a window left open keeps it until an hour passes with nobody
+watching (as for another machine's work copy); a deleted or moved scout and a
+stopping brain take it with them (no hand-off across a restart).
+
+`bots.call` `computerView` answers `{ botId, sessionId, laneId, toolUse,
+screen }`; `screen` is a `BotComputerScreen` or null and is read from what the
+seat service already holds (no helper started, no screen made). A project's
+CTO reports its lane's screen there (`ownerKind: "lane"`).
+
+On a home with no desktop app attached, `daex browser open` answers a `next:`
+line: open the page on the scout's (or lane's) own screen with `daex screen
+open <url>`. With the desktop app attached, a scout browses in DAEX's browser.
 
 ## Calling a scout
 

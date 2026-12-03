@@ -92,6 +92,12 @@ export type BuiltInBrowserForwardedToDesktop = {
   awaitingApproval?: boolean;
   desktopLabel: string | null;
   reason: string | null;
+  /**
+   * When no desktop took it: what to do on this machine instead (open the
+   * page on the lane's or the scout's own screen, `daex screen open <url>`).
+   * Absent from older brains.
+   */
+  nextStep?: string | null;
 };
 
 export function isBuiltInBrowserForwardedToDesktop(

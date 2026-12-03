@@ -81898,6 +81898,30 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * The scout a chat works for, read now: a scout's own chat answers its
+   * `botId`; a child chat answers the scout its parent chain leads to (at
+   * most 8 steps); any other chat, a project's CTO included, answers null.
+   * The bots scope keys each scout's screen on it (`seatOwnerOfChat`).
+   */
+  const sessionScoutOwnerNow = (sessionId: string): BotId | null => {
+    let id = sessionId.trim();
+    const seen = new Set<string>();
+    for (let step = 0; id && step < 8 && !seen.has(id); step += 1) {
+      seen.add(id);
+      const managed = managedSessions.get(id)?.session ?? null;
+      const persisted = managed ? null : readPersistedState(id);
+      const identityKey = managed?.identityKey ?? persisted?.identityKey ?? null;
+      if (!managed && !persisted) return null;
+      if (identityKey === "cto") {
+        const own = (managed?.botId ?? persisted?.botId ?? "").trim();
+        return own && isBotId(own) ? own : null;
+      }
+      id = (managed?.orchestrationParentSessionId ?? persisted?.orchestrationParentSessionId ?? "").trim();
+    }
+    return null;
+  };
+
+  /**
    * What the CTO's account copy carries from this thread: its tail and its
    * routines. Right after a move the tail is the one the CTO brought plus this
    * thread's turns since, the same tail its prompt gets, so moving on again
@@ -97200,6 +97224,7 @@ ${schedule.prompt}`
     readCtoAccountCopySources,
     replaceCtoRoutines,
     sessionIdentityKeyNow,
+    sessionScoutOwnerNow,
     approveToolUse: async (approveArgs: Parameters<typeof approveToolUse>[0]) => {
       const cli = agentCliActions.target(approveArgs?.sessionId, "answer");
       if (cli && await cliCardInputs.respond(approveArgs)) return;

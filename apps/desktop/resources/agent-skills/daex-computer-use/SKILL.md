@@ -98,6 +98,21 @@ Lane screens (`daex screen`) exist on macOS, Windows and Linux machines. On Linu
 each lane gets its own X display, so nothing you do there touches anyone's
 screen; see **Linux Desktop** below.
 
+**No desktop attached here** (a DAEX Cloud computer, a headless Linux box):
+`daex browser` has no browser to run in, so page actions fail and `open`
+only reaches a DAEX Desktop that has your lane pinned. Browse on your own
+screen instead: `daex screen open https://… --text`, then `daex screen
+observe` / `click` / `type` as below. `daex browser open` prints this as its
+`next:` line when no desktop takes the page.
+
+**A scout** (DAEX Scouts) owns a screen of its own on its home, like a lane:
+`daex screen …` with no `--lane` acts on it, and no other scout or lane can
+see or drive it. With the desktop app open on its home, use `daex browser` as
+usual; with none attached, use `daex screen open <url>`. The person watches
+it from the scout's Computer tab. Stop it when you are done
+(`daex screen stop`); it also goes when your turn ends with nothing left open,
+and a page you leave open goes after an hour nobody watches it.
+
 **Only DAEX's surfaces stay off the user's screen.** Anything else that clicks,
 types or captures — an MCP server, `osascript` or System Events,
 `cliclick`, `screencapture`, a browser-automation CLI, a Chrome you open

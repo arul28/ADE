@@ -40,6 +40,7 @@ import { PersonalChatScope } from "./services/personalChats/personalChatScope";
 import type { ProviderStatusReport } from "../../desktop/src/main/services/ai/providerStatusProbe";
 import { JsonRpcErrorCode } from "./jsonrpc";
 import { MACHINE_SCOPE_PROJECT_ID } from "../../desktop/src/shared/machineScope";
+import { BOTS_SCOPE_PROJECT_ID } from "./services/bots/botsScopeRouting";
 import { AGENT_REMOTE_CLIENT_NAME } from "../../desktop/src/shared/runtimeClientNames";
 import { buildMachineAccountDomainServices } from "../../desktop/src/main/services/adeActions/registry";
 
@@ -2023,6 +2024,78 @@ describe("multi-project RPC server", () => {
     expect(scopeRegistry.get).not.toHaveBeenCalled();
     handler.dispose();
     agent.handler.dispose();
+  });
+
+  it("routes a scout's own commands to the bots scope that is up, and no one else's", async () => {
+    // A scout's chat carries the bots scope's folder as its project root. That
+    // folder must never become a project, and its id must not open the scope
+    // to any caller that is not a chat living there.
+    vi.stubEnv("ADE_DEFAULT_ROLE", "agent");
+    vi.stubEnv("ADE_CHAT_SESSION_ID", "");
+    const { root, registry } = createRegistry();
+    const botsRoot = path.join(root, "home", "bots", "state");
+    fs.mkdirSync(botsRoot, { recursive: true });
+    const alias = path.join(root, "bots-alias");
+    fs.symlinkSync(botsRoot, alias);
+    const botsRuntime = makeRuntime("bots");
+    botsRuntime.sessionService.get.mockImplementation(((id: string) => (id === "scout-chat" ? { id, laneId: "bots-lane" } : null)) as never);
+    const getStatus = vi.fn(async () => ({ supported: true }));
+    (botsRuntime as Record<string, unknown>).macDesktopService = { getStatus };
+    let booted: unknown = botsRuntime;
+    const botsScopeRuntime = { stateRoot: botsRoot, bootedRuntime: vi.fn(async () => booted as never) };
+    const scopeRegistry = {
+      get: vi.fn(async () => { throw new Error("a bots scope call must not open a project"); }),
+      getIfBooted: vi.fn(async () => null),
+      dispose: vi.fn(),
+      disposeAll: vi.fn(),
+    } as unknown as ProjectScopeRegistry;
+    const connect = async (identity: Record<string, unknown>, clientName = "ade-cli") => {
+      const handler = createMultiProjectRpcRequestHandler({ serverVersion: "test", projectRegistry: registry, scopeRegistry, botsScopeRuntime });
+      await handler({ jsonrpc: "2.0", id: 1, method: "ade/initialize", params: { clientInfo: { name: clientName }, identity } });
+      return handler;
+    };
+    const action = (domain: string, name: string) => ({
+      jsonrpc: "2.0" as const,
+      id: 2,
+      method: "ade/actions/call",
+      params: { projectId: BOTS_SCOPE_PROJECT_ID, name: "run_ade_action", arguments: { domain, action: name, args: {} } },
+    });
+
+    const scout = await connect({ callerId: "scout-chat", role: "agent", chatSessionId: "scout-chat" });
+    // Its folder, however it is spelled, answers the scope's id and registers nothing.
+    for (const rootPath of [botsRoot, `${botsRoot}/`, alias, path.join(botsRoot, "..", "state")]) {
+      await expect(scout({ jsonrpc: "2.0", id: 3, method: "projects.add", params: { rootPath } }))
+        .resolves.toMatchObject({ projectId: BOTS_SCOPE_PROJECT_ID });
+    }
+    expect(registry.list()).toEqual([]);
+
+    // The scout's chat reaches the scope's runtime; project commands are refused there.
+    await expect(scout(action("mac_desktop", "getStatus"))).resolves.toBeTruthy();
+    expect(getStatus).toHaveBeenCalledTimes(1);
+    await expect(scout(action("lane", "list"))).rejects.toMatchObject({ code: JsonRpcErrorCode.methodNotFound });
+    expect(botsRuntime.laneService.list).not.toHaveBeenCalled();
+
+    // A chat that does not live there, a chatless agent shell and another machine's agents are refused.
+    const outsider = await connect({ callerId: "project-chat", role: "agent", chatSessionId: "project-chat" });
+    await expect(outsider(action("mac_desktop", "getStatus"))).rejects.toMatchObject({ code: JsonRpcErrorCode.policyDenied });
+    const shell = await connect({ callerId: "ade-cli:1", role: "agent" });
+    await expect(shell(action("mac_desktop", "getStatus"))).rejects.toMatchObject({ code: JsonRpcErrorCode.policyDenied });
+    const remote = await connect({ callerId: "scout-chat", role: "agent", chatSessionId: "scout-chat" }, AGENT_REMOTE_CLIENT_NAME);
+    await expect(remote(action("mac_desktop", "getStatus"))).rejects.toMatchObject({ code: JsonRpcErrorCode.invalidRequest });
+    expect(getStatus).toHaveBeenCalledTimes(1);
+
+    // The person's own client may watch a scout's screen, and nothing else there.
+    vi.stubEnv("ADE_DEFAULT_ROLE", "cto");
+    const person = await connect({ callerId: "desktop", role: "cto" }, "ade-desktop");
+    await expect(person(action("mac_desktop", "getStatus"))).resolves.toBeTruthy();
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    await expect(person(action("chat", "listSessions"))).rejects.toMatchObject({ code: JsonRpcErrorCode.policyDenied });
+
+    // With no scout here the scope is not booted for the call.
+    booted = null;
+    await expect(scout(action("mac_desktop", "getStatus"))).rejects.toThrow(/lives on this computer/);
+    expect(scopeRegistry.get).not.toHaveBeenCalled();
+    for (const handler of [scout, outsider, shell, remote, person]) handler.dispose();
   });
 
   it("exposes machine personal chats without a project id", async () => {

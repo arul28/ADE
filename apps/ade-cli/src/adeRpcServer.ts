@@ -2814,6 +2814,17 @@ function resolveChatSessionLaneId(runtime: AdeRuntime, session: SessionState): s
   return laneId.length ? laneId : null;
 }
 
+/**
+ * Whose screen a bound caller's chat acts on: its lane's on a project runtime;
+ * in the bots scope its scout's (`seatOwnerOfChat`), never the one lane every
+ * scout's chat shares there.
+ */
+function resolveChatSeatOwnerId(runtime: AdeRuntime, session: SessionState): string | null {
+  if (!runtime.seatOwnerOfChat) return resolveChatSessionLaneId(runtime, session);
+  const chatSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
+  return chatSessionId ? runtime.seatOwnerOfChat(chatSessionId) : null;
+}
+
 function resolveLaneWorktreePath(runtime: AdeRuntime, laneId: string | null | undefined): string | null {
   const normalizedLaneId = asOptionalTrimmedString(laneId);
   if (!normalizedLaneId) return null;
@@ -3092,8 +3103,8 @@ async function resolveProofDisplayTarget(
 ): Promise<{ laneId: string | null; chatSessionId: string | null }> {
   const ownerKind = asOptionalTrimmedString(toolArgs.ownerKind);
   const ownerId = asOptionalTrimmedString(toolArgs.ownerId);
-  const sessionLaneId = resolveChatSessionLaneId(runtime, session);
-  const inferredLaneId = sessionLaneId
+  const sessionLaneId = resolveChatSeatOwnerId(runtime, session);
+  const inferredLaneId = sessionLaneId || runtime.seatOwnerOfChat
     ? null
     : (await inferUnboundCallerLaneId(runtime, session, asOptionalTrimmedString(toolArgs.callerRoot)))?.laneId ?? null;
   const namedLaneId = session.identity.role === "cto" && isUserClientSession(session)
@@ -5175,7 +5186,14 @@ export function scopeMacDesktopAdeActionArgs(
     ...rest
   } = macDesktopArgs;
   const callerChatSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
-  const sessionLaneId = workCopyLaneId ?? resolveChatSessionLaneId(runtime, session);
+  // The bots scope: a scout's screen is the scout's, not the lane every
+  // scout's chat shares there. The CLI names that shared lane by default
+  // (`ADE_LANE_ID`), which means "my own screen".
+  const scoutSeat = runtime.seatOwnerOfChat ? { chatLaneId: resolveChatSessionLaneId(runtime, session) } : null;
+  const sessionLaneId = workCopyLaneId ?? resolveChatSeatOwnerId(runtime, session);
+  if (scoutSeat && rest.laneId != null && asOptionalTrimmedString(rest.laneId) === scoutSeat.chatLaneId) {
+    delete rest.laneId;
+  }
   if (!sessionLaneId && MAC_DESKTOP_LANE_BOUND_ACTIONS.has(action)) {
     scopeAccessDenied(
       "mac_desktop actions need a resolvable lane for this caller",
@@ -5187,7 +5205,9 @@ export function scopeMacDesktopAdeActionArgs(
   if (sessionLaneId && requestedLaneId && requestedLaneId !== sessionLaneId) {
     throw new JsonRpcError(
       JsonRpcErrorCode.policyDenied,
-      `This chat is bound to lane ${sessionLaneId}; --lane ${requestedLaneId} was ignored.`,
+      scoutSeat
+        ? `This chat acts on its own ${BRAND.BOT_NOUN}'s screen (${sessionLaneId}); --lane ${requestedLaneId} was refused. A ${BRAND.BOT_NOUN} uses only its own screen.`
+        : `This chat is bound to lane ${sessionLaneId}; --lane ${requestedLaneId} was ignored.`,
       {
         kind: "lane_bound",
         method: `run_ade_action:mac_desktop.${action}`,

@@ -35251,6 +35251,11 @@ async function runServe(
       projectRegistry,
       scopeRegistry,
       bots: scouts?.router ?? null,
+      // A scout's own `daex` commands: its folder answers the bots scope's id,
+      // and its calls reach that runtime only while it is up.
+      botsScopeRuntime: scouts
+        ? { stateRoot: scouts.botsStateRoot, bootedRuntime: () => scouts.botsScope.bootedRuntime() }
+        : null,
       personalChatScope,
       runtimeProfile: runtimeProfile ?? "full",
       embeddedHostToken,
@@ -41637,6 +41642,9 @@ function formatBrowserStatus(value: unknown): string {
   if (status.status === "forwarded_to_desktop") {
     const desktop = asString(status.desktopLabel);
     const reason = asString(status.reason);
+    // A scout has no lane to pin; the brain's next step says what it does instead.
+    const nextStep = asString(status.nextStep);
+    const noLaneToPin = Boolean(nextStep && !nextStep.startsWith("Or "));
     return renderKeyValues(`${BRAND.NAME} browser`, [
       ["url", status.url],
       [
@@ -41649,11 +41657,14 @@ function formatBrowserStatus(value: unknown): string {
           ? `waiting for approval on ${desktop ?? "the attached desktop"} — reaching this port needs a yes in ${BRAND.NAME}`
           : status.acknowledged === true
             ? `on ${desktop ?? "the attached desktop"} via tunnel`
-            : `no desktop is attached to this machine; open ${BRAND.NAME} Desktop with this lane pinned`,
+            : noLaneToPin
+              ? "no desktop is attached to this machine"
+              : `no desktop is attached to this machine; open ${BRAND.NAME} Desktop with this lane pinned`,
       ],
       ["request", status.requestId],
       ["note", reason],
-    ]);
+      ...(status.acknowledged === true ? [] : [["next", nextStep] as [string, unknown]]),
+    ], ["next"]);
   }
   const ownTabs = Array.isArray(status.tabs) ? status.tabs.filter(isRecord) : [];
   const otherBrowsers = Array.isArray(status.otherBrowsers) ? status.otherBrowsers.filter(isRecord) : [];
