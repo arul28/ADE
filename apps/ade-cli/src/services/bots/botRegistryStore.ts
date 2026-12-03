@@ -199,11 +199,19 @@ export function createBotRegistryStore(args: {
       return null;
     });
     if (!newScouts.length) return;
-    // A new scout waits for that upload: one the account refused at its cap is
-    // gone from this cache then (the settings store drops it), and the caller
-    // (a phone, a browser, `bots.adoptChat`, an agent) gets the reason, not a
-    // scout that vanishes. Offline, it stays queued as before.
+    // A new scout waits for its own upload: one the account refused at its cap
+    // is gone from this cache then (the settings store drops it), and the
+    // caller (a phone, a browser, `bots.adoptChat`, an agent) gets the reason,
+    // not a scout that vanishes. `sync()` joins a pass already in flight, whose
+    // upload was taken before this write, so one more pass, started after it,
+    // carries it (a pull only, when the first one did). Offline, it stays
+    // queued as before.
     if ((await upload) !== "ready") return;
+    const ownPass = await settings.sync().catch((error: unknown) => {
+      logger?.warn("bots.registry_upload_failed", { error: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+    if (ownPass !== "ready") return;
     const after = read();
     if (newScouts.some((id) => !after.bots.some((bot) => bot.id === id) && !after.deleted.some((gone) => gone.id === id))) {
       throw new Error(BOTS_LIMIT_SENTENCE);

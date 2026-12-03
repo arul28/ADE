@@ -610,10 +610,12 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       return;
     }
     const record = await api.launchStatus(launchId);
-    if (record.kind === "machine") {
+    if (record.kind === "machine" || record.kind === "bot") {
       // A computer with nothing on it (a move's new computer, a new one from
-      // the phone): signed in and named on the computer above, it is done.
-      // The server takes it from here.
+      // the phone) or a scout's own computer (its brain restores the scout
+      // from the account copy): signed in and named on the computer above, it
+      // is done. The server takes it from here; a launch left joining would be
+      // failed and its computer deleted by the minute cron.
       if (record.state === "cancelled" || record.state === "done" || record.state === "failed") {
         writeState(deps.stateFile, { launchId, phase: "ended" });
         return;
