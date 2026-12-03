@@ -2387,18 +2387,25 @@ describe("ADE Cloud saved chats list", () => {
 });
 
 describe("ADE Cloud automatic updates", () => {
-  it.each<[string, Row, boolean]>([
-    ["the person's own computer is on Beta", { user_id: OWNER, update_track: "beta", last_seen_at: NOW }, true],
-    ["it went quiet long ago", { user_id: OWNER, update_track: "beta", last_seen_at: NOW - 60 * DAY }, false],
-    ["only someone else's is", { user_id: "user_someone_else", update_track: "beta", last_seen_at: NOW }, false],
-  ])("a Stable computer's idle check follows Beta when %s", async (_label, machine, behind) => {
+  it.each<[string, string, number, boolean]>([
+    ["the person's own computer is on Beta", OWNER, NOW, true],
+    ["it went quiet long ago", OWNER, NOW - 60 * DAY, false],
+    ["only someone else's is", "user_someone_else", NOW, false],
+  ])("a Stable computer's idle check follows Beta when %s", async (_label, person, seenAt, behind) => {
     seedAccount(harness, OWNER);
     seedComputer(harness, { template_version: "ade@60", channel: "stable" });
     provide(harness, INSTANCE, "running");
     for (const [key, value] of [["template_version_stable", "ade@60"], ["auto_update_stable", "ade@60"], ["template_version_beta", "ade@70"], ["auto_update_beta", "ade@70"]]) {
       harness.insert("cloud_settings", { key, value, updated_at: NOW });
     }
-    harness.insert("machines", { machine_key: "key-desk", ...machine });
+    // A computer already listed, whose next heartbeat differs only in its track.
+    for (const updateTrack of ["stable", "beta"]) {
+      vi.mocked(Date.now).mockReturnValueOnce(performance.timeOrigin + performance.now());
+      const token = await mintFreshAuthToken(person);
+      const beat = directoryRequest("POST", "/account/machines/register", token, { ...registerBody("key-desk"), updateTrack });
+      expect((await handleDirectoryRequest(beat, harness.env as unknown as DirectoryEnv)).status).toBe(200);
+    }
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'key-desk'", seenAt);
     const check = await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/update-check`);
     expect(await check.json()).toMatchObject({ behind, channel: behind ? "beta" : "stable", targetTemplate: behind ? "ade@70" : "ade@60" });
   });

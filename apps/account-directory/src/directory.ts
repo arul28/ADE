@@ -928,6 +928,7 @@ async function touchUnchangedMachine(
        and (? is null or sleep_state_at is ?)
        and (? is null or channel is ?)
        and (? is null or ade_home is ?)
+       and update_track is ?
        -- The upsert always writes the update fields: an install beat stamps
        -- them, any other beat clears them. Only a beat with nothing to clear
        -- and nothing to stamp can take the fast path.
@@ -948,6 +949,7 @@ async function touchUnchangedMachine(
     input.sleepStateAt, input.sleepStateAt,
     input.channel, input.channel,
     input.adeHome, input.adeHome,
+    input.updateTrack,
     input.updateState,
   ).run();
   return (result.meta?.changes ?? 0) > 0;
