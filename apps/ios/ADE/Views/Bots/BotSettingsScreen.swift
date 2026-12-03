@@ -45,6 +45,9 @@ struct BotSettingsScreen: View {
         }
       }
       .toolbar {
+        // A look saved as its picker closes says so here.
+        ToolbarItem(placement: .topBarLeading) { BotSavedBadge(model: model) }
+          .sharedBackgroundVisibility(.hidden)
         ToolbarItem(placement: .topBarTrailing) {
           Button("Done") { dismiss() }
         }
@@ -259,8 +262,8 @@ struct BotLookPage: View {
   @ObservedObject private var store = BotsStore.shared
   @State private var nameDraft = ""
   @State private var look: BotLook
+  @State private var lookSave: Task<Void, Never>?
   @State private var error: String?
-  @FocusState private var nameFocused: Bool
 
   init(bot: BotSummary, model: BotPageModel) {
     self.bot = bot
@@ -270,30 +273,17 @@ struct BotLookPage: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        HStack {
-          Spacer()
-          BotAvatarView(look: look, size: 112, state: .still, label: "\(bot.name)'s look")
-          Spacer()
-        }
-        .padding(.top, 16)
-        CtoSectionTitle(title: "Name")
-        TextField("Name", text: $nameDraft)
-          .font(.body)
-          .textInputAutocapitalization(.words)
-          .submitLabel(.done)
-          .focused($nameFocused)
-          .onSubmit { Task { await save(name: nameDraft) } }
-          .padding(.horizontal, 14)
-          .frame(minHeight: 46)
-          .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-          .accessibilityLabel("Name")
-        BotLookPicker(look: Binding(get: { look }, set: { next in
-          look = next
-          Task { await save(look: next) }
-        }))
+      VStack(spacing: 0) {
+        BotLookEditor(
+          look: Binding(get: { look }, set: { next in
+            look = next
+            saveLookSoon(next)
+          }),
+          name: $nameDraft,
+          namePlaceholder: bot.name,
+          onNameCommit: { Task { await save(name: nameDraft) } })
         if let error {
-          ADESettingsNotice(message: error, tone: .crit).padding(.top, 12)
+          ADESettingsNotice(message: error, tone: .crit).padding(.top, 16)
         }
         Color.clear.frame(height: 28)
       }
@@ -302,8 +292,24 @@ struct BotLookPage: View {
     .scrollDismissesKeyboard(.interactively)
     .navigationTitle("Look")
     .onAppear { nameDraft = bot.name }
-    .onChange(of: nameFocused) { _, focused in
-      if !focused { Task { await save(name: nameDraft) } }
+    .onDisappear {
+      // Leaving the picker saves what is on screen now; "Saved" shows on the list behind.
+      guard lookSave != nil else { return }
+      lookSave?.cancel()
+      lookSave = nil
+      let final = look
+      Task { await save(look: final) }
+    }
+  }
+
+  /// One write once the person stops picking, not one per tap.
+  private func saveLookSoon(_ next: BotLook) {
+    lookSave?.cancel()
+    lookSave = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 900_000_000)
+      guard !Task.isCancelled else { return }
+      lookSave = nil
+      await save(look: next)
     }
   }
 

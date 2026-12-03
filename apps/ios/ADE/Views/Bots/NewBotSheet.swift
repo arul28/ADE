@@ -21,6 +21,7 @@ struct NewBotSheet: View {
   @State private var name = ""
   @State private var pickedLook: BotLook?
   @State private var lookOpen = false
+  @State private var appeared = false
   @State private var whereId: String?
   @State private var projectId = ""
   @State private var busy = false
@@ -62,10 +63,6 @@ struct NewBotSheet: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           header
-          if lookOpen {
-            BotLookPicker(look: Binding(get: { look }, set: { pickedLook = $0 }))
-              .padding(.top, 8)
-          }
           CtoSectionTitle(title: "Where it lives")
           ADESettingsRows {
             ForEach(homes) { choice in homeRow(choice) }
@@ -108,8 +105,14 @@ struct NewBotSheet: View {
         }
       }
       .interactiveDismissDisabled(busy)
+      .navigationDestination(isPresented: $lookOpen) {
+        NewBotLookStep(look: Binding(get: { look }, set: { pickedLook = $0 }), name: $name)
+      }
       .onAppear {
-        nameFocused = fixtureHomes == nil
+        // Once: coming back from the look step keeps the keyboard down.
+        guard !appeared else { return }
+        appeared = true
+        nameFocused = fixtureHomes == nil && !fixtureLookOpen
         if fixtureLookOpen { lookOpen = true }
       }
     }
@@ -118,7 +121,7 @@ struct NewBotSheet: View {
   private var header: some View {
     HStack(spacing: 16) {
       Button {
-        withAnimation(.snappy(duration: 0.22)) { lookOpen.toggle() }
+        lookOpen = true
       } label: {
         BotAvatarView(look: look, size: 72, state: .still, label: "\(cleanName ?? Brand.botNoun)'s look")
           .overlay(alignment: .bottomTrailing) {
@@ -254,78 +257,215 @@ struct NewBotSheet: View {
   }
 }
 
-/// The twelve animals and the six skins (desktop `BotLookRows`). A scout's
-/// colour is kept in its record but shown nowhere, so there is no colour row.
-/// The animal tiles show the art as drawn; the skin swatches show the scout's
-/// own animal in each skin. Every tile is a still: nothing here plays at rest.
+/// The look editor (Look settings and the new scout's look step): the scout
+/// large, in its skin, on the scout page's glow, with its name; then the
+/// animal, then its colour. No cards or boxes: whitespace and one accent.
+struct BotLookEditor: View {
+  @Binding var look: BotLook
+  @Binding var name: String
+  /// Shown while the name is empty.
+  var namePlaceholder: String
+  /// The name field closed (return, or focus moved away).
+  var onNameCommit: () -> Void = {}
+
+  @State private var playKey = 0
+  @State private var editingName = false
+  @FocusState private var nameFocused: Bool
+
+  private var shownName: String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? namePlaceholder : trimmed
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      hero
+      BotLookPicker(look: $look)
+        .padding(.top, 18)
+    }
+  }
+
+  private var hero: some View {
+    VStack(spacing: 2) {
+      ZStack {
+        CtoAvatarHalo(color: ADEColor.accent, diameter: 280)
+        // The signature plays once per change (never on arrival); Reduce
+        // Motion keeps the still (the avatar's own rule).
+        BotAvatarView(
+          look: look,
+          size: 140,
+          state: playKey == 0 ? .still : .signature,
+          playKey: playKey,
+          label: "\(shownName), \(look.animal.label), \(look.skin.label)")
+      }
+      .frame(height: 164)
+      nameRow
+      Text(look.animal.label)
+        .font(.subheadline)
+        .foregroundStyle(ADEColor.textSecondary)
+        .contentTransition(.opacity)
+        .animation(.easeOut(duration: 0.2), value: look.animal)
+    }
+    .frame(maxWidth: .infinity)
+    .onChange(of: look) { _, _ in playKey += 1 }
+  }
+
+  private var nameFont: Font { .system(.title, design: .rounded).weight(.bold) }
+
+  @ViewBuilder
+  private var nameRow: some View {
+    if editingName {
+      TextField(namePlaceholder, text: $name)
+        .font(nameFont)
+        .foregroundStyle(ADEColor.textPrimary)
+        .multilineTextAlignment(.center)
+        .textInputAutocapitalization(.words)
+        .submitLabel(.done)
+        .focused($nameFocused)
+        .onSubmit { finishName() }
+        .onAppear { nameFocused = true }
+        .onChange(of: nameFocused) { _, focused in
+          if !focused { finishName() }
+        }
+        .accessibilityLabel("Name")
+    } else {
+      Button {
+        editingName = true
+      } label: {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(shownName)
+            .font(nameFont)
+            .foregroundStyle(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ADEColor.textMuted : ADEColor.textPrimary)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+          Image(systemName: "pencil")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(ADEColor.textSecondary)
+        }
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Name, \(shownName)")
+      .accessibilityHint("Edits the name")
+    }
+  }
+
+  private func finishName() {
+    guard editingName else { return }
+    editingName = false
+    onNameCommit()
+  }
+}
+
+/// Step one, the animal (the twelve, drawn as they are); step two, its colour
+/// (six round swatches of that animal in each skin). Every face is a still.
+/// Also the CTO's Look page when its look is an animal.
 struct BotLookPicker: View {
   @Binding var look: BotLook
 
-  private let animalColumns = [GridItem(.adaptive(minimum: 64, maximum: 84), spacing: 8)]
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Namespace private var selection
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      CtoSectionTitle(title: "Animal")
-      LazyVGrid(columns: animalColumns, spacing: 8) {
-        ForEach(BotAnimal.allCases) { animal in
-          let selected = look.animal == animal
-          Button {
-            look = BotLook(animal: animal, color: look.color, skin: look.skin)
-            ADEHaptics.light()
-          } label: {
-            VStack(spacing: 4) {
-              // The animal as drawn: the skin row below shows it in each skin.
-              BotAvatarView(look: BotLook(animal: animal, color: look.color), size: 44, state: .still)
-              Text(animal.label)
-                .font(.caption2.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? ADEColor.textPrimary : ADEColor.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+      animals
+      Text("Colour")
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(ADEColor.textPrimary)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+        .accessibilityAddTraits(.isHeader)
+      skins
+    }
+  }
+
+  private func choose(_ next: BotLook) {
+    guard next != look else { return }
+    ADEHaptics.light()
+    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.72)) {
+      look = next
+    }
+  }
+
+  private var animals: some View {
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: typeSize.isAccessibilitySize ? 3 : 4)
+    return LazyVGrid(columns: columns, spacing: 0) {
+      ForEach(BotAnimal.allCases) { animal in
+        let selected = look.animal == animal
+        Button {
+          choose(BotLook(animal: animal, color: look.color, skin: look.skin))
+        } label: {
+          ZStack {
+            if selected {
+              ZStack {
+                Circle()
+                  .fill(RadialGradient(colors: [ADEColor.accent.opacity(0.30), ADEColor.accent.opacity(0)], center: .center, startRadius: 0, endRadius: 44))
+                  .frame(width: 88, height: 88)
+                Circle()
+                  .strokeBorder(ADEColor.accent.opacity(0.55), lineWidth: 1.5)
+                  .frame(width: 72, height: 72)
+              }
+              .matchedGeometryEffect(id: "animal", in: selection)
             }
-            .frame(maxWidth: .infinity, minHeight: 72)
-            .modifier(BotLookTile(selected: selected))
+            // The animal as drawn: the colour row shows it in each skin.
+            BotAvatarView(look: BotLook(animal: animal, color: look.color), size: 50, state: .still)
+              .scaleEffect(selected ? 1.16 : 1)
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel(animal.label)
-          .accessibilityAddTraits(selected ? .isSelected : [])
+          .frame(maxWidth: .infinity, minHeight: 74)
+          .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(animal.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
-      CtoSectionTitle(title: "Skin")
-      // Six swatches, no names: each is this scout's own animal in that skin.
-      HStack(spacing: 8) {
-        ForEach(BotSkinID.allCases) { skin in
-          let selected = look.skin == skin
-          Button {
-            look = BotLook(animal: look.animal, color: look.color, skin: skin)
-            ADEHaptics.light()
-          } label: {
+    }
+  }
+
+  private var skins: some View {
+    HStack(spacing: 0) {
+      ForEach(BotSkinID.allCases) { skin in
+        let selected = look.skin == skin
+        Button {
+          choose(BotLook(animal: look.animal, color: look.color, skin: skin))
+        } label: {
+          ZStack {
+            Circle()
+              .fill(ADEKit.track.opacity(0.55))
+              .frame(width: 46, height: 46)
             BotAvatarView(look: BotLook(animal: look.animal, color: look.color, skin: skin), size: 40, state: .still)
-              .frame(maxWidth: .infinity, minHeight: 56)
-              .modifier(BotLookTile(selected: selected))
+            if selected {
+              Circle()
+                .strokeBorder(ADEColor.accent, lineWidth: 2)
+                .frame(width: 54, height: 54)
+                .matchedGeometryEffect(id: "skin", in: selection)
+            }
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel(skin.label)
-          .accessibilityAddTraits(selected ? .isSelected : [])
+          .frame(maxWidth: .infinity, minHeight: 58)
+          .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(skin.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
   }
 }
 
-/// A picker tile: the accent tint and ring when it is the one chosen.
-private struct BotLookTile: ViewModifier {
-  let selected: Bool
+/// The new scout's look step, pushed from the sheet's face. What is picked
+/// here goes back to the sheet.
+struct NewBotLookStep: View {
+  @Binding var look: BotLook
+  @Binding var name: String
 
-  func body(content: Content) -> some View {
-    content
-      .background(
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-          .fill(selected ? ADEColor.accent.opacity(0.12) : ADEKit.track.opacity(0.6))
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-          .strokeBorder(selected ? ADEColor.accent.opacity(0.7) : .clear, lineWidth: 1.5)
-      )
-      .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+  var body: some View {
+    ScrollView {
+      BotLookEditor(look: $look, name: $name, namePlaceholder: "Name it")
+        .padding(.horizontal, 20)
+        .padding(.bottom, 28)
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .background(ADEColor.pageBackground.ignoresSafeArea())
+    .navigationTitle("Look")
+    .navigationBarTitleDisplayMode(.inline)
   }
 }
