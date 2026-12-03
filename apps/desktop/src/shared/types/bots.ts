@@ -229,8 +229,18 @@ export type BotStatus = {
    * no known words. Older builds write none (read as null) and ignore it.
    */
   activity: string | null;
+  /**
+   * The scout's newest notify-tool message (`daex notify` from its chat), so
+   * every desktop shows it as a notification (the home brain sends the phone
+   * push). Kept on later rows; a new `at` is a new message. Older builds
+   * write none and ignore it.
+   */
+  notice?: BotStatusNotice | null;
   updatedAt: string;
 };
+
+/** `BotStatus.notice`: when, and its one line (`botNoticeLine`). */
+export type BotStatusNotice = { at: string; line: string };
 
 /** The longest `BotStatus.activity` line. */
 export const BOT_ACTIVITY_MAX_CHARS = 80;

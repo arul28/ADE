@@ -25,6 +25,7 @@
 
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "./accountSettingsScope";
 import { BRAND } from "./brand";
+import { botNoticeLine } from "./botPush";
 import { CTO_ACCOUNT_COPY_VAULT_KEY, CTO_ACCOUNT_COPY_VAULT_KIND } from "./ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "./ctoHomeMachine";
 import {
@@ -60,6 +61,7 @@ import {
   type BotRegistryPart,
   type BotRowSkip,
   type BotStatus,
+  type BotStatusNotice,
   type BotSummary,
 } from "./types/bots";
 
@@ -590,7 +592,7 @@ function readBrain(value: unknown): BotBrain | undefined {
 
 function readStatus(value: unknown): BotStatus | undefined {
   if (!isRecordObject(value) || value.v !== 1) return undefined;
-  const { homeDeviceId, sessionId, lastReplySeq, lastReplyAt, needsYou, needsYouSince, working, activity, updatedAt } = value;
+  const { homeDeviceId, sessionId, lastReplySeq, lastReplyAt, needsYou, needsYouSince, working, activity, notice, updatedAt } = value;
   if (!isNonEmptyString(homeDeviceId) || !isStringOrNull(sessionId ?? null) || !isCount(lastReplySeq)
     || !isStringOrNull(lastReplyAt ?? null) || typeof needsYou !== "boolean" || !isStringOrNull(needsYouSince ?? null)
     || typeof working !== "boolean" || !isNonEmptyString(updatedAt)) {
@@ -607,8 +609,16 @@ function readStatus(value: unknown): BotStatus | undefined {
     working,
     // Optional (older builds write none); a bad value reads as none, never drops the row.
     activity: working ? readActivityLine(activity) : null,
+    // Optional too: a bad value reads as none.
+    notice: readStatusNotice(notice),
     updatedAt,
   };
+}
+
+function readStatusNotice(value: unknown): BotStatusNotice | null {
+  if (!isRecordObject(value) || !isNonEmptyString(value.at) || Number.isNaN(Date.parse(value.at))) return null;
+  const line = typeof value.line === "string" ? botNoticeLine(value.line) : null;
+  return line ? { at: value.at, line } : null;
 }
 
 /** A status row's activity line: one trimmed line, at most `BOT_ACTIVITY_MAX_CHARS`; null otherwise. */

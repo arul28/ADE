@@ -435,7 +435,7 @@ export type MultiProjectRpcHandlerOptions = {
    * changes, machine-level), and `bots.subscribeChatEvents` (one scout's chat
    * events, for a page watching it). Absent: no scouts on this runtime.
    */
-  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat" | "adoptChat">> | null;
+  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat" | "adoptChat" | "notifyFromChat">> | null;
   /**
    * DAEX Scouts: the bots scope's folder and its runtime when it is already
    * up. A scout's own `daex` commands carry its folder as their project
@@ -4323,6 +4323,18 @@ export function createMultiProjectRpcRequestHandler(
           JsonRpcErrorCode.invalidRequest,
           "notify.send requires the agent role.",
         );
+      }
+      // A scout's own chat notifies as the scout (its name, opening the scout,
+      // its mute), from its home; no project needs to be open for that.
+      const scoutNotifyArgs = isRecord(params.args) ? params.args : {};
+      const scoutChat = callerChatSessionId();
+      if (scoutChat && options.bots?.notifyFromChat) {
+        try {
+          const scoutNotice = await options.bots.notifyFromChat(scoutChat, scoutNotifyArgs);
+          if (scoutNotice) return scoutNotice;
+        } catch (error) {
+          throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, error instanceof Error ? error.message : String(error));
+        }
       }
       // A chat or PR link is stamped with the caller's project only when that
       // folder is an ADE project; any other folder stamps none.

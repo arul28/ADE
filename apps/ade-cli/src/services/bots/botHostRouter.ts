@@ -88,6 +88,9 @@ import type { BotRegistryStore } from "./botRegistryStore";
 import { projectCtoBotId } from "./botMigration";
 import { createBotComputerReleaser } from "./botComputerRelease";
 import { adoptChatAsBot, BotAdoptError } from "./botAdoptChat";
+import { createBotPushes, type BotNotifyResult, type BotPushNotice } from "./botPush";
+import { botNoticeLine } from "../../../../desktop/src/shared/botPush";
+import { customNotificationProblem } from "../../../../desktop/src/shared/types/attention";
 import type { PrSummary } from "../../../../desktop/src/shared/types/prs";
 import { PROOF_LISTING_ARTIFACT_FILTER, type ComputerUseArtifactView } from "../../../../desktop/src/shared/types/computerUseArtifacts";
 
@@ -170,6 +173,12 @@ export type BotHostRouterDeps = {
   serverVersion: string;
   /** This computer is signed in to the account (a plain chat made a scout needs it). Absent: the registry's word. */
   signedIn?: () => boolean;
+  /**
+   * Sends one push to the account's phones (the relay's account notify), for
+   * a scout hosted here that needs the person or used the notify tool
+   * (`botPush.ts`). Absent or null: no push.
+   */
+  sendPush?: ((notice: BotPushNotice) => Promise<unknown>) | null;
   /** `<ADE home>/bots`: the asks waiting for a new DAEX Cloud computer are kept here. */
   stateDir: string;
   logger: Logger;
@@ -1215,11 +1224,28 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     lastActivityAt: number;
     activityPending: BotStatus | null;
     activityTimer: ReturnType<typeof setTimeout> | null;
+    /** The newest notify-tool message, kept on every later row (`BotStatus.notice`). */
+    notice: BotStatus["notice"];
   };
   const statusSlots = new Map<BotId, StatusSlot>();
+  const newStatusSlot = (): StatusSlot => ({
+    lastWriteAt: 0, pending: null, timer: null, lastKey: null, lastSent: null, lastActivityAt: 0, activityPending: null, activityTimer: null, notice: null,
+  });
+
+  /** The phone push of a scout hosted here: its home only, once per "needs you", never when muted. */
+  const pushes = createBotPushes({
+    send: deps.sendPush ?? null,
+    target: (botId) => {
+      const bot = registry.get(botId);
+      if (!bot || registry.isDeleted(botId) || !bot.home || !homeIsHere(bot.home)) return null;
+      return { name: bot.name, muted: bot.muted === true };
+    },
+    localDeviceId: deps.localDeviceId,
+    logger,
+  });
 
   const statusKey = (status: BotStatus): string =>
-    `${status.homeDeviceId}|${status.sessionId}|${status.lastReplySeq}|${status.needsYou ? 1 : 0}|${status.working ? 1 : 0}|${status.needsYouSince ?? ""}|${status.activity ?? ""}`;
+    `${status.homeDeviceId}|${status.sessionId}|${status.lastReplySeq}|${status.needsYou ? 1 : 0}|${status.working ? 1 : 0}|${status.needsYouSince ?? ""}|${status.activity ?? ""}|${status.notice?.at ?? ""}`;
 
   /** Two statuses that differ in nothing a person must hear at once (only the activity line, or nothing). */
   const onlyActivityDiffers = (left: BotStatus, right: BotStatus): boolean =>
@@ -1227,7 +1253,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     && left.lastReplySeq === right.lastReplySeq
     && left.needsYou === right.needsYou
     && left.working === right.working
-    && left.needsYouSince === right.needsYouSince;
+    && left.needsYouSince === right.needsYouSince
+    && (left.notice?.at ?? null) === (right.notice?.at ?? null);
 
   const writeStatusNow = (botId: BotId, slot: StatusSlot): void => {
     const status = slot.pending;
@@ -1283,15 +1310,17 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (resolution.kind !== "local") return;
     // Only the scout's home writes its row. A project CTO with no home row yet
     // is hosted wherever its checkout is (as before scouts): it writes too.
-    const status: BotStatus = { v: 1, homeDeviceId: deviceId ?? "", ...change, activity: change.activity ?? null };
+    let slot = statusSlots.get(botId);
+    if (!slot) {
+      slot = newStatusSlot();
+      statusSlots.set(botId, slot);
+    }
+    const status: BotStatus = { v: 1, homeDeviceId: deviceId ?? "", ...change, activity: change.activity ?? null, notice: slot.notice ?? null };
     if (!status.working && brainMovesPending.has(botId)) {
       void moveScoutModel(botId).catch((error: unknown) => logger.warn("bots.brain_move_failed", { botId, error: errorText(error) }));
     }
-    let slot = statusSlots.get(botId);
-    if (!slot) {
-      slot = { lastWriteAt: 0, pending: null, timer: null, lastKey: null, lastSent: null, lastActivityAt: 0, activityPending: null, activityTimer: null };
-      statusSlots.set(botId, slot);
-    }
+    // Read before this status is written: after a restart, a "needs you" already on the account is not news.
+    pushes.noteStatus(botId, status, registry.get(botId)?.status ?? null);
     const previous = slot.activityPending ?? slot.lastSent;
     if (previous && onlyActivityDiffers(previous, status)) {
       if (previous.activity === status.activity) return;
@@ -1323,6 +1352,36 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       logger.warn("bots.status_attach_failed", { error: errorText(error) });
       return () => {};
     }
+  };
+
+  /**
+   * `daex notify` from a scout's own chat (hosted here): the push goes out as
+   * the scout (its name, one line, opening the scout), the same way on every
+   * phone, and the line lands on its status row so every desktop shows it.
+   * Null when the chat isn't a scout's hosted here; the caller sends the plain
+   * notification then.
+   */
+  const notifyFromChat = async (sessionId: string, args: { title?: unknown; body?: unknown }): Promise<(BotNotifyResult & { scout: string }) | null> => {
+    const id = sessionId.trim();
+    if (!id || disposed) return null;
+    const botId = [...statusSlots.entries()].find(([, slot]) => slot.lastSent?.sessionId === id)?.[0] ?? null;
+    if (!botId || resolve(botId).kind !== "local") return null;
+    const problem = customNotificationProblem({ title: args.title, body: args.body });
+    if (problem) throw new Error(problem);
+    const title = String(args.title).trim();
+    const body = typeof args.body === "string" ? args.body.trim() || null : null;
+    const result = await pushes.notify(botId, title, body);
+    // Hosted here but not its home (a project CTO with no home row): the plain notification, as before scouts.
+    if (result.notHome) return null;
+    const name = registry.get(botId)?.name ?? BRAND.BOT_NOUN;
+    // Muted: no push and no desktop notification; the chat still reads it.
+    const line = result.muted ? null : botNoticeLine(title, body);
+    const slot = statusSlots.get(botId);
+    if (line && slot?.lastSent) {
+      slot.notice = { at: new Date(now()).toISOString(), line };
+      sendStatus(botId, slot, { ...slot.lastSent, notice: slot.notice, updatedAt: new Date(now()).toISOString() });
+    }
+    return { ...result, scout: name };
   };
 
   /* ── A scout's model: its `bots.brain.<id>` row and its identity, kept the same on its home ── */
@@ -1676,6 +1735,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     port,
     callInProject,
     attachChatService,
+    notifyFromChat,
     mirrorLegacyAvatar,
     attachBrain,
     /** Registry reads for `bots.list`: never throws. */

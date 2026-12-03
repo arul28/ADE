@@ -6894,6 +6894,10 @@ const adeBridge = {
     // A plain chat made a scout on the chat's machine (`botCallRouter.adoptChat`).
     adoptChat: async (request: { target: BotMachineTarget; sessionId: string; name: string; look?: BotLook | null }): Promise<{ botId: BotId; sessionId: string }> =>
       ipcRenderer.invoke(IPC.botsAdoptChat, request) as Promise<{ botId: BotId; sessionId: string }>,
+    // A scout's "needs you" or notice as this desktop's system notification (`botDesktopAlert`).
+    alert: async (request: { botId: BotId; kind: "needs_you" | "message"; name: string; at: string; line?: string | null }): Promise<void> => {
+      await ipcRenderer.invoke(IPC.botsAlert, request);
+    },
     /**
      * Registry and status changes, from main: this computer's brain's scout
      * stream (any machine's registry change, this brain's scouts' status) and

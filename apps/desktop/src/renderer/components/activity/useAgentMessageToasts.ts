@@ -22,7 +22,8 @@ export function useAgentMessageToasts(): void {
         ...(alert.body ? { message: alert.body } : {}),
         durationMs: READABLE_TOAST_DURATION_MS,
         actions: [{
-          label: "Open chat",
+          // A scout's notice opens the scout.
+          label: alert.deepLink ? "Open" : "Open chat",
           onClick: () => {
             void api.openAlert?.(alert).catch((error: unknown) => {
               showToast({

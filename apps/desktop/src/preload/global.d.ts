@@ -1964,6 +1964,13 @@ declare global {
           /** The look picked in the sheet; none gives the default a new scout gets. */
           look?: BotLook | null;
         }) => Promise<{ botId: BotId; sessionId: string }>;
+        /**
+         * A scout's "needs you" (`needsYouSince`) or notify-tool message
+         * (`status.notice`) as this desktop's system notification: shown only
+         * while no window is focused, under the account's notification
+         * settings, once per state. Desktop only.
+         */
+        alert?: (request: { botId: BotId; kind: "needs_you" | "message"; name: string; at: string; line?: string | null }) => Promise<void>;
         onEvent: (cb: (event: BotEvent) => void) => () => void;
         /**
          * One scout's chat events pushed from its home (`target`), each a

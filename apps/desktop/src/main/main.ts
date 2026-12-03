@@ -91,6 +91,7 @@ import {
   readDesktopAlertEvent,
   type DesktopAlert,
 } from "./services/attention/desktopAlertPresenter";
+import { botDesktopAlert } from "./services/bots/botDesktopAlert";
 import {
   adeCloudNavigationForCopy,
   appNavigationOwnership,
@@ -7933,6 +7934,12 @@ app.whenReady().then(async () => {
    */
   const openDesktopAlert = (alert: DesktopAlert, ownerId: string | null): void => {
     if (ownerId !== readAccountOwnerId()) return;
+    // A scout's alert opens the scout; it is no Activity item to mark seen.
+    if (alert.deepLink) {
+      handleDeeplinkUrl(alert.deepLink, "notification:attention", dispatchOrQueueAppNavigationRequest, (event, fields) =>
+        logMachineEvent(event.endsWith("_failed") ? "warn" : "info", event, fields));
+      return;
+    }
     // Opening it is seeing it: the phone, still waiting out desktop-first,
     // stays quiet. Best effort; a failure only means the phone gets it later.
     void ipcBridge?.markAttentionItemSeen(alert.itemId, alert.alertFingerprint ?? null).catch((error: unknown) => {
@@ -12044,6 +12051,10 @@ app.whenReady().then(async () => {
           mutedSessionIds: muted ? [...others, sessionId] : others,
         },
       };
+    },
+    presentBotAlert: (input) => {
+      const alert = botDesktopAlert(input);
+      if (alert) desktopAlertPresenter.presentLocal(alert);
     },
     openDesktopAlert: (itemId) => {
       const record = typeof itemId === "string" ? toastedDesktopAlerts.get(itemId) : undefined;

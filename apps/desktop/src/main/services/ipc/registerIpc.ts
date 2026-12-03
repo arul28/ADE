@@ -1969,6 +1969,7 @@ export function registerIpc({
   onAttentionPreferences,
   onAttentionSessionMuted,
   openDesktopAlert,
+  presentBotAlert,
   getCurrentAccountOwnerId,
   accountAttentionClient,
   attemptedProjectRoots,
@@ -2057,6 +2058,8 @@ export function registerIpc({
   onAttentionSessionMuted?: (accountOwnerId: string, sessionId: string, muted: boolean) => void;
   /** Open what a toasted desktop alert points at, by its item id. */
   openDesktopAlert?: (itemId: unknown) => void;
+  /** A scout's "needs you" or notice, as this desktop's system notification (`useBotAttention`). */
+  presentBotAlert?: (input: unknown) => void;
   getCurrentAccountOwnerId?: () => string | null;
   accountAttentionClient?: Pick<
     PushRelayClient,
@@ -3654,6 +3657,10 @@ export function registerIpc({
 
   handle(IPC.attentionOpenAlert, async (_event, itemId: unknown) => {
     openDesktopAlert?.(itemId);
+  });
+
+  handle(IPC.botsAlert, async (_event, input: unknown) => {
+    presentBotAlert?.(input);
   });
 
   handle(IPC.attentionOpenItem, async (_event, input: unknown) => {

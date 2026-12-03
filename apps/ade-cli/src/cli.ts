@@ -33788,6 +33788,40 @@ async function runServe(
     const skillShelf = createSkillShelf({ vault, logger: headlessProjectLogger });
     const localDeviceId = () => readMachineIdFile(localDeviceIdPath);
     const stateDir = path.join(layout.adeDir, "bots");
+    // A scout's phone push (`botPush.ts`): the relay's account notify, the path
+    // `daex notify` takes. Through the projects' push publisher when one runs
+    // (one relay identity per brain); else a relay client of its own on the
+    // same identity file, as desktop automations do, so a computer that hosts
+    // only scouts (a DAEX Cloud scout) still sends.
+    let scoutRelay: { send: (notice: import("./services/bots/botPush").BotPushNotice) => Promise<unknown> } | null = null;
+    const sendScoutPush = async (notice: import("./services/bots/botPush").BotPushNotice): Promise<unknown> => {
+      if (!brainAccountAuthService.getStatus().signedIn) throw new Error(`This computer isn't signed in to ${BRAND.NAME}.`);
+      const { peekSharedPushPublisherService, resolvePushRelayStateFile } = await import("./services/push/pushPublisherService");
+      const relayFile = resolvePushRelayStateFile(layout.secretsDir);
+      const publisher = peekSharedPushPublisherService(relayFile);
+      if (publisher) return await publisher.sendCustomNotification({ ...notice, projectId: null });
+      if (!scoutRelay) {
+        const [{ createPushRegistrationStore }, { createPushRelayClient }, { getSignedInAccountAccessToken }] = await Promise.all([
+          import("./services/push/pushRegistrationStore"),
+          import("./services/push/pushRelayClient"),
+          import("./services/account/accountAuthService"),
+        ]);
+        const store = createPushRegistrationStore({ filePath: relayFile, logger: headlessProjectLogger });
+        const client = createPushRelayClient({
+          store,
+          logger: headlessProjectLogger,
+          getAccountAccessToken: (options) => getSignedInAccountAccessToken(brainAccountAuthService, options),
+          getAccountUserId: () => {
+            const status = brainAccountAuthService.getStatus();
+            return status.signedIn ? status.userId?.trim() || null : null;
+          },
+        });
+        scoutRelay = {
+          send: async (next) => await client.sendAccountNotification({ ...next, machineKey: store.getOrCreateIdentity().machineKey, projectSettingsKey: null }),
+        };
+      }
+      return await scoutRelay.send(notice);
+    };
     let router: ReturnType<typeof createBotHostRouter> | null = null;
     const link = (): import("./services/bots/botHostRouter").ScoutsLink | null => router
       ? {
@@ -33836,6 +33870,7 @@ async function runServe(
       serverVersion: VERSION,
       // A dev brain's own account stores (sync off) stand in for the account.
       signedIn: () => (syncEnabled ? machineAccountStoresForRecords().accountUserId() !== null : Boolean(devAccountStoresDir)),
+      sendPush: sendScoutPush,
       stateDir,
       logger: headlessProjectLogger,
     });

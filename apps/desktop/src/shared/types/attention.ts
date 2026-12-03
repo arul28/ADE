@@ -349,6 +349,8 @@ export type AttentionDesktopAlert = {
   alertFingerprint?: string | null;
   /** Set for alerts read from an account snapshot: opening goes through Activity. */
   item?: AttentionItem;
+  /** Opened as written instead of a chat or an Activity item (a DAEX scout's `daex://bot/<id>`). */
+  deepLink?: string | null;
 };
 
 export type AttentionPresence = {
