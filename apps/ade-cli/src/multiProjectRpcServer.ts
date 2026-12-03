@@ -1968,14 +1968,16 @@ function publicProjectRecord<T extends { accountProjectId?: string; accountProje
 }
 
 /** A registered checkout whose origin the signed-in account's project list joins to `identity`. */
-function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: string): ProjectRecord | undefined {
+async function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: string): Promise<ProjectRecord | undefined> {
   const accountUserId = getMachineAccountStores(machineProjectLogger).accountUserId();
   if (!accountUserId) return undefined;
   const checkouts = withMainFolders(records, accountUserId).filter((record) => {
     const theirs = gitRemoteIdentity(record.gitOriginUrl ?? null);
     return Boolean(theirs) && sameRepositoryOnThisComputer(theirs, identity, accountUserId);
   });
-  const picked = pickLiveCheckout(checkouts.map((record) => ({ ...record, exists: fs.existsSync(record.rootPath) })));
+  if (checkouts.length === 0) return undefined;
+  const presence = await readProjectFolderPresence(checkouts);
+  const picked = pickLiveCheckout(checkouts.map((record, index) => ({ ...record, exists: presence[index] })));
   return records.find((record) => record.projectId === picked?.projectId);
 }
 
@@ -2001,7 +2003,7 @@ async function cloneRepositoryForRemoteAgent(
   // to it (a rename), so a renamed repository is never cloned a second time
   // beside the checkout already here. Signed out: the same address only.
   const records = projectRegistry.list();
-  const existing = sameRepositoryCheckout(records, identity)
+  const existing = await sameRepositoryCheckout(records, identity)
     ?? records.find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity);
   if (existing) {
     return existing.catalogVisibility === "recent"
