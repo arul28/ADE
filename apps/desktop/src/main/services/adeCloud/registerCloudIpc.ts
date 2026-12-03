@@ -26,7 +26,7 @@ import {
 import { type CloudSignInStatus } from "../../../shared/cloudSignIns";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { IPC } from "../../../shared/ipc";
-import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
+import { isGravityUrl, type CloudMacViewLink, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
 import type { CloudPhoneState } from "../../../../../account-directory/src/cloud/contract";
 import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_ID_PATTERN, droppedControlsAnswer, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
@@ -65,7 +65,7 @@ import { createCloudMachine, type CloudMachineCreatorDeps } from "./cloudMachine
 import { openCloudApprovalWindow } from "./cloudApprovalWindow";
 import { createCloudMachines } from "./cloudMachines";
 import { registerCloudLaneBackupIpc } from "./cloudLaneBackupIpc";
-import type { CloudProvider } from "./cloudProvider";
+import { CloudProviderError, type CloudProvider } from "./cloudProvider";
 import { setCloudAsleepCheck, setCloudRestChanged, setCloudUpdateBlocker, setCloudWakeForUse } from "./cloudWakeHook";
 import { startCloudSleepWatch } from "./cloudSleepWatch";
 import { setCloudDesktopActions } from "./cloudDesktopActions";
@@ -854,6 +854,26 @@ export function registerCloudIpc(args: {
     logger.info("cloud.phone_provider_set", { provider: answer.provider });
     sendToAllWindows(IPC.cloudStatusChanged);
     return answer;
+  });
+
+  /**
+   * A signed view link for a running DAEX Cloud Mac's screen (`cloudMachines.macView`):
+   * watch only unless `control`. Account level, so no pin: the account server
+   * answers for the Mac wherever the chat runs, and nothing is woken. Null from
+   * an older account server without the route, so the pane keeps its own video.
+   */
+  ipcMain.handle(IPC.cloudMacView, async (event, arg: { instanceId?: unknown; control?: unknown }): Promise<CloudMacViewLink | null> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudMacView)) throw new Error(`${BRAND.NAME} can't show that from here.`);
+    const instanceId = typeof arg?.instanceId === "string" ? arg.instanceId.trim() : "";
+    if (!isCloudInstanceId(instanceId)) throw new Error(`${BRAND.NAME} doesn't know that computer.`);
+    // A provider without the call (another computer provider) has no NoMac screen either.
+    if (!(await requireCloudProvider(credentials)).macView) return null;
+    try {
+      return await machines.macView(instanceId, { control: arg?.control === true });
+    } catch (error) {
+      if (error instanceof CloudProviderError && error.status === 404) return null;
+      throw error;
+    }
   });
 
   /**

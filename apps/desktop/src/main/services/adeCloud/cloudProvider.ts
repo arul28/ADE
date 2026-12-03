@@ -22,6 +22,7 @@ import type {
   CloudInstance,
   CloudInviteRedeemResult,
   CloudLaneWithoutComputer,
+  CloudMacViewLink,
   CloudCopyRecord,
   CloudCopyRequest,
   CloudFreeRecord,
@@ -261,6 +262,14 @@ export type CloudProvider = {
   phoneStart?(input: { device?: CloudPhoneDevice; attach?: boolean; needs?: readonly CloudPhoneAbility[]; builds?: readonly CloudPhoneBuildNeed[]; missing?: { phoneId: string; need: CloudPhoneBuildNeed } }): Promise<CloudPhoneStart>;
   /** A link that shows the live phone to this account alone. */
   phoneView?(input: { control: boolean }): Promise<CloudPhoneView>;
+  /**
+   * A link to a running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`),
+   * signed for this account: watch only unless `control`. Never starts the Mac:
+   * one that isn't on is refused (`mac_not_running`, 409), a Linux computer too
+   * (`not_a_mac`). An account call, so no pin: any of the person's machines asks
+   * the account server. A server from before answers 404.
+   */
+  macView?(instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink>;
   /** Stops the account's live phone; `phoneId`: only that one (a server from before this stops the live one). */
   phoneStop?(input?: { phoneId?: string }): Promise<{ stopped: boolean }>;
   /**

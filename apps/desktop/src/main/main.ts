@@ -226,6 +226,7 @@ import {
 import {
   heldAppControlFrameLanes,
   normalizeAppControlFrameLaneIds,
+  normalizeRemoteAppControlFrameHolds,
   setAppControlFrameLanesForSender,
   setAppControlFrameLanesListener,
   shouldSendAppControlFrameToWebContents,
@@ -2514,11 +2515,13 @@ app.whenReady().then(async () => {
     );
   });
 
-  ipcMain.handle(IPC.appControlFrameSubscriptions, (event, arg: { laneIds?: unknown } | undefined) => {
+  ipcMain.handle(IPC.appControlFrameSubscriptions, (event, arg: { laneIds?: unknown; remoteLanes?: unknown } | undefined) => {
     if (!isTrustedAdeRendererSender(event)) throw new Error("App Control frames are only available to the ADE window.");
     setAppControlFrameLanesForSender(
       event.sender,
       normalizeAppControlFrameLaneIds(arg?.laneIds),
+      // Lanes on another machine: the runtime bridge pulls their frames.
+      normalizeRemoteAppControlFrameHolds(arg?.remoteLanes),
     );
   });
 

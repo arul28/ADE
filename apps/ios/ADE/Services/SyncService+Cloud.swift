@@ -732,6 +732,8 @@ struct CloudPhoneLimits: Decodable, Equatable {
   let preset: String
   /// Older apps' limit on paid extra disk (no longer sold since Pricing v2), in cents a month. Kept as saved; never a limit.
   let extraDiskMonthCents: Int?
+  /// "May they start a Mac?" (`CloudAgentLimits.allowMacStart`); nil from an older computer or server, read as no.
+  var allowMacStart: Bool? = nil
 }
 
 /// A make, copy or move the phone started in the background (`make_status`).

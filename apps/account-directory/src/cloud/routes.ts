@@ -59,7 +59,7 @@ import {
   unmarkKeepLaneStatement,
   type CloudLaneFacts,
 } from "./lanesWithoutComputer";
-import { parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
+import { computerSpendFacts, parseDiskUsageReport, periodUsedMilliByComputer, recordDiskUsage, withUseFacts } from "./diskUsage";
 import { handleAgent37Webhook, isAgent37WebhookRequest, parseActivityReport, readComputerStatus, recordActivity } from "./computerStatus";
 import { ignoredFilesStatement, keepIdleComputer, parseIgnoredFiles, recordIdleUse } from "./idleCleanup";
 import { IDLE_REWOKEN_ACTION, idleSleepBusy, noteIdleRefused, queuedDuringIdleSleep } from "./idleSleep";
@@ -112,6 +112,7 @@ import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricin
 import {
   AWAKE_COMPUTER_CAP,
   CLOUD_PLANS,
+  CREDIT_SCALE,
   DISK_STEP_GB,
   SMALL_NO_CARDS_RATE_MILLI,
   SMALL_SHAPE,
@@ -128,7 +129,7 @@ import {
 import { CloudProviderError, TRY_AGAIN_CODE, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
+import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac, viewMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -2016,8 +2017,20 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
   return json({ exists: await provider.hasTemplate(templateVersion) });
 }
 
-async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  const [rows, targets] = await Promise.all([listShownComputers(env, userId), readUpdateTargets(env)]);
+async function handleList(request: Request, env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
+  // Each computer's spend this period: one grouped read, beside the rows (`periodUsedMilliByComputer`). Credits in the
+  // scale the reading app shows: Pricing v3's only for an app that knows it, on an account it reaches.
+  const [rows, targets, spent, creditScale] = await Promise.all([
+    listShownComputers(env, userId),
+    readUpdateTargets(env),
+    periodUsedMilliByComputer(env, userId).catch((error: unknown) => {
+      reportCloudFailure("cloud.instance_spend_read_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+      return null;
+    }),
+    knowsPricingV3(request)
+      ? pricingV3Mode(env as GravityEnv).then((mode) => pricingV3Reaches(env as GravityEnv, userId, mode)).then((v3) => (v3 ? CREDIT_SCALE : 1), () => null)
+      : Promise.resolve(1),
+  ]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
   // Agent 37's list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
@@ -2074,8 +2087,10 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
         const row = rowById.get(instance.id);
-        if (macHidden && row && isMacRow(row)) return hiddenMacInstance(row);
-        return withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id));
+        // Unread spend (or an unread scale) is left out, never shown as 0.
+        const spend = spent && creditScale != null ? computerSpendFacts(row, spent.get(instance.id), now, creditScale) : {};
+        if (macHidden && row && isMacRow(row)) return { ...hiddenMacInstance(row), ...spend };
+        return { ...withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id)), ...spend };
       }),
   });
 }
@@ -2236,6 +2251,13 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     },
   }),
   "POST exec": handleExec,
+  // A link to a running Mac's screen (`viewMac`): watch only unless `control` is true. A Linux computer, or a Mac
+  // that isn't on, is refused with 409; nothing is started for it.
+  "POST mac-view": async (request, env, computer, _provider, { now }) => {
+    const body = await readJson(request);
+    if (!body || (body.control !== undefined && typeof body.control !== "boolean")) return badRequest(UNREADABLE_REQUEST_MESSAGE);
+    return json(await viewMac(env, computer, body.control === true, now));
+  },
   "POST backups": async (_request, _env, computer, provider) => json(await provider.createBackup(computer.instance_id)),
   "POST signed-url": async (request, _env, computer, provider) => {
     const body = await readJson(request);
@@ -3023,7 +3045,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   }
   return providerCall(async () => {
     if (path === CLOUD_PATHS.instances) {
-      if (request.method === "GET") return handleList(env, caller.userId, provider);
+      if (request.method === "GET") return handleList(request, env, caller.userId, provider);
       if (request.method === "POST") return handleCreate(request, env, caller.userId, provider, ctx);
       return notFound();
     }

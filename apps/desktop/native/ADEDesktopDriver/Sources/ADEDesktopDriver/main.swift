@@ -568,7 +568,8 @@ final class DriverRuntime: NSObject {
     }
 
     /// The fence runs while this driver owns a real virtual display; an
-    /// offscreen-region fallback has no display for it to guard. Also called
+    /// offscreen-region fallback has no display for it to guard, and a lane
+    /// on the primary display (DAEX Cloud Mac) has no private one. Also called
     /// on each permission probe, so an Input Monitoring grant given while a
     /// display is up starts it (`start` returns at once when it already runs).
     private func syncPointerFence() {
@@ -680,8 +681,23 @@ final class DriverRuntime: NSObject {
         let width = request.int("width") ?? 2560
         let height = request.int("height") ?? 1440
         let scale = request.int("scale") ?? 2
-        let created = displays.create(laneId: laneId, name: name, width: width, height: height, scale: scale)
-        windows.setPlacement(laneId: laneId, placement: created.placement, displayId: created.displayId)
+        // DAEX Cloud Mac: the lane uses the Mac's own screen, the one its live
+        // viewer streams. The request decides; the environment is the fallback.
+        let usePrimaryDisplay = request.bool("usePrimaryDisplay") ?? VirtualDisplayHost.primaryDisplayRequested()
+        let created = displays.create(
+            laneId: laneId,
+            name: name,
+            width: width,
+            height: height,
+            scale: scale,
+            usePrimaryDisplay: usePrimaryDisplay
+        )
+        windows.setPlacement(
+            laneId: laneId,
+            placement: created.placement,
+            displayId: created.displayId,
+            isPrimaryDisplay: created.isPrimaryDisplay
+        )
         touch(laneId)
         // Adding this display may have pushed another lane's aside, or settled
         // this one somewhere else than it first reported. Followed before the

@@ -26,7 +26,7 @@ import {
   type PhoneSession,
 } from "./phoneProvider";
 
-const NOMAC_ORIGIN = "https://nomac.app";
+export const NOMAC_ORIGIN = "https://nomac.app";
 const NOMAC_SIMULATOR_BASE = `${NOMAC_ORIGIN}/api/v1/simulator`;
 const REQUEST_TIMEOUT_MS = 20_000;
 /**
@@ -142,8 +142,12 @@ const base64url = (bytes: Uint8Array): string => {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
 
-/** NoMac's visitor signature (HS256 over `{ sub, sid, iat, exp }` with the `nme_` embed secret). */
-async function signPhoneVisitor(secret: string, sessionId: string, visitor: string, now: number): Promise<string> {
+/**
+ * NoMac's visitor signature (HS256 over `{ sub, sid, iat, exp }` with the
+ * `nme_` embed secret), for a view link's `#visitor=`: a phone's or a Mac's
+ * session alike (`viewMac` in `macProvider.ts`). It lives `VISITOR_SECONDS`.
+ */
+export async function signNomacVisitor(secret: string, sessionId: string, visitor: string, now: number): Promise<string> {
   const encoder = new TextEncoder();
   const issued = Math.floor(now / 1000);
   const header = base64url(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
@@ -218,7 +222,7 @@ export const NOMAC_PHONE: PhoneProviderServer = {
     }
     // Signed for this account alone: a copied link opens nothing. Without a secret
     // set up, the link itself is the permission (2 hours, this phone only).
-    const signed = secret ? `${url}#visitor=${await signPhoneVisitor(secret, phone.id, label, now)}` : url;
+    const signed = secret ? `${url}#visitor=${await signNomacVisitor(secret, phone.id, label, now)}` : url;
     return { url: signed, expiresAt, control, provider: "nomac" };
   },
 };

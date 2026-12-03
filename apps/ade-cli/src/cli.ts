@@ -41,6 +41,7 @@ import { LANE_SHARE_GRANT_ID_PATTERN } from "../../desktop/src/shared/laneShareD
 import { parseLaneLinearIssueValue } from "../../desktop/src/shared/laneLinearIssue";
 import { cloudAccountComputers, formatCloudHoursRate, CLOUD_REFERRAL_ENTER_DAYS, CLOUD_REFERRAL_REWARD_LIMIT, cloudCatalogOf, cloudEarnedHoursOf, cloudFreePlanOf, cloudPlanLabelOf, formatCloudHours, readCloudReferralSummary, type CloudAccountState, type CloudCatalog } from "../../desktop/src/shared/adeCloud";
 import { cloudUnitWords } from "../../desktop/src/shared/cloudUnitWords";
+import { isCloudMacInstanceId } from "../../desktop/src/shared/cloudMac";
 import type { AccountDomainRuntime } from "../../desktop/src/main/services/adeActions/registry";
 import {
   setSharedAccountLiveQuotaFetcher,
@@ -5551,7 +5552,8 @@ ${SCOUTS_HELP_BODY}`,
     $ daex cloud copy <machine> --name "lane box"  A new computer with the same files (a warm copy; an agent's asks you)
     $ daex cloud move <machine> --to vm|box       Change kind, keeping every repo, lane and chat (an agent's asks you)
     $ daex cloud delete <machine>                 Gone for good, files and all
-    $ daex cloud limits [ask|balanced|hands-off]  What unattended agents may do (--per-day N, --max-shape large, --unattended on|off)
+    $ daex cloud limits [ask|balanced|hands-off]  What unattended agents may do (--per-day N, --max-shape large, --unattended on|off,
+                                                    --allow-mac-start on|off: may they start a DAEX Cloud Mac with no card)
     $ daex chat create --machine cloud --size medium --provider <p> --model <id> --prompt "…"
                                                     A new lane on its own new computer (sizes: small, medium,
                                                     large, xlarge); the chat starts there
@@ -23020,13 +23022,19 @@ function buildCloudPlan(args: string[]): CliPlan {
       const perDay = readValue(args, ["--per-day"]);
       const maxShape = readValue(args, ["--max-shape"]);
       const unattended = readValue(args, ["--unattended"]);
+      // "May they start a Mac?": with --unattended on, a full-auto chat or an automation may start a DAEX Cloud Mac with no card.
+      const macStart = readValue(args, ["--allow-mac-start"]);
+      const macStartOn = macStart == null ? null : ["on", "yes", "true"].includes(macStart.trim().toLowerCase()) ? true
+        : ["off", "no", "false"].includes(macStart.trim().toLowerCase()) ? false : undefined;
+      if (macStartOn === undefined) throw new CliUsageError("--allow-mac-start takes on or off.");
       const preset = firstPositional(args);
-      if (!preset && perDay == null && maxShape == null && unattended == null) return cloudStep("limits", "limits", {});
+      if (!preset && perDay == null && maxShape == null && unattended == null && macStartOn == null) return cloudStep("limits", "limits", {});
       return cloudStep("limits", "set_limits", {
         ...(preset ? { preset } : {}),
         ...(perDay != null ? { machinesPerDay: Number(perDay) } : {}),
         ...(maxShape != null ? { maxShape } : {}),
         ...(unattended != null ? { unattendedSpend: unattended === "on" || unattended === "yes" || unattended === "true" } : {}),
+        ...(macStartOn != null ? { allowMacStart: macStartOn } : {}),
       }, "cloud-result", true);
     }
     case "lanes":
@@ -23153,12 +23161,98 @@ function formatCloudList(value: unknown): string {
   const words = cloudUnitWords(account as Pick<CloudAccountState, "credits"> | null);
   if (!machines.length) lines.push(`No ${BRAND.CLOUD_NAME} computers. A new lane on ${BRAND.CLOUD_NAME} makes one: daex chat create --machine cloud, or daex lanes create --machine cloud --name <name>.`);
   for (const box of machines) {
-    const sleep = isRecord(box.sleep) && box.sleep.state !== "auto" ? "sleep pending" : "";
+    const sleep = cloudListSleepNote(box);
     const rate = typeof box.hoursRate === "number" ? formatCloudHoursRate(box.hoursRate, words) : "—";
-    lines.push(`${String(box.name ?? box.instanceId)}  ${String(box.state)}  ${String(box.size ?? "")}  ${rate}  ${sleep}  (${String(box.instanceId)})`);
+    const spent = cloudListSpentNote(box, words);
+    lines.push([String(box.name ?? box.instanceId), String(box.state), String(box.size ?? ""), rate, spent, sleep, `(${String(box.instanceId)})`].filter(Boolean).join("  "));
   }
   if (account) lines.push(formatCloudAccount(account));
   return lines.join("\n");
+}
+
+/**
+ * `daex cloud list`'s sleep note for one computer, or "" for none.
+ *
+ * `sleep.state` is `auto` or `pending` (`CloudSleepPolicy`): `pending` means
+ * the provider's idle sleep is not on yet, so it matters only for an awake
+ * Linux computer. A DAEX Cloud Mac never has the provider's idle sleep (it
+ * stops a few minutes after its work stops), so it always reads `pending`
+ * and printed "sleep pending" while running or stopped.
+ */
+function cloudListSleepNote(box: Record<string, unknown>): string {
+  if (!isRecord(box.sleep) || box.sleep.state !== "pending") return "";
+  const instanceId = typeof box.instanceId === "string" ? box.instanceId : "";
+  if (box.os === "mac" || isRecord(box.mac) || isCloudMacInstanceId(instanceId)) return "";
+  return box.state === "running" || box.state === "starting" ? "sleep pending" : "";
+}
+
+/** What a computer used, when the brain sends it (`usedCredits` in shown credits, or `usedMilli`), or "". */
+function cloudListSpentNote(box: Record<string, unknown>, words: ReturnType<typeof cloudUnitWords>): string {
+  if (typeof box.usedCredits === "number" && Number.isFinite(box.usedCredits)) {
+    return `${Math.floor(Math.max(0, box.usedCredits) + 1e-9).toLocaleString("en-US")} ${words.noun} used`;
+  }
+  if (typeof box.usedMilli === "number" && Number.isFinite(box.usedMilli)) return `${words.milli(box.usedMilli)} used`;
+  return "";
+}
+
+/** Shown credits from `cloud.status` units (Medium-hours) at `scale`, written the way `--text` writes them. */
+function cloudStatusCredits(units: unknown, scale: number): number | null {
+  if (typeof units !== "number" || !Number.isFinite(units)) return null;
+  const value = Math.max(0, units) * scale;
+  // Pricing v3 (a scale other than 1): whole credits, rounded down; before it, tenths rounded down.
+  return scale !== 1 ? Math.floor(value + 1e-9) : Math.floor(value * 10 + 1e-9) / 10;
+}
+
+/** A rate in shown credits: exact, never rounded down (as `words.count` writes rates). */
+function cloudStatusRate(units: unknown, scale: number): number | null {
+  if (typeof units !== "number" || !Number.isFinite(units)) return null;
+  return Math.round(units * scale * 1000) / 1000;
+}
+
+/**
+ * `daex cloud status --json`: the same payload, with the credit numbers
+ * `--text` prints added to `credits`. The raw `hours`, `credits.iphonePerMinute`,
+ * `mac.ratePerMinute` and `sizes[].hoursRate` are Medium-hour units (one is
+ * `scale` credits under Pricing v3), and an agent reading them as credits was
+ * off by ten. Every existing field is left as it is.
+ */
+function withCloudStatusCredits(value: unknown): unknown {
+  if (isRecord(value) && isRecord(value.result)) {
+    const result = withCloudStatusCredits(value.result);
+    return result === value.result ? value : { ...value, result };
+  }
+  if (!isRecord(value) || (!isRecord(value.hours) && !isRecord(value.credits))) return value;
+  const pricing = isRecord(value.pricing) ? value.pricing : null;
+  const scale = pricing && typeof pricing.creditScale === "number" && pricing.creditScale > 0 ? pricing.creditScale : 1;
+  const hours = isRecord(value.hours) ? value.hours : {};
+  const existing = isRecord(value.credits) ? value.credits : {};
+  const included = cloudStatusCredits(hours.included, scale);
+  const left = cloudStatusCredits(hours.left, scale);
+  // Used is what the plan's credits less what's left, so the three add up as `--text` shows them.
+  const used = included != null && left != null
+    ? Math.max(0, Math.round((included - left) * 10) / 10)
+    : cloudStatusCredits(hours.used, scale);
+  const mac = isRecord(value.mac) ? value.mac : null;
+  const sizes = Array.isArray(value.sizes)
+    ? value.sizes.filter(isRecord).map((size) => ({ id: String(size.id ?? ""), ratePerHour: cloudStatusRate(size.hoursRate, scale) }))
+    : [];
+  const iphone = cloudStatusRate(existing.iphonePerMinute, scale);
+  const macRate = mac ? cloudStatusRate(mac.ratePerMinute, scale) : null;
+  return {
+    ...value,
+    credits: {
+      ...existing,
+      unit: "credits",
+      scale,
+      ...(included != null ? { included } : {}),
+      ...(used != null ? { used } : {}),
+      ...(left != null ? { left } : {}),
+      ...(iphone != null ? { iphoneRatePerMinute: iphone } : {}),
+      ...(macRate != null ? { macRatePerMinute: macRate } : {}),
+      ...(sizes.length ? { sizes } : {}),
+      note: `included, used, left and every *Rate* field here are credits. hours.*, credits.iphonePerMinute, mac.ratePerMinute and sizes[].hoursRate are Medium-hour units: multiply by scale (${scale}) for credits.`,
+    },
+  };
 }
 
 function formatCloudAccount(value: unknown): string {
@@ -46300,7 +46394,8 @@ function formatOutput(
     const body = formatTextOutput(shown, formatter);
     return `${targetLine}${body}${noticeText}${proofReviewNudge(shown, formatter)}\n`;
   }
-  return `${JSON.stringify(value, null, options.pretty ? 2 : 0)}\n`;
+  const json = formatter === "cloud-status" ? withCloudStatusCredits(value) : value;
+  return `${JSON.stringify(json, null, options.pretty ? 2 : 0)}\n`;
 }
 
 /**

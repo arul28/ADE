@@ -69,6 +69,19 @@ struct CloudLimitsScreen: View {
             ForEach(cloudShapes, id: \.id) { Text($0.label).tag($0.id) }
           }
           .disabled(!limits.unattendedSpend || !store.canWriteLimits)
+          // Off by default (every preset): a Mac start shows you its card. Within the day's count above.
+          if limits.unattendedSpend {
+            Toggle(isOn: Binding(
+              get: { limits.allowMacStart == true },
+              set: { value in Task { await store.setLimits(["allowMacStart": value]) } }
+            )) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text("May they start a Mac?")
+                Text("Cloud Macs use 4–5 credits a minute").font(.caption).foregroundStyle(ADEColor.textSecondary)
+              }
+            }
+            .disabled(!store.canWriteLimits)
+          }
         } header: { CloudSectionLabel("Limits") }
       } else {
         Section { ProgressView().frame(maxWidth: .infinity) }

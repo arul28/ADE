@@ -38,6 +38,7 @@ import {
   type CloudJiraSearchResult,
   type CloudLinearOp,
   type CloudLinearQueryResult,
+  type CloudMacViewLink,
   type CloudSessionCopy,
 } from "../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../brand";
@@ -66,7 +67,12 @@ export type AdeCloudAccountCall =
   | { call: "mentionSnapshot"; machineKey: string; projectKey: string; laneId?: string | null; since?: number | null }
   | { call: "linearQuery"; origin: string; op: CloudLinearOp; vars?: Record<string, unknown> }
   | { call: "jiraSearch"; origin: string; jql: string; fields?: string[]; maxResults?: number; nextPageToken?: string | null }
-  | { call: "jiraIssue"; origin: string; key: string };
+  | { call: "jiraIssue"; origin: string; key: string }
+  /**
+   * A view link for a running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`):
+   * watch only unless `control`. Starts nothing. Null: an older server without the route.
+   */
+  | { call: "macView"; instanceId: string; control?: boolean };
 
 /** What each call answers. Null: an older server without the route (keep today's behavior). */
 export type AdeCloudAccountResults = {
@@ -89,6 +95,7 @@ export type AdeCloudAccountResults = {
   linearQuery: CloudLinearQueryResult | null;
   jiraSearch: CloudJiraSearchResult | null;
   jiraIssue: CloudJiraIssueResult | null;
+  macView: CloudMacViewLink | null;
 };
 
 export type AdeCloudAccountCallName = AdeCloudAccountCall["call"];
@@ -159,6 +166,7 @@ function limitsUpdate(value: unknown): CloudAgentLimitsUpdate {
   }
   const extraDiskMonthCents = cloudAgentExtraDiskCentsOf(limits.extraDiskMonthCents);
   if (limits.extraDiskMonthCents === null || extraDiskMonthCents != null) out.extraDiskMonthCents = extraDiskMonthCents;
+  if (typeof limits.allowMacStart === "boolean") out.allowMacStart = limits.allowMacStart;
   if (Object.keys(out).length === 0) throw new InvalidCall(`${BRAND.NAME} couldn't read the limits to save.`);
   const ifRevision = given.ifRevision === null ? null : text(given.ifRevision, 200);
   return { limits: out, ...(given.ifRevision !== undefined ? { ifRevision } : {}) };
@@ -291,6 +299,10 @@ async function dispatch(api: CloudApiClient, call: Record<string, unknown>): Pro
     }
     case "jiraIssue":
       return await api.jiraIssue({ origin: required(call.origin, ORIGIN_MAX, "repository"), key: id(call.key, "Jira issue") });
+    case "macView": {
+      if (call.control !== undefined && typeof call.control !== "boolean") throw new InvalidCall(`${BRAND.NAME} couldn't read this screen request.`);
+      return await api.macView(id(call.instanceId, "computer"), { control: call.control === true });
+    }
     default:
       throw new InvalidCall(`${BRAND.NAME} doesn't know this account request.`);
   }

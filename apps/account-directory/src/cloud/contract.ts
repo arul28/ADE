@@ -45,6 +45,7 @@ import type { BotCopyModels } from "../../../desktop/src/shared/botRestingCopy";
  *   PUT    /cloud/instances/:id/name           { ok: true }
  *   PUT    /cloud/instances/:id/metadata       { ok: true }
  *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }   (a Mac that isn't running: 409 `try_again`, never started for it)
+ *   POST   /cloud/instances/:id/mac-view       CloudMacViewLink   (CloudMacViewRequest; 409 `mac_not_running` for a Mac that isn't on, never started for it; 409 `not_a_mac`)
  *   POST   /cloud/instances/:id/move           CloudMoveRecord   (CloudMoveRequest; 201 new, 200 the same move again or the move of this computer already running)
  *   POST   /cloud/instances/:id/free           CloudFreeRecord   ({ freeId }: push every lane's work, then delete the computer and keep its lane; 201 new, 200 the same id again)
  *   GET    /cloud/frees/:free                  CloudFreeRecord
@@ -355,6 +356,8 @@ export const cloudInstanceMessagesPath = (instanceId: string, messageId?: string
   `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/messages${messageId ? `/${encodeURIComponent(messageId)}${claim ? "/claim" : ""}` : ""}`;
 /** `/cloud/instances/:id/use`: the computer records a person's use during an idle save. */
 export const cloudInstanceUsePath = (instanceId: string): string => `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/use`;
+/** `POST /cloud/instances/:id/mac-view` `CloudMacViewRequest`: a view link for a running DAEX Cloud Mac's screen (`CloudMacViewLink`). */
+export const cloudInstanceMacViewPath = (instanceId: string): string => `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/mac-view`;
 /** `/cloud/sessions/:machine/:session`. */
 export const cloudSessionPath = (machineKey: string, sessionId: string): string =>
   `${CLOUD_PATHS.sessions}/${encodeURIComponent(machineKey)}/${encodeURIComponent(sessionId)}`;
@@ -510,6 +513,16 @@ export type CloudInstance = {
   /** Its lane's work as it last read it while awake (for "Safe to delete"); null before its first report. */
   laneWork?: CloudLaneWork | null;
   /**
+   * What it used this billing period (`GET /cloud/instances` only): its
+   * settled days (whole UTC days from the period's first) plus its open
+   * stretch so far. `usedMilli` in the server's units (1,000 = one
+   * Medium-hour); `usedCredits` as the reading app shows credits (x
+   * `creditScale` under Pricing v3 for an app that sends `X-ADE-Pricing: 3`,
+   * else milli / 1000), to one decimal. Absent from an older server.
+   */
+  usedMilli?: number;
+  usedCredits?: number;
+  /**
    * The idle cleanup's save holds it now: its own short wake makes `status`
    * read running, so a client that wants to use it calls `/start` anyway
    * (the start records the use and calls the delete off, or answers
@@ -660,6 +673,13 @@ export type CloudMacState = {
   /** True when the last start ended without a Mac (none came free in time, or the provider refused): `message` says why. */
   startFailed?: boolean;
   /**
+   * While `queued` or `starting`: the Mac waits for its drive's last save to
+   * finish (`message` says "Finishing saving your Mac's drive…"), with the
+   * seconds the provider expects it to take when it said (0 once that passed).
+   * Absent otherwise and from an older server.
+   */
+  driveSaving?: { secondsLeft: number | null };
+  /**
    * Why, for the action a client offers: `queue_expired` and `unavailable`
    * (send again or Start), `drive_lost` (the drive is gone: the lane's saved
    * work is in Lanes without a computer, and the computer can only be
@@ -692,8 +712,42 @@ export const CLOUD_MAC_STATE_SENTENCES: Readonly<Record<CloudMacStateName, strin
   stopped: `The Mac is stopped and its drive is kept. The next message starts it again ${CLOUD_MAC_START_WORDS}.`,
 };
 
+/** A start that waits for the drive's last save (`CloudMacState.driveSaving`), in `CloudMacState.message`. */
+export const CLOUD_MAC_DRIVE_SAVING_SENTENCE = "Finishing saving your Mac's drive…";
+
+/** `CLOUD_MAC_DRIVE_SAVING_SENTENCE`, with the time left when the provider said: "Finishing saving your Mac's drive… About 2 minutes left." */
+export function cloudMacDriveSavingSentence(secondsLeft: number | null | undefined): string {
+  if (secondsLeft == null || !Number.isFinite(secondsLeft) || secondsLeft <= 0) return CLOUD_MAC_DRIVE_SAVING_SENTENCE;
+  if (secondsLeft < 60) return `${CLOUD_MAC_DRIVE_SAVING_SENTENCE} Less than a minute left.`;
+  const minutes = Math.ceil(secondsLeft / 60);
+  return `${CLOUD_MAC_DRIVE_SAVING_SENTENCE} About ${minutes} minute${minutes === 1 ? "" : "s"} left.`;
+}
+
 /** `stopping` after a person's own Stop now (their stop, not the end of work), in `CloudMacState.message`. */
 export const CLOUD_MAC_PERSON_STOPPING_SENTENCE = "You stopped the Mac; it is saving its drive.";
+
+/**
+ * `POST /cloud/instances/:id/mac-view` (`cloudInstanceMacViewPath`): a link
+ * that shows a running Mac's screen, for this account alone. `control`
+ * (default false) lets the viewer use the mouse and keyboard; left out, it
+ * only watches.
+ */
+export type CloudMacViewRequest = { control?: boolean };
+
+/**
+ * The answer: NoMac's own page for the Mac's screen, ready to embed (`embed=1`),
+ * with the account's visitor signature after `#` when the server has one, so a
+ * copied link opens nothing. No origin is pinned: the desktop, the hosted web
+ * client and the phone's web view open the same link as a page. `expiresAt`
+ * (ms) is the link's end; ask again for a new one. Refused with 409
+ * `mac_not_running` (asleep, starting, stopped) or `not_a_mac`.
+ */
+export type CloudMacViewLink = { url: string; expiresAt: number; control: boolean; provider: "nomac" };
+
+/** The 409 refusals of `POST /cloud/instances/:id/mac-view`. */
+export const CLOUD_MAC_VIEW_NOT_A_MAC_SENTENCE = "Only a DAEX Cloud Mac has a screen to show here.";
+export const CLOUD_MAC_VIEW_STARTING_SENTENCE = "The Mac is still starting. Its screen shows once it is on.";
+export const CLOUD_MAC_VIEW_STOPPED_SENTENCE = "The Mac is stopped, so it has no screen to show. Start it first.";
 
 /** Why a start ended with no Mac (`CloudMacState.failure`). */
 export type CloudMacStartFailure = "queue_expired" | "unavailable" | "drive_lost";
@@ -4278,6 +4332,13 @@ export type CloudAgentLimitsValue = {
   maxShape: "2x4" | "4x8" | "4x16" | "4x32";
   /** Older apps' limit on paid extra disk (no longer sold since Pricing v2), cents a month: kept as saved, never a limit. */
   extraDiskMonthCents: number | null;
+  /**
+   * "May they start a Mac?": with `unattendedSpend` also on, a full-auto chat
+   * or an automation run may start a DAEX Cloud Mac with no card, within
+   * `machinesPerDay`. False when unset (every preset), so a Mac start shows
+   * the person its card. Absent from an older server: false.
+   */
+  allowMacStart?: boolean;
 };
 /** `revision`: what a write names in `ifRevision` (null: none stored yet). `stored: false`: these are the defaults. */
 export type CloudAgentLimitsState = { limits: CloudAgentLimitsValue; revision: string | null; stored: boolean };

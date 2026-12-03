@@ -23,6 +23,7 @@ import {
   CLOUD_MAC_DRIVE_FILLING_NEXT,
   CLOUD_MAC_PHASE_LABEL,
   CLOUD_MAC_START_WORDS,
+  cloudMacDriveSlowWakeHint,
   cloudMacDriveText,
   cloudMacOfferOf,
   cloudMacPhaseOf,
@@ -282,6 +283,15 @@ export function cloudLaneStatusModel(input: {
   if (disk) (disk.tone === "warn" || disk.tone === "crit" ? alerts : details).push(disk);
   // A filling Mac drive can't grow: one line on what happens next.
   if (mac && disk && disk.tone) alerts.push({ key: "drive-next", text: CLOUD_MAC_DRIVE_FILLING_NEXT, tone: null });
+  // A big Mac drive that isn't filling: the quiet slow-start hint, under the drive line in Details (the filling line warns instead).
+  const slowWake = mac && disk && !disk.tone ? cloudMacDriveSlowWakeHint(mac.mac) : null;
+  if (slowWake) details.push({ key: "drive-wake", text: slowWake, tone: null });
+  // What this computer used this period, as the server counted it (absent from an older server).
+  const usedMilli = box?.usedMilli;
+  const usedText = usedMilli != null && Number.isFinite(usedMilli) ? words.milli(Math.max(0, usedMilli))
+    : box?.usedCredits != null && Number.isFinite(box.usedCredits) ? `${box.usedCredits.toLocaleString("en-US")} credit${box.usedCredits === 1 ? "" : "s"}`
+    : null;
+  if (usedText) details.push({ key: "used", text: `Used this period: ${usedText}`, tone: null });
 
   // Its work on GitHub: not there yet is always shown; all there goes behind Details.
   const work = box?.laneWork ?? null;

@@ -18,7 +18,7 @@ import { projectPinOnMachine } from "../../lib/machineConnect";
 import { savedChatProofResultOf, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import type { AdapterInfra } from "./types";
 import { runAdeCloudAccountCall } from "../../../shared/adeCloud/accountCalls";
-import type { CloudAgentLimitsState, CloudInstance } from "../../../../../account-directory/src/cloud/contract";
+import type { CloudAgentLimitsState, CloudInstance, CloudMacViewLink } from "../../../../../account-directory/src/cloud/contract";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { UnsupportedRemoteCommandError } from "./infra/commandCaller";
 import { launchFreeModelVia, type AccountCloudLaunchesBridge } from "../../../shared/accountCloudLaunches";
@@ -677,6 +677,12 @@ export function createWebCloudNamespace(
     },
     setPhoneProvider: (provider) => billing.setPhoneProvider(provider),
     pickPlanCleanup: (input) => billing.pickPlanCleanup(input),
+    // A running DAEX Cloud Mac's screen, straight from the account server (no pin, no wake), as the desktop asks it.
+    macView: async (instanceId, input) => {
+      const answer = await runAdeCloudAccountCall(cloudApi(), { call: "macView", instanceId, control: input?.control === true });
+      if (!answer.ok) throw markExpected(new Error(answer.message), answer.status >= 500 || answer.status === 0 ? "network" : "user");
+      return answer.result as CloudMacViewLink | null;
+    },
   };
 }
 

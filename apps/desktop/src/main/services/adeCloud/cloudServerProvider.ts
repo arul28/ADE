@@ -19,6 +19,7 @@ import {
   type CloudCheckoutResult,
   type CloudInviteRedeemResult,
   type CloudLaneWithoutComputer,
+  type CloudMacViewLink,
   type CloudCopyRecord,
   type CloudFreeRecord,
   type CloudMoveRecord,
@@ -607,6 +608,12 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       // `providers`: the phones this brain can drive; a server picks Revyl only for a brain that names it.
       // `launchValues`: this brain passes launch arguments and env values to every provider's launch.
       return await request("POST", CLOUD_PATHS.phone, { body: { ...(input.device ? { device: input.device } : {}), ...(input.attach ? { attach: true } : {}), ...(input.needs?.length ? { needs: input.needs } : {}), ...(input.builds?.length ? { builds: input.builds } : {}), ...(input.missing ? { missing: input.missing } : {}), providers: CLOUD_PHONE_PROVIDERS, launchValues: true } }) as CloudPhoneStart;
+    },
+
+    async macView(id, input): Promise<CloudMacViewLink> {
+      const body = record(await request("POST", instancePath(id, "mac-view"), { body: { control: input?.control === true } }));
+      if (typeof body?.url !== "string" || !body.url || typeof body.expiresAt !== "number") throw new CloudProviderError(BAD_RESPONSE, "bad_response", 200);
+      return { url: body.url, expiresAt: body.expiresAt, control: body.control === true, provider: "nomac" };
     },
 
     async phoneView(input): Promise<CloudPhoneView> {

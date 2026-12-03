@@ -261,6 +261,22 @@ export function cloudMacLiveDriveText(mac: Pick<CloudMacState, "state" | "drive"
   return { text: `${gb(Math.min(live.usedBytes, live.totalBytes))} of ${gb(live.totalBytes)} GB used`, filling: live.usedBytes / live.totalBytes >= 0.8 };
 }
 
+/** A Mac's drive above this many GB can make its starts slower (each start brings the saved drive back). */
+export const CLOUD_MAC_DRIVE_FAST_WAKE_GB = 10;
+
+/**
+ * The quiet hint beside a Mac's drive line once it holds more than
+ * `CLOUD_MAC_DRIVE_FAST_WAKE_GB` (the live number while it runs, else the last
+ * save's); null below it or with no number. Not a warning: the filling line
+ * (`cloudMacLiveDriveText`, `CLOUD_MAC_DRIVE_FILLING_NEXT`) stays the one that warns.
+ */
+export function cloudMacDriveSlowWakeHint(mac: Pick<CloudMacState, "state" | "drive"> | null | undefined): string | null {
+  const live = mac?.state === "running" ? mac.drive?.live : null;
+  const usedGb = live && live.totalBytes > 0 ? live.usedBytes / CLOUD_MAC_DRIVE_GB_BYTES : mac?.drive?.usedGb ?? null;
+  if (usedGb == null || !(usedGb > CLOUD_MAC_DRIVE_FAST_WAKE_GB)) return null;
+  return `Over ${CLOUD_MAC_DRIVE_FAST_WAKE_GB} GB on the drive can make the Mac slower to start.`;
+}
+
 /**
  * Why `provider` can't start here on a Mac, or null: the catalog lists only
  * the exceptions, each with the server's sentence.

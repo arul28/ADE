@@ -298,6 +298,20 @@ export type MacDesktopServiceDeps = {
 type DriverDisplayReply = MacDesktopDisplay & { displayId?: number | null };
 
 /** A CoreGraphics display id, or null when the driver reports none. */
+
+/**
+ * The driver's `mode`, in the shared type's spelling. A DAEX Cloud Mac lane
+ * reports `primary-display`: a real display the lane has to itself (the VM is
+ * the lane's), so every policy that asks "private or shared" treats it as the
+ * lane's own screen, the same as `virtual`. Status carries `cloudMac: true`
+ * for surfaces that need to tell the two apart.
+ */
+function readDriverDisplayMode(mode: unknown): MacDesktopDisplayMode | undefined {
+  if (mode == null) return undefined;
+  if (mode === "primary-display") return "virtual";
+  return mode as MacDesktopDisplayMode;
+}
+
 function asNullableDisplayId(raw: unknown): number | null {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw === 0) return null;
   return Math.floor(raw);
@@ -1045,7 +1059,14 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     // The Windows adapter builds its client with the host-mode launch args;
     // for the Mac adapter this stays the test seam (or null → Mac default).
     createDriverClient: seatAdapter.createDriverClient ?? deps.createDriverClient,
-    driverEnv: handoffPath ? { ADE_DESKTOP_DRIVER_HANDOFF_PATH: handoffPath } : null,
+    driverEnv: handoffPath || (seatSupported && isCloudMacSeat)
+      ? {
+          ...(handoffPath ? { ADE_DESKTOP_DRIVER_HANDOFF_PATH: handoffPath } : {}),
+          // DAEX Cloud Mac: the fallback for a `display.create` that leaves
+          // out `usePrimaryDisplay` (see `createArgs`).
+          ...(seatSupported && isCloudMacSeat ? { ADE_DESKTOP_USE_PRIMARY_DISPLAY: "1" } : {}),
+        }
+      : null,
     assertSupported,
     serviceError: (code, message) => new MacDesktopError(code, message),
     permissionError: (which) => new MacDesktopError(
@@ -1288,6 +1309,11 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       scale: seatPlatform === "darwin" ? 2 : 1,
       ...(seatMode ? { seatMode } : {}),
       ...(args.sharedDesktopConsent === true ? { sharedDesktopConsent: true } : {}),
+      // A DAEX Cloud Mac is the lane's own VM, and its live viewer streams the
+      // Mac's primary display. A private virtual display there would pull the
+      // lane's apps off the screen the viewer shows, so the lane uses the
+      // primary display itself.
+      ...(isCloudMacSeat ? { usePrimaryDisplay: true } : {}),
     };
     // The private sign-in wait serializes the helper's requests; status reads
     // fall back to the cache for its duration.
@@ -1311,7 +1337,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       // private child session reports its session id here.
       displayId: asNullableDisplayId(reply.displayId),
       name: asNullableString(reply.name) ?? seatAdapter.displayName(laneName),
-      mode: (reply.mode as MacDesktopDisplayMode) ?? driverLifecycle.displayMode,
+      mode: readDriverDisplayMode(reply.mode) ?? driverLifecycle.displayMode,
       width: asNumber(reply.width, size.width),
       height: asNumber(reply.height, size.height),
       scale: asNumber(reply.scale, seatPlatform === "darwin" ? 2 : 1),

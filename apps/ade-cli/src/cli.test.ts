@@ -18029,3 +18029,65 @@ describe("ade github issue writes", () => {
     expect(() => send(null as unknown as Record<string, unknown>)).toThrow(/was not found, or DAEX could not read it/);
   });
 });
+
+describe("daex cloud list and cloud status output", () => {
+  const textOpts = () => ({ ...baseResolveOpts(), projectRoot: null, workspaceRoot: null, text: true });
+  const jsonOpts = () => ({ ...baseResolveOpts(), projectRoot: null, workspaceRoot: null, text: false, json: true });
+  const box = (overrides: Record<string, unknown>) => ({
+    instanceId: "m2fsc6ip2a",
+    name: "Box",
+    state: "running",
+    type: "box",
+    size: "Medium",
+    hoursRate: 1,
+    sleep: { state: "pending" },
+    ...overrides,
+  });
+
+  it.each([
+    ["an awake Linux computer whose idle sleep is not on yet", box({}), true],
+    ["a sleeping Linux computer", box({ state: "asleep" }), false],
+    ["a Linux computer with idle sleep on", box({ sleep: { state: "auto" } }), false],
+    ["a running Cloud Mac", box({ instanceId: "mac10367a7bd437416ab35d5c6c92468e75", hoursRate: null }), false],
+    ["a stopped Cloud Mac", box({ instanceId: "mac10367a7bd437416ab35d5c6c92468e75", state: "stopped", hoursRate: null }), false],
+  ])("cloud list says sleep pending only for %s when it applies", (_label, machine, pending) => {
+    const text = formatOutput({ machines: [machine], runningCount: 1 }, textOpts(), "cloud-list");
+    expect(text.includes("sleep pending")).toBe(pending);
+  });
+
+  it("cloud list shows a computer's credit spend when the brain sends one", () => {
+    const text = formatOutput({ machines: [box({ sleep: { state: "auto" }, usedCredits: 42.9 })], runningCount: 1 }, textOpts(), "cloud-list");
+    expect(text).toContain("42 credits used");
+  });
+
+  it("cloud status --json adds the credits --text prints and keeps every raw field", () => {
+    const status = {
+      hours: { included: 2000, used: 288.615, left: 1711.385, state: "none" },
+      credits: { iphonePerMinute: 0.5 },
+      pricing: { creditScale: 10, sizes: [] },
+      mac: { label: "Mac", ratePerMinute: 0.5 },
+      sizes: [{ id: "small", hoursRate: 0 }, { id: "large", hoursRate: 2.5 }],
+    };
+    const parsed = JSON.parse(formatOutput(status, jsonOpts(), "cloud-status"));
+    expect(parsed.hours).toEqual(status.hours);
+    expect(parsed.sizes).toEqual(status.sizes);
+    expect(parsed.credits).toMatchObject({
+      iphonePerMinute: 0.5,
+      unit: "credits",
+      scale: 10,
+      included: 20000,
+      left: 17113,
+      used: 2887,
+      iphoneRatePerMinute: 5,
+      macRatePerMinute: 5,
+      sizes: [{ id: "small", ratePerHour: 0 }, { id: "large", ratePerHour: 25 }],
+    });
+    // The same "left" the text prints.
+    expect(formatOutput(status, textOpts(), "cloud-status")).toContain("17,113 of 20,000 left");
+  });
+
+  it("cloud status --json from a brain before Pricing v3 keeps credits at scale 1", () => {
+    const parsed = JSON.parse(formatOutput({ hours: { included: 100, used: 0.35, left: 99.65 }, credits: { iphonePerMinute: 0.5 } }, jsonOpts(), "cloud-status"));
+    expect(parsed.credits).toMatchObject({ scale: 1, included: 100, left: 99.6, used: 0.4, iphoneRatePerMinute: 0.5 });
+  });
+});

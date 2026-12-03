@@ -177,6 +177,10 @@ final class WindowControl {
     var offLaneWindows: [CGWindowID: OffLaneWindow] = [:]
     private var placements: [String: DisplayPlacement] = [:]
     private var displayIds: [String: CGDirectDisplayID] = [:]
+    /// Lanes bound to the Mac's primary display (DAEX Cloud Mac). Their
+    /// display is the only screen there is, so a release or a stop leaves
+    /// their windows where they are instead of moving them "home".
+    private var primaryDisplayLanes: Set<String> = []
     /// laneId → which of the lane's displays `placements` describes. See
     /// `LanePlacement`: a park compares it across its wait.
     private var placementGenerations: [String: UInt64] = [:]
@@ -207,9 +211,23 @@ final class WindowControl {
     // Lane display bookkeeping
     // -----------------------------------------------------------------------
 
-    func setPlacement(laneId: String, placement: DisplayPlacement, displayId: CGDirectDisplayID) {
+    /// `isPrimaryDisplay` nil keeps what the lane already was: a display that
+    /// moved is still the same kind of display.
+    func setPlacement(
+        laneId: String,
+        placement: DisplayPlacement,
+        displayId: CGDirectDisplayID,
+        isPrimaryDisplay: Bool? = nil
+    ) {
         lock.lock()
         defer { lock.unlock() }
+        if let isPrimaryDisplay {
+            if isPrimaryDisplay {
+                primaryDisplayLanes.insert(laneId)
+            } else {
+                primaryDisplayLanes.remove(laneId)
+            }
+        }
         // A repeat `display.create` hands back the lane's existing display;
         // that is the same display, not a new generation of it.
         let unchanged = placements[laneId] == placement
@@ -246,10 +264,18 @@ final class WindowControl {
         defer { lock.unlock() }
         placements.removeValue(forKey: laneId)
         displayIds.removeValue(forKey: laneId)
+        primaryDisplayLanes.remove(laneId)
         placementGenerations.removeValue(forKey: laneId)
         for (pid, lane) in newWindows.watchedPids where lane == laneId {
             stopWatching(pid: pid)
         }
+    }
+
+    /// Whether the lane is bound to the Mac's primary display.
+    func isPrimaryDisplayLane(_ laneId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return primaryDisplayLanes.contains(laneId)
     }
 
     /// Whether `frame` touches any lane's display.
@@ -1095,10 +1121,15 @@ final class WindowControl {
     /// the lane was already on the lane's display at that moment. Restoring
     /// that frame moved the window from where it was to exactly where it was,
     /// which is why the button looked dead.
+    ///
+    /// A lane on the primary display (DAEX Cloud Mac) has no other screen to
+    /// send the window to: it stays where it is.
     private func homeFrame(for window: DesktopWindow, original: CGRect?, laneId: String) -> CGRect {
         lock.lock()
         let laneDisplay = displayIds[laneId]
+        let onPrimary = primaryDisplayLanes.contains(laneId)
         lock.unlock()
+        if onPrimary { return window.frame }
         if let original {
             let host = displayId(containing: original)
             if host != nil, host != laneDisplay { return original }
@@ -1269,6 +1300,8 @@ final class WindowControl {
         let main = Self.mainScreenPlacement()
         lock.lock()
         let laneDisplay = displayIds[laneId]
+        // Already on the main screen: the windows are let go of, not moved.
+        let onPrimary = primaryDisplayLanes.contains(laneId)
         lock.unlock()
         var left: [CGWindowID] = []
         var moved = 0
@@ -1283,6 +1316,7 @@ final class WindowControl {
                 height: min(window.frame.height, main.height)
             )
             Self.unminimize(element, if: window.minimized)
+            if onPrimary { continue }
             if Self.setFrame(element, Geometry.cascadeFrame(index: moved, size: size, display: main)) {
                 moved += 1
             }

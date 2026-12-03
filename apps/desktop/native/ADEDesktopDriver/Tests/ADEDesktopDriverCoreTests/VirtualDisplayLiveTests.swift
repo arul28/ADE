@@ -92,6 +92,57 @@ final class VirtualDisplayLiveTests: XCTestCase {
         XCTAssertEqual(host.all().filter { $0.laneId == laneId }.count, 1)
     }
 
+    /// Runs everywhere, and touches nothing: a DAEX Cloud Mac lane binds to the
+    /// Mac's own primary display. It must never create a display, the private
+    /// fence must not claim it, and letting go of it must never tear it down.
+    func testPrimaryDisplayLaneBindsToTheMainDisplayAndNeverDestroysIt() {
+        let host = VirtualDisplayHost(log: { _ in })
+        let laneId = "primary-test-\(UUID().uuidString.prefix(8))"
+        func activeDisplays() -> [CGDirectDisplayID] {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+            var count: UInt32 = 0
+            _ = CGGetActiveDisplayList(16, &ids, &count)
+            return Array(ids.prefix(Int(count)))
+        }
+        let before = activeDisplays()
+
+        let handle = host.create(
+            laneId: laneId,
+            name: "\(VirtualDisplayIdentity.namePrefix)primary",
+            width: 1440,
+            height: 900,
+            scale: 2,
+            usePrimaryDisplay: true
+        )
+        XCTAssertEqual(handle.mode, "primary-display")
+        XCTAssertTrue(handle.isPrimaryDisplay)
+        XCTAssertEqual(handle.displayId, CGMainDisplayID())
+        XCTAssertNil(handle.display)
+        XCTAssertGreaterThan(handle.placement.width, 0)
+        XCTAssertGreaterThan(handle.placement.height, 0)
+        XCTAssertEqual(activeDisplays(), before, "a primary-display lane created a display")
+        // The pointer fence only guards displays the lane owns.
+        XCTAssertNil(host.laneId(forDisplayId: handle.displayId))
+        // Idempotent like any other lane, and the reply names the same display.
+        XCTAssertEqual(host.create(laneId: laneId, name: "x", width: 1, height: 1, scale: 1).displayId, handle.displayId)
+
+        XCTAssertTrue(host.destroy(laneId: laneId))
+        XCTAssertNil(host.handle(forLane: laneId))
+        XCTAssertEqual(activeDisplays(), before, "letting go of the primary display changed the displays")
+    }
+
+    func testPrimaryDisplayEnvironmentFallback() {
+        XCTAssertFalse(VirtualDisplayHost.primaryDisplayRequested(environment: [:]))
+        XCTAssertTrue(VirtualDisplayHost.primaryDisplayRequested(environment: ["ADE_DESKTOP_USE_PRIMARY_DISPLAY": "1"]))
+        XCTAssertTrue(VirtualDisplayHost.primaryDisplayRequested(environment: ["DAEX_DESKTOP_USE_PRIMARY_DISPLAY": "true"]))
+        XCTAssertFalse(VirtualDisplayHost.primaryDisplayRequested(environment: ["ADE_DESKTOP_USE_PRIMARY_DISPLAY": "0"]))
+        // The DAEX name wins over the old one when both are set.
+        XCTAssertFalse(VirtualDisplayHost.primaryDisplayRequested(environment: [
+            "DAEX_DESKTOP_USE_PRIMARY_DISPLAY": "0",
+            "ADE_DESKTOP_USE_PRIMARY_DISPLAY": "1",
+        ]))
+    }
+
     /// Runs everywhere: the fallback must be honest even on a Mac where the
     /// private API works.
     func testFallbackReportsOffscreenRegionRatherThanPretending() {

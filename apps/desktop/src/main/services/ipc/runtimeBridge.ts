@@ -1,5 +1,5 @@
 import { normalizeSlowLinkPreference } from "../../../shared/slowLinkMode";
-import { app, BrowserWindow, powerMonitor, type WebContents } from "electron";
+import { app, BrowserWindow, powerMonitor, webContents, type WebContents } from "electron";
 import { createTrustedIpcHandle } from "./trustedRendererSender";
 import type { ProductAnalyticsService } from "../analytics/productAnalyticsService";
 import { cloudAsleepForUse, cloudRestChanged, cloudUpdateBlocker, cloudWakeForUse } from "../adeCloud/cloudWakeHook";
@@ -113,7 +113,13 @@ import {
   ptyDataIdsForSender,
   shouldSendPtyDataToWebContents,
 } from "../pty/ptyDataSubscriptions";
-import { shouldSendAppControlFrameToWebContents } from "../appControl/appControlFrameSubscriptions";
+import {
+  addAppControlFrameHoldsListener,
+  heldRemoteAppControlFrames,
+  shouldSendAppControlFrameToWebContents,
+} from "../appControl/appControlFrameSubscriptions";
+import { createRemoteAppControlFramePump } from "../remoteRuntime/remoteAppControlFrames";
+import type { AppControlScreencastFrame } from "../../../shared/types/appControl";
 import { adeActionAccess, isBackgroundAdeWrite } from "../../../shared/adeActionAccess";
 import { goneTargetMachineKey, noteGoneTarget, reachGoneTarget } from "../machines/goneTargets";
 import { sameMachineKey } from "../../../shared/machineAddress";
@@ -692,6 +698,19 @@ export type RuntimeBridgeRegistration = {
  */
 export { getOrCreateLocalAccountMachineIdentity };
 
+/** A `getLatestFrame` answer that can be painted. */
+function isScreencastFrame(value: unknown): value is AppControlScreencastFrame {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const frame = value as Record<string, unknown>;
+  return typeof frame.data === "string"
+    && frame.data.length > 0
+    && typeof frame.sessionId === "string"
+    && (frame.mimeType === "image/jpeg" || frame.mimeType === "image/png")
+    && typeof frame.width === "number"
+    && typeof frame.height === "number"
+    && typeof frame.capturedAt === "string";
+}
+
 export function registerRuntimeBridge({
   productAnalyticsService,
   appVersion,
@@ -797,6 +816,45 @@ export function registerRuntimeBridge({
     if (!target) throw new AdeExpectedError(REMOTE_TARGET_NOT_FOUND_MESSAGE, "user");
     return target;
   };
+  // App Control frames of a lane on another machine, while a window here shows
+  // it (`remoteAppControlFrames.ts`): pulled one at a time with conditional
+  // reads, never pushed on the runtime event subscription (that closed the
+  // link with 4001), and never by dialing or waking the machine.
+  const remoteAppControlFrames = createRemoteAppControlFramePump({
+    isConnected: (targetId) => remoteConnectionPool.hasOpenConnection(targetId),
+    readLatestFrame: async (hold) => {
+      const response = await remoteConnectionService.callAction(hold.targetId, hold.projectId, {
+        domain: "app_control",
+        action: "getLatestFrame",
+        args: { laneId: hold.laneId },
+      });
+      return isScreencastFrame(response.result) ? response.result : null;
+    },
+    setFrameDemand: (targetId, projectId, laneIds) =>
+      remoteConnectionPool.setAppControlFrameDemand(targetId, projectId, laneIds),
+    deliver: (receiverIds, delivery) => {
+      for (const id of receiverIds) {
+        const receiver = webContents.fromId(id);
+        if (!receiver || receiver.isDestroyed()) continue;
+        try {
+          receiver.send(IPC.appControlRemoteFrame, delivery);
+        } catch {
+          // The window went away between the check and the send.
+        }
+      }
+    },
+    logger: getMachineMainLogger(),
+  });
+  const syncRemoteAppControlFrameHolds = (): void => {
+    remoteAppControlFrames.setHolds(heldRemoteAppControlFrames().map((hold) => ({
+      ...hold,
+      // A pin to a gone connection reaches its machine through the saved one.
+      targetId: savedOrGoneTarget(hold.targetId)?.id ?? hold.targetId,
+    })));
+  };
+  addAppControlFrameHoldsListener(syncRemoteAppControlFrameHolds);
+  syncRemoteAppControlFrameHolds();
+  remoteConnectionPool.onEntryConnected((targetId) => remoteAppControlFrames.noteConnected(targetId));
   /**
    * The target a runtime action goes to. A person's write through a pin whose
    * machine has no connection saved here first reaches it through the account
@@ -2011,6 +2069,10 @@ export function registerRuntimeBridge({
         actionRequest,
         { projectRootPath, wakeCause: "user" },
       );
+      // A click or a key on that machine's app: read its picture now.
+      if (domain === "app_control" && adeActionAccess(domain, action) === "write") {
+        remoteAppControlFrames.kick(target.id, projectId);
+      }
       trackPageFileWatch(event.sender, remoteFileWatchRuntimeKey(target.id, projectId), actionRequest, (fileRequest) =>
         remoteConnectionService.callAction(target.id, projectId, fileRequest, { projectRootPath }));
       return result;

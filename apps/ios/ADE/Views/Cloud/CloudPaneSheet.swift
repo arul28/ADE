@@ -886,6 +886,7 @@ final class CloudPaneStore: ObservableObject {
       changes["machinesPerDay"] = values.machinesPerDay
       changes["maxShape"] = values.maxShape
       changes["extraDiskMonthCents"] = values.extraDiskMonthCents ?? NSNull()
+      changes["allowMacStart"] = values.allowMacStart
     }
     guard let client = await syncService.cloudServerClient() else {
       actionError = "Sign in to \(Brand.name) again, then try again."

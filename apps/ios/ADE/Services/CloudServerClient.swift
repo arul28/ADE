@@ -516,6 +516,39 @@ struct CloudComputerLiveStatus: Decodable, Equatable {
   let disk: Disk?
 }
 
+/// `POST /cloud/instances/:id/mac-view`'s answer (`CloudMacViewLink`): NoMac's page for the
+/// Mac's screen, ready to embed, and when it ends (ms).
+struct CloudMacViewLink: Decodable, Equatable {
+  let url: String
+  let expiresAt: Double
+  let control: Bool
+
+  private enum CodingKeys: String, CodingKey { case url, expiresAt, control }
+
+  init(url: String, expiresAt: Double, control: Bool) {
+    self.url = url
+    self.expiresAt = expiresAt
+    self.control = control
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    url = try c.decode(String.self, forKey: .url)
+    expiresAt = try c.decode(Double.self, forKey: .expiresAt)
+    control = c.lenient(Bool.self, forKey: .control) ?? false
+  }
+}
+
+/// Only NoMac's Mac viewer goes in the Cloud Mac's web view: https, the exact host, `/mac/view/…`.
+func cloudMacViewURLAllowed(_ url: URL) -> Bool {
+  url.scheme?.lowercased() == "https"
+    && url.host?.lowercased() == "nomac.app"
+    && url.port == nil
+    && url.user == nil
+    && url.path.hasPrefix("/mac/view/")
+    && url.path.count > "/mac/view/".count
+}
+
 /// The account server's ADE Cloud routes: one bearer, a 12-second timeout
 /// (a wake waits longer), one retry after a 401 with a fresh token.
 struct CloudServerClient {
@@ -646,6 +679,18 @@ struct CloudServerClient {
   func setPhoneProvider(_ provider: String) async throws {
     let body = try JSONSerialization.data(withJSONObject: ["provider": provider])
     _ = try await send("POST", "cloud/phone/provider", body: body)
+  }
+
+  /// A signed NoMac link to a running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`),
+  /// watch only unless `control`. Starts nothing. Nil from an older server without the route (404):
+  /// the viewer keeps its own video. 409 `mac_not_running` / `not_a_mac` come back as `.refused`.
+  func macView(instanceId: String, control: Bool) async throws -> CloudMacViewLink? {
+    let body = try JSONSerialization.data(withJSONObject: ["control": control])
+    do {
+      return try decode(CloudMacViewLink.self, from: try await send("POST", "cloud/instances/\(segment(instanceId))/mac-view", body: body, timeout: 20))
+    } catch Failure.noAccess {
+      return nil
+    }
   }
 
   /// The account's phone as the account server knows it (`GET /cloud/phone`), with no
