@@ -45,53 +45,18 @@ import { useStableBinding } from "./laneMachineRouting";
 import { readThisComputerCatalog, useThisComputerCatalog, withCatalogFolders } from "./thisComputerCatalog";
 import { useRemoteConnectionSnapshot } from "./projectMachines";
 import { readWebAccountMachineKeys, subscribeWebAccountMachineKeys } from "./webAccountMachineKeys";
-
-// ── The account project list (injected) ────────────────────────────────────
-
-export type AccountProjectListState = {
-  /** `unknown` until something publishes; `signed_out` when there is no account. */
-  state: "unknown" | "signed_out" | "ready";
-  /** Live projects (removed and merged rows left out), with their copies on every machine. */
-  projects: readonly AccountProjectView[];
-  /** Machine names by account machine key, for copies on machines with no saved connection. */
-  machineNames?: Readonly<Record<string, string>>;
-};
-
-const UNKNOWN_LIST: AccountProjectListState = { state: "unknown", projects: [] };
-let accountProjectList: AccountProjectListState = UNKNOWN_LIST;
-const accountProjectListListeners = new Set<() => void>();
-
-/**
- * Replaces the account's project list that every copies hook reads. The
- * client's account list (and its offline cache) calls this; pass null to clear
- * it (sign-out, account switch).
- */
-export function publishAccountProjectList(next: AccountProjectListState | null): void {
-  accountProjectList = next ?? UNKNOWN_LIST;
-  for (const listener of accountProjectListListeners) listener();
-}
-
-function subscribeAccountProjectList(listener: () => void): () => void {
-  accountProjectListListeners.add(listener);
-  return () => accountProjectListListeners.delete(listener);
-}
-
-/** The account's project list now, for a callback that must not re-render on its changes. */
-export const readAccountProjectList = (): AccountProjectListState => accountProjectList;
-
-/**
- * `sameRepository` with the account's list as last published (exact match
- * while there is none: signed out, not read yet). A component that must
- * follow list changes reads `useAccountProjectList` and passes its projects.
- */
-export function sameRepositoryNow(left: string | null | undefined, right: string | null | undefined): boolean {
-  return sameRepository(left, right, accountProjectList.state === "ready" ? accountProjectList.projects : null);
-}
-
-/** The account's project list as last published. */
-export function useAccountProjectList(): AccountProjectListState {
-  return useSyncExternalStore(subscribeAccountProjectList, readAccountProjectList, readAccountProjectList);
-}
+import { readThisMachineKey, thisMachineKeyNow, useAccountProjectList } from "./accountProjectListStore";
+// The account project list and this computer's machine key live in a module
+// with no app imports, so state modules (the Work union, saved chats) can read
+// them without an import cycle back through this one.
+export {
+  publishAccountProjectList,
+  readAccountProjectList,
+  sameRepositoryNow,
+  useAccountProjectList,
+  useThisMachineKey,
+  type AccountProjectListState,
+} from "./accountProjectListStore";
 
 // ── ADE Web: the account machine key of each connection ─────────────────────
 
@@ -116,51 +81,6 @@ function withAccountMachineKeys(
 
 // ── This computer ───────────────────────────────────────────────────────────
 
-let thisMachineKeyCache: string | null = null;
-let thisMachineKeyRead: Promise<string | null> | null = null;
-
-function readThisMachineKey(): Promise<string | null> {
-  if (thisMachineKeyCache) return Promise.resolve(thisMachineKeyCache);
-  thisMachineKeyRead ??= Promise.resolve(window.ade?.account?.getLocalMachineIdentity?.())
-    .then((identity) => {
-      thisMachineKeyCache = identity?.machineKey?.trim() || null;
-      return thisMachineKeyCache;
-    })
-    .catch((error: unknown) => {
-      // Without the key, this computer's account copies read as another
-      // computer's until the next read; say so instead of hiding it.
-      captureError(error, { fingerprint: ["repository-copies", "machine-identity-read"], level: "warning", handled: true });
-      return null;
-    })
-    .finally(() => { thisMachineKeyRead = null; });
-  return thisMachineKeyRead;
-}
-
-/**
- * This computer's account machine key while `enabled`: read once per app
- * session (`readThisMachineKey`), so a surface that mounts again starts with
- * it and does not render twice. Null in the hosted web client.
- */
-export function useThisMachineKey(enabled: boolean): string | null {
-  const [machineKey, setMachineKey] = useState<string | null>(thisMachineKeyCache);
-  useEffect(() => {
-    if (!enabled) return undefined;
-    // Another reader can fill the cache before this hook is enabled.
-    if (thisMachineKeyCache) {
-      setMachineKey(thisMachineKeyCache);
-      return undefined;
-    }
-    let cancelled = false;
-    void readThisMachineKey().then((key) => {
-      if (!cancelled && key) setMachineKey(key);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled]);
-  return machineKey;
-}
-
 type ThisComputer = { machineKey: string | null; localProjects: readonly RecentProjectSummary[] };
 
 const NO_RECENTS: readonly RecentProjectSummary[] = [];
@@ -168,7 +88,7 @@ const NO_RECENTS: readonly RecentProjectSummary[] = [];
 /** This computer's recents and machine key while `active`; null in the hosted web client. */
 function useThisComputer(active: boolean): ThisComputer | null {
   const web = isWebClientMode();
-  const [machineKey, setMachineKey] = useState<string | null>(thisMachineKeyCache);
+  const [machineKey, setMachineKey] = useState<string | null>(thisMachineKeyNow());
   const [localProjects, setLocalProjects] = useState<readonly RecentProjectSummary[]>(NO_RECENTS);
 
   useEffect(() => {
