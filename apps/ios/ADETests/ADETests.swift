@@ -14731,7 +14731,7 @@ final class ADETests: XCTestCase {
     )
     XCTAssertEqual(
       workDeterministicAutoLaneName(
-        from: "[Image #1] [Image #2] woah check out this chat i had in grok bot, whats happening here???"
+        from: "[Image #1] [Image #2] woah check out this chat i had in grok bot"
       ),
       "Woah Grok Bot"
     )

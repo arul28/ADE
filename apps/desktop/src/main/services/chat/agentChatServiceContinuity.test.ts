@@ -590,7 +590,9 @@ describe("suggestLaneNameFromPrompt", () => {
       attachments: [{ type: "image", path: imagePath }],
     });
     expect(aiIntegrationService.summarizeTerminal).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(aiIntegrationService.summarizeTerminal).mock.calls[0]?.[0]?.imagePaths).toBeUndefined();
+    expect(aiIntegrationService.summarizeTerminal).not.toHaveBeenCalledWith(expect.objectContaining({
+      imagePaths: expect.anything(),
+    }));
 
     vi.mocked(aiIntegrationService.summarizeTerminal).mockClear();
     const imageOnly = await service.generateAutoLaneIdentity({
