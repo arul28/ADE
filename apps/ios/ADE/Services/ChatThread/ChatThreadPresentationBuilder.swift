@@ -365,23 +365,42 @@ func workShouldShowReplyToIndicator(
 
 /// Assigns each per-part reaction to the markdown block whose text matches it,
 /// or to the last block as a fallback so no part reaction is ever lost.
-private func workPartReactionsByBlockIndex(
+private func workNormalizeReactionMatchText(_ raw: String) -> String {
+  let stripped = raw
+    .replacingOccurrences(of: "**", with: "")
+    .replacingOccurrences(of: "__", with: "")
+    .replacingOccurrences(of: "`", with: "")
+  return stripped
+    .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+    .joined(separator: " ")
+    .lowercased()
+}
+
+func workPartReactionsByBlockIndex(
   parts: [WorkAssistantPartReaction],
   blocks: [WorkMarkdownBlock]
 ) -> [Int: [WorkAssistantPartReaction]] {
   guard !parts.isEmpty, !blocks.isEmpty else { return [:] }
   let normalizedBlocks = blocks.map { block -> String in
-    let raw = block.kind.inlineTexts.joined(separator: " ")
-    return raw.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    let raw: String
+    switch block.kind {
+    case .code(_, let code):
+      raw = code
+    default:
+      raw = block.kind.inlineTexts.joined(separator: " ")
+    }
+    return workNormalizeReactionMatchText(raw)
   }
   var result: [Int: [WorkAssistantPartReaction]] = [:]
   let lastIndex = blocks.count - 1
   for part in parts {
-    let needle = part.quote.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    let needle = workNormalizeReactionMatchText(part.quote)
     var matchedIndex: Int?
     if !needle.isEmpty {
       matchedIndex = normalizedBlocks.firstIndex { $0 == needle || $0.contains(needle) }
     }
+    // Fallback: if the quoted part can no longer be found, place its chip on
+    // the message's last block alongside the whole-message chip.
     result[matchedIndex ?? lastIndex, default: []].append(part)
   }
   return result

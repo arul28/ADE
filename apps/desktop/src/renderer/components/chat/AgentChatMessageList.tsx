@@ -3938,22 +3938,14 @@ function renderEvent(
               into the gap below instead of reserving it: there it was an empty
               strip above the next row or the turn-end line. */}
           <AssistantReplyFooter
-            className={cn(
-              "flex min-h-5 flex-wrap items-center gap-1",
-              // Float the hover strip into the gap below so an invisible footer
-              // never reserves empty height between consecutive replies (and
-              // hovering never shifts text). Once a reaction pill is present,
-              // stay in flow so the pill never collides with the next row.
-              event.userReaction || event.partReactions?.length
-                ? "mt-1.5"
-                : "pointer-events-none absolute left-0 top-full z-20 group-hover:pointer-events-auto focus-within:pointer-events-auto",
-            )}
-            floating={!(event.userReaction || event.partReactions?.length)}
+            className="pointer-events-none absolute left-0 top-full z-20 flex min-h-5 flex-wrap items-center gap-1 group-hover:pointer-events-auto focus-within:pointer-events-auto"
+            floating
             reaction={reactKey && (options?.onReactToMessage || event.userReaction || event.partReactions?.length)
               ? {
                   targetKey: reactKey,
                   current: event.userReaction ?? null,
                   partReactions: event.partReactions,
+                  messageText: shownText,
                   onReact: options?.onReactToMessage,
                 }
               : null}

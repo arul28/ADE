@@ -334,7 +334,7 @@ enum CtoPreviewData {
     // The CTO's 👀 on the first question, and the person's 🎉 + part reaction on its answer.
     var firstQuestion = envelope(1, .userMessage(text: "Morning. Where are we on the login flake?", attachments: nil, turnId: "t1", steerId: nil, deliveryState: "delivered", processed: true), minutesAgo: 30)
     firstQuestion.userMessageReactionKey = "turn:t1"
-    var firstAnswer = envelope(4, .assistantText(text: "Good news: the flake was a race between the token refresh and the first request.\n\nThe fix is on **auth-fix** as PR #482; checks are running.", turnId: "t1", itemId: "m-1"), minutesAgo: 29.5)
+    var firstAnswer = envelope(4, .assistantText(text: "Good news: the flake was a race between the token refresh and the first request.\n\nThe fix is on **auth-fix** as PR #482; checks are running.\n\nOnce checks are green I can merge it and start on the release notes.", turnId: "t1", itemId: "m-1"), minutesAgo: 29.5)
     firstAnswer.assistantMessageReactionKey = "item:m-1"
     let partQuote = "The fix is on auth-fix as PR #482; checks are running."
     let part = WorkChatReactionPart(id: workAssistantReactionPartId(partQuote), quote: partQuote)

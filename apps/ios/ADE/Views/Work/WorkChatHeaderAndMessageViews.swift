@@ -632,20 +632,33 @@ struct WorkChatMessageBubble: View, Equatable {
           }
         }
       }
+      let rendersPerBlockReactions = !preview.usesMonospacedRendering
+        && (assistantReactions != nil || !message.assistantPartReactions.isEmpty)
       VStack(alignment: .leading, spacing: 10) {
         if preview.usesMonospacedRendering {
           WorkAssistantMonospacedPreview(text: preview.text)
             .accessibilityLabel(workAssistantMessageAccessibilityLabel(preview))
-        } else if assistantReactions != nil {
-          // On scout chats, render each markdown chunk with its own long-press
-          // menu so the person can react to any paragraph or list chunk directly.
+        } else if rendersPerBlockReactions {
+          // On scout chats (and archived messages with part reactions), render
+          // each markdown chunk with its own long-press menu and inline
+          // Slack-style reaction chips directly underneath the matched chunk.
           let blocks = parseMarkdownBlocks(
             preview.text,
             digest: message.markdownRevision == 0 && preview.text.utf8.count == message.markdown.utf8.count
               ? message.markdownDigest
               : nil
           )
-          ForEach(blocks) { block in
+          let partReactionsByBlock = workPartReactionsByBlockIndex(
+            parts: message.assistantPartReactions,
+            blocks: blocks
+          )
+          ForEach(Array(blocks.enumerated()), id: \.element.id) { blockIndex, block in
+            let blockReaction = WorkAssistantReactionInfo(
+              key: message.assistantReactionKey,
+              emoji: message.assistantReaction,
+              partReactions: partReactionsByBlock[blockIndex] ?? [],
+              isLastRow: blockIndex == blocks.count - 1
+            )
             WorkMarkdownBlockView(
               block: block,
               isStreamingTail: false,
@@ -662,6 +675,7 @@ struct WorkChatMessageBubble: View, Equatable {
               reaction: assistantReactionInfo,
               onReact: reactPicker
             )
+            .workAssistantReactionFooter(blockReaction, onReact: reactPicker)
           }
         } else {
           WorkMarkdownRenderer(
@@ -683,7 +697,10 @@ struct WorkChatMessageBubble: View, Equatable {
         reaction: assistantReactionInfo,
         onReact: reactPicker
       )
-      .workAssistantReactionFooter(assistantReactionInfo, onReact: reactPicker)
+      .workAssistantReactionFooter(
+        rendersPerBlockReactions ? WorkAssistantReactionInfo() : assistantReactionInfo,
+        onReact: rendersPerBlockReactions ? nil : reactPicker
+      )
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
@@ -2978,7 +2995,7 @@ private struct WorkAssistantReactionFooter: ViewModifier {
     let wholeEmoji = info.isLastRow ? info.emoji : nil
     let partReactions = info.partReactions
     let hasPills = wholeEmoji != nil || !partReactions.isEmpty
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 4) {
       content
       if hasPills {
         FlowReactionPillsRow(
@@ -3000,12 +3017,12 @@ private struct FlowReactionPillsRow: View {
   let onReact: (@MainActor (String?, WorkChatReactionPart?) -> Void)?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 5) {
+    HStack(spacing: 6) {
       if let wholeEmoji {
         WorkAssistantReactionPill(
           emoji: wholeEmoji,
-          quote: nil,
-          onReact: onReact.map { handler in { emoji in handler(emoji, nil) } }
+          isPart: false,
+          onRemove: onReact.map { handler in { handler(nil, nil) } }
         )
         .id("whole:\(wholeEmoji)")
       }
@@ -3013,8 +3030,8 @@ private struct FlowReactionPillsRow: View {
         let part = WorkChatReactionPart(id: entry.id, quote: entry.quote)
         WorkAssistantReactionPill(
           emoji: entry.emoji,
-          quote: entry.quote,
-          onReact: onReact.map { handler in { emoji in handler(emoji, part) } }
+          isPart: true,
+          onRemove: onReact.map { handler in { handler(nil, part) } }
         )
         .id("part:\(entry.id):\(entry.emoji)")
       }
@@ -3022,49 +3039,45 @@ private struct FlowReactionPillsRow: View {
   }
 }
 
+/// Compact Slack-style reaction chip (emoji + 1, no repeated quote text).
+/// Tapping removes the reaction directly; long-pressing the block or message
+/// opens the emoji picker to add or change reactions.
 struct WorkAssistantReactionPill: View {
   let emoji: String
-  let quote: String?
-  let onReact: (@MainActor (String?) -> Void)?
+  var isPart: Bool = false
+  let onRemove: (@MainActor () -> Void)?
 
   var body: some View {
     Group {
-      if let onReact {
-        ADEMenu {
-          WorkAssistantReactionPicker(current: emoji, onPick: onReact)
+      if let onRemove {
+        Button {
+          ADEHaptics.light()
+          onRemove()
         } label: {
           label
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityHint("Changes or removes your reaction")
+        .accessibilityHint("Removes your reaction")
       } else {
         label
       }
     }
     .accessibilityLabel(
-      quote.map { "You reacted \(emoji) to: \($0)" }
-        ?? "You reacted: \(chatReactionMeanings[emoji] ?? emoji)"
+      onRemove != nil
+        ? "Remove \(emoji) reaction"
+        : "You reacted: \(chatReactionMeanings[emoji] ?? emoji)"
     )
-    .accessibilityIdentifier(quote == nil ? "Work.Chat.AssistantReactionPill" : "Work.Chat.AssistantPartReactionPill")
+    .accessibilityIdentifier(isPart ? "Work.Chat.AssistantPartReactionPill" : "Work.Chat.AssistantReactionPill")
   }
 
   private var label: some View {
     HStack(spacing: 4) {
       Text(emoji)
         .font(.system(size: 12))
-      if let quote, !quote.isEmpty {
-        Text("“\(quote)”")
-          .font(.caption2)
-          .foregroundStyle(ADEColor.textSecondary)
-          .lineLimit(1)
-          .truncationMode(.tail)
-      } else {
-        Text("1")
-          .font(.caption2.weight(.semibold))
-          .monospacedDigit()
-          .foregroundStyle(ADEColor.accent)
-      }
+      Text("1")
+        .font(.caption2.weight(.semibold))
+        .monospacedDigit()
+        .foregroundStyle(ADEColor.accent)
     }
     .padding(.horizontal, 8)
     .frame(height: 22)

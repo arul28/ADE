@@ -143,6 +143,43 @@ h6 {
   margin-bottom: 0;
 }
 
+/* Inline Slack-style reaction chip tucked directly under a reacted markdown
+   block. Reuses the existing paragraph gap so surrounding text stays stable. */
+.ade-prose-themed > [data-chat-inline-part-reactions] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: -0.45em;
+  margin-bottom: 0.6em;
+}
+
+.ade-prose-themed > [data-chat-inline-part-reactions]:last-child {
+  margin-bottom: 0;
+}
+
+.ade-prose-themed li > [data-chat-inline-part-reactions] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  margin-bottom: 2px;
+}
+
+.ade-prose-themed blockquote > [data-chat-inline-part-reactions] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: -0.35em;
+  margin-bottom: 0.5em;
+}
+
+.ade-prose-themed blockquote > [data-chat-inline-part-reactions]:last-child {
+  margin-bottom: 0;
+}
+
 .ade-prose-themed li > p {
   margin-block: 0;
 }

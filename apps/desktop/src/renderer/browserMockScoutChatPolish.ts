@@ -1,4 +1,5 @@
 import { formatChatOutputContextBlock } from "../shared/chatOutputContext";
+import { normalizeChatReactionPart } from "../shared/types/chat";
 
 /**
  * `?mockScoutChatPolish=1`: seeds `mock-cto-session` with realistic scout
@@ -57,6 +58,24 @@ export function browserMockScoutChatPolishEvents(sessionId: string, enabled: boo
     model: "claude-opus-5-5",
     modelId: "anthropic/claude-opus-5-5",
     usage: { inputTokens: 14_200, outputTokens: 480 },
+  });
+
+  // Pre-seeded reactions on `polish-m1`: 👍 on the middle paragraph + 🎉 on the whole message.
+  const middleParagraphPart = normalizeChatReactionPart({
+    quote: "Second, scout reactions on mobile apply to the whole reply even when you long-press one chunk. Desktop only shows the smiley on hover.",
+  });
+  if (middleParagraphPart) {
+    push({
+      type: "assistant_message_reaction",
+      targetKey: "message:polish-m1",
+      emoji: "👍",
+      part: middleParagraphPart,
+    });
+  }
+  push({
+    type: "assistant_message_reaction",
+    targetKey: "message:polish-m1",
+    emoji: "🎉",
   });
 
   // Second consecutive scout reply (e.g. from a wake / child completion) with no user bubble in between.

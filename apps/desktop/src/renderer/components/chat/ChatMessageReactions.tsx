@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { motion, useReducedMotion } from "motion/react";
 import * as Popover from "@radix-ui/react-popover";
 import { CopySimple, Plus, Quotes, Smiley, X } from "@phosphor-icons/react";
@@ -64,15 +65,193 @@ export type AssistantReplyReaction = {
   targetKey: string;
   current: ChatReactionEmoji | null;
   partReactions?: readonly ChatAssistantPartReaction[];
-  /** Absent where the person cannot react (an archived chat): pills only. */
+  /** Message text used to re-match inline part reactions if the body updates. */
+  messageText?: string;
+  /** Absent where the person cannot react (an archived chat): chips only. */
   onReact?: AgentChatReactHandler;
 };
 
+const REACTION_CHIP_CLASS =
+  "pointer-events-auto inline-flex h-[22px] select-none items-center gap-1 rounded-full border border-accent/35 bg-accent/12 px-2 text-[12px] leading-none opacity-100";
+
+function normalizeBlockText(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** Extracts visible prose text from a block element, excluding injected chips and code-block toolbars. */
+function blockVisibleText(el: HTMLElement): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  for (const skip of clone.querySelectorAll("[data-chat-inline-part-reactions], button")) {
+    skip.remove();
+  }
+  return normalizeBlockText(clone.textContent ?? "");
+}
+
+type InlinePartHost = {
+  host: HTMLDivElement;
+  entries: ChatAssistantPartReaction[];
+};
+
 /**
- * The hover line under an assistant reply. `hoverActions` (time, copy) show
- * on hover. On a scout reply, `reaction` adds the person's side: whole-message
- * and per-part Slack-style pills that stay in view, plus a hover smiley to pick
- * or undo a reaction.
+ * Matches each part reaction to the paragraph, list item, or block it belongs
+ * to inside `.ade-prose-themed`, inserting a lightweight portal host directly
+ * under that block (left-aligned with its text). Any part whose quote can no
+ * longer be found in the message is returned in `unmatched` so it falls back
+ * to the whole-message reaction row below the message's last line.
+ */
+function attachInlinePartReactionHosts(
+  proseRoot: HTMLElement,
+  partReactions: readonly ChatAssistantPartReaction[],
+): { hosts: InlinePartHost[]; unmatched: ChatAssistantPartReaction[]; cleanup: () => void } {
+  const rawCandidates = Array.from(
+    proseRoot.querySelectorAll<HTMLElement>("li, p, h1, h2, h3, h4, h5, h6, pre, table, blockquote"),
+  );
+  const candidates: Array<{ el: HTMLElement; attachTarget: HTMLElement; isListItem: boolean; text: string }> = [];
+  for (const el of rawCandidates) {
+    if (el.closest("[data-chat-inline-part-reactions]")) continue;
+    // Let the enclosing `<li>` own chips for list items so the chip aligns with the item text.
+    if (el.tagName === "P" && el.closest("li")) continue;
+    // Prefer leaf paragraphs inside a blockquote over the outer blockquote container.
+    if (el.tagName === "BLOCKQUOTE" && el.querySelector("p")) continue;
+    const text = blockVisibleText(el);
+    if (!text) continue;
+    let attachTarget = el;
+    if (el.tagName === "PRE") {
+      attachTarget = (el.closest(".ade-code-block") as HTMLElement | null) ?? el;
+    } else if (el.tagName === "TABLE") {
+      attachTarget = (el.closest(".chat-table-scroll")?.parentElement as HTMLElement | null) ?? el;
+    }
+    candidates.push({ el, attachTarget, isListItem: el.tagName === "LI", text });
+  }
+
+  const hostByTarget = new Map<HTMLElement, InlinePartHost>();
+  const createdHosts: HTMLDivElement[] = [];
+  const unmatched: ChatAssistantPartReaction[] = [];
+
+  for (const entry of partReactions) {
+    const needle = normalizeBlockText(entry.quote);
+    if (!needle) {
+      unmatched.push(entry);
+      continue;
+    }
+    let matched = candidates.find((c) => c.text === needle || c.text.includes(needle));
+    if (!matched) {
+      // Multi-block selection: anchor to the last block containing the tail of the selection.
+      const lines = entry.quote
+        .split(/\r?\n/)
+        .map((line) => normalizeBlockText(line))
+        .filter((line) => line.length >= 6);
+      const tail = lines[lines.length - 1] ?? (needle.length >= 24 ? needle.slice(-24) : "");
+      if (tail) {
+        matched = candidates.find((c) => c.text.includes(tail));
+      }
+    }
+    if (!matched) {
+      unmatched.push(entry);
+      continue;
+    }
+    let bucket = hostByTarget.get(matched.attachTarget);
+    if (!bucket) {
+      const host = document.createElement("div");
+      host.setAttribute("data-chat-inline-part-reactions", "");
+      host.setAttribute("data-ade-find-skip", "");
+      host.setAttribute("data-thread-comment-ignore", "");
+      if (matched.isListItem) {
+        matched.attachTarget.appendChild(host);
+      } else {
+        matched.attachTarget.insertAdjacentElement("afterend", host);
+      }
+      createdHosts.push(host);
+      bucket = { host, entries: [] };
+      hostByTarget.set(matched.attachTarget, bucket);
+    }
+    bucket.entries.push(entry);
+  }
+
+  return {
+    hosts: Array.from(hostByTarget.values()),
+    unmatched,
+    cleanup: () => {
+      for (const host of createdHosts) {
+        host.remove();
+      }
+    },
+  };
+}
+
+/**
+ * Compact Slack-style reaction chip (emoji + 1, no repeated quote text).
+ * Used identically for inline part reactions and whole-message reactions.
+ * Clicking the chip removes it directly when `onRemove` is provided.
+ */
+function SlackReactionChip({
+  emoji,
+  partId,
+  onRemove,
+}: {
+  emoji: ChatReactionEmoji;
+  partId?: string;
+  onRemove?: () => void;
+}) {
+  const reduceMotion = useReducedMotion();
+  const meaning = capitalizeWord(CHAT_REACTION_MEANINGS[emoji]);
+  const tooltip = onRemove
+    ? { label: `You reacted ${emoji}`, description: `${meaning}. Click to remove.` }
+    : { label: `You reacted ${emoji}`, description: meaning };
+
+  if (!onRemove) {
+    return (
+      <SmartTooltip forceEnabled side="top" content={tooltip}>
+        <span
+          data-testid={partId ? "chat-assistant-part-reaction" : "chat-assistant-message-reaction"}
+          data-part-id={partId}
+          role="img"
+          aria-label={`You reacted: ${CHAT_REACTION_MEANINGS[emoji]}`}
+          className={cn(REACTION_CHIP_CLASS, "cursor-default")}
+        >
+          <span aria-hidden>{emoji}</span>
+          <span aria-hidden className="font-sans text-[10px] font-medium text-fg/65">1</span>
+        </span>
+      </SmartTooltip>
+    );
+  }
+
+  return (
+    <SmartTooltip forceEnabled side="top" content={tooltip}>
+      <motion.button
+        key={`${partId ?? "whole"}:${emoji}`}
+        type="button"
+        data-testid={partId ? "chat-assistant-part-reaction" : "chat-assistant-message-reaction"}
+        data-part-id={partId}
+        aria-label={`Remove ${emoji} reaction`}
+        onClick={onRemove}
+        className={cn(
+          REACTION_CHIP_CLASS,
+          "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50",
+        )}
+        initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={reduceMotion ? { duration: 0.12 } : REACTION_POP}
+      >
+        <span aria-hidden>{emoji}</span>
+        <span aria-hidden className="font-sans text-[10px] font-medium text-fg/65">1</span>
+      </motion.button>
+    </SmartTooltip>
+  );
+}
+
+/**
+ * Renders an assistant reply's reactions and its separate floating hover row
+ * (timestamp, Copy, and Smiley picker).
+ *
+ * - Per-part reactions attach directly under the paragraph, list item, or block
+ *   they belong to (left-aligned with its text, no repeated quote text).
+ * - Whole-message reactions (and any part reaction whose quote can no longer be
+ *   found in the message) sit in a dedicated always-visible row directly under
+ *   the message's last line — never mixed into the hover row with time & Copy.
+ * - Clicking any reaction chip removes it immediately.
+ * - Messages with no reactions mount zero DOM-matching work and render only the
+ *   floating hover footer (`prose.nextElementSibling === assistant-text-hover-footer`).
  */
 export function AssistantReplyFooter({
   className,
@@ -81,70 +260,225 @@ export function AssistantReplyFooter({
   reaction,
 }: {
   className: string;
-  /** True when floated below the text row via `top-full` (no pills visible yet). */
+  /** True when floated below the text row via `top-full`. */
   floating?: boolean;
   hoverActions: ReactNode;
   reaction: AssistantReplyReaction | null;
 }) {
-  if (reaction?.onReact) {
+  const current = reaction?.current ?? null;
+  const partReactions = reaction?.partReactions;
+  const onReact = reaction?.onReact;
+  const targetKey = reaction?.targetKey ?? "";
+  const messageText = reaction?.messageText ?? "";
+
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+  // `undefined` = settled; `null` = optimistic undo; emoji = optimistic set.
+  const [pendingWhole, setPendingWhole] = useState<ChatReactionEmoji | null | undefined>(undefined);
+  const [removedPartIds, setRemovedPartIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [inlineHosts, setInlineHosts] = useState<InlinePartHost[]>([]);
+  const [unmatchedParts, setUnmatchedParts] = useState<ChatAssistantPartReaction[]>([]);
+
+  useEffect(() => {
+    if (pendingWhole !== undefined && current === pendingWhole) setPendingWhole(undefined);
+  }, [current, pendingWhole]);
+
+  // Clear optimistic removals once the authoritative transcript drops those ids.
+  const livePartIdsKey = partReactions?.length
+    ? partReactions.map((p) => `${p.id}:${p.emoji}`).join("|")
+    : "";
+  useEffect(() => {
+    if (removedPartIds.size === 0) return;
+    const liveIds = new Set(partReactions?.map((p) => p.id) ?? []);
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of removedPartIds) {
+      if (liveIds.has(id)) next.add(id);
+      else changed = true;
+    }
+    if (changed) setRemovedPartIds(next);
+  }, [livePartIdsKey, partReactions, removedPartIds]);
+
+  const visibleParts = useMemo(() => {
+    if (!partReactions?.length) return [];
+    if (removedPartIds.size === 0) return partReactions;
+    return partReactions.filter((p) => !removedPartIds.has(p.id));
+  }, [partReactions, removedPartIds]);
+
+  const visiblePartsKey = visibleParts.length
+    ? visibleParts.map((p) => `${p.id}:${p.emoji}`).join("|")
+    : "";
+
+  // Only inspect the DOM when this reply actually carries part reactions.
+  useLayoutEffect(() => {
+    if (visibleParts.length === 0) {
+      setInlineHosts((prev) => (prev.length ? [] : prev));
+      setUnmatchedParts((prev) => (prev.length ? [] : prev));
+      return;
+    }
+    const proseRoot = footerRef.current?.parentElement?.querySelector<HTMLElement>(
+      '[data-assistant-output="true"] .ade-prose-themed',
+    );
+    if (!proseRoot) {
+      setInlineHosts([]);
+      setUnmatchedParts([...visibleParts]);
+      return;
+    }
+    const { hosts, unmatched, cleanup } = attachInlinePartReactionHosts(proseRoot, visibleParts);
+    setInlineHosts(hosts);
+    setUnmatchedParts(unmatched);
+    return cleanup;
+  }, [visiblePartsKey, messageText]);
+
+  const handleOpenChange = useCallback((next: boolean) => {
+    setOpen(next);
+    if (!next) setShowMore(false);
+  }, []);
+
+  const shownWhole = pendingWhole === undefined ? current : pendingWhole;
+
+  const pickWhole = useCallback((emoji: ChatReactionEmoji) => {
+    if (!onReact) return;
+    const next: ChatReactionEmoji | null = emoji === shownWhole ? null : emoji;
+    handleOpenChange(false);
+    setPendingWhole(next);
+    onReact(targetKey, next).catch(() => setPendingWhole(undefined));
+  }, [onReact, shownWhole, handleOpenChange, targetKey]);
+
+  const removeWhole = useCallback(() => {
+    if (!onReact) return;
+    handleOpenChange(false);
+    setPendingWhole(null);
+    onReact(targetKey, null).catch(() => setPendingWhole(undefined));
+  }, [onReact, handleOpenChange, targetKey]);
+
+  const removePart = useCallback((entry: ChatAssistantPartReaction) => {
+    if (!onReact) return;
+    setRemovedPartIds((prev) => {
+      const next = new Set(prev);
+      next.add(entry.id);
+      return next;
+    });
+    const part: ChatReactionPart = { id: entry.id, quote: entry.quote };
+    onReact(targetKey, null, part).catch(() => {
+      setRemovedPartIds((prev) => {
+        const next = new Set(prev);
+        next.delete(entry.id);
+        return next;
+      });
+    });
+  }, [onReact, targetKey]);
+
+  const hasBottomChips = Boolean(shownWhole) || unmatchedParts.length > 0;
+
+  const bottomReactionsBar = hasBottomChips ? (
+    <div
+      data-testid="chat-assistant-reactions-bar"
+      data-ade-find-skip=""
+      className="mt-1.5 flex flex-wrap items-center gap-1"
+    >
+      {shownWhole ? (
+        <SlackReactionChip
+          emoji={shownWhole}
+          onRemove={onReact ? removeWhole : undefined}
+        />
+      ) : null}
+      {unmatchedParts.map((entry) => (
+        <SlackReactionChip
+          key={entry.id}
+          emoji={entry.emoji}
+          partId={entry.id}
+          onRemove={onReact ? () => removePart(entry) : undefined}
+        />
+      ))}
+    </div>
+  ) : null;
+
+  const inlinePartPortals = inlineHosts.map(({ host, entries }, idx) =>
+    createPortal(
+      entries.map((entry) => (
+        <SlackReactionChip
+          key={entry.id}
+          emoji={entry.emoji}
+          partId={entry.id}
+          onRemove={onReact ? () => removePart(entry) : undefined}
+        />
+      )),
+      host,
+      `inline-part-host-${idx}`,
+    ),
+  );
+
+  if (!onReact) {
     return (
-      <ReactableReplyFooter
-        className={className}
-        floating={floating}
-        hoverActions={hoverActions}
-        reaction={{
-          targetKey: reaction.targetKey,
-          current: reaction.current,
-          partReactions: reaction.partReactions ?? [],
-          onReact: reaction.onReact,
-        }}
-      />
+      <>
+        {inlinePartPortals}
+        {bottomReactionsBar}
+        <div ref={footerRef} data-testid="assistant-text-hover-footer" className={className}>
+          <HoverActions forceVisible={false}>{hoverActions}</HoverActions>
+        </div>
+      </>
     );
   }
-  const current = reaction?.current ?? null;
-  const parts = reaction?.partReactions ?? [];
+
   return (
-    <div data-testid="assistant-text-hover-footer" className={className}>
-      {current ? (
-        <SmartTooltip forceEnabled side="top" content={{ label: `You reacted ${current}`, description: capitalizeWord(CHAT_REACTION_MEANINGS[current]) }}>
-          <span
-            data-testid="chat-assistant-message-reaction"
-            role="img"
-            aria-label={`You reacted: ${CHAT_REACTION_MEANINGS[current]}`}
-            className={cn(REACTION_PILL_CLASS, "cursor-default")}
-          >
-            <span aria-hidden>{current}</span>
-            <span aria-hidden className="font-sans text-[10px] font-medium text-fg/60">1</span>
-          </span>
-        </SmartTooltip>
-      ) : null}
-      {parts.map((entry) => (
-        <SmartTooltip
-          key={entry.id}
-          forceEnabled
-          side="top"
-          content={{ label: `You reacted ${entry.emoji} to a part`, description: `“${entry.quote}”` }}
+    <>
+      {inlinePartPortals}
+      {bottomReactionsBar}
+      <Popover.Root open={open} onOpenChange={handleOpenChange}>
+        <div
+          ref={footerRef}
+          data-testid="assistant-text-hover-footer"
+          className={cn(
+            className,
+            open && "pointer-events-auto opacity-100 z-30",
+            floating && !open && "pt-0.5",
+          )}
         >
-          <span
-            data-testid="chat-assistant-part-reaction"
-            data-part-id={entry.id}
-            className={cn(PART_REACTION_PILL_CLASS, "cursor-default")}
+          <HoverActions forceVisible={open}>
+            {hoverActions}
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                data-testid="chat-assistant-message-react"
+                aria-label="React"
+                title="React"
+                className="pointer-events-auto inline-flex h-5 w-5 items-center justify-center rounded text-fg/45 transition-colors hover:bg-fg/[0.06] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/45 data-[state=open]:text-fg/85"
+              >
+                <Smiley size={13} weight="regular" aria-hidden />
+              </button>
+            </Popover.Trigger>
+          </HoverActions>
+        </div>
+        <Popover.Portal>
+          <Popover.Content
+            side="top"
+            align="start"
+            sideOffset={6}
+            collisionPadding={8}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            style={{ zIndex: Z_LAYERS.contextMenu }}
+            className={cn(
+              "border border-fg/[0.12] bg-surface-overlay p-1.5 shadow-xl",
+              showMore || shownWhole ? "rounded-2xl" : "rounded-full",
+            )}
+            data-testid="chat-reaction-picker"
           >
-            <span aria-hidden>{entry.emoji}</span>
-            <span className="max-w-[200px] truncate font-sans text-[11px] text-fg/65">“{clipPartQuote(entry.quote)}”</span>
-          </span>
-        </SmartTooltip>
-      ))}
-      <HoverActions forceVisible={false}>{hoverActions}</HoverActions>
-    </div>
+            <ReactionEmojiPalette
+              current={shownWhole}
+              showMore={showMore}
+              onToggleMore={() => setShowMore((prev) => !prev)}
+              onPick={pickWhole}
+              onRemove={shownWhole ? removeWhole : undefined}
+              header={shownWhole ? "Your reaction" : null}
+            />
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </>
   );
 }
-
-const REACTION_PILL_CLASS =
-  "pointer-events-auto mr-0.5 inline-flex h-5 items-center gap-1 rounded-full border border-accent/35 bg-accent/12 px-1.5 text-[12px] leading-none opacity-100";
-
-const PART_REACTION_PILL_CLASS =
-  "pointer-events-auto mr-0.5 inline-flex h-5 max-w-full items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-1.5 text-[12px] leading-none opacity-100";
 
 function HoverActions({ children, forceVisible }: { children: ReactNode; forceVisible: boolean }) {
   return (
@@ -271,244 +605,6 @@ export function ReactionEmojiPalette({
         </div>
       ) : null}
     </div>
-  );
-}
-
-/** One clickable per-part reaction pill with its own picker to change or remove. */
-function PartReactionPill({
-  targetKey,
-  entry,
-  onReact,
-}: {
-  targetKey: string;
-  entry: ChatAssistantPartReaction;
-  onReact: AgentChatReactHandler;
-}) {
-  const reduceMotion = useReducedMotion();
-  const [open, setOpen] = useState(false);
-  const [showMore, setShowMore] = useState(false);
-  const [pending, setPending] = useState<ChatReactionEmoji | null | undefined>(undefined);
-
-  useEffect(() => {
-    if (pending !== undefined && entry.emoji === pending) setPending(undefined);
-  }, [entry.emoji, pending]);
-
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    if (!next) setShowMore(false);
-  };
-
-  const shown = pending === undefined ? entry.emoji : pending;
-  if (!shown) return null;
-
-  const part: ChatReactionPart = { id: entry.id, quote: entry.quote };
-
-  const pick = (emoji: ChatReactionEmoji) => {
-    const next: ChatReactionEmoji | null = emoji === shown ? null : emoji;
-    handleOpenChange(false);
-    setPending(next);
-    onReact(targetKey, next, part).catch(() => setPending(undefined));
-  };
-
-  const remove = () => {
-    handleOpenChange(false);
-    setPending(null);
-    onReact(targetKey, null, part).catch(() => setPending(undefined));
-  };
-
-  return (
-    <Popover.Root open={open} onOpenChange={handleOpenChange}>
-      <SmartTooltip
-        forceEnabled
-        side="top"
-        content={{
-          label: `${shown} on “${clipPartQuote(entry.quote, 80)}”`,
-          description: `${capitalizeWord(CHAT_REACTION_MEANINGS[shown])}. Click to change or remove.`,
-        }}
-      >
-        <Popover.Trigger asChild>
-          <motion.button
-            key={`${entry.id}:${shown}`}
-            type="button"
-            data-testid="chat-assistant-part-reaction"
-            data-part-id={entry.id}
-            aria-label={`Reaction ${shown} on "${clipPartQuote(entry.quote, 60)}". Change or remove`}
-            className={cn(
-              PART_REACTION_PILL_CLASS,
-              "transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50",
-            )}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={reduceMotion ? { duration: 0.12 } : REACTION_POP}
-          >
-            <span aria-hidden>{shown}</span>
-            <span className="max-w-[190px] truncate font-sans text-[11px] text-fg/70">“{clipPartQuote(entry.quote)}”</span>
-          </motion.button>
-        </Popover.Trigger>
-      </SmartTooltip>
-      <Popover.Portal>
-        <Popover.Content
-          side="top"
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          onCloseAutoFocus={(event) => event.preventDefault()}
-          style={{ zIndex: Z_LAYERS.contextMenu }}
-          className={cn(
-            "border border-fg/[0.12] bg-surface-overlay p-1.5 shadow-xl",
-            showMore ? "rounded-2xl" : "rounded-2xl",
-          )}
-          data-testid="chat-reaction-picker"
-        >
-          <ReactionEmojiPalette
-            current={shown}
-            showMore={showMore}
-            onToggleMore={() => setShowMore((prev) => !prev)}
-            onPick={pick}
-            onRemove={remove}
-            header={`On “${clipPartQuote(entry.quote, 36)}”`}
-          />
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
-  );
-}
-
-/**
- * One picker for the reply: the pill and the hover button are its two
- * triggers, and a pick (or toggle-off undo) shows at once. The logged event
- * confirms it, or an error reverts it. Keeping the footer visible while the
- * popover is open ensures the trigger never disappears mid-click.
- */
-function ReactableReplyFooter({
-  className,
-  floating,
-  hoverActions,
-  reaction: { targetKey, current, partReactions, onReact },
-}: {
-  className: string;
-  floating: boolean;
-  hoverActions: ReactNode;
-  reaction: {
-    targetKey: string;
-    current: ChatReactionEmoji | null;
-    partReactions: readonly ChatAssistantPartReaction[];
-    onReact: AgentChatReactHandler;
-  };
-}) {
-  const reduceMotion = useReducedMotion();
-  const [open, setOpen] = useState(false);
-  const [showMore, setShowMore] = useState(false);
-  // `undefined` = settled; `null` = optimistic undo; emoji = optimistic set.
-  const [pending, setPending] = useState<ChatReactionEmoji | null | undefined>(undefined);
-  useEffect(() => {
-    if (pending !== undefined && current === pending) setPending(undefined);
-  }, [current, pending]);
-
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    if (!next) setShowMore(false);
-  };
-
-  const shown = pending === undefined ? current : pending;
-
-  const pick = (emoji: ChatReactionEmoji) => {
-    const next: ChatReactionEmoji | null = emoji === shown ? null : emoji;
-    handleOpenChange(false);
-    setPending(next);
-    onReact(targetKey, next).catch(() => setPending(undefined));
-  };
-
-  const remove = () => {
-    handleOpenChange(false);
-    setPending(null);
-    onReact(targetKey, null).catch(() => setPending(undefined));
-  };
-
-  return (
-    <Popover.Root open={open} onOpenChange={handleOpenChange}>
-      <div
-        data-testid="assistant-text-hover-footer"
-        className={cn(
-          className,
-          open && "pointer-events-auto opacity-100 z-30",
-          floating && !open && "pt-0.5",
-        )}
-      >
-        {shown ? (
-          <SmartTooltip
-            forceEnabled
-            side="top"
-            content={{
-              label: `You reacted ${shown}`,
-              description: `${capitalizeWord(CHAT_REACTION_MEANINGS[shown])}. Click to change or remove.`,
-            }}
-          >
-            <Popover.Trigger asChild>
-              <motion.button
-                key={shown}
-                type="button"
-                data-testid="chat-assistant-message-reaction"
-                aria-label={`You reacted: ${CHAT_REACTION_MEANINGS[shown]}. Change or remove reaction`}
-                className={cn(
-                  REACTION_PILL_CLASS,
-                  "transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50",
-                )}
-                initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.5 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={reduceMotion ? { duration: 0.12 } : REACTION_POP}
-              >
-                <span aria-hidden>{shown}</span>
-                <span aria-hidden className="font-sans text-[10px] font-medium text-fg/60">1</span>
-              </motion.button>
-            </Popover.Trigger>
-          </SmartTooltip>
-        ) : null}
-        {partReactions.map((entry) => (
-          <PartReactionPill key={entry.id} targetKey={targetKey} entry={entry} onReact={onReact} />
-        ))}
-        <HoverActions forceVisible={open}>
-          {hoverActions}
-          {shown ? null : (
-            <Popover.Trigger asChild>
-              <button
-                type="button"
-                data-testid="chat-assistant-message-react"
-                aria-label="React"
-                title="React"
-                className="pointer-events-auto inline-flex h-5 w-5 items-center justify-center rounded text-fg/45 transition-colors hover:bg-fg/[0.06] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/45 data-[state=open]:text-fg/85"
-              >
-                <Smiley size={13} weight="regular" aria-hidden />
-              </button>
-            </Popover.Trigger>
-          )}
-        </HoverActions>
-      </div>
-      <Popover.Portal>
-        <Popover.Content
-          side="top"
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          onCloseAutoFocus={(event) => event.preventDefault()}
-          style={{ zIndex: Z_LAYERS.contextMenu }}
-          className={cn(
-            "border border-fg/[0.12] bg-surface-overlay p-1.5 shadow-xl",
-            showMore || shown ? "rounded-2xl" : "rounded-full",
-          )}
-          data-testid="chat-reaction-picker"
-        >
-          <ReactionEmojiPalette
-            current={shown}
-            showMore={showMore}
-            onToggleMore={() => setShowMore((prev) => !prev)}
-            onPick={pick}
-            onRemove={shown ? remove : undefined}
-            header={shown ? "Your reaction" : null}
-          />
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
   );
 }
 
