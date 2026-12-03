@@ -419,37 +419,37 @@ function mockUpdateScenario(name: string | null): MockUpdateScenario | null {
     cliSessions: 0,
     terminals: 0,
     continueAfterRestart: localContinue,
-    connectedPhones: [{ deviceId: "mock-iphone", deviceName: "Arul's iPhone" }],
+    connectedPhones: [{ deviceId: "mock-iphone", deviceName: "Ada's iPhone" }],
   };
-  const latestByTrack = { stable: "1.2.127", beta: "1.2.128-beta.2" };
+  const latestByTrack = { stable: "1.2.137", beta: "1.2.138-beta.2" };
   if (name === "switch") {
     return {
       snapshot: {
         status: "ready",
-        currentVersion: "1.2.127-beta.1",
-        version: "1.2.127",
-        latestKnownVersion: "1.2.127",
+        currentVersion: "1.2.137-beta.1",
+        version: "1.2.137",
+        latestKnownVersion: "1.2.137",
         latestByTrack,
         track: { selected: "stable", running: "beta", switching: "stable" },
       },
       runningTrack: "beta",
       local: localChat,
-      machines: [{ id: "mock-remote", name: "Arul's Mac Studio", arch: "darwin-arm64", version: "1.2.126", impact: studioChat }],
+      machines: [{ id: "mock-remote", name: "Studio Mac", arch: "darwin-arm64", version: "1.2.136", impact: studioChat }],
     };
   }
   if (name === "ready") {
     return {
       snapshot: {
         status: "ready",
-        currentVersion: "1.2.126",
-        version: "1.2.127",
-        latestKnownVersion: "1.2.127",
+        currentVersion: "1.2.136",
+        version: "1.2.137",
+        latestKnownVersion: "1.2.137",
         latestByTrack,
         track: { selected: "stable", running: "stable", switching: null },
       },
       runningTrack: "stable",
       local: { ...localChat, connectedPhones: [] },
-      machines: [{ id: "mock-remote", name: "Arul's Mac Studio", arch: "darwin-arm64", version: "1.2.125", impact: studioChat }],
+      machines: [{ id: "mock-remote", name: "Studio Mac", arch: "darwin-arm64", version: "1.2.135", impact: studioChat }],
     };
   }
   if (name === "settings") {
@@ -458,19 +458,19 @@ function mockUpdateScenario(name: string | null): MockUpdateScenario | null {
     return {
       snapshot: {
         status: "idle",
-        currentVersion: "1.2.127",
+        currentVersion: "1.2.137",
         version: null,
-        latestKnownVersion: "1.2.127",
+        latestKnownVersion: "1.2.137",
         lastCheckedAt: Date.now() - 6 * 60_000,
         latestByTrack,
         track: { selected: "stable", running: "stable", switching: null },
       },
       runningTrack: "stable",
       local: { ...localChat, connectedPhones: [] },
-      thisMachineName: "Arul's MacBook Pro",
+      thisMachineName: "MacBook Pro",
       machines: [
-        { id: "mock-remote", name: "Arul's Mac Studio", arch: "darwin-arm64", version: "1.2.126", impact: studioChat },
-        { id: "mock-windows", name: "Arul's Windows PC", arch: "win32-x64", version: "1.2.128-beta.1", impact: { checked: true, chats: [], cliSessions: 0, terminals: 0 } },
+        { id: "mock-remote", name: "Studio Mac", arch: "darwin-arm64", version: "1.2.136", impact: studioChat },
+        { id: "mock-windows", name: "Windows PC", arch: "win32-x64", version: "1.2.138-beta.1", impact: { checked: true, chats: [], cliSessions: 0, terminals: 0 } },
       ],
     };
   }
@@ -478,9 +478,9 @@ function mockUpdateScenario(name: string | null): MockUpdateScenario | null {
     return {
       snapshot: {
         status: "idle",
-        currentVersion: "1.2.128-beta.2",
+        currentVersion: "1.2.138-beta.2",
         version: null,
-        latestKnownVersion: "1.2.128-beta.2",
+        latestKnownVersion: "1.2.138-beta.2",
         // Read from both feeds: this Beta computer still knows the newest Stable.
         latestByTrack,
         lastCheckedAt: Date.now() - 4 * 60_000,
@@ -489,8 +489,8 @@ function mockUpdateScenario(name: string | null): MockUpdateScenario | null {
       runningTrack: "beta",
       local: localChat,
       machines: [
-        { id: "mock-remote", name: "Arul's Mac Studio", arch: "darwin-arm64", version: "1.2.126", impact: studioChat },
-        { id: "mock-windows", name: "Arul's Windows PC", arch: "win32-x64", version: "1.2.128-beta.1", impact: { checked: true, chats: [], cliSessions: 0, terminals: 0 } },
+        { id: "mock-remote", name: "Studio Mac", arch: "darwin-arm64", version: "1.2.136", impact: studioChat },
+        { id: "mock-windows", name: "Windows PC", arch: "win32-x64", version: "1.2.138-beta.1", impact: { checked: true, chats: [], cliSessions: 0, terminals: 0 } },
       ],
     };
   }
@@ -513,7 +513,7 @@ function applyBrowserMockUpdateScenario(ade: MockUpdateAde): void {
   const baseGetInfo = ade.app.getInfo;
   ade.app.getInfo = async () => ({
     ...(await baseGetInfo()),
-    appVersion: scenario.snapshot.currentVersion ?? "1.2.126",
+    appVersion: scenario.snapshot.currentVersion ?? "1.2.136",
     isPackaged: true,
   });
   ade.app.updateTrack = scenario.runningTrack;

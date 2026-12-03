@@ -16,6 +16,9 @@
  *  - `copilot-fallback`: Copilot is not carried (its fallback rows).
  *  - `elsewhere`: both cloud computers are awake, but neither has this
  *    project's repo, so the page can't reach one from here.
+ *  - `showcase`: as `on`, but every carried sign-in is healthy and in use
+ *    (Codex and Droid come from MacBook, Cursor does not end soon), for
+ *    screenshots.
  *  - Claude passes: `ending`, `estimate`, `ended` (C3 / C4 / C5, P6–P8),
  *    `upload` (C9, P14, P15), `limits` (P11–P13), `nopass` (C1).
  *
@@ -56,11 +59,11 @@ import { claudePassAccountId } from "../shared/types/providerLogins";
 
 type Scenario =
   | "on" | "none" | "asleep" | "noanswer" | "off" | "unreadable" | "one" | "copilot-fallback" | "elsewhere"
-  | "ending" | "estimate" | "ended" | "upload" | "limits" | "nopass";
+  | "ending" | "estimate" | "ended" | "upload" | "limits" | "nopass" | "showcase";
 
 const SCENARIOS: readonly Scenario[] = [
   "on", "none", "asleep", "noanswer", "off", "unreadable", "one", "copilot-fallback", "elsewhere",
-  "ending", "estimate", "ended", "upload", "limits", "nopass",
+  "ending", "estimate", "ended", "upload", "limits", "nopass", "showcase",
 ];
 
 type GhCliMode = "on" | "off" | "classic" | "timeout" | "absent";
@@ -323,6 +326,17 @@ function initialState(): MockState {
     claude: { ...IDLE_CLAUDE },
   };
   if (state.ghCli !== "on") state.signIns = state.signIns.filter((entry) => entry.key !== GH_KEY);
+  if (scenario === "showcase") {
+    state.signIns = state.signIns
+      .filter((entry) => entry.provider !== "codex" && entry.provider !== "droid" && entry.provider !== "cursor")
+      .concat([
+        signIn("codex", MACBOOK, { account: { email: "ada@example.com", id: null }, inUseOnCloud: true }),
+        signIn("cursor", MACBOOK, { inUseOnCloud: true }),
+        signIn("droid", MACBOOK, { inUseOnCloud: true }),
+      ]);
+    saved.delete("codex");
+    delete state.inUse.codex;
+  }
   applyGrokRow(state, now);
   if (row === "F3") saved.add("muse");
   return state;
