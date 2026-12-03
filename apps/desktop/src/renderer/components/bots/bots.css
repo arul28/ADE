@@ -1,0 +1,84 @@
+/* DAEX Scouts: the few pieces the CTO page and the chats rail don't already draw. */
+
+.ade-bot-sheet-look {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 999px;
+  outline: none;
+  transition: transform 120ms ease-out;
+}
+.ade-bot-sheet-look:hover { transform: scale(1.04); }
+.ade-bot-sheet-look:focus-visible { box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px color-mix(in srgb, var(--color-fg) 40%, transparent); }
+
+.ade-bot-where {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--kit-panel-edge);
+  border-radius: var(--radius-lg);
+  background: var(--kit-panel-bg);
+  text-align: left;
+  outline: none;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.ade-bot-where:hover { background: var(--kit-hover); }
+.ade-bot-where:focus-visible { border-color: color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.ade-bot-where.is-selected {
+  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 7%, var(--kit-panel-bg));
+}
+.ade-bot-where-icon {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--kit-hover);
+  color: var(--kit-text-2);
+}
+.ade-bot-where-dot {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--kit-text-3);
+  border-radius: 999px;
+}
+.ade-bot-where.is-selected .ade-bot-where-dot {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 3px var(--color-bg), inset 0 0 0 7px var(--color-accent);
+}
+
+.ade-bot-apps-note {
+  margin: 14px 2px 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--kit-text-3);
+}
+.ade-bot-apps-error {
+  margin: 6px 2px 0;
+  font-size: 11px;
+  color: var(--kit-crit);
+}
+.ade-bot-approval {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+.ade-bot-approval .ade-cto-row-body { min-width: 0; flex: 1; }
+.ade-bot-approval-actions { display: flex; flex-shrink: 0; gap: 4px; }
+
+/* Four tabs in the 340 px panel: they share the width instead of the CTO's 92 px each. */
+.ade-cto-tabs.ade-bot-panel-tabs {
+  display: flex;
+  width: calc(100% - 28px);
+}
+.ade-cto-tabs.ade-bot-panel-tabs > button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 6px;
+}

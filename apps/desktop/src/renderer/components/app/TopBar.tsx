@@ -11,13 +11,13 @@ import {
   AppWindow,
   ArrowLineRight,
   ArrowSquareOut,
-  ChatCircleDots,
   Desktop,
   Globe,
   CircleNotch,
   Folder,
   FolderOpen,
   GearSix,
+  PawPrint,
   Plus,
   Plugs,
   TextT,
@@ -175,6 +175,7 @@ import { isAdeCloudComputer, machineLabelForMachine, useAdeCloudLaneComputers } 
 import { connectedPersonRemoteCount } from "../../state/laneMachineRouting";
 import { ADE_CLOUD_MACHINE_ID, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { BRAND } from "../../../shared/brand";
+import { BotsTabBadge } from "../bots/BotsTabBadge";
 
 /** What the window shows in front: the binding, and whether Home covers it. */
 /** Main refused the open because the ADE Cloud computer is asleep (`CloudComputerAsleepError`; Electron keeps the name in the text). */
@@ -748,8 +749,8 @@ export function TopBar({
     if (!hasProject) setStandaloneSettingsOpen(true);
     onNavigate?.(path);
   };
-  const personalChatsTabOpen = useAppStore((s) => s.personalChatsTabOpen);
-  const closePersonalChatsTab = useAppStore((s) => s.closePersonalChatsTab);
+  const personalChatsTabOpen = useAppStore((s) => s.botsTabOpen);
+  const closePersonalChatsTab = useAppStore((s) => s.closeBotsTab);
   const browserTabOpen = useAppStore((s) => s.browserTabOpen);
   const setBrowserTabOpen = useAppStore((s) => s.setBrowserTabOpen);
   const musicTabOpen = useAppStore((s) => s.musicTabOpen);
@@ -3205,10 +3206,10 @@ export function TopBar({
               {personalChatsTabOpen ? (
                 <ShellNavTab
                   active={personalChatsRouteActive}
-                  label="Chats"
+                  label={BRAND.BOTS_TAB_LABEL}
                   onActivate={() => {
                     if (remoteOpenPending) cancelRemoteOpen();
-                    if (!personalChatsRouteActive) onNavigate?.("/chats");
+                    if (!personalChatsRouteActive) onNavigate?.("/bots");
                   }}
                   onClose={() => {
                     closePersonalChatsTab();
@@ -3216,10 +3217,11 @@ export function TopBar({
                       onNavigate?.("/work", { replace: true });
                     }
                   }}
-                  closeTitle="Close chats"
+                  closeTitle={`Close ${BRAND.BOTS_NOUN}`}
                 >
-                  <ChatCircleDots size={15} weight="duotone" className="shrink-0 text-accent" />
-                  <span className="min-w-0 flex-1 truncate text-center text-[12px]">Chats</span>
+                  <PawPrint size={15} weight="duotone" className="shrink-0 text-accent" />
+                  <span className="min-w-0 flex-1 truncate text-center text-[12px]">{BRAND.BOTS_TAB_LABEL}</span>
+                  <BotsTabBadge />
                 </ShellNavTab>
               ) : null}
               {browserTabOpen ? (
@@ -3299,7 +3301,7 @@ export function TopBar({
                     const machineTabRoute = hasProject
                       ? null
                       : ([
-                        [personalChatsTabOpen, "/chats"],
+                        [personalChatsTabOpen, "/bots"],
                         [browserTabOpen, "/browser"],
                         [musicTabOpen, "/music"],
                       ] as const).find(([open]) => open)?.[1];

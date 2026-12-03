@@ -401,7 +401,7 @@ export function ProjectWelcomePage() {
       try {
         const targetId = await workspace.connectMachineEntry(activeWebMachine);
         await workspace.adapter.activateChats(targetId);
-        navigate("/chats");
+        navigate("/bots");
       } catch (error) {
         setRowError(plainErrorText(error, `${BRAND.NAME} couldn't open the chats.`));
       }
@@ -760,7 +760,7 @@ export function ProjectWelcomePage() {
         key: "chat",
         label: "Chat without a project",
         icon: ChatCircleDots,
-        onSelect: () => (webMode ? openWebChats() : navigate("/chats")),
+        onSelect: () => (webMode ? openWebChats() : navigate("/bots")),
       });
     }
     entries.push({
@@ -901,7 +901,7 @@ export function ProjectWelcomePage() {
                 <HomeAction
                   icon={ChatCircleDots}
                   label={webMode && activeWebMachine ? `Chat on ${activeWebMachine.name}` : "Chat without a project"}
-                  onClick={() => (webMode ? openWebChats() : navigate("/chats"))}
+                  onClick={() => (webMode ? openWebChats() : navigate("/bots"))}
                 />
               ) : null}
               {/* The desktop's own browser and Apple Music, each a tab of its

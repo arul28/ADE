@@ -1,5 +1,7 @@
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Archive, Desktop, DotsThree, House, MagnifyingGlass, Plus, PushPin, SpinnerGap } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Archive, ChatCircleDots, Desktop, DotsThree, House, MagnifyingGlass, Plus, PushPin, SpinnerGap } from "@phosphor-icons/react";
+import { BRAND } from "../../../shared/brand";
+import { MENU_ITEM_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import type { PersonalChatRow } from "./personalChatMachines";
 import { cn } from "../ui/cn";
 import { ToolLogo } from "../terminals/ToolLogos";
@@ -82,6 +84,8 @@ export function ProjectlessSidebar({
   selectionToolbar,
   onListKeyDown,
   onNewChat,
+  onNewBot,
+  railTop,
   onBack,
   mobileListOpen,
 }: {
@@ -115,9 +119,31 @@ export function ProjectlessSidebar({
   /** Keys pressed while focus is on a row (arrows, Delete, Escape, select all). */
   onListKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onNewChat: () => void;
+  /**
+   * The Scouts tab: "New" offers a new scout beside a new chat, the title
+   * and the search name both, and `railTop` (the scouts) sits above the chats.
+   */
+  onNewBot?: () => void;
+  railTop?: ReactNode;
   onBack: () => void;
   mobileListOpen: boolean;
 }) {
+  const scouts = onNewBot != null;
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const newMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!newMenuOpen) return undefined;
+    const close = (event: PointerEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !newMenuRef.current?.contains(event.target as Node)) setNewMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", close, true);
+    window.addEventListener("keydown", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("keydown", close, true);
+    };
+  }, [newMenuOpen]);
+  const title = showArchived ? "Archived" : scouts ? BRAND.BOTS_TAB_LABEL : "Chats";
   return (
     <aside className={cn(
       "ade-chat-scene-plane relative w-[286px] shrink-0 border-r border-fg/[0.06] bg-black/[0.12]",
@@ -133,7 +159,7 @@ export function ProjectlessSidebar({
             </button>
           ) : null}
           <div className="min-w-0 flex-1">
-            <div className="font-sans text-[15px] font-semibold tracking-tight">{showArchived ? "Archived" : "Chats"}</div>
+            <div className="font-sans text-[15px] font-semibold tracking-tight">{title}</div>
           </div>
           {onToggleArchived ? (
             <button
@@ -150,28 +176,63 @@ export function ProjectlessSidebar({
               <Archive size={14} />
             </button>
           ) : null}
-          <button
-            type="button"
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/10 px-2.5 font-sans text-[11px] font-medium text-accent hover:bg-accent/15"
-            onClick={onNewChat}
-          >
-            <Plus size={13} weight="bold" /> New
-          </button>
+          <div className="relative" ref={newMenuRef}>
+            <button
+              type="button"
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/10 px-2.5 font-sans text-[11px] font-medium text-accent hover:bg-accent/15"
+              onClick={scouts ? () => setNewMenuOpen((open) => !open) : onNewChat}
+              aria-haspopup={scouts ? "menu" : undefined}
+              aria-expanded={scouts ? newMenuOpen : undefined}
+              data-testid="rail-new-button"
+            >
+              <Plus size={13} weight="bold" /> New
+            </button>
+            {scouts && newMenuOpen ? (
+              <div
+                role="menu"
+                className={cn(MENU_SURFACE_CLASS, "absolute right-0 top-9 z-50 w-[168px]")}
+                data-testid="rail-new-menu"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={cn(MENU_ITEM_CLASS, "w-full text-left hover:bg-fg/[0.07]")}
+                  onClick={() => { setNewMenuOpen(false); onNewBot?.(); }}
+                >
+                  <Plus size={13} className="text-muted-fg/60" /> New {BRAND.BOT_NOUN}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={cn(MENU_ITEM_CLASS, "w-full text-left hover:bg-fg/[0.07]")}
+                  onClick={() => { setNewMenuOpen(false); onNewChat(); }}
+                >
+                  <ChatCircleDots size={13} className="text-muted-fg/60" /> New chat
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
         <div className="sticky top-0 z-10 mx-3 mb-2">
           <MagnifyingGlass size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-fg/40" />
-          <input value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder={showArchived ? "Search archived chats" : "Search chats"} aria-label="Search chats" className="h-8 w-full rounded-lg border border-fg/[0.06] bg-fg/[0.025] pl-8 pr-2 font-sans text-[11px] text-fg outline-none placeholder:text-muted-fg/35 focus:border-accent/30" />
+          <input value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder={showArchived ? "Search archived chats" : scouts ? `Search ${BRAND.BOTS_NOUN} and chats` : "Search chats"} aria-label={scouts ? `Search ${BRAND.BOTS_NOUN} and chats` : "Search chats"} className="h-8 w-full rounded-lg border border-fg/[0.06] bg-fg/[0.025] pl-8 pr-2 font-sans text-[11px] text-fg outline-none placeholder:text-muted-fg/35 focus:border-accent/30" />
         </div>
         {selectionToolbar}
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" onKeyDown={onListKeyDown}>
+          {showArchived ? null : railTop}
+          {railTop && !showArchived && (grouped.length > 0 || loading) ? (
+            <div className="px-2 pb-1 pt-1 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">Chats</div>
+          ) : null}
           {loading ? <div className="flex justify-center py-10 text-muted-fg/35"><SpinnerGap size={17} className="animate-spin" /></div> : null}
           {!loading && grouped.length === 0 ? (
-            <div className="px-4 py-10 text-center font-sans text-[11px] leading-5 text-muted-fg/40">
+            <div className={cn("text-center font-sans text-[11px] leading-5 text-muted-fg/40", railTop && !showArchived ? "px-2 py-3 text-left" : "px-4 py-10")}>
               {query.trim()
                 ? "No chats match."
                 : showArchived
                   ? "No archived chats."
-                  : <>No chats yet.<br />Start with anything on your mind.</>}
+                  : railTop
+                    ? "No chats yet."
+                    : <>No chats yet.<br />Start with anything on your mind.</>}
             </div>
           ) : null}
           {grouped.map(([label, rows]) => (

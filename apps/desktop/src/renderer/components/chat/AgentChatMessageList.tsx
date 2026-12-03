@@ -366,6 +366,10 @@ import { drawsCtoChips, keepCtoChipRowsVisible } from "./cto/ctoToolWords";
 import { SponsoredInlineOutlet } from "./sponsored/sponsoredOutlets";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { normalizeBotLook } from "../../../shared/botRegistry";
+import { isBotId } from "../../../shared/types/bots";
+import { useBot } from "../../state/botsStore";
+import { BotAvatar } from "../bots/avatar/BotAvatar";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
 
@@ -1822,6 +1826,7 @@ function QuietNoticeRow({
 
 const FOLDED_MESSAGE_ICON: Record<FoldedMessageSource, typeof Robot> = {
   agent: Robot,
+  bot: Robot,
   automation: Lightning,
   schedule: Clock,
   ade: Info,
@@ -1829,6 +1834,7 @@ const FOLDED_MESSAGE_ICON: Record<FoldedMessageSource, typeof Robot> = {
 
 const FOLDED_MESSAGE_KIND_LABEL: Record<FoldedMessageSource, string> = {
   agent: "Message from another agent",
+  bot: `Message from a ${BRAND.BOT_NOUN}`,
   automation: "Automation prompt",
   schedule: "Scheduled prompt",
   ade: `Message ${BRAND.NAME} sent`,
@@ -1854,7 +1860,8 @@ function FoldedMessageRow({
   onOpenChat?: (sessionId: string) => void;
   onOpenWorkspacePath?: (path: string | WorkspacePathLocation) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  // A scout's answer is what the chat asked for: it opens unfolded.
+  const [open, setOpen] = useState(fold.bot?.reply === true);
   const panelId = useId();
   const Icon = FOLDED_MESSAGE_ICON[fold.source];
   const small = "text-[length:calc(var(--chat-font-size)*11.5/14)]";
@@ -1875,7 +1882,9 @@ function FoldedMessageRow({
         onClick={() => setOpen((value) => !value)}
         className="group flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left font-sans focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-fg/20"
       >
-        <Icon size={12} weight="regular" className="shrink-0 text-fg/40" aria-hidden />
+        {fold.bot
+          ? <FoldedBotFace botId={fold.bot.botId} savedLook={fold.bot.look} />
+          : <Icon size={12} weight="regular" className="shrink-0 text-fg/40" aria-hidden />}
         <span data-chat-find-text="" className="flex min-w-0 items-baseline gap-2">
           <span className={cn("max-w-[16rem] shrink-0 truncate font-medium text-fg/70", small)}>{fold.sender}</span>
           {!open && fold.preview ? (
@@ -1920,6 +1929,16 @@ function FoldedMessageRow({
       ) : null}
     </div>
   );
+}
+
+/**
+ * A scout's face on its message row: the account's current look when the
+ * scouts store has it, else the look saved with the row, else the scout's
+ * default. A 16 px still (a picture, no motion).
+ */
+function FoldedBotFace({ botId, savedLook }: { botId: string; savedLook: { animal: string; color: string } | null }) {
+  const bot = useBot(isBotId(botId) ? botId : null);
+  return <BotAvatar look={bot?.look ?? normalizeBotLook(savedLook, botId)} size={16} className="shrink-0" />;
 }
 
 function QuietEntryIcon({ event }: { event: SystemNoticeEvent }) {

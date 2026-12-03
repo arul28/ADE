@@ -53,7 +53,7 @@ export function ctoCopyName(copy: CloudCtoCopy | null | undefined): string | nul
   return typeof name === "string" && name.trim() ? name.trim() : null;
 }
 
-function CtoCopyBody({
+export function CtoCopyBody({
   copy,
   origin,
   active,

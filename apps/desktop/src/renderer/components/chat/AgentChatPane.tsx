@@ -13324,7 +13324,19 @@ export function AgentChatPane({
   // never wake it: its saved chats, lanes and PRs come from its Work slice.
   const searchMentions = useCallback(async (query: string): Promise<ChatMentionSuggestion[]> => {
     const pin = selectedSessionId ? chatRuntimePinRef.current : draftExecutionBindingRef.current;
-    if (!pin) return [];
+    if (!pin) {
+      // A chat with no project machine (a project-less chat, a scout's chat):
+      // the window's own rows, the account's machines and scouts (no pin).
+      const suggestions = await chatMentionMenu({
+        query,
+        away: null,
+        excludeSessionId: selectedSessionId,
+        localMachineKey: null,
+        machineRows: async () => [],
+      });
+      rememberMentionSuggestionLabels(suggestions);
+      return suggestions;
+    }
     const away = selectedSessionId != null && chatComputerAwayRef.current
       ? chatMachineEntryRef.current ?? NO_WORK_SLICE
       : null;

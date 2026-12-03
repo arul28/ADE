@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ipcErrorMessage } from "../../lib/format";
+import { useCtoHomeBridge, type CtoHomeBridge } from "./ctoHomeBridge";
 import type {
   CtoMemorySnapshot,
   CtoRecallArchivedArgs,
@@ -40,17 +41,19 @@ export function useCtoMemory(pin: OpenProjectBinding | null): CtoMemoryState {
   const [memory, setMemory] = useState<CtoMemorySnapshot | null>(null);
   const [loading, setLoading] = useState(Boolean(pin));
   const [error, setError] = useState<string | null>(null);
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
+  // Every read and write goes through the home's bridge (the project CTO's
+  // pin, or a scout's home under a scout page).
+  const bridge = useCtoHomeBridge(pin);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
   /** Drops a read that answers after the pin moved to another machine. */
   const generationRef = useRef(0);
   /** Drops a read that a newer read or a finished write overtook. */
   const readRef = useRef(0);
 
   const refresh = useCallback(async () => {
-    const target = pinRef.current;
-    const bridge = window.ade?.cto;
-    if (!target || !bridge) {
+    const home = bridgeRef.current;
+    if (!home) {
       setMemory(null);
       setLoading(false);
       return;
@@ -60,7 +63,7 @@ export function useCtoMemory(pin: OpenProjectBinding | null): CtoMemoryState {
     const current = () => generation === generationRef.current && read === readRef.current;
     setLoading(true);
     try {
-      const next = await bridge.getMemory(target);
+      const next = await home.getMemory();
       if (!current()) return;
       setMemory(next);
       setError(null);
@@ -77,12 +80,12 @@ export function useCtoMemory(pin: OpenProjectBinding | null): CtoMemoryState {
     setMemory(null);
     setError(null);
     void refresh();
-    // Keyed on the pin's key: a rebuilt pin for the same machine reloads nothing.
+    // Keyed on the home's key: a rebuilt pin for the same machine reloads nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pin?.key, refresh]);
+  }, [bridge?.key, refresh]);
 
-  const write = useCallback(async (run: (target: OpenProjectBinding) => Promise<CtoMemorySnapshot>): Promise<CtoMemorySnapshot> => {
-    const target = pinRef.current;
+  const write = useCallback(async (run: (home: CtoHomeBridge) => Promise<CtoMemorySnapshot>): Promise<CtoMemorySnapshot> => {
+    const target = bridgeRef.current;
     if (!target) throw new Error("Home machine unreachable");
     const generation = generationRef.current;
     const next = await run(target);
@@ -97,17 +100,17 @@ export function useCtoMemory(pin: OpenProjectBinding | null): CtoMemoryState {
   }, []);
 
   const updateNotes = useCallback(
-    (args: CtoUpdateNotesArgs) => write((target) => window.ade.cto!.updateNotes(args, target)),
+    (args: CtoUpdateNotesArgs) => write((home) => home.updateNotes(args)),
     [write],
   );
 
   const updateOpenWork = useCallback(
-    async (args: CtoUpdateOpenWorkArgs) => { await write((target) => window.ade.cto!.updateOpenWork(args, target)); },
+    async (args: CtoUpdateOpenWorkArgs) => { await write((home) => home.updateOpenWork(args)); },
     [write],
   );
 
   const recallArchived = useCallback(
-    async (args: CtoRecallArchivedArgs) => { await write((target) => window.ade.cto!.recallArchivedNote(args, target)); },
+    async (args: CtoRecallArchivedArgs) => { await write((home) => home.recallArchivedNote(args)); },
     [write],
   );
 

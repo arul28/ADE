@@ -1,0 +1,361 @@
+import { useEffect, useSyncExternalStore } from "react";
+import { botBadges } from "../../shared/botRegistry";
+import type { BotId, BotRegistryWrite, BotStatus, BotSummary } from "../../shared/types/bots";
+import { registerAccountOwnedCache } from "./accountOwnedCaches";
+import { accountReadStamp, isAccountReadCurrent } from "./accountScopedStorage";
+
+/**
+ * DAEX Scouts (`bot` in code): the account's scouts, the one copy every
+ * screen reads (the Scouts tab and its badge, a scout's page, the project
+ * sidebar's CTO entry, the avatar's look lookups, the "@" menu).
+ *
+ * - Read through `window.ade.bots.list()` (account data, no pin) the first
+ *   time something asks, then again on a `{ kind: "registry" }` event
+ *   (debounced) and when the window gets focus. No poll, no timer at rest.
+ * - A `{ kind: "status" }` event patches that one scout in place.
+ * - Every scout keeps its object while nothing about it changed, so a status
+ *   change re-renders the one row that shows it (`useBot(id)`), and the list
+ *   of ids keeps its identity while no scout was added, removed or renamed
+ *   into another place (`useBotIds()`).
+ * - Account data from the account's other machines: dropped on a sign-out or
+ *   a change of account (`registerAccountOwnedCache`), and an answer read
+ *   under the previous account is thrown away. Memory only, so the hosted web
+ *   client saves nothing.
+ */
+
+export type BotsLoadState = "idle" | "loading" | "ready" | "unavailable";
+
+type Snapshot = {
+  /** Live scouts, oldest first (the registry's order). */
+  ids: readonly BotId[];
+  byId: ReadonlyMap<BotId, BotSummary>;
+  load: BotsLoadState;
+  /** Why the last read failed (`unavailable`), for one plain line. */
+  message: string | null;
+  /** The two badge counts across every scout, for the top bar. */
+  badges: { needsYou: number; unread: number };
+};
+
+const EMPTY_IDS: readonly BotId[] = [];
+const REFRESH_DEBOUNCE_MS = 300;
+
+let snapshot: Snapshot = {
+  ids: EMPTY_IDS,
+  byId: new Map(),
+  load: "idle",
+  message: null,
+  badges: { needsYou: 0, unread: 0 },
+};
+const listeners = new Set<() => void>();
+let inFlight: Promise<void> | null = null;
+let rereadQueued = false;
+let subscribed = false;
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+/** Sends kept by the account's queue for a resting DAEX Cloud scout: "on its way" until its reply lands. */
+const queuedSends = new Map<BotId, number>();
+
+function botsApi(): Window["ade"]["bots"] | null {
+  return typeof window === "undefined" ? null : window.ade?.bots ?? null;
+}
+
+function emit(next: Snapshot): void {
+  snapshot = next;
+  for (const listener of listeners) listener();
+}
+
+function sameStatus(a: BotStatus | null, b: BotStatus | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.homeDeviceId === b.homeDeviceId
+    && a.sessionId === b.sessionId
+    && a.lastReplySeq === b.lastReplySeq
+    && a.lastReplyAt === b.lastReplyAt
+    && a.needsYou === b.needsYou
+    && a.needsYouSince === b.needsYouSince
+    && a.working === b.working
+    && a.updatedAt === b.updatedAt;
+}
+
+/** Same scout, same fields: the old object is kept so its row does not re-render. */
+function sameBot(a: BotSummary, b: BotSummary): boolean {
+  return a.name === b.name
+    && a.kind === b.kind
+    && a.look.animal === b.look.animal
+    && a.look.color === b.look.color
+    && a.personality === b.personality
+    && a.createdAt === b.createdAt
+    && a.muted === b.muted
+    && a.readSeq === b.readSeq
+    && sameStatus(a.status, b.status)
+    && JSON.stringify(a.project) === JSON.stringify(b.project)
+    && JSON.stringify(a.home) === JSON.stringify(b.home)
+    && JSON.stringify(a.brain) === JSON.stringify(b.brain)
+    && JSON.stringify(a.createdBy) === JSON.stringify(b.createdBy);
+}
+
+function countBadges(byId: ReadonlyMap<BotId, BotSummary>): Snapshot["badges"] {
+  let needsYou = 0;
+  let unread = 0;
+  for (const bot of byId.values()) {
+    const badges = botBadges(bot);
+    if (badges.needsYou) needsYou += 1;
+    if (badges.unread) unread += 1;
+  }
+  return needsYou === snapshot.badges.needsYou && unread === snapshot.badges.unread ? snapshot.badges : { needsYou, unread };
+}
+
+/** The new list, keeping every unchanged scout's object and the ids array when the set and order held. */
+function adopt(bots: readonly BotSummary[]): Pick<Snapshot, "ids" | "byId"> {
+  const byId = new Map<BotId, BotSummary>();
+  for (const bot of bots) {
+    const held = snapshot.byId.get(bot.id);
+    byId.set(bot.id, held && sameBot(held, bot) ? held : bot);
+  }
+  const ids = bots.map((bot) => bot.id);
+  const sameIds = ids.length === snapshot.ids.length && ids.every((id, index) => id === snapshot.ids[index]);
+  return { ids: sameIds ? snapshot.ids : ids, byId };
+}
+
+async function read(): Promise<void> {
+  const api = botsApi();
+  if (!api) return;
+  const stamp = accountReadStamp();
+  if (snapshot.load === "idle") emit({ ...snapshot, load: "loading" });
+  try {
+    const result = await api.list();
+    if (!isAccountReadCurrent(stamp)) return;
+    if (!result.ok) {
+      // Keep what is shown: a list that was read stays on screen.
+      emit({ ...snapshot, load: snapshot.load === "ready" ? "ready" : "unavailable", message: result.message ?? null });
+      return;
+    }
+    const { ids, byId } = adopt(result.value.bots);
+    for (const [id, at] of queuedSends) {
+      const bot = byId.get(id);
+      // The reply that answers a queued send moved the counter on, or the scout is gone.
+      if (!bot || (bot.status?.lastReplySeq ?? 0) > at) queuedSends.delete(id);
+    }
+    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId) });
+  } catch (error) {
+    if (!isAccountReadCurrent(stamp)) return;
+    emit({ ...snapshot, load: snapshot.load === "ready" ? "ready" : "unavailable", message: error instanceof Error ? error.message : null });
+  }
+}
+
+/** One read at a time; a request while one runs reads once more after it. */
+function readNow(): Promise<void> {
+  if (inFlight) {
+    rereadQueued = true;
+    return inFlight;
+  }
+  inFlight = read().finally(() => {
+    inFlight = null;
+    if (rereadQueued) {
+      rereadQueued = false;
+      void readNow();
+    }
+  });
+  return inFlight;
+}
+
+function scheduleRead(): void {
+  if (refreshTimer != null) clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    void readNow();
+  }, REFRESH_DEBOUNCE_MS);
+}
+
+function patchStatus(botId: BotId, status: BotStatus): void {
+  const held = snapshot.byId.get(botId);
+  if (!held || sameStatus(held.status, status)) return;
+  const byId = new Map(snapshot.byId);
+  byId.set(botId, { ...held, status });
+  const at = queuedSends.get(botId);
+  if (at != null && status.lastReplySeq > at) queuedSends.delete(botId);
+  emit({ ...snapshot, byId, badges: countBadges(byId) });
+}
+
+/** Starts the reads: the first read, the registry events, window focus. Idempotent. */
+export function ensureBotsLoaded(): void {
+  const api = botsApi();
+  if (!api) return;
+  if (!subscribed) {
+    subscribed = true;
+    api.onEvent((event) => {
+      if (event.kind === "status") patchStatus(event.botId, event.status);
+      else scheduleRead();
+    });
+    window.addEventListener("focus", scheduleRead);
+  }
+  if (snapshot.load === "idle" && !inFlight) void readNow();
+}
+
+/** Read the registry again now (after a write this window made, or a Retry). */
+export function refreshBots(): Promise<void> {
+  ensureBotsLoaded();
+  return readNow();
+}
+
+registerAccountOwnedCache("botsStore", () => {
+  queuedSends.clear();
+  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 } });
+  // A mounted screen reads the new account's scouts.
+  if (listeners.size > 0) scheduleRead();
+});
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function readSnapshot(): Snapshot {
+  return snapshot;
+}
+
+/* ── Reads ── */
+
+export function botsSnapshot(): Snapshot {
+  return snapshot;
+}
+
+export function subscribeBots(listener: () => void): () => void {
+  ensureBotsLoaded();
+  return subscribe(listener);
+}
+
+function useBotsSelector<T>(select: (state: Snapshot) => T): T {
+  useEffect(() => {
+    ensureBotsLoaded();
+  }, []);
+  return useSyncExternalStore(subscribe, () => select(readSnapshot()), () => select(readSnapshot()));
+}
+
+/** Every live scout's id, oldest first. Keeps its identity while the set and order hold. */
+export function useBotIds(): readonly BotId[] {
+  return useBotsSelector((state) => state.ids);
+}
+
+/** One scout, or null (unknown, deleted, or not read yet). Keeps its identity while the scout is unchanged. */
+export function useBot(botId: BotId | null | undefined): BotSummary | null {
+  return useBotsSelector((state) => (botId ? state.byId.get(botId) ?? null : null));
+}
+
+/**
+ * Every live scout by id, for the one list that orders them (the rail).
+ * A new map on any change; its unchanged scouts keep their objects, so a
+ * memoised row re-renders only for its own scout.
+ */
+export function useBotsById(): ReadonlyMap<BotId, BotSummary> {
+  return useBotsSelector((state) => state.byId);
+}
+
+export function useBotsLoad(): { load: BotsLoadState; message: string | null } {
+  const load = useBotsSelector((state) => state.load);
+  const message = useBotsSelector((state) => state.message);
+  return { load, message };
+}
+
+/** The scouts that need the person, and the scouts with an unread reply (muted ones never count as unread). */
+export function useBotsBadges(): Snapshot["badges"] {
+  return useBotsSelector((state) => state.badges);
+}
+
+/** Whether a send to this resting DAEX Cloud scout is on its way; read in a render that already follows the scout. */
+export function isBotSendQueued(botId: BotId): boolean {
+  return queuedSends.has(botId);
+}
+
+/** Whether a send to this resting DAEX Cloud scout is on its way (the account's queue kept it). */
+export function useBotSendQueued(botId: BotId | null | undefined): boolean {
+  const bot = useBot(botId);
+  return Boolean(botId && bot && queuedSends.has(botId));
+}
+
+/* ── Writes ── */
+
+/** Notes a send the account's queue kept for a resting cloud scout: "on its way" until its next reply. */
+export function noteBotSendQueued(botId: BotId): void {
+  const bot = snapshot.byId.get(botId);
+  queuedSends.set(botId, bot?.status?.lastReplySeq ?? 0);
+  if (!bot) return;
+  // A new object for that scout only, so its page and row redraw "on its way".
+  const byId = new Map(snapshot.byId);
+  byId.set(botId, { ...bot });
+  emit({ ...snapshot, byId });
+}
+
+/**
+ * Writes one registry part. The change shows at once; a refused write puts
+ * the old scout back and throws its sentence. The registry event confirms it.
+ */
+export async function writeBotPart(write: BotRegistryWrite): Promise<void> {
+  const api = botsApi();
+  if (!api) throw new Error("This build can't change scouts yet.");
+  const held = snapshot.byId.get(write.botId) ?? null;
+  if (held) {
+    const next = applyWrite(held, write);
+    if (next) {
+      const byId = new Map(snapshot.byId);
+      let ids = snapshot.ids;
+      if (next === "deleted") {
+        byId.delete(write.botId);
+        ids = snapshot.ids.filter((id) => id !== write.botId);
+      } else {
+        byId.set(write.botId, next);
+      }
+      emit({ ...snapshot, ids, byId, badges: countBadges(byId) });
+    }
+  }
+  const result = await api.registryWrite(write);
+  if (!result.ok) {
+    if (held) {
+      const byId = new Map(snapshot.byId);
+      byId.set(held.id, held);
+      const ids = snapshot.ids.includes(held.id) ? snapshot.ids : [...snapshot.ids, held.id];
+      emit({ ...snapshot, ids, byId, badges: countBadges(byId) });
+    }
+    throw new Error(result.message ?? "Couldn't save.");
+  }
+}
+
+/** Puts a scout this window just made into the list before the registry event's read lands. */
+export function noteBotMade(bot: BotSummary): void {
+  if (snapshot.byId.has(bot.id)) return;
+  const byId = new Map(snapshot.byId);
+  byId.set(bot.id, bot);
+  emit({ ...snapshot, ids: [...snapshot.ids, bot.id], byId, load: "ready", badges: countBadges(byId) });
+}
+
+function applyWrite(bot: BotSummary, write: BotRegistryWrite): BotSummary | "deleted" | null {
+  switch (write.part) {
+    case "bot":
+      return write.value.deletedAt ? "deleted" : { ...bot, ...write.value, deletedAt: null };
+    case "deleted":
+      return "deleted";
+    case "project":
+      return { ...bot, project: write.value };
+    case "home":
+      return { ...bot, home: write.value };
+    case "brain":
+      return { ...bot, brain: write.value };
+    case "mute":
+      return { ...bot, muted: write.value };
+    case "read":
+      return write.value.seq === bot.readSeq ? null : { ...bot, readSeq: write.value.seq };
+    case "status":
+      return { ...bot, status: write.value };
+    default:
+      return null;
+  }
+}
+
+/** Marks a scout's replies read up to its newest (`bots.read.<id>`), when it is opened. Writes only on a change. */
+export function markBotRead(botId: BotId): void {
+  const bot = snapshot.byId.get(botId);
+  const seq = bot?.status?.lastReplySeq ?? 0;
+  if (!bot || seq <= bot.readSeq) return;
+  void writeBotPart({ part: "read", botId, value: { seq } }).catch(() => {
+    // The badge stays until the next open; nothing else depends on it.
+  });
+}

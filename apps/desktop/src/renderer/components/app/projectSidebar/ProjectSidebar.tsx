@@ -30,6 +30,8 @@ import {
 import { cssZoomOf } from "../../../lib/webZoom";
 import { CtoAvatar } from "../../cto/avatar/CtoAvatar";
 import { useRememberedCtoLook } from "../../cto/ctoLook";
+import { useCtoBot } from "../../bots/avatar/botLookRegistry";
+import { originUrlForBinding } from "../../lanes/laneMachines";
 
 export { projectSidebarTabForPath };
 
@@ -51,7 +53,12 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   const needsYouCount = useAppStore((s) => s.terminalAttention.needsAttentionCount);
   const ctoAwaitingInput = useAppStore((s) => s.ctoAttention.awaitingInput);
   // The CTO entry wears the CTO's own look (the last one its page saw here).
-  const ctoLook = useRememberedCtoLook(useAppStore(selectActiveProjectStateKey));
+  const rememberedCtoLook = useRememberedCtoLook(useAppStore(selectActiveProjectStateKey));
+  // The project's CTO is a scout: its name and look are the registry's, so a
+  // rename or a new look made anywhere shows here at once.
+  const ctoBot = useCtoBot(useAppStore((s) => originUrlForBinding(s.projectBinding)));
+  const ctoLook = ctoBot?.look ?? rememberedCtoLook;
+  const ctoName = ctoBot?.name ?? null;
   const keybindings = useAppStore((s) => s.keybindings);
   const pathname = route.split(/[?#]/, 1)[0] || "/work";
   const activeTab = projectSidebarTabForPath(pathname);
@@ -261,7 +268,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
               className="ade-project-sidebar-footer-item"
               data-active={active ? "true" : undefined}
               aria-current={active ? "page" : undefined}
-              title={waiting ? "The CTO is waiting on you" : undefined}
+              title={waiting ? `${item.to === "/cto" && ctoName ? ctoName : "The CTO"} is waiting on you` : item.to === "/cto" && ctoName ? `${ctoName}, this project's CTO` : undefined}
               onPointerEnter={() => preloadRoute(item.to)}
               onFocus={() => preloadRoute(item.to)}
               // Pressing the open item keeps it open (CTO stays on its thread);
@@ -281,7 +288,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
                   <span className="absolute -right-1 -top-1 ade-status-dot ade-status-dot-warning" />
                 ) : null}
               </span>
-              <span>{item.label}</span>
+              <span>{item.to === "/cto" && ctoName ? ctoName : item.label}</span>
             </button>
           );
         })}

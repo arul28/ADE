@@ -183,8 +183,9 @@ const SettingsPage = React.lazy(() =>
 const LaneShareGuestPage = React.lazy(() =>
   import("../laneShare/guest/LaneShareGuestPage").then((m) => ({ default: m.LaneShareGuestPage }))
 );
-const PersonalChatsPage = React.lazy(() =>
-  import("../personalChats/PersonalChatsPage").then((m) => ({ default: m.PersonalChatsPage }))
+// The Scouts tab: DAEX Scouts and the chats with no project (it replaced the Chats tab).
+const BotsPage = React.lazy(() =>
+  import("../bots/BotsPage").then((m) => ({ default: m.BotsPage }))
 );
 const BrowserPage = React.lazy(() =>
   import("../browser/BrowserPage").then((m) => ({ default: m.BrowserPage }))
@@ -210,6 +211,7 @@ registerRoutePreload("/cto", preloadCtoPage);
 const OTHER_TAB_ROUTE_PATHS = ["/lanes", "/files", "/prs", "/cto"] as const;
 /** Once per window: the quiet-time load of `OTHER_TAB_ROUTE_PATHS`. */
 let otherTabRoutesPreload: "waiting" | "scheduled" | "done" = "waiting";
+import { isBotsTabRoute, isLegacyChatsRoute } from "../../lib/botsRoute";
 import {
   AppStoreProvider,
   createProjectAppStore,
@@ -1066,7 +1068,7 @@ function ProjectTabHost() {
   const bindingsRef = React.useRef(new Map<string, OpenProjectBinding>());
   const filesCacheKeysRef = React.useRef(new Map<string, string>());
   const lruRef = React.useRef<string[]>([]);
-  const isPersonalChatsRoute = location.pathname === "/chats" || location.pathname.startsWith("/chats/");
+  const isPersonalChatsRoute = isBotsTabRoute(location.pathname);
   // The Browser top tab is machine-level like Chats: no project surface under it.
   const isBrowserRoute = !webMode && isBrowserTabRoute(location.pathname);
   // Music is machine-level too: Apple Music has nothing to do with a project.
@@ -1441,11 +1443,16 @@ function ProjectTabHost() {
         );
       })}
       {isPersonalChatsRoute ? (
-        <PageErrorBoundary>
-          <React.Suspense fallback={LazyFallback}>
-            <PersonalChatsPage standalone={showWelcome || !activeProject} />
-          </React.Suspense>
-        </PageErrorBoundary>
+        isLegacyChatsRoute(location.pathname) ? (
+          // The Chats tab is the Scouts tab now; old links keep their `?chat=`.
+          <Navigate to={`/bots${location.search}`} replace />
+        ) : (
+          <PageErrorBoundary>
+            <React.Suspense fallback={LazyFallback}>
+              <BotsPage standalone={showWelcome || !activeProject} />
+            </React.Suspense>
+          </PageErrorBoundary>
+        )
       ) : null}
       {isBrowserRoute ? (
         <PageErrorBoundary>

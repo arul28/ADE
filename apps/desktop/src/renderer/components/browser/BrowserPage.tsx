@@ -279,7 +279,7 @@ export function BrowserPage() {
   const openDockChatInChats = useCallback(() => {
     if (!dockChatId) return;
     useAppStore.getState().setPersonalChatsTabOpen(true);
-    navigate(`/chats?chat=${encodeURIComponent(dockChatId)}`);
+    navigate(`/bots?chat=${encodeURIComponent(dockChatId)}`);
   }, [dockChatId, navigate]);
 
   // Links clicked in the docked chat open as tabs here, beside it, rather than

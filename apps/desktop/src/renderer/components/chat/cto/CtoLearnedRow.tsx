@@ -7,6 +7,7 @@ import {
 } from "../../../../shared/types/chat";
 import { showToast } from "../../app/toast/toastStore";
 import { useChatRuntimeScope } from "../ChatRuntimeScope";
+import { useCtoHomeBridge } from "../../cto/ctoHomeBridge";
 import "./ctoChat.css";
 
 /** The verb a change reads as, by what it changed and how. */
@@ -37,14 +38,15 @@ export function CtoLearnedRow({ learnId, changes }: { learnId: string; changes: 
   const [pending, setPending] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const detailId = useId();
-  const canUndo = Boolean(window.ade?.cto?.undoLearned && pin);
+  // The chat's home: its pin, or a scout's home under a scout page.
+  const home = useCtoHomeBridge(pin);
+  const canUndo = home != null;
 
   const runUndo = useCallback(async (changeId: string) => {
-    const call = window.ade?.cto?.undoLearned;
-    if (!call || !pin) return;
+    if (!home) return;
     setPending(changeId);
     try {
-      const result = await call({ learnId, changeId }, pin);
+      const result = await home.undoLearned({ learnId, changeId });
       if (!result.undone) showToast({ tone: "warning", title: "Couldn't undo that", message: result.note });
       else if (result.note) showToast({ tone: "info", title: "Undone", message: result.note });
     } catch (error) {
@@ -56,7 +58,7 @@ export function CtoLearnedRow({ learnId, changes }: { learnId: string; changes: 
     } finally {
       setPending(null);
     }
-  }, [learnId, pin]);
+  }, [home, learnId]);
 
   const first = changes[0];
   if (!first) return null;

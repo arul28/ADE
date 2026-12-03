@@ -6,6 +6,7 @@ import type {
 } from "../../../shared/types";
 import { Banner } from "../ui/notice";
 import { CopyButton } from "./ctoSettingsUi";
+import { useCtoHomeBridge } from "./ctoHomeBridge";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -28,18 +29,18 @@ export function CtoPromptPreview({ pin }: { pin: OpenProjectBinding | null }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const home = useCtoHomeBridge(pin);
   useEffect(() => {
     let cancelled = false;
-    const bridge = window.ade?.cto;
-    if (!bridge || !pin) {
+    if (!home) {
       setLoading(false);
       setPreview(null);
-      setError(bridge ? "Home machine unreachable" : `Reopen ${BRAND.NAME} to reconnect`);
+      setError(window.ade?.cto || pin ? "Home machine unreachable" : `Reopen ${BRAND.NAME} to reconnect`);
       return () => { cancelled = true; };
     }
     setLoading(true);
     setError(null);
-    void bridge.previewSystemPrompt(undefined, pin)
+    void home.previewSystemPrompt()
       .then((result) => { if (!cancelled) setPreview(result); })
       .catch((err) => {
         if (cancelled) return;
@@ -48,8 +49,8 @@ export function CtoPromptPreview({ pin }: { pin: OpenProjectBinding | null }) {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the pin's key
-  }, [pin?.key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the home's key
+  }, [home?.key]);
 
   if (loading) return <p className="ade-modern-muted">Loading…</p>;
   if (error) {

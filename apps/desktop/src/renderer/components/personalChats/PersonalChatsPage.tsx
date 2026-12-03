@@ -99,7 +99,33 @@ function groupLabel(value: string | null | undefined): string {
 /** The chat last open, across every machine, kept as its row id. */
 const LAST_OPEN_SCOPE = "all-machines";
 
-export function PersonalChatsPage({ standalone = false }: { standalone?: boolean }) {
+export type PersonalChatsPageProps = {
+  standalone?: boolean;
+  /**
+   * The Scouts tab embeds this page: its one rail lists the scouts above the
+   * chats (`railTop`, given the search), "New" offers a scout too, and while
+   * a scout is open `content` takes the chat pane's place. Picking a chat or
+   * starting one calls `onChatOpened` (the tab goes back to its chat route).
+   */
+  railTop?: (query: string) => React.ReactNode;
+  content?: React.ReactNode | null;
+  onChatOpened?: () => void;
+  onNewBot?: () => void;
+  /** Where `?chat=` requests land after they are read ("/chats" or "/bots"). */
+  basePath?: string;
+  /** A chat to open, from the route (`/bots/chat/:machine/:sessionId`). */
+  openChat?: { machineId: string; sessionId: string } | null;
+};
+
+export function PersonalChatsPage({
+  standalone = false,
+  railTop,
+  content = null,
+  onChatOpened,
+  onNewBot,
+  basePath = "/chats",
+  openChat = null,
+}: PersonalChatsPageProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const browserTabOpen = useAppStore((state) => state.browserTabOpen) ?? false;
@@ -264,10 +290,19 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
   useEffect(() => {
     if (!requestedChatId) return;
     selectSession(machineScopedId(boundMachineId ?? THIS_MACHINE_ID, requestedChatId));
-    navigate("/chats", { replace: true });
+    navigate(basePath, { replace: true });
     // selectSession is stable; only a new request should re-run this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedChatId]);
+
+  // `/bots/chat/:machine/:sessionId` (a scout's started chat, a link): open it.
+  const openChatKey = openChat ? machineScopedId(openChat.machineId, openChat.sessionId) : null;
+  useEffect(() => {
+    if (!openChatKey) return;
+    selectSession(openChatKey);
+    // selectSession is stable; only a new chat to open should re-run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openChatKey]);
 
   const handleSessionCreated = useCallback((session: AgentChatSession) => {
     // Same pane, now locked to the chat its first message created.
@@ -732,9 +767,13 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
         loading={loading}
         query={query}
         onQueryChange={setQuery}
-        selectedId={selectedId}
+        selectedId={content ? null : selectedId}
         multiSelectedIds={multiSelectedIds}
-        onRowClick={handleRowClick}
+        onRowClick={(id, event) => {
+          handleRowClick(id, event);
+          // A plain click opens the chat: the Scouts tab leaves a scout for it.
+          if (!event.shiftKey && !event.metaKey && !event.ctrlKey) onChatOpened?.();
+        }}
         onRowContextMenu={openRowMenu}
         menuOpenId={rowMenu?.anchorId ?? null}
         renamingId={renamingId}
@@ -744,7 +783,9 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
         onToggleArchived={() => setShowArchived((current) => !current)}
         selectionToolbar={selectionToolbar}
         onListKeyDown={handleListKeyDown}
-        onNewChat={() => { clearSelection(); selectSession(null); }}
+        onNewChat={() => { clearSelection(); selectSession(null); onChatOpened?.(); }}
+        onNewBot={onNewBot}
+        railTop={railTop?.(query)}
         onBack={() => navigate("/work")}
         mobileListOpen={mobileListOpen}
       />
@@ -759,6 +800,9 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
         portal
       />
 
+      {content ? (
+        <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col" data-testid="bots-content">{content}</main>
+      ) : (
       <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-fg/[0.055] px-3">
           <button type="button" className="hidden h-7 w-7 items-center justify-center rounded-md text-muted-fg/55 hover:bg-fg/[0.06] max-md:flex" onClick={() => setMobileListOpen(true)} aria-label="Show chats"><ArrowLeft size={15} /></button>
@@ -871,6 +915,7 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
           </AgentChatApiProvider>
         </div>
       </main>
+      )}
     </div>
   );
 }

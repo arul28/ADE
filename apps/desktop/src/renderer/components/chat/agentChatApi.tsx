@@ -38,10 +38,12 @@ export type MachineBoundAgentChatApi = AgentChatApi & {
  * project chat can do:
  * - `personal`: a machine's chats with no project (`personalChats.*`);
  * - `lane_share_guest`: a guest's view of one shared lane, whose every call
- *   goes to the owner's computer through the guest connection.
+ *   goes to the owner's computer through the guest connection;
+ * - `bot`: one scout's never-ending chat on its home (`bots.call`), see
+ *   `bots/botAgentChatApi.ts`.
  */
 export type ChatPaneScope = {
-  kind: "personal" | "lane_share_guest";
+  kind: "personal" | "lane_share_guest" | "bot";
   /** `agentChat`-shaped API bound to that place. */
   agentChat: MachineBoundAgentChatApi;
   /** Model-catalog scope the model picker reads its descriptors under. */

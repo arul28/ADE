@@ -29,7 +29,7 @@ import { resolveModelSelection, useCtoModelOptions } from "./useCtoModelOptions"
 import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/CtoAvatar";
 import { resolveCtoAvatarLook } from "./avatar/ctoAvatarLook";
 import { CtoLookProvider, rememberCtoLook, type CtoDrawnLook } from "./ctoLook";
-import { useCtoBot } from "../bots/avatar/botLookRegistry";
+import { renameBot, useCtoBot } from "../bots/avatar/botLookRegistry";
 import { botColorById } from "../../../shared/types/bots";
 import { CtoHeaderPill } from "./CtoHeaderPill";
 import { CtoSidePanel, type CtoPanelTab } from "./CtoSidePanel";
@@ -205,12 +205,13 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   // While no home answers, the account copy's saved name (`CtoAccountCopyView`).
   const [copyName, setCopyName] = useState<string | null>(null);
-  const ctoDisplayName = ctoIdentity?.name?.trim() || copyName || "CTO";
-  const look = useMemo(() => resolveCtoAvatarLook(ctoIdentity?.avatar ?? null), [ctoIdentity?.avatar]);
-  // The CTO carried over to a scout: its animal look, from the account's scout
-  // registry. Until it has one (an older build, not carried over yet) the old
-  // shape look draws.
+  // The CTO carried over to a scout: its name and animal look, from the
+  // account's scout registry, so a rename or a new look made anywhere (the
+  // Scouts tab, the phone) shows here at once. Until it has one (an older
+  // build, not carried over yet) the home's identity and shape look draw.
   const ctoBot = useCtoBot(ctoHome.origin);
+  const ctoDisplayName = ctoBot?.name?.trim() || ctoIdentity?.name?.trim() || copyName || "CTO";
+  const look = useMemo(() => resolveCtoAvatarLook(ctoIdentity?.avatar ?? null), [ctoIdentity?.avatar]);
   const botLook = ctoBot?.look ?? null;
   const drawnLook = useMemo<CtoDrawnLook>(
     () => botLook ?? look,
@@ -565,11 +566,13 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
    */
   const handleIdentityChange = useCallback(async (patch: CtoIdentityPatch) => {
     if (!window.ade?.cto || !ctoPin) throw new Error("Home machine unreachable");
+    // A rename is the scout registry's too: every client reads the name there.
+    if (patch.name && ctoBot && patch.name !== ctoBot.name) await renameBot(ctoBot, patch.name);
     // Rejects on failure: the settings page says "Couldn't save" itself.
     const snapshot = await window.ade.cto.updateIdentity({ patch }, ctoPin);
     if (isCurrentCto(sessionCacheKey)) setCtoIdentity(snapshot.identity);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref
-  }, [ctoPin, sessionCacheKey]);
+  }, [ctoBot, ctoPin, sessionCacheKey]);
 
   const handleFastModeChange = useCallback(async (enabled: boolean) => {
     if (!window.ade?.cto || switchingModel || !ctoPin) return;
@@ -959,6 +962,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
             <CtoSettingsPage
               active={active}
               bot={ctoBot}
+              name={ctoBot?.name ?? null}
               cloudHome={homeOnCloud}
               pin={ctoPin}
               identity={ctoIdentity}
@@ -1021,7 +1025,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
  * the name, one status word and at most one action. The why goes in the
  * status's tooltip, the raw error in the fold.
  */
-function CtoStateCard({
+export function CtoStateCard({
   look,
   name,
   avatar,

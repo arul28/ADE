@@ -19,6 +19,7 @@ import {
   isMentionablePr,
   laneMentionSuggestion,
   mentionEpoch,
+  mentionFirstLine,
   parseChatMentionKindFilter,
   prMentionSuggestion,
   rankChatMentionMenu,
@@ -28,6 +29,8 @@ import type { ChatMentionSuggestion } from "../../../shared/types/chatMentions";
 import { fetchAccountMachines } from "../../lib/account";
 import type { CrossMachineMachineLanes } from "../../state/appStore";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
+import { BRAND } from "../../../shared/brand";
+import { botsSnapshot, ensureBotsLoaded } from "../../state/botsStore";
 
 /** How long one menu query waits for a cold machine read before it answers without it. */
 const MACHINE_MENU_WAIT_MS = 800;
@@ -63,6 +66,32 @@ async function accountMachineMentionRows(localMachineKey: string | null): Promis
   if (!machines) return [];
   const nowMs = Date.now();
   return machines.map((machine) => accountMachineMentionSuggestion(machine, { activityItems: null, localMachineKey, nowMs }));
+}
+
+/**
+ * The account's scouts as menu rows, from the window's scouts store (account
+ * data, no pin, no extra read). Built the way the brain builds them
+ * (`chatMentionService.buildBotCandidates`); they fill the menu when the chat's
+ * machine left the kind empty (a resting computer, an older brain).
+ */
+function botMentionRows(excludeSessionId: string | null): ChatMentionSuggestion[] {
+  ensureBotsLoaded();
+  const rows: ChatMentionSuggestion[] = [];
+  for (const bot of botsSnapshot().byId.values()) {
+    // A scout's own chat never suggests the scout itself.
+    if (excludeSessionId && (bot.status?.sessionId === excludeSessionId || excludeSessionId === `bot-pending:${bot.id}`)) continue;
+    const home = !bot.home ? null : bot.home.kind === "cloud" ? BRAND.CLOUD_NAME : bot.home.name?.trim() || null;
+    const state = bot.status?.needsYou ? "needs you" : bot.status?.working ? "working" : "idle";
+    rows.push({
+      kind: "bot",
+      id: bot.id,
+      title: mentionFirstLine(bot.name) ?? bot.id,
+      subtitle: [bot.project?.name ?? null, home, state].filter(Boolean).join(" · "),
+      lastActivityAt: mentionEpoch(bot.status?.lastReplyAt ?? null) ?? mentionEpoch(bot.createdAt),
+      bot: { look: { animal: bot.look.animal, color: bot.look.color }, homeKind: bot.home?.kind ?? null },
+    });
+  }
+  return rows;
 }
 
 /**
@@ -134,13 +163,15 @@ export async function chatMentionMenu(args: {
   // Started with the machine's read, so a fill never waits after it.
   const accountRead = kind == null || kind === "machine" ? accountMachineMentionRows(args.localMachineKey) : null;
   const saved = args.away && args.restingSnapshot ? await args.restingSnapshot().catch(() => null) : null;
+  const bots = kind == null || kind === "bot" ? botMentionRows(args.excludeSessionId) : [];
   if (saved) {
-    return cloudMentionSnapshotRows(saved, { query, excludeSessionId: args.excludeSessionId, machines: accountRead ? await accountRead : [] });
+    const rows = cloudMentionSnapshotRows(saved, { query, excludeSessionId: args.excludeSessionId, machines: accountRead ? await accountRead : [] });
+    return bots.length ? mergeMentionRows(rows, [bots], query) : rows;
   }
   const fromMachine = args.away ? [] : await args.machineRows();
   const accountMachines = accountRead && !fromMachine.some((row) => row.kind === "machine") ? await accountRead : [];
   const windowRows = args.away
-    ? [...restingMachineMentionRows(args.away, args.excludeSessionId), accountMachines]
-    : [accountMachines];
+    ? [...restingMachineMentionRows(args.away, args.excludeSessionId), accountMachines, bots]
+    : [accountMachines, bots];
   return mergeMentionRows(fromMachine, windowRows, query);
 }

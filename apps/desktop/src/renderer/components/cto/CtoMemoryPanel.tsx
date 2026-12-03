@@ -13,6 +13,7 @@ import { CtoOpenWorkList } from "./CtoOpenWorkList";
 import { CtoSkillsList } from "./CtoSkillsList";
 import { AutosaveTextArea, CTO_SETTINGS_GROUP, type AutosaveHostAnswer } from "./ctoSettingsUi";
 import { useCtoMemory } from "./useCtoMemory";
+import { useCtoHomeBridge } from "./ctoHomeBridge";
 
 /**
  * Settings › Memory: what the CTO keeps between conversations, all of it
@@ -50,15 +51,16 @@ export function CtoMemoryPanel({
 
   // ...and while this page is open: re-read when a CTO turn ends on its home
   // machine. The editors adopt the new text, or say it changed under them.
+  const home = useCtoHomeBridge(pin);
   useEffect(() => {
-    if (!pin || !sessionId) return undefined;
-    return window.ade.agentChat.onEvent((envelope) => {
+    if (!home || !sessionId) return undefined;
+    return home.onEvent((envelope) => {
       if (envelope.sessionId !== sessionId || envelope.event.type !== "done") return;
       refreshAll();
-    }, pin);
-    // Keyed on the pin's key: a rebuilt pin for the same machine re-subscribes nothing.
+    });
+    // Keyed on the home's key: a rebuilt pin for the same machine re-subscribes nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pin?.key, refreshAll, sessionId]);
+  }, [home?.key, refreshAll, sessionId]);
 
   const saveProject = useCallback(
     async (text: string, baseHash?: string): Promise<AutosaveHostAnswer> => {
@@ -125,7 +127,7 @@ export function CtoMemoryPanel({
         </ModernSection>
       ) : null}
 
-      {pin && hostHasSkills ? (
+      {home && hostHasSkills ? (
         <ModernSection
           group={CTO_SETTINGS_GROUP}
           anchor="cto.memory.skills"
