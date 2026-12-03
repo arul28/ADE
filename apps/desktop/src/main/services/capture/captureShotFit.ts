@@ -40,8 +40,16 @@ export function fitCaptureShotToAttachmentLimit(
   ops: CaptureShotImageOps,
   maxBytes: number = LEGACY_MAX_CHAT_ATTACHMENT_BYTES,
 ): CaptureGestureShot | null {
-  let bytes: Buffer = Buffer.from(shot.pngBase64, "base64");
-  if (bytes.byteLength <= maxBytes) return shot;
+  const png = Buffer.from(shot.pngBase64, "base64");
+  const fitted = fitPngToLimit(png, ops, maxBytes);
+  if (fitted === png) return shot;
+  return fitted ? { ...shot, pngBase64: fitted.toString("base64") } : null;
+}
+
+/** The PNG as it is when it fits, else halved until it does; null when it cannot be made to fit. */
+export function fitPngToLimit(png: Buffer, ops: CaptureShotImageOps, maxBytes: number): Buffer | null {
+  let bytes = png;
+  if (bytes.byteLength <= maxBytes) return bytes;
   let image = ops.fromBuffer(bytes);
   for (let attempt = 0; attempt < MAX_CAPTURE_SHOT_HALVINGS; attempt += 1) {
     const size = image.getSize();
@@ -51,9 +59,7 @@ export function fitCaptureShotToAttachmentLimit(
     image = image.resize({ width: Math.max(1, Math.floor(size.width / 2)), quality: "good" });
     bytes = image.toPNG();
     if (!bytes.byteLength) break;
-    if (bytes.byteLength <= maxBytes) {
-      return { ...shot, pngBase64: bytes.toString("base64") };
-    }
+    if (bytes.byteLength <= maxBytes) return bytes;
   }
   return null;
 }

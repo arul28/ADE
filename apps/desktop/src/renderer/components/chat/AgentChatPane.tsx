@@ -1724,6 +1724,8 @@ export type AgentChatPaneComposerHandle = {
   insertDraft: (text: string) => void;
   /** Attach a file already staged in this chat's attachment store. */
   addAttachment: (attachment: AgentChatFileRef) => void;
+  /** Attach files, as a drop on the composer does (with its staging, limits and messages). */
+  attachFiles: (files: readonly File[]) => void;
   /** Add an element picked in the ADE Browser as context on the next message. */
   addBuiltInBrowserContext: (item: unknown) => void;
 };
@@ -1761,6 +1763,12 @@ export type QuickPromptParallelLaunch = {
   route: string | null;
 };
 
+/** `carried`: the draft of a box that closed for the pick (a project's lanes still loading), for the next one to open. */
+export type QuickPromptDraftMove = {
+  picking: boolean;
+  carried: { draft: ComposerDraftStorageSnapshot; root: string | null; storageKeys: readonly string[] } | null;
+};
+
 /**
  * The quick prompt pop-up as the host of a Work draft: the box and its launch
  * shelf only, at the top (no wordmark, no activity panel, no Shell). What a
@@ -1771,6 +1779,10 @@ export type QuickPromptParallelLaunch = {
 export type QuickPromptDraftHost = {
   onDraftLaunched: (launch: QuickPromptDraftLaunch) => void;
   onParallelLaunched: (launch: QuickPromptParallelLaunch) => void;
+  /** A project being picked for the box: what is typed goes along (`draftMovedToProject`). */
+  draftMoveRef: React.MutableRefObject<QuickPromptDraftMove>;
+  /** Lets the host attach a file to the box. */
+  composerHandleRef: React.Ref<AgentChatPaneComposerHandle>;
 };
 
 /** A launched chat's lane as every screen names it (the primary lane is "Main checkout"); its id when the lane isn't listed. */
@@ -2546,6 +2558,66 @@ function composerDraftMemoryFromSnapshot(snapshot: ComposerDraftStorageSnapshot)
     mentionLabels: snapshot.mentionLabels,
     attachmentOwnerBinding: snapshot.attachmentOwnerBinding,
     updatedAt: snapshot.updatedAt,
+  };
+}
+
+function draftHasFiles(draft: ComposerDraftStorageSnapshot): boolean {
+  return draft.attachments.length + draft.iosContextItems.length
+    + draft.appControlContextItems.length + draft.builtInBrowserContextItems.length > 0;
+}
+
+function draftHasContent(draft: ComposerDraftStorageSnapshot): boolean {
+  return draft.text.trim().length > 0 || draft.contextAttachments.length > 0 || draftHasFiles(draft);
+}
+
+/**
+ * The draft of a box its person moved to another project: what they typed,
+ * under what that project's own draft already held (never in its place). Null
+ * when each project keeps its own: nothing typed, or files on both sides
+ * (their `[Image #k]` tokens and machines would mix).
+ */
+function draftMovedToProject(
+  moving: ComposerDraftStorageSnapshot,
+  own: ComposerDraftStorageSnapshot | null,
+): ComposerDraftStorageSnapshot | null {
+  if (!draftHasContent(moving) || (own && draftHasFiles(own) && draftHasFiles(moving))) return null;
+  const files = own && draftHasFiles(own) ? own : moving;
+  const ownText = own?.text.trim() ? own.text.trimEnd() : "";
+  return {
+    ...moving,
+    text: ownText && moving.text.trim() ? `${ownText}\n\n${moving.text}` : ownText || moving.text,
+    mentionLabels: { ...own?.mentionLabels, ...moving.mentionLabels },
+    attachments: files.attachments,
+    attachmentDraftIds: files.attachmentDraftIds,
+    attachmentOwnerBinding: files.attachmentOwnerBinding,
+    iosContextItems: files.iosContextItems,
+    appControlContextItems: files.appControlContextItems,
+    builtInBrowserContextItems: files.builtInBrowserContextItems,
+    contextAttachments: mergeChatContextAttachments(own?.contextAttachments ?? [], moving.contextAttachments),
+    submittedDraftTextEdit: null,
+    // A lane belongs to its project.
+    draftLaunchTargetId: own?.draftLaunchTargetId ?? null,
+    restoredFor: undefined,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** A draft whose content went elsewhere: its model and settings stay. */
+function emptiedDraft(draft: ComposerDraftStorageSnapshot): ComposerDraftStorageSnapshot {
+  return {
+    ...draft,
+    text: "",
+    mentionLabels: {},
+    attachments: [],
+    attachmentDraftIds: [],
+    submittedDraftTextEdit: null,
+    attachmentOwnerBinding: null,
+    contextAttachments: [],
+    iosContextItems: [],
+    appControlContextItems: [],
+    builtInBrowserContextItems: [],
+    restoredFor: undefined,
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -4164,7 +4236,7 @@ function normalizeStoredComposerDraft(
     isRecord(value.controls) ? value.controls : {},
     defaults,
   );
-  return {
+  const draft: ComposerDraftStorageSnapshot = {
     version: 1,
     text,
     mentionLabels: normalizeComposerMentionLabels(value.mentionLabels),
@@ -4192,6 +4264,9 @@ function normalizeStoredComposerDraft(
     ...(value.keepsMachineDefaults === true ? { keepsMachineDefaults: true as const } : {}),
     updatedAt,
   };
+  // Deleting everything typed can leave the editor a space or a line break.
+  // Restored, it would hide the placeholder and can make the box taller.
+  return draftHasContent(draft) ? draft : { ...draft, text: "" };
 }
 
 function readComposerDraftSnapshot(
@@ -4252,14 +4327,16 @@ type UnsentSendRestore = {
   builtInBrowserContextItems: BuiltInBrowserContextItem[];
 };
 
-function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): void {
+/** False when the storage refused it (full). */
+function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): boolean {
   try {
     // Saved with the very list it numbers, so a restore can point every token
     // back at its own attachment (`normalizeStoredDraftAttachmentList`).
     const attachmentOrdinalIds = buildAttachmentOrdinalIds(snapshot.attachments, snapshot.attachmentDraftIds);
     window.localStorage.setItem(storageKey, JSON.stringify(stripComposerDraftScreenshots({ ...snapshot, attachmentOrdinalIds })));
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -4805,7 +4882,7 @@ export function AgentChatPane({
   onOpenTerminalPane,
   terminalPaneOpen,
   chatScope = null,
-  composerHandleRef,
+  composerHandleRef: hostComposerHandleRef,
   emptyStateAccessory = null,
   emptyStateHero = null,
   emptyTranscript = null,
@@ -4955,6 +5032,8 @@ export function AgentChatPane({
   const onDraftLaunched = popupHost?.onDraftLaunched;
   const onParallelLaunched = popupHost?.onParallelLaunched;
   const popupDraftLayout = popupHost != null;
+  const composerHandleRef = hostComposerHandleRef ?? popupHost?.composerHandleRef;
+  const popupDraftMoveRef = popupHost?.draftMoveRef;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
@@ -13535,6 +13614,11 @@ export function AgentChatPane({
     setDraft: handleSetDraft,
     insertDraft: handleInsertDraft,
     addAttachment: handleAddAttachment,
+    attachFiles: (files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(file);
+      chatPaneDropTargetRef.current?.handle(transfer);
+    },
     addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
   }), [handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleSetDraft]);
 
@@ -14253,6 +14337,7 @@ export function AgentChatPane({
   const composerDraftTextRef = liveDraftRef;
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
   const hydratedDraftScopeRef = useRef<string | null>(null);
+  const prevDraftProjectRef = useRef<{ root: string | null; storageKeys: readonly string[] } | null>(null);
   useEffect(() => {
     const draftScope = `${companionStateKey}\u0000${composerDraftStorageKeyValue}`;
     const externalReload = composerDraftExternalReloadRef.current;
@@ -14278,6 +14363,30 @@ export function AgentChatPane({
             : { text: composerDraftTextRef.current, updatedAt: previous?.updatedAt },
       );
     }
+    // Only the quick prompt's box goes from one project to another while it
+    // stays mounted. `companionStateKey` names no project, so each project's
+    // memory is put aside under its own key: one project's draft never stands
+    // in for (and is never saved over) another's.
+    const previousProject = prevDraftProjectRef.current;
+    const draftRoot = composerDraftProjectRoot ?? null;
+    prevDraftProjectRef.current = { root: draftRoot, storageKeys: composerDraftStorageKeyValues };
+    let moving = popupDraftMoveRef?.current.carried ?? null;
+    if (moving && moving.root === draftRoot) moving = null;
+    const changedProject = popupDraftMoveRef != null
+      && previousProject != null
+      && previousProject.root !== draftRoot
+      && prevDraftKeyRef.current === companionStateKey;
+    if (changedProject) {
+      const memory = draftsPerSessionRef.current;
+      const draft = popupDraftMoveRef.current.picking ? latestComposerDraftSnapshotRef.current?.snapshot : null;
+      if (draft) moving = { draft, ...previousProject };
+      const left = memory.get(companionStateKey);
+      if (left) memory.set(`${previousProject.root}\u0000${companionStateKey}`, left);
+      const own = memory.get(`${draftRoot}\u0000${companionStateKey}`);
+      if (own) memory.set(companionStateKey, own);
+      else memory.delete(companionStateKey);
+    }
+    if (popupDraftMoveRef && (moving || changedProject)) popupDraftMoveRef.current = { picking: false, carried: null };
     prevDraftKeyRef.current = companionStateKey;
     // Text typed under the 350 ms write debounce is saved before the read, so
     // a re-run for this same scope (the view's data arriving while the user
@@ -14287,7 +14396,19 @@ export function AgentChatPane({
     const remembered = draftsPerSessionRef.current.get(companionStateKey);
     // A save the full storage refused leaves the saved copy older than what
     // this pane last held: the newer draft in memory wins over it.
-    const saved = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
+    const own = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
+    // What the project holds, when only this pane's memory has it.
+    const ownBase = own || !remembered ? null : storedDraft ?? normalizeStoredComposerDraft({ text: "" }, initialNativeControls);
+    const moved = moving
+      ? draftMovedToProject(moving.draft, ownBase ? { ...emptiedDraft(ownBase), ...remembered } as ComposerDraftStorageSnapshot : own)
+      : null;
+    // The last project lets go of it only once it is saved here.
+    if (moved && moving && writeComposerDraftSnapshot(composerDraftStorageKeyValue, moved)) {
+      const emptied = emptiedDraft(moving.draft);
+      for (const storageKey of moving.storageKeys) writeComposerDraftSnapshot(storageKey, emptied);
+      draftsPerSessionRef.current.set(`${moving.root}\u0000${companionStateKey}`, composerDraftMemoryFromSnapshot(emptied));
+    }
+    const saved = moved ?? own;
     composerDraftHydratingRef.current = true;
     composerDraftHydratingTextRef.current = saved?.text ?? null;
     if (saved) {
@@ -14298,7 +14419,7 @@ export function AgentChatPane({
       setMentionLabels(orKeepEmptyRecord(saved.mentionLabels));
       setDraft(saved.text);
       updateSubmittedDraftTextEdit(saved.submittedDraftTextEdit);
-      draftAttachmentOwnerBindingRef.current = saved.attachmentOwnerBinding;
+      draftAttachmentOwnerBindingRef.current = draftHasFiles(saved) ? saved.attachmentOwnerBinding : null;
       setAttachmentsWithIds(saved.attachments, saved.attachmentDraftIds);
       restoredComposerRef.current = saved.restoredFor
         ? {
@@ -14377,10 +14498,18 @@ export function AgentChatPane({
     initialNativeControls,
     keepsOwnLaunchMemory,
     lastLaunchConfigStorageKey,
+    popupDraftMoveRef,
     selectedSessionId,
     setAttachmentsWithIds,
     updateSubmittedDraftTextEdit,
   ]);
+  // A picked project whose lanes are not read yet closes this box first.
+  useEffect(() => () => {
+    const draft = latestComposerDraftSnapshotRef.current?.snapshot;
+    const project = prevDraftProjectRef.current;
+    if (!popupDraftMoveRef?.current.picking || !draft || !project) return;
+    popupDraftMoveRef.current = { picking: false, carried: { draft, ...project } };
+  }, [popupDraftMoveRef]);
 
   // A send that showed in its chat after its call was lost is delivered,
   // whichever pane saw it. What it put back must not stay in this chat's

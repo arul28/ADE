@@ -45,7 +45,7 @@ export const QUICK_PROMPT_CHECK_MS = 15_000;
  * the rest is see-through and lets clicks through, and is there so the box's
  * menus open fully inside the window.
  */
-export const QUICK_PROMPT_POPUP_SIZE = { width: 720, height: 740 } as const;
+export const QUICK_PROMPT_POPUP_SIZE = { width: 720, height: 790 } as const;
 
 /** What this computer keeps (main's global state file). */
 export type QuickPromptSettings = {
@@ -214,6 +214,24 @@ export type QuickPromptOpenInMain =
   | { kind: "target"; target: AppNavigationTarget; projectKey: string | null }
   | { kind: "deeplink"; url: string; projectKey: string | null };
 
+/**
+ * What a project window gets: the open, and the project it belongs to when
+ * that window shows another one. The window opens that project first, so a
+ * chat started in a project picked in the pop-up opens there.
+ */
+export type QuickPromptOpenInWindow = QuickPromptOpenInMain & { project: OpenProjectBinding | null };
+
+/** A project picked in the pop-up's project menu: a folder here, a copy on another machine, or the DAEX Cloud tab. */
+export type QuickPromptProjectPick =
+  | { kind: "local"; rootPath: string }
+  | { kind: "remote"; targetId: string; projectId: string }
+  | { kind: "cloud"; binding: OpenProjectBinding };
+
+/** The screen the pop-up is on, as a picture for the box; `permission`: the Mac does not let this app record the screen. */
+export type QuickPromptScreenshot =
+  | { ok: true; png: Uint8Array; filename: string }
+  | { ok: false; reason: "permission" | "failed" };
+
 /** The longest route the pop-up may ask a project window to open. */
 export const QUICK_PROMPT_MAX_ROUTE_CHARS = 2_000;
 
@@ -264,7 +282,7 @@ export function readQuickPromptOpenInMain(value: unknown): QuickPromptOpenInMain
 
 /** Every sentence the quick prompt shows, in the pop-up, Settings and the banner. */
 export const QUICK_PROMPT_COPY = {
-  noProject: `Open a project in ${BRAND.NAME} first.`,
+  noProject: `Pick a project above, or open one in ${BRAND.NAME}.`,
   noProjectTitle: "No project open",
   openDaex: `Open ${BRAND.NAME}`,
   started: "Started",
@@ -280,6 +298,21 @@ export const QUICK_PROMPT_COPY = {
   startedInLanes: (laneNames: readonly string[]) => `In ${laneNames.join(", ")}`,
   startedInProject: (laneName: string, projectName: string | null) =>
     projectName ? `In ${laneName} in ${projectName}` : `In ${laneName} in the project it was sent from`,
+  projectLabel: "Project",
+  projectHint: "New chats start in this project.",
+  projectNone: "Pick a project",
+  projectsLoading: "Loading your projects…",
+  projectsEmpty: "No other projects",
+  projectsFailed: "Couldn't load all your projects",
+  projectsTitle: "Projects",
+  projectOpening: (name: string) => `Opening ${name}…`,
+  projectOpenFailed: (name: string) => `Couldn't open ${name}`,
+  screenshot: "Add a screenshot",
+  screenshotHint: "Takes a picture of this screen, without this box, and attaches it.",
+  screenshotFailed: "The screenshot didn't work. Try again.",
+  screenshotPermission: `${BRAND.NAME} can't see your screen yet`,
+  screenshotPermissionHint: `Turn on ${BRAND.NAME} under Screen & System Audio Recording, then restart ${BRAND.NAME}.`,
+  screenshotOpenSettings: "Open System Settings",
   openFailed: `${BRAND.NAME} couldn't open it. Try again, or find it in the Work tab.`,
   starting: "Starting",
   startingIn: "Starting…",

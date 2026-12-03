@@ -27,7 +27,10 @@ reason and no switch: the pop-up has not been built or checked on Linux
 and a browser tab has no desktop process. There is no CLI or iPhone
 equivalent.
 
-## What ships in the first version
+A bar over the box holds the **project** new chats start in (and a menu to
+change it) and a **screenshot** button.
+
+## What it does and does not do
 
 - New chats only. There is no chat/terminal switch and no Shell button: the
   pop-up never starts a terminal or a CLI.
@@ -86,6 +89,34 @@ meanwhile.
 
 On macOS with every window closed (DAEX keeps running), a press opens a
 project window, as the Dock icon does, instead of a pop-up with no project.
+
+### The bar
+
+`QuickPromptBar.tsx`.
+
+**The project.** The menu (`QuickPromptProjectMenu.tsx`) lists the projects as
+Home does (`useHomeAccountProjects`), read only while it is open. A pick calls
+main's own "open project" calls for this computer, another machine or DAEX
+Cloud. Main sees that the caller is the pop-up and binds only the pop-up's
+session (`bindQuickPromptPopup` in `main.ts`): no DAEX window changes. The
+controller keeps the pick for the next presses (`picked`, `pressTarget`) while
+the DAEX window still shows the project it was picked over, until the pop-up is
+destroyed (10 minutes hidden). A project that opens after a later press showed
+the pop-up again is dropped (`popupMayPick`). What is typed in the box goes along to the picked project
+(`draftMovedToProject`), under any draft that project already holds and never
+in its place; a press on another project shows that project's own draft. A
+"Run on" pick belongs to the project it was made in, and a box moved
+to another project takes that project's lane (`useDraftMachineRouting`).
+
+An **Open** carries the pop-up's project (`QuickPromptOpenInWindow.project`).
+When no window shows it, the window that gets the open goes to that project
+first, then opens the chat or route (`QuickPromptOpenListener.showProject`).
+
+**Screenshot.** Main takes a picture of the display the pop-up is on
+(`quickPromptScreenshot.ts`, at most 2560 px on the long side) and the page
+attaches it to the box (`attachFiles`). The page draws nothing for that
+moment, so the pop-up is not in the picture. On a Mac without the Screen
+Recording permission a notice links to System Settings.
 
 ### Send, Started, Open
 
@@ -212,7 +243,7 @@ ends.
   on top. Windows lets the app that received a registered hotkey take the
   foreground.
 
-It is frameless and see-through, 720 × 740 CSS px times the page zoom, on the
+It is frameless and see-through, 720 × 790 CSS px times the page zoom, on the
 display under the pointer, centred, its top a sixth of the way down, placed
 while hidden. The box draws at the top. The composer's own menus (More
 controls, Send and Stop options, scheduling) open above their trigger and
@@ -358,13 +389,15 @@ quick prompt rows of [the macOS baseline](../../perf/macos-baseline.md).
 - `apps/desktop/src/main/services/quickPrompt/`: `registerQuickPrompt.ts`
   (wiring, IPC, where an open goes), `quickPromptHotkey.ts`,
   `quickPromptWindowController.ts` (life, pure), `quickPromptWindow.ts` (the
-  Electron window, and the windows a hidden DAEX keeps off screen).
+  Electron window, and the windows a hidden DAEX keeps off screen),
+  `quickPromptScreenshot.ts`.
 - `apps/desktop/src/main/main.ts`: the pop-up's window session
   (`quickPromptPopupSessions`, `getWindowSession`, `getActiveContext`), the
   owner window and each window's project key.
 - `apps/desktop/src/main/projectWindows.ts`: which windows are project windows.
 - `apps/desktop/src/renderer/quickPrompt/`: the pop-up's boot and page
-  (`quickPromptPopupBoot.tsx`, `QuickPromptPopup.tsx`).
+  (`quickPromptPopupBoot.tsx`, `QuickPromptPopup.tsx`) and the bar
+  (`QuickPromptBar.tsx`, `QuickPromptProjectMenu.tsx`).
 - `apps/desktop/src/renderer/components/chat/AgentChatPane.tsx`:
   `QuickPromptDraftHost`, and the launch paths that hand a chat to it.
 - `apps/desktop/src/renderer/components/quickPrompt/`: the open listener, the
