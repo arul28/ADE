@@ -3443,7 +3443,9 @@ function renderEvent(
           className="group inline-flex min-w-0 max-w-[var(--chat-content-width,52rem)] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left font-sans text-[length:calc(var(--chat-font-size)*11/14)] text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80"
           title={`Open ${event.spawnKind === "peer" ? "chat" : "subagent"} "${event.childTitle}"`}
         >
-          <Robot size={12} weight="duotone" className="shrink-0 text-violet-300/80" aria-hidden />
+          {event.bot
+            ? <FoldedBotFace botId={event.bot.botId} savedLook={event.bot.look} />
+            : <Robot size={12} weight="duotone" className="shrink-0 text-violet-300/80" aria-hidden />}
           <span className="max-w-[16rem] shrink-0 truncate font-medium text-fg/80">{event.childTitle}</span>
           <span className={cn("inline-flex shrink-0 items-center gap-1", statusTone)}>
             <StatusIcon size={11} weight="fill" aria-hidden />

@@ -182,6 +182,13 @@ export type WorkToolPanelProps = {
   onResumeEndedSession: () => void;
   onToolChange: (tool: WorkSidebarTab | null) => void;
   onClose: () => void;
+  /**
+   * The desktop panes only, from a scout's Computer tab. `bot`: the screen is
+   * the scout's own (`laneId` is its id), not a lane's; `lane`: a CTO's lane screen.
+   * A scout's own screen says scout and offers no Start; either way
+   * `onDisplayChange` hears the display come or go. Absent everywhere else.
+   */
+  desktopOwner?: { kind: "lane" | "bot"; onDisplayChange?: (present: boolean) => void };
 };
 
 function useWorkToolMountScope(runtimePin: OpenProjectBinding | null): string {
@@ -959,6 +966,8 @@ function WorkDesktopTool({ tool, ...props }: WorkToolPanelProps & { tool: Deskto
           sessionId={panelSessionId}
           runtimePin={runtimePin}
           hostPlatform={toolContext.hostPlatform ?? null}
+          owner={props.desktopOwner?.kind}
+          onDisplayChange={props.desktopOwner?.onDisplayChange}
         />
       </NativePanelFrame>
     );

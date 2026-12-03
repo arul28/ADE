@@ -18,6 +18,8 @@ import {
 } from "./chatTranscriptRows";
 import { cn } from "../ui/cn";
 import { getToolMeta } from "./chatToolAppearance";
+import { ctoToolBaseName } from "./cto/ctoToolWords";
+import { isScoutTool, ScoutToolRowLead } from "../bots/ScoutToolFace";
 import { maskShellCommandArgs, replaceInternalToolNames } from "./toolPresentation";
 import { openLinkFromUi } from "../../lib/openExternal";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
@@ -543,6 +545,9 @@ function ToolCallRow({
   // An ADE computer-use command reads as its action ("Clicked “Run” in
   // Xcode"); opening the row still shows the raw command output.
   const computerUse = computerUseSummaryForEntry(entry);
+  // A scout tool draws the asked scout's face and plain words, never `ask_bot`.
+  const scoutTool = entry.entryKind === "tool" && entry.toolName ? ctoToolBaseName(entry.toolName, entry.mcp?.tool ?? null) : "";
+  const scoutLead = !computerUse && isScoutTool(scoutTool);
   const kindSlug = workLogEntryKindSlug(entry);
   const argText = computerUse
     ? computerUseActionText(computerUse)
@@ -576,14 +581,16 @@ function ToolCallRow({
         className="flex w-full min-w-0 max-w-full items-center gap-2.5 rounded-[6px] px-1.5 py-1 text-left transition-colors hover:bg-fg/[0.025]"
       >
         {workLogStatusGlyph(entry)}
-        {computerUse ? (
+        {scoutLead ? (
+          <ScoutToolRowLead baseName={scoutTool} args={readRecord(entry.args) ?? {}} />
+        ) : computerUse ? (
           <ComputerUseInlineIcon summary={computerUse} />
         ) : (
           <span className={cn("shrink-0 font-mono text-[length:calc(var(--chat-font-size)*11/14)] font-medium tracking-tight", kindTone)}>
             {kindSlug}
           </span>
         )}
-        {argText ? (
+        {argText && !scoutLead ? (
           <span className="min-w-0 truncate font-sans text-[length:calc(var(--chat-font-size)*13/14)] leading-[1.55] text-fg/88">{argText}</span>
         ) : null}
         {failureText && !open ? (

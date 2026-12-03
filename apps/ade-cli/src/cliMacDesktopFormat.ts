@@ -11,6 +11,7 @@
  */
 import { formatProofDuration, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
+import { isBotId } from "../../desktop/src/shared/types/bots";
 import {
   LANE_SCREEN_LINUX_UNSUPPORTED_MESSAGE,
   LINUX_DESKTOP_ENCODER_REQUIREMENT,
@@ -113,7 +114,7 @@ const MAC_DESKTOP_ERROR_HINTS: ReadonlyArray<readonly [code: string, hint: strin
     MAC_DESKTOP_DISPLAY_UNAVAILABLE_CODE,
     "No lane screen could be created. `daex screen status --text` reports the mode it fell back to.",
   ],
-  [MAC_DESKTOP_NO_DISPLAY_CODE, "This lane has no screen yet — run: daex screen start --text"],
+  [MAC_DESKTOP_NO_DISPLAY_CODE, "There is no screen yet. Start it first (daex screen start --text), then open, observe or act on it."],
   [
     // The display exists; there is nothing on it to act on. `start` would not help.
     MAC_DESKTOP_NO_WINDOW_CODE,
@@ -306,7 +307,7 @@ function macDesktopObservationSections(
   const sizeLabel = options.windowCapture === true ? "capture" : "display";
   const header = renderKeyValues(screenTitle(observation, "observation"), [
     ["observation", observation.id],
-    ["lane", observation.laneId],
+    [screenOwnerNoun(observation.laneId), observation.laneId],
     ["seat", asString(observation.seatMode)],
     ["captured", observation.capturedAt],
     ["image", observation.screenshotPath],
@@ -375,6 +376,15 @@ function macDesktopIsOffscreenRegion(
 }
 
 /**
+ * What owns a screen, in the owner rows: a scout's own screen is keyed by the
+ * scout's id where a lane's is keyed by the lane's (`daex screen` in a scout's
+ * chat), so the row says which.
+ */
+function screenOwnerNoun(ownerId: unknown): "scout" | "lane" {
+  return isBotId(typeof ownerId === "string" ? ownerId.trim() : ownerId) ? "scout" : "lane";
+}
+
+/**
  * `7`, or `—` when there is no CoreGraphics display behind the lane.
  *
  * The service answers `displayId: null` in `offscreen-region` mode. The `0`
@@ -433,7 +443,7 @@ export function formatMacDesktopStatus(value: unknown): string {
   // private seat shows the user's wallpaper and taskbar and is still not
   // their screen, so it is stated, not left to be inferred from a picture.
   const seatRows: Array<[string, unknown]> = [
-    ["seat", display ? seat.seatDescription ?? seat.seat : "none (no screen for this lane yet)"],
+    ["seat", display ? seat.seatDescription ?? seat.seat : "none (no screen yet; start it with daex screen start --text)"],
     ["real input", seat.realInputSentence ?? null],
   ];
   const macRows: Array<[string, unknown]> = [
@@ -560,7 +570,7 @@ export function formatMacDesktopOpen(value: unknown): string {
   const result = isRecord(value) ? value : {};
   const windows = firstArray(result, ["windows"]);
   const header = renderKeyValues(screenTitle(result, "open"), [
-    ["lane", result.laneId],
+    [screenOwnerNoun(result.laneId), result.laneId],
     ["app", result.appName],
     ["pid", result.pid],
     ["resolved", result.resolvedPath],
@@ -597,7 +607,7 @@ export function formatMacDesktopOpen(value: unknown): string {
 export function formatMacDesktopScreenshot(value: unknown): string {
   const result = isRecord(value) ? value : {};
   return renderKeyValues(screenTitle(result, "screenshot"), [
-    ["lane", result.laneId],
+    [screenOwnerNoun(result.laneId), result.laneId],
     ["file", result.filePath],
     ["size", result.width && result.height ? `${result.width}x${result.height}` : null],
     ["captured", result.capturedAt],
@@ -641,7 +651,7 @@ export function formatMacDesktopWindowAction(value: unknown): string {
   const action = asString(result.action) ?? "window";
   const lines = [
     renderKeyValues(screenTitle(result, action), [
-      ["lane", result.laneId],
+      [screenOwnerNoun(result.laneId), result.laneId],
       ["window", result.windowId],
       ["closed", action === "close" ? result.closed : null],
       ["note", action === "close" && result.closed === false
@@ -812,7 +822,7 @@ export function formatMacDesktopRecording(value: unknown): string {
   const idleCut = proofIdleCutLabel(finite(status.idleCutMs));
   const maxDurationMs = finite(status.maxDurationMs);
   return renderKeyValues(screenTitle(record, "recording"), [
-    ["lane", status.laneId],
+    [screenOwnerNoun(status.laneId), status.laneId],
     ["running", status.running],
     ["started", status.startedAt],
     ["file", status.filePath],

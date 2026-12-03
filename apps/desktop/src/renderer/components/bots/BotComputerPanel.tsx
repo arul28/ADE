@@ -149,6 +149,7 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
             home={home}
             sessionId={view?.sessionId ?? null}
             remoteWork={remoteWork}
+            onDisplayChange={() => setAttempt((value) => value + 1)}
           />
         ) : null}
         {uses.length > 0 ? (
@@ -218,12 +219,15 @@ function BotScreenSection({
   home,
   sessionId,
   remoteWork,
+  onDisplayChange,
 }: {
   screen: BotComputerScreen;
   pin: OpenProjectBinding | null;
   home: BotHomeView;
   sessionId: string | null;
   remoteWork: AgentChatRemoteWorkUse[];
+  /** The live pane saw the display come or go (a Stop there): the windows above are read again. */
+  onDisplayChange: () => void;
 }) {
   const [watching, setWatching] = useState(false);
   const windows = screen.windows;
@@ -267,7 +271,12 @@ function BotScreenSection({
           {/* The web client watches a scout's own screen through its home's `bots.screen*` (BotScreenWebView). */}
           {isWebClientMode() && screen.ownerKind === "bot"
             ? <BotScreenWebView botId={screen.ownerId} pin={pin!} />
-            : <Panel {...viewerProps({ laneId: screen.ownerId, runtimePin: pin, sessionId, remoteWork, deviceMachines: {} })} />}
+            : (
+              <Panel
+                {...viewerProps({ laneId: screen.ownerId, runtimePin: pin, sessionId, remoteWork, deviceMachines: {} })}
+                desktopOwner={{ kind: screen.ownerKind, onDisplayChange }}
+              />
+            )}
         </div>
       ) : null}
     </section>

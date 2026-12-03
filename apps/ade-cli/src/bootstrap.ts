@@ -471,7 +471,7 @@ import type { BotHostPort } from "../../desktop/src/main/services/chat/botHostPo
 import type { BotId } from "../../desktop/src/shared/types/bots";
 import { ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
 import { projectCtoBotId, runProjectSkillMigration, writeProjectCtoRows } from "./services/bots/botMigration";
-import { readOrCreateLocalDeviceId } from "./services/sync/deviceRegistryService";
+import { readOrCreateLocalDeviceId, thisMachineDisplayName } from "./services/sync/deviceRegistryService";
 import {
   noteChatDeletedForMcp,
   noteChatEventForMcp,
@@ -3143,7 +3143,7 @@ export async function createAdeRuntime(args: {
           logger,
           noDesktopNextStep: (url) => (macDesktopService?.supportsLaneDisplaySync()
             ? scoutSeats
-              ? `No ${BRAND.NAME} Desktop is attached to this computer. Open the page on your own screen instead: daex screen open ${url} --text (then daex screen observe --text).`
+              ? `No ${BRAND.NAME} Desktop is attached to this computer. Open the page on your own screen instead: daex screen start --text, then daex screen open ${url} --text (then daex screen observe --text).`
               : `Or open the page on this lane's own screen: daex screen open ${url} --text (then daex screen observe --text).`
             : null),
           machineName: resolveBrowserMachineName,
@@ -4113,6 +4113,9 @@ export async function createAdeRuntime(args: {
               const identity = ctoStateService.getIdentity();
               return { name: identity.name, avatar: identity.avatar ?? null, personality: identity.personality ?? null };
             },
+            // A CTO this open makes gets this computer as its home; a DAEX
+            // Cloud computer exists for its one lane and claims none.
+            thisMachine: isAdeCloudComputer() ? null : { deviceId: link.localDeviceId(), name: thisMachineDisplayName, hostname: os.hostname() },
             logger,
           });
           if (rows.outcome === "deleted") return;
