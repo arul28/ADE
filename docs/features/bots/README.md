@@ -37,6 +37,8 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
 | `apps/account-directory/src/cloud/botComputers.ts`, `botComputerRelease.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches; only that launch names a computer's scout, a client's `ade_bot_id` metadata is dropped); freeing a deleted scout's computer; the account copy and shelf reads that wake nothing. |
 | `apps/desktop/src/renderer/components/bots/` | The Scouts tab, the scout page, its side panel and settings, the new-scout sheet, the avatar (`avatar/`). |
+| `apps/desktop/src/renderer/components/bots/BotChildChatPage.tsx`, `botChildChats.ts`, `botsTabMemory.ts` | A chat a CTO scout started, read in the Scouts tab through the CTO's project copy, with its header; the Activity list's summaries it draws from; where the tab was, for a return. |
+| `apps/desktop/src/renderer/components/chat/chatPrProjectOpen.ts` | Links in a scout's transcript: a PR opens its project's PRs tab (else GitHub); on the Scouts tab other pages open in the system browser. |
 | `apps/desktop/src/renderer/webclient/adapter/bots.ts` | `window.ade.bots` on the hosted web client. |
 | `apps/ios/ADE/Views/Bots/`, `apps/ios/ADE/Services/SyncService+Bots.swift` | The iPhone's Scouts tab and scout screens. |
 
@@ -180,6 +182,37 @@ page has a DAEX Scouts button after "Chat without a project". Both open
 person's own scouts as 16 px stills, the one that needs them (or the newest)
 in front (`BotsCluster`, keyed by `useBotFrontFacesKey`, so a scout's
 activity never redraws it); a fixed fox, owl and bear before they have one.
+
+The tab remembers where it was. Going back to a plain `/bots` from another tab
+(the top tab, the sidebar item, closing a New Tab) opens the scout or chat that
+was open (`botsTabMemory.ts`), and the chat's own scroll memory puts it where
+it was: at the bottom when it was at the bottom. A link to a scout or chat wins,
+a scout deleted meanwhile shows the plain Scouts page, and a sign-out or a change
+of account forgets it (memory only, `registerAccountOwnedCache`). The iPhone's
+Scouts tab keeps its own navigation stack across tab switches.
+
+A chat a CTO scout started (Activity, Now) opens inside the Scouts tab at
+`/bots/<id>/chat/<session>` (`BotChildChatPage`). It reads through the CTO's
+project copy on its home (`useBotHomeProjectPin`, the runtime the scout runs
+in), not the project-less chats page, which cannot see a project's chats: that
+page showed "New chat" and a blank pane for up to a minute while it retried
+"not found". The title and first draw come from the summary the Activity list
+already read (`botChildChats.ts`, memory only, the account's). Its header is
+the scout page's own (`.ade-cto-header`, same height and wash): a pill
+centred on the column reads "<title> in <project>", with Back to the scout
+(same scroll, through the tab's memory) at the left and Open in Work at the
+right, which brings that same project copy (local or on another machine) to
+the front and opens the chat in its Work tab. Other scouts' chats use the old
+page. A CTO's chat always stays on this page, since the old page cannot read
+a project's chat: a copy slower than 5 s shows "Still looking", and a resting
+DAEX Cloud home's chat opens once the home is live again (reading never wakes
+the computer). A bare `#123` in the transcript is asked of GitHub first, so an
+issue opens as an issue. The iPhone lists
+these chats in Now without opening them.
+
+In a narrow window (under 768 px) the rail overlays the pane. Opening a scout
+or one of its chats puts the rail away, and a button in the page's top-left
+corner brings it back (`PersonalChatsPage`, `.ade-bots-content-list-btn`).
 
 The new-scout sheet, with DAEX Cloud picked, says how many of the plan's cloud
 computers are in use (`cloudAccountComputers` on the account as already

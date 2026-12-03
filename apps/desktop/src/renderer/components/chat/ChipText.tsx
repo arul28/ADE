@@ -54,6 +54,7 @@ import { useMentionChipResolution } from "./mentionChipLabels";
 import { getFileIcon } from "../files/filePresentation";
 import { buildChipMenuEntries } from "./chipMenu";
 import { chipMenuExtras, isChipActionable, openChipTarget, type ChipActionContext } from "./chipActions";
+import { useScoutTranscriptLinks } from "./chatPrProjectOpen";
 import { useChatMachineWake } from "./useChatMachineWake";
 import { useMachineFacts } from "./useMachineFacts";
 import { isComputerSettingsEntry, settingsEntryById, settingsEntryLabelPath, settingUnavailableReason } from "../settings/settingsManifest";
@@ -286,6 +287,7 @@ export function TranscriptChip({ chip }: { chip: Chip }) {
 
   const scoped = useChipScopeSources();
   const chatScope = useChatRuntimeScope();
+  const { scout: prOpensInProject, onScoutsTab } = useScoutTranscriptLinks();
   const openWorkspacePath = useChatWorkspacePathOpener();
   const facts = useChipFacts(chip, scoped);
   // `@pr:` / `@mac:` chips carry only an id; resolve "#1319 title" / the
@@ -315,6 +317,8 @@ export function TranscriptChip({ chip }: { chip: Chip }) {
     machineFacts: machineFacts ?? null,
     machineResting: chatMachine.resting,
     openMenu: () => openMenuRef.current(),
+    prOpensInProject,
+    onScoutsTab,
   };
   const actionable = isChipActionable(chip, actionContext);
   const open = () => openChipTarget(chip, actionContext);

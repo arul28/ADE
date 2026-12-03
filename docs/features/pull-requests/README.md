@@ -343,9 +343,17 @@ with full merge controls, a "From chat … · lane" line and **Go to chat** (or
   says "Looking for pull request #123…" while nothing can be placed, never a
   bare "Select a pull request".
 - Only the chat whose PR tool the active Work page serves can host a visiting
-  PR (`registerVisitingPrHost` in `TerminalsPage`). A chat on another page (the
-  CTO, Browser, personal chats, a side chat) keeps the old route: the lane's most
+  PR (`registerVisitingPrHost` in `TerminalsPage`). A chat on another page
+  (Browser, personal chats, a side chat) keeps the old route: the lane's most
   recent chat with the PR.
+- A scout's chat (the Scouts tab, or the project's scout page) has no PR tool
+  beside it, and the Scouts tab is not a project tab. There a PR chip or a
+  GitHub PR link opens the PR's project on its PRs tab with that PR selected
+  (`chatPrProjectOpen.ts`): the tab in front, another open tab, else a copy on
+  this computer or another of the account's machines (`project.findForRepo`),
+  joining a renamed repository's addresses through the account's project list.
+  With no copy anywhere it opens on GitHub. On the Scouts tab any other web link
+  opens in the system browser, since no browser pane is on screen there.
 - PR pills on Work session cards and lane dividers still switch to that session.
   Links in CLI terminals are unchanged.
 

@@ -11,6 +11,7 @@ import {
   PencilSimple,
   PushPin,
   PushPinSlash,
+  SidebarSimple,
   SpinnerGap,
   Stop,
   TerminalWindow,
@@ -201,6 +202,14 @@ export function PersonalChatsPage({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [toolPanel, setToolPanel] = useState<ToolPanel>(null);
   const [mobileListOpen, setMobileListOpen] = useState(true);
+  // A narrow window overlays the rail on the pane. With a scout or a scout's
+  // chat in `content`, every move inside the tab (picking a scout, opening its
+  // chat, Back) shows what was picked: the rail steps aside, and the button in
+  // the content's corner brings it back.
+  const hasContent = content != null;
+  useEffect(() => {
+    if (hasContent) setMobileListOpen(false);
+  }, [hasContent, location.key]);
   // The pane owns the draft; chips and the browser panel write to it through
   // the pane's composer handle.
   const composerRef = useRef<AgentChatPaneComposerHandle | null>(null);
@@ -273,7 +282,10 @@ export function PersonalChatsPage({
 
   // A link opens beside the chat when the Browser panel is already showing
   // there. Otherwise, with the Browser tab open, it opens in that tab: the
-  // same personal tabs, full size. With neither, the panel opens here.
+  // same personal tabs, full size. With neither, the panel opens here. A
+  // scout's page in `content` has no panel to show, so the Browser tab.
+  const hasContentRef = useRef(content != null);
+  hasContentRef.current = content != null;
   const toolPanelRef = useRef(toolPanel);
   toolPanelRef.current = toolPanel;
   const browserTabOpenRef = useRef(browserTabOpen);
@@ -283,8 +295,17 @@ export function PersonalChatsPage({
       const event = rawEvent as CustomEvent<OpenBuiltInBrowserDetail>;
       if (!event.detail?.url || isWebClientMode()) return;
       event.preventDefault();
-      if (toolPanelRef.current !== "browser" && browserTabOpenRef.current) {
-        openUrlInBrowserTab(event.detail.url, navigate, () => setError(`${BRAND.NAME} Browser couldn't open that link. Try again.`));
+      if (hasContentRef.current || (toolPanelRef.current !== "browser" && browserTabOpenRef.current)) {
+        // The page moves to the Browser tab, so a failure is a toast: this
+        // page's banner is not on screen there.
+        openUrlInBrowserTab(
+          event.detail.url,
+          navigate,
+          () => showToast({ tone: "error", title: `${BRAND.NAME} Browser couldn't open that link. Try again.` }),
+          // A chat on another machine: its `localhost` is that machine's,
+          // reached from this desktop's browser.
+          event.detail.runtimePin ?? null,
+        );
         return;
       }
       setToolPanel("browser");
@@ -945,7 +966,18 @@ export function PersonalChatsPage({
       />
 
       {content ? (
-        <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col" data-testid="bots-content">{content}</main>
+        <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col" data-testid="bots-content">
+          <button
+            type="button"
+            className="ade-bots-content-list-btn hidden max-md:flex"
+            onClick={() => setMobileListOpen(true)}
+            aria-label={`Show ${BRAND.BOTS_TAB_LABEL.toLowerCase()} and chats`}
+            title={`Show ${BRAND.BOTS_TAB_LABEL.toLowerCase()} and chats`}
+          >
+            <SidebarSimple size={15} />
+          </button>
+          {content}
+        </main>
       ) : (
       <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-fg/[0.055] px-3">

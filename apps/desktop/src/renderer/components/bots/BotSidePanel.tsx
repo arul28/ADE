@@ -21,6 +21,8 @@ import { useCtoHomeBridge } from "../cto/ctoHomeBridge";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { botActivityLine } from "../../state/botsStore";
 import { listBotChildren } from "./botAgentChatApi";
+import { rememberBotChildren } from "./botChildChats";
+import { botChatFallbackPath, botChatPath } from "./BotsPage";
 import type { BotHomeView } from "./botHome";
 import { BotAppsPanel } from "./BotAppsPanel";
 import { BotComputerPanel } from "./BotComputerPanel";
@@ -304,8 +306,17 @@ function BotActivityTab({
   const shown = openChildren.slice(0, NOW_CHILD_CAP);
   const machineId = home.target?.machineId ?? null;
   const openChild = (child: AgentChatSessionSummary) => {
+    // A project's CTO: its chats live in its project runtime, which the
+    // scout's own page reads through the project's copy on its home (with a
+    // bar back here; a resting home's chat opens there once it is back).
+    // Another scout's: the project-less chats page, as before.
+    if (bot.kind === "cto") {
+      rememberBotChildren(bot.id, children);
+      navigate(botChatPath(bot.id, child.sessionId));
+      return;
+    }
     if (!machineId) return;
-    navigate(`/bots/chat/${encodeURIComponent(machineId)}/${encodeURIComponent(child.sessionId)}`);
+    navigate(botChatFallbackPath(machineId, child.sessionId));
   };
   const working = turnActive || (home.resting && bot.status?.working === true);
 
