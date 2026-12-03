@@ -31,10 +31,11 @@ import {
   UserCircle,
 } from "@phosphor-icons/react";
 import { RemoteSettingsBanner } from "../settings/RemoteContextBadge";
-import { ADE_CLOUD_PLACE_ID, ProvidersPlaceProvider, SettingsMachineScopeProvider } from "../settings/SettingsMachineScope";
+import { ADE_CLOUD_PLACE_ID, ProvidersPlaceProvider, SettingsMachineScopeProvider, type ProvidersPlace } from "../settings/SettingsMachineScope";
 import { SettingsSearchAnchorsContext } from "../settings/settingsSearchContext";
 import { useSettingsMachinePage } from "../settings/SettingsMachinesNav";
-import { SettingsMachinesContext, settingsMachineNames, type SettingsMachinesValue } from "../settings/machines/settingsMachinesContext";
+import { SettingsMachinesContext, settingsMachineNames, type ProviderPageLink, type SettingsMachinesValue } from "../settings/machines/settingsMachinesContext";
+import { providerDescriptor } from "../settings/providers/descriptors";
 import { MachinePicker, reachableMachines } from "../settings/ProvidersMachinePicker";
 import { useProjectMachines, type ProjectMachine } from "../../state/projectMachines";
 import { Banner } from "../ui/notice";
@@ -77,6 +78,7 @@ import {
   decodeSettingsHash,
   integrationPageForAnchor,
   openIntegrationFromUrl,
+  providerIdFromHash,
   settingsTabPickerKind,
 } from "../settings/settingsTabContent";
 import { isIntegrationId } from "../settings/integrations/integrationBrand";
@@ -266,6 +268,9 @@ const FLASH_STYLES = (
 );
 
 
+/** The params of one provider's page (`ProviderPageLink`, and the Custom providers link). */
+const PROVIDER_PAGE_PARAMS = ["provider", "harnesses", "from", "add"] as const;
+
 export function SettingsPage({
   active = true,
   standalone = false,
@@ -283,7 +288,7 @@ export function SettingsPage({
   const machineParam = searchParams.get("machine");
   const machinesEnabled = !isWebClientMode();
   // Machine-level settings are for the person's own computers; ADE Cloud has its own place.
-  const { machines, thisMachineDeviceName } = useProjectMachines(active && machinesEnabled, { ownOnly: true });
+  const { machines, thisMachineDeviceName, settled: machinesSettled } = useProjectMachines(active && machinesEnabled, { ownOnly: true });
   // With no `?machine=`, a link to a setting about the tab's own machine
   // (GitHub, Linear, link opening) lands on that machine; anything else lands
   // on This computer. For a tab open on this computer the two agree.
@@ -379,7 +384,7 @@ export function SettingsPage({
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const openProvider = searchParams.get("provider")?.trim() || null;
+  const openProvider = searchParams.get("provider")?.trim() || providerIdFromHash(location.hash);
 
   // Follow ?tab= when it changes underneath us (deeplinks, palette, tours).
   useEffect(() => {
@@ -453,10 +458,15 @@ export function SettingsPage({
   // `machineId`: a machine for Providers or Machines; null clears it (the
   // sidebar opens Providers on This computer and Machines on its list);
   // undefined keeps whatever the URL has.
-  const navigateToTab = useCallback((next: SettingsTabId, hash?: string, machineId?: string | null) => {
+  const navigateToTab = useCallback((next: SettingsTabId, hash?: string, machineId?: string | null, page?: ProviderPageLink) => {
     setSection(next);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set("tab", next);
+    // A provider's page belongs to the link that opened it.
+    for (const name of PROVIDER_PAGE_PARAMS) nextParams.delete(name);
+    if (page?.provider) nextParams.set("provider", page.provider);
+    if (page?.from) nextParams.set("from", page.from);
+    if (page?.addAccount) nextParams.set("add", "1");
     // One integration's page belongs to the Integrations tab only.
     if (next !== "integrations") {
       nextParams.delete("integration");
@@ -468,11 +478,11 @@ export function SettingsPage({
     const targetMachine = isMachineSelectableSettingsTab(next)
       ? (machineId === undefined ? nextParams.get("machine") : machineId)
       : null;
-    // On Machines, This computer's own page needs its id; elsewhere it is the
-    // default and stays out of the URL.
+    // On Machines and Providers, This computer's own page needs its id;
+    // elsewhere it is the default and stays out of the URL.
     // ADE Cloud is a place of Providers only, not a machine of any other page.
     if (targetMachine === ADE_CLOUD_PLACE_ID && next !== "agents") nextParams.delete("machine");
-    else if (targetMachine && (next === "machines" || targetMachine !== THIS_MACHINE_ID)) nextParams.set("machine", targetMachine);
+    else if (targetMachine && (next === "machines" || next === "agents" || targetMachine !== THIS_MACHINE_ID)) nextParams.set("machine", targetMachine);
     else nextParams.delete("machine");
     navigate(
       { pathname: location.pathname, search: `?${nextParams.toString()}`, hash: hash ? `#${hash}` : "" },
@@ -618,6 +628,20 @@ export function SettingsPage({
     // integration, opened by its param or a deeplink) is a new set of matches.
   }, [trimmedQuery, matchesThisTab, section, location.search, location.hash]);
 
+  // Providers with no machine is about every computer; `?machine=` is one
+  // computer's own tools, and `?machine=ade-cloud` is ADE Cloud's. A machine
+  // this window doesn't know is never shown as another one.
+  const adeCloudPlace = section === "agents" && machinesEnabled && cloudEnabled && machineParam === ADE_CLOUD_PLACE_ID;
+  const machineNamed = machineParam != null && machines.some((machine) => machine.machineId === machineParam);
+  const providersPlace: ProvidersPlace = section !== "agents" || !machinesEnabled
+    ? "only"
+    : adeCloudPlace
+      ? "ade-cloud"
+      : machines.length < 2 ? "only" : machineNamed ? "computer" : "everywhere";
+  // The machines are still being read: the page waits for the one it names.
+  const machinePending = section === "agents" && machinesEnabled && !machinesSettled
+    && machineParam != null && machineParam !== ADE_CLOUD_PLACE_ID && !machineNamed;
+
   const projectDisplayName = useAppStore((state) => state.project?.displayName);
   const hasOpenProject = Boolean(projectDisplayName);
   const repoGroupLabel = projectDisplayName ?? "This repository";
@@ -625,7 +649,8 @@ export function SettingsPage({
 
   const renderTabButton = (tab: SettingsTab) => {
     const Icon = TAB_ICONS[tab.id];
-    const isActive = section === tab.id;
+    // A computer's AI tools are part of that computer's page.
+    const isActive = (providersPlace === "computer" ? "machines" : section) === tab.id;
     const isHovered = hoveredId === tab.id;
     return (
       <button
@@ -709,32 +734,46 @@ export function SettingsPage({
   // shell header owns the back affordance so it sits on the title row rather
   // than floating below it.
   // One machine's page on Machines is a sub-view too: Back returns to the list.
-  const machineDetailOpen = section === "machines" && Boolean(machineParam);
-  const subViewOpen = Boolean(searchParams.get("provider")?.trim())
+  const machineDetailOpen = section === "machines" && machineNamed;
+  const subViewOpen = Boolean(openProvider)
     || searchParams.get("harnesses") === "1"
-    || machineDetailOpen;
+    || machineDetailOpen
+    || providersPlace === "computer"
+    || adeCloudPlace;
   const closeSubView = () => {
     const next = new URLSearchParams(searchParams);
-    next.delete("provider");
-    next.delete("harnesses");
+    for (const name of PROVIDER_PAGE_PARAMS) next.delete(name);
     if (section === "machines") next.delete("machine");
+    // One computer's AI tools go back to what opened them: that provider's
+    // page, the computer's list of tools, or the computer's page.
+    if (providersPlace === "computer") {
+      const from = searchParams.get("from");
+      if (openProvider && from === "provider") {
+        next.set("provider", openProvider);
+        next.delete("machine");
+      } else if (!openProvider || from !== "tools") {
+        next.set("tab", "machines");
+        setSection("machines");
+      }
+    } else if (adeCloudPlace && !openProvider) {
+      next.delete("machine");
+    }
     const search = next.toString();
     navigate({ pathname: location.pathname, search: search ? `?${search}` : "", hash: "" }, { replace: true });
   };
   // Providers and Android devices name their machine in the title.
   // Providers also offers ADE Cloud (`?machine=ade-cloud`), even beside one machine.
   const offersAdeCloud = section === "agents" && machinesEnabled && cloudEnabled;
-  const adeCloudPlace = offersAdeCloud && machineParam === ADE_CLOUD_PLACE_ID;
   // How the tab reaches a machine (`settingsTabPickerKind`).
   const titlePickerKind = settingsTabPickerKind(section);
-  const titlePicker = (section === "agents" || section === "android" || section === "apple") && machinesEnabled && !standalone
+  const titlePicker = (section === "agents" || section === "android" || section === "apple") && machinesEnabled && !standalone && providersPlace !== "computer"
     && (reachableMachines(machines, titlePickerKind).length > 1 || offersAdeCloud);
   // General and Machines list the machines this page already reads.
   const machinesValue = useMemo<SettingsMachinesValue>(() => ({
     machines,
     thisMachineName: thisMachineDeviceName,
     machineNames: settingsMachineNames(machines, thisMachineDeviceName),
-    openMachine: (machineId, tab = "machines") => navigateToTab(tab, undefined, machineId),
+    openMachine: (machineId, tab = "machines", page) => navigateToTab(tab, undefined, machineId, page),
     openTab: (tab, anchor) => {
       const resolved = resolveSettingsTab(tab);
       if (resolved) navigateToTab(resolved, anchor);
@@ -904,7 +943,14 @@ export function SettingsPage({
                   whiteSpace: "nowrap",
                 }}
               >
-                {titlePicker ? `${activeTab.label} on` : activeTab.label}
+                {providersPlace === "computer" && pageMachine
+                  ? (
+                    <>
+                      {(openProvider ? providerDescriptor(openProvider)?.label : null) ?? "AI tools"} on{" "}
+                      <span data-ph-mask="">{pageMachine.isThisMachine ? "this computer" : machinesValue.machineNames.get(pageMachine.machineId) ?? pageMachine.machineName}</span>
+                    </>
+                  )
+                  : titlePicker ? `${activeTab.label} on` : activeTab.label}
               </h1>
               {/* Providers names its machine in its title: one picker for the
                   machine the providers run on, never a copy per machine. */}
@@ -957,7 +1003,8 @@ export function SettingsPage({
             alsoHere={(matchesThisTab?.length ?? 0) > 0}
             onPick={(entry) => {
               setQuery("");
-              navigateToTab(entry.tab, entry.anchor);
+              // A provider found by search is every computer's, whichever machine's page is open.
+              navigateToTab(entry.tab, entry.anchor, entry.tab === "agents" ? null : undefined);
             }}
           />
         ) : null}
@@ -987,9 +1034,9 @@ export function SettingsPage({
             // Keyed by machine so nothing one machine loaded can linger into,
             // or be saved onto, the next machine's page.
             <SettingsMachineScopeProvider key={pageScope.machineId} scope={pageScope}>
-              <ProvidersPlaceProvider adeCloud={adeCloudPlace}>
+              <ProvidersPlaceProvider place={providersPlace}>
                 <SettingsSearchAnchorsContext.Provider value={searchAnchors}>
-                  <TabContent tab={section} machine={pageScope} standalone={standalone} />
+                  {machinePending ? null : <TabContent tab={section} machine={pageScope} standalone={standalone} />}
                 </SettingsSearchAnchorsContext.Provider>
               </ProvidersPlaceProvider>
             </SettingsMachineScopeProvider>

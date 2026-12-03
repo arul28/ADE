@@ -41,7 +41,8 @@ import { BRAND } from "../../../../shared/brand";
 export function MachinesPage({ machine }: { machine: SettingsMachinePage | null }) {
   const [searchParams] = useSearchParams();
   const detail = searchParams.get("machine");
-  return detail && machine ? <MachineDetail scope={machine} /> : <MachinesList />;
+  // A machine this window doesn't know opens the list, never another machine's page.
+  return machine && machine.machineId === detail ? <MachineDetail scope={machine} /> : <MachinesList />;
 }
 
 /**

@@ -12,6 +12,8 @@ import { SmartTooltip, type SmartTooltipContent } from "../../ui/SmartTooltip";
 import { cn } from "../../ui/cn";
 import { formatContextTokens, type ContextUsageViewModel } from "./contextUsageModel";
 import { fixedFrameOf, fixedRect, fixedViewport } from "../../../lib/webZoom";
+import { chatSettingsMachineId } from "../chatDeeplinks";
+import { useChatRuntimeScope } from "../ChatRuntimeScope";
 import { alignLoopsToBeat } from "../../../lib/workBeat";
 import { BRAND } from "../../../../shared/brand";
 
@@ -174,6 +176,7 @@ export function ContextUsageDial({
   onCompact?: () => void;
 }) {
   const inRouter = useInRouterContext();
+  const chatScope = useChatRuntimeScope();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ left: 0, bottom: 0 });
   const panelRef = useRef<HTMLDivElement>(null);
@@ -301,8 +304,8 @@ export function ContextUsageDial({
         {/* Only providers ADE can configure have a compaction setting to open. */}
         {providerSupportsManualCompact(usage.provider)
           ? inRouter
-            ? <Link to={settingsRouteFor(`agents.provider.${usage.provider}`)} onClick={() => setOpen(false)}>Provider compaction setting</Link>
-            : <a href={settingsRouteFor(`agents.provider.${usage.provider}`)} onClick={() => setOpen(false)}>Provider compaction setting</a>
+            ? <Link to={settingsRouteFor(`agents.provider.${usage.provider}`, chatSettingsMachineId(chatScope))} onClick={() => setOpen(false)}>Provider compaction setting</Link>
+            : <a href={settingsRouteFor(`agents.provider.${usage.provider}`, chatSettingsMachineId(chatScope))} onClick={() => setOpen(false)}>Provider compaction setting</a>
           : null}
       </div>
     </HeaderSheet>

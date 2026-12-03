@@ -77,7 +77,7 @@ import { useComposioConnections } from "./integrations/useComposioConnections";
 import { useMacApps } from "./integrations/useMacApps";
 import { MAC_APP_IDS, type MacAppId } from "../../../shared/types/macAppsIntegration";
 import { isIntegrationId } from "./integrations/integrationBrand";
-import { SettingsMachineScopeProvider, useSettingsMachineScope } from "./SettingsMachineScope";
+import { SettingsMachineScopeProvider, useProvidersPlace, useSettingsMachineScope } from "./SettingsMachineScope";
 import { NoProjectCopyNotice, ProjectCopyBar, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
 import {
   SETTINGS_ENTRIES,
@@ -127,7 +127,7 @@ const PROVIDER_ANCHOR_PREFIX = "ai-provider-";
 /** `#ai-harnesses` — the deeplink form of the harnesses page. */
 const HARNESSES_ANCHOR = "ai-harnesses";
 
-function providerIdFromHash(hash: string): string | null {
+export function providerIdFromHash(hash: string): string | null {
   const raw = decodeSettingsHash(hash);
   if (!raw.startsWith(PROVIDER_ANCHOR_PREFIX)) return null;
   return raw.slice(PROVIDER_ANCHOR_PREFIX.length) || null;
@@ -174,6 +174,7 @@ function AdeCloudSettingsPage() {
  */
 function AgentsTabContent() {
   const accountProviders = useAccountProvidersInSettings();
+  const place = useProvidersPlace();
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -187,6 +188,9 @@ function AgentsTabContent() {
     if (next) nextParams.set("provider", next);
     else nextParams.delete("provider");
     nextParams.delete("harnesses");
+    // Back from a tool picked in a computer's own list returns to that list.
+    if (next && place === "computer") nextParams.set("from", "tools");
+    else nextParams.delete("from");
     navigate(
       {
         pathname: location.pathname,
@@ -195,7 +199,7 @@ function AgentsTabContent() {
       },
       { replace: true },
     );
-  }, [location.pathname, navigate, searchParams]);
+  }, [location.pathname, navigate, place, searchParams]);
 
   if (accountProviders) {
     return <AccountCloudProvidersPanel />;

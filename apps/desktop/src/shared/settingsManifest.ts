@@ -2366,8 +2366,9 @@ export function settingsScopeForAnchor(anchor: string): SettingScope | null {
   return ENTRIES_BY_ANCHOR.get(anchor)?.scope ?? null;
 }
 
-export function settingsEntryPath(entry: SettingEntry): `/${string}` {
-  return `/settings?tab=${entry.tab}#${entry.anchor}`;
+export function settingsEntryPath(entry: SettingEntry, machineId?: string): `/${string}` {
+  const machine = machineId && isMachineSelectableSettingsTab(entry.tab) ? `&machine=${encodeURIComponent(machineId)}` : "";
+  return `/settings?tab=${entry.tab}${machine}#${entry.anchor}`;
 }
 
 /**
@@ -2380,10 +2381,12 @@ export function settingsEntryPath(entry: SettingEntry): `/${string}` {
  * "Authorize" banner landed on General and scrolled nowhere. Deriving the whole
  * route from the manifest means a setting can never move out from under a CTA
  * again. Unknown ids fall back to the settings root rather than throwing.
+ *
+ * `machineId`: the computer a Computer page is about.
  */
-export function settingsRouteFor(entryId: string): `/${string}` {
+export function settingsRouteFor(entryId: string, machineId?: string): `/${string}` {
   const entry = ENTRIES_BY_ID.get(entryId);
-  return entry ? settingsEntryPath(entry) : "/settings";
+  return entry ? settingsEntryPath(entry, machineId) : "/settings";
 }
 
 export function settingsTabLabel(tab: SettingsTabId): string {

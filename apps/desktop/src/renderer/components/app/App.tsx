@@ -1776,14 +1776,17 @@ function AppNavigationBridge() {
       // A settings chip or `ade://settings/<id>` names a manifest entry, which
       // owns its tab and anchor. A Computer page also names its machine, so a
       // chip in a chat on another machine opens that machine's page; a machine
-      // this window does not know lands on This computer (SettingsPage).
+      // this window does not know lands on no machine's page (SettingsPage).
       const entry = target.entryId ? settingsEntryById(target.entryId) : null;
       const tab = entry?.tab ?? resolveSettingsTab(target.tab ?? null);
       const anchor = entry?.anchor ?? target.anchor?.trim();
       const params = new URLSearchParams();
       if (tab) params.set("tab", tab);
       const machineId = target.machineId?.trim();
-      if (tab && machineId && machineId !== THIS_MACHINE_ID && isMachineSelectableSettingsTab(tab)) params.set("machine", machineId);
+      // Providers with no machine shows every computer, so a link to one
+      // provider on This computer names it.
+      const namesMachine = machineId !== THIS_MACHINE_ID || entry?.id.startsWith("agents.provider.") === true;
+      if (tab && machineId && namesMachine && isMachineSelectableSettingsTab(tab)) params.set("machine", machineId);
       // `ade://invite/<CODE>`: Settings › Account reads `invite` and fills its code box.
       const inviteCode = target.inviteCode?.trim();
       if (inviteCode) params.set("invite", inviteCode);
