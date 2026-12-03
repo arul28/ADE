@@ -11,6 +11,7 @@ import {
   PencilSimple,
   PushPin,
   PushPinSlash,
+  SidebarSimple,
   SpinnerGap,
   Stop,
   TerminalWindow,
@@ -201,6 +202,14 @@ export function PersonalChatsPage({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [toolPanel, setToolPanel] = useState<ToolPanel>(null);
   const [mobileListOpen, setMobileListOpen] = useState(true);
+  // A narrow window overlays the rail on the pane. With a scout or a scout's
+  // chat in `content`, every move inside the tab (picking a scout, opening its
+  // chat, Back) shows what was picked: the rail steps aside, and the button in
+  // the content's corner brings it back.
+  const hasContent = content != null;
+  useEffect(() => {
+    if (hasContent) setMobileListOpen(false);
+  }, [hasContent, location.key]);
   // The pane owns the draft; chips and the browser panel write to it through
   // the pane's composer handle.
   const composerRef = useRef<AgentChatPaneComposerHandle | null>(null);
@@ -945,7 +954,18 @@ export function PersonalChatsPage({
       />
 
       {content ? (
-        <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col" data-testid="bots-content">{content}</main>
+        <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col" data-testid="bots-content">
+          <button
+            type="button"
+            className="ade-bots-content-list-btn hidden max-md:flex"
+            onClick={() => setMobileListOpen(true)}
+            aria-label={`Show ${BRAND.BOTS_TAB_LABEL.toLowerCase()} and chats`}
+            title={`Show ${BRAND.BOTS_TAB_LABEL.toLowerCase()} and chats`}
+          >
+            <SidebarSimple size={15} />
+          </button>
+          {content}
+        </main>
       ) : (
       <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-fg/[0.055] px-3">

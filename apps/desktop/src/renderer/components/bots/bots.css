@@ -229,3 +229,36 @@
 @media (prefers-reduced-motion: reduce) {
   .ade-bot-viewing-btn { transition: none; }
 }
+
+/* ── Narrow window: the rail overlays the pane (PersonalChatsPage) ──
+   With a scout or a scout's chat open, this corner button brings the rail
+   back; the header leaves the same room on both sides, so its pill stays
+   centred. Tailwind's `max-md` is the same 768 px line. */
+.ade-bots-content-list-btn {
+  position: absolute;
+  top: 12px;
+  left: 10px;
+  z-index: 5;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: color-mix(in srgb, var(--color-fg) 62%, transparent);
+  cursor: pointer;
+}
+.ade-bots-content-list-btn:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+.ade-bots-content-list-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  outline-offset: 1px;
+}
+@media (max-width: 767.98px) {
+  [data-testid="bots-content"] .ade-cto-header {
+    padding-inline: 44px;
+  }
+}

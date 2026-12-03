@@ -308,8 +308,9 @@ function BotActivityTab({
   const openChild = (child: AgentChatSessionSummary) => {
     // A project's CTO: its chats live in its project runtime, which the
     // scout's own page reads through the project's copy on its home (with a
-    // bar back here). Another scout's: the project-less chats page, as before.
-    if (bot.kind === "cto") {
+    // bar back here). Another scout's, or a resting DAEX Cloud home's (read
+    // from the account): the project-less chats page, as before.
+    if (bot.kind === "cto" && !home.resting) {
       rememberBotChildren(bot.id, children);
       navigate(botChatPath(bot.id, child.sessionId));
       return;

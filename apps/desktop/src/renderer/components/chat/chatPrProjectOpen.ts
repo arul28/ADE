@@ -15,6 +15,7 @@
 import { createContext } from "react";
 
 import { githubRepoIdentityFromOrigin } from "../../../shared/accountProject";
+import { captureError } from "../../../shared/sentry/capture";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import { githubRepoSlugsEqual, type GithubRepoSlug } from "../../../shared/githubRemote";
 import type { OpenProjectBinding } from "../../../shared/types";
@@ -131,6 +132,7 @@ export async function openPrInItsProject(repo: GithubRepoSlug, number: number): 
     else if (place.kind === "remote") await state.switchRemoteProject(place.targetId, place.projectId);
   } catch (error) {
     console.warn("[chips] could not open the PR's project; opening GitHub", error);
+    captureError(error, { level: "warning", handled: true, fingerprint: ["scout-pr-open", "switch-project"] });
     return false;
   }
   if (seq !== openSeq) return true;
@@ -150,9 +152,14 @@ export function openPrOnGitHub(repo: GithubRepoSlug, number: number): void {
 
 /** PR `number` of `repo` on its project's PRs tab, else on GitHub. */
 export function openPrInProjectOrGitHub(repo: GithubRepoSlug, number: number): void {
-  void openPrInItsProject(repo, number).then((opened) => {
-    if (!opened) openPrOnGitHub(repo, number);
-  });
+  void openPrInItsProject(repo, number)
+    .catch((error: unknown) => {
+      captureError(error, { level: "warning", handled: true, fingerprint: ["scout-pr-open", "find-project"] });
+      return false;
+    })
+    .then((opened) => {
+      if (!opened) openPrOnGitHub(repo, number);
+    });
 }
 
 /** The repository and number of a `https://github.com/<owner>/<repo>/pull/<n>` link. */

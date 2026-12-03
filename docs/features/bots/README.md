@@ -201,8 +201,13 @@ centred on the column reads "<title> in <project>", with Back to the scout
 (same scroll, through the tab's memory) at the left and Open in Work at the
 right, which brings that same project copy (local or on another machine) to
 the front and opens the chat in its Work tab. Other scouts' chats, and a CTO
-whose copy does not answer within 5 s, use the old page. The
-iPhone lists these chats in Now without opening them.
+whose copy does not answer within 5 s, use the old page, and so does a resting
+DAEX Cloud home (its saved chats are read from the account). The iPhone lists
+these chats in Now without opening them.
+
+In a narrow window (under 768 px) the rail overlays the pane. Opening a scout
+or one of its chats puts the rail away, and a button in the page's top-left
+corner brings it back (`PersonalChatsPage`, `.ade-bots-content-list-btn`).
 
 The new-scout sheet, with DAEX Cloud picked, says how many of the plan's cloud
 computers are in use (`cloudAccountComputers` on the account as already

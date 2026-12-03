@@ -5,7 +5,7 @@ import { BRAND } from "../../../shared/brand";
 import type { AgentChatSessionSummary, OpenProjectBinding } from "../../../shared/types";
 import type { BotId } from "../../../shared/types/bots";
 import { useAppStore } from "../../state/appStore";
-import { useBot } from "../../state/botsStore";
+import { useBot, useBotsLoad } from "../../state/botsStore";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { showToast } from "../app/toast/toastStore";
 import { AgentChatPane } from "../chat/AgentChatPane";
@@ -51,29 +51,55 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
   const pin = useBotHomeProjectPin(bot ?? FALLBACK_BOT, home);
   const [summary, setSummary] = useState<AgentChatSessionSummary | null>(() => readBotChild(botId, sessionId));
   const [opening, setOpening] = useState(false);
+  // The read below answered without this chat (ended since, or the read
+  // failed): the bar stops saying it is loading; the pane reads the chat itself.
+  const [summaryRead, setSummaryRead] = useState(false);
 
   // Opened from a link or a restore, with no Activity list read yet: read it once.
   const target = home.live ? home.target : null;
   useEffect(() => {
     if (summary || !target) return undefined;
     let cancelled = false;
-    void listBotChildren(botId, target).then((rows) => {
-      rememberBotChildren(botId, rows);
-      if (!cancelled) setSummary(rows.find((row) => row.sessionId === sessionId) ?? null);
-    }).catch(() => undefined);
+    void listBotChildren(botId, target)
+      .then((rows) => {
+        rememberBotChildren(botId, rows);
+        if (!cancelled) setSummary(rows.find((row) => row.sessionId === sessionId) ?? null);
+      })
+      .catch((error: unknown) => {
+        console.warn("[scouts] reading the scout's chats for the chat bar failed", error);
+      })
+      .finally(() => {
+        if (!cancelled) setSummaryRead(true);
+      });
     return () => { cancelled = true; };
     // Keyed on the home's key, not the rebuilt target.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, home.key, sessionId, summary]);
 
-  // No copy of the project on the scout's home answers (another scout kind,
-  // a checkout not listed yet): the old page, after a short wait.
+  // No pin reaches this chat: another kind of scout (its chats live in its
+  // home's scouts space), or a DAEX Cloud home that is resting (its saved
+  // chats are read from the account): the project-less chats page, at once.
+  // A live home whose project copy does not answer: the same, after a wait.
   const machineId = home.target?.machineId ?? null;
+  const fallbackNow = Boolean(bot) && (bot?.kind !== "cto" || home.resting);
   useEffect(() => {
-    if (pin || !home.live || !machineId) return undefined;
-    const timer = window.setTimeout(() => navigate(botChatFallbackPath(machineId, sessionId), { replace: true }), PIN_WAIT_MS);
+    if (pin || !machineId) return undefined;
+    const fallback = () => navigate(botChatFallbackPath(machineId, sessionId), { replace: true });
+    if (fallbackNow) {
+      fallback();
+      return undefined;
+    }
+    if (!home.live) return undefined;
+    const timer = window.setTimeout(fallback, PIN_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [home.live, machineId, navigate, pin, sessionId]);
+  }, [fallbackNow, home.live, machineId, navigate, pin, sessionId]);
+
+  // A scout that is not on the account (deleted, a stale link): its own page
+  // says so.
+  const { load: botsLoad } = useBotsLoad();
+  useEffect(() => {
+    if (!bot && botsLoad === "ready") navigate(botPath(botId), { replace: true });
+  }, [bot, botId, botsLoad, navigate]);
 
   const presentation = useMemo(() => ({
     mode: "standard" as const,
@@ -124,7 +150,7 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
           <span className="ade-bot-viewing-mark" aria-hidden>
             {summary?.provider ? <ProviderLogo family={summary.provider} size={14} /> : <ChatCircle size={13} />}
           </span>
-          <span className="ade-cto-pill-name ade-bot-viewing-title">{title ?? "Loading the chat…"}</span>
+          <span className="ade-cto-pill-name ade-bot-viewing-title">{title ?? (summaryRead ? "Chat" : "Loading the chat…")}</span>
           <span className="ade-cto-pill-status ade-bot-viewing-where">{where}</span>
         </div>
         {pin ? (
