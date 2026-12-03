@@ -1691,6 +1691,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// A Codex chat with auto-review rows: blocked with "Approve anyway" and
   /// "Why" open (`-adePreviewOpenWhy`), approved, and still checking.
   case chatAutoReview = "chat-auto-review"
+  /// Every What's new page, in the sheet that opens on the Hub.
+  case whatsNew = "whats-new"
   /// The New Chat page with fixture lanes and Claude/Codex limits. See
   /// `WorkNewChatPreviewHost` in `WorkNewChatScreen.swift`.
   case newChat = "new-chat"
@@ -2150,6 +2152,8 @@ struct ADEPreviewScreenHost: View {
       }
       .environmentObject(WorkPreviewData.syncService)
       .environmentObject(WorkPreviewData.dictationController)
+    case .whatsNew:
+      Color.clear.sheet(isPresented: .constant(true)) { WhatsNewSheet(pages: WhatsNewPage.all) }
     case .chatAutoReview:
       NavigationStack {
         workPreviewChatSessionView(
