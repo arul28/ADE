@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ComposioCatalogEntry,
   ComposioConnectionRecord,
@@ -6,6 +6,8 @@ import type {
   ComposioWhereScope,
 } from "../../../../shared/composioConnections";
 import { DAEX_CLOUD_WHERE_KEY, type WhereMachineOption } from "../../../../shared/whereScope";
+import { captureError } from "../../../../shared/sentry/capture";
+import { subscribeAccountStatus } from "../../../lib/account";
 import { ipcErrorMessage } from "../../../lib/format";
 
 export type ComposioConnectionsState = {
@@ -53,26 +55,65 @@ export function useComposioConnections(): ComposioConnectionsState {
     }
   }, [api]);
 
+  const lastAccountKeyRef = useRef<string | null | undefined>(undefined);
+
   useEffect(() => {
-    void reload(true);
-    if (api) {
-      void api.catalog().then((res) => {
-        if (Array.isArray(res.items)) setRemoteCatalog(res.items);
-      }).catch(() => {});
-    }
-    // Load the account's computers for the Where picker (DAEX Cloud always included as one machine).
-    const listMachines = window.ade?.account?.listMachines;
-    if (listMachines) {
-      void listMachines().then((res) => {
-        const own: WhereMachineOption[] = (res?.machines ?? [])
-          .filter((m) => m.deviceType !== "cloud" && m.machineKey)
-          .map((m) => ({
-            key: m.machineKey,
-            name: m.customName?.trim() || m.name?.trim() || m.machineKey.slice(0, 8),
-          }));
-        setMachines([...own, { key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud" }]);
-      }).catch(() => {});
-    }
+    let active = true;
+    const loadSupporting = () => {
+      void reload(true);
+      if (api) {
+        void api.catalog().then((res) => {
+          if (active && Array.isArray(res.items)) setRemoteCatalog(res.items);
+        }).catch((err: unknown) => {
+          captureError(err, {
+            tags: { feature: "composio_connections", action: "catalog" },
+            fingerprint: ["composio_connections", "catalog"],
+            handled: true,
+          });
+        });
+      }
+      // Load the account's computers for the Where picker (DAEX Cloud always included as one machine).
+      const listMachines = window.ade?.account?.listMachines;
+      if (listMachines) {
+        void listMachines().then((res) => {
+          if (!active) return;
+          const own: WhereMachineOption[] = (res?.machines ?? [])
+            .filter((m) => m.deviceType !== "cloud" && m.machineKey)
+            .map((m) => ({
+              key: m.machineKey,
+              name: m.customName?.trim() || m.name?.trim() || m.machineKey.slice(0, 8),
+            }));
+          setMachines([...own, { key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud" }]);
+        }).catch((err: unknown) => {
+          captureError(err, {
+            tags: { feature: "composio_connections", action: "list_machines" },
+            fingerprint: ["composio_connections", "list_machines"],
+            handled: true,
+          });
+        });
+      }
+    };
+    loadSupporting();
+    const unsub = subscribeAccountStatus((status) => {
+      if (!active) return;
+      const nextKey = status.signedIn ? (status.userId?.trim() || "__signed_in__") : null;
+      if (lastAccountKeyRef.current === nextKey) return;
+      const prevKey = lastAccountKeyRef.current;
+      lastAccountKeyRef.current = nextKey;
+      if (!status.signedIn) {
+        setConnections([]);
+        setRemoteCatalog([]);
+        setMachines([{ key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud" }]);
+        setError(null);
+        setPhase("ready");
+      } else if (prevKey !== undefined) {
+        loadSupporting();
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [api, reload]);
 
   const connect = useCallback(async (args: { toolkitSlug: string; appName?: string; label?: string }) => {

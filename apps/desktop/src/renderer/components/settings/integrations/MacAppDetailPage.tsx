@@ -20,11 +20,11 @@ import {
 import {
   MAC_APPS_META,
   type MacAppId,
-  type MacAppWriteMode,
 } from "../../../../shared/types/macAppsIntegration";
 import { Button } from "../../ui/Button";
 import { Banner } from "../../ui/notice";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "../primitives";
+import { ActionTierControl } from "./ComposioAppPage";
 import type { MacAppsState } from "./useMacApps";
 
 export function MacAppGlyph({ id, size = 18 }: { id: MacAppId; size?: number }) {
@@ -37,36 +37,6 @@ export function MacAppGlyph({ id, size = 18 }: { id: MacAppId; size?: number }) 
     case "mail": return <EnvelopeSimple size={size} weight="fill" />;
     case "location": return <MapPin size={size} weight="fill" />;
   }
-}
-
-function WriteModeControl({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: MacAppWriteMode;
-  disabled?: boolean;
-  onChange: (next: MacAppWriteMode) => void;
-}) {
-  return (
-    <div className="kit-seg" data-case="sentence" role="group">
-      {([
-        ["ask", "Ask first"],
-        ["auto", "Run automatically"],
-        ["off", "Off"],
-      ] as const).map(([mode, label]) => (
-        <button
-          key={mode}
-          type="button"
-          disabled={disabled}
-          aria-pressed={value === mode}
-          onClick={() => onChange(mode)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 export function MacAppDetailPage({
@@ -176,7 +146,7 @@ export function MacAppDetailPage({
                   ? "Ask first shows an approval card before any text goes out."
                   : `Create, update, or send items in ${meta.name}.`}
                 control={(
-                  <WriteModeControl
+                  <ActionTierControl
                     value={status.writeMode}
                     disabled={busy}
                     onChange={(writeMode) => void apply({ writeMode })}
@@ -189,7 +159,7 @@ export function MacAppDetailPage({
                 title="Delete"
                 hint={`Remove items from ${meta.name}.`}
                 control={(
-                  <WriteModeControl
+                  <ActionTierControl
                     value={status.deleteMode}
                     disabled={busy}
                     onChange={(deleteMode) => void apply({ deleteMode })}
@@ -205,9 +175,7 @@ export function MacAppDetailPage({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => void window.ade.app.openSystemSettingsPane(
-                      meta.permissionPane === "macos-full-disk-access" ? "macos-full-disk-access" : "macos-automation",
-                    )}
+                    onClick={() => void window.ade.app.openSystemSettingsPane(meta.permissionPane!)}
                   >
                     Open System Settings
                   </Button>

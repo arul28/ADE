@@ -7,6 +7,17 @@
  * desktop, CLI brain, web client, and iOS can mirror or import directly.
  */
 
+import {
+  DAEX_CLOUD_WHERE_KEY,
+  whereAllowsMachine,
+  type WhereMode,
+  type WhereScope,
+} from "../whereScope";
+
+export { DAEX_CLOUD_WHERE_KEY, whereAllowsMachine, type WhereMode, type WhereScope };
+export type ComposioWhereMode = WhereMode;
+export type ComposioWhereScope = WhereScope;
+
 export const COMPOSIO_PATHS = {
   root: "/composio",
   catalog: "/composio/catalog",
@@ -26,20 +37,6 @@ export const composioChatPolicyPath = (chatSessionId: string): string =>
 
 export const composioApprovalResolvePath = (requestId: string): string =>
   `${COMPOSIO_PATHS.approvals}/${encodeURIComponent(requestId)}/resolve`;
-
-import {
-  DAEX_CLOUD_WHERE_KEY,
-  whereAllowsMachine,
-  type WhereMode,
-  type WhereScope,
-} from "../whereScope";
-
-export { DAEX_CLOUD_WHERE_KEY, whereAllowsMachine, type WhereMode, type WhereScope };
-export type ComposioWhereMode = WhereMode;
-export type ComposioWhereScope = WhereScope;
-
-/** Largest request body accepted by `/composio/*` routes. */
-export const COMPOSIO_MAX_BODY_BYTES = 512 * 1024;
 
 /** Background approval cards expire after 30 minutes (matching Grok Bot & Rakazo). */
 export const COMPOSIO_BACKGROUND_APPROVAL_TTL_MS = 30 * 60_000;
@@ -319,10 +316,9 @@ export function humanizeComposioToolSlug(toolSlug: string, toolkitSlug?: string)
     const idx = rest.indexOf("_");
     if (idx > 0) rest = rest.slice(idx + 1);
   }
-  const words = rest.split("_").filter(Boolean).map((w) => w.toLowerCase());
-  if (!words.length) return toolSlug;
-  words[0] = words[0]!.charAt(0).toUpperCase() + words[0]!.slice(1);
-  return words.join(" ");
+  const [first, ...tail] = rest.split("_").filter(Boolean).map((w) => w.toLowerCase());
+  if (!first) return toolSlug;
+  return [first.charAt(0).toUpperCase() + first.slice(1), ...tail].join(" ");
 }
 
 /** Extract clean, human-friendly preview fields from a tool call's arguments. */

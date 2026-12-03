@@ -8,15 +8,37 @@ import { BRAND_IMG_SRC, brandDocument, escapeHtml } from "../brandPage";
 
 const PAGE_CSP = `default-src 'none'; style-src 'unsafe-inline'; ${BRAND_IMG_SRC}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
+export function safeComposioReturnUrl(
+  raw: string | null | undefined,
+  allowedHttpsOrigin: string | null,
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 240 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (trimmed.startsWith("daex://") || trimmed.startsWith("ade://")) {
+    return trimmed;
+  }
+  if (!allowedHttpsOrigin) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" && parsed.origin === allowedHttpsOrigin) {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function composioCallbackPage(input: {
   appName: string;
   ok: boolean;
   returnUrl?: string | null;
+  allowedHttpsOrigin?: string | null;
 }): Response {
   const app = escapeHtml(input.appName || "Your app");
-  const openHref = input.returnUrl && (input.returnUrl.startsWith("daex://") || input.returnUrl.startsWith("ade://") || input.returnUrl.startsWith("https://"))
-    ? input.returnUrl
-    : "daex://settings/integrations";
+  const openHref = safeComposioReturnUrl(input.returnUrl, input.allowedHttpsOrigin ?? null)
+    ?? "daex://settings/integrations";
   const card = input.ok
     ? `
       <p class="lead">${app} is ready across DAEX. You can close this tab and return to DAEX.</p>

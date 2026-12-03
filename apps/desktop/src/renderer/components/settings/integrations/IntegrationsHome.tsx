@@ -21,7 +21,6 @@ import {
 } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import { captureError } from "../../../../shared/sentry/capture";
-import { connectProviderSpec } from "../../../../shared/integrationConnect";
 import {
   MCP_CATALOGUE,
   matchMcpCatalogue,
@@ -30,7 +29,6 @@ import {
 } from "../../../../shared/mcpCatalogue";
 import {
   COMPOSIO_CURATED_APPS,
-  composioCuratedApp,
   composioLogoUrl,
   type ComposioCuratedCategory,
 } from "../../../../shared/composioConnections";
@@ -69,6 +67,7 @@ import type { ComposioConnectionsState } from "./useComposioConnections";
 import type { MacAppsState } from "./useMacApps";
 import "../providers/providerPage.css";
 import "./integrationPage.css";
+import "./connectApps.css";
 
 /** A sub-page under Settings › Integrations. */
 export type IntegrationsPageId =
@@ -80,7 +79,6 @@ export type IntegrationsPageId =
 type Summary = {
   tone: IntegrationTone;
   label: string;
-  savedIn?: string;
 };
 
 const CHECKING: Summary = { tone: "checking", label: "Checking…" };
@@ -93,10 +91,6 @@ const DESCRIPTIONS: Record<IntegrationId, string> = {
   jira: "Jira Cloud issues tied to your projects.",
 };
 
-function savedIn(id: IntegrationId, summary?: Summary): string {
-  return summary?.savedIn ?? (connectProviderSpec(id).savedScope === "account" ? "Your account" : "This project");
-}
-
 async function readSummary(id: IntegrationId, pin: OpenProjectBinding | null): Promise<Summary> {
   if (id === "github") {
     const status = await window.ade.github.getStatus(undefined, pin);
@@ -104,12 +98,6 @@ async function readSummary(id: IntegrationId, pin: OpenProjectBinding | null): P
       return {
         tone: "ok",
         label: status.userLogin ? `Connected as ${status.userLogin}` : "Connected",
-        savedIn: status.authSource === "pat"
-          || status.authSource === "account_gh"
-          || status.authSource === "account_app"
-          || (status.authSource === "gh" && status.accountCredentials?.ghSharedFromHere)
-          ? "Your account"
-          : "This computer",
       };
     }
     if (status.authFailure || status.credentialStoreUnreadable) return { tone: "warn", label: "Needs attention" };
@@ -631,6 +619,18 @@ export function IntegrationsHome({
             tone: "warning",
             title: composio.error,
             actions: [{ label: "Retry", variant: "secondary", onClick: () => void composio.reload(true) }],
+          }}
+        />
+      ) : null}
+
+      {!isWeb && macApps.phase === "error" && macApps.error ? (
+        <Banner
+          layout="inline"
+          model={{
+            id: "mac-apps-load-error",
+            tone: "warning",
+            title: macApps.error,
+            actions: [{ label: "Retry", variant: "secondary", onClick: () => void macApps.reload() }],
           }}
         />
       ) : null}

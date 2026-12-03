@@ -24,9 +24,35 @@ const APPS_HELP = `
     $ daex apps mcp                                  Secret-free stdio MCP bridge for agents
 `;
 
+const VALUE_FLAGS = new Set([
+  "--reason", "--session", "--query", "-q", "--limit", "--title", "--body", "--text",
+  "--folder", "--id", "--name", "--list", "--due", "--notes", "--start", "--end",
+  "--calendar", "--location", "--days", "--to", "--subject",
+]);
+
+function extractPositionals(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === "--") {
+      out.push(...args.slice(i + 1));
+      break;
+    }
+    if (token.startsWith("-")) {
+      if (!token.includes("=") && VALUE_FLAGS.has(token)) {
+        i += 1;
+      }
+      continue;
+    }
+    out.push(token);
+  }
+  return out;
+}
+
 export function buildAppsPlan(args: string[]): CliPlan {
   if (hasHelpFlag(args)) return { kind: "help", text: APPS_HELP };
-  const sub = firstPositional(args) ?? "list";
+  const positionals = extractPositionals(args);
+  const sub = positionals[0] ?? firstPositional(args) ?? "list";
   if (sub === "mcp") {
     return { kind: "apps-mcp-stdio", rest: args };
   }
@@ -38,7 +64,7 @@ export function buildAppsPlan(args: string[]): CliPlan {
     };
   }
   if (sub === "connect") {
-    const slug = args.filter((a) => !a.startsWith("-"))[1]?.trim().toLowerCase() ?? "";
+    const slug = positionals[1]?.trim().toLowerCase() ?? "";
     const reason = readValue(args, ["--reason"])?.trim() ?? "";
     if (!slug) throw new CliUsageError("daex apps connect needs an app name, e.g. daex apps connect gmail --reason \"…\"");
     return {
@@ -47,7 +73,7 @@ export function buildAppsPlan(args: string[]): CliPlan {
       steps: [actionStep("result", "composio_apps", "requestConnect", {
         toolkitSlug: slug,
         reason,
-        chatSessionId: process.env.DAEX_CHAT_SESSION_ID || process.env.ADE_CHAT_SESSION_ID || "",
+        chatSessionId: (process.env.ADE_CHAT_SESSION_ID ?? "").trim(),
       })],
       minTimeoutMs: 11 * 60_000,
       progressNotice: `Asked the person to connect ${slug}…`,
@@ -67,11 +93,13 @@ export function buildAppsPlan(args: string[]): CliPlan {
 }
 
 export function buildMacAppPlan(primary: string, args: string[]): CliPlan {
-  const sub = firstPositional(args) ?? "list";
-  const chatSessionId = process.env.DAEX_CHAT_SESSION_ID || process.env.ADE_CHAT_SESSION_ID || "";
+  const positionals = extractPositionals(args);
+  const sub = positionals[0] ?? "list";
+  const chatSessionId = (process.env.ADE_CHAT_SESSION_ID ?? "").trim();
+  const trigger = (process.env.ADE_TRIGGER_KIND || "person").trim();
 
   if (primary === "contacts") {
-    const query = readValue(args, ["--query", "-q"]) ?? args.filter((a) => !a.startsWith("-") && a !== "search" && a !== "list")[0] ?? "";
+    const query = readValue(args, ["--query", "-q"]) ?? positionals.find((p) => p !== "search" && p !== "list") ?? "";
     const limit = Number(readValue(args, ["--limit"]) ?? 20);
     return {
       kind: "execute",
@@ -88,16 +116,16 @@ export function buildMacAppPlan(primary: string, args: string[]): CliPlan {
       return {
         kind: "execute",
         label: "notes create",
-        steps: [actionStep("result", "mac_apps", "notesCreate", { title, body, folder, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "notesCreate", { title, body, folder, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
     if (sub === "delete" || sub === "rm") {
-      const id = readValue(args, ["--id"]) ?? args.filter((a) => !a.startsWith("-"))[1] ?? "";
+      const id = readValue(args, ["--id"]) ?? positionals[1] ?? "";
       return {
         kind: "execute",
         label: "notes delete",
-        steps: [actionStep("result", "mac_apps", "notesDelete", { id, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "notesDelete", { id, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
@@ -119,25 +147,25 @@ export function buildMacAppPlan(primary: string, args: string[]): CliPlan {
       return {
         kind: "execute",
         label: "reminders create",
-        steps: [actionStep("result", "mac_apps", "remindersCreate", { name, list, dueDate, notes, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "remindersCreate", { name, list, dueDate, notes, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
     if (sub === "complete" || sub === "done") {
-      const id = readValue(args, ["--id"]) ?? args.filter((a) => !a.startsWith("-"))[1] ?? "";
+      const id = readValue(args, ["--id"]) ?? positionals[1] ?? "";
       return {
         kind: "execute",
         label: "reminders complete",
-        steps: [actionStep("result", "mac_apps", "remindersComplete", { id, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "remindersComplete", { id, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
     if (sub === "delete" || sub === "rm") {
-      const id = readValue(args, ["--id"]) ?? args.filter((a) => !a.startsWith("-"))[1] ?? "";
+      const id = readValue(args, ["--id"]) ?? positionals[1] ?? "";
       return {
         kind: "execute",
         label: "reminders delete",
-        steps: [actionStep("result", "mac_apps", "remindersDelete", { id, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "remindersDelete", { id, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
@@ -161,16 +189,16 @@ export function buildMacAppPlan(primary: string, args: string[]): CliPlan {
       return {
         kind: "execute",
         label: "calendar create",
-        steps: [actionStep("result", "mac_apps", "calendarCreate", { title, startDate, endDate, calendar, location, notes, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "calendarCreate", { title, startDate, endDate, calendar, location, notes, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
     if (sub === "delete" || sub === "rm") {
-      const id = readValue(args, ["--id"]) ?? args.filter((a) => !a.startsWith("-"))[1] ?? "";
+      const id = readValue(args, ["--id"]) ?? positionals[1] ?? "";
       return {
         kind: "execute",
         label: "calendar delete",
-        steps: [actionStep("result", "mac_apps", "calendarDelete", { id, chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "calendarDelete", { id, chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
@@ -191,7 +219,7 @@ export function buildMacAppPlan(primary: string, args: string[]): CliPlan {
       return {
         kind: "execute",
         label: `mail ${sub}`,
-        steps: [actionStep("result", "mac_apps", "mailCompose", { to, subject, body, send: sub === "send", chatSessionId })],
+        steps: [actionStep("result", "mac_apps", "mailCompose", { to, subject, body, send: sub === "send", chatSessionId, trigger })],
         minTimeoutMs: 31 * 60_000,
       };
     }
@@ -226,9 +254,10 @@ export function buildMacAppPlan(primary: string, args: string[]): CliPlan {
 export async function runAppsMcpStdio(
   callBrainAction: (action: string, args: Record<string, unknown>) => Promise<unknown>,
 ): Promise<void> {
-  const chatSessionId = (process.env.DAEX_CHAT_SESSION_ID || process.env.ADE_CHAT_SESSION_ID || "").trim();
-  const subjectId = (process.env.DAEX_BOT_SUBJECT_ID || process.env.DAEX_SUBJECT_ID || "").trim();
-  const trigger = (process.env.DAEX_TRIGGER_KIND || "person").trim();
+  // Canonical ADE_* names: envAliasesInit folds any DAEX_* vars into ADE_* at startup.
+  const chatSessionId = (process.env.ADE_CHAT_SESSION_ID ?? "").trim();
+  const subjectId = (process.env.ADE_BOT_SUBJECT_ID || process.env.ADE_SUBJECT_ID || "").trim();
+  const trigger = (process.env.ADE_TRIGGER_KIND || "person").trim();
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   const writeLine = (payload: unknown) => {

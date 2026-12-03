@@ -397,15 +397,25 @@ struct ComposioTierPolicyDTO: Codable, Equatable {
   var delete: String
 }
 
+struct ComposioWhereScopeDTO: Codable, Equatable {
+  var mode: String
+  var machines: [String]
+}
+
 struct ComposioConnectionItem: Codable, Identifiable, Equatable {
   let id: String
   let toolkitSlug: String
-  let appName: String
   var label: String
   let accountHint: String?
   let status: String
+  var whereScope: ComposioWhereScopeDTO?
   var permissions: ComposioTierPolicyDTO
   var allowedActions: [String]
+
+  enum CodingKeys: String, CodingKey {
+    case id, toolkitSlug, label, accountHint, status, permissions, allowedActions
+    case whereScope = "where"
+  }
 }
 
 private struct ComposioConnectionsListResponse: Decodable {
@@ -446,9 +456,11 @@ final class ComposioAppsStore: ObservableObject {
       if seen.insert(app.slug).inserted { list.append(app) }
     }
     for conn in connections where seen.insert(conn.toolkitSlug).inserted {
+      let displayName = catalogItems.first { $0.slug == conn.toolkitSlug }?.name
+        ?? conn.toolkitSlug.replacingOccurrences(of: "_", with: " ").capitalized
       list.append(ComposioCuratedAppEntry(
         slug: conn.toolkitSlug,
-        name: conn.appName,
+        name: displayName,
         description: "Connected to your \(Brand.name) account.",
         symbol: "app.connected.to.app.below.fill"
       ))
@@ -511,7 +523,7 @@ final class ComposioAppsStore: ObservableObject {
     if let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
       body["label"] = trimmed
     }
-    guard let (data, status) = await send("POST", path: "composio/connect", body: body) else {
+    guard let (data, status) = await send("POST", path: "composio/connections/connect", body: body) else {
       return
     }
     guard (200..<300).contains(status),
@@ -524,24 +536,41 @@ final class ComposioAppsStore: ObservableObject {
     await load(sync: true)
   }
 
-  func updatePermissions(connectionId: String, permissions: ComposioTierPolicyDTO) async {
-    let body: [String: Any] = [
-      "permissions": [
+  private func encodedConnectionPath(_ connectionId: String) -> String {
+    let encoded = connectionId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? connectionId
+    return "composio/connections/\(encoded)"
+  }
+
+  func updateConnection(
+    connectionId: String,
+    label: String? = nil,
+    whereScope: ComposioWhereScopeDTO? = nil,
+    permissions: ComposioTierPolicyDTO? = nil,
+    allowedActions: [String]? = nil
+  ) async {
+    var body: [String: Any] = [:]
+    if let label { body["label"] = label }
+    if let whereScope {
+      body["where"] = ["mode": whereScope.mode, "machines": whereScope.machines]
+    }
+    if let permissions {
+      body["permissions"] = [
         "read": permissions.read,
         "write": permissions.write,
         "delete": permissions.delete,
-      ],
-    ]
-    guard let (_, status) = await send("PATCH", path: "composio/connections/\(connectionId)", body: body) else { return }
+      ]
+    }
+    if let allowedActions { body["allowedActions"] = allowedActions }
+    guard let (_, status) = await send("PATCH", path: encodedConnectionPath(connectionId), body: body) else { return }
     if (200..<300).contains(status) {
       await load(sync: false)
     } else {
-      errorMessage = "Couldn't save permissions."
+      errorMessage = "Couldn't save connection settings."
     }
   }
 
   func disconnect(connectionId: String) async {
-    guard let (_, status) = await send("DELETE", path: "composio/connections/\(connectionId)") else { return }
+    guard let (_, status) = await send("DELETE", path: encodedConnectionPath(connectionId)) else { return }
     if (200..<300).contains(status) {
       connections.removeAll { $0.id == connectionId }
     } else {
@@ -649,41 +678,7 @@ private struct SettingsComposioAppDetailPage: View {
         .adeKitCard(padding: nil)
 
         ForEach(accounts) { account in
-          VStack(alignment: .leading, spacing: 12) {
-            HStack {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(account.label.isEmpty ? (account.accountHint ?? app.name) : account.label)
-                  .font(.system(size: 16, weight: .semibold))
-                  .foregroundStyle(ADEColor.textPrimary)
-                Text(account.status == "active" ? "Connected" : "Waiting for sign-in…")
-                  .font(.system(size: 12))
-                  .foregroundStyle(ADEColor.textMuted)
-              }
-              Spacer()
-              Button("Disconnect", role: .destructive) {
-                Task { await store.disconnect(connectionId: account.id) }
-              }
-              .font(.system(size: 13, weight: .medium))
-            }
-
-            tierRow(title: "Read", options: [("auto", "Auto"), ("off", "Off")], value: account.permissions.read) { next in
-              var updated = account.permissions
-              updated.read = next
-              Task { await store.updatePermissions(connectionId: account.id, permissions: updated) }
-            }
-            tierRow(title: "Write & send", options: [("ask", "Ask first"), ("auto", "Auto"), ("off", "Off")], value: account.permissions.write) { next in
-              var updated = account.permissions
-              updated.write = next
-              Task { await store.updatePermissions(connectionId: account.id, permissions: updated) }
-            }
-            tierRow(title: "Delete", options: [("ask", "Ask first"), ("auto", "Auto"), ("off", "Off")], value: account.permissions.delete) { next in
-              var updated = account.permissions
-              updated.delete = next
-              Task { await store.updatePermissions(connectionId: account.id, permissions: updated) }
-            }
-          }
-          .padding(ADEKit.inset)
-          .adeKitCard(padding: nil)
+          SettingsComposioAccountCard(app: app, account: account, store: store)
         }
 
         Text("Connected through Composio. Disconnecting removes your account here and requests token revocation from \(app.name).")
@@ -696,6 +691,122 @@ private struct SettingsComposioAppDetailPage: View {
     .navigationTitle(app.name)
     .navigationBarTitleDisplayMode(.inline)
     .task { await store.load(sync: false) }
+  }
+}
+
+private struct SettingsComposioAccountCard: View {
+  let app: ComposioCuratedAppEntry
+  let account: ComposioConnectionItem
+  @ObservedObject var store: ComposioAppsStore
+  @State private var editedLabel: String
+
+  init(app: ComposioCuratedAppEntry, account: ComposioConnectionItem, store: ComposioAppsStore) {
+    self.app = app
+    self.account = account
+    self.store = store
+    _editedLabel = State(initialValue: account.label.isEmpty ? (account.accountHint ?? "") : account.label)
+  }
+
+  private var whereSummary: String {
+    guard let scope = account.whereScope else { return "Everywhere" }
+    if scope.mode == "everywhere" { return "Everywhere" }
+    if scope.mode == "only" {
+      if scope.machines == ["__ade_cloud__"] { return "Only \(Brand.cloudName)" }
+      return scope.machines.isEmpty ? "No machines" : "Only \(scope.machines.count) machine(s)"
+    }
+    return scope.machines.isEmpty ? "Everywhere" : "Everywhere except \(scope.machines.count)"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 8) {
+        TextField(app.name, text: $editedLabel)
+          .font(.system(size: 15, weight: .semibold))
+          .textFieldStyle(.roundedBorder)
+          .onSubmit { saveLabel() }
+        if editedLabel.trimmingCharacters(in: .whitespacesAndNewlines) != account.label {
+          Button("Save") { saveLabel() }
+            .font(.system(size: 13, weight: .semibold))
+        }
+        Button("Disconnect", role: .destructive) {
+          Task { await store.disconnect(connectionId: account.id) }
+        }
+        .font(.system(size: 13, weight: .medium))
+      }
+
+      HStack {
+        Text(account.status == "active" ? "Connected" : "Waiting for sign-in…")
+          .font(.system(size: 12))
+          .foregroundStyle(ADEColor.textMuted)
+        Spacer()
+        Menu {
+          Button("Everywhere") {
+            Task {
+              await store.updateConnection(
+                connectionId: account.id,
+                whereScope: ComposioWhereScopeDTO(mode: "everywhere", machines: [])
+              )
+            }
+          }
+          Button("Only \(Brand.cloudName)") {
+            Task {
+              await store.updateConnection(
+                connectionId: account.id,
+                whereScope: ComposioWhereScopeDTO(mode: "only", machines: ["__ade_cloud__"])
+              )
+            }
+          }
+        } label: {
+          Label(whereSummary, systemImage: "desktopcomputer")
+            .font(.system(size: 12, weight: .medium))
+        }
+      }
+
+      tierRow(title: "Read", options: [("auto", "Auto"), ("off", "Off")], value: account.permissions.read) { next in
+        var updated = account.permissions
+        updated.read = next
+        Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
+      }
+      tierRow(title: "Write & send", options: [("ask", "Ask first"), ("auto", "Auto"), ("off", "Off")], value: account.permissions.write) { next in
+        var updated = account.permissions
+        updated.write = next
+        Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
+      }
+      tierRow(title: "Delete", options: [("ask", "Ask first"), ("auto", "Auto"), ("off", "Off")], value: account.permissions.delete) { next in
+        var updated = account.permissions
+        updated.delete = next
+        Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
+      }
+
+      if !account.allowedActions.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Always allowed actions")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(ADEColor.textMuted)
+          ForEach(account.allowedActions, id: \.self) { slug in
+            HStack {
+              Text(slug.replacingOccurrences(of: "_", with: " ").capitalized)
+                .font(.system(size: 13))
+                .foregroundStyle(ADEColor.textPrimary)
+              Spacer()
+              Button("Remove", role: .destructive) {
+                let next = account.allowedActions.filter { $0 != slug }
+                Task { await store.updateConnection(connectionId: account.id, allowedActions: next) }
+              }
+              .font(.system(size: 12))
+            }
+          }
+        }
+      }
+    }
+    .padding(ADEKit.inset)
+    .adeKitCard(padding: nil)
+  }
+
+  private func saveLabel() {
+    let trimmed = editedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed != account.label else { return }
+    Task { await store.updateConnection(connectionId: account.id, label: trimmed) }
   }
 
   private func tierRow(

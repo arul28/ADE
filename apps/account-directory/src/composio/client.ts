@@ -192,33 +192,46 @@ function extractAccountHint(item: Record<string, unknown>): string | null {
   return null;
 }
 
+const MAX_REMOTE_ACCOUNT_PAGES = 20;
+
 export async function listRemoteComposioAccounts(
   env: ComposioClientEnv,
   userId: string,
-): Promise<RemoteComposioAccount[]> {
-  const response = await composioFetch(
-    env,
-    `/api/v3/connected_accounts?user_ids=${encodeURIComponent(userId)}&limit=100`,
-  );
-  if (!response.ok) {
-    throw new Error(`composio_accounts_list_failed:${response.status}`);
-  }
-  const data = await response.json() as { items?: Array<Record<string, unknown>> };
+): Promise<{ items: RemoteComposioAccount[]; complete: boolean }> {
   const results: RemoteComposioAccount[] = [];
-  for (const item of data.items ?? []) {
-    const id = typeof item.id === "string" ? item.id : null;
-    const toolkitObj = item.toolkit && typeof item.toolkit === "object" ? item.toolkit as Record<string, unknown> : null;
-    const toolkitSlug = typeof toolkitObj?.slug === "string" ? toolkitObj.slug.toLowerCase() : null;
-    if (!id || !toolkitSlug) continue;
-    results.push({
-      id,
-      toolkitSlug,
-      status: mapRemoteStatus(typeof item.status === "string" ? item.status : undefined),
-      alias: typeof item.alias === "string" && item.alias.trim() ? item.alias.trim() : null,
-      accountHint: extractAccountHint(item),
-    });
+  let cursor: string | null = null;
+  let complete = false;
+  for (let page = 0; page < MAX_REMOTE_ACCOUNT_PAGES; page += 1) {
+    const query = `/api/v3/connected_accounts?user_ids=${encodeURIComponent(userId)}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const response = await composioFetch(env, query);
+    if (!response.ok) {
+      throw new Error(`composio_accounts_list_failed:${response.status}`);
+    }
+    const data = await response.json() as {
+      items?: Array<Record<string, unknown>>;
+      next_cursor?: string | null;
+    };
+    const items = data.items ?? [];
+    for (const item of items) {
+      const id = typeof item.id === "string" ? item.id : null;
+      const toolkitObj = item.toolkit && typeof item.toolkit === "object" ? item.toolkit as Record<string, unknown> : null;
+      const toolkitSlug = typeof toolkitObj?.slug === "string" ? toolkitObj.slug.toLowerCase() : null;
+      if (!id || !toolkitSlug) continue;
+      results.push({
+        id,
+        toolkitSlug,
+        status: mapRemoteStatus(typeof item.status === "string" ? item.status : undefined),
+        alias: typeof item.alias === "string" && item.alias.trim() ? item.alias.trim() : null,
+        accountHint: extractAccountHint(item),
+      });
+    }
+    cursor = typeof data.next_cursor === "string" && data.next_cursor.trim() ? data.next_cursor.trim() : null;
+    if (!cursor) {
+      complete = true;
+      break;
+    }
   }
-  return results;
+  return { items: results, complete };
 }
 
 export async function updateRemoteComposioAlias(

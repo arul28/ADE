@@ -1019,7 +1019,7 @@ import { startStartupLoopStallWatch, takeStartupLoopStalls } from "../logging/st
 import { registerCloudSavedChatsIpc } from "../cloudChats/registerCloudSavedChatsIpc";
 import { createMcpRegistryService } from "../mcp/mcpRegistryService";
 import { createComposioAccountClient } from "../../../shared/composioAccountClient";
-import { writeComposioActiveCache } from "../composio/composioAppsCache";
+import { clearComposioActiveCache, writeComposioActiveCache } from "../composio/composioAppsCache";
 import { createMacAppsService } from "../macApps/macAppsService";
 import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineIdentity";
 import type {
@@ -13726,77 +13726,21 @@ export function registerIpc({
       await mcpRegistryService.signOut(String(args?.server ?? "")),
   );
 
-  // All 7 "This Mac" native apps (Messages + Contacts, Notes, Reminders, Calendar, Mail, Location).
+  // All 7 "This Mac" native apps (Messages delegated to MessagesIntegrationService + Contacts, Notes, Reminders, Calendar, Mail, Location).
   const macAppsService = createMacAppsService({
     userDataDir: harnessPresetsAdeDir,
+    messagesBridge: {
+      status: () => ensureBuiltInBrowser().messagesStatus(),
+      setSettings: (patch) => ensureBuiltInBrowser().messagesSetSettings(patch),
+    },
   });
-  handle(IPC.macAppsListStatuses, async () => {
-    const statuses = await macAppsService.listStatuses();
-    try {
-      const msgStatus = await ensureBuiltInBrowser().messagesStatus();
-      return statuses.map((s) =>
-        s.id === "messages"
-          ? {
-              ...s,
-              supported: msgStatus.supported,
-              connected: msgStatus.connected,
-              readEnabled: msgStatus.readTexts,
-              writeMode: !msgStatus.sendTexts ? "off" as const : msgStatus.sendWithoutAsking ? "auto" as const : "ask" as const,
-              deleteMode: "off" as const,
-              access: msgStatus.access,
-            }
-          : s,
-      );
-    } catch {
-      return statuses;
-    }
-  });
-  handle(IPC.macAppsGetStatus, async (_event, args: { id?: MacAppId }) => {
-    const id = args?.id ?? "messages";
-    if (id === "messages") {
-      const msgStatus = await ensureBuiltInBrowser().messagesStatus();
-      return {
-        id: "messages" as const,
-        supported: msgStatus.supported,
-        connected: msgStatus.connected,
-        readEnabled: msgStatus.readTexts,
-        writeMode: !msgStatus.sendTexts ? "off" as const : msgStatus.sendWithoutAsking ? "auto" as const : "ask" as const,
-        deleteMode: "off" as const,
-        access: msgStatus.access,
-      };
-    }
-    return macAppsService.getStatus(id);
-  });
-  handle(IPC.macAppsSetSettings, async (_event, args: { id?: MacAppId; patch?: Partial<MacAppSettings> }) => {
-    const id = args?.id ?? "messages";
-    const patch = args?.patch ?? {};
-    if (id === "messages") {
-      const mapped: Record<string, boolean> = {};
-      if (typeof patch.connected === "boolean") mapped.connected = patch.connected;
-      if (typeof patch.readEnabled === "boolean") mapped.readTexts = patch.readEnabled;
-      if (patch.writeMode === "off") {
-        mapped.sendTexts = false;
-        mapped.sendWithoutAsking = false;
-      } else if (patch.writeMode === "ask") {
-        mapped.sendTexts = true;
-        mapped.sendWithoutAsking = false;
-      } else if (patch.writeMode === "auto") {
-        mapped.sendTexts = true;
-        mapped.sendWithoutAsking = true;
-      }
-      const msgStatus = await ensureBuiltInBrowser().messagesSetSettings(mapped);
-      return {
-        id: "messages" as const,
-        supported: msgStatus.supported,
-        connected: msgStatus.connected,
-        readEnabled: msgStatus.readTexts,
-        writeMode: !msgStatus.sendTexts ? "off" as const : msgStatus.sendWithoutAsking ? "auto" as const : "ask" as const,
-        deleteMode: "off" as const,
-        access: msgStatus.access,
-      };
-    }
-    return macAppsService.setSettings(id, patch);
-  });
+  handle(IPC.macAppsListStatuses, async () => await macAppsService.listStatuses());
+  handle(IPC.macAppsGetStatus, async (_event, args: { id?: MacAppId }) =>
+    await macAppsService.getStatus(args?.id ?? "messages"),
+  );
+  handle(IPC.macAppsSetSettings, async (_event, args: { id?: MacAppId; patch?: Partial<MacAppSettings> }) =>
+    await macAppsService.setSettings(args?.id ?? "messages", args?.patch ?? {}),
+  );
 
   // Account-wide Composio Platform app connections (never holds COMPOSIO_API_KEY).
   const composioClient = createComposioAccountClient({
@@ -13846,7 +13790,10 @@ export function registerIpc({
   });
   handle(IPC.composioAppsDisconnect, async (_event, args: { connectionId: string }) => {
     await composioClient.disconnect(args.connectionId);
-    const refreshed = await composioClient.listConnections(false).catch(() => null);
+    const refreshed = await composioClient.listConnections(false).catch((error: unknown) => {
+      console.warn("[composio] post-disconnect cache refresh failed:", error instanceof Error ? error.message : String(error));
+      return null;
+    });
     if (refreshed) writeComposioActiveCache(harnessPresetsAdeDir, refreshed.connections);
     return { ok: true, connectionId: args.connectionId };
   });
@@ -14044,6 +13991,7 @@ export function registerIpc({
 
   handle(IPC.accountSignOut, async (): Promise<AdeAccountStatus> => {
     const status = accountBridge.signOut();
+    clearComposioActiveCache(harnessPresetsAdeDir);
     productAnalyticsService?.resetAccountIdentity();
     cloudAccountChanged();
     return status;
@@ -14053,6 +14001,7 @@ export function registerIpc({
   // no pin. The token stays in main; the account server removes the rest.
   handle(IPC.accountDelete, async (): Promise<AdeAccountStatus> => {
     const status = await accountBridge.deleteAccount();
+    clearComposioActiveCache(harnessPresetsAdeDir);
     productAnalyticsService?.resetAccountIdentity();
     cloudAccountChanged();
     return status;

@@ -42,7 +42,7 @@ export function whereAllowsMachine(
 ): boolean {
   const effectiveKey = isCloudMachine ? DAEX_CLOUD_WHERE_KEY : machineKey;
   if (keptSeparate) {
-    return where.mode === "only" && Boolean(effectiveKey) && where.machines.includes(effectiveKey!);
+    return where.mode === "only" && effectiveKey !== null && where.machines.includes(effectiveKey);
   }
   if (where.mode === "everywhere") return true;
   if (!effectiveKey) return false;

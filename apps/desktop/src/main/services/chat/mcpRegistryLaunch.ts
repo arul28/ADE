@@ -16,8 +16,9 @@ import { hasActiveComposioApps } from "../composio/composioAppsCache";
 /** Secret-free stdio MCP bridge for Composio-connected apps (works on all 13 providers). */
 export const DAEX_APPS_MCP_SERVER_NAME = "daex-apps" as const;
 
-function daexAppsBridgeServer(): CallerMcpServers[string] {
-  const cli = process.env.DAEX_CLI_PATH?.trim() || "daex";
+export function daexAppsBridgeServer(cliCommand?: string | null): CallerMcpServers[string] {
+  // Canonical ADE_CLI_PATH: envAliasesInit folds DAEX_CLI_PATH into ADE_CLI_PATH at startup.
+  const cli = cliCommand?.trim() || process.env.ADE_CLI_PATH?.trim() || "daex";
   return {
     type: "stdio",
     command: cli,
@@ -46,6 +47,8 @@ export function resolveMcpRegistryForLaunch(args: {
   adeHome: string;
   projectRoot: string;
   provider: AgentChatProvider;
+  /** Optional resolved DAEX CLI executable path (e.g. from launch env ADE_CLI_PATH). */
+  cliCommand?: string | null;
   /** One vault value by key, or null when this machine does not hold it. */
   readSecret: (vaultKey: string) => string | null;
 }): McpRegistryLaunch {
@@ -58,7 +61,7 @@ export function resolveMcpRegistryForLaunch(args: {
   if (!cached?.servers.length) {
     if (!includeDaexApps) return NONE;
     return {
-      servers: { [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer() },
+      servers: { [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(args.cliCommand) },
       missing: [],
       unsupported: [],
       withheld: [],
@@ -70,7 +73,7 @@ export function resolveMcpRegistryForLaunch(args: {
   const deliverable = all.filter((server) => !blockedTransports.includes(server.transport));
   const resolved = mcpRegistryToCallerServers(deliverable, off, args.readSecret);
   const servers: CallerMcpServers | null = includeDaexApps
-    ? { ...(resolved.servers ?? {}), [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer() }
+    ? { ...(resolved.servers ?? {}), [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(args.cliCommand) }
     : resolved.servers;
   return { servers, missing: resolved.missing, unsupported, withheld: resolved.withheld };
 }

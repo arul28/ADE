@@ -20,15 +20,20 @@ export type ComposioActiveCache = {
 const CACHE_FILE = "composio-active.json";
 
 export function readComposioActiveCache(adeHome: string): ComposioActiveCache {
+  const filePath = path.join(adeHome, CACHE_FILE);
   try {
-    const raw = fs.readFileSync(path.join(adeHome, CACHE_FILE), "utf8");
+    const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw) as Partial<ComposioActiveCache>;
     return {
       activeCount: typeof parsed.activeCount === "number" ? parsed.activeCount : 0,
       toolkits: Array.isArray(parsed.toolkits) ? parsed.toolkits.filter((t): t is string => typeof t === "string") : [],
       updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
     };
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code && code !== "ENOENT") {
+      console.warn("[composio] failed to read active cache:", error instanceof Error ? error.message : String(error));
+    }
     return { activeCount: 0, toolkits: [], updatedAt: 0 };
   }
 }
@@ -43,8 +48,16 @@ export function writeComposioActiveCache(adeHome: string, connections: readonly 
   try {
     fs.mkdirSync(adeHome, { recursive: true });
     fs.writeFileSync(path.join(adeHome, CACHE_FILE), JSON.stringify(payload, null, 2), { mode: 0o600 });
-  } catch {
-    // Non-fatal cache write failure.
+  } catch (error) {
+    console.warn("[composio] failed to write active cache:", error instanceof Error ? error.message : String(error));
+  }
+}
+
+export function clearComposioActiveCache(adeHome: string): void {
+  try {
+    fs.rmSync(path.join(adeHome, CACHE_FILE), { force: true });
+  } catch (error) {
+    console.warn("[composio] failed to clear active cache:", error instanceof Error ? error.message : String(error));
   }
 }
 

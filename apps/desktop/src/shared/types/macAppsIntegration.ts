@@ -7,6 +7,8 @@
  * every entry reports `supported: false` cleanly.
  */
 
+import type { SystemSettingsPaneId } from "./systemSettings";
+
 export type MacAppId =
   | "messages"
   | "contacts"
@@ -57,7 +59,7 @@ export type MacAppMeta = {
   accent: string;
   supportsWrite: boolean;
   supportsDelete: boolean;
-  permissionPane?: "macos-full-disk-access" | "macos-automation" | "macos-contacts" | "macos-calendars" | "macos-reminders" | "macos-location";
+  permissionPane?: SystemSettingsPaneId;
   permissionHint: string;
 };
 

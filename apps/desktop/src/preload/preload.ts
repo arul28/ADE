@@ -10,6 +10,13 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
+import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../shared/composioConnections";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
@@ -15300,8 +15307,8 @@ const adeBridge = {
   },
   macApps: {
     listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
-    getStatus: (id: string) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
-    setSettings: (id: string, patch: Record<string, unknown>) =>
+    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
       ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
   },
   composioApps: {
@@ -15312,8 +15319,8 @@ const adeBridge = {
     update: (args: {
       connectionId: string;
       label?: string;
-      where?: { mode: "everywhere" | "only" | "except"; machines: string[] };
-      permissions?: { read?: "auto" | "off"; write?: "ask" | "auto" | "off"; delete?: "ask" | "auto" | "off" };
+      where?: ComposioWhereScope;
+      permissions?: Partial<ComposioTierPolicy>;
       allowedActions?: string[];
     }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),
     disconnect: (connectionId: string) => ipcRenderer.invoke(IPC.composioAppsDisconnect, { connectionId }),
@@ -15322,11 +15329,11 @@ const adeBridge = {
       chatSessionId: string;
       disabledConnections?: string[];
       disabledToolkits?: string[];
-      tierOverrides?: Record<string, Record<string, unknown>>;
+      tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
     }) => ipcRenderer.invoke(IPC.composioAppsSetChatPolicy, args),
-    listApprovals: (args?: { chatSessionId?: string; status?: string }) =>
+    listApprovals: (args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) =>
       ipcRenderer.invoke(IPC.composioAppsListApprovals, args ?? {}),
-    resolveApproval: (requestId: string, decision: "allow_once" | "always_allow_action" | "deny") =>
+    resolveApproval: (requestId: string, decision: ComposioApprovalDecision) =>
       ipcRenderer.invoke(IPC.composioAppsResolveApproval, { requestId, decision }),
   },
   prs: {

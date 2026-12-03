@@ -597,7 +597,8 @@ import {
   adeFreeOpenCodeProviderBlock,
 } from "../freeModels/adeFreeModelsLaunch";
 import { crossMachineRouteFor, crossMachineRouteNotice, launchRouteTransition, readCrossMachineRoute, readPresetLaunchTarget } from "./chatLaunchRoute";
-import { mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
+import { DAEX_APPS_MCP_SERVER_NAME, daexAppsBridgeServer, mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
+import { hasActiveComposioApps } from "../composio/composioAppsCache";
 import { assembleAdeChatContextParts, type AdeChatContextPart, type AdeChatContextPreview, type AdeChatMainText } from "./adeChatContextPreview";
 import { providerOwnMcpServerNames } from "../mcp/mcpProviderConfigScan";
 import {
@@ -13894,9 +13895,16 @@ export function createAgentChatService(args: {
     const adeHome = args.machineAdeHome?.trim();
     if (!adeHome) return null;
     if (managed.session.strictMcpConfig === true || managed.session.sessionProfile === "light") return null;
-    // A personal chat runs outside any project, on its own MCP rules; an
-    // assistant chat is one of those even though it uses the workflow profile.
-    if (isPersonalSession(managed.session)) return null;
+    // A personal chat runs outside any project, on its own MCP rules; still attach
+    // the secret-free `daex-apps` bridge when account-wide connected apps are active.
+    if (isPersonalSession(managed.session)) {
+      if (!hasActiveComposioApps(adeHome)) return null;
+      const support = registryMcpSupport(managed.session.provider);
+      if (!support || support.unsupportedTransports.includes("stdio")) return null;
+      return chatUserMcp.registryServers(chatMcpTarget(managed), {
+        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(),
+      });
+    }
     const registry = resolveMcpRegistryForLaunch({
       adeHome,
       projectRoot: args.projectRoot,

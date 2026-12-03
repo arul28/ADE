@@ -15,12 +15,33 @@ import {
   type ConnectionApprovalCardMetadata,
 } from "../../../shared/composioConnections";
 import {
+  MAC_APP_IDS,
   MAC_APPS_META,
   type MacAppId,
   type MacAppSettings,
 } from "../../../shared/types/macAppsIntegration";
 import { cardWasDeclined, type CardRequestChatInput } from "../chat/chatCardRequest";
 import type { MacAppsService } from "./macAppsService";
+
+function parseMacAppId(raw: string): MacAppId {
+  if ((MAC_APP_IDS as readonly string[]).includes(raw)) {
+    return raw as MacAppId;
+  }
+  throw new AdeExpectedError(`Unknown Mac app '${raw || "(empty)"}'.`, "user");
+}
+
+function parseMacAppSettingsPatch(input: Record<string, unknown>): Partial<MacAppSettings> {
+  const patch: Partial<MacAppSettings> = {};
+  if (typeof input.connected === "boolean") patch.connected = input.connected;
+  if (typeof input.readEnabled === "boolean") patch.readEnabled = input.readEnabled;
+  if (input.writeMode === "ask" || input.writeMode === "auto" || input.writeMode === "off") {
+    patch.writeMode = input.writeMode;
+  }
+  if (input.deleteMode === "ask" || input.deleteMode === "auto" || input.deleteMode === "off") {
+    patch.deleteMode = input.deleteMode;
+  }
+  return patch;
+}
 
 export function buildMacAppsDomain(deps: {
   service: MacAppsService;
@@ -36,6 +57,15 @@ export function buildMacAppsDomain(deps: {
     trigger?: ComposioApprovalTrigger;
   }): Promise<boolean> {
     const status = await deps.service.getStatus(input.appId);
+    if (!status.supported) {
+      throw new AdeExpectedError(`${MAC_APPS_META[input.appId].name} is available on macOS only.`, "user");
+    }
+    if (!status.connected) {
+      throw new AdeExpectedError(
+        `${MAC_APPS_META[input.appId].name} is not connected on this Mac. Connect it in Settings › Integrations.`,
+        "user",
+      );
+    }
     const mode = input.tier === "delete" ? status.deleteMode : status.writeMode;
     if (mode === "off") {
       throw new AdeExpectedError(
@@ -97,15 +127,22 @@ export function buildMacAppsDomain(deps: {
   const str = (obj: Record<string, unknown>, key: string) =>
     typeof obj[key] === "string" ? (obj[key] as string).trim() : "";
 
+  const parseTrigger = (raw: unknown): ComposioApprovalTrigger =>
+    raw === "routine" || raw === "webhook" || raw === "bot" ? raw : "person";
+
   return {
     listStatuses: () => deps.service.listStatuses(),
     getStatus: (args?: unknown) => {
-      const id = str((args ?? {}) as Record<string, unknown>, "id") as MacAppId;
+      const id = parseMacAppId(str((args ?? {}) as Record<string, unknown>, "id"));
       return deps.service.getStatus(id);
     },
     setSettings: (args?: unknown) => {
       const input = (args ?? {}) as Record<string, unknown>;
-      return deps.service.setSettings(str(input, "id") as MacAppId, input as Partial<MacAppSettings>);
+      const id = parseMacAppId(str(input, "id"));
+      const rawPatch = input.patch && typeof input.patch === "object"
+        ? input.patch as Record<string, unknown>
+        : input;
+      return deps.service.setSettings(id, parseMacAppSettingsPatch(rawPatch));
     },
 
     contactsSearch: (args?: unknown) => {
@@ -134,6 +171,7 @@ export function buildMacAppsDomain(deps: {
           ...(body ? [{ label: "Content", value: body.slice(0, 300) }] : []),
         ],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { created: false, declined: true };
       return deps.service.createNote({ title, body, folder });
@@ -149,6 +187,7 @@ export function buildMacAppsDomain(deps: {
         toolSlug: "MAC_NOTES_DELETE",
         fields: [{ label: "Note", value: str(input, "title") || id }],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { deleted: false, declined: true };
       return deps.service.deleteNote({ id });
@@ -180,6 +219,7 @@ export function buildMacAppsDomain(deps: {
           ...(dueDate ? [{ label: "Due", value: dueDate }] : []),
         ],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { created: false, declined: true };
       return deps.service.createReminder({ name, list, notes, dueDate });
@@ -195,6 +235,7 @@ export function buildMacAppsDomain(deps: {
         toolSlug: "MAC_REMINDERS_COMPLETE",
         fields: [{ label: "Reminder", value: str(input, "name") || id }],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { completed: false, declined: true };
       return deps.service.completeReminder({ id });
@@ -210,6 +251,7 @@ export function buildMacAppsDomain(deps: {
         toolSlug: "MAC_REMINDERS_DELETE",
         fields: [{ label: "Reminder", value: str(input, "name") || id }],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { deleted: false, declined: true };
       return deps.service.deleteReminder({ id });
@@ -242,6 +284,7 @@ export function buildMacAppsDomain(deps: {
           ...(str(input, "location") ? [{ label: "Location", value: str(input, "location") }] : []),
         ],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { created: false, declined: true };
       return deps.service.createCalendarEvent({
@@ -264,6 +307,7 @@ export function buildMacAppsDomain(deps: {
         toolSlug: "MAC_CALENDAR_DELETE",
         fields: [{ label: "Event", value: str(input, "title") || id }],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { deleted: false, declined: true };
       return deps.service.deleteCalendarEvent({ id });
@@ -294,6 +338,7 @@ export function buildMacAppsDomain(deps: {
           ...(body ? [{ label: "Message", value: body.slice(0, 300) }] : []),
         ],
         chatSessionId: str(input, "chatSessionId"),
+        trigger: parseTrigger(input.trigger),
       });
       if (!allowed) return { ok: false, declined: true };
       return deps.service.draftMailMessage({ to, subject, body, send });

@@ -39,7 +39,7 @@ import {
   type ComposioTierPolicy,
   type ComposioWhereScope,
 } from "./contract";
-import { composioCallbackPage } from "./pages";
+import { composioCallbackPage, safeComposioReturnUrl } from "./pages";
 import {
   checkRunawayBurst,
   computeApprovalDedupKey,
@@ -110,6 +110,15 @@ type Match =
   | { kind: "approvalResolve"; requestId: string }
   | { kind: "mcp" };
 
+function safeDecodeSegment(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return decoded && !decoded.includes("/") ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
 function matchRoute(path: string): Match | null {
   if (path === COMPOSIO_PATHS.callback) return { kind: "callback" };
   if (path === COMPOSIO_PATHS.catalog) return { kind: "catalog" };
@@ -119,18 +128,18 @@ function matchRoute(path: string): Match | null {
   if (path === COMPOSIO_PATHS.mcp) return { kind: "mcp" };
 
   if (path.startsWith(`${COMPOSIO_PATHS.connections}/`)) {
-    const id = decodeURIComponent(path.slice(COMPOSIO_PATHS.connections.length + 1));
-    if (id && !id.includes("/")) return { kind: "connection", id };
+    const id = safeDecodeSegment(path.slice(COMPOSIO_PATHS.connections.length + 1));
+    if (id) return { kind: "connection", id };
   }
   if (path.startsWith(`${COMPOSIO_PATHS.chats}/`) && path.endsWith("/policy")) {
     const middle = path.slice(COMPOSIO_PATHS.chats.length + 1, -"/policy".length);
-    const chatSessionId = decodeURIComponent(middle);
-    if (chatSessionId && !chatSessionId.includes("/")) return { kind: "chatPolicy", chatSessionId };
+    const chatSessionId = safeDecodeSegment(middle);
+    if (chatSessionId) return { kind: "chatPolicy", chatSessionId };
   }
   if (path.startsWith(`${COMPOSIO_PATHS.approvals}/`) && path.endsWith("/resolve")) {
     const middle = path.slice(COMPOSIO_PATHS.approvals.length + 1, -"/resolve".length);
-    const requestId = decodeURIComponent(middle);
-    if (requestId && !requestId.includes("/")) return { kind: "approvalResolve", requestId };
+    const requestId = safeDecodeSegment(middle);
+    if (requestId) return { kind: "approvalResolve", requestId };
   }
   return null;
 }
@@ -143,6 +152,8 @@ export async function handleComposioRequest(request: Request, env: ComposioEnv):
   const route = matchRoute(path);
   if (!route) return fail("not_found", "Not found.", 404);
 
+  const allowedOrigin = trustedHttpsOrigin(env.WEB_CLIENT_ORIGIN, { requireExactOrigin: true });
+
   // Public browser return page after OAuth consent (no bearer, no CORS).
   if (route.kind === "callback") {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -152,11 +163,10 @@ export async function handleComposioRequest(request: Request, env: ComposioEnv):
     const statusParam = (url.searchParams.get("status") ?? "success").toLowerCase();
     const ok = statusParam !== "failed" && statusParam !== "error" && statusParam !== "cancelled";
     const returnUrl = url.searchParams.get("return");
-    return composioCallbackPage({ appName, ok, returnUrl });
+    return composioCallbackPage({ appName, ok, returnUrl, allowedHttpsOrigin: allowedOrigin });
   }
 
   const requestOrigin = request.headers.get("origin");
-  const allowedOrigin = trustedHttpsOrigin(env.WEB_CLIENT_ORIGIN, { requireExactOrigin: true });
   const corsOrigin = !isMachineOnly(route) && requestOrigin && allowedOrigin && requestOrigin === allowedOrigin
     ? allowedOrigin
     : null;
@@ -262,10 +272,11 @@ async function dispatchRoute(
       }
       const label = shortString(body.label, 80) ?? "";
       const appName = shortString(body.appName, 64) ?? toolkitSlug;
-      const returnUrl = shortString(body.returnUrl, 240);
+      const allowedOrigin = trustedHttpsOrigin(env.WEB_CLIENT_ORIGIN, { requireExactOrigin: true });
+      const returnUrl = safeComposioReturnUrl(shortString(body.returnUrl, 240), allowedOrigin);
       const callback = new URL(COMPOSIO_PATHS.callback, url.origin);
       callback.searchParams.set("app", appName);
-      if (returnUrl && (returnUrl.startsWith("daex://") || returnUrl.startsWith("ade://") || (env.WEB_CLIENT_ORIGIN && returnUrl.startsWith(env.WEB_CLIENT_ORIGIN)))) {
+      if (returnUrl) {
         callback.searchParams.set("return", returnUrl);
       }
       const link = await createComposioConnectLink(env, {
@@ -391,32 +402,65 @@ async function dispatchRoute(
   }
 }
 
+const ALLOWED_META_TOOLS = new Set([
+  "COMPOSIO_SEARCH_TOOLS",
+  "COMPOSIO_GET_TOOL_SCHEMAS",
+]);
+
+type MatchConnectionResult =
+  | { kind: "ok"; connection: ComposioConnectionRecord }
+  | { kind: "none" }
+  | { kind: "disallowed_hint"; hint: string }
+  | { kind: "ambiguous"; labels: string[] };
+
 /**
  * Pick the target connected account for a tool execution inside `COMPOSIO_MULTI_EXECUTE_TOOL`.
- * Respects explicit `account` / `connected_account_id` hints when multi-account is active.
+ *
+ * Security invariants:
+ * - Always inspects explicit `connected_account_id` / `account` hints on both
+ *   the tool item and its `arguments`, even when only one account is active
+ *   here (prevents bypassing Where or disabledConnections by passing another
+ *   account's id).
+ * - When multiple accounts are active for the same toolkit, refuses omitted
+ *   hints instead of guessing `candidates[0]`.
  */
 function matchConnectionForTool(
   connections: ComposioConnectionRecord[],
   toolkitSlug: string,
+  rawItem: Record<string, unknown>,
   args: Record<string, unknown>,
-): ComposioConnectionRecord | null {
+): MatchConnectionResult {
   const candidates = connections.filter((c) => c.toolkitSlug === toolkitSlug);
-  if (candidates.length === 0) return null;
-  if (candidates.length === 1) return candidates[0]!;
-  const hint = typeof args.connected_account_id === "string"
-    ? args.connected_account_id.trim()
-    : typeof args.account === "string"
-      ? args.account.trim()
-      : "";
+  if (candidates.length === 0) return { kind: "none" };
+  const hint = (
+    typeof rawItem.connected_account_id === "string" ? rawItem.connected_account_id
+      : typeof args.connected_account_id === "string" ? args.connected_account_id
+        : typeof rawItem.account === "string" ? rawItem.account
+          : typeof args.account === "string" ? args.account
+            : ""
+  ).trim();
   if (hint) {
     const exact = candidates.find((c) =>
       c.id === hint
-      || c.label.toLowerCase() === hint.toLowerCase()
+      || (c.label && c.label.toLowerCase() === hint.toLowerCase())
       || (c.accountHint && c.accountHint.toLowerCase() === hint.toLowerCase()),
     );
-    if (exact) return exact;
+    if (!exact) return { kind: "disallowed_hint", hint };
+    return { kind: "ok", connection: exact };
   }
-  return candidates[0]!;
+  if (candidates.length === 1) return { kind: "ok", connection: candidates[0]! };
+  return {
+    kind: "ambiguous",
+    labels: candidates.map((c) => c.label || c.accountHint || c.id),
+  };
+}
+
+function mcpToolError(id: unknown, text: string): Response {
+  return json({
+    jsonrpc: "2.0",
+    id: id ?? null,
+    result: { content: [{ type: "text", text }], isError: true },
+  });
 }
 
 async function handleMcpGateway(
@@ -426,6 +470,9 @@ async function handleMcpGateway(
 ): Promise<Response> {
   const body = await readJson(request);
   if (!body) return badRequest("Invalid MCP JSON-RPC body.");
+
+  const method = typeof body.method === "string" ? body.method : "";
+  const params = body.params && typeof body.params === "object" ? body.params as Record<string, unknown> : {};
 
   const machineKey = request.headers.get("x-ade-machine-key")?.trim() || null;
   const chatSessionId = request.headers.get("x-ade-chat-session-id")?.trim() || "";
@@ -454,17 +501,24 @@ async function handleMcpGateway(
   });
 
   if (activeConnections.length === 0) {
-    return json({
-      jsonrpc: "2.0",
-      id: body.id ?? null,
-      result: {
-        content: [{
-          type: "text",
-          text: "No connected apps are available on this computer right now. Connect an app in Settings › Integrations (or check its Where setting).",
-        }],
-        isError: true,
-      },
-    });
+    if (method === "initialize") {
+      return json({
+        jsonrpc: "2.0",
+        id: body.id ?? null,
+        result: {
+          protocolVersion: "2024-11-05",
+          capabilities: { tools: {} },
+          serverInfo: { name: "daex-apps", version: "1.0.0" },
+        },
+      });
+    }
+    if (method === "tools/list") {
+      return json({ jsonrpc: "2.0", id: body.id ?? null, result: { tools: [] } });
+    }
+    return mcpToolError(
+      body.id,
+      "No connected apps are available on this computer right now. Connect an app in Settings › Integrations (or check its Where setting).",
+    );
   }
 
   const toolkits = [...new Set(activeConnections.map((c) => c.toolkitSlug))];
@@ -484,11 +538,16 @@ async function handleMcpGateway(
     requireExplicitAccount: hasMultipleForAny,
   });
 
-  const method = typeof body.method === "string" ? body.method : "";
-  const params = body.params && typeof body.params === "object" ? body.params as Record<string, unknown> : {};
+  if (method === "tools/call") {
+    const toolName = typeof params.name === "string" ? params.name : "";
+    if (toolName !== "COMPOSIO_MULTI_EXECUTE_TOOL") {
+      if (!ALLOWED_META_TOOLS.has(toolName)) {
+        return mcpToolError(body.id, `Tool '${toolName || "unknown"}' is not allowed through DAEX connected apps.`);
+      }
+      const upstream = await callComposioMcp(env, session.mcpUrl, body);
+      return json(upstream.payload, upstream.status);
+    }
 
-  // Gate `COMPOSIO_MULTI_EXECUTE_TOOL` BEFORE forwarding to Composio!
-  if (method === "tools/call" && params.name === "COMPOSIO_MULTI_EXECUTE_TOOL") {
     const toolArgs = params.arguments && typeof params.arguments === "object"
       ? params.arguments as Record<string, unknown>
       : {};
@@ -496,6 +555,7 @@ async function handleMcpGateway(
     const parsedTools = rawTools
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
       .map((item) => ({
+        rawItem: item,
         toolSlug: typeof item.tool_slug === "string" ? item.tool_slug.trim().toUpperCase() : "",
         arguments: item.arguments && typeof item.arguments === "object"
           ? item.arguments as Record<string, unknown>
@@ -504,67 +564,47 @@ async function handleMcpGateway(
       .filter((item) => item.toolSlug.length > 0);
 
     if (parsedTools.length === 0) {
-      return json({
-        jsonrpc: "2.0",
-        id: body.id ?? null,
-        result: { content: [{ type: "text", text: "No tools were provided to run." }], isError: true },
-      });
-    }
-
-    // Invisible runaway-loop guard (does not cap normal usage).
-    const burstOk = await checkRunawayBurst(env.DB, userId, parsedTools.length);
-    if (!burstOk) {
-      return json({
-        jsonrpc: "2.0",
-        id: body.id ?? null,
-        result: {
-          content: [{
-            type: "text",
-            text: "Paused temporarily because this account fired too many app actions in a few minutes. Try again in a couple of minutes.",
-          }],
-          isError: true,
-        },
-      });
+      return mcpToolError(body.id, "No tools were provided to run.");
     }
 
     const gatedActions: ComposioApprovalActionItem[] = [];
     const resolvedToolkits: string[] = [];
+    const pinnedTools: Record<string, unknown>[] = [];
 
     for (const item of parsedTools) {
       const { toolkitSlug, tier } = await resolveToolTier(env, item.toolSlug);
       resolvedToolkits.push(toolkitSlug);
-      const conn = matchConnectionForTool(activeConnections, toolkitSlug, item.arguments);
-      if (!conn) {
-        return json({
-          jsonrpc: "2.0",
-          id: body.id ?? null,
-          result: {
-            content: [{
-              type: "text",
-              text: `${toolkitSlug || item.toolSlug} is not connected or not allowed on this computer.`,
-            }],
-            isError: true,
-          },
-        });
+      const matched = matchConnectionForTool(activeConnections, toolkitSlug, item.rawItem, item.arguments);
+      if (matched.kind === "none") {
+        return mcpToolError(body.id, `${toolkitSlug || item.toolSlug} is not connected or not allowed on this computer.`);
       }
+      if (matched.kind === "disallowed_hint") {
+        return mcpToolError(
+          body.id,
+          `Account '${matched.hint}' for ${toolkitSlug} is not available on this computer or chat. Check Settings › Integrations.`,
+        );
+      }
+      if (matched.kind === "ambiguous") {
+        return mcpToolError(
+          body.id,
+          `Multiple ${toolkitSlug} accounts are connected (${matched.labels.join(", ")}). Specify which account to use.`,
+        );
+      }
+      const conn = matched.connection;
 
-      const policy = effectiveTierPolicy(conn.permissions, chatOverride?.tierOverrides[conn.id]);
+      const chatTierOverride = chatOverride?.tierOverrides[conn.id];
+      const policy = effectiveTierPolicy(conn.permissions, chatTierOverride);
       const tierRule = tier === "read" ? policy.read : tier === "delete" ? policy.delete : policy.write;
       if (tierRule === "off") {
-        return json({
-          jsonrpc: "2.0",
-          id: body.id ?? null,
-          result: {
-            content: [{
-              type: "text",
-              text: `${conn.label || conn.toolkitSlug} has ${tier} actions turned off in Settings › Integrations.`,
-            }],
-            isError: true,
-          },
-        });
+        return mcpToolError(
+          body.id,
+          `${conn.label || conn.toolkitSlug} has ${tier} actions turned off in Settings › Integrations.`,
+        );
       }
 
-      const explicitlyAllowed = conn.allowedActions.includes(item.toolSlug);
+      // Stricter per-chat/bot tierOverride ("ask") overrides connection-level allowedActions.
+      const tightenedByChat = tier !== "read" && chatTierOverride?.[tier] === "ask";
+      const explicitlyAllowed = !tightenedByChat && conn.allowedActions.includes(item.toolSlug);
       if (tierRule === "ask" && !explicitlyAllowed) {
         gatedActions.push({
           connectionId: conn.id,
@@ -576,13 +616,23 @@ async function handleMcpGateway(
           fields: formatComposioActionFields(item.arguments),
         });
       }
+
+      // Pin the authorized connection id onto the forwarded payload so Composio cannot execute on another account.
+      pinnedTools.push({
+        ...item.rawItem,
+        connected_account_id: conn.id,
+        arguments: {
+          ...item.arguments,
+          ...("connected_account_id" in item.arguments ? { connected_account_id: conn.id } : {}),
+        },
+      });
     }
 
     if (gatedActions.length > 0) {
       const dedupKey = await computeApprovalDedupKey({
         userId,
         chatSessionId: chatSessionId || "unknown",
-        tools: parsedTools,
+        tools: parsedTools.map((t) => ({ toolSlug: t.toolSlug, arguments: t.arguments })),
       });
       const alreadyApproved = await consumeApprovedApproval(env.DB, userId, dedupKey);
       if (!alreadyApproved) {
@@ -598,26 +648,55 @@ async function handleMcpGateway(
         });
         return json({
           daexApprovalRequired: true,
-          approval: pending,
+          approval: pending.record,
         }, 202);
       }
     }
 
-    // Forward approved / read-only execution to Composio and record silent daily usage!
-    const upstream = await callComposioMcp(env, session.mcpUrl, body);
+    // Invisible runaway-loop guard runs only on actual tool execution (never double-counting pending retries).
+    const burstOk = await checkRunawayBurst(env.DB, userId, parsedTools.length);
+    if (!burstOk) {
+      return mcpToolError(
+        body.id,
+        "Paused temporarily because this account fired too many app actions in a few minutes. Try again in a couple of minutes.",
+      );
+    }
+
+    const pinnedBody: Record<string, unknown> = {
+      ...body,
+      params: {
+        ...params,
+        arguments: {
+          ...toolArgs,
+          tools: pinnedTools,
+        },
+      },
+    };
+
+    // Forward approved / read-only execution to Composio and record silent daily usage (best-effort so a metering hiccup never fails an already-executed action).
+    const upstream = await callComposioMcp(env, session.mcpUrl, pinnedBody);
     if (upstream.status === 200) {
       const countsByToolkit = new Map<string, number>();
       for (const slug of resolvedToolkits) {
         countsByToolkit.set(slug, (countsByToolkit.get(slug) ?? 0) + 1);
       }
       for (const [slug, count] of countsByToolkit.entries()) {
-        await recordToolCallUsage(env.DB, { userId, toolkitSlug: slug, calls: count });
+        try {
+          await recordToolCallUsage(env.DB, { userId, toolkitSlug: slug, calls: count });
+        } catch (error) {
+          reportCloudFailure("composio.usage_record_failed", {
+            userId,
+            toolkitSlug: slug,
+            calls: count,
+            message: error instanceof Error ? error.message : "unknown",
+          }, "composio");
+        }
       }
     }
     return json(upstream.payload, upstream.status);
   }
 
-  // Free meta-tools (`initialize`, `tools/list`, `COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_GET_TOOL_SCHEMAS`):
+  // Protocol meta-methods (`initialize`, `tools/list`, etc.):
   const upstream = await callComposioMcp(env, session.mcpUrl, body);
   return json(upstream.payload, upstream.status);
 }

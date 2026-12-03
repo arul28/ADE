@@ -188,7 +188,7 @@ function mapApprovalRow(row: ApprovalDbRow, now = Date.now()): ComposioApprovalR
   };
 }
 
-export function utcDayString(now = Date.now()): string {
+function utcDayString(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10);
 }
 
@@ -204,7 +204,11 @@ export async function isCloudMachineKey(db: D1Database, userId: string, machineK
       .bind(userId, machineKey)
       .first<{ hit: number }>();
     return Boolean(row?.hit);
-  } catch {
+  } catch (error) {
+    reportCloudFailure("composio.cloud_machine_check_failed", {
+      userId,
+      message: error instanceof Error ? error.message : "unknown",
+    }, "composio");
     return false;
   }
 }
@@ -273,7 +277,7 @@ export async function syncConnectionsFromComposio(
   userId: string,
 ): Promise<ComposioConnectionRecord[]> {
   if (!composioApiKey(env)) return listConnections(env.DB, userId);
-  const remote = await listRemoteComposioAccounts(env, userId);
+  const { items: remote, complete } = await listRemoteComposioAccounts(env, userId);
   const existing = await listConnections(env.DB, userId);
   const byId = new Map(existing.map((c) => [c.id, c]));
   const now = Date.now();
@@ -326,14 +330,16 @@ export async function syncConnectionsFromComposio(
     }
   }
 
-  // Mark rows as revoked/gone if Composio no longer returns them (except brand-new initializing rows < 15m old).
-  const remoteIds = new Set(remote.map((r) => r.id));
-  for (const local of existing) {
-    if (remoteIds.has(local.id)) continue;
-    if (local.status === "initializing" && now - local.createdAt < 15 * 60_000) continue;
-    await env.DB.prepare("DELETE FROM composio_connections WHERE user_id = ? AND connection_id = ?")
-      .bind(userId, local.id).run();
-    sessionsDirty = true;
+  // Mark rows as revoked/gone only when we fetched every remote page (never prune on a truncated page cap).
+  if (complete) {
+    const remoteIds = new Set(remote.map((r) => r.id));
+    for (const local of existing) {
+      if (remoteIds.has(local.id)) continue;
+      if (local.status === "initializing" && now - local.createdAt < 15 * 60_000) continue;
+      await env.DB.prepare("DELETE FROM composio_connections WHERE user_id = ? AND connection_id = ?")
+        .bind(userId, local.id).run();
+      sessionsDirty = true;
+    }
   }
 
   if (sessionsDirty) {
@@ -547,7 +553,13 @@ export async function resolveToolTier(
     return { toolkitSlug: cached.toolkit_slug, tier };
   }
   if (composioApiKey(env)) {
-    const fetched = await fetchComposioToolMeta(env, upper).catch(() => null);
+    const fetched = await fetchComposioToolMeta(env, upper).catch((error: unknown) => {
+      reportCloudFailure("composio.tool_meta_fetch_failed", {
+        toolSlug: upper,
+        message: error instanceof Error ? error.message : "unknown",
+      }, "composio");
+      return null;
+    });
     if (fetched) {
       await env.DB.prepare(`
         INSERT OR REPLACE INTO composio_tool_tier_cache (tool_slug, toolkit_slug, tags_json, tier, fetched_at)
@@ -598,7 +610,7 @@ export async function consumeApprovedApproval(
   const now = Date.now();
   const row = await db.prepare(`
     SELECT request_id FROM composio_approvals
-    WHERE user_id = ? AND dedup_key = ? AND status = 'approved' AND consumed_at IS NULL
+    WHERE user_id = ? AND dedup_key = ? AND status = 'approved' AND decision_mode = 'once' AND consumed_at IS NULL
     ORDER BY resolved_at DESC LIMIT 1
   `).bind(userId, dedupKey).first<{ request_id: string }>();
   if (!row) return false;
@@ -621,7 +633,7 @@ export async function findOrCreatePendingApproval(
     trigger: ComposioApprovalTrigger;
     actions: ComposioApprovalActionItem[];
   },
-): Promise<ComposioApprovalRecord> {
+): Promise<{ record: ComposioApprovalRecord; created: boolean }> {
   const now = Date.now();
   const existing = await db.prepare(`
     SELECT * FROM composio_approvals
@@ -630,34 +642,45 @@ export async function findOrCreatePendingApproval(
   `).bind(input.userId, input.dedupKey).first<ApprovalDbRow>();
   if (existing) {
     if (existing.expires_at == null || existing.expires_at > now) {
-      return mapApprovalRow(existing, now);
+      return { record: mapApprovalRow(existing, now), created: false };
     }
-    await db.prepare("UPDATE composio_approvals SET status = 'expired', resolved_at = ? WHERE request_id = ?")
+    await db.prepare("UPDATE composio_approvals SET status = 'expired', resolved_at = ? WHERE request_id = ? AND status = 'pending'")
       .bind(now, existing.request_id).run();
   }
   const requestId = `cap_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
   const expiresAt = input.trigger === "person" ? null : now + COMPOSIO_BACKGROUND_APPROVAL_TTL_MS;
-  await db.prepare(`
-    INSERT INTO composio_approvals (
-      request_id, user_id, chat_session_id, subject_id, machine_key, dedup_key, asked_by,
-      trigger_kind, actions_json, status, expires_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-  `).bind(
-    requestId,
-    input.userId,
-    input.chatSessionId,
-    input.subjectId ?? null,
-    input.machineKey,
-    input.dedupKey,
-    input.askedBy,
-    input.trigger,
-    JSON.stringify(input.actions),
-    expiresAt,
-    now,
-  ).run();
-  const created = await db.prepare("SELECT * FROM composio_approvals WHERE request_id = ?")
-    .bind(requestId).first<ApprovalDbRow>();
-  return mapApprovalRow(created!, now);
+  try {
+    await db.prepare(`
+      INSERT INTO composio_approvals (
+        request_id, user_id, chat_session_id, subject_id, machine_key, dedup_key, asked_by,
+        trigger_kind, actions_json, status, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    `).bind(
+      requestId,
+      input.userId,
+      input.chatSessionId,
+      input.subjectId ?? null,
+      input.machineKey,
+      input.dedupKey,
+      input.askedBy,
+      input.trigger,
+      JSON.stringify(input.actions),
+      expiresAt,
+      now,
+    ).run();
+    const created = await db.prepare("SELECT * FROM composio_approvals WHERE request_id = ?")
+      .bind(requestId).first<ApprovalDbRow>();
+    return { record: mapApprovalRow(created!, now), created: true };
+  } catch {
+    // Concurrent insert hit idx_composio_approvals_pending_dedup -> return the winning pending row.
+    const raced = await db.prepare(`
+      SELECT * FROM composio_approvals
+      WHERE user_id = ? AND dedup_key = ? AND status = 'pending'
+      ORDER BY created_at DESC LIMIT 1
+    `).bind(input.userId, input.dedupKey).first<ApprovalDbRow>();
+    if (raced) return { record: mapApprovalRow(raced, now), created: false };
+    throw new Error("composio_approval_insert_failed");
+  }
 }
 
 export async function listApprovals(
@@ -709,11 +732,14 @@ export async function resolveApproval(
 
   const nextStatus: ComposioApprovalStatus = decision === "deny" ? "denied" : "approved";
   const decisionMode = decision === "always_allow_action" ? "always_action" : decision === "allow_once" ? "once" : null;
-  await db.prepare(
-    "UPDATE composio_approvals SET status = ?, decision_mode = ?, resolved_at = ? WHERE request_id = ? AND user_id = ?",
-  ).bind(nextStatus, decisionMode, now, requestId, userId).run();
+  const consumedAt = decision === "always_allow_action" ? now : null;
+  const res = await db.prepare(`
+    UPDATE composio_approvals
+    SET status = ?, decision_mode = ?, consumed_at = COALESCE(consumed_at, ?), resolved_at = ?
+    WHERE request_id = ? AND user_id = ? AND status = 'pending' AND (expires_at IS NULL OR expires_at > ?)
+  `).bind(nextStatus, decisionMode, consumedAt, now, requestId, userId, now).run();
 
-  if (decision === "always_allow_action") {
+  if ((res.meta?.changes ?? 0) === 1 && decision === "always_allow_action") {
     const actions = parseJsonArray<ComposioApprovalActionItem>(existing.actions_json);
     const byConnection = new Map<string, Set<string>>();
     for (const action of actions) {
@@ -735,7 +761,7 @@ export async function resolveApproval(
 
   const updated = await db.prepare("SELECT * FROM composio_approvals WHERE request_id = ?")
     .bind(requestId).first<ApprovalDbRow>();
-  return mapApprovalRow(updated!, now);
+  return updated ? mapApprovalRow(updated, now) : null;
 }
 
 /* ---- Catalog cache ---- */
@@ -912,11 +938,20 @@ export async function runComposioCronCleanup(db: D1Database, now = Date.now()): 
 }
 
 /** Called from `accountErasure.ts` when a DAEX account is deleted. */
-export async function deleteComposioAccount(env: ComposioEnv, userId: string): Promise<void> {
+export async function deleteComposioAccount(
+  env: ComposioClientEnv & { DB: D1Database },
+  userId: string,
+): Promise<void> {
   const connections = await listConnections(env.DB, userId);
   if (composioApiKey(env)) {
     for (const conn of connections) {
-      await deleteRemoteComposioAccount(env, conn.id).catch(() => {});
+      await deleteRemoteComposioAccount(env, conn.id).catch((error: unknown) => {
+        reportCloudFailure("composio.erasure_remote_revoke_failed", {
+          userId,
+          connectionId: conn.id,
+          message: error instanceof Error ? error.message : "unknown",
+        }, "composio");
+      });
     }
   }
   await env.DB.batch([
@@ -925,5 +960,6 @@ export async function deleteComposioAccount(env: ComposioEnv, userId: string): P
     env.DB.prepare("DELETE FROM composio_sessions WHERE user_id = ?").bind(userId),
     env.DB.prepare("DELETE FROM composio_approvals WHERE user_id = ?").bind(userId),
     env.DB.prepare("DELETE FROM composio_burst_windows WHERE user_id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM composio_usage_days WHERE user_id = ?").bind(userId),
   ]);
 }

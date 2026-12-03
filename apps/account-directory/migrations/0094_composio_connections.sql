@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS composio_approvals (
 CREATE INDEX IF NOT EXISTS idx_composio_approvals_user_status
   ON composio_approvals (user_id, status, created_at DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_composio_approvals_pending_dedup
+  ON composio_approvals (user_id, dedup_key)
+  WHERE status = 'pending';
+
 CREATE INDEX IF NOT EXISTS idx_composio_approvals_dedup
   ON composio_approvals (user_id, dedup_key, status);
 

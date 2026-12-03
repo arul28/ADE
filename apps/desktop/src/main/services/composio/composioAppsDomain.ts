@@ -54,7 +54,17 @@ type ActiveApprovalEntry = {
   chatSessionId: string;
   promise: Promise<{ decision: ComposioApprovalDecision; timedOut: boolean }>;
   settled: boolean;
+  syncWaiters: number;
+  lateHandlerAttached: boolean;
 };
+
+/**
+ * Process-wide map of active approval cards keyed by `requestId`. Lives at
+ * module scope because `getAdeActionDomainServices` builds a fresh domain
+ * object per RPC invocation; keeping the map here guarantees retries after the
+ * 45 s sync window reuse the existing card and fire at most one delayed wake.
+ */
+const sharedInflightCards = new Map<string, ActiveApprovalEntry>();
 
 function summarizeApprovalTitle(approval: ComposioApprovalRecord): string {
   const actions = approval.actions;
@@ -91,8 +101,13 @@ function parseCardDecision(rawAnswer: string | undefined, declined: boolean): Co
   return "deny";
 }
 
+function parseApprovalDecisionInput(raw: unknown): ComposioApprovalDecision {
+  if (raw === "allow_once" || raw === "always_allow_action" || raw === "deny") return raw;
+  throw new AdeExpectedError("Decision must be allow_once, always_allow_action, or deny.", "user");
+}
+
 export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
-  const inflightCards = new Map<string, ActiveApprovalEntry>();
+  const inflightCards = sharedInflightCards;
 
   const syncCache = (connections: readonly ComposioConnectionRecord[]) => {
     writeComposioActiveCache(deps.adeHome, connections);
@@ -132,38 +147,48 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
       requestId: approval.requestId,
       chatSessionId,
       settled: false,
+      syncWaiters: 0,
+      lateHandlerAttached: false,
       promise: (async () => {
         if (!deps.requestChatInput) {
           return { decision: "deny" as const, timedOut: false };
         }
-        const response = await deps.requestChatInput({
-          chatSessionId,
-          title: summarizeApprovalTitle(approval),
-          body: summarizeApprovalBody(approval),
-          timeoutMs,
-          allowsFreeform: false,
-          eventDescription: summarizeApprovalTitle(approval),
-          providerMetadata: { [CONNECTION_APPROVAL_METADATA_KEY]: cardMeta },
-          questions: [{
-            id: CONNECTION_APPROVAL_QUESTION_ID,
-            header: hasDelete ? "Confirm delete" : "App approval",
-            question: `${summarizeApprovalTitle(approval)}\n\n${summarizeApprovalBody(approval)}`,
+        try {
+          const response = await deps.requestChatInput({
+            chatSessionId,
+            title: summarizeApprovalTitle(approval),
+            body: summarizeApprovalBody(approval),
+            timeoutMs,
             allowsFreeform: false,
-            options,
-          }],
-        });
-        const decision = parseCardDecision(
-          response.answers[CONNECTION_APPROVAL_QUESTION_ID]?.[0],
-          response.timedOut || cardWasDeclined(response),
-        );
-        return { decision, timedOut: Boolean(response.timedOut) };
+            eventDescription: summarizeApprovalTitle(approval),
+            providerMetadata: { [CONNECTION_APPROVAL_METADATA_KEY]: cardMeta },
+            questions: [{
+              id: CONNECTION_APPROVAL_QUESTION_ID,
+              header: hasDelete ? "Confirm delete" : "App approval",
+              question: `${summarizeApprovalTitle(approval)}\n\n${summarizeApprovalBody(approval)}`,
+              allowsFreeform: false,
+              options,
+            }],
+          });
+          const decision = parseCardDecision(
+            response.answers[CONNECTION_APPROVAL_QUESTION_ID]?.[0],
+            response.timedOut || cardWasDeclined(response),
+          );
+          return { decision, timedOut: Boolean(response.timedOut) };
+        } catch (error) {
+          console.warn(
+            "[composio] approval card request failed:",
+            error instanceof Error ? error.message : String(error),
+          );
+          return { decision: "deny" as const, timedOut: false };
+        }
       })(),
     };
 
     inflightCards.set(approval.requestId, entry);
 
-    // Always resolve on the account server when the card settles — even if the
-    // 45-second MCP sync window already returned — and wake the chat if approved!
+    // Cleanup only: delayed resolve + wake is attached ONLY when the 45 s sync window times out,
+    // avoiding a microtask race where both the sync and delayed paths fire for quick clicks.
     void entry.promise.finally(() => {
       entry.settled = true;
       inflightCards.delete(approval.requestId);
@@ -323,8 +348,8 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
     async resolveApproval(args?: unknown) {
       const input = args && typeof args === "object" ? args as Record<string, unknown> : {};
       const requestId = typeof input.requestId === "string" ? input.requestId.trim() : "";
-      const decision = input.decision as ComposioApprovalDecision;
       if (!requestId) throw new AdeExpectedError("requestId is required.", "user");
+      const decision = parseApprovalDecisionInput(input.decision);
       const approval = await deps.client.resolveApproval(requestId, decision);
       return { approval };
     },
@@ -370,28 +395,48 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
       }
 
       const cardEntry = ensureApprovalCard(approval, chatSessionId);
-      let syncHandled = false;
-
-      // Attach delayed resolution handler in case user answers after the 45 s window.
-      void cardEntry.promise.then(async (outcome) => {
-        if (syncHandled) return;
-        await deps.client.resolveApproval(approval.requestId, outcome.decision).catch(() => {});
-        if (outcome.decision !== "deny" && !outcome.timedOut && deps.wakeChatOnApproval) {
-          await deps.wakeChatOnApproval(
-            chatSessionId,
-            `The user approved your pending app action (request ${approval.requestId}). Retry the exact same tool call now to complete it.`,
-          ).catch(() => {});
-        }
-      });
-
+      cardEntry.syncWaiters += 1;
+      let syncTimer: ReturnType<typeof setTimeout> | null = null;
       const raced = await Promise.race([
         cardEntry.promise.then((outcome) => ({ kind: "answered" as const, outcome })),
-        new Promise<{ kind: "timeout" }>((resolve) =>
-          setTimeout(() => resolve({ kind: "timeout" }), COMPOSIO_BRIDGE_SYNC_WAIT_MS),
-        ),
-      ]);
+        new Promise<{ kind: "timeout" }>((resolve) => {
+          syncTimer = setTimeout(() => resolve({ kind: "timeout" }), COMPOSIO_BRIDGE_SYNC_WAIT_MS);
+        }),
+      ]).finally(() => {
+        if (syncTimer) clearTimeout(syncTimer);
+      });
 
       if (raced.kind === "timeout") {
+        cardEntry.syncWaiters = Math.max(0, cardEntry.syncWaiters - 1);
+        // Attach AT MOST ONE delayed resolve + wake handler once the 45 s sync window has ended.
+        if (!cardEntry.lateHandlerAttached) {
+          cardEntry.lateHandlerAttached = true;
+          void cardEntry.promise.then(async (outcome) => {
+            if (cardEntry.syncWaiters > 0) return;
+            try {
+              await deps.client.resolveApproval(approval.requestId, outcome.decision);
+            } catch (error) {
+              console.warn(
+                "[composio] delayed resolveApproval failed:",
+                error instanceof Error ? error.message : String(error),
+              );
+              return;
+            }
+            if (outcome.decision !== "deny" && !outcome.timedOut && deps.wakeChatOnApproval) {
+              try {
+                await deps.wakeChatOnApproval(
+                  chatSessionId,
+                  `The user approved your pending app action (request ${approval.requestId}). Retry the exact same tool call now to complete it.`,
+                );
+              } catch (error) {
+                console.warn(
+                  "[composio] wakeChatOnApproval failed:",
+                  error instanceof Error ? error.message : String(error),
+                );
+              }
+            }
+          });
+        }
         // Return cleanly before Codex's 60 s timeout; card stays open and wakes the chat on approve!
         return {
           jsonrpc: "2.0",
@@ -406,7 +451,7 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
         };
       }
 
-      syncHandled = true;
+      cardEntry.syncWaiters = Math.max(0, cardEntry.syncWaiters - 1);
       await deps.client.resolveApproval(approval.requestId, raced.outcome.decision);
       if (raced.outcome.decision === "deny" || raced.outcome.timedOut) {
         return {

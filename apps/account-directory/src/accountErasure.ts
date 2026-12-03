@@ -1,7 +1,7 @@
 import { closeLaneSharesForAccount } from "./laneShares/routes";
 import { deleteAccountProjects } from "./accountProjects/store";
 import { deleteGithubAppAccount, type GithubAppEnv } from "./githubApp/grants";
-import { deleteComposioAccount, type ComposioEnv } from "./composio/store";
+import { deleteComposioAccount } from "./composio/store";
 import { deleteCloudAccount } from "./cloud/accountDeletion";
 import { alertDeletedAccountBillingGaveUp, cancelDeletedAccountBilling } from "./cloud/billing";
 import { CLOUD_EDGE_PATHS } from "./cloud/contract";
@@ -75,7 +75,7 @@ const ERASURE_STEPS: readonly ErasureStep[] = [
   // The GitHub App grant: its token is deleted at GitHub where the secrets allow (best effort), then the rows go.
   { error: "github_app_delete_failed", event: "github_app.account_delete_failed", area: "github_app", namesUser: true, run: (env, userId) => deleteGithubAppAccount(env as GithubAppEnv, userId) },
   // Composio connected accounts: revoke upstream at Composio (best effort) and purge D1 rows.
-  { error: "composio_delete_failed", event: "composio.account_delete_failed", area: "composio", namesUser: true, run: (env, userId) => deleteComposioAccount(env as unknown as ComposioEnv, userId) },
+  { error: "composio_delete_failed", event: "composio.account_delete_failed", area: "composio", namesUser: true, run: (env, userId) => deleteComposioAccount(env, userId) },
   { error: "cloud_delete_failed", event: "cloud.account_delete_failed", namesUser: true, run: (env, userId) => deleteCloudAccount(env, userId) },
   // Its Stripe subscriptions, after its data and computers: a Stripe failure never keeps those (`billing.ts`).
   { error: BILLING_CANCEL_FAILED, event: "cloud.account_billing_cancel_failed", namesUser: true, run: (env, userId) => cancelDeletedAccountBilling(env as unknown as CloudEnv, userId) },

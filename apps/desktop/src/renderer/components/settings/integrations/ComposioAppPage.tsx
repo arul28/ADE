@@ -10,7 +10,7 @@
  * - Quiet trust line noting Composio handles the OAuth sign-in
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowsClockwise, Plus, Trash, X } from "@phosphor-icons/react";
 import {
   composioCuratedApp,
@@ -18,6 +18,7 @@ import {
   humanizeComposioToolSlug,
   type ComposioActionPolicy,
   type ComposioConnectionRecord,
+  type ComposioConnectionStatus,
   type ComposioReadPolicy,
 } from "../../../../shared/composioConnections";
 import { Button } from "../../ui/Button";
@@ -26,7 +27,15 @@ import { ModernRow, ModernRows, ModernSection } from "../primitives";
 import { WhereScopePicker } from "./WhereScopePicker";
 import type { ComposioConnectionsState } from "./useComposioConnections";
 
-function ActionTierControl({
+const CONNECTION_STATUS_VIEW: Record<ComposioConnectionStatus, { tone: "ok" | "checking" | "warn"; text: string }> = {
+  active: { tone: "ok", text: "Connected" },
+  initializing: { tone: "checking", text: "Waiting for sign-in…" },
+  expired: { tone: "warn", text: "Sign-in expired" },
+  error: { tone: "warn", text: "Needs attention" },
+  revoked: { tone: "warn", text: "Disconnected" },
+};
+
+export function ActionTierControl({
   value,
   disabled,
   onChange,
@@ -109,18 +118,7 @@ function AccountCard({
     setBusy(false);
   };
 
-  const statusTone = connection.status === "active"
-    ? "ok"
-    : connection.status === "initializing"
-      ? "checking"
-      : "warn";
-  const statusText = connection.status === "active"
-    ? "Connected"
-    : connection.status === "initializing"
-      ? "Waiting for sign-in…"
-      : connection.status === "expired"
-        ? "Sign-in expired"
-        : "Needs attention";
+  const { tone: statusTone, text: statusText } = CONNECTION_STATUS_VIEW[connection.status];
 
   return (
     <div className="ade-app-account-card kit-panel">
@@ -251,25 +249,18 @@ export function ComposioAppPage({
   const accounts = state.connections.filter((c) => c.toolkitSlug === slug);
   const [connecting, setConnecting] = useState(false);
   const [newLabel, setNewLabel] = useState("");
-  const pollRef = useRef<number | null>(null);
+  const { reload } = state;
 
   const hasInitializing = accounts.some((a) => a.status === "initializing");
 
   // Poll gently only while a browser sign-in is in flight.
   useEffect(() => {
-    if (!hasInitializing) {
-      if (pollRef.current != null) window.clearInterval(pollRef.current);
-      pollRef.current = null;
-      return;
-    }
-    pollRef.current = window.setInterval(() => {
-      void state.reload(true);
+    if (!hasInitializing) return undefined;
+    const timer = window.setInterval(() => {
+      void reload(true);
     }, 3_000);
-    return () => {
-      if (pollRef.current != null) window.clearInterval(pollRef.current);
-      pollRef.current = null;
-    };
-  }, [hasInitializing, state]);
+    return () => window.clearInterval(timer);
+  }, [hasInitializing, reload]);
 
   const handleConnect = async () => {
     setConnecting(true);

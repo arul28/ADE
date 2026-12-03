@@ -4,7 +4,25 @@ import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
 import type { AdeSyncClient } from "../sync";
 import { BrowserAccountClient } from "../account/client";
 import { createComposioAccountClient } from "../../../shared/composioAccountClient";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../../../shared/composioConnections";
 import { MAC_APP_IDS, type MacAppId, type MacAppStatus } from "../../../shared/types/macAppsIntegration";
+
+function unsupportedMacAppStatus(id: MacAppId): MacAppStatus {
+  return {
+    id,
+    supported: false,
+    connected: false,
+    readEnabled: false,
+    writeMode: "off",
+    deleteMode: "off",
+    access: "unsupported",
+  };
+}
 import { createAccountNamespace, createAccountSettingsNamespace } from "./account";
 import { createWebClientUpdateGate } from "./clientUpdateGate";
 import { createLaneShareGuestDirectory } from "../../../shared/laneShareGuestDirectory";
@@ -226,34 +244,9 @@ export function createAdeWebAdapter(
     builtInBrowser: misc.builtInBrowser,
     // All 7 "This Mac" apps are macOS-desktop only; web reports unsupported cleanly.
     macApps: {
-      listStatuses: async (): Promise<MacAppStatus[]> =>
-        MAC_APP_IDS.map((id) => ({
-          id,
-          supported: false,
-          connected: false,
-          readEnabled: false,
-          writeMode: "off",
-          deleteMode: "off",
-          access: "unsupported",
-        })),
-      getStatus: async (id: MacAppId): Promise<MacAppStatus> => ({
-        id,
-        supported: false,
-        connected: false,
-        readEnabled: false,
-        writeMode: "off",
-        deleteMode: "off",
-        access: "unsupported",
-      }),
-      setSettings: async (id: MacAppId): Promise<MacAppStatus> => ({
-        id,
-        supported: false,
-        connected: false,
-        readEnabled: false,
-        writeMode: "off",
-        deleteMode: "off",
-        access: "unsupported",
-      }),
+      listStatuses: async (): Promise<MacAppStatus[]> => MAC_APP_IDS.map(unsupportedMacAppStatus),
+      getStatus: async (id: MacAppId): Promise<MacAppStatus> => unsupportedMacAppStatus(id),
+      setSettings: async (id: MacAppId): Promise<MacAppStatus> => unsupportedMacAppStatus(id),
     },
     // Account-wide Composio connections work straight from the browser with no computer awake!
     composioApps: (() => {
@@ -279,8 +272,8 @@ export function createAdeWebAdapter(
         update: async (args: {
           connectionId: string;
           label?: string;
-          where?: import("../../../shared/composioConnections").ComposioWhereScope;
-          permissions?: Partial<import("../../../shared/composioConnections").ComposioTierPolicy>;
+          where?: ComposioWhereScope;
+          permissions?: Partial<ComposioTierPolicy>;
           allowedActions?: string[];
         }) => ({
           connection: await composioClient.updateConnection(args.connectionId, args),
@@ -296,19 +289,19 @@ export function createAdeWebAdapter(
           chatSessionId: string;
           disabledConnections?: string[];
           disabledToolkits?: string[];
-          tierOverrides?: Record<string, Partial<import("../../../shared/composioConnections").ComposioTierPolicy>>;
+          tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
         }) => ({
           policy: await composioClient.setChatPolicy(args.chatSessionId, args),
         }),
         listApprovals: async (args?: {
           chatSessionId?: string;
-          status?: import("../../../shared/composioConnections").ComposioApprovalStatus;
+          status?: ComposioApprovalStatus;
         }) => ({
           approvals: await composioClient.listApprovals(args),
         }),
         resolveApproval: async (
           requestId: string,
-          decision: import("../../../shared/composioConnections").ComposioApprovalDecision,
+          decision: ComposioApprovalDecision,
         ) => ({
           approval: await composioClient.resolveApproval(requestId, decision),
         }),

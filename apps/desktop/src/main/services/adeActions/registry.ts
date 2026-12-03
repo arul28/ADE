@@ -343,6 +343,7 @@ import { buildPasswordsDomainService } from "../passwords/passwordsDomain";
 import { buildMessagesDomain, type MessagesBridge } from "../messagesIntegration/messagesDomain";
 import { createComposioAccountClient } from "../../../shared/composioAccountClient";
 import { buildComposioAppsDomain } from "../composio/composioAppsDomain";
+import { readComposioActiveCache, writeComposioActiveCache } from "../composio/composioAppsCache";
 import { createMacAppsService } from "../macApps/macAppsService";
 import { buildMacAppsDomain } from "../macApps/macAppsDomain";
 import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineIdentity";
@@ -697,7 +698,7 @@ type OpaqueService = Record<string, unknown>;
  * (buildMachineAccountDomainServices).
  */
 export type AccountDomainRuntime = Pick<AdeRuntime, "logger">
-  & Partial<Pick<AdeRuntime, "accountAuthService" | "accountVaultStore" | "accountSettingsStore" | "agentChatService" | "getCloudDesktop" | "productAnalyticsService" | "passwordService" | "laneService" | "sessionService">>
+  & Partial<Pick<AdeRuntime, "accountAuthService" | "accountVaultStore" | "accountSettingsStore" | "agentChatService" | "builtInBrowserService" | "getCloudDesktop" | "productAnalyticsService" | "passwordService" | "laneService" | "sessionService">>
   & { projectRoot?: string | null };
 
 function toService(value: unknown): OpaqueService | null {
@@ -5376,6 +5377,9 @@ function savedChatReads(credentials: CloudAccessDeps): {
  * every scope answers the same; which actions are served this way is
  * `ADE_ACTION_MACHINE_SCOPED`. The vault opens only ADE Cloud and MCP server items.
  */
+const composioWarmSyncByHome = new Map<string, number>();
+const COMPOSIO_WARM_SYNC_TTL_MS = 5 * 60_000;
+
 function buildComposioAppsDomainService(runtime: AccountDomainRuntime): OpaqueService | null {
   const layout = resolveMachineAdeLayout();
   const signedIn = () => runtime.accountAuthService?.getStatus().signedIn === true;
@@ -5392,20 +5396,51 @@ function buildComposioAppsDomainService(runtime: AccountDomainRuntime): OpaqueSe
       }
     },
   });
+  // Warm `<adeHome>/composio-active.json` in the background on DAEX Cloud / secondary machines
+  // where desktop Settings may never be opened (throttled to at most once every 5 minutes).
+  if (signedIn()) {
+    const now = Date.now();
+    const lastWarm = composioWarmSyncByHome.get(layout.adeDir) ?? 0;
+    const cached = readComposioActiveCache(layout.adeDir);
+    if (now - lastWarm > COMPOSIO_WARM_SYNC_TTL_MS && now - cached.updatedAt > COMPOSIO_WARM_SYNC_TTL_MS) {
+      composioWarmSyncByHome.set(layout.adeDir, now);
+      void client.listConnections(false)
+        .then((res) => writeComposioActiveCache(layout.adeDir, res.connections))
+        .catch((error: unknown) => {
+          runtime.logger?.warn?.("composio.warm_cache_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
+  }
   return toService(buildComposioAppsDomain({
     adeHome: layout.adeDir,
     client,
     requestChatInput: runtime.agentChatService ? (input) => runtime.agentChatService!.requestChatInput(input) : null,
     wakeChatOnApproval: runtime.agentChatService
       ? async (chatSessionId, prompt) => {
-          await runtime.agentChatService!.sendMessage({ sessionId: chatSessionId, text: prompt }).catch(() => {});
+          await runtime.agentChatService!.sendMessage({ sessionId: chatSessionId, text: prompt });
         }
       : undefined,
   }));
 }
 
 let sharedMacAppsService: ReturnType<typeof createMacAppsService> | null = null;
-function getSharedMacAppsService() {
+function getSharedMacAppsService(runtime?: AccountDomainRuntime) {
+  const browser = runtime?.builtInBrowserService;
+  const messagesBridge = browser && "messagesSetSettings" in browser && typeof browser.messagesSetSettings === "function"
+    ? {
+        status: () => browser.messagesStatus(),
+        setSettings: (patch: Parameters<typeof browser.messagesSetSettings>[0]) =>
+          browser.messagesSetSettings(patch),
+      }
+    : null;
+  if (messagesBridge) {
+    return createMacAppsService({
+      userDataDir: resolveMachineAdeLayout().adeDir,
+      messagesBridge,
+    });
+  }
   if (!sharedMacAppsService) {
     sharedMacAppsService = createMacAppsService({
       userDataDir: resolveMachineAdeLayout().adeDir,
@@ -5416,7 +5451,7 @@ function getSharedMacAppsService() {
 
 function buildMacAppsDomainService(runtime: AccountDomainRuntime): OpaqueService | null {
   return toService(buildMacAppsDomain({
-    service: getSharedMacAppsService(),
+    service: getSharedMacAppsService(runtime),
     requestChatInput: runtime.agentChatService ? (input) => runtime.agentChatService!.requestChatInput(input) : null,
   }));
 }

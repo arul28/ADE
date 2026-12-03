@@ -31,7 +31,15 @@ import {
   type MacNoteRecord,
   type MacReminderRecord,
 } from "../../../shared/types/macAppsIntegration";
-import type { MessagesIntegrationService } from "../messagesIntegration/messagesIntegrationService";
+import type {
+  MessagesIntegrationSettings,
+  MessagesIntegrationStatus,
+} from "../../../shared/types/messagesIntegration";
+
+export type MacAppsMessagesBridge = {
+  status: () => Promise<MessagesIntegrationStatus>;
+  setSettings: (patch: Partial<MessagesIntegrationSettings>) => Promise<MessagesIntegrationStatus>;
+};
 
 const execFileAsync = promisify(execFile);
 const JXA_TIMEOUT_MS = 15_000;
@@ -84,7 +92,7 @@ async function runJxa<T>(script: string, input: Record<string, unknown> = {}): P
 
 export function createMacAppsService(args: {
   userDataDir: string;
-  messagesService?: MessagesIntegrationService | null;
+  messagesBridge?: MacAppsMessagesBridge | null;
 }) {
   const settingsPath = path.join(args.userDataDir, "mac-apps-integration.json");
 
@@ -92,7 +100,11 @@ export function createMacAppsService(args: {
     let parsed: Partial<Record<MacAppId, Partial<MacAppSettings>>> = {};
     try {
       parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Partial<Record<MacAppId, Partial<MacAppSettings>>>;
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code && code !== "ENOENT") {
+        console.warn("[mac-apps] failed to read settings:", error instanceof Error ? error.message : String(error));
+      }
       parsed = {};
     }
     const out = {} as Record<MacAppId, MacAppSettings>;
@@ -118,18 +130,21 @@ export function createMacAppsService(args: {
     fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2), { mode: 0o600 });
   };
 
+  function mapMessagesStatus(ms: MessagesIntegrationStatus): MacAppStatus {
+    return {
+      id: "messages",
+      supported: ms.supported,
+      connected: ms.connected,
+      readEnabled: ms.readTexts,
+      writeMode: !ms.sendTexts ? "off" : ms.sendWithoutAsking ? "auto" : "ask",
+      deleteMode: "off",
+      access: ms.access,
+    };
+  }
+
   async function statusOf(id: MacAppId): Promise<MacAppStatus> {
-    if (id === "messages" && args.messagesService) {
-      const ms = await args.messagesService.status();
-      return {
-        id: "messages",
-        supported: ms.supported,
-        connected: ms.connected,
-        readEnabled: ms.readTexts,
-        writeMode: !ms.sendTexts ? "off" : ms.sendWithoutAsking ? "auto" : "ask",
-        deleteMode: "off",
-        access: ms.access,
-      };
+    if (id === "messages" && args.messagesBridge) {
+      return mapMessagesStatus(await args.messagesBridge.status());
     }
     const all = readAllSettings();
     const s = all[id];
@@ -140,7 +155,7 @@ export function createMacAppsService(args: {
       id,
       ...s,
       supported: true,
-      access: s.connected ? "ok" : "ok",
+      access: "ok",
     };
   }
 
@@ -174,8 +189,8 @@ export function createMacAppsService(args: {
     },
 
     async setSettings(id: MacAppId, patch: Partial<MacAppSettings>): Promise<MacAppStatus> {
-      if (id === "messages" && args.messagesService) {
-        const mapped: Record<string, boolean> = {};
+      if (id === "messages" && args.messagesBridge) {
+        const mapped: Partial<MessagesIntegrationSettings> = {};
         if (typeof patch.connected === "boolean") mapped.connected = patch.connected;
         if (typeof patch.readEnabled === "boolean") mapped.readTexts = patch.readEnabled;
         if (patch.writeMode === "off") {
@@ -188,8 +203,7 @@ export function createMacAppsService(args: {
           mapped.sendTexts = true;
           mapped.sendWithoutAsking = true;
         }
-        await args.messagesService.setSettings(mapped);
-        return statusOf("messages");
+        return mapMessagesStatus(await args.messagesBridge.setSettings(mapped));
       }
       if (!isMac()) {
         throw new AdeExpectedError(`${MAC_APPS_META[id].name} is available on macOS only.`, "user");
@@ -247,7 +261,8 @@ export function createMacAppsService(args: {
           name: c.name,
           handles: [...c.phones, ...c.emails],
         }));
-      } catch {
+      } catch (error) {
+        console.warn("[mac-apps] contact handle lookup failed:", error instanceof Error ? error.message : String(error));
         return [];
       }
     },
@@ -453,13 +468,18 @@ export function createMacAppsService(args: {
         ObjC.import('stdlib');
         const input = JSON.parse($.getenv('DAEX_MAC_APP_INPUT') || '{}');
         const app = Application('Calendar');
+        let deleted = false;
         for (const cal of app.calendars()) {
           const hits = cal.events.whose({ uid: input.id })();
-          if (hits.length) { hits[0].delete(); break; }
+          if (hits.length) { hits[0].delete(); deleted = true; break; }
         }
-        JSON.stringify({ deleted: true, id: String(input.id) });
+        JSON.stringify({ deleted, id: String(input.id) });
       `;
-      return runJxa<{ deleted: true; id: string }>(script, input);
+      const result = await runJxa<{ deleted: boolean; id: string }>(script, input);
+      if (!result?.deleted) {
+        throw new AdeExpectedError(`Calendar event '${input.id}' was not found.`, "user");
+      }
+      return { deleted: true, id: result.id };
     },
 
     /* ---- Mail ---- */
@@ -524,7 +544,7 @@ export function createMacAppsService(args: {
         ObjC.import('Foundation');
         const mgr = $.CLLocationManager.alloc.init;
         const status = $.CLLocationManager.authorizationStatus;
-        if (status === 2) { throw new Error('not authorized'); }
+        if (status === 1 || status === 2) { throw new Error('not authorized'); }
         mgr.startUpdatingLocation;
         $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(1.5));
         const loc = mgr.location;
