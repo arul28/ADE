@@ -3346,6 +3346,45 @@ describe("AgentChatPane submit recovery", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("sends a new chat's first message to the computer that made the chat when another chat opens meanwhile", async () => {
+    const cloud: OpenProjectBinding = {
+      kind: "remote", key: "remote:cloud:project-1", targetId: "cloud", runtimeName: "DAEX Cloud",
+      projectId: "project-1", rootPath: "/home/node/project", displayName: "project",
+    };
+    const here = buildSession("session-here");
+    const { create, send } = installAdeMocks({ sessions: [here] });
+    seedDrawerStore();
+    let finishCreate: () => void = () => {};
+    create.mockImplementationOnce(() => new Promise((resolve) => {
+      finishCreate = () => resolve({ ...buildSession("session-new"), id: "session-new" } as never);
+    }));
+    const paneFor = (session: AgentChatSessionSummary | null, runtimePin: OpenProjectBinding) => (
+      <MemoryRouter>
+        <AgentChatPane
+          laneId="lane-1"
+          {...(session ? { lockSessionId: session.sessionId, initialSessionSummary: session } : { forceDraftMode: true })}
+          hideSessionTabs
+          onSessionCreated={vi.fn()}
+          runtimePin={runtimePin}
+        />
+      </MemoryRouter>
+    );
+    const view = render(paneFor(null, cloud));
+    // A new chat can send once its model is in; the timeout is only a guard.
+    await screen.findByRole("button", { name: /^Select model \(current: / }, { timeout: 10_000 });
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Start here." } });
+    await waitFor(() => expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false), { timeout: 10_000 });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.anything(), cloud));
+
+    view.rerender(paneFor(here, LOCAL_PROJECT_BINDING));
+    await act(async () => { finishCreate(); });
+    await waitFor(() => expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "session-new", text: "Start here." }),
+      cloud,
+    ));
+  });
+
   it("creates a sibling handoff chat and opens the returned work tab", async () => {
     const session = buildSession("session-1", { status: "idle" });
     const onSessionCreated = vi.fn().mockResolvedValue(undefined);

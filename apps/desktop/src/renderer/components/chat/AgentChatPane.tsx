@@ -13764,6 +13764,28 @@ export function AgentChatPane({
     if (pending) insertComposerDraft(pending);
   }, [draftContextTargetId, forceDraft, insertComposerDraft, selectedSessionId]);
 
+  /** A toast about a chat this pane no longer shows, with the way back to it. */
+  const toastForOtherChat = useCallback((chatId: string | null, title: string, message: string) => {
+    showToast({
+      tone: "warning",
+      title,
+      message,
+      durationMs: 0,
+      ...(chatId && !isBoundScopePaneRef.current
+        ? { actions: [{ label: "Open chat", onClick: () => navigateToAppTarget({ kind: "work", sessionId: chatId }) }] }
+        : {}),
+    });
+  }, []);
+  /**
+   * What became of something sent to a chat: above the composer while the pane
+   * still shows that chat, else a toast. A note set for a chat that is not
+   * open is never drawn (`noticeForChat`), not on return either.
+   */
+  const noteForChat = useCallback((sessionId: string, notice: ChatNotice, titleElsewhere = "A message did not send") => {
+    if (paneMountedRef.current && renderSelectedSessionIdRef.current === sessionId) setError({ ...notice, sessionId });
+    else toastForOtherChat(sessionId, titleElsewhere, notice.message);
+  }, [toastForOtherChat]);
+
   // Resend the most recent user message after a recoverable provider failure.
   // A forced provider refresh clears stale auth/capacity health before the new
   // turn starts in the same durable thread.
@@ -13776,6 +13798,14 @@ export function AgentChatPane({
     failedTurnId?: string | null,
     options?: { afterSignIn?: boolean },
   ) => {
+    // A caller that waited (a sign-in, an account change): the messages, machine and settings read below are the
+    // open chat's, so another chat's retry stops here.
+    if (renderSelectedSessionIdRef.current !== sessionId || (liveTranscriptRef.current?.sessionId ?? sessionId) !== sessionId) {
+      rejectAuthRetry(sessionId);
+      const message = "Open the chat and retry its last message.";
+      toastForOtherChat(sessionId, "A message did not send again", message);
+      return message;
+    }
     if (submitInFlightRef.current || sendingByChatRef.current.has(sessionId)) {
       rejectAuthRetry(sessionId);
       return "Another message is already being sent. Wait for it to finish before retrying.";
@@ -13850,12 +13880,12 @@ export function AgentChatPane({
       return null;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setError({ message, kind: "failure", sessionId });
+      noteForChat(sessionId, { message, kind: "failure" });
       return message;
     } finally {
       setChatSending(sessionId, false);
     }
-  }, [readVisibleTranscript, refreshAvailableModels, refreshSessions, rejectAuthRetry, setChatSending, touchSession]);
+  }, [noteForChat, readVisibleTranscript, refreshAvailableModels, refreshSessions, rejectAuthRetry, setChatSending, toastForOtherChat, touchSession]);
 
   // A scene's `ade.reply` → the prompt box. Nothing is sent: the reader can
   // add to the draft and sends it themselves. Picking another option swaps
@@ -14962,7 +14992,8 @@ export function AgentChatPane({
       return created;
   }, [adoptCreatedLaneSession, canRefreshPinnedProject, laneId, notifySessionCreated, refreshSessions, setSelectedSessionId, takeLaneCreateRequest]);
 
-  const createSession = useCallback(async (): Promise<string | null> => {
+  /** `machine`: the draft's computer at Enter; the pane may show another computer's chat by now. */
+  const createSession = useCallback(async (machine?: OpenProjectBinding | null): Promise<string | null> => {
     if (createSessionPromiseRef.current) {
       return createSessionPromiseRef.current;
     }
@@ -14973,7 +15004,11 @@ export function AgentChatPane({
       setError({ message: constrainedModelSelectionError, kind: "hint" });
       throw new Error(constrainedModelSelectionError);
     }
-    const createPromise = createSessionForLane(laneId ?? "", { select: true, notify: true })
+    const createPromise = createSessionForLane(laneId ?? "", {
+      select: true,
+      notify: true,
+      ...(machine && machine.key !== chatRuntimePinRef.current?.key ? { pin: machine } : {}),
+    })
       .then((created) => created.id);
     createSessionPromiseRef.current = createPromise;
     try {
@@ -18273,7 +18308,7 @@ export function AgentChatPane({
       const answer = await send({ ...chat, messageId, text, provider, modelId: modelId || null, ...(settings ? { settings } : {}), ...(sizeId ? { sizeId } : {}) });
       if (answer.state === "unsupported") return "unsupported";
       if (answer.state === "refused") {
-        setError({ message: answer.message, kind: "status", sessionId: chat.chatId });
+        noteForChat(chat.chatId, { message: answer.message, kind: "status" });
         return "refused";
       }
       // Queued: the chat shows it as its own queued row (`adeCloudChatQueue.ts`),
@@ -18288,12 +18323,12 @@ export function AgentChatPane({
       setCloudQueueSend({ chatId: chat.chatId, wake: answer.wake.state, launchId: answer.wake.launchId ?? null, text });
       return "sent";
     } catch (sendError) {
-      setError({ message: errorMessage(sendError), kind: "status", sessionId: chat.chatId });
+      noteForChat(chat.chatId, { message: errorMessage(sendError), kind: "status" });
       return "refused";
     } finally {
       setChatSending(chat.chatId, false);
     }
-  }, [attachments.length, buildDeferredSessionUpdate, chatForeignPin, contextAttachments.length, draftStore, modelId, selectedSession?.provider, sentPromptHistory, sessionProvider, setChatSending, takeSentTextFromDraft]);
+  }, [attachments.length, buildDeferredSessionUpdate, chatForeignPin, contextAttachments.length, draftStore, modelId, noteForChat, selectedSession?.provider, sentPromptHistory, sessionProvider, setChatSending, takeSentTextFromDraft]);
 
   // Apply the pick on a limited chat after its model and controls render.
   const latestComposerPick = useRef(0);
@@ -18411,9 +18446,9 @@ export function AgentChatPane({
           text,
         }, chatPin));
         if (result.delivered) takeSentTextFromDraft(draftStorageKeyAtSend, selectedSessionId, draft);
-        else setError({ message: result.reason ?? "The subagent did not take the message.", kind: "failure", sessionId: selectedSessionId });
+        else noteForChat(selectedSessionId, { message: result.reason ?? "The subagent did not take the message.", kind: "failure" });
       } catch (messageError) {
-        setError({ message: errorMessage(messageError), kind: "failure", sessionId: selectedSessionId });
+        noteForChat(selectedSessionId, { message: errorMessage(messageError), kind: "failure" });
       } finally {
         setChatSending(selectedSessionId, false);
       }
@@ -18430,18 +18465,13 @@ export function AgentChatPane({
     if (sideCommand && openSideChatFromComposer(sideCommand.prompt, draft, sideCommandCarriesContext)) return;
     // A send that stopped after the person opened another chat. The note can't
     // go above that chat's composer: it is not about that chat.
-    const noteUnsentElsewhere = () => {
-      const chatId = selectedSessionId;
-      showToast({
-        tone: "warning",
-        title: "A message did not send",
-        message: "It is saved in its chat. Open the chat to send it again.",
-        durationMs: 0,
-        ...(chatId && !isBoundScopePane
-          ? { actions: [{ label: "Open chat", onClick: () => navigateToAppTarget({ kind: "work", sessionId: chatId }) }] }
-          : {}),
-      });
-    };
+    const noteUnsentElsewhere = () => toastForOtherChat(
+      selectedSessionId,
+      "A message did not send",
+      selectedSessionId
+        ? "It is saved in its chat. Open the chat to send it again."
+        : "It is saved in the new chat box. Open a new chat to send it again.",
+    );
     const readAmbientPrefix = () => {
       const context = ambientTurnContext?.()?.trim();
       return context ? `${context}\n\n` : "";
@@ -18580,7 +18610,7 @@ export function AgentChatPane({
         if (!issueContextKept) {
           // An older DAEX on the chat's computer queued the words but not the issues.
           putBackQueued({ contextAttachments: queuedContextAttachments });
-          setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status", sessionId: selectedSessionId });
+          noteForChat(selectedSessionId, { message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status" }, "Issues did not go with a message");
         }
       } catch (queueError) {
         putBackQueued({
@@ -18589,7 +18619,7 @@ export function AgentChatPane({
           attachmentDraftIds: queuedAttachmentDraftIds,
           contextAttachments: queuedContextAttachments,
         });
-        setError({ message: errorMessage(queueError), kind: "failure", sessionId: selectedSessionId });
+        noteForChat(selectedSessionId, { message: errorMessage(queueError), kind: "failure" });
       }
       return;
     }
@@ -19050,6 +19080,17 @@ export function AgentChatPane({
         noteUnsentElsewhere();
         return;
       }
+      // Something attached during the wait is not in this send, and the clear below would drop it.
+      const box = latestComposerDraftSnapshotRef.current?.snapshot;
+      if (attachmentsRef.current !== attachments || (box && (
+        box.contextAttachments !== contextAttachments
+        || box.iosContextItems !== iosElementContextItems
+        || box.appControlContextItems !== appControlContextItems
+        || box.builtInBrowserContextItems !== builtInBrowserContextItems
+      ))) {
+        setError({ message: "Your message changed while a setting was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
+        return;
+      }
     }
     void copyPromptForLaunch(text);
     const localCommand = paneLocalChatCommand({
@@ -19386,13 +19427,13 @@ export function AgentChatPane({
         inPlaceSendKeepsKeyboardRef.current = Boolean(
           sendFocus?.closest("[data-chat-composer-text]") && shellRef.current?.contains(sendFocus),
         );
-        sessionId = await createSession();
+        // Not known yet at Enter: the machine the create call reads now.
+        chatApiPinAtSend ??= chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current);
+        sessionId = await createSession(chatPinAtSend);
         if (!sessionId) {
           throw new Error("Unable to create chat session.");
         }
         sendTiming.mark("sessionCreated");
-        // The new chat's machine is known only now.
-        chatApiPinAtSend = chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current);
         justCreatedSession = true;
         if (isBoundScopePane) {
           // The new chat now owns this text under its own key; the "new chat"
@@ -19624,7 +19665,7 @@ export function AgentChatPane({
       // The person sent a message: Pricing v3's proof for this chat's computer or iPhone.
       // A new chat's first message counts too: the pane drew the draft (no chat yet), and this send made the chat.
       if (steerResult?.reason !== "queue_full") {
-        const proofTarget = justCreatedSession ? { ...cloudAdsProofRef.current, sessionId } : proofTargetAtSend;
+        const proofTarget = justCreatedSession ? { ...proofTargetAtSend, sessionId } : proofTargetAtSend;
         noteCloudAdsSent(proofTarget, sessionId, steerResult?.steerId ?? sendIdentity?.record.clientSendId ?? null);
       }
       if (steerResult?.reason === "queue_full") {
@@ -19893,6 +19934,8 @@ export function AgentChatPane({
     noteCloudQueuedSendBubble,
     putUnsentSendInSavedDraft,
     takeSentTextFromDraft,
+    noteForChat,
+    toastForOtherChat,
     startFreedLaneChat,
     sendThroughCloudQueue,
     chatForeignPin,
@@ -20029,7 +20072,7 @@ export function AgentChatPane({
       }, chatPin)));
     } catch (compactError) {
       const message = plainErrorText(compactError, `${BRAND.NAME} couldn't compact the chat.`);
-      setError({ message, kind: "failure", sessionId });
+      noteForChat(sessionId, { message, kind: "failure" }, "A chat did not compact");
     } finally {
       setChatSending(sessionId, false);
     }
@@ -20045,6 +20088,7 @@ export function AgentChatPane({
     selectedUsageViewModel,
     subagentView,
     turnActive,
+    noteForChat,
     setChatSending,
   ]);
   // Stable: `compactContext` is rebuilt on every pane render, and this handler
@@ -20184,13 +20228,13 @@ export function AgentChatPane({
         void refreshSessions().catch(() => {});
       } catch (runError) {
         const message = plainErrorText(runError, `${BRAND.NAME} couldn't send that message.`);
-        setError({ message, kind: "failure", sessionId });
+        noteForChat(sessionId, { message, kind: "failure" });
         throw runError;
       } finally {
         setChatSending(sessionId, false);
       }
     },
-    [refreshSessions, setChatSending, touchSession],
+    [noteForChat, refreshSessions, setChatSending, touchSession],
   );
   const handleEditUnprocessedMessage = useCallback(
     (event: Extract<AgentChatEvent, { type: "user_message" }>) => {
@@ -22028,7 +22072,10 @@ export function AgentChatPane({
       setSignedInNeedKey((current) => (current === need.key ? null : current));
       if (need.reason !== "failed-turn" || !selectedSessionId) return;
       const failure = await resendLastUserMessage(selectedSessionId, null, { afterSignIn: true });
-      if (typeof failure === "string") setError({ message: `Signed in, but the message did not send again: ${failure}`, kind: "status" });
+      // With another chat open, the retry said so itself.
+      if (typeof failure === "string" && renderSelectedSessionIdRef.current === selectedSessionId) {
+        setError({ message: `Signed in, but the message did not send again: ${failure}`, kind: "status", sessionId: selectedSessionId });
+      }
     })();
   }, [providerSignInShown, refreshAvailableModels, resendLastUserMessage, selectedSessionId]);
   const openSignInSettings = useCallback(() => {
