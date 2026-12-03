@@ -15,6 +15,7 @@ import { runCloudMoves } from "./cloud/moves";
 import { sweepStaleBackupUploads } from "./cloud/laneBackups";
 import { runPlanCleanupPicks } from "./cloud/planCleanup";
 import { runIdleCleanup } from "./cloud/idleCleanup";
+import { runBotComputerReleases } from "./cloud/botComputerRelease";
 import { createComputerProvider } from "./cloud/computerProvider";
 import { handleCloudBillingPublicRequest, isCloudBillingPublicRequest, reportExtraHours } from "./cloud/billing";
 import type { CloudEnv } from "./cloud/store";
@@ -350,6 +351,13 @@ export default Sentry.withSentry(sentryOptions, {
         // Idle cleanup: warnings and follow-up emails for unused computers,
         // then each one's work saved and the computer deleted, its lane kept,
         // a few a tick. Two indexed reads when no computer is idle.
+        // A deleted scout's own DAEX Cloud computer, once it rests with its work
+        // saved (`cloud/botComputerRelease.ts`): one indexed read when no scout
+        // computer rests, one push relay call a tick at most.
+        settle("cloud_bot_releases", async () => {
+          const provider = createComputerProvider(env);
+          if (provider) await runBotComputerReleases(env, provider, Date.now(), (promise) => ctx.waitUntil(promise));
+        }),
         settle("cloud_idle_cleanup", async () => {
           const provider = createComputerProvider(env);
           if (provider) await runIdleCleanup(env, provider, Date.now(), (promise) => ctx.waitUntil(promise));

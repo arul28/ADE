@@ -31,7 +31,7 @@ import { relayCallerOf, serverGitCheck, type RelayEnv } from "./accountVault";
 import { routeAccountSignIns } from "./accountSignIns";
 import { routeAccountSecrets } from "./accountSecrets";
 import { routeBotCopy, routeBotShelf, routeCtoCopy } from "./ctoCopy";
-import { BOT_HAS_COMPUTER_MESSAGE, LIVE_BOT_COMPUTER_SQL, botFactsApplied, botFactsOf, botFactsStatement, liveBotComputerBinds, type CloudBotFacts } from "./botComputers";
+import { BOT_HAS_COMPUTER_MESSAGE, LIVE_BOT_COMPUTER_SQL, botFactsApplied, botFactsOf, botFactsStatement, botLinkLaunched, liveBotComputerBinds, type CloudBotFacts } from "./botComputers";
 import { handleDeletedAccountsList, isDeletedAccountsListRequest } from "../accountErasure";
 import { handleInternalEventWake, isInternalEventWakeRequest, routeEventWakeSubscription, type EventWakeOutcome, type RestingComputerWake } from "./eventWakes";
 import { routePrWakeSubscription } from "./prWakes";
@@ -864,9 +864,9 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
   // insert above made the row, and only while no other live computer holds the bot. A bot's own create was refused
   // above in that case; a legacy CTO home's goes ahead and records no bot.
   const link = liveBot && botId ? env.DB.prepare(`
-    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, created_at)
-    select ?, ?, ?, ?, ? where exists (select 1 from cloud_computers where instance_id = ? and user_id = ?) and not ${liveBot.sql}
-  `).bind(pendingId, account.user_id, botId, args.bot?.projectOrigin ?? null, args.now, pendingId, account.user_id, ...liveBot.binds) : null;
+    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, launched, created_at)
+    select ?, ?, ?, ?, ?, ? where exists (select 1 from cloud_computers where instance_id = ? and user_id = ?) and not ${liveBot.sql}
+  `).bind(pendingId, account.user_id, botId, args.bot?.projectOrigin ?? null, args.bot?.launched ? 1 : 0, args.now, pendingId, account.user_id, ...liveBot.binds) : null;
   const [result] = link ? await env.DB.batch([insert, link]) : [await insert.run()];
   if (result?.meta.changes === 1) return { ok: true, pendingId };
   // A twin request with this id got its row in first (D1 runs one write at a
@@ -1134,7 +1134,7 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
   let moveFromInstanceId: string | null = null;
   let lane = laneFactsOf(metadata);
   // A `bot` launch's bot; otherwise only the legacy CTO-home marker (`botFactsOf`), which names no bot id of its own.
-  let bot: CloudBotFacts = extras.bot ? { botId: extras.bot.botId, projectOrigin: extras.bot.projectOrigin, legacyCto: false } : botFactsOf(metadata);
+  let bot: CloudBotFacts = extras.bot ? { botId: extras.bot.botId, projectOrigin: extras.bot.projectOrigin, legacyCto: false, launched: true } : botFactsOf(metadata);
   if (isMove) {
     const source = typeof body.moveFromInstanceId === "string" ? await ownedComputer(env, userId, body.moveFromInstanceId) : null;
     if (!source) return refused(notFound());
@@ -1150,7 +1150,7 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     moveFromInstanceId = source.instance_id;
     // The lane moves with its computer, even when the client's metadata left it out. So does its bot.
     lane = mergeLaneFacts(lane, laneFactsOfRow(source));
-    if (source.bot_id) bot = { botId: source.bot_id, projectOrigin: source.bot_project_origin ?? null, legacyCto: false };
+    if (source.bot_id) bot = { botId: source.bot_id, projectOrigin: source.bot_project_origin ?? null, legacyCto: false, launched: await botLinkLaunched(env, source.instance_id) };
     const tooBig = tierRefusal(size, diskGb, true);
     if (tooBig) return refused(refuse(tooBig));
   }
@@ -1860,9 +1860,27 @@ async function keptByFailedLaunch(env: CloudEnv, computer: ComputerRow): Promise
   return row != null;
 }
 
-async function handleDelete(request: Request, env: CloudEnv, computer: ComputerRow, provider: CloudProvider, { now, waitUntil }: CloudRequestContext): Promise<Response> {
+async function handleDelete(request: Request, env: CloudEnv, computer: ComputerRow, provider: CloudProvider, context: CloudRequestContext): Promise<Response> {
   const body = await readJson(request);
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
+  return await deleteComputerAsAsked(env, computer, provider, body, context);
+}
+
+/**
+ * `DELETE /cloud/instances/:id` once its body is read (`who`, `reason`,
+ * `keepLane`, `onlyIfRestedAt`): the delete a person's Settings, a lane's
+ * Delete and the server's own scout release (`botComputerRelease.ts`) all go
+ * through, so billing, backups and the lists close the same way. `origin`
+ * names a server job for analytics (a body's `who` reads as an agent's).
+ */
+export async function deleteComputerAsAsked(
+  env: CloudEnv,
+  computer: ComputerRow,
+  provider: CloudProvider,
+  body: Record<string, unknown>,
+  { now, waitUntil }: CloudRequestContext,
+  origin?: "system",
+): Promise<Response> {
   const who = shortText(body.who, 200);
   // A launch's own cleanup never deletes a computer kept for someone's work: a cancel's or a Retry's keep
   // (`request_id` cleared there, and nowhere else) or a failed launch's used computer the sweeps keep. Apps already
@@ -1958,7 +1976,7 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
   if (!keepLane && !waitsForMac) await afterComputerDeleted(env, computer, reason === "user");
   const size = cloudSizeFor(computer.type, computer.cpu, computer.memory_gb);
   // An agent's delete names its chat; a person's desktop leaves `who` unset.
-  captureCloudAction(env, waitUntil, computer.user_id, { action: "delete", plan: await planIdFor(env, computer.user_id), origin: who ? "agent" : "person", tier: tierOf(size) }, computer.instance_id, now);
+  captureCloudAction(env, waitUntil, computer.user_id, { action: "delete", plan: await planIdFor(env, computer.user_id), origin: origin ?? (who ? "agent" : "person"), tier: tierOf(size) }, computer.instance_id, now);
   return json({ deleted: true });
 }
 

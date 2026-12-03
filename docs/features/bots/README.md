@@ -35,7 +35,7 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` and `bots.screenSubscribe` / `screenUnsubscribe` / `screenStop` for the web client, the iPhone and other machines. |
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
-| `apps/account-directory/src/cloud/botComputers.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches; only that launch names a computer's scout, a client's `ade_bot_id` metadata is dropped); the account copy and shelf reads that wake nothing. |
+| `apps/account-directory/src/cloud/botComputers.ts`, `botComputerRelease.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches; only that launch names a computer's scout, a client's `ade_bot_id` metadata is dropped); freeing a deleted scout's computer; the account copy and shelf reads that wake nothing. |
 | `apps/desktop/src/renderer/components/bots/` | The Scouts tab, the scout page, its side panel and settings, the new-scout sheet, the avatar (`avatar/`). |
 | `apps/desktop/src/renderer/webclient/adapter/bots.ts` | `window.ade.bots` on the hosted web client. |
 | `apps/ios/ADE/Views/Bots/`, `apps/ios/ADE/Services/SyncService+Bots.swift` | The iPhone's Scouts tab and scout screens. |
@@ -62,6 +62,24 @@ its folders there, so the brain boots the scope once to purge it; a computer
 that never held the scout never boots for it. A project's CTO kept in its
 project runtime is not purged there: its chat and memory stay in the
 project's own `.ade/`.
+
+A deleted scout's own DAEX Cloud computer is freed by the account server, not
+by any app (`apps/account-directory/src/cloud/botComputerRelease.ts`, on the
+minute cron), so a delete from any client, older ones too, frees it. It goes
+only when every one of these holds: the computer was made by a scout launch
+for that scout (`cloud_bot_computers.launched`; never a CTO home computer made
+before scouts, which is a person's general computer); the push relay holds
+the scout's `bots.deleted.<id>` tombstone and no live scout's `bots.home.<id>`
+names that computer (`POST /directory/scouts/release-facts`, read-only,
+directory secret); and it rests with every lane's work saved, not in a move,
+an update or a server job. The delete is the person's own
+(`DELETE /cloud/instances/:id` logic, `deleteComputerAsAsked`) with
+`onlyIfRestedAt` from that rest, reason `bot_deleted`, so billing, backups and
+the lists close as for a person's delete, and a wake since refuses it with
+nothing deleted. An awake computer is checked again once it rests; each
+resting scout computer is asked about at most every 5 minutes. A scout that
+moved off DAEX Cloud frees its old computer through its new home instead
+(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`).
 
 Moving a scout (Move in the Computer tab on the desktop and the web client;
 settings, then Computer, on the iPhone) writes its `home` row, then asks the

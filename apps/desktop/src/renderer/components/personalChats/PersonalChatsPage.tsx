@@ -391,8 +391,11 @@ export function PersonalChatsPage({
       }
       const target = parseMachineScopedId(entry.rowId);
       if (target) void refreshMachine(target.machineId);
+      // It is no longer a chat here: leaving the scout's page (a delete, say)
+      // must not show the old chat again from the remembered selection.
+      if (selectedIdRef.current === entry.rowId) selectSession(null);
     }
-  }, [adopted, listedSessions, pinIdOf, refreshMachine]);
+  }, [adopted, listedSessions, pinIdOf, refreshMachine, selectSession]);
 
   const pinnedRows = useMemo(
     () => filtered.filter((session) => pinOrder.has(session.rowId))

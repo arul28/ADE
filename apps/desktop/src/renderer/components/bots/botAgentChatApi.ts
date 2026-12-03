@@ -7,6 +7,7 @@ import type {
   AgentChatModelCatalog,
   AgentChatScheduledWorkItem,
   AgentChatRespondToInputArgs,
+  AgentChatSession,
   AgentChatSessionSummary,
 } from "../../../shared/types";
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
@@ -458,7 +459,14 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       ? boundChatRefusal("Implementing a plan in a new chat", where())()
       : acting((input: AgentChatRespondToInputArgs) => call<void>("respondToInput", input))(args),
     approve: acting((args: unknown) => call<void>("approve", args)),
-    updateSession: (args: unknown) => call("updateSession", args),
+    // A resting cloud home takes no live change (none exists before its first
+    // computer, and a call would wake it): the composer's pick-sync before a
+    // send is a no-op, and the home applies the scout's brain when the send
+    // lands. The model is changed in the scout's settings (Brain).
+    // It answers the chat as it stands (nothing changed).
+    updateSession: (args: unknown) => (home.resting
+      ? Promise.resolve((home.restingSummary ?? {}) as unknown as AgentChatSession)
+      : call<AgentChatSession>("updateSession", args)),
     archive: boundChatRefusal("Archiving", where()),
     unarchive: boundChatRefusal("Unarchiving", where()),
     delete: boundChatRefusal(`Deleting a ${BRAND.BOT_NOUN}'s chat (delete the ${BRAND.BOT_NOUN} in its settings)`, where()),

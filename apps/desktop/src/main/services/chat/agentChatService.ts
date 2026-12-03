@@ -84941,6 +84941,10 @@ export function createAgentChatService(args: {
         // An ask accepted while the scout was busy, or before a restart, starts now if it can.
         const managed = managedSessions.get(session.id);
         if (managed) drainBotAsks(managed);
+        // Its status row names its chat from the start (change-only): a first
+        // message held on another computer for a new DAEX Cloud home waits for
+        // that chat id, and an empty chat sends no event that would write it.
+        if (managed) scheduleBotStatus(managed);
       }
       return session;
     } finally {

@@ -18,6 +18,7 @@ import { smallCloudLookAlarms, syncAllSmallRates } from "../src/cloud/sponsoredS
 import { expireAccountTests } from "../src/cloud/ownerAccounts";
 import { sweepStaleBackupUploads } from "../src/cloud/laneBackups";
 import { runIdleCleanup } from "../src/cloud/idleCleanup";
+import { runBotComputerReleases } from "../src/cloud/botComputerRelease";
 import { runPlanCleanupPicks } from "../src/cloud/planCleanup";
 import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
@@ -8157,6 +8158,8 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
       metadata: expect.objectContaining({ ade_bot_id: BOT }),
     }));
     expect(computer(harness, MADE).bot_id).toBe(BOT);
+    // Made by a scout launch: freed when its scout is deleted (`botComputerRelease.ts`).
+    expect(harness.row("select launched from cloud_bot_computers where instance_id = ?", MADE).launched).toBe(1);
     // An older app reads each listed launch as a chat or a lane: a bot's is never listed.
     expect((await (await harness.send(OWNER, "GET", "/cloud/launches?active=1")).json() as { launches: unknown[] }).launches).toEqual([]);
     // A second start, under another id, answers the first launch while it joins, and once its record is long gone.
@@ -8220,6 +8223,8 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     const listed = await (await harness.send(OWNER, "GET", "/cloud/instances")).json() as { data: Array<{ id: string; botId?: string | null }> };
     expect(listed.data.find((entry) => entry.id === INSTANCE)?.botId).toBe(cto);
     expect(computer(harness).bot_id).toBe(cto);
+    // A person's general computer: never freed for a scout's delete.
+    expect(harness.row("select launched from cloud_bot_computers where instance_id = ?", INSTANCE).launched).toBe(0);
     // A start for that bot answers its computer; nothing new is made.
     const answer = await launch(LAUNCH, cto);
     expect(answer.status).toBe(200);
@@ -8257,6 +8262,86 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     harness.exec("update cloud_request_windows set count = ? where user_id = ? and bucket = 'bot_queue_asks'", CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY, OWNER);
     expect(await codeOfResponse(await ask("b-2"))).toEqual([429, "rate_limited"]);
     expect(stored()).toEqual(["b-1"]);
+  });
+
+  // A deleted scout frees its own computer (`botComputerRelease.ts`), decided on the server: only a computer a
+  // scout launch made, only when the relay holds the scout's tombstone and no live scout is homed on it, and only
+  // through the person's own delete while it rests with its work saved. Every other case keeps it, deleting nothing.
+  describe("a deleted scout's computer", () => {
+    const OTHER_BOT = `bot_${"b".repeat(26)}`;
+    type Facts = { deleted: string[]; cloudHomes: Array<{ botId: string; instanceId: string | null; machineKey: string | null }> };
+    let facts: Facts | null;
+    let asked: unknown[];
+    const deletes = () => providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`));
+    const release = () => runBotComputerReleases(harness.env as never, createCloudProvider("provider-key"), clock);
+
+    beforeEach(() => {
+      facts = { deleted: [BOT], cloudHomes: [] };
+      asked = [];
+      Object.assign(harness.env, {
+        PUSH_RELAY_URL: "https://relay.test",
+        DIRECTORY_AUTH_SECRET: "directory-secret",
+        ACTIVITY_RELAY: {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            expect([String(input), new Headers(init?.headers).get("x-ade-directory-auth")]).toEqual(["https://relay.test/directory/scouts/release-facts", "directory-secret"]);
+            asked.push(JSON.parse(String(init?.body)));
+            return facts
+              ? new Response(JSON.stringify({ ok: true, accounts: [{ userId: OWNER, ...facts }] }), { status: 200 })
+              : new Response(JSON.stringify({ ok: false }), { status: 503 });
+          },
+        },
+      });
+      seedComputer(harness, {
+        status: "sleeping", awake_since: null, machine_key: "key-scout", bot_id: BOT,
+        backup_rest_at: NOW - HOUR, backup_report_id: "d".repeat(32), backup_report_state: "current",
+      });
+      harness.exec("update cloud_bot_computers set launched = 1 where instance_id = ?", INSTANCE);
+      provide(harness, INSTANCE, "sleeping");
+    });
+
+    it.each<[string, () => void, boolean]>([
+      ["deleted, alone, resting with its work saved: freed", () => {}, true],
+      ["the scout isn't deleted", () => { facts = { deleted: [], cloudHomes: [] }; }, false],
+      ["another live scout is homed on it", () => { facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: INSTANCE, machineKey: null }]; }, false],
+      ["another live scout is homed on its machine", () => { facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: null, machineKey: "key-scout" }]; }, false],
+      ["a CTO home computer made before scouts (no scout launch)", () => harness.exec("update cloud_bot_computers set launched = 0"), false],
+      ["its last save failed", () => harness.exec("update cloud_computers set backup_rest_at = null, backup_report_state = 'failed' where instance_id = ?", INSTANCE), false],
+      ["the push relay doesn't answer", () => { facts = null; }, false],
+    ])("%s", async (_label, arrange, freed) => {
+      arrange();
+      await release();
+      expect(deletes()).toHaveLength(freed ? 1 : 0);
+      expect(computer(harness).deleted_at).toBe(freed ? NOW : null);
+      expect(harness.rows("select reason from cloud_delete_log where instance_id = ?", INSTANCE)).toEqual(freed ? [{ reason: "bot_deleted" }] : []);
+    });
+
+    it("waits while the computer is awake, frees it once it rests, and never again", async () => {
+      harness.exec("update cloud_computers set status = 'running', awake_since = ? where instance_id = ?", NOW, INSTANCE);
+      harness.net.instances.get(INSTANCE)!.status = "running";
+      await release();
+      expect([asked.length, deletes().length]).toEqual([0, 0]);
+      // It rests from a newer save: the next check frees it, through the delete that holds only while that rest lasts.
+      harness.exec("update cloud_computers set status = 'sleeping', awake_since = null, backup_rest_at = ? where instance_id = ?", NOW, INSTANCE);
+      harness.net.instances.get(INSTANCE)!.status = "sleeping";
+      await release();
+      // The batch's check, then the same question once more right before the delete.
+      expect(asked).toEqual([{ accounts: [{ userId: OWNER, botIds: [BOT] }] }, { accounts: [{ userId: OWNER, botIds: [BOT] }] }]);
+      expect(deletes()).toHaveLength(1);
+      clock = NOW + HOUR;
+      await release();
+      expect([asked.length, deletes().length]).toEqual([2, 1]);
+    });
+
+    it("keeps it when a scout is homed on it between the check and the delete", async () => {
+      const fetchFacts = (harness.env as unknown as { ACTIVITY_RELAY: { fetch: typeof fetch } }).ACTIVITY_RELAY.fetch;
+      (harness.env as unknown as { ACTIVITY_RELAY: { fetch: typeof fetch } }).ACTIVITY_RELAY.fetch = async (input, init) => {
+        const answer = await fetchFacts(input, init);
+        facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: INSTANCE, machineKey: null }];
+        return answer;
+      };
+      await release();
+      expect([asked.length, deletes().length, computer(harness).deleted_at]).toEqual([2, 0, null]);
+    });
   });
 });
 

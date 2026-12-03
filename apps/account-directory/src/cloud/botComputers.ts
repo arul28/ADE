@@ -34,12 +34,19 @@ export type CloudBotFacts = {
    * row just doesn't record the id (an older desktop makes these).
    */
   legacyCto: boolean;
+  /**
+   * The link comes from a scout launch (the server-written `ade_bot_id`, or a
+   * move of such a computer): `cloud_bot_computers.launched`. Only such a
+   * computer is freed when its scout is deleted (`botComputerRelease.ts`),
+   * never a legacy CTO home (a person's general computer).
+   */
+  launched: boolean;
 };
 
 /** 409 `bot_has_computer` (`CLOUD_BOT_HAS_COMPUTER_CODE`): a second computer for one bot. */
 export const BOT_HAS_COMPUTER_MESSAGE = `This ${BRAND.BOT_NOUN} already has its ${BRAND.CLOUD_NAME} computer.`;
 
-const NO_BOT: CloudBotFacts = { botId: null, projectOrigin: null, legacyCto: false };
+const NO_BOT: CloudBotFacts = { botId: null, projectOrigin: null, legacyCto: false, launched: false };
 
 const clip = (value: string | null | undefined, max = 300): string | null => {
   const trimmed = value?.trim();
@@ -51,12 +58,12 @@ export function botFactsOf(metadata: Record<string, string> | null | undefined):
   if (!metadata) return NO_BOT;
   const named = clip(metadata[CLOUD_BOT_METADATA.botId]);
   if (named && isBotId(named)) {
-    return { botId: named, projectOrigin: clip(metadata[CLOUD_BOT_METADATA.projectOrigin]), legacyCto: false };
+    return { botId: named, projectOrigin: clip(metadata[CLOUD_BOT_METADATA.projectOrigin]), legacyCto: false, launched: true };
   }
   if (metadata[CLOUD_CTO_HOME_METADATA] === "1") {
     const origin = clip(metadata[CLOUD_LANE_METADATA.projectOrigin]);
     const scope = origin ? ctoBotScopeFor({ origin }) : null;
-    if (scope) return { botId: ctoBotIdFor(scope), projectOrigin: origin, legacyCto: true };
+    if (scope) return { botId: ctoBotIdFor(scope), projectOrigin: origin, legacyCto: true, launched: false };
   }
   return NO_BOT;
 }
@@ -93,12 +100,12 @@ export function botFactsStatement(
   const facts = botFactsOf(metadata);
   if (!facts.botId) return null;
   return env.DB.prepare(`
-    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, created_at)
-    select instance_id, user_id, ?, ?, ? from cloud_computers
+    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, launched, created_at)
+    select instance_id, user_id, ?, ?, ?, ? from cloud_computers
     where instance_id = ? and user_id = ? and deleted_at is null
       and not exists (select 1 from cloud_bot_computers where instance_id = ?)
       and not ${LIVE_BOT_COMPUTER_SQL}
-  `).bind(facts.botId, facts.projectOrigin, now, instanceId, computer.user_id, instanceId, ...liveBotComputerBinds(computer.user_id, facts.botId, instanceId, now));
+  `).bind(facts.botId, facts.projectOrigin, facts.launched ? 1 : 0, now, instanceId, computer.user_id, instanceId, ...liveBotComputerBinds(computer.user_id, facts.botId, instanceId, now));
 }
 
 /** What `botFactsStatement` wrote, on the row in hand: call it only when that statement changed the row. */
@@ -120,4 +127,10 @@ export async function liveBotComputer(env: CloudDb, userId: string, botId: strin
       and deleted_at is null and mac_delete_after_save_at is null and instance_id not like 'pending:%'
     order by created_at desc limit 1
   `).bind(userId, botId).first<ComputerRow>());
+}
+
+/** Whether a computer's bot link came from a scout launch (`cloud_bot_computers.launched`), for a move to carry. */
+export async function botLinkLaunched(env: CloudDb, instanceId: string): Promise<boolean> {
+  const row = await env.DB.prepare("select launched from cloud_bot_computers where instance_id = ?").bind(instanceId).first<{ launched: number }>();
+  return row?.launched === 1;
 }
