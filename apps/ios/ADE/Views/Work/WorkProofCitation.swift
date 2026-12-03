@@ -69,7 +69,7 @@ struct WorkProofCitationView: View {
           // The computer can't send it (asleep, deleted), or the account copy answers first.
           // It stays up while a retry of the live proof loads.
           if savedFirst || failed || content == nil, let saved {
-            savedMedia(saved, label: captionText(artifact)) { await citations.load(artifact, .retry) }
+            savedMedia(saved, label: captionText(artifact), onOpen: { viewerOpen = true }) { await citations.load(artifact, .retry) }
           } else {
             media(artifact: artifact, content: content, load: citations.load)
           }
@@ -86,12 +86,22 @@ struct WorkProofCitationView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .fullScreenCover(isPresented: $viewerOpen) {
-        WorkProofViewer(
-          artifacts: [artifact],
-          artifactContent: citations.content,
-          initialArtifactId: artifact.id,
-          onLoadArtifact: citations.load
-        )
+        // A saved picture opens from its own bytes: the viewer never asks the computer for it.
+        if let saved, saved.source == .image, let image = UIImage(data: saved.data) {
+          WorkProofViewer(
+            artifacts: [artifact],
+            artifactContent: citations.content.merging([artifact.id: .image(image)]) { _, kept in kept },
+            initialArtifactId: artifact.id,
+            onLoadArtifact: { _, _ in }
+          )
+        } else {
+          WorkProofViewer(
+            artifacts: [artifact],
+            artifactContent: citations.content,
+            initialArtifactId: artifact.id,
+            onLoadArtifact: citations.load
+          )
+        }
       }
     } else {
       Group {
@@ -123,7 +133,10 @@ struct WorkProofCitationView: View {
       }
       .task(id: "\(artifactId)|\(citations?.linkLive ?? false)") {
         await askSaved(fresh: citations?.linkLive == false)
-        if saved == nil { await citations?.resolveMissing?(artifactId) }
+        // A saved picture needs nothing more; a video plays only from an awake computer.
+        if saved == nil || (saved?.source == .video && citations?.linkLive == true) {
+          await citations?.resolveMissing?(artifactId)
+        }
       }
     }
   }
@@ -142,18 +155,32 @@ struct WorkProofCitationView: View {
   /// The saved picture where the live proof would be. A video shows its
   /// still with "Wake to play"; the video itself plays only from the computer.
   @ViewBuilder
-  private func savedMedia(_ proof: CloudSavedChatProof, label: String, retry: @escaping @MainActor () async -> Void) -> some View {
+  private func savedMedia(_ proof: CloudSavedChatProof, label: String, onOpen: (() -> Void)? = nil, retry: @escaping @MainActor () async -> Void) -> some View {
     let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
     VStack(alignment: .leading, spacing: 4) {
       if let image = UIImage(data: proof.data) {
         ZStack {
-          Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .frame(maxHeight: mediaMaxHeight)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(ADEColor.border.opacity(0.3)))
+          if proof.source == .image, let onOpen {
+            Button(action: onOpen) {
+              Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: mediaMaxHeight)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(ADEColor.border.opacity(0.3)))
+            }
+            .buttonStyle(.plain)
             .accessibilityLabel(label)
+            .accessibilityHint("Opens the proof full screen")
+          } else {
+            Image(uiImage: image)
+              .resizable()
+              .scaledToFit()
+              .frame(maxHeight: mediaMaxHeight)
+              .clipShape(shape)
+              .overlay(shape.strokeBorder(ADEColor.border.opacity(0.3)))
+              .accessibilityLabel(label)
+          }
           if proof.source == .video, let wake = citations?.wakeComputer {
             Button {
               waking = true
