@@ -109,22 +109,28 @@ function ProjectGlyph({ iconDataUrl, rootPath }: { iconDataUrl: string | null; r
 function ProjectRows({ onPick }: { onPick: (row: HomeProjectRow) => void }) {
   const [recents, setRecents] = useState<readonly RecentProjectSummary[] | null>(null);
   const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteRuntimeConnectionSnapshot | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    void window.ade.project.listRecent().catch(() => [] as RecentProjectSummary[]).then((rows) => {
+    setFailed(false);
+    const onFailed = () => {
+      if (!cancelled) setFailed(true);
+    };
+    void window.ade.project.listRecent().then((rows) => {
       if (!cancelled) setRecents(rows);
-    });
+    }, onFailed);
     void window.ade.remoteRuntime.getConnectionSnapshot().then((snapshot) => {
       if (!cancelled) setRemoteSnapshot(snapshot);
-    }, () => undefined);
+    }, onFailed);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
   const { list } = useHomeAccountProjects({
     webMode: false,
     recentProjects: recents ?? NO_ROWS,
-    recentsLoaded: recents != null,
+    recentsLoaded: recents != null || failed,
     webRecents: NO_ROWS,
     webComputers: NO_COMPUTERS,
     webComputersByKey: NO_COMPUTERS,
@@ -143,7 +149,7 @@ function ProjectRows({ onPick }: { onPick: (row: HomeProjectRow) => void }) {
   }, [list, names]);
   const current = useCurrentProject();
 
-  if (rows.length === 0) {
+  if (rows.length === 0 && !failed) {
     return (
       <div className="px-2 py-2 text-[11.5px] text-muted-fg" role="status">
         {recents == null ? QUICK_PROMPT_COPY.projectsLoading : QUICK_PROMPT_COPY.projectsEmpty}
@@ -152,6 +158,18 @@ function ProjectRows({ onPick }: { onPick: (row: HomeProjectRow) => void }) {
   }
   return (
     <>
+      {failed ? (
+        <DropdownMenu.Item
+          className={cn(MENU_ITEM_CLASS, "text-[12px]")}
+          onSelect={(event) => {
+            event.preventDefault();
+            setAttempt((count) => count + 1);
+          }}
+        >
+          <span className="min-w-0 flex-1 truncate text-muted-fg">{QUICK_PROMPT_COPY.projectsFailed}</span>
+          <span className="shrink-0">{QUICK_PROMPT_COPY.retry}</span>
+        </DropdownMenu.Item>
+      ) : null}
       {rows.map((row) => {
         const place = rowPlace(row);
         const isCurrent = isCurrentRow(row, current.binding, current.rootPath);

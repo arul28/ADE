@@ -1,6 +1,7 @@
 import { desktopCapturer, nativeImage, screen, systemPreferences, type BrowserWindow } from "electron";
 import type { QuickPromptScreenshot } from "../../../shared/quickPrompt";
 import { LEGACY_MAX_CHAT_ATTACHMENT_BYTES } from "../../../shared/chatAttachmentLimits";
+import type { Logger } from "../logging/logger";
 import { fitPngToLimit } from "../capture/captureShotFit";
 
 /** The picture's longest side: text on a full 5K screen still reads, and the encode stays quick. */
@@ -16,7 +17,7 @@ const MAX_SIDE_PX = 2_560;
  */
 export async function takeQuickPromptScreenshot(
   win: BrowserWindow,
-  log: (event: string, fields: Record<string, unknown>) => void,
+  logger: Logger,
 ): Promise<QuickPromptScreenshot> {
   const startedAt = performance.now();
   const refused = process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") !== "granted";
@@ -43,12 +44,15 @@ export async function takeQuickPromptScreenshot(
     const fitted = png
       ? fitPngToLimit(png, { fromBuffer: (bytes) => nativeImage.createFromBuffer(bytes) }, LEGACY_MAX_CHAT_ATTACHMENT_BYTES)
       : null;
-    log("quick_prompt.screenshot", { ok: fitted != null, screens: sources.length, ms: Math.round(performance.now() - startedAt) });
-    if (!fitted) return { ok: false, reason: "failed" };
+    if (!fitted) {
+      logger.warn("quick_prompt.screenshot_failed", { screens: sources.length, matched: source != null, empty: png == null });
+      return { ok: false, reason: "failed" };
+    }
+    logger.info("quick_prompt.screenshot", { screens: sources.length, ms: Math.round(performance.now() - startedAt) });
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
     return { ok: true, png: fitted, filename: `screenshot-${stamp}.png` };
   } catch (error) {
-    log("quick_prompt.screenshot_failed", { error: error instanceof Error ? error.message : String(error) });
+    logger.warn("quick_prompt.screenshot_failed", { error: error instanceof Error ? error.message : String(error) });
     return { ok: false, reason: refused ? "permission" : "failed" };
   }
 }

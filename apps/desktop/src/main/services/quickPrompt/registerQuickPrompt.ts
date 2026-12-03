@@ -352,7 +352,7 @@ export function registerQuickPrompt(args: {
   });
   ipcMain.handle(IPC.quickPromptPopupScreenshot, async (event) => {
     if (!fromPopup(event, IPC.quickPromptPopupScreenshot) || !popupWindow) throw new Error("Only the quick prompt may ask.");
-    return await takeQuickPromptScreenshot(popupWindow.window, log);
+    return await takeQuickPromptScreenshot(popupWindow.window, logger);
   });
 
   let disposed = false;

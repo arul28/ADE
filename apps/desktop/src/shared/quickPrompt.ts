@@ -303,6 +303,7 @@ export const QUICK_PROMPT_COPY = {
   projectNone: "Pick a project",
   projectsLoading: "Loading your projects…",
   projectsEmpty: "No other projects",
+  projectsFailed: "Couldn't load all your projects",
   projectsTitle: "Projects",
   projectOpening: (name: string) => `Opening ${name}…`,
   projectOpenFailed: (name: string) => `Couldn't open ${name}`,
