@@ -41,11 +41,15 @@ import {
   CLOUD_LAUNCH_JOIN_TTL_MS,
   CLOUD_MAC_DRIVE_GB_BYTES,
   CLOUD_MAC_SHAPE,
+  CLOUD_MAC_VIEW_NOT_A_MAC_SENTENCE,
+  CLOUD_MAC_VIEW_STARTING_SENTENCE,
+  CLOUD_MAC_VIEW_STOPPED_SENTENCE,
   CLOUD_MAC_PERSON_STOPPING_SENTENCE,
   CLOUD_MAC_START_FAILED_SENTENCES,
   CLOUD_MAC_STATE_SENTENCES,
   CLOUD_MAC_UNSUPPORTED,
   CLOUD_MAC_UNSUPPORTED_SENTENCES,
+  cloudMacDriveSavingSentence,
   type CloudComputerAction,
   type CloudExecResult,
   type CloudInstance,
@@ -53,6 +57,7 @@ import {
   type CloudMacStartFailure,
   type CloudMacState,
   type CloudMacStateName,
+  type CloudMacViewLink,
 } from "./contract";
 import { sendOwnerAlert } from "./blocks";
 import { macMode, macReaches } from "./macSwitch";
@@ -61,14 +66,18 @@ import { MAC_MILLI_PER_MINUTE, cloudSizeFor, isMacRow, isMeteredStatus } from ".
 import { accountWithUnsettledPhones } from "./credits";
 import { failMacLaunchAtBootCap, macBootJoinCode } from "./launches";
 import type { CloudWaitUntil } from "./analytics";
-import { errorOf, webhookEndReason, type NomacAnswer } from "./phoneNomac";
+import { errorOf, nomacViewLink, phoneLabelFor, webhookEndReason, type NomacAnswer } from "./phoneNomac";
 import { MAC_VERSION_SHAPE, clearUpkeepFor, stopUpkeepSession, templateDriveFor, upkeepClaimOf } from "./macDrives";
 import {
+  MAC_DRIVE_SAVING_MARK,
   instanceIdOfMacLabel,
   isLiveSession,
+  isMacDriveSavingMark,
   isoMs,
   looksLikeMacId,
   macCall,
+  macDriveSavingMarkOf,
+  macDriveSavingOf,
   macLabelOf,
   macSessionOf,
   macStateOfSession,
@@ -224,17 +233,21 @@ export type MacFactsRow = Pick<ComputerRow, "provider" | "mac_state" | "mac_stat
 /**
  * The Mac's state for clients (`CloudInstance.mac`). `personStopped`: its stop
  * was the person's own Stop now (`macsStoppedByPerson`), so a saving Mac says so.
+ * A start that waits for the drive's last save (`MAC_DRIVE_SAVING_MARK`) says
+ * that instead of the queue's or the start's sentence.
  */
-export function macStateForClient(row: MacFactsRow, personStopped = false): CloudMacState {
+export function macStateForClient(row: MacFactsRow, personStopped = false, now = Date.now()): CloudMacState {
   const state = (row.mac_state as CloudMacStateName | null) ?? "stopped";
   const failed = row.mac_start_failed as CloudMacStartFailure | null;
   const failedSentence = failed && Object.hasOwn(CLOUD_MAC_START_FAILED_SENTENCES, failed) ? CLOUD_MAC_START_FAILED_SENTENCES[failed] : null;
+  const driveSaving = state === "queued" || state === "starting" ? macDriveSavingOf(row.mac_start_failed, now) : undefined;
   const live = macLiveDrive(row);
   return {
     state,
     since: row.mac_state_at ?? row.status_changed_at,
     message: state === "stopped" && failedSentence ? failedSentence
       : state === "stopping" && personStopped ? CLOUD_MAC_PERSON_STOPPING_SENTENCE
+      : driveSaving ? cloudMacDriveSavingSentence(driveSaving.secondsLeft)
       : CLOUD_MAC_STATE_SENTENCES[state],
     ...(state === "stopped" && failedSentence && failed ? { startFailed: true, failure: failed } : {}),
     drive: {
@@ -324,22 +337,30 @@ export function macObservedStatements(env: CloudEnv, row: ComputerRow, session: 
   if (!session && row.mac_state === "queued" && row.mac_session_id == null) return statements;
   const ended = !session || !isLiveSession(session);
   const driveUsed = session?.drive?.used_bytes ?? null;
+  // A new session that waits for its drive's last save says so (`macStateForClient`); any other live one clears it.
+  const saving = !ended && (state === "queued" || state === "starting") ? macDriveSavingMarkOf(session, now) : null;
   if (row.mac_state !== state || ended) {
     // A session DAEX stopped itself (`stopMac` marks it, read here in the same write) ended because DAEX asked:
     // never a failed start, whatever NoMac says of it. A failure DAEX wrote itself (the boot cap's) stays.
     statements.push(env.DB.prepare(`
       update cloud_computers set mac_state = ?, mac_state_at = case when coalesce(mac_state, '') = ? then mac_state_at else ? end,
-        mac_start_failed = case when not ? then null when coalesce(mac_stopped_session_id, '') = ? then mac_start_failed else coalesce(?, mac_start_failed) end,
+        mac_start_failed = case when not ? then ? when coalesce(mac_stopped_session_id, '') = ? then mac_start_failed else coalesce(?, mac_start_failed) end,
         mac_session_id = case when ? then null else mac_session_id end,
         mac_last_session_at = case when ? then ? else mac_last_session_at end,
         mac_hard_deadline_at = case when ? then null else mac_hard_deadline_at end,
         mac_drive_used_bytes = coalesce(?, mac_drive_used_bytes)
       where instance_id = ? and coalesce(mac_session_id, '') = ?
-    `).bind(state, state, now, ended ? 1 : 0, row.mac_session_id ?? "", ended ? failed : null, ended ? 1 : 0, ended ? 1 : 0, now, ended ? 1 : 0, driveUsed, row.instance_id, row.mac_session_id ?? ""));
+    `).bind(state, state, now, ended ? 1 : 0, saving, row.mac_session_id ?? "", ended ? failed : null, ended ? 1 : 0, ended ? 1 : 0, now, ended ? 1 : 0, driveUsed, row.instance_id, row.mac_session_id ?? ""));
   } else {
     const deadline = isoMs(session?.activity?.hard_deadline_at);
     if (deadline != null && deadline !== row.mac_hard_deadline_at) {
       statements.push(env.DB.prepare("update cloud_computers set mac_hard_deadline_at = ? where instance_id = ? and mac_session_id = ?").bind(deadline, row.instance_id, row.mac_session_id));
+    }
+    // The drive-save wait came, moved or ended in the same state. Only a mark of its own is ever replaced, never a failure.
+    if (saving !== (row.mac_start_failed ?? null) && (saving != null || isMacDriveSavingMark(row.mac_start_failed))) {
+      statements.push(env.DB.prepare(`update cloud_computers set mac_start_failed = ? where instance_id = ? and mac_session_id = ?
+        and (mac_start_failed is null or mac_start_failed = ? or mac_start_failed like ?)`).bind(saving, row.instance_id, row.mac_session_id, MAC_DRIVE_SAVING_MARK, `${MAC_DRIVE_SAVING_MARK}@%`));
+      row.mac_start_failed = saving;
     }
   }
   // Ready: a Mac launch's longer join window (it covered NoMac's line) shrinks to a Linux computer's from now,
@@ -490,7 +511,9 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
     return macStatusOf(macStateOfSession(session).state);
   }
   // NoMac's line is full, or the account runs its most Macs: DAEX holds the start and the person sees the queue.
-  if (code === "queue_full" || code === "session_limit_reached" || code === "capacity_unavailable" || code === "drive_saving" || answer.status === 429) {
+  // The drive's last save still runs (`drive_saving`, or its upload holds the label): held too, and the person
+  // sees "Finishing saving your Mac's drive…" (`MAC_DRIVE_SAVING_MARK`) instead of the queue.
+  if (code === "queue_full" || code === "session_limit_reached" || code === "capacity_unavailable" || code === "drive_saving" || code === "label_busy" || answer.status === 429) {
     return holdStart(env, row, now, code ?? `http_${answer.status}`, reason);
   }
   if (code === "insufficient_credit" || answer.status === 402) {
@@ -507,11 +530,13 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
 
 /** A start DAEX holds (`mac_state = 'queued'`, status `starting`, unbilled) and the tick tries again; only while its start still holds the row. */
 async function holdStart(env: CloudEnv, row: ComputerRow, now: number, why: string, reason = "start_held"): Promise<string> {
+  const saving = why === "drive_saving" || why === "label_busy" ? MAC_DRIVE_SAVING_MARK : null;
   const [held] = await env.DB.batch([
     env.DB.prepare(`update cloud_computers set mac_state = 'queued', mac_state_at = case when mac_state = 'queued' then mac_state_at else ? end,
-      mac_session_id = null, mac_start_failed = null where instance_id = ? and mac_start_token is ?`).bind(now, row.instance_id, row.mac_start_token ?? null),
+      mac_session_id = null, mac_start_failed = ? where instance_id = ? and mac_start_token is ?`).bind(now, saving, row.instance_id, row.mac_start_token ?? null),
   ]);
   if ((held?.meta?.changes ?? 0) !== 1) return "stopped";
+  row.mac_start_failed = saving;
   await env.DB.batch(statusChangeStatements(env, row, "starting", now, reason));
   row.mac_state = "queued";
   logCloud("cloud.mac_start_held", { instanceId: row.instance_id, code: why });
@@ -542,7 +567,9 @@ export async function stopMac(env: CloudEnv, row: ComputerRow, now: number, reas
     // A start ADE was still holding: it is called off.
     if (row.mac_state === "queued") {
       await env.DB.batch([
-        env.DB.prepare("update cloud_computers set mac_state = 'stopped', mac_state_at = ? where instance_id = ? and mac_session_id is null").bind(now, row.instance_id),
+        env.DB.prepare(`update cloud_computers set mac_state = 'stopped', mac_state_at = ?,
+          mac_start_failed = case when mac_start_failed = ? or mac_start_failed like ? then null else mac_start_failed end
+          where instance_id = ? and mac_session_id is null`).bind(now, MAC_DRIVE_SAVING_MARK, `${MAC_DRIVE_SAVING_MARK}@%`, row.instance_id),
         ...statusChangeStatements(env, row, "stopped", now, reason),
       ]);
       row.mac_state = "stopped";
@@ -871,6 +898,37 @@ export async function execMac(env: CloudEnv, row: ComputerRow, command: string, 
     throw new CloudProviderError("DAEX Cloud did not answer in time. Try again.", answer.status >= 400 ? errorOf(answer).code : "timeout", answer.status >= 400 ? 502 : 0);
   }
   return { exitCode: job.exit_code, stdout: typeof job.stdout === "string" ? job.stdout : "", stderr: typeof job.stderr === "string" ? job.stderr : "" };
+}
+
+/* ---- The screen ---- */
+
+/**
+ * `POST /cloud/instances/:id/mac-view`: a link to the running Mac's screen,
+ * as the phone's view link is made (`NOMAC_PHONE.view`): NoMac's page for
+ * this session, ready to embed, signed for this account alone when the embed
+ * secret is set (a copied link opens nothing), and no origin pinned, so the
+ * desktop, the web client and the phone's web view open it alike. `control`
+ * false: watch only. A Mac that isn't on is refused (409), never started.
+ */
+export async function viewMac(env: CloudEnv, row: ComputerRow, control: boolean, now: number): Promise<CloudMacViewLink> {
+  if (!isMacRow(row)) throw new CloudProviderError(CLOUD_MAC_VIEW_NOT_A_MAC_SENTENCE, "not_a_mac", 409);
+  const sessionId = row.mac_session_id;
+  if (!sessionId || row.mac_state !== "running") {
+    const starting = row.mac_state === "queued" || row.mac_state === "starting";
+    throw new CloudProviderError(starting ? CLOUD_MAC_VIEW_STARTING_SENTENCE : CLOUD_MAC_VIEW_STOPPED_SENTENCE, "mac_not_running", 409);
+  }
+  const link = await nomacViewLink(env, `/api/v1/mac/sessions/${encodeURIComponent(sessionId)}/view`, sessionId, phoneLabelFor(row.user_id), control, now);
+  if (!link.ok) {
+    const { answer } = link;
+    // The session ended between the row's read and NoMac's: it is stopped now (the tick settles the row).
+    if (answer.status === 404 || answer.status === 410) throw new CloudProviderError(CLOUD_MAC_VIEW_STOPPED_SENTENCE, "mac_not_running", 409);
+    reportCloudFailure("cloud.mac_view_failed", { instanceId: row.instance_id, status: answer.status, code: errorOf(answer).code }, "cloud-mac");
+    throw new CloudProviderError("DAEX Cloud couldn't show the Mac's screen right now. Try again in a moment.", "mac_view_failed", 502);
+  }
+  // Ready to embed; the URL keeps the `#visitor=` signature.
+  const url = new URL(link.url);
+  url.searchParams.set("embed", "1");
+  return { url: url.toString(), expiresAt: link.expiresAt, control, provider: "nomac" };
 }
 
 /* ---- Create ---- */

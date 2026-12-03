@@ -62,6 +62,7 @@ function valueOf(limits: typeof DEFAULT_AGENT_LIMITS): CloudAgentLimitsValue {
     machinesPerDay: limits.machinesPerDay,
     maxShape: (SHAPES.has(limits.maxShape) ? limits.maxShape : DEFAULT_AGENT_LIMITS.maxShape) as CloudAgentLimitsValue["maxShape"],
     extraDiskMonthCents: extraDiskCentsOf(limits.extraDiskMonthCents),
+    allowMacStart: limits.allowMacStart === true,
   };
 }
 
@@ -87,6 +88,10 @@ function changesOf(raw: unknown): Partial<CloudAgentLimitsValue> | string {
     const value = input.extraDiskMonthCents;
     if (value !== null && extraDiskCentsOf(value) === null) return "extraDiskMonthCents must be null or whole cents from 0 to 100000.";
     out.extraDiskMonthCents = value === null ? null : extraDiskCentsOf(value);
+  }
+  if ("allowMacStart" in input) {
+    if (typeof input.allowMacStart !== "boolean") return "allowMacStart must be true or false.";
+    out.allowMacStart = input.allowMacStart;
   }
   return Object.keys(out).length ? out : "Send at least one limit to change.";
 }

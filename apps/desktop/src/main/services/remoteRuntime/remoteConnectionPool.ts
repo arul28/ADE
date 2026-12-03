@@ -104,6 +104,7 @@ import { isPeerVersionGapMessage } from "../../../shared/sentry/expectedFailure"
 import type { RemoteEventSetupPhase } from "./remoteEventSetup";
 import { isBrainStartableByUserError, type RemoteConnectInitiator, type RemoteConnectIntent } from "./remoteBrainStart";
 import { BRAND } from "../../../shared/brand";
+import { appControlFrameDemandParams } from "../../../shared/appControlFrameDemand";
 
 type PoolEntryBase = {
   client: RuntimeRpcClient;
@@ -255,6 +256,8 @@ class RemoteSyncCallTimeoutError extends Error {
  * first asks whether it still runs.
  */
 const REMOTE_ACTION_RPC_TIMEOUT_MS = 25_000;
+/** `appControl.setFrameDemand` is a small write; a host that sits on it is not waited for. */
+const APP_CONTROL_FRAME_DEMAND_TIMEOUT_MS = 5_000;
 /**
  * Work with no budget of its own, against an ADE from before the running
  * check: the client default it always had, so it is not cut short.
@@ -2184,6 +2187,35 @@ export class RemoteConnectionPool {
     const client = this.entries.has(targetId) ? this.clientByTargetId.get(targetId) : undefined;
     if (!client || client.isClosed()) return Promise.reject(new Error(`Remote ${BRAND.NAME} service connection closed.`));
     return client.call("ping", params, options);
+  }
+
+  /** The machine's connection when one is open right now; null while none is, or one is still opening. */
+  private openClient(targetId: string): RuntimeRpcClient | null {
+    const client = this.entries.has(targetId) ? this.clientByTargetId.get(targetId) : undefined;
+    return client && !client.isClosed() ? client : null;
+  }
+
+  /** True while a connection to the machine is open (not only opening). Never dials. */
+  hasOpenConnection(targetId: string): boolean {
+    return this.openClient(targetId) !== null;
+  }
+
+  /**
+   * Which of a project's lanes a window here shows App Control frames for,
+   * said on the machine's open connection only (`remoteAppControlFrames.ts`).
+   * The host keeps those lanes' screencasts running for this connection and
+   * forgets it when the connection closes. Never dials: with no open
+   * connection there is nothing to say, and the next one says it again.
+   * Frames never come back on this connection's event subscription.
+   */
+  async setAppControlFrameDemand(targetId: string, projectId: string, laneIds: readonly string[]): Promise<void> {
+    const client = this.openClient(targetId);
+    if (!client) return;
+    await client.call(
+      "appControl.setFrameDemand",
+      appControlFrameDemandParams(projectId, laneIds),
+      { timeoutMs: APP_CONTROL_FRAME_DEMAND_TIMEOUT_MS },
+    );
   }
 
   /** Lets bulk transfers pick the slow-link path from the measured round trip. */

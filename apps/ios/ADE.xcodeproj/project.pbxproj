@@ -234,6 +234,8 @@
 		C10D000000000000000B0006 /* ProviderLoginsPhoneStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10D000000000000000A0006 /* ProviderLoginsPhoneStatus.swift */; };
 		A37A0000000000000000B003 /* SyncService+CloudPhone.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37A0000000000000000A003 /* SyncService+CloudPhone.swift */; };
 		A37A0000000000000000B004 /* CloudPhoneSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37A0000000000000000A004 /* CloudPhoneSheet.swift */; };
+		B37A0000000000000000C0D2 /* CloudMacScreenModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37A0000000000000000C0D2 /* CloudMacScreenModel.swift */; };
+		B37A0000000000000000C0D1 /* NoMacViewerWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37A0000000000000000C0D1 /* NoMacViewerWebView.swift */; };
 		B80000000000000000000006 /* SyncMachineWake.swift in Sources */ = {isa = PBXBuildFile; fileRef = B80000000000000000000005 /* SyncMachineWake.swift */; };
 		B80000000000000000000004 /* SyncTerminalInputQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = B80000000000000000000003 /* SyncTerminalInputQueue.swift */; };
 		A11700000000000000000002 /* MobileUsageQuotaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11700000000000000000001 /* MobileUsageQuotaStore.swift */; };
@@ -1137,6 +1139,8 @@
 		C10D000000000000000A0006 /* ProviderLoginsPhoneStatus.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ProviderLoginsPhoneStatus.swift; path = ADE/Services/ProviderLoginsPhoneStatus.swift; sourceTree = "<group>"; };
 		A37A0000000000000000A003 /* SyncService+CloudPhone.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "SyncService+CloudPhone.swift"; path = "ADE/Services/SyncService+CloudPhone.swift"; sourceTree = "<group>"; };
 		A37A0000000000000000A004 /* CloudPhoneSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudPhoneSheet.swift; path = ADE/Views/Cloud/CloudPhoneSheet.swift; sourceTree = "<group>"; };
+		A37A0000000000000000C0D2 /* CloudMacScreenModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CloudMacScreenModel.swift; path = ADE/Views/Cloud/CloudMacScreenModel.swift; sourceTree = "<group>"; };
+		A37A0000000000000000C0D1 /* NoMacViewerWebView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NoMacViewerWebView.swift; path = ADE/Views/Cloud/NoMacViewerWebView.swift; sourceTree = "<group>"; };
 		B80000000000000000000005 /* SyncMachineWake.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "SyncMachineWake.swift"; path = "ADE/Services/SyncMachineWake.swift"; sourceTree = "<group>"; };
 		B80000000000000000000003 /* SyncTerminalInputQueue.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SyncTerminalInputQueue.swift; path = ADE/Services/SyncTerminalInputQueue.swift; sourceTree = "<group>"; };
 		A11700000000000000000001 /* MobileUsageQuotaStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MobileUsageQuotaStore.swift; path = ADE/Services/MobileUsageQuotaStore.swift; sourceTree = "<group>"; };
@@ -1401,6 +1405,8 @@
 				C10D000000000000000A0102 /* CloudPlansCard.swift */,
 				C80C000000000000000A0001 /* CloudBrand.swift */,
 				A37A0000000000000000A004 /* CloudPhoneSheet.swift */,
+				A37A0000000000000000C0D2 /* CloudMacScreenModel.swift */,
+				A37A0000000000000000C0D1 /* NoMacViewerWebView.swift */,
 			);
 			name = Cloud;
 			sourceTree = "<group>";
@@ -2704,6 +2710,8 @@
 				C10D000000000000000B0006 /* ProviderLoginsPhoneStatus.swift in Sources */,
 				A37A0000000000000000B003 /* SyncService+CloudPhone.swift in Sources */,
 				A37A0000000000000000B004 /* CloudPhoneSheet.swift in Sources */,
+				B37A0000000000000000C0D2 /* CloudMacScreenModel.swift in Sources */,
+				B37A0000000000000000C0D1 /* NoMacViewerWebView.swift in Sources */,
 				CA1A00000000000000000016 /* SyncService+ChatLaunch.swift in Sources */,
 				CA1A000000000000000000F2 /* SyncService+MachineInventory.swift in Sources */,
 				B80000000000000000000006 /* SyncMachineWake.swift in Sources */,
@@ -3420,7 +3428,8 @@
 				MTL_FAST_MATH = YES;
 				MARKETING_VERSION = 1.1.11;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_OPTIMIZATION_LEVEL = "-Owholemodule";
+				SWIFT_COMPILATION_MODE = singlefile;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Beta;

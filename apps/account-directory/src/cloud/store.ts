@@ -894,7 +894,8 @@ export function deleteOwedMeterStatements(env: CloudDb, computer: ComputerRow, a
   return statements;
 }
 
-function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
+/** What the computer's open stretch has used up to `now`, in milli (0 while nothing is open). */
+export function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
   // A running Mac counts its minute so far as whole, as its stop will charge it.
   return computer.awake_since == null ? 0 : hoursMilliFor(stretchChargeEnd(computer, now, false) - computer.awake_since, computer.multiplier_milli);
 }

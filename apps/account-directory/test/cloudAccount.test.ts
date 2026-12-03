@@ -7,7 +7,7 @@ import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/
 import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
 import { deleteCloudAccount } from "../src/cloud/accountDeletion";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, CLOUD_PR_WAKE_MAX_AGE_MS, type CloudModelCatalog } from "../src/cloud/contract";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, CLOUD_PR_WAKE_MAX_AGE_MS, type CloudModelCatalog, CLOUD_MAC_DRIVE_SAVING_SENTENCE, CLOUD_MAC_VIEW_NOT_A_MAC_SENTENCE, CLOUD_MAC_VIEW_STARTING_SENTENCE, CLOUD_MAC_VIEW_STOPPED_SENTENCE } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -5031,6 +5031,40 @@ describe("ADE Cloud account data and event wakes", () => {
     // What was carried reads the same whatever the switch says.
     expect(body.carried).toEqual({ codex: true, antigravity: true });
     expect(body.carriedOn).toEqual(carriedOn);
+  });
+
+  // "May they start a Mac?" (`allowMacStart`): off until the person says yes, kept by a save of another field, and only a boolean.
+  it("PUT /cloud/limits keeps allowMacStart: off by default, on and off again, never dropped by another field's save", async () => {
+    seedAccount(harness, OWNER);
+    let stored: Row | null = null;
+    let revision = 0;
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+          if (url.pathname === "/attention/account/vault/item") return reply({ item: stored });
+          if (url.pathname === "/attention/account/vault" && init?.method === "PUT") {
+            const item = (JSON.parse(String(init.body)) as { items: Row[] }).items[0]!;
+            revision += 1;
+            stored = { scope: item.scope, kind: item.kind, key: item.key, value: item.value, updatedAt: `2026-12-0${revision}T00:00:00.000Z` };
+            return reply({ ok: true, results: [{ status: "written" }] });
+          }
+          return reply({ ok: false }, 404);
+        },
+      },
+    });
+    const limits = async () => (await (await harness.send(OWNER, "GET", "/cloud/limits")).json() as { limits: Row }).limits;
+    const save = (changes: Row) => harness.send(OWNER, "PUT", "/cloud/limits", { limits: changes });
+    expect(await limits()).toMatchObject({ allowMacStart: false });
+    expect((await save({ allowMacStart: true })).status).toBe(200);
+    expect(await limits()).toMatchObject({ allowMacStart: true });
+    expect((await save({ machinesPerDay: 5 })).status).toBe(200);
+    expect(await limits()).toMatchObject({ allowMacStart: true, machinesPerDay: 5 });
+    expect((await save({ allowMacStart: "yes" })).status).toBe(400);
+    expect((await save({ allowMacStart: false })).status).toBe(200);
+    expect(await limits()).toMatchObject({ allowMacStart: false, machinesPerDay: 5 });
   });
 
   // A repository renamed on GitHub: its current name also finds what the old name saved (names only, never a value),
@@ -13420,6 +13454,88 @@ describe("Pricing v3's ad price", () => {
       expect(today.catalog).not.toHaveProperty("creditScale");
       expect(today).not.toHaveProperty("pricing");
       expect(await site()).toEqual({ pricingV3: false });
+    });
+
+    describe("its screen (POST /cloud/instances/:id/mac-view)", () => {
+      /** What NoMac was asked for each view link. */
+      let viewAsks: Row[] = [];
+      beforeEach(() => {
+        viewAsks = [];
+        delete harness.env.NOMAC_EMBED_SECRET;
+        const nomac = globalThis.fetch;
+        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if ((init?.method ?? "GET") === "POST" && url === "https://nomac.app/api/v1/mac/sessions/ses_mac/view") {
+            viewAsks.push(JSON.parse(String(init?.body ?? "{}")) as Row);
+            return new Response(JSON.stringify({ url: "https://nomac.app/mac/view/tok_abc", expires_at: new Date(clock + 15 * MINUTE).toISOString() }), { status: 200 });
+          }
+          return nomac(input, init);
+        });
+      });
+      const view = (body: Row = {}, id = MAC) => harness.send(OWNER, "POST", `/cloud/instances/${id}/mac-view`, body);
+
+      it("a running Mac's link watches unless control is asked, is ready to embed, and is signed for the account once the secret is set", async () => {
+        seedMac();
+        const watch = await (await view()).json() as { url: string; expiresAt: number; control: boolean; provider: string };
+        expect(watch).toMatchObject({ control: false, provider: "nomac", expiresAt: clock + 15 * MINUTE });
+        const watchUrl = new URL(watch.url);
+        expect(`${watchUrl.origin}${watchUrl.pathname}`).toBe("https://nomac.app/mac/view/tok_abc");
+        expect(watchUrl.searchParams.get("embed")).toBe("1");
+        expect(watchUrl.hash).toBe("");
+        expect(viewAsks).toEqual([expect.objectContaining({ control: false })]);
+        expect(viewAsks[0]).not.toHaveProperty("visitor");
+
+        harness.env.NOMAC_EMBED_SECRET = "embed_secret";
+        const drive = await (await view({ control: true })).json() as { url: string; control: boolean };
+        expect(drive.control).toBe(true);
+        expect(viewAsks[1]).toMatchObject({ control: true, visitor: `ade:${OWNER}` });
+        const token = new URL(drive.url).hash.replace(/^#visitor=/, "");
+        const [header, payload, signature] = token.split(".");
+        expect(createHmac("sha256", "embed_secret").update(`${header}.${payload}`).digest("base64url")).toBe(signature);
+        expect(JSON.parse(Buffer.from(payload!, "base64url").toString())).toMatchObject({ sub: `ade:${OWNER}`, sid: "ses_mac" });
+      });
+
+      it.each<[string, () => string, string, string]>([
+        ["a Linux computer", () => { seedComputer(harness); return INSTANCE; }, "not_a_mac", CLOUD_MAC_VIEW_NOT_A_MAC_SENTENCE],
+        ["a stopped Mac", () => { seedMac({ status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null, mac_booted_session: null }); return MAC; }, "mac_not_running", CLOUD_MAC_VIEW_STOPPED_SENTENCE],
+        ["a Mac still starting", () => { seedMac({ status: "starting", awake_since: null, mac_state: "starting" }); return MAC; }, "mac_not_running", CLOUD_MAC_VIEW_STARTING_SENTENCE],
+      ])("%s has no screen to show: 409, and nothing is asked of NoMac or started", async (_name, seed, code, sentence) => {
+        const id = seed();
+        const before = computer(harness, id);
+        const answer = await view({ control: true }, id);
+        expect([answer.status, await answer.json()]).toEqual([409, { error: expect.objectContaining({ code, message: sentence }) }]);
+        expect(viewAsks).toEqual([]);
+        expect(computer(harness, id)).toEqual(before);
+      });
+
+      it("a control that isn't true or false is refused", async () => {
+        seedMac();
+        expect((await view({ control: "yes" })).status).toBe(400);
+        expect(viewAsks).toEqual([]);
+      });
+    });
+
+    it.each<[string, string, string]>([
+      ["with the time left NoMac gave", `drive_saving@${NOW + 150_000}`, `${CLOUD_MAC_DRIVE_SAVING_SENTENCE} About 3 minutes left.`],
+      ["with no time given", "drive_saving", CLOUD_MAC_DRIVE_SAVING_SENTENCE],
+    ])("a start held for its drive's last save says so in the list, %s", async (_name, mark, message) => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "queued", mac_session_id: null, mac_booted_session: null, mac_start_failed: mark });
+      clock = t0;
+      const list = await (await harness.send(OWNER, "GET", "/cloud/instances")).json() as { data: Array<{ id: string; mac?: Row }> };
+      expect(list.data.find((entry) => entry.id === MAC)?.mac).toMatchObject({ state: "queued", message });
+    });
+
+    it("the list carries what each computer used this period in the server's units, the same for every app", async () => {
+      seedMac();
+      await tickAt(t0 + 3 * MINUTE);
+      const usedOf = async (headers?: Record<string, string>) => {
+        const list = await (await harness.send(OWNER, "GET", "/cloud/instances", undefined, headers)).json() as { data: Array<{ id: string; usedMilli?: number }> };
+        return list.data.find((entry) => entry.id === MAC)!;
+      };
+      const plain = await usedOf();
+      expect(plain.usedMilli).toBeGreaterThan(0);
+      // A Pricing v3 app reads the same milli and words it in its own credits.
+      expect((await usedOf({ [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).usedMilli).toBe(plain.usedMilli);
     });
   });
 

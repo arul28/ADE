@@ -104,7 +104,9 @@ import {
   type CloudServerLaunchRequest,
   type CloudBotLaunchRequest,
 } from "../../../account-directory/src/cloud/contract";
-import type { CloudLaneMovedRequest, CloudLaneWithoutComputer } from "../../../account-directory/src/cloud/contract";
+import type { CloudLaneMovedRequest, CloudLaneWithoutComputer, CloudMacViewLink, CloudMacViewRequest } from "../../../account-directory/src/cloud/contract";
+import { cloudInstanceMacViewPath } from "../../../account-directory/src/cloud/contract";
+import { cloudMacViewLinkOf } from "./cloudMac";
 import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
 import {
   CLOUD_EDGE_PATHS,
@@ -436,6 +438,17 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     computer: (instanceId: string) => request<CloudInstance>("GET", instancePath(instanceId)),
     /** A lane computer's live status for its status menu; never wakes it. Null on an older server (or a computer it doesn't know). */
     computerStatus: (instanceId: string) => orNullOn404(() => request<CloudComputerStatus>("GET", `${instancePath(instanceId)}/status`)),
+    /**
+     * A view link for a running DAEX Cloud Mac's screen (`cloudInstanceMacViewPath`): watch only unless
+     * `control`. Null from an older server without the route; 409 `mac_not_running` / `not_a_mac` otherwise.
+     */
+    macView: async (instanceId: string, input?: CloudMacViewRequest): Promise<CloudMacViewLink | null> => {
+      const answer = await orNullOn404(() => request<unknown>("POST", cloudInstanceMacViewPath(instanceId), { body: { control: input?.control === true } }));
+      if (answer == null) return null;
+      const link = cloudMacViewLinkOf(answer);
+      if (!link) throw new CloudApiError(`${BRAND.CLOUD_NAME} sent a screen link it couldn't read.`, "bad_response", 502);
+      return link;
+    },
     /** From the computer's brain: its work started or stopped, or its count of agents changed. Null on an older server. */
     reportActivity: (instanceId: string, report: CloudComputerActivityReport) =>
       orNullOn404(() => request<{ ok: true }>("POST", `${instancePath(instanceId)}/activity`, { body: report })),

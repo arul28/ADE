@@ -47,7 +47,12 @@ export type MacSession = {
   end_reason?: string | null;
   activity?: { hard_deadline_at?: string | null } | null;
   cost?: { billed_seconds?: number; accrued_microunits?: string } | null;
-  drive?: { used_bytes?: number | null; saved_version?: number | null } | null;
+  /**
+   * `waiting_for_save`: a new session that waits for the drive's last save to
+   * finish before it can start (true, or the seconds NoMac expects it to take,
+   * bare or as `seconds_remaining`).
+   */
+  drive?: { used_bytes?: number | null; saved_version?: number | null; waiting_for_save?: boolean | number | { seconds_remaining?: number | null } | null } | null;
 };
 
 export const isoMs = (value: unknown): number | null => {
@@ -82,6 +87,42 @@ export function macStateOfSession(session: MacSession | null): { state: CloudMac
       return { state: "stopped", failed: /queue_expired|capacity_unavailable/.test(reason) ? "queue_expired" : /drive_unavailable|drive_not_found/.test(reason) ? "drive_lost" : "unavailable" };
     }
   }
+}
+
+/* ---- A start that waits for the drive's save ---- */
+
+/**
+ * The row's `mac_start_failed` while a start waits for the drive's last save
+ * (a held start NoMac refused with `drive_saving` or `label_busy`, or a
+ * session NoMac reports `drive.waiting_for_save` on): `drive_saving`, or
+ * `drive_saving@<ms>` with when NoMac expects the save to end. Read only while
+ * the Mac is `queued` or `starting` (`macDriveSavingOf`); it is no failure
+ * (`CLOUD_MAC_START_FAILED_SENTENCES` has no such key), and a start that gets
+ * its session clears it.
+ */
+// Kept in `mac_start_failed`, not a column of its own: `cloud_computers` is at D1's 100-column cap (#2903).
+export const MAC_DRIVE_SAVING_MARK = "drive_saving";
+/** The expected end is kept to this step, so a session read each tick rewrites the row only when it moves. */
+const DRIVE_SAVING_STEP_MS = 30_000;
+
+export const isMacDriveSavingMark = (value: string | null | undefined): boolean =>
+  value === MAC_DRIVE_SAVING_MARK || (typeof value === "string" && value.startsWith(`${MAC_DRIVE_SAVING_MARK}@`));
+
+/** The mark for a session that waits for its drive's save, or null for one that doesn't. */
+export function macDriveSavingMarkOf(session: MacSession | null, now: number): string | null {
+  const waiting = session?.drive?.waiting_for_save;
+  if (waiting == null || waiting === false) return null;
+  const raw = typeof waiting === "number" ? waiting : typeof waiting === "object" ? waiting.seconds_remaining : null;
+  const seconds = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.min(raw, 24 * 3_600) : null;
+  if (seconds == null) return MAC_DRIVE_SAVING_MARK;
+  return `${MAC_DRIVE_SAVING_MARK}@${Math.ceil((now + seconds * 1000) / DRIVE_SAVING_STEP_MS) * DRIVE_SAVING_STEP_MS}`;
+}
+
+/** What a mark says now: the seconds left when NoMac said (0 once past), or null for a mark with none; undefined for no mark. */
+export function macDriveSavingOf(value: string | null | undefined, now: number): { secondsLeft: number | null } | undefined {
+  if (!isMacDriveSavingMark(value)) return undefined;
+  const until = Number(value!.slice(MAC_DRIVE_SAVING_MARK.length + 1));
+  return { secondsLeft: value !== MAC_DRIVE_SAVING_MARK && Number.isFinite(until) ? Math.max(0, Math.ceil((until - now) / 1000)) : null };
 }
 
 export async function macCall(env: CloudEnv, method: string, path: string, body?: unknown, idempotencyKey?: string, timeoutMs?: number): Promise<NomacAnswer> {

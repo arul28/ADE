@@ -839,6 +839,23 @@ function publishLegDetail(health: DoctorPublishHealth): string {
     : "";
 }
 
+/**
+ * Whether this is a headless DAEX Cloud computer (Linux or Mac) with no
+ * desktop app on disk, as an agent's shell sees it.
+ *
+ * `ADE_CLOUD_INSTANCE_ID`, `ADE_HOST_INSTANCE_ID` and `ADE_CLOUD_MAC_SESSION`
+ * are set only in the brain's own boot env: a Cloud Mac's `~/drive/.daex/env.sh`
+ * does not export them, so `daex doctor` run from a chat's shell there read
+ * "desktop was not found on disk". `ADE_BRAIN_SUPERVISOR=entrypoint`
+ * (`ENTRYPOINT_SUPERVISOR_ENV`) is exported by `env.sh` on every Cloud Mac and
+ * by the Linux template's entrypoint, so every command there carries it.
+ */
+export function isHeadlessCloudBrain(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isAdeCloudComputer(env)) return true;
+  if (env.ADE_HOST_INSTANCE_ID?.trim() || env.ADE_CLOUD_MAC_SESSION?.trim()) return true;
+  return env.ADE_BRAIN_SUPERVISOR?.trim() === "entrypoint";
+}
+
 function appRow(input: DoctorInput["app"]): DoctorRow {
   if (!input.installedVersion) {
     if (input.path) {
@@ -1466,7 +1483,7 @@ export async function runDoctorCommand<Options extends DoctorCommandOptions>(
       latestKnownVersion,
       path: installedApp.path,
       online,
-      headlessCloud: isAdeCloudComputer(),
+      headlessCloud: isHeadlessCloudBrain(),
     },
     brain: startupState
       ? {

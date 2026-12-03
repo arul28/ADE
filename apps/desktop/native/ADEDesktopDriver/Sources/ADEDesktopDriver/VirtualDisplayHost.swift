@@ -11,6 +11,13 @@
 /// Ownership rule: ADE destroys only displays it created, tracked by the exact
 /// `CGDirectDisplayID` it received at creation. BetterDisplay and similar tools
 /// create their own virtual displays and are none of this driver's business.
+///
+/// A DAEX Cloud Mac is the exception to the private screen. The whole VM is
+/// the lane's, and its live viewer streams the Mac's primary display from
+/// outside the VM, so a second, virtual display would only pull the lane's
+/// apps off the screen the viewer shows. There the lane binds to
+/// `CGMainDisplayID()` itself (`primary-display`): a real display id, never
+/// created and never destroyed by this process.
 
 import AppKit
 import CoreGraphics
@@ -45,6 +52,9 @@ enum VirtualDisplayIdentity {
 }
 
 struct VirtualDisplayHandle {
+    /// `mode` of a lane bound to the Mac's own primary display.
+    static let primaryDisplayMode = "primary-display"
+
     let laneId: String
     let name: String
     let displayId: CGDirectDisplayID
@@ -52,7 +62,13 @@ struct VirtualDisplayHandle {
     var placement: DisplayPlacement
     let createdAt: Date
     /// Nil in `offscreen-region` mode: there is no display object, only a rect.
+    /// Nil in `primary-display` mode too: the display is the Mac's own, and
+    /// this process holds nothing whose release would tear it down.
     let display: NSObject?
+
+    /// True when the lane is bound to the Mac's primary display rather than a
+    /// display of its own (DAEX Cloud Mac).
+    var isPrimaryDisplay: Bool { mode == Self.primaryDisplayMode }
 }
 
 enum VirtualDisplayHostError: Error {
@@ -166,7 +182,10 @@ final class VirtualDisplayHost {
         lock.lock()
         defer { lock.unlock() }
         var moved: [DisplayMove] = []
-        for (laneId, handle) in handles where handle.mode == "virtual" {
+        // The primary display never moves, but its resolution can change (a
+        // viewer that resizes the Cloud Mac's screen), and the lane's
+        // placement has to follow it the same way.
+        for (laneId, handle) in handles where handle.mode == "virtual" || handle.isPrimaryDisplay {
             let bounds = CGDisplayBounds(handle.displayId)
             guard bounds.width > 0, bounds.height > 0 else { continue }
             let next = DisplayPlacement(
@@ -373,12 +392,17 @@ final class VirtualDisplayHost {
     ///
     /// Idempotent: two chats in one lane race to open the tab, and the second
     /// one is owed the first one's display rather than a second screen.
+    ///
+    /// `usePrimaryDisplay` binds the lane to the Mac's primary display instead
+    /// of creating one (DAEX Cloud Mac). `width`/`height` are then only the
+    /// fallback for a primary display whose bounds cannot be read.
     func create(
         laneId: String,
         name: String,
         width: Int,
         height: Int,
-        scale: Int
+        scale: Int,
+        usePrimaryDisplay: Bool = false
     ) -> VirtualDisplayHandle {
         lock.lock()
         defer { lock.unlock() }
@@ -386,6 +410,17 @@ final class VirtualDisplayHost {
             return existing
         }
         let clampedScale = max(1, min(2, scale))
+        if usePrimaryDisplay {
+            let handle = makePrimaryDisplay(
+                laneId: laneId,
+                name: name,
+                width: width,
+                height: height,
+                scale: clampedScale
+            )
+            handles[laneId] = handle
+            return handle
+        }
         if isVirtualDisplayAvailable,
            let handle = makeVirtualDisplay(
                laneId: laneId,
@@ -425,8 +460,11 @@ final class VirtualDisplayHost {
         // by the time a lane is destroyed. A caller that creates and destroys a
         // display inside one pool — an XCTest method, say — has to drain it
         // itself or the display outlives the call.
+        // A primary-display handle owns nothing: the Mac's own display stays.
         if handle.display != nil {
             log("destroyed virtual display \(handle.displayId) for lane \(laneId)")
+        } else if handle.isPrimaryDisplay {
+            log("lane \(laneId) let go of the primary display \(handle.displayId); the display stays")
         }
         return true
     }
@@ -639,6 +677,37 @@ final class VirtualDisplayHost {
     private func fail(_ reason: String) {
         unavailableReason = reason
         log("virtual display unavailable: \(reason)")
+    }
+
+    // -----------------------------------------------------------------------
+    // The Mac's own screen (DAEX Cloud Mac)
+    // -----------------------------------------------------------------------
+
+    private func makePrimaryDisplay(
+        laneId: String,
+        name: String,
+        width: Int,
+        height: Int,
+        scale: Int
+    ) -> VirtualDisplayHandle {
+        let displayId = CGMainDisplayID()
+        let bounds = CGDisplayBounds(displayId)
+        let placement = DisplayPlacement(
+            origin: bounds.origin,
+            width: bounds.width > 0 ? bounds.width : CGFloat(width),
+            height: bounds.height > 0 ? bounds.height : CGFloat(height),
+            scale: Self.measuredBackingScale(displayId: displayId, fallback: CGFloat(scale))
+        )
+        log("lane \(laneId) is using the primary display \(displayId) (\(Int(placement.width))x\(Int(placement.height)))")
+        return VirtualDisplayHandle(
+            laneId: laneId,
+            name: name,
+            displayId: displayId,
+            mode: VirtualDisplayHandle.primaryDisplayMode,
+            placement: placement,
+            createdAt: Date(),
+            display: nil
+        )
     }
 
     // -----------------------------------------------------------------------

@@ -48,6 +48,10 @@ import { isAdeAvailable } from "../../lib/adeAvailability";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { useTicker } from "../../lib/ticker";
 import { BRAND } from "../../../shared/brand";
+import { useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { useChatRuntimeScopeForPin } from "./ChatRuntimeScope";
+import { isMacMainDisplay } from "./cloudMacEmbed";
+import { useCloudMacEmbed, type CloudMacEmbed } from "./useCloudMacEmbed";
 
 export const MAC_DESKTOP_FULLSCREEN_Z = Z_LAYERS.macDesktop;
 
@@ -419,30 +423,48 @@ export function useMacDesktopPanelController({
     [laneId, laneName],
   );
 
+  /**
+   * A DAEX Cloud Mac's screen comes from NoMac's own viewer (`useCloudMacEmbed`):
+   * smooth, and the Mac encodes no video of its own for it. Watch only until
+   * the person takes over. An older account server (no link) falls back to
+   * this pane's own video; a local Mac, another paired Mac, or a Cloud Mac
+   * whose older DAEX keeps the lane on a second display never leaves it.
+   * The Mac's id comes from the lane index by the chat's own pin, and the link
+   * is an account call (no pin): the account server answers for the Mac.
+   */
+  const chatScope = useChatRuntimeScopeForPin(runtimePin, laneId);
+  const cloudLane = useAdeCloudLaneForBinding(chatScope.binding);
+  const cloudMacInstanceId = cloudLane?.os === "mac" ? cloudLane.instanceId : null;
+  const cloudMacScreen = useCloudMacEmbed({
+    instanceId: cloudMacInstanceId,
+    enabled: isMacMainDisplay(display) && desktopTool === "mac-desktop" && !stopping,
+  });
+
   // Both hooks run on both surfaces (a hook cannot be skipped), and each one
-  // is idle where it is not the transport.
+  // is idle where it is not the transport. Neither runs while NoMac's viewer
+  // shows a Cloud Mac's screen (or its link is on its way).
   const desktopLive = useMacDesktopLiveView({
     laneId,
     runtimePin,
-    enabled: !webClient && Boolean(display),
+    enabled: !webClient && Boolean(display) && !cloudMacScreen.active,
     chatSessionId: sessionId,
   });
   const webLive = useMacDesktopWebLiveView({
     laneId,
     runtimePin,
-    enabled: webClient && Boolean(display),
+    enabled: webClient && Boolean(display) && !cloudMacScreen.active,
   });
   const live = webClient ? webLive : desktopLive;
 
   // While the video connects, re-read the status: a display that went away
   // without an event must turn into the Off card, not a "Connecting video"
   // that never ends.
-  const connecting = Boolean(display) && !starting && live.status !== "playing" && live.status !== "error";
+  const connecting = Boolean(display) && !cloudMacScreen.active && !starting && live.status !== "playing" && live.status !== "error";
   useMacDesktopRecheck(connecting, refreshStatus);
   // A video that broke because the display was stopped on purpose (`ade
   // screen stop`, here or from another machine) must turn into the Off card,
   // not "Video stopped… is still running": re-read once when it breaks.
-  const videoBroke = Boolean(display) && live.status === "error";
+  const videoBroke = Boolean(display) && !cloudMacScreen.active && live.status === "error";
   const refreshStatusRef = useRef(refreshStatus);
   refreshStatusRef.current = refreshStatus;
   useEffect(() => {
@@ -611,9 +633,14 @@ export function useMacDesktopPanelController({
     };
   }, [heartbeat, iHaveControl, returnControl, webClient]);
 
-  /** Resolves true when this view holds the lease afterwards. */
-  const takeControl = useCallback(async (): Promise<boolean> => {
-    if (takeoverBlocked) return false;
+  /**
+   * Asks for the lease; `held` is true when this view holds it afterwards,
+   * `error` says why a request failed. `needsDriver`: the input goes through
+   * DAEX's own driver, so its missing macOS permissions block it (NoMac's
+   * viewer brings its own input and only needs the lease).
+   */
+  const acquireLease = useCallback(async (needsDriver = true): Promise<{ held: boolean; error: string | null }> => {
+    if (needsDriver && takeoverBlocked) return { held: false, error: null };
     setBusy(true);
     try {
       const next = await macDesktopApi().takeControl(
@@ -627,14 +654,93 @@ export function useMacDesktopPanelController({
         discardReadsInFlight();
       }
       setStatus((current) => (current ? { ...current, lease: next } : current));
-      return Boolean(next && next.holder === "user" && (webClient || next.holderId === macDesktopControllerId()));
+      return { held: Boolean(next && next.holder === "user" && (webClient || next.holderId === macDesktopControllerId())), error: null };
     } catch (error) {
-      setStatusError(errorText(error));
-      return false;
+      return { held: false, error: errorText(error) };
     } finally {
       setBusy(false);
     }
-  }, [discardReadsInFlight, errorText, laneId, setStatus, setStatusError, takeoverBlocked, webClient]);
+  }, [discardReadsInFlight, errorText, laneId, setStatus, takeoverBlocked, webClient]);
+
+  /** Resolves true when this view holds the lease afterwards. */
+  const takeControl = useCallback(async (): Promise<boolean> => {
+    const { held, error } = await acquireLease();
+    if (error) setStatusError(error);
+    return held;
+  }, [acquireLease, setStatusError]);
+
+  /**
+   * NoMac's viewer: Take over holds the lane's lease first, so the agent waits
+   * while the person drives, and only then asks for a controlling link. A
+   * lease that is refused leaves the view watch only, with the reason; a
+   * controlling link is never shown while the agent still holds the Mac.
+   *
+   * Each Take over gets a number. Anything that ends control (Watch only,
+   * Escape, another Mac, a viewer that went away) moves the number on, so a
+   * grant that arrives after it is given straight back instead of held while
+   * the view only watches. The lease goes back when control ends, however it
+   * ends, including a controlling link that couldn't be had.
+   */
+  const embedTakeOverGen = useRef(0);
+  const embedHoldsLease = useRef(false);
+  const [embedLeasePending, setEmbedLeasePending] = useState(false);
+  const cloudMacScreenRef = useRef(cloudMacScreen);
+  cloudMacScreenRef.current = cloudMacScreen;
+  const endEmbedControl = useCallback((options: { returnLease: boolean } = { returnLease: true }) => {
+    embedTakeOverGen.current += 1;
+    setEmbedLeasePending(false);
+    const held = embedHoldsLease.current;
+    embedHoldsLease.current = false;
+    if (held && options.returnLease) void returnControl();
+  }, [returnControl]);
+  const embedTakeOver = useCallback(() => {
+    const generation = ++embedTakeOverGen.current;
+    cloudMacScreenRef.current.dismissTakeOverError();
+    setEmbedLeasePending(true);
+    void acquireLease(false).then(({ held, error }) => {
+      if (generation !== embedTakeOverGen.current) {
+        // Control ended while the lease was on its way: give it straight back.
+        if (held) void returnControl();
+        return;
+      }
+      setEmbedLeasePending(false);
+      const screen = cloudMacScreenRef.current;
+      if (!held) {
+        screen.failTakeOver(error ?? `The agent is using the Mac. ${BRAND.NAME} couldn't take it over.`);
+        return;
+      }
+      if (screen.phase !== "ready") {
+        // The picture went away meanwhile: there is nothing to drive.
+        void returnControl();
+        return;
+      }
+      embedHoldsLease.current = true;
+      screen.takeOver();
+    });
+  }, [acquireLease, returnControl]);
+  const embedWatchOnly = useCallback(() => {
+    endEmbedControl();
+    cloudMacScreenRef.current.watchOnly();
+  }, [endEmbedControl]);
+  const cloudMacEmbed: CloudMacEmbed = {
+    ...cloudMacScreen,
+    switching: cloudMacScreen.switching || (embedLeasePending && cloudMacScreen.phase === "ready"),
+    takeOver: embedTakeOver,
+    watchOnly: embedWatchOnly,
+  };
+  // Control the viewer ended on its own (a controlling link that couldn't be
+  // had, a link gone) gives the lease back too.
+  const embedWantsControl = cloudMacScreen.wantsControl;
+  useEffect(() => {
+    if (embedWantsControl || !embedHoldsLease.current) return;
+    embedHoldsLease.current = false;
+    void returnControl();
+  }, [embedWantsControl, returnControl]);
+  // Another Mac, or a viewer that goes away: a Take over still on its way is dropped and its grant given back.
+  const embedActive = cloudMacScreen.active;
+  const endEmbedControlRef = useRef(endEmbedControl);
+  endEmbedControlRef.current = endEmbedControl;
+  useEffect(() => () => endEmbedControlRef.current(), [cloudMacInstanceId, embedActive]);
 
   /* ── Real input, only while the user holds the lease ──────────────────── */
 
@@ -942,11 +1048,18 @@ export function useMacDesktopPanelController({
     // Nothing of ours to escape from: let the key through to whatever dialog
     // or menu is open. A global capture listener that swallowed every Escape
     // in the window would break the rest of the app.
-    if (!iHaveControl && !expanded) return false;
+    const embedControl = cloudMacScreen.wantsControl || embedLeasePending;
+    if (!iHaveControl && !expanded && !embedControl) return false;
     if (iHaveControl) {
       realInput.cancelInput();
       heartbeat.stop();
       void returnControl();
+    }
+    // NoMac's viewer goes back to watch only too, so the frame takes no more
+    // mouse or keyboard once the agent has the Mac again.
+    if (embedControl) {
+      endEmbedControl({ returnLease: !iHaveControl });
+      cloudMacScreen.watchOnly();
     }
     if (expanded) setExpanded(false);
     return true;
@@ -1120,6 +1233,7 @@ export function useMacDesktopPanelController({
     claimAppIcons, missingPermissions, takeoverBlocked, permissionCheck, setPermissionCheck, confirmStop, setConfirmStop,
     restartingCapture, restartCapture, canRecheckPermissions, hostScreenIsLocal, webClient,
     connectSlow, setConnectSlow, videoDetailsOpen, setVideoDetailsOpen, laneHostIsLocal, laneNames, live, connecting,
+    cloudMacEmbed,
     cursorPoint, contentBox, lastFrame, handoverFrame, returnControl, takeControl, realInput, recording,
     toggleRecording, saveScreenshot, openReceipt, nowTick, recordingRunning, present, refreshClaimable, claimWindow,
     releaseWindow, releaseWindowById, openApp, closeWindowById, selectWindow, openSettingsPane, checkAgain, readAgain, stopNow, SETTINGS_PANE,
