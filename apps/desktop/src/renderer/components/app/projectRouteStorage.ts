@@ -8,6 +8,7 @@ import { isMachineScopedSettingsRoute } from "../settings/settingsManifest";
 /// describe one computer, not the project, so they are not a start page.
 const PROJECT_ROUTE_STORAGE_PREFIX = "ade:project-route:";
 const STORED_PROJECT_ROUTE_ROOTS = [
+  "/home",
   "/lanes",
   "/files",
   "/work",
@@ -17,6 +18,12 @@ const STORED_PROJECT_ROUTE_ROOTS = [
   "/cto",
   "/settings",
 ] as const;
+
+export function isProjectRoutePath(pathname: string): boolean {
+  return STORED_PROJECT_ROUTE_ROOTS.some(
+    (root) => pathname === root || pathname.startsWith(`${root}/`),
+  );
+}
 
 function projectRouteStorageKey(bindingKey: string): string {
   return `${PROJECT_ROUTE_STORAGE_PREFIX}${bindingKey}`;
@@ -36,10 +43,7 @@ export function readStoredProjectRoute(bindingKey: string): string | null {
       return "/work";
     }
     const pathname = value.split(/[?#]/, 1)[0] ?? "";
-    const isSupported = STORED_PROJECT_ROUTE_ROOTS.some(
-      (root) => pathname === root || pathname.startsWith(`${root}/`),
-    );
-    if (isSupported) return value;
+    if (isProjectRoutePath(pathname)) return value;
     removeStoredProjectRoute(bindingKey);
     return null;
   } catch {

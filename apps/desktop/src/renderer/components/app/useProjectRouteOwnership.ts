@@ -1,25 +1,13 @@
 import React from "react";
 import type { Location, NavigateFunction } from "react-router-dom";
 import { isMachineScopedSettingsRoute } from "../settings/settingsManifest";
-import { readStoredProjectRoute, writeStoredProjectRoute } from "./projectRouteStorage";
+import { isProjectRoutePath, readStoredProjectRoute, writeStoredProjectRoute } from "./projectRouteStorage";
 import { setBounded } from "../../../shared/boundedMap";
 
 /** The project route of a location (`/lanes/<id>`, `/prs?pr=…`, a file, a chat), or null for a page that is not a project's. */
 export function serializeProjectRoute(location: Pick<Location, "pathname" | "search" | "hash">): string | null {
   const pathname = location.pathname || "/work";
-  const allowedRoots = [
-    "/lanes",
-    "/files",
-    "/work",
-    "/prs",
-    "/history",
-    "/automations",
-    "/cto",
-    "/settings",
-  ];
-  if (!allowedRoots.some((root) => pathname === root || pathname.startsWith(`${root}/`))) {
-    return null;
-  }
+  if (!isProjectRoutePath(pathname)) return null;
   return `${pathname}${location.search ?? ""}${location.hash ?? ""}`;
 }
 

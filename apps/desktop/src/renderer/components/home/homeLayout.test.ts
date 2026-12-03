@@ -18,7 +18,7 @@ import {
   type HomeWidgetType,
 } from "./homeLayout";
 import { GRID_GAP, gridMetrics, packLayout } from "./homeGridPack";
-import { HOME_WIDGET_CATALOG, widgetShape } from "./homeWidgetCatalog";
+import { HOME_GALLERY_ORDER, widgetShape } from "./homeWidgetCatalog";
 import { useHomeAppEffects } from "./useHomeAppEffects";
 
 const layoutWith = (items: HomeLayoutItem[]) => ({ ...defaultHomeLayout(), items });
@@ -227,12 +227,12 @@ describe("editing the home grid", () => {
 });
 
 describe("adding home widgets", () => {
-  it("reports which widget was added, by a name the analytics allowlist keeps, for every widget there is", () => {
-    // A widget type added to the catalog and not to the allowlist would ship
+  it("reports which widget was added for every widget people can add from the gallery", () => {
+    // A widget type added to the gallery and not to the allowlist would ship
     // anonymous; this is the failure it pins.
     const capture = vi.fn(async () => undefined);
     Object.defineProperty(window, "ade", { configurable: true, writable: true, value: { analytics: { capture } } });
-    const types = Object.keys(HOME_WIDGET_CATALOG) as HomeWidgetType[];
+    const types = HOME_GALLERY_ORDER;
 
     for (const type of types) useHomeLayoutStore.getState().add(type, "s");
 

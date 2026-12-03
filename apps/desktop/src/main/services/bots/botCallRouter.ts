@@ -110,15 +110,16 @@ export function readBotsCallRequest(raw: unknown): BotsCallRequest {
 }
 
 /** A `chat.send` the account queue can carry: the scout's chat and plain text, nothing else. */
-function queueableSend(req: BotsCallRequest): { chatId: string; text: string } | null {
+function queueableSend(req: BotsCallRequest): { chatId: string; text: string; messageId?: string } | null {
   if (req.method !== "chat.send") return null;
   const args = req.args;
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
-  const { sessionId, text, ...rest } = args as Record<string, unknown>;
+  const { sessionId, text, clientSendId, ...rest } = args as Record<string, unknown>;
   if (typeof sessionId !== "string" || !sessionId.trim() || typeof text !== "string" || !text.trim()) return null;
   // Attachments, a model change or any other option needs the computer itself.
   if (Object.values(rest).some((value) => value !== undefined && value !== null)) return null;
-  return { chatId: sessionId.trim(), text };
+  if (clientSendId != null && (typeof clientSendId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(clientSendId))) return null;
+  return { chatId: sessionId.trim(), text, ...(typeof clientSendId === "string" ? { messageId: clientSendId } : {}) };
 }
 
 /**
@@ -183,11 +184,11 @@ export function createBotCallRouter(deps: BotCallRouterDeps) {
 
   const queueSend = async (
     machineKey: string,
-    send: { chatId: string; text: string },
+    send: { chatId: string; text: string; messageId?: string },
   ): Promise<BotQueuedSend | null> => {
     const queue = deps.queueCloudSend?.() ?? null;
     if (!queue) return null;
-    const answer = await queue({ machineKey, chatId: send.chatId, messageId: deps.newMessageId(), text: send.text });
+    const answer = await queue({ machineKey, chatId: send.chatId, messageId: send.messageId ?? deps.newMessageId(), text: send.text });
     if (answer.state === "unsupported") return null;
     if (answer.state === "refused") refuse(answer.message);
     return { queued: true, messageId: answer.messageId, wake: { state: answer.wake.state, launchId: answer.wake.launchId ?? null } };

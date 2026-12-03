@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { CSSProperties } from "react";
 import { captureHomeWidgetAdded } from "./homeAnalytics";
 import { markFoundHere } from "../../onboarding/foundFeatures";
 
@@ -54,7 +55,12 @@ export type HomeWidgetType =
   | "shipped"
   | "feed"
   | "nowPlaying"
-  | "tips";
+  | "tips"
+  | "projectIssues"
+  | "projectAttention"
+  | "projectActive"
+  | "projectCopies"
+  | "projectCto";
 
 /**
  * The stored size: S is Compact, M and W are Regular (stored as the shape the
@@ -84,6 +90,14 @@ export type HomeAppearance = {
   /** Backdrop blur in px, 0–40. Null follows the theme (none on a gradient, 20 over a picture). */
   cardBlur: number | null;
 };
+
+export function homeCardAppearanceStyle({ cardOpacity, cardBlur }: HomeAppearance): CSSProperties | undefined {
+  if (cardOpacity == null && cardBlur == null) return undefined;
+  return {
+    ...(cardOpacity == null ? {} : { "--kit-card-bg": `color-mix(in srgb, var(--color-bg) ${cardOpacity}%, transparent)` }),
+    ...(cardBlur == null ? {} : { "--kit-card-blur": cardBlur > 0 ? `blur(${cardBlur}px) saturate(1.25)` : "none" }),
+  } as CSSProperties;
+}
 
 /** The app buttons beside the hero actions; each can be taken off the page and put back. */
 export type HomeApp = "appleMusic" | "spotify";
