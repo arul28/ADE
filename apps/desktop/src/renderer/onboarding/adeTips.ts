@@ -366,7 +366,7 @@ const TIP_LIST = [
     id: "startup-context", group: "agents", icon: Brain, title: "Understand startup context", size: "small",
     sentence: "See what goes into your agent's context when a new chat starts, and where to change it.",
     card: false,
-    action: setting("agents.providers", "Open a provider to see its initial context and where each item is configured."),
+    action: setting("agents.providers", "Open a provider's settings on this computer to see its initial context and where each item is configured."),
   },
   {
     id: "recently-deleted", group: "agents", icon: ArrowCounterClockwise, title: "Recently deleted chats", size: "small",
@@ -419,7 +419,7 @@ const TIP_LIST = [
     id: "sign-in-once", group: "machines", icon: Key, title: "Sign in once",
     size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: each sign-in shows where it came from` },
     sentence: `Sign in to an agent once, and the sign-in follows your account to your other computers and ${BRAND.CLOUD_NAME}.`,
-    action: setting("agents.providers", `Sign in to a provider here. Pick ${BRAND.CLOUD_NAME} at the top to see where each sign-in came from.`),
+    action: setting("agents.providers", `Sign in to a provider here. Open ${BRAND.CLOUD_NAME} below the list to see where each sign-in came from.`),
   },
   {
     id: "keep-awake", group: "machines", icon: Moon, title: "Keep awake",

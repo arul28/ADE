@@ -61,6 +61,7 @@ export function AccountCard({
   onAction,
   onSignIn,
   replacedNote,
+  places = null,
   compactionControl,
   onSetClaudeSetting,
   pass = null,
@@ -80,6 +81,8 @@ export function AccountCard({
   onAction: (action: RowMenuAction, instance: ProviderInstance) => void;
   onSignIn: (instance: ProviderInstance) => void;
   replacedNote: React.ReactNode;
+  /** The computers this account is on. */
+  places?: React.ReactNode;
   /** This account's own compaction settings, shown as a page of the actions menu. */
   compactionControl?: React.ReactNode;
   /** Claude only: sets one of this account's Claude settings; null restores Claude Code's own behavior. */
@@ -425,6 +428,8 @@ export function AccountCard({
 
       {loginEnd ? <span style={{ fontSize: 11, fontFamily: SANS_FONT, color: COLORS.textDim }}>{loginEnd}</span> : null}
       {pass ? pass.line : null}
+      {/* At the bottom, so the chips of cards in one row line up. */}
+      {places ? <div style={{ marginTop: "auto" }}>{places}</div> : null}
 
       {replacedNote}
     </div>

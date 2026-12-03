@@ -112,21 +112,21 @@ export function adeCloudSettingsSearch({ base, provider, renew }: { base?: URLSe
 }
 
 /**
- * Where Settings › Providers is: one machine (the scope above says which), or
- * ADE Cloud, which is not a machine. On ADE Cloud the machine scope stays
- * This computer's, so the account-wide calls of the page go through it.
+ * What a Providers page is about:
+ *  - `only`: the person's one computer, and everything about it.
+ *  - `everywhere`: several computers. Each account once, with the computers it
+ *    is on. Actions run on This computer (the scope above).
+ *  - `computer`: one of several computers (`?machine=`), everything about it,
+ *    shown as part of Machines.
+ *  - `ade-cloud`: not a machine. The machine scope stays This computer's, so
+ *    the account-wide calls of the page go through it.
  */
-export type ProvidersPlace = { kind: "machine" } | { kind: "ade-cloud" };
+export type ProvidersPlace = "only" | "everywhere" | "computer" | "ade-cloud";
 
-const MACHINE_PLACE: ProvidersPlace = { kind: "machine" };
-export const ADE_CLOUD_PLACE: ProvidersPlace = { kind: "ade-cloud" };
+const ProvidersPlaceContext = createContext<ProvidersPlace>("only");
 
-const ProvidersPlaceContext = createContext<ProvidersPlace>(MACHINE_PLACE);
-
-export function ProvidersPlaceProvider({ adeCloud, children }: { adeCloud: boolean; children: React.ReactNode }) {
-  return (
-    <ProvidersPlaceContext.Provider value={adeCloud ? ADE_CLOUD_PLACE : MACHINE_PLACE}>{children}</ProvidersPlaceContext.Provider>
-  );
+export function ProvidersPlaceProvider({ place, children }: { place: ProvidersPlace; children: React.ReactNode }) {
+  return <ProvidersPlaceContext.Provider value={place}>{children}</ProvidersPlaceContext.Provider>;
 }
 
 export function useProvidersPlace(): ProvidersPlace {

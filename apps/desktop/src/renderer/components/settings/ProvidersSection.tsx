@@ -31,11 +31,8 @@ import {
   LOCAL_PROVIDER_LABELS,
   type LocalProviderFamily,
 } from "../../../shared/modelRegistry";
-import { CaretDown } from "@phosphor-icons/react";
-import { providerBrand } from "./providers/providerBrand";
-import { ProviderTileView, providerListMark } from "./providers/ProviderTileView";
+import { AdeCloudEntry, EverywhereGrid, ProviderGrid } from "./providers/ProviderList";
 import { connectionKeyFor, providerSignIn } from "./providers/providerSignInCommands";
-import { signInMachineWords } from "./providers/signInSheetParts";
 import { invalidateAiDiscoveryCache } from "../../lib/aiDiscoveryCache";
 import { refreshRuntimeCatalogsForMachine } from "../shared/ModelPicker/sharedCatalogFetch";
 import { checkProviderSignIn } from "../../lib/providerSignInCheck";
@@ -57,6 +54,7 @@ import { ProviderDetailPage } from "./providers/ProviderDetailPage";
 import type { CursorSignInOutcome } from "./providers/ProviderSignInSheet";
 import { CliSignInSheet, agentCliSignInSupported } from "./providers/CliSignInSheet";
 import { TerminalSignInSheet } from "./providers/TerminalSignInSheet";
+import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { useProvidersPlace, useSettingsMachineScope } from "./SettingsMachineScope";
 import { useSettingsProjectPin, withProjectSettingsBound } from "./ProjectCopyScope";
 import { PROJECT_AI_CONFIG_ACTION, isMachineScopePin, machineScopeActionAllowed } from "../../../shared/machineScope";
@@ -66,7 +64,6 @@ import { isAgentCliLoginProvider, type AgentCliLoginProvider } from "../../../sh
 
 import {
   AlertBanner,
-  normalizeProviderVersion,
   prettifyProviderId,
 } from "./providers/providerUi";
 import type {
@@ -116,202 +113,6 @@ const API_KEY_PROVIDERS: Array<{
   { provider: "openrouter", label: "OpenRouter", envVar: "OPENROUTER_API_KEY", placeholder: "sk-or-..." },
   { provider: "moonshotai", label: "Moonshot AI", envVar: "MOONSHOT_API_KEY", placeholder: "sk-..." },
 ];
-
-/**
- * The provider list: one ordered list of small tiles — the maker's logo on a
- * tile of its colour, the name, the one fact that matters (accounts and
- * models when it works, what is wrong when it does not), one status chip and,
- * when it needs one, one action. Each tile opens the provider's own page,
- * where the rest lives.
- */
-
-/**
- * One provider tile.
- *
- * The whole tile is the open button, so its accessible name ("Open Claude
- * Code settings") covers the chip and the fact — a screen reader that lands
- * on it hears what a sighted reader sees. The one quick action (Sign in,
- * Download, Review) is a sibling button, never nested inside it.
- */
-function ProviderCard({
-  descriptor,
-  ctx,
-  accountCount,
-  hidden = false,
-  onOpen,
-}: {
-  descriptor: ProviderDescriptor;
-  ctx: ProvidersViewContext;
-  /** Local logins for this provider. Only Claude and Codex can exceed one. */
-  accountCount?: number;
-  /** Folded away with "Not set up". */
-  hidden?: boolean;
-  onOpen: () => void;
-}) {
-  const status = providerStatusFor(descriptor, ctx);
-  const models = descriptor.models(ctx);
-  const version = normalizeProviderVersion(descriptor.version?.(ctx));
-  // A count of zero while the probe is still out is a claim we cannot make.
-  // A disabled provider's count is real but beside the point.
-  // A connected provider reporting none yet uses its defaults; "0 models"
-  // beside "Connected" reads as broken.
-  const showModelCount = status.state !== "checking" && status.state !== "disabled"
-    && !(status.state === "connected" && models.length === 0);
-
-  // A provider in trouble says what is wrong; a healthy one what it has. A
-  // missing sign-in is a plain status on the tile: the provider's own message
-  // can be a terminal command ("Run: codex login"), which belongs on its page.
-  const healthy = status.state === "connected";
-  // The chip already says "Not signed in" or "Unknown"; the fact line says
-  // the account or what is wrong, never the chip again.
-  const problem = status.errorLine
-    ?? (healthy || status.state === "sign-in" || status.state === "unknown" ? null : status.message);
-  const metaParts = [
-    // The signed-in account first: it is the half of "Signed in" the chip
-    // has no room for.
-    ...(healthy && status.account ? [status.account] : []),
-    // Only when there is more than one: "1 account" is noise on every tile.
-    ...(accountCount && accountCount > 1 ? [`${accountCount} accounts`] : []),
-    ...(showModelCount ? [`${models.length} model${models.length === 1 ? "" : "s"}`] : []),
-    ...(version && healthy ? [version] : []),
-  ];
-  const { pin, isThisMachine, machineName } = useSettingsMachineScope();
-  // A provider that is not set up has nothing to say yet beyond its chip. A
-  // sign-in whose agent is still coming to this machine says so, never a
-  // flat "Signed in" for a computer that cannot run it yet.
-  const unset = status.state === "not-installed" || status.state === "disabled";
-  const fact = status.settingUp
-    ? `Signed in · setting up on ${signInMachineWords(isThisMachine, machineName)}`
-    : unset
-      ? null
-      : problem ?? (metaParts.length > 0 ? metaParts.join(" · ") : healthy ? descriptor.credentialLine?.(ctx) ?? "Signed in" : null);
-
-  // The providers whose login ADE runs open the sign-in sheet from the tile;
-  // the rest (accounts, keys, their own pages) open the provider's page.
-  const opensSheet = providerSignIn(descriptor.id) !== null || isAgentCliLoginProvider(descriptor.id);
-  // A provider that is not set up is one whose pinned copy is not on this
-  // machine yet: start (or retry) its download there and open the page,
-  // which shows the progress.
-  const startDownload = () => {
-    void window.ade?.ai?.pinnedToolDownload?.({ provider: descriptor.id }, pin).catch(() => undefined);
-    onOpen();
-  };
-  // "Unknown" offers the same sign-in: signing in again is the way to know.
-  const action = status.state === "sign-in" || status.state === "unknown"
-    ? {
-      label: "Sign in",
-      aria: `Sign in to ${descriptor.label}`,
-      run: () => (opensSheet ? ctx.actions.openSignIn(descriptor.id) : onOpen()),
-    }
-    : status.state === "not-installed"
-      ? { label: "Download", aria: `Download ${descriptor.label} for this machine`, run: startDownload }
-      : status.state === "attention"
-        ? { label: "Review", aria: `Review ${descriptor.label}`, run: onOpen }
-        : null;
-  const brand = providerBrand(descriptor.id);
-
-  return (
-    <ProviderTileView
-      descriptor={descriptor}
-      state={status.state}
-      chipLabel={status.label}
-      chipTone={PROVIDER_TAG_TONE[status.state]}
-      facts={fact ? [{ text: fact }] : []}
-      accent={brand.neutral ? "var(--color-fg)" : brand.accent}
-      hidden={hidden}
-      onOpen={onOpen}
-      action={action ? { kind: "button", ...action } : null}
-    />
-  );
-}
-
-const PROVIDER_TAG_TONE: Record<ProviderDescriptorState, string | undefined> = {
-  checking: undefined,
-  connected: "ok",
-  "sign-in": "warn",
-  unknown: undefined,
-  attention: "crit",
-  "not-installed": undefined,
-  disabled: undefined,
-};
-
-type ProviderDescriptorState = ReturnType<typeof providerStatusFor>["state"];
-
-/** The order inside the one list: what works, then what asks for something, then the rest. */
-const STATE_ORDER: Record<ProviderDescriptorState, number> = {
-  connected: 0,
-  attention: 1,
-  "sign-in": 2,
-  unknown: 3,
-  checking: 4,
-  "not-installed": 5,
-  disabled: 6,
-};
-const UNSET_STATES: ReadonlySet<ProviderDescriptorState> = new Set(["not-installed", "disabled"]);
-
-function ProviderGrid({
-  descriptors,
-  ctx,
-  accountCounts,
-  onOpen,
-}: {
-  descriptors: ProviderDescriptor[];
-  ctx: ProvidersViewContext;
-  accountCounts: Partial<Record<string, number>>;
-  onOpen: (id: string) => void;
-}) {
-  const [unsetOpen, setUnsetOpen] = useState(false);
-  const card = (descriptor: ProviderDescriptor, hidden = false) => (
-    <ProviderCard
-      key={descriptor.id}
-      descriptor={descriptor}
-      ctx={ctx}
-      hidden={hidden}
-      {...(accountCounts[descriptor.id] != null ? { accountCount: accountCounts[descriptor.id] } : {})}
-      onOpen={() => onOpen(descriptor.id)}
-    />
-  );
-  // Until the first status lands every tile says Checking, and the list stays
-  // in its given order rather than shuffling as answers arrive.
-  if (ctx.status == null) {
-    return <div className="ade-pvl-grid">{descriptors.map((descriptor) => card(descriptor))}</div>;
-  }
-  // One flat, keyed list in one parent — the divider included — so a tile
-  // whose status lands is moved, not remounted, and keeps keyboard focus.
-  const ordered = descriptors
-    .map((descriptor, index) => ({ descriptor, index, state: providerStatusFor(descriptor, ctx).state }))
-    .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.index - b.index);
-  const set = ordered.filter((row) => !UNSET_STATES.has(row.state));
-  const unset = ordered.filter((row) => UNSET_STATES.has(row.state));
-  // With nothing set up yet, there is nothing to fold away behind.
-  const foldable = set.length > 0 && unset.length > 0;
-  const open = !foldable || unsetOpen;
-  // One array, so every tile stays the same element when the divider appears.
-  const children: React.ReactNode[] = set.map((row) => card(row.descriptor));
-  if (foldable) {
-    children.push(
-      <button
-        key="unset-divider"
-        type="button"
-        className="ade-pvl-divider"
-        aria-expanded={open}
-        aria-label={`${open ? "Hide" : "Show"} ${unset.length} providers that are not set up`}
-        onClick={() => setUnsetOpen((value) => !value)}
-      >
-        <span className="ade-pvl-divider-label">Not set up</span>
-        <span className="kit-num ade-pvl-divider-count">{unset.length}</span>
-        {open ? null : (
-          <span className="ade-pvl-divider-logos" aria-hidden>
-            {unset.slice(0, 10).map((row) => <span key={row.descriptor.id}>{providerListMark(row.descriptor, 18)}</span>)}
-          </span>
-        )}
-        <CaretDown size={11} weight="bold" className="ade-pvl-divider-caret" style={{ transform: open ? "rotate(180deg)" : undefined }} aria-hidden />
-      </button>,
-    );
-  }
-  for (const row of unset) children.push(card(row.descriptor, !open));
-  return <div className="ade-pvl-grid">{children}</div>;
-}
 
 /** "12 coding agents · 3 ready, 2 need you", or "Checking…" before the first answer. */
 function providerSummary(descriptors: ProviderDescriptor[], ctx: ProvidersViewContext): string {
@@ -368,14 +169,14 @@ function toastActionError(title: string, err: unknown): void {
 }
 
 /**
- * Settings › Providers for the place the title picker names: one machine, or
- * ADE Cloud. Two components, so switching place never changes a component's
+ * Settings › Providers, for what the page is about (`useProvidersPlace`): the
+ * person's computers, one of them, or ADE Cloud. Two components, so switching place never changes a component's
  * hooks (the machine scope stays This computer's on ADE Cloud, so nothing
  * above remounts).
  */
 export function ProvidersSection(props: ProvidersSectionProps = {}) {
   const place = useProvidersPlace();
-  if (place.kind === "ade-cloud") return <AdeCloudProvidersView providerParam={props.providerParam ?? null} onProviderChange={props.onProviderChange} />;
+  if (place === "ade-cloud") return <AdeCloudProvidersView providerParam={props.providerParam ?? null} onProviderChange={props.onProviderChange} />;
   return <MachineProvidersSection {...props} />;
 }
 
@@ -405,7 +206,8 @@ function MachineProvidersSection({
     withProjectSettingsBound(call, machineName, isThisMachine), [isThisMachine, machineName]);
   // Claude and Codex can hold several local logins; the row says how many so
   // the count is visible without opening the page.
-  const accountCounts = useProviderAccountCounts();
+  const place = useProvidersPlace();
+  const accountCounts = useProviderAccountCounts(place !== "everywhere" && providerParam == null);
   const [status, setStatus] = useState<AiSettingsStatus | null>(null);
   const [projectConfigSnapshot, setProjectConfigSnapshot] = useState<ProjectConfigSnapshot | null>(null);
   const [storedProviders, setStoredProviders] = useState<string[]>([]);
@@ -1320,11 +1122,15 @@ function MachineProvidersSection({
   const selectedAcpProvider = selectedDescriptor && acpLoginCommand(selectedDescriptor.id)
     ? (selectedDescriptor.id as AcpSettingsProviderId)
     : null;
+  // Only a page about one computer shows them.
   useEffect(() => {
-    if (!selectedAcpProvider) return;
+    if (!selectedAcpProvider || place === "everywhere") return;
     if (acpDiagnostics[selectedAcpProvider]) return;
     void loadAcpDiagnostics(selectedAcpProvider);
-  }, [acpDiagnostics, loadAcpDiagnostics, selectedAcpProvider]);
+  }, [acpDiagnostics, loadAcpDiagnostics, place, selectedAcpProvider]);
+
+  const Grid = place === "everywhere" ? EverywhereGrid : ProviderGrid;
+  const cloudOn = useAdeCloudEnabled();
 
   const terminalSignIn = signInRequest?.kind === "terminal" ? providerSignIn(signInRequest.provider) : null;
 
@@ -1355,7 +1161,7 @@ function MachineProvidersSection({
         <section className="ade-pvl" id="ai-providers" data-settings-anchor="ai-providers" data-settings-group="Connections">
           <header className="ade-pvl-head">
             <span className="ade-pvl-summary">
-              {providerSummary(descriptors, ctx)}
+              {place === "everywhere" ? "Your accounts, on every computer" : providerSummary(descriptors, ctx)}
             </span>
             <label className="ade-pv-usage-toggle">
               Show usage in header
@@ -1366,12 +1172,13 @@ function MachineProvidersSection({
               />
             </label>
           </header>
-          <ProviderGrid
+          <Grid
             descriptors={descriptors}
             ctx={ctx}
             accountCounts={accountCounts as Partial<Record<string, number>>}
             onOpen={selectProvider}
           />
+          {cloudOn && (place === "everywhere" || place === "only") ? <AdeCloudEntry /> : null}
         </section>
       )}
 

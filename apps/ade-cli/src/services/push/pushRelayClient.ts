@@ -2,6 +2,7 @@ import { recordAccountChangeMarks } from "../account/accountChangeMarks";
 import {
   accountMachineKeyHeaders,
   isLocalMachineForgotten,
+  readLocalAccountMachineKey,
   readMachineSignOutAnswer,
   reportMachineSignedOut,
 } from "../account/accountMachineSignOut";
@@ -437,6 +438,8 @@ export function createPushRelayClient(args: {
       signed?: boolean;
       accountAuthorized?: boolean;
       expectedAccountUserId?: string;
+      /** The machine key to name; unset reads it the usual way. */
+      machineKey?: string;
       signal?: AbortSignal;
       deadlineMs?: number;
     },
@@ -539,7 +542,7 @@ export function createPushRelayClient(args: {
           };
         }
         headers.authorization = `Bearer ${token}`;
-        Object.assign(headers, accountMachineKeyHeaders(args.getAccountMachineKey?.()));
+        Object.assign(headers, accountMachineKeyHeaders(options?.machineKey ?? args.getAccountMachineKey?.()));
       }
 
       const controller = new AbortController();
@@ -662,6 +665,10 @@ export function createPushRelayClient(args: {
     if (!args.getAccountAccessToken) return { asked: false };
     const expectedAccountUserId = args.getAccountUserId?.() ?? undefined;
     if (!expectedAccountUserId) return { asked: false };
+    // Settings, the vault and Passwords go out naming this computer, never
+    // without it: a machine key that cannot be read is "could not ask".
+    const machineKey = (args.getAccountMachineKey ? args.getAccountMachineKey() : readLocalAccountMachineKey())?.trim();
+    if (!machineKey) return { asked: false };
     let suffix = pathSuffix;
     if (options?.query) {
       const query = new URLSearchParams();
@@ -675,6 +682,7 @@ export function createPushRelayClient(args: {
       ...(options?.body === undefined ? {} : { body: options.body }),
       accountAuthorized: true,
       expectedAccountUserId,
+      machineKey,
     });
     if (response.status === 401) return { asked: false };
     // This computer was removed from the account and signed out: say so to

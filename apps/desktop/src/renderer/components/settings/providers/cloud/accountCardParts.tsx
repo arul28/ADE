@@ -79,7 +79,7 @@ export function AccountCardFrame({
   );
 }
 
-type CardMenuItem = { label: string; onSelect: () => void; danger?: boolean };
+type CardMenuItem = { id?: string; label: string; onSelect: () => void; danger?: boolean };
 
 /** The card's "…" button and its menu. Each item closes the menu, then runs. */
 export function CardOverflowMenu({ title, busy, items }: { title: string; busy: boolean; items: CardMenuItem[] }) {
@@ -114,7 +114,7 @@ export function CardOverflowMenu({ title, busy, items }: { title: string; busy: 
         <div className={cn(MENU_SURFACE_CLASS, "min-w-[150px]")} role="menu" aria-label={`${title} actions`}>
           {items.map((item) => (
             <button
-              key={item.label}
+              key={item.id ?? item.label}
               type="button"
               role="menuitem"
               disabled={busy}

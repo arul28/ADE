@@ -85,7 +85,7 @@ type StoredInstance = {
   accentColor?: string;
   configHome: string;
   createdAt: string;
-  account?: { email?: string; plan?: string };
+  account?: { email?: string; plan?: string; id?: string };
   claudeLoginEndsAt?: string;
   /** The login this config home held before a different one replaced it. */
   replacedAccount?: ProviderInstanceReplacedAccount;
@@ -214,7 +214,7 @@ export type CreateProviderInstanceStoreOptions = {
   readAccount?: (
     provider: ProviderInstanceProvider,
     configHome: string,
-  ) => Promise<{ email?: string; plan?: string }>;
+  ) => Promise<{ email?: string; plan?: string; id?: string }>;
   /** Injectable binary resolution; production uses the shared CLI resolvers. */
   resolveBinary?: (provider: ProviderInstanceProvider) => string;
   /** Injectable security seams; production applies the current Windows ACL. */
@@ -290,6 +290,7 @@ function decodeStoredInstance(value: unknown): StoredInstance | null {
     ? {
       ...(trimmedString(value.account.email) ? { email: trimmedString(value.account.email)! } : {}),
       ...(trimmedString(value.account.plan) ? { plan: trimmedString(value.account.plan)! } : {}),
+      ...(trimmedString(value.account.id) ? { id: trimmedString(value.account.id)! } : {}),
     }
     : undefined;
   const accentColor = normalizeProviderInstanceAccent(value.accentColor);
@@ -1040,7 +1041,7 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
    */
   async function readAccountFor(
     record: Pick<StoredInstance, "id" | "provider" | "configHome">,
-  ): Promise<{ readable: boolean; account: { email?: string; plan?: string } }> {
+  ): Promise<{ readable: boolean; account: { email?: string; plan?: string; id?: string } }> {
     const provider = record.provider;
     // The base identity's reader follows the process env, which here names
     // another account; "unreadable" keeps what was known.
@@ -1088,11 +1089,14 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
       const next = {
         ...(account.email ? { email: account.email } : {}),
         ...(account.plan ? { plan: account.plan } : {}),
+        ...(account.id ? { id: account.id } : {}),
       };
       const hasAccount = Boolean(next.email || next.plan);
       const previous = record.account;
-      const same = (previous?.email ?? undefined) === (next.email ?? undefined)
-        && (previous?.plan ?? undefined) === (next.plan ?? undefined);
+      // As stored: an id alone is not kept.
+      const same = previous?.email === next.email
+        && previous?.plan === next.plan
+        && previous?.id === (hasAccount ? next.id : undefined);
       if (same) continue;
       changed = true;
       const index = file.instances.findIndex((entry) => entry.id === record.id);

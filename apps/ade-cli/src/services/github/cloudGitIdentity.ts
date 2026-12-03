@@ -195,7 +195,7 @@ export function fallbackCommitIdentity(adeHome: string): CloudGitIdentity {
 export function createBrainCloudGitIdentity(deps: {
   adeHome: string;
   directoryBaseUrl: () => string | null;
-  accountAccessToken: () => Promise<string | null>;
+  accountAccessToken: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   readGithubToken: () => Promise<string | null>;
   logger: NonNullable<CloudGitIdentityDeps["logger"]>;
 }): { ensure: () => Promise<CloudGitIdentityOutcome> } {
@@ -205,7 +205,7 @@ export function createBrainCloudGitIdentity(deps: {
     if (!baseUrl) return null;
     const { createAccountAppTokenClient } = await import("../../../../desktop/src/shared/github/accountAppTokenClient");
     const client = createAccountAppTokenClient({
-      getAccountAccessToken: async () => await deps.accountAccessToken().catch(() => null),
+      getAccountAccessToken: async (options) => await deps.accountAccessToken(options).catch(() => null),
       // A status read only: no cached token, so no account to key one by.
       getAccountUserId: () => null,
       getDirectoryBaseUrl: () => baseUrl,

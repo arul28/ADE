@@ -4708,12 +4708,13 @@ declare global {
        * to a renderer.
        */
       passwords: {
-        status: (args?: Record<string, never>) => Promise<PasswordsStatus>;
+        /** With `pin`: another computer's, through its machine route (summaries only). */
+        status: (args?: Record<string, never>, pin?: OpenProjectBinding | null) => Promise<PasswordsStatus>;
         setEnabled: (args: { enabled: boolean }) => Promise<PasswordsStatus>;
         setCloudEnabled: (args: { enabled: boolean }) => Promise<PasswordsStatus>;
         /** Wipes every saved item on every computer. The person types `reset` first. */
         reset: (args: { confirm: "reset" }) => Promise<PasswordsStatus>;
-        list: (args?: Record<string, never>) => Promise<PasswordItemSummary[]>;
+        list: (args?: Record<string, never>, pin?: OpenProjectBinding | null) => Promise<PasswordItemSummary[]>;
         activity: (args?: Record<string, never>) => Promise<import("../shared/types/passwords").PasswordUseRecord[]>;
         code: (args: { itemId: string }) => Promise<{ code: string; secondsLeft: number } | null>;
         reveal: (args: { itemId: string; field: "password" | "username" | "value" | "notes"; copy?: boolean; label?: string }) => Promise<{ value?: string; copied?: true }>;

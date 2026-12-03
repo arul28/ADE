@@ -7,6 +7,7 @@
 import { CLOUD_SIGN_INS, cloudSignInKeyFor, type CloudSignInSpec, type CloudSignInStatus } from "../../../../../shared/cloudSignIns";
 import { cloudChoiceKey } from "../../../../../shared/providerLoginsCloudSetting";
 import {
+  accountIdentityOf,
   isClaudePassKey,
   type ProviderLoginProvider,
   type ProviderLoginSignIn,
@@ -22,7 +23,7 @@ import {
   type AdeCloudTile,
 } from "./adeCloudSignInModel";
 import { formatPiProviderLabel } from "../../../../../shared/modelRegistry";
-import { agoText, dayText, parseTime } from "./adeCloudTime";
+import { agoText, dayAndTimeText, dayText, parseTime } from "./adeCloudTime";
 import { BRAND } from "../../../../../shared/brand";
 
 // ── The cards ────────────────────────────────────────────────────────────
@@ -41,13 +42,17 @@ export type SignInCardModel = {
   place: string;
   /** The email, else "Sign-in from Mac Studio" (K4). */
   title: string;
+  /** The sign-in names its account. */
+  named: boolean;
   /** How the confirm and the toast name it: the email, else "the sign-in from Mac Studio". */
   name: string;
   /** The computer it came from (the freshest copy's), and whether that is this one. */
   origin: string;
   originIsThisComputer: boolean;
-  /** "From Mac Studio (this computer) · today" (K5); "From 3 computers: …" for one account on several. */
+  /** "From Mac Studio (this computer) · today" (K5); "From Mac Studio, MacBook and 2 more" for one account on several. */
   sourceLine: string;
+  /** "Nov 17, 2:42 PM": when the copy `key` was saved, to tell it from another. Null when unknown. */
+  savedAt: string | null;
   /** "Renewed by cloud-a 5 min ago" (K6). */
   renewedLine: string | null;
   /** "cloud-a renews it while Mac Studio is off." */
@@ -95,11 +100,13 @@ function signInCard(signIn: ProviderLoginSignIn, now: number): SignInCardModel {
     provider: signIn.provider,
     slot: signIn.slot,
     place: cloudChoiceKey(signIn.provider, signIn.slot),
+    named: Boolean(email || ghUser),
     title: email ?? (ghUser ? `GitHub CLI login (${ghUser})` : `Sign-in from ${origin}`),
     name: email ?? (ghUser ? `the GitHub CLI login (${ghUser})` : `the sign-in from ${origin}`),
     origin,
     originIsThisComputer: signIn.origin.thisComputer,
     sourceLine: captured != null ? `${source} · ${dayText(captured, now)}` : source,
+    savedAt: captured != null ? dayAndTimeText(captured, now) : null,
     renewedLine,
     renewsNowLine,
     expiredLine: expiredCopyText(signIn, now),
@@ -111,7 +118,7 @@ function signInCard(signIn: ProviderLoginSignIn, now: number): SignInCardModel {
 
 /**
  * One card for one account copied from several computers (B14-5): the
- * freshest copy speaks for it, "From 3 computers: …" says where it is, and
+ * freshest copy speaks for it, "From Mac Studio and MacBook" says where it is, and
  * it is on, or in use, when any copy is.
  */
 function accountCard(copies: ProviderLoginSignIn[], now: number): SignInCardModel {
@@ -119,9 +126,10 @@ function accountCard(copies: ProviderLoginSignIn[], now: number): SignInCardMode
   const lead = ordered.find((signIn) => signIn.inUseOnCloud) ?? ordered[0]!;
   const card = signInCard(lead, now);
   if (ordered.length === 1) return card;
-  const names = ordered.map((signIn) => `${signInOriginName(signIn.origin)}${signIn.origin.thisComputer ? " (this computer)" : ""}`);
+  // Each name once, and never a long list. Several copies can come from computers that are gone.
+  const names = [...new Set(ordered.map((signIn) => `${signInOriginName(signIn.origin)}${signIn.origin.thisComputer ? " (this computer)" : ""}`))];
   const newest = freshness(ordered[0]!);
-  const source = `From ${ordered.length} computers: ${names.join(", ")}`;
+  const source = `From ${names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", ")}`;
   return {
     ...card,
     keys: [lead.key, ...ordered.filter((signIn) => signIn !== lead).map((signIn) => signIn.key)],
@@ -142,12 +150,16 @@ function accountCard(copies: ProviderLoginSignIn[], now: number): SignInCardMode
  * computers is one card; separate cards only for different accounts.
  * `hidden` holds the keys whose Remove waits on its toast: a card with any
  * of them hidden is hidden whole (its Remove takes every copy).
+ * `oneUnnamed` makes one card of a place's sign-ins that name nobody, for a
+ * list that only shows them. They can be different people's: every action acts
+ * on one copy (`signInCopies`), never on the card's `keys`.
  */
 export function signInCardGroups(
   provider: ProviderLoginProvider,
   account: AdeCloudAccountPart,
   hidden: ReadonlySet<string>,
   now: number,
+  { oneUnnamed = false }: { oneUnnamed?: boolean } = {},
 ): SignInCardGroup[] {
   if (account.state !== "ok") return [];
   const signIns = account.status.signIns.filter((signIn) =>
@@ -157,12 +169,16 @@ export function signInCardGroups(
   // Copies of one account in one place, in the order they first appear.
   const copies = new Map<string, ProviderLoginSignIn[]>();
   for (const signIn of signIns) {
-    const bucket = signInCardBucket(signIn);
+    const bucket = oneUnnamed && accountIdentityOf(provider, signIn.account) == null
+      ? cloudChoiceKey(provider, signIn.slot)
+      : signInCardBucket(signIn);
     copies.set(bucket, [...(copies.get(bucket) ?? []), signIn]);
   }
   const groups = new Map<string, SignInCardGroup>();
-  for (const list of copies.values()) {
-    if (list.some((signIn) => hidden.has(signIn.key))) continue;
+  for (const all of copies.values()) {
+    // Copies that name nobody are removed one at a time.
+    const list = oneUnnamed && accountIdentityOf(provider, all[0]!.account) == null ? all.filter((signIn) => !hidden.has(signIn.key)) : all;
+    if (!list.length || list.some((signIn) => hidden.has(signIn.key))) continue;
     const card = accountCard(list, now);
     const group = groups.get(card.place) ?? {
       place: card.place,
@@ -179,6 +195,25 @@ export function signInCardGroups(
     group.cards.sort((a, b) => b.capturedMs - a.capturedMs);
   }
   return [...groups.values()];
+}
+
+/** A card's copies as a card each, newest first: what an action on one copy names. */
+export function signInCopies(card: SignInCardModel, account: AdeCloudAccountPart, now: number): SignInCardModel[] {
+  if (account.state !== "ok") return [];
+  return account.status.signIns
+    .filter((signIn) => card.keys.includes(signIn.key))
+    .sort((a, b) => freshness(b) - freshness(a))
+    .map((signIn) => signInCard(signIn, now));
+}
+
+/**
+ * The sign-ins of one place to show first. Many that name nobody look alike:
+ * only the newest of them, the one in use, any turned off and the ones in
+ * `kept` (pressed since the page opened) stay.
+ */
+export function mainSignInCards(cards: readonly SignInCardModel[], kept: ReadonlySet<string>): SignInCardModel[] {
+  const newest = cards.find((card) => !card.named);
+  return cards.filter((card) => card.named || card === newest || card.inUse || !card.on || kept.has(card.key));
 }
 
 /** What "Use on ADE Cloud" changes back to: the pick before it, or null for "the newest switched-on". */

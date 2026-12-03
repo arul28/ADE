@@ -18,7 +18,8 @@ import {
  * this date and adds `.2` to those two versions.
  */
 const LAST_UPDATED = "December 1, 2026";
-const CONTACT_EMAIL = "arulsharma1028@gmail.com";
+/** Also the security contact on `/security`. */
+export const CONTACT_EMAIL = "arulsharma1028@gmail.com";
 
 type Section = {
   title: string;

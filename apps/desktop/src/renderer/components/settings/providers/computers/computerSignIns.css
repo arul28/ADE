@@ -1,0 +1,190 @@
+/* A provider's accounts and the computers each one is on; "On this computer" on a machine's page. */
+
+.ade-onpc-account { min-width: 0; }
+
+.ade-onpc-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ade-onpc-account[data-row] .ade-onpc-line { min-height: 44px; }
+.ade-onpc-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ade-onpc-chips {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: -6px;
+}
+.ade-onpc-account[data-row] .ade-onpc-chips { justify-content: flex-end; }
+
+.ade-onpc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--kit-text-2);
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: var(--radius-md);
+}
+button.ade-onpc-chip { cursor: pointer; }
+button.ade-onpc-chip:hover { background: var(--kit-hover); color: var(--color-fg); }
+.ade-onpc-chip[data-dim] { color: var(--kit-text-3); }
+.ade-onpc-note { font-size: 12px; color: var(--kit-text-3); }
+.ade-onpc-more {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+}
+.ade-onpc-more:hover { background: var(--kit-hover); }
+.ade-onpc-gap-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--kit-text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.ade-onpc-gap-link:hover { color: var(--color-fg); text-decoration: underline; }
+.ade-onpc-menu-title { padding: 4px 8px 6px; font-size: 11.5px; color: var(--kit-text-3); }
+.ade-onpc-menu-note { font-size: 11px; color: var(--kit-text-3); }
+.ade-onpc-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ade-onpc-cloud { display: inline-grid; place-items: center; flex: none; }
+
+.ade-onpc-caret { flex: none; color: var(--kit-text-3); transition: transform 120ms ease; }
+.ade-onpc-account[data-open] .ade-onpc-caret,
+[aria-expanded="true"] > .ade-onpc-caret { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .ade-onpc-caret { transition: none; }
+}
+
+.ade-onpc-details {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--kit-panel-bg);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--kit-text-3);
+}
+.ade-onpc-detail { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ade-onpc-detail-text { display: grid; flex: 1; min-width: 0; }
+.ade-onpc-detail-name { color: var(--color-fg); }
+.ade-onpc-lines { display: grid; gap: 4px; }
+
+/* Rows under the usage cards. */
+.ade-onpc-rest { container: onpc-rest / inline-size; display: grid; min-width: 0; }
+/* Narrow: the computers go under the account's name. */
+@container onpc-rest (max-width: 480px) {
+  .ade-onpc-account[data-row] .ade-onpc-line { flex-wrap: wrap; padding: 8px 0; row-gap: 2px; }
+  .ade-onpc-account[data-row] .ade-onpc-title { flex: 1; }
+  .ade-onpc-account[data-row] .ade-onpc-chips { order: 1; flex-basis: 100%; justify-content: flex-start; }
+}
+.ade-onpc-rest > .ade-onpc-account + .ade-onpc-account { border-top: 1px solid var(--kit-rule); }
+
+.ade-onpc-gaps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--kit-text-3);
+}
+.ade-onpc-gaps > span { display: inline-flex; align-items: center; gap: 4px; }
+
+/* ── Machines › a computer › "On this computer" ── */
+
+.ade-on-tiles {
+  container: on-tiles / inline-size;
+}
+.ade-on-tiles-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+@container on-tiles (max-width: 640px) {
+  .ade-on-tiles-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.ade-on-tile {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--kit-panel-edge);
+  border-radius: 12px;
+  background: var(--kit-panel-bg);
+  color: var(--color-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+.ade-on-tile:hover { background: var(--kit-hover); }
+.ade-on-tile[aria-expanded="true"] {
+  background: var(--kit-active);
+  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+.ade-on-tile[data-dim] > :not(.ade-on-tile-peek) { opacity: 0.55; }
+.ade-on-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--kit-text-2);
+}
+.ade-on-tile-head > svg { flex: none; color: var(--kit-text-3); }
+.ade-on-tile-count { font-size: 22px; line-height: 1; font-weight: 600; }
+.ade-on-tile-peek {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--kit-text-3);
+}
+.ade-on-tile-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-on-list .ade-mx-srow { min-height: 40px; padding: 5px 14px; }
+.ade-on-list .ade-mx-srow-icon { width: 20px; height: 20px; border-radius: 6px; background: transparent; color: var(--kit-text-3); }
+.ade-on-list .ade-mx-srow-text { grid-template-columns: minmax(0, auto) minmax(0, 1fr); align-items: baseline; gap: 10px; justify-content: start; }
+.ade-on-list .ade-mx-srow-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-on-list button.ade-mx-srow { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ade-on-list button.ade-mx-srow + .ade-mx-srow { border-top: 1px solid var(--kit-rule); }
+.ade-on-list .ade-mx-srow + button.ade-mx-srow { border-top: 1px solid var(--kit-rule); }
+.ade-on-list button.ade-mx-srow:hover { background: var(--kit-hover); }
+.ade-on-list .ade-mx-srow-control > svg { flex: none; color: var(--kit-text-3); }

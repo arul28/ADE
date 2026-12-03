@@ -22,6 +22,7 @@ import {
 } from "./contract";
 import { UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson } from "./http";
 import { cloneOriginOf, projectKeysOf } from "./repositoryAddresses";
+import { accountTokenStaleResponse } from "../machineGrants";
 import { isCloudBlocked } from "./blocks";
 import { githubOriginOf, startServerLaunch, type LaunchRouteDeps, type ParsedLaunchRequest } from "./launches";
 import { laneFactsOf, laneFactsOfRow, markKeepLaneStatement, mergeLaneFacts, namesLane, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
@@ -526,6 +527,11 @@ async function handleRegister(request: Request, env: RelayEnv, userId: string, r
     logCloud("cloud.automation_alias_twin_kept", { userId, ruleId, kept: newerTwin.rule_id });
     return json({ ruleId, changed: false, current: false, nextFireAt: newerTwin.next_fire_at, forward: await forwardOf(env, newerTwin, origin) } satisfies CloudAutomationRegistered);
   }
+  // Read on every registration (each version a brain sends, and each brain start), so a change of the
+  // agent limits or the GitHub sign-in reaches rules that didn't change.
+  const facts = await readVaultFacts(env, request.headers.get("authorization"));
+  // The vault wants a renewed token: asked for before anything is written, so the retry registers the rule with its limits.
+  if (env.relayCaller?.tokenStale) return accountTokenStaleResponse();
   for (const twin of twins) await dropRule(env, userId, twin.rule_id);
   if (twins.length) logCloud("cloud.automation_alias_twin_dropped", { userId, ruleId, dropped: twins.length });
   // The update track only moves up within one version: a Stable (or older) brain sending the
@@ -534,9 +540,7 @@ async function handleRegister(request: Request, env: RelayEnv, userId: string, r
   const spec: CloudAutomationSpec = sameVersion && existing && specOf(existing)?.channel === "beta" && registration.spec.channel !== "beta"
     ? { ...registration.spec, channel: "beta" }
     : registration.spec;
-  // Read on every registration (each version a brain sends, and each brain start), so a change of the
-  // agent limits or the GitHub sign-in reaches rules that didn't change.
-  const vault = await vaultColumns(await readVaultFacts(env, request.headers.get("authorization")), spec.project.origin, existing);
+  const vault = await vaultColumns(facts, spec.project.origin, existing);
   // The update track is not part of what the rule is: a track change alone is never an edit
   // (that would reschedule it), and it is stored on its own below.
   const { channel: _channel, ...specWithoutTrack } = spec;

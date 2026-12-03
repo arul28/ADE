@@ -39,6 +39,30 @@ export function providerStatusConnected(id: SettingsProviderId, status: AiSettin
 }
 
 /**
+ * What the provider itself reports on that computer: signed in or not, and
+ * whose account when it says; null when it can't tell. OpenCode holds no login
+ * of its own: it is signed in when one of its providers is. Its list is also
+ * empty, or from an earlier read, when its catalog wasn't read, so only a list
+ * read now can say "signed out".
+ */
+export function providerSignedIn(id: SettingsProviderId, status: AiSettingsStatus | null | undefined): { signedIn: boolean; account: string | null } | null {
+  if (!status) return null;
+  if (id === "opencode") {
+    const providers = status.opencodeProviders ?? [];
+    if (providers.some((provider) => provider.signedIn === true || provider.credentialSource != null)) return { signedIn: true, account: null };
+    const read = providers.length > 0 && status.opencodeProvidersStale !== true
+      && status.opencodeBinaryInstalled !== false && !status.opencodeInventoryError;
+    return read ? { signedIn: false, account: null } : null;
+  }
+  const connection = status.providerConnections?.[id];
+  const account = connection?.accountEmail?.trim() || null;
+  if (connection?.signInState === "unknown") return null;
+  if (connection?.signInState) return { signedIn: connection.signInState === "signed-in", account };
+  // An older host, or a status with no project: it says only when it works.
+  return providerStatusConnected(id, status) ? { signedIn: true, account } : null;
+}
+
+/**
  * The model picker's own "can run here" flag. Claude reports an availability
  * record instead, and OpenCode and Pi have no flag at all.
  */

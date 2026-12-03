@@ -6,6 +6,7 @@ import { handleDeviceAppApprovalRequest, type DeviceAppApprovalOptions } from ".
 import { authenticate, type CallerTokenEnv } from "./callerToken";
 import {
   callActivityRelay,
+  signOutRelayMachine,
   type ActivityRelayEnv,
   type ActivityRelayOptions,
 } from "./activityRelay";
@@ -41,6 +42,7 @@ import {
   requestMachineKey,
   revokeMachineGrants,
   storeMachineGrant,
+  type GrantRevocationSummary,
   type MachineGrantEnv,
 } from "./machineGrants";
 
@@ -729,7 +731,7 @@ async function machineGate(
  *
  * A deleted account removes every machine, with no way back: the deletion
  * also deletes the account's revocations, and a machine still signed in holds
- * a token that stays valid for up to an hour. Clerk never gives the account
+ * a token that stays valid for up to a day. Clerk never gives the account
  * ID to a new account, so no sign-in can repair it.
  */
 async function enforceRevocationGate(
@@ -1529,7 +1531,8 @@ async function handleDelete(
   if (request.method !== "DELETE") return text("method not allowed", 405);
   // A DAEX Cloud computer that still exists is billed: removing its row would
   // hide a computer that keeps running. "Delete computer" removes it instead.
-  if (await isLiveCloudComputer(env, userId, machineKey)) return cloudComputerResponse();
+  const cloudComputer = await cloudComputerWithKey(env, userId, machineKey);
+  if (cloudComputer === "live") return cloudComputerResponse();
   const existing = await env.DB.prepare(`
     select ${MACHINE_ROW_COLUMNS}
       from machines
@@ -1589,7 +1592,7 @@ async function handleDelete(
     // queued for the minute cron, so a Clerk outage delays it, never drops it.
     // A wipe keeps them until its receipt (`endWipedMachineSignIn`): the
     // computer collects the wipe on a signed-in register call.
-    grants = await revokeMachineGrants(env, { userId, machineKey, nowMs });
+    grants = await endRemovedMachineGrants(env, userId, machineKey);
     logCloud("directory.machine_removed", {
       correlationId,
       grantsRevoked: grants.revoked,
@@ -1606,7 +1609,7 @@ async function handleDelete(
     // settings refuse the key; a key this account never had is only purged.
     // A wipe blocks without signing out: `remove` would sign the computer out
     // at the relay before it collects the wipe.
-    operation: wipe ? "block" : known ? "remove" : "purge",
+    operation: wipe ? "block" : !known ? "purge" : cloudComputer ? "remove_cloud" : "remove",
     machineKey,
     correlationId,
     options: relayOptions,
@@ -1640,13 +1643,26 @@ async function handleDelete(
 }
 
 /**
+ * End a removed computer's grants at Clerk, then date its removal from now: a
+ * token it renewed while they were ending counts as issued before it. A key
+ * that was paired again meanwhile has no removal left to date.
+ */
+async function endRemovedMachineGrants(env: Env, userId: string, machineKey: string): Promise<GrantRevocationSummary> {
+  const grants = await revokeMachineGrants(env, { userId, machineKey, nowMs: Date.now() });
+  await env.DB.prepare("update revoked_machines set revoked_at = ? where user_id = ? and machine_key = ? and sign_out = 1")
+    .bind(Date.now(), userId, machineKey).run();
+  return grants;
+}
+
+/**
  * A wiped computer's receipt arrived. The receipt's own batch already marked
  * its key signed out and queued its kept grants; this ends them at Clerk now
- * instead of on the minute cron, which retries whatever fails here.
+ * instead of on the minute cron, which retries whatever fails here, and tells
+ * the push relay, where the key was only blocked until now.
  */
 async function endWipedMachineSignIn(env: Env, userId: string, machineKey: string): Promise<void> {
   try {
-    const grants = await revokeMachineGrants(env, { userId, machineKey, nowMs: Date.now() });
+    const grants = await endRemovedMachineGrants(env, userId, machineKey);
     logCloud("directory.machine_wipe_signed_out", {
       grantsRevoked: grants.revoked,
       grantsPending: grants.pending,
@@ -1658,16 +1674,20 @@ async function endWipedMachineSignIn(env: Env, userId: string, machineKey: strin
       message: scrubString(error instanceof Error ? error.message : String(error)),
     });
   }
+  const relay = await signOutRelayMachine(env, userId, machineKey);
+  if (!relay.ok) reportCloudFailure("directory.machine_wipe_relay_failed", { userId, message: relay.reason });
 }
 
-/** A DAEX Cloud computer of this account that has not been deleted carries this key. */
-async function isLiveCloudComputer(env: Env, userId: string, machineKey: string): Promise<boolean> {
+/** Whether a DAEX Cloud computer of this account carries this key: one that still exists, only deleted ones, or none. */
+async function cloudComputerWithKey(env: Env, userId: string, machineKey: string): Promise<"live" | "deleted" | null> {
   const row = await env.DB.prepare(`
-    select 1 as found from cloud_computers
-     where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null
+    select deleted_at from cloud_computers
+     where user_id = ? and lower(machine_key) = lower(?)
+     order by deleted_at is null desc
      limit 1
-  `).bind(userId, machineKey).first<{ found: number }>();
-  return Boolean(row);
+  `).bind(userId, machineKey).first<{ deleted_at: number | null }>();
+  if (!row) return null;
+  return row.deleted_at === null ? "live" : "deleted";
 }
 
 function cloudComputerResponse(): Response {
@@ -1700,7 +1720,7 @@ async function handleForget(
     return json({ ok: true, machineKey });
   }
   if (request.method !== "POST") return text("method not allowed", 405);
-  if (await isLiveCloudComputer(env, userId, machineKey)) return cloudComputerResponse();
+  if (await cloudComputerWithKey(env, userId, machineKey) === "live") return cloudComputerResponse();
   const existing = await env.DB.prepare(`
     select ${MACHINE_ROW_COLUMNS}
       from machines

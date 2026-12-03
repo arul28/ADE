@@ -63,7 +63,7 @@ export function registerAdeCloudReadIpc(args: {
     return createCloudApiClient({
       baseUrl,
       timeoutMs: ACCOUNT_REQUEST_TIMEOUT_MS,
-      accessToken: () => accountTokenWithin(account, DESKTOP_CLOUD_TOKEN_WAIT_MS),
+      accessToken: (options) => accountTokenWithin(account, DESKTOP_CLOUD_TOKEN_WAIT_MS, options),
     });
   };
 
