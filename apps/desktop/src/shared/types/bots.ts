@@ -252,7 +252,7 @@ export type BotRegistryParse = {
 /** Live bots one account may have (deleted ones do not count). */
 export const BOTS_MAX_PER_ACCOUNT = 50;
 /** Bots that bots may make per account per day, only when the person asked for it in that chat. */
-export const BOTS_MADE_BY_BOTS_PER_DAY = 10;
+export const BOTS_MADE_BY_BOTS_PER_DAY = 25;
 /** A bot name's length, in characters. */
 export const BOT_NAME_MAX_CHARS = 60;
 /** An ask passed from bot to bot this many times is refused (`hops`). */

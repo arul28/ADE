@@ -1071,6 +1071,63 @@ describe("createFederatedWebAdapter", () => {
       cloudWake.wake.mockImplementation(() => Promise.resolve());
     }
   });
+
+  // A scout's chat lives on its home only: a call names that machine and goes
+  // nowhere else, whichever machine the tab shows. A DAEX Cloud home that
+  // rests takes a plain send through the account's queue: never "offline",
+  // never a command to another machine, no wake.
+  it("sends a scout call only to its home, and queues a plain send to a resting cloud home", async () => {
+    const fixture = managerFixture();
+    const sent = new Map<string, Array<{ action: string; args: unknown }>>();
+    const machineClient = (targetId: string) => ({
+      getStatus: () => ({ state: "connected", readiness: "ready" }),
+      getCommandDescriptors: () => [{ action: "bots.call" }],
+      sendCommand: vi.fn(async (action: string, args: unknown) => {
+        sent.set(targetId, [...(sent.get(targetId) ?? []), { action, args }]);
+        return { from: targetId };
+      }),
+    });
+    Object.assign(fixture.manager.getClient("machine-a")!, machineClient("machine-a"));
+    Object.assign(fixture.manager.getClient("machine-b")!, machineClient("machine-b"));
+    // machine-c: the scout's DAEX Cloud computer, saved here but resting (no client).
+    const environments = ["machine-a", "machine-b", "machine-c"].map((envId) => ({ envId, machineName: envId, addressCandidates: [] }));
+    Object.assign(fixture.manager, {
+      listEnvironments: vi.fn(() => environments),
+      getConnectionSnapshot: vi.fn(() => ({
+        connections: [{ state: "disconnected", target: { id: "machine-c", name: "Cloud", pairedMachine: { machineKey: "cloud-key", hostIdentity: "dev-c" } } }],
+        connectedCount: 0,
+        updatedAt: 0,
+      })),
+    });
+    const cloudApi = {
+      sendChatMessage: vi.fn(async (_machineKey: string, _chatId: string, message: { messageId: string }) => ({
+        message: { messageId: message.messageId },
+        wake: { state: "waking", launchId: null },
+      })),
+    };
+    const scoutAccount = {
+      getSnapshot: () => ({ machines: [], state: "signed_in" }),
+      onMachinesChanged: () => () => {},
+      cloudApi: () => cloudApi,
+    } as unknown as BrowserAccountClient;
+    const federated = createFederatedWebAdapter({ manager: fixture.manager, accountClient: scoutAccount, accountKey: "scout-routing", fallbackClient: fixture.fallbackClient });
+    await federated.openProject("machine-b", "project-machine-b");
+    const botId = `bot_${"a".repeat(26)}`;
+
+    await expect(federated.ade.bots.call({ botId, method: "getState" }, { machineId: "machine-a" })).resolves.toEqual({ from: "machine-a" });
+    expect(sent.get("machine-a")).toEqual([{ action: "bots.call", args: { botId, method: "getState" } }]);
+    expect(sent.get("machine-b")).toBeUndefined();
+
+    const queued = await federated.ade.bots.call(
+      { botId, method: "chat.send", args: { sessionId: "chat-1", text: "hello" } },
+      { machineId: "machine-c", cloudInstanceId: "box-1" },
+    );
+    expect(queued).toMatchObject({ queued: true, wake: { state: "waking" } });
+    expect(cloudApi.sendChatMessage).toHaveBeenCalledWith("cloud-key", "chat-1", expect.objectContaining({ text: "hello" }));
+    expect(fixture.manager.connectEnvironment).not.toHaveBeenCalledWith("machine-c", expect.anything());
+    expect(sent.get("machine-b")).toBeUndefined();
+    federated.dispose();
+  });
 });
 
 describe("createReconnectHold", () => {

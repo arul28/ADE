@@ -27,7 +27,6 @@ import { sameMachineKey } from "../../../shared/machineAddress";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { isPeerMissingMethodMessage } from "../../../shared/sentry/expectedFailure";
 import { isBotId, type BotMachineTarget, type BotQueuedSend, type BotsCallRequest } from "../../../shared/types/bots";
-import { getErrorMessage } from "../shared/utils";
 
 /** The brain's machine method (W2, `multiProjectRpcServer.ts`). */
 export const BOTS_CALL_METHOD = "bots.call";
@@ -66,6 +65,11 @@ export type BotCallRouterDeps = {
   queueCloudSend?: (() => ((args: { machineKey: string; chatId: string; messageId: string; text: string }) => Promise<BotQueueAnswer>) | null) | null;
   newMessageId: () => string;
 };
+
+// Browser-safe (the hosted web client runs this router too): no import from `main/services/shared`.
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 const METHOD_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?$/;
 

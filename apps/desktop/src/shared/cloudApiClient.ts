@@ -109,6 +109,7 @@ import {
   CLOUD_EDGE_PATHS,
   CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER,
   CLOUD_LAUNCH_ZEN_QUERY,
+  cloudBotCopyPath,
   cloudInstanceEventWakesPath,
   cloudInstancePrWakesPath,
   type CloudAccountSecretKind,
@@ -116,6 +117,8 @@ import {
   type CloudAccountSignInsWithCarried,
   type CloudAgentLimitsState,
   type CloudAgentLimitsUpdate,
+  type CloudBotCopySummary,
+  type CloudBotShelf,
   type CloudCtoCopySummary,
   type CloudEventWakesRequest,
   type CloudEventWakesResult,
@@ -810,6 +813,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** The CTO's account copy for a repository. */
     ctoCopy: (origin: string) =>
       orNullOn404(() => request<CloudCtoCopySummary>("GET", `${CLOUD_EDGE_PATHS.cto}?origin=${encodeURIComponent(origin)}`)),
+    /** A scout's memory copy, with no computer awake (`origin`: a project CTO's repository, for its legacy copy). */
+    botCopy: (botId: string, origin?: string | null) =>
+      orNullOn404(() => request<CloudBotCopySummary>("GET", `${cloudBotCopyPath(botId)}${origin ? `?origin=${encodeURIComponent(origin)}` : ""}`)),
+    /** The skills every scout shares and the "about you" notes (`origin`: only what that project's scouts see). */
+    botShelf: (origin?: string | null) =>
+      orNullOn404(() => request<CloudBotShelf>("GET", `${CLOUD_EDGE_PATHS.botsShelf}${origin ? `?origin=${encodeURIComponent(origin)}` : ""}`)),
     /** One fixed Linear read with the project's connection; 409 `linear_needs_renewal` / `linear_not_connected` say why not. */
     linearQuery: (query: CloudLinearQueryRequest) =>
       orNullOn404(() => request<CloudLinearQueryResult>("POST", CLOUD_EDGE_PATHS.linearQuery, { body: query })),

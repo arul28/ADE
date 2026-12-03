@@ -2,7 +2,7 @@ import type { AutoUpdateSnapshot, ProjectInfo } from "../../../shared/types";
 import type { UpdateTrack } from "../../../shared/updateTrack";
 import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
 import type { AdeSyncClient } from "../sync";
-import { BrowserAccountClient } from "../account/client";
+import { BrowserAccountClient, browserAccountIsSignedIn } from "../account/client";
 import { createComposioAccountClient } from "../../../shared/composioAccountClient";
 import type {
   ComposioApprovalDecision,
@@ -52,6 +52,7 @@ import { createMiscNamespaces } from "./misc";
 import { createProjectNamespace } from "./project";
 import { createPrsNamespace } from "./prs";
 import { createPersonalChatsNamespace } from "./personalChats";
+import { createWebBotsNamespace } from "./bots";
 import { createRemoteRuntimeNamespace } from "./remoteRuntime";
 import { createSessionsPtyNamespaces } from "./sessionsPty";
 import { createWebCloudAccessNamespace, createWebCloudNamespace, createWebCloudLaunchesNamespace } from "./cloud";
@@ -163,11 +164,12 @@ export function createAdeWebAdapter(
   const updateListeners = new Set<(snapshot: AutoUpdateSnapshot) => void>();
   const analytics = createAnalyticsNamespace(infra);
   const githubDirect = createWebGithubDirectNamespace(accountClient);
+  const accountSettings = createAccountSettingsNamespace(infra, accountClient);
 
   const surface = {
     app: createAppNamespace(infra),
     account: createAccountNamespace(accountClient),
-    accountSettings: createAccountSettingsNamespace(infra, accountClient),
+    accountSettings,
     attention: createAttentionNamespace(infra, accountClient),
     analytics,
     diagnostics: createDiagnosticsNamespace(analytics),
@@ -180,6 +182,12 @@ export function createAdeWebAdapter(
     agentChat: createAgentChatNamespace(infra),
     chatLaunch: createChatLaunchNamespace(infra),
     personalChats: createPersonalChatsNamespace(infra),
+    // DAEX Scouts' registry from the relay. A call needs the scout's own
+    // machine, which only the federated adapter can pick: it overrides `bots`.
+    bots: createWebBotsNamespace(
+      { settings: accountSettings, signedIn: () => browserAccountIsSignedIn(accountClient.getSnapshot().state) },
+      null,
+    ),
     pty,
     terminal,
     diff,

@@ -101,9 +101,14 @@ export function isBotDeleteWrite(write: BotRegistryWrite): boolean {
   return write.part === "bot" && typeof write.value.deletedAt === "string" && write.value.deletedAt.trim().length > 0;
 }
 
-/** Whether `planBotRegistryWrite` needs the current registry for this write. */
+/**
+ * Whether `planBotRegistryWrite` needs the current registry for this write.
+ * Everything a person edits does, so a deleted scout is never written again.
+ * `read` (every open) and `status` (the home brain, on change) skip the read:
+ * they are frequent, and readers ignore such a row for a deleted scout.
+ */
 export function botRegistryWriteNeedsRegistry(write: BotRegistryWrite): boolean {
-  return write.part === "bot" || write.part === "deleted" || (write.part === "home" && write.botId.startsWith("cto_"));
+  return write.part !== "read" && write.part !== "status";
 }
 
 /**

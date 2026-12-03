@@ -689,13 +689,17 @@ export const BOTS_CALL_READ_METHODS = [
   "getState", "getMemory", "getSkill", "searchMemoryArchive", "getNeeds", "getAttention", "computerView", "previewSystemPrompt",
   "chat.list", "chat.getSummary", "chat.read", "chat.getTranscript", "chat.getEventHistory", "chat.getEventHistoryPage",
   "chat.pendingInputs", "chat.models", "chat.modelCatalog", "chat.slashCommands",
+  // The caller passes its own cursor and gets only this scout's chat events: what `chat.getEventHistory` already reads.
+  "chat.streamEvents",
+  // Reads of the scout's own chat for its page (W2's router serves them; nothing changes).
+  "chat.listScheduledWork", "chat.getFallbackChain", "chat.listChildren", "chat.getImageDataUrl",
 ] as const;
 
 /** `bots.call` methods only the person's own client may send. */
 export const BOTS_CALL_PERSON_ONLY_METHODS = [
   "adoptAccountCopy", "updateNotes", "writeSkill", "deleteSkill", "undoLearned", "recallArchivedNote",
   // A scout's cards and its chat's lifetime are the person's: no agent answers or deletes for them.
-  "chat.approve", "chat.respondToInput", "chat.archive", "chat.unarchive", "chat.delete",
+  "chat.approve", "chat.respondToInput", "chat.dismissPendingInput", "chat.archive", "chat.unarchive", "chat.delete",
 ] as const;
 
 export type BotsCallCaller = { role: AdeActionRole | undefined | null; userClient: boolean; remoteBrain: boolean };
