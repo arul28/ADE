@@ -36,11 +36,13 @@ export type CloudPhoneHeld = {
   /** A Duo's posture as this brain last folded it (it boots `closed`); absent for other models. */
   fold?: CloudPhoneFold;
   /**
-   * Revyl in landscape reads and takes input in the phone's portrait space
-   * (only its root says landscape): the portrait width to turn points by, null
-   * upright, absent until a read says (`cloudPhoneScreenText.ts`).
+   * Revyl's panel size in points as its `health` says it (always the panel's
+   * portrait size, rotated or not; a tree's root can be stale after a fold):
+   * absent until read, cleared by a fold; null when it said none.
    */
-  turned?: { portraitWidth: number } | null;
+  panel?: { width: number; height: number } | null;
+  /** This brain turned it landscape (`control orientation`). */
+  rotated?: boolean;
 } & (
   /** NoMac: a token for this phone alone, and NoMac's REST base it calls. */
   | { provider: "nomac"; token: string; apiBase: string }

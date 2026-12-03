@@ -219,11 +219,11 @@ const VERBS: Readonly<Record<string, (args: Args, verb: string) => Call>> = {
     const foreign = [...args.flags.keys()].filter((name) => !START_FLAGS.has(name));
     if (foreign.length || args.words.length) {
       const named = foreign.length ? foreign.join(", ") : args.words.join(" ");
-      throw new CliUsageError(`daex apple start on the ${BRAND.CLOUD_NAME} iPhone takes --device <model> only (${named} is a Mac simulator's). The models: ${MODELS_WORDS}. For any other simulator, use a Mac: daex devices use ios@<Mac>.`);
+      throw new CliToolError(`daex apple start on the ${BRAND.CLOUD_NAME} iPhone takes --device <model> only (${named} is a Mac simulator's). The models: ${MODELS_WORDS}. For any other simulator, use a Mac: daex devices use ios@<Mac>.`, { verb: "start" });
     }
     const device = flag(args, "--device");
     if (device !== null && !isCloudPhoneDevice(device)) {
-      throw new CliUsageError(`daex apple start --device takes one of the ${BRAND.CLOUD_NAME} iPhone's models: ${MODELS_WORDS}. For any other simulator, use a Mac: daex devices use ios@<Mac>.`);
+      throw new CliToolError(`daex apple start --device takes one of the ${BRAND.CLOUD_NAME} iPhone's models: ${MODELS_WORDS}. For any other simulator, use a Mac: daex devices use ios@<Mac>.`, { verb: "start" });
     }
     // Old scripts pass --needs: still sent (the brain refuses a phone that lacks one), never a way to pick a phone.
     const needs = (flag(args, "--needs") ?? "").split(/[,\s]+/).filter(Boolean);

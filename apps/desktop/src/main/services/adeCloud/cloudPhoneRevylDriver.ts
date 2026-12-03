@@ -27,7 +27,7 @@ import {
   type CloudPhoneRunInput,
   type CloudPhoneToolAnswer,
 } from "./cloudPhoneDriver";
-import { SWIPE_TO_PORTRAIT, findElement, readTarget, screenOf, screenText, stepWords, targetWords, toPortrait, type Screen, type StepTarget } from "./cloudPhoneScreenText";
+import { findElement, readTarget, screenOf, screenText, stepWords, swipeOnPanel, targetWords, toPanel, type Screen, type StepTarget, type Turn } from "./cloudPhoneScreenText";
 import { BRAND } from "../../../shared/brand";
 
 type Raw = { status: number; type: string | null; body: Buffer };
@@ -201,6 +201,21 @@ function perfText(body: Record<string, unknown>, seconds: number): string {
   return lines.filter(Boolean).join("\n");
 }
 
+/**
+ * Which way a landscape screen lies on the phone's panel: an open Duo's inner
+ * panel turns clockwise, a rotated iPhone counterclockwise (both seen
+ * 2026-12-03 against the screenshots).
+ */
+const landscapeOf = (phone: CloudPhoneHeld): Turn["direction"] => (phone.fold === "open" && !phone.rotated ? "cw" : "ccw");
+
+/**
+ * Whether a landscape screen takes its touches in the panel's portrait space.
+ * A rotated iPhone does (a tap at a system alert's landscape point missed, its
+ * panel point hit); an open Duo takes them in the screen's own points (a tap
+ * at a panel point landed on what the screenshot shows there).
+ */
+const touchesOnPanel = (phone: CloudPhoneHeld): boolean => landscapeOf(phone) === "ccw";
+
 export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDriver {
   /**
    * One call to the phone through the server. The first call of a command
@@ -243,7 +258,30 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     return parseJson(raw) ?? {};
   }
 
+  /**
+   * The screen's size in points now: the panel's portrait size from Revyl's
+   * `health` (read once per fold), on its side while the screen is landscape.
+   * Landscape is this brain's own state (a rotation it made, a Duo it folded
+   * open, not both), since neither `health` nor a tree's root says it.
+   */
+  async function screenSize(phone: CloudPhoneHeld, cmd?: Command): Promise<{ width: number; height: number } | null> {
+    if (phone.panel === undefined) {
+      const raw = await call(phone, "proxy.health", undefined, { cmd });
+      const body = raw.status < 400 ? parseJson(raw) : null;
+      const width = Number(body?.screen_width);
+      const height = Number(body?.screen_height);
+      phone.panel = width > 0 && height > 0 ? { width: Math.min(width, height), height: Math.max(width, height) } : null;
+    }
+    if (!phone.panel) return null;
+    const landscape = Boolean(phone.rotated) !== (phone.fold === "open");
+    return landscape ? { width: phone.panel.height, height: phone.panel.width } : phone.panel;
+  }
+
   async function readScreen(phone: CloudPhoneHeld, cmd?: Command, full = false): Promise<Screen> {
+    const size = await screenSize(phone, cmd).catch((error: unknown) => {
+      if (error instanceof CloudPhoneGoneError) throw error;
+      return null;
+    });
     const raw = await call(phone, "proxy.hierarchy", undefined, { cmd });
     if (raw.status >= 400) {
       const { code, message } = refusalOf(raw);
@@ -268,11 +306,9 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
       }
     }
     if (!parsed || typeof parsed !== "object") throw unreadable();
-    const screen = screenOf(parsed, phone.points, { full });
-    // The size a read reports is the size now (a rotation or a fold changes it): later gestures aim by it,
-    // and a turned tree's points go back to the phone's portrait input (`toPortrait`).
+    const screen = screenOf(parsed, phone.points, { full, screen: size, landscape: landscapeOf(phone) });
+    // The size a read reports is the size now (a rotation or a fold changes it): later gestures aim by it.
     if (screen.width && screen.height) phone.points = { width: screen.width, height: screen.height };
-    phone.turned = screen.turned;
     return screen;
   }
 
@@ -284,8 +320,8 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     const encoded = body ? [body.screenshot, body.image, body.data, body.png].find((value): value is string => typeof value === "string") : null;
     const bytes = encoded ? Buffer.from(encoded.replace(/^data:image\/\w+;base64,/, ""), "base64") : raw.body;
     if (bytes.length < 8 || bytes.readUInt32BE(0) !== 0x89504e47) throw new CloudPhoneError("The cloud iPhone did not answer with a screenshot.", "no_screenshot");
-    // Landscape (the last read's size, or one read now): the picture upright, as the screen's points are.
-    const size = phone.points ?? await readScreen(phone).catch(() => null);
+    // Landscape (the screen's size now): the picture upright, as the screen's points are.
+    const size = await screenSize(phone).catch(() => null) ?? phone.points;
     try {
       return uprightScreenshot(bytes, Boolean(size && size.width > size.height));
     } catch (error) {
@@ -302,22 +338,21 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
    */
   async function act(phone: CloudPhoneHeld, name: string, body: Record<string, unknown> = {}, cmd?: Command): Promise<string | null> {
     const aimed = "x" in body || "start_x" in body;
-    if (aimed && phone.turned === undefined) {
-      await readScreen(phone, cmd).catch((error: unknown) => {
-        if (error instanceof CloudPhoneGoneError) throw error;
-      });
-    }
-    const turned = aimed ? phone.turned : null;
+    const size = aimed && touchesOnPanel(phone) ? await screenSize(phone, cmd).catch((error: unknown) => {
+      if (error instanceof CloudPhoneGoneError) throw error;
+      return null;
+    }) : null;
+    const turn: Turn | null = size && size.width > size.height ? { direction: landscapeOf(phone), screen: size } : null;
     let sent = body;
-    if (turned) {
+    if (turn) {
       sent = { ...body };
       for (const [x, y] of [["x", "y"], ["start_x", "start_y"], ["end_x", "end_y"]] as const) {
         if (typeof body[x] !== "number" || typeof body[y] !== "number") continue;
-        const point = toPortrait({ x: body[x] as number, y: body[y] as number }, turned);
+        const point = toPanel({ x: body[x] as number, y: body[y] as number }, turn);
         sent[x] = point.x;
         sent[y] = point.y;
       }
-      if (typeof body.direction === "string") sent.direction = SWIPE_TO_PORTRAIT[body.direction] ?? body.direction;
+      if (typeof body.direction === "string") sent.direction = swipeOnPanel(body.direction, turn);
     }
     const slow = name === "install" || name === "set_fold_state" || name === "uninstall_app";
     return actionFailure(await call(phone, `proxy.${name}`, sent, { cmd, timeoutMs: slow ? SLOW_CALL_MS : undefined }));
@@ -833,7 +868,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
           const turned = await act(phone, "set_orientation", { orientation: turn }, command());
           // The screen's width and height swap: the next gesture (and screenshot) reads them again.
           phone.points = null;
-          phone.turned = undefined;
+          if (!turned) phone.rotated = turn === "landscape";
           return done(turned, `The phone is ${turn}`);
         }
         case "fold": {
@@ -845,7 +880,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
           // Never repeated: Revyl answers once the device confirmed it, and an unconfirmed fold is read, not sent again.
           const failure = await act(phone, "set_fold_state", { fold_state: state }, command());
           phone.points = null;
-          phone.turned = undefined;
+          phone.panel = undefined;
           if (failure) return done(failure, `Folding the phone ${pose}`);
           phone.fold = pose as "closed" | "open";
           const screen = await readScreen(phone).catch(() => null);

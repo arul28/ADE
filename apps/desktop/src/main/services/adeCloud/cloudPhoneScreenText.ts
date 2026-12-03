@@ -38,31 +38,46 @@ export type Screen = {
   height: number;
   elements: ScreenElement[];
   /**
-   * The phone is landscape and its tree came in its portrait space (Revyl's,
-   * seen 2026-12-03: the root reads 874x402 while every frame is in the
-   * 402x874 portrait screen): the frames here are turned into the landscape
-   * screen, and a point aimed at it goes back with `toPortrait`. Null upright.
+   * The tree came in the panel's own portrait space while the screen shows
+   * it landscape (Revyl's, seen 2026-12-03): its frames are turned into the
+   * screen here, and a point aimed at that tree goes back with `toPanel`.
+   * Null when its frames already fit the screen.
    */
-  turned: { portraitWidth: number } | null;
+  turned: Turn | null;
 };
 
 type Frame = { x: number; y: number; width: number; height: number };
 
 /**
- * A frame in the portrait screen as the landscape screen shows it. The page
- * turns so its top is the portrait screen's right edge (Revyl's iPhone turns
- * that way; it can't pick a side): landscape x is portrait y, landscape y is
- * the distance from the portrait screen's right edge.
+ * Which way a landscape screen's page lies on its portrait panel, and the
+ * screen's size in points. `ccw`: the page's top is the panel's right edge (a
+ * rotated iPhone); `cw`: its left edge (an open iPhone Duo's inner panel).
  */
-const toLandscape = (frame: Frame, portraitWidth: number): Frame =>
-  ({ x: frame.y, y: portraitWidth - (frame.x + frame.width), width: frame.height, height: frame.width });
+export type Turn = { direction: "ccw" | "cw"; screen: { width: number; height: number } };
 
-/** A point on the landscape screen as the phone's portrait input takes it (`toLandscape`, undone). */
-export const toPortrait = (point: { x: number; y: number }, turned: { portraitWidth: number }): { x: number; y: number } =>
-  ({ x: Math.round(turned.portraitWidth - point.y), y: Math.round(point.x) });
+/** A frame on the portrait panel as the landscape screen shows it. */
+function toScreen(frame: Frame, turn: Turn): Frame {
+  const { width, height } = turn.screen;
+  return turn.direction === "ccw"
+    ? { x: frame.y, y: height - (frame.x + frame.width), width: frame.height, height: frame.width }
+    : { x: width - (frame.y + frame.height), y: frame.x, width: frame.height, height: frame.width };
+}
 
-/** A swipe's direction on the landscape screen as the portrait screen's (up on the page is right on the glass). */
-export const SWIPE_TO_PORTRAIT: Readonly<Record<string, string>> = { up: "right", down: "left", left: "up", right: "down" };
+/** A point on the landscape screen as the portrait panel takes it (`toScreen`, undone). */
+export function toPanel(point: { x: number; y: number }, turn: Turn): { x: number; y: number } {
+  const { width, height } = turn.screen;
+  return turn.direction === "ccw"
+    ? { x: Math.round(height - point.y), y: Math.round(point.x) }
+    : { x: Math.round(point.y), y: Math.round(width - point.x) };
+}
+
+/** A swipe's direction on the landscape screen as the panel's. */
+export function swipeOnPanel(direction: string, turn: Turn): string {
+  const map: Record<string, string> = turn.direction === "ccw"
+    ? { up: "right", down: "left", left: "up", right: "down" }
+    : { up: "left", down: "right", left: "down", right: "up" };
+  return map[direction] ?? direction;
+}
 
 /** iOS's element types as the screen text names them. */
 const KINDS: Record<string, string> = {
@@ -102,44 +117,49 @@ const num = (value: unknown): number => (typeof value === "number" && Number.isF
 
 const frameOf = (node: AxNode): Frame => ({ x: num(node.frame?.x), y: num(node.frame?.y), width: num(node.frame?.width), height: num(node.frame?.height) });
 
-/**
- * Whether a landscape root's tree came in the portrait space: every frame
- * fits the portrait screen (`height` wide) and none reaches past it, the way
- * a landscape frame of the right half would. A tree that fits both (all of it
- * in the left square) is taken as portrait, as Revyl answers today.
- */
-function portraitSpace(roots: AxNode[], width: number, height: number): boolean {
-  if (!(width > height)) return false;
-  let inside = true;
+/** Whether every frame under the roots fits a `width` x `height` screen (a point of slack). */
+function framesFit(roots: AxNode[], width: number, height: number): boolean {
+  let fits = true;
   const visit = (node: AxNode, root: boolean): void => {
+    if (!fits) return;
     if (!root) {
       const frame = frameOf(node);
-      if (frame.width > 0 && frame.height > 0 && frame.x + frame.width > height + 1) inside = false;
+      if (frame.width > 0 && frame.height > 0 && (frame.x + frame.width > width + 1 || frame.y + frame.height > height + 1)) fits = false;
     }
     if (Array.isArray(node.children)) for (const child of node.children) if (child && typeof child === "object") visit(child as AxNode, false);
   };
   for (const root of roots) visit(root, true);
-  return inside;
+  return fits;
 }
 
 /**
  * The tree Revyl answered (a list of roots, or one root) as the screen's
- * elements, top to bottom, in the screen's own points (a landscape phone's
- * portrait-space tree turned, `Screen.turned`). `full`: elements off the
- * screen too, marked `offscreen`.
+ * elements, top to bottom, in the screen's own points. `screen`: the screen's
+ * real size when the phone said (its root can be stale after a fold, or
+ * swapped); `landscape`: which way a landscape screen lies on its panel. A
+ * tree whose frames overflow the screen but fit it on its side came in the
+ * panel's space and is turned (`Screen.turned`): seen for the home screen and
+ * system alerts, while an app's own tree comes in the screen's points.
+ * `full`: elements off the screen too, marked `offscreen`.
  */
-export function screenOf(raw: unknown, fallback: { width: number; height: number } | null, { full = false }: { full?: boolean } = {}): Screen {
+export function screenOf(
+  raw: unknown,
+  fallback: { width: number; height: number } | null,
+  { full = false, screen = null, landscape = "ccw" }: { full?: boolean; screen?: { width: number; height: number } | null; landscape?: Turn["direction"] } = {},
+): Screen {
   const roots = (Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : []) as AxNode[];
   const app = roots.map((root) => text(root.AXLabel)).find(Boolean) ?? null;
   const rootFrame = roots[0]?.frame;
-  const width = num(rootFrame?.width) || fallback?.width || 0;
-  const height = num(rootFrame?.height) || fallback?.height || 0;
-  const turned = portraitSpace(roots, width, height) ? { portraitWidth: height } : null;
+  const width = screen?.width || num(rootFrame?.width) || fallback?.width || 0;
+  const height = screen?.height || num(rootFrame?.height) || fallback?.height || 0;
+  const turned: Turn | null = width > height && !framesFit(roots, width, height) && framesFit(roots, height, width)
+    ? { direction: landscape, screen: { width, height } }
+    : null;
   const elements: ScreenElement[] = [];
   const visit = (node: AxNode): void => {
     const type = text(node.type) ?? text(node.role)?.replace(/^AX/, "") ?? "Other";
     const traits = Array.isArray(node.traits) ? node.traits.filter((trait): trait is string => typeof trait === "string") : [];
-    const frame = turned ? toLandscape(frameOf(node), turned.portraitWidth) : frameOf(node);
+    const frame = turned ? toScreen(frameOf(node), turned) : frameOf(node);
     const label = text(node.AXLabel) ?? text(node.title);
     const id = text(node.AXUniqueId);
     const value = text(node.AXValue);

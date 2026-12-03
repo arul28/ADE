@@ -105,13 +105,13 @@ function readOf(answer: NomacAnswer): CloudPhoneRead {
  * Most specific first.
  */
 const NOMAC_TOOL_WORDS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/`?\bui_look`?(?:\s*[({]\s*|\s+with\s+)`?screenshot(?:_file)?`?(?:\s*[:=]\s*true)?(?:\s*[)}])?`?/gi, "`ade apple screenshot`"],
-  [/`?\bui_look\b`?/g, "`ade apple snapshot`"],
-  [/`?\bui_act\b`?/g, "`ade apple act`"],
-  [/`?\bapp_logs\b`?/g, "`ade apple logs`"],
-  [/`?\bapp_run\b`?/g, "`ade apple launch`"],
-  [/`?\bscreen_record\b`?/g, "`ade apple record start`"],
-  [/`?\btests_run\b`?/g, "`ade apple test`"],
+  [/`?\bui_look`?(?:\s*[({]\s*|\s+with\s+)`?screenshot(?:_file)?`?(?:\s*[:=]\s*true)?(?:\s*[)}])?`?/gi, `\`${BRAND.CLI} apple screenshot\``],
+  [/`?\bui_look\b`?/g, `\`${BRAND.CLI} apple snapshot\``],
+  [/`?\bui_act\b`?/g, `\`${BRAND.CLI} apple act\``],
+  [/`?\bapp_logs\b`?/g, `\`${BRAND.CLI} apple logs\``],
+  [/`?\bapp_run\b`?/g, `\`${BRAND.CLI} apple launch\``],
+  [/`?\bscreen_record\b`?/g, `\`${BRAND.CLI} apple record start\``],
+  [/`?\btests_run\b`?/g, `\`${BRAND.CLI} apple test\``],
   [/\bPass path:/g, "Pass --path <folder>:"],
 ];
 
