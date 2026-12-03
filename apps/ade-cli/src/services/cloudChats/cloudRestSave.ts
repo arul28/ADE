@@ -49,10 +49,12 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type {
   CloudGitChangedFile,
   CloudGitSummaryInput,
+  CloudPrWatchInput,
   CloudSaveForRestReport,
   CloudSessionRowInput,
 } from "../../../../account-directory/src/cloud/contract";
 import {
+  CLOUD_PR_WAKE_MAX_PER_COMPUTER,
   CLOUD_CAPSULE_MAX_BYTES,
   CLOUD_CAPSULE_MAX_PART_BYTES,
   CLOUD_GIT_MAX_CHANGED,
@@ -70,6 +72,7 @@ import { isTrackedAgentCliToolType, type TerminalSessionSummary } from "../../..
 import { readGitOriginUrl } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import { redactSecrets } from "../../../../desktop/src/main/services/shared/utils";
 import type { AdeRuntime } from "../../bootstrap";
+import type { PrWatchRestSnapshot } from "../../../../desktop/src/main/services/prs/prWatchService";
 import {
   CROSS_MACHINE_FORK_MAIN_MAX_UNCOMPRESSED,
   CROSS_MACHINE_FORK_SIDEFILES_MAX_UNCOMPRESSED,
@@ -143,7 +146,16 @@ export type CloudRestSaveDeps = {
   proofFfmpeg?: () => Promise<ProofFfmpeg | null>;
   /** Every lane on the computer for its backup (`cloudLaneBackup.ts`). Left out, no backup is made. */
   backupLanes?: () => Promise<{ complete: boolean; lanes: BackupLane[] }>;
+  /**
+   * After each save's PR wake step: how many PRs this computer waits on,
+   * whether CI is still running on any, and whether the server watches them
+   * while it rests. `serverWatched: false` (no GitHub App sign-in, an older
+   * server, or a failed send) leaves the computer to wake itself for them.
+   */
+  onPrWakesSynced?: (status: CloudPrWakesSyncStatus) => void;
 };
+
+export type CloudPrWakesSyncStatus = { activeCount: number; checksPending: boolean; serverWatched: boolean };
 
 export type CloudRestSave = {
   /** One save. Saves run one after another, never two at once. */
@@ -163,6 +175,8 @@ type RestSaveState = {
   capsules: Record<string, string>;
   /** The event-wake topics the server holds for this computer, sorted; null before the first write. */
   eventWakes?: string[] | null;
+  /** How many PR watches the server holds for this computer, as last sent; null before the first send or after a failed one. */
+  prWakes?: number | null;
   /** Subagent copy id → the mark of what was saved (message count and last message id). */
   subagents?: Record<string, string>;
   /** Parent chat id → the activity mark its subagents were last read at. */
@@ -173,7 +187,7 @@ type RestSaveState = {
   proofScans?: Record<string, string>;
 };
 
-const emptyState = (machineKey: string | null): RestSaveState => ({ v: 1, machineKey, sessions: {}, git: {}, capsules: {}, eventWakes: null });
+const emptyState = (machineKey: string | null): RestSaveState => ({ v: 1, machineKey, sessions: {}, git: {}, capsules: {}, eventWakes: null, prWakes: null });
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -525,6 +539,51 @@ export function eventWakeTopics(runtimes: readonly AdeRuntime[], userId: string 
   return [...topics].sort().slice(0, MAX_EVENT_WAKE_TOPICS);
 }
 
+const timeOf = (at: string | null | undefined): number => {
+  const parsed = at ? Date.parse(at) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+};
+
+/**
+ * The PRs a resting computer hands to the server (`CloudPrWatchInput`): one
+ * per PR however many chats watch it, with CI pending when any watch still
+ * waits on it, the newest `updatedAt`, and the head SHA seen with it (the
+ * other's when that one has none). At most
+ * {@link CLOUD_PR_WAKE_MAX_PER_COMPUTER}: PRs waiting on CI first, then the
+ * most recently changed.
+ */
+export function restPrWakeWatches(snapshots: readonly PrWatchRestSnapshot[]): CloudPrWatchInput[] {
+  const byPr = new Map<string, CloudPrWatchInput>();
+  for (const snapshot of snapshots) {
+    if (!snapshot.repoOwner || !snapshot.repoName || !Number.isInteger(snapshot.githubPrNumber) || snapshot.githubPrNumber <= 0) continue;
+    const key = `${snapshot.repoOwner.toLowerCase()}/${snapshot.repoName.toLowerCase()}#${snapshot.githubPrNumber}`;
+    const next: CloudPrWatchInput = {
+      repoOwner: snapshot.repoOwner,
+      repoName: snapshot.repoName,
+      prNumber: snapshot.githubPrNumber,
+      headSha: snapshot.headSha?.trim() || null,
+      updatedAt: snapshot.updatedAt?.trim() || null,
+      checksPending: snapshot.checksPending,
+    };
+    const seen = byPr.get(key);
+    if (!seen) {
+      byPr.set(key, next);
+      continue;
+    }
+    const [newer, older] = timeOf(next.updatedAt) > timeOf(seen.updatedAt) ? [next, seen] : [seen, next];
+    byPr.set(key, {
+      ...newer,
+      headSha: newer.headSha ?? older.headSha ?? null,
+      checksPending: Boolean(seen.checksPending || next.checksPending),
+    });
+  }
+  return [...byPr.values()]
+    .sort((a, b) => Number(Boolean(b.checksPending)) - Number(Boolean(a.checksPending))
+      || timeOf(b.updatedAt) - timeOf(a.updatedAt)
+      || `${a.repoOwner}/${a.repoName}#${a.prNumber}`.localeCompare(`${b.repoOwner}/${b.repoName}#${b.prNumber}`))
+    .slice(0, CLOUD_PR_WAKE_MAX_PER_COMPUTER);
+}
+
 /** Runs `tasks` at most `limit` at a time; a task started after `deadline` is skipped. */
 async function runLimited(tasks: Array<() => Promise<void>>, limit: number, deadline: number): Promise<number> {
   let next = 0;
@@ -560,6 +619,7 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
           git: parsed.git ?? {},
           capsules: parsed.capsules ?? {},
           eventWakes: Array.isArray(parsed.eventWakes) ? parsed.eventWakes : null,
+          prWakes: typeof parsed.prWakes === "number" ? parsed.prWakes : null,
           subagents: parsed.subagents ?? {},
           subagentScans: parsed.subagentScans ?? {},
           proofs: parsed.proofs ?? {},
@@ -1008,6 +1068,40 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
           state.eventWakes = null;
           logger.warn("cloud.rest_save_event_wakes_failed", { error: errorText(error) });
         }
+      }
+    }
+    // 6. The open PRs this computer waits on (`daex prs watch`, `daex prs ship`): the server
+    // watches them while it rests and wakes it on news. The whole list at every rest, so the
+    // server's baseline (head, last change, CI pending) is what this computer saw last; an
+    // empty list goes once, to clear the server's.
+    if (idle()) {
+      const watches = restPrWakeWatches(runtimes.flatMap((runtime) => {
+        try {
+          return runtime.prWatchService?.listActiveWatchSnapshots?.() ?? [];
+        } catch {
+          return [];
+        }
+      }));
+      let serverWatched = false;
+      if (watches.length > 0 || state.prWakes !== 0) {
+        try {
+          // An older server (null) has no PR wakes: the computer keeps its own timed wake.
+          const answer = await api.setPrWakes(instanceId, watches);
+          state.prWakes = watches.length;
+          serverWatched = watches.length > 0 && answer?.serverWatched === true;
+        } catch (error) {
+          state.prWakes = null;
+          logger.warn("cloud.rest_save_pr_wakes_failed", { watches: watches.length, error: errorText(error) });
+        }
+      }
+      try {
+        deps.onPrWakesSynced?.({
+          activeCount: watches.length,
+          checksPending: watches.some((watch) => watch.checksPending === true),
+          serverWatched,
+        });
+      } catch {
+        // A listener never breaks the save.
       }
     }
     // A terminal gone from the list no longer needs its mark.

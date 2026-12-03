@@ -832,14 +832,35 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
    * brain that advertises `externalWakeNotices`. An older brain ignores the
    * field and files the notice as the child's finished turn, so it gets
    * nothing, as before notices existed; it still gets the real completion.
+   *
+   * A parent on a sleeping DAEX Cloud computer (Linux or Mac) is started for
+   * the report, as work asked of it is (`callOnce`): the report is what the
+   * parent waits on. Any other offline machine, a start the account refuses
+   * (credits, the cap), or one that does not come online in time is
+   * "failed", and the outbox tries again later.
    */
   const deliverWake = async (
     machineKey: string,
     payload: unknown,
   ): Promise<ExternalWakeDeliveryResult> => {
-    const machine = await pool.selectMachine(machineKey);
+    let machine = await pool.selectMachine(machineKey);
+    const wakeFailed = (error: unknown): null => {
+      options.logger?.warn("agent_cross_machine.wake_delivery_start_failed", { machineKey, error: errorMessage(error) });
+      return null;
+    };
+    const woke = machine.online ? null : await wakeIfSleepingCloudMachine(machine).catch(wakeFailed);
+    if (woke) machine = woke;
     if (!machine.online) return "failed";
-    const entry = await pool.acquire(machine);
+    let entry: Awaited<ReturnType<typeof pool.acquire>>;
+    try {
+      entry = woke ? await acquireWokenMachine(machine) : await pool.acquire(machine);
+    } catch (error) {
+      // The account still lists a cloud computer online for a few minutes after it falls asleep.
+      const late = woke ? null : await wakeIfSleepingCloudMachine(machine).catch(wakeFailed);
+      if (!late) throw error;
+      machine = late;
+      entry = await acquireWokenMachine(machine);
+    }
     const notice = isRecord(payload) && isRecord(payload.wake) ? payload.wake.notice : undefined;
     if (notice !== undefined && entry.capabilities?.externalWakeNotices !== true) {
       options.logger?.info("agent_cross_machine.wake_notice_skipped", {

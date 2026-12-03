@@ -497,6 +497,38 @@ export function createChatWebhookRegistry(deps: {
       void check(null);
     },
 
+    /**
+     * When this brain next has a post to make (ms since the epoch), so a
+     * sleeping computer wakes for it: the soonest queued retry it would post,
+     * or the end of a webhook it would report as expired. Null when none. A
+     * time in the past means a post is due now.
+     */
+    nextWakeAt(): number | null {
+      let soonest: number | null = null;
+      const consider = (atMs: number) => {
+        if (Number.isFinite(atMs) && (soonest == null || atMs < soonest)) soonest = atMs;
+      };
+      for (const hook of hooks) {
+        if (removed.has(hook.id)) continue;
+        if (hook.deliveries.length > 0 && checksHook(hook)) {
+          for (const delivery of hook.deliveries) consider(delivery.nextAt);
+        }
+        if (!hook.endReason && !deps.ownedElsewhere(hook.sessionId)) consider(Date.parse(hook.expiresAt));
+      }
+      return soonest;
+    },
+
+    /**
+     * After the machine thawed (a DAEX Cloud computer woke): check every
+     * webhook now, so retries and ends that came due while it slept post at
+     * once instead of at the next 15 s backstop.
+     */
+    rearmAfterFreeze(): void {
+      if (disposed) return;
+      syncBackstop();
+      void check(null);
+    },
+
     dispose(): void {
       disposed = true;
       if (backstop) clearInterval(backstop);

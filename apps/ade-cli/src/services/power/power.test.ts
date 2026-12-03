@@ -36,7 +36,16 @@ import {
   type SuspendGapDetector,
 } from "./suspendGapDetector";
 import { createBrainKeepAwakeService } from "./brainKeepAwakeService";
-import { cloudBusyHolds, cloudKeepAwakePaths, createCloudKeepAwake, decideCloudBusy, holdCloudBusy, type CloudBusyTerminal } from "./cloudKeepAwake";
+import {
+  CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS,
+  cloudBusyHolds,
+  cloudKeepAwakePaths,
+  createCloudKeepAwake,
+  decideCloudBusy,
+  holdCloudBusy,
+  type CloudBusyTerminal,
+  type CloudTimedWake,
+} from "./cloudKeepAwake";
 import { createCloudRemoteWorkHold, type CloudWorkHolder } from "./cloudRemoteWorkHold";
 import { createCloudDiskGrower } from "./cloudDiskGrow";
 import { createCloudSetupUpsizer } from "./cloudSetupUpsize";
@@ -1115,6 +1124,173 @@ describe("cloud keep awake", () => {
   });
 });
 
+describe("cloud timed wakes and holds on a Mac and Linux", () => {
+  // A DAEX Cloud Mac's timed wake starts a new Mac session four minutes early and
+  // has no wake URL; a Linux computer's is its wake URL, two minutes early. A Mac
+  // whose wake was never sent slept through its timers; one that stopped five
+  // minutes before a timer started again at once for it.
+  const minute = 60_000;
+  const MAC = `mac${"a".repeat(32)}`;
+  const LINUX = "thisbox001";
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cloud-mac-wake-"));
+  });
+  afterEach(() => {
+    liftCloudDeleteFreeze(Number.MAX_SAFE_INTEGER - 1);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const writeWakeUrl = (instanceId: string) => {
+    const paths = cloudKeepAwakePaths(home);
+    fs.mkdirSync(paths.dir, { recursive: true });
+    fs.writeFileSync(paths.wakeUrl, JSON.stringify({ instanceId, url: "https://wake-abc.agent37.app" }));
+  };
+
+  it.each([
+    ["a Mac: no URL, and a timer 5.5 minutes away keeps it up", MAC, false, true],
+    ["Linux: its wake URL, and a timer 5.5 minutes away goes to the server", LINUX, true, false],
+  ])("%s", async (_label, instanceId, linux, keptUp) => {
+    if (linux) writeWakeUrl(instanceId);
+    let clock = 1_000_000;
+    const timer = clock + 5.5 * minute;
+    let nextWakeAt: number | null = timer;
+    const sent: CloudTimedWake[] = [];
+    const keepAwake = createCloudKeepAwake({
+      env: { ADE_CLOUD_INSTANCE_ID: instanceId },
+      adeHome: home,
+      intervalMs: minute,
+      now: () => clock,
+      readBusy: async () => ({ busy: false, reasons: [], nextWakeAt }),
+      sendTimedWake: async (wake) => {
+        sent.push(wake);
+      },
+      fetch: async () => ({ status: 502 }),
+    });
+    try {
+      await keepAwake.tick();
+      expect(sent).toEqual([linux ? { instanceId, url: "https://wake-abc.agent37.app", at: timer } : { instanceId, at: timer }]);
+      const state = JSON.parse(fs.readFileSync(cloudKeepAwakePaths(home).state, "utf8")) as { reasons: string[] };
+      expect(state.reasons.includes("schedule")).toBe(keptUp);
+      // The timer fired: cleared once, not every check.
+      nextWakeAt = null;
+      clock += minute;
+      await keepAwake.tick();
+      clock += minute;
+      await keepAwake.tick();
+      expect(sent.slice(1)).toEqual([{ instanceId, clear: true }]);
+    } finally {
+      keepAwake.dispose();
+    }
+  });
+
+  // A Mac's stop ends its session and a chat's live approval card with it; a
+  // Linux sleep keeps the card. An abandoned card must not keep a Mac up all night.
+  it.each([
+    ["a Mac waits 15 minutes for the person's answer, then stops", MAC, CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS],
+    ["Linux sleeps as usual: the card stays in memory", LINUX, 0],
+  ])("%s", async (_label, instanceId, graceMs) => {
+    let clock = 1_000_000;
+    const startedAt = clock;
+    const asked: number[] = [];
+    const keepAwake = createCloudKeepAwake({
+      env: { ADE_CLOUD_INSTANCE_ID: instanceId },
+      adeHome: home,
+      intervalMs: minute,
+      now: () => clock,
+      readBusy: async () => ({ busy: false, reasons: [], waitingOnPerson: true }),
+      requestIdleSleep: async () => {
+        asked.push(clock);
+      },
+    });
+    try {
+      for (let i = 0; i < 30 && asked.length === 0; i += 1) {
+        if (i > 0) clock += minute;
+        await keepAwake.tick();
+      }
+      expect(asked).toHaveLength(1);
+      expect(asked[0]! - startedAt).toBeGreaterThanOrEqual(graceMs + 3 * minute - 5_000);
+      expect(asked[0]! - startedAt).toBeLessThanOrEqual(graceMs + 4 * minute);
+    } finally {
+      keepAwake.dispose();
+    }
+  });
+
+  // PR watches the server can't watch: the computer's own wake goes with the
+  // sleep, the server's lead added, unless a timer it holds comes sooner. A
+  // failed send keeps it up for the next try: asleep with no wake, the watch
+  // never reads its PR again.
+  it("sends the rest wake before it sleeps, keeps a sooner timer, and does not sleep when the send fails", async () => {
+    writeWakeUrl(LINUX);
+    let clock = 1_000_000;
+    let nextWakeAt: number | null = null;
+    let failSend = false;
+    const events: string[] = [];
+    const keepAwake = createCloudKeepAwake({
+      env: { ADE_CLOUD_INSTANCE_ID: LINUX },
+      adeHome: home,
+      intervalMs: minute,
+      now: () => clock,
+      readBusy: async () => ({ busy: false, reasons: [], nextWakeAt }),
+      sendTimedWake: async (wake) => {
+        if (failSend) throw new Error("502");
+        events.push("at" in wake ? `wake +${(wake.at - clock) / minute}m` : "clear");
+      },
+      restWakeAfterMs: async () => 3 * minute,
+      requestIdleSleep: async () => {
+        events.push("sleep");
+      },
+      fetch: async () => ({ status: 502 }),
+    });
+    const tickUntil = async (done: () => boolean) => {
+      for (let i = 0; i < 10 && !done(); i += 1) {
+        await keepAwake.tick();
+        if (!done()) clock += minute;
+      }
+    };
+    try {
+      failSend = true;
+      await tickUntil(() => events.length > 0 || clock > 1_000_000 + 4 * minute);
+      expect(events).toEqual([]);
+      failSend = false;
+      await tickUntil(() => events.includes("sleep"));
+      // The first check that reaches the server clears what it held; the rest
+      // wake is three minutes after the rest, plus the server's two-minute lead.
+      expect(events).toEqual(["clear", "wake +5m", "sleep"]);
+    } finally {
+      keepAwake.dispose();
+    }
+    liftCloudDeleteFreeze(Number.MAX_SAFE_INTEGER - 1);
+    // A timer the server holds that comes sooner stands.
+    events.length = 0;
+    clock = 2_000_000;
+    nextWakeAt = clock + 4 * minute + 60 * minute;
+    const sooner = createCloudKeepAwake({
+      env: { ADE_CLOUD_INSTANCE_ID: LINUX },
+      adeHome: home,
+      intervalMs: minute,
+      now: () => clock,
+      readBusy: async () => ({ busy: false, reasons: [], nextWakeAt }),
+      sendTimedWake: async (wake) => {
+        events.push("at" in wake ? `wake ${wake.at}` : "clear");
+      },
+      restWakeAfterMs: async () => 120 * minute,
+      requestIdleSleep: async () => {
+        events.push("sleep");
+      },
+      fetch: async () => ({ status: 502 }),
+    });
+    try {
+      for (let i = 0; i < 6 && !events.includes("sleep"); i += 1) {
+        if (i > 0) clock += minute;
+        await sooner.tick();
+      }
+      expect(events).toEqual([`wake ${nextWakeAt}`, "sleep"]);
+    } finally {
+      sooner.dispose();
+    }
+  });
+});
+
 describe("cloud idle sleep freeze", () => {
   // From the computer's last save to its sleep, nothing may land that the
   // save does not hold: work before the freeze cancels the sleep, work after
@@ -1709,6 +1885,18 @@ describe("cloud busy terminals", () => {
     expect(decided.reasons).toEqual(reasons);
     expect(decided.busy).toBe(reasons.length > 0);
     expect(decided.waitingOnPerson).toBe(false);
+  });
+
+  // A chat waits on a terminal it watches (`daex terminal watch`): the computer
+  // stays up for it, at a prompt or untouched for an hour, for the watch's own lifetime.
+  it.each<[string, CloudBusyTerminal]>([
+    ["at its prompt", terminal({ atPrompt: true })],
+    ["quiet for an hour", terminal({ foreground: "sleep", foregroundArgs: ["sleep", "9999"], lastOutputAt: now - 61 * 60_000 })],
+  ])("a watched terminal %s keeps the computer up", (_label, busyTerminal) => {
+    expect(decideCloudBusy({ chats: [], terminals: [busyTerminal], watchedTerminals: 1, setupRunning: false, holds: [] }, now).reasons)
+      .toEqual(["terminal_watch"]);
+    expect(decideCloudBusy({ chats: [], terminals: [busyTerminal], watchedTerminals: 0, setupRunning: false, holds: [] }, now).busy)
+      .toBe(false);
   });
 });
 

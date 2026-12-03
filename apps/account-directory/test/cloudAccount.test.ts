@@ -33,7 +33,8 @@ import { rewardReferralIfDue } from "../src/cloud/referrals";
 import { prepareStopBackupReportId, runCloudMinuteCron } from "../src/cloud/cron";
 import { runLinearRenewalCron } from "../src/cloud/linearRenewal";
 import { nextFireAt } from "../src/cloud/automationSchedule";
-import { createComputer, forkComputer, handleCloudRequest } from "../src/cloud/routes";
+import { createComputer, forkComputer, handleCloudRequest, macTimedWake } from "../src/cloud/routes";
+import { runCloudWakes } from "../src/cloudWake";
 import { handleSignupAnalyticsRequest } from "../src/signupAnalytics";
 import { runAccountErasureRepeats } from "../src/accountErasure";
 import { runStripeBackstop } from "../src/cloud/stripeBackstop";
@@ -447,6 +448,7 @@ describe("ADE Cloud account", () => {
     ["another account saving a chat against a computer", OTHER, "PUT", "/cloud/chats/key-a/chat-a/parts/1", { text: "hello", instanceId: INSTANCE, row: {} }],
     ["another account saving a computer's @ menu", OTHER, "PUT", "/cloud/mentions/key-a", { instanceId: INSTANCE, projectKey: "github.com/acme/web", snapshot: { version: 1, savedAt: NOW, rows: [], files: {} } }],
     ["another account setting a computer's event wakes", OTHER, "PUT", `${instancePath}/event-wakes`, { topics: [] }],
+    ["another account setting a computer's pull request wakes", OTHER, "PUT", `${instancePath}/pr-wakes`, { watches: [] }],
   ])("%s is refused as if it weren't there", async (_label, caller, method, url, body) => {
     const data = harness;
     data.env.CLOUD_CHATS = {} as R2Bucket;
@@ -3251,6 +3253,9 @@ describe("ADE Cloud idle cleanup", () => {
     }, false],
     ["a timed wake-up is booked weeks ahead: in use until it fires", {}, () => {
       harness.insert("cloud_wakes", { user_id: OWNER, instance_id: INSTANCE, wake_url: "https://box.agent37.app", wake_at: NOW + 20 * DAY, updated_at: NOW });
+    }, false],
+    ["the server watches a pull request for it: in use until that wakes it", {}, () => {
+      harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - DAY });
     }, false],
   ])("not deleted: %s", async (_label, row, arrange, held) => {
     seedIdle(3 * DAY + HOUR, { ...dueRow, ...row });
@@ -13742,6 +13747,23 @@ describe("a DAEX Cloud Mac's reads", () => {
       if (call.startsWith("GET /mac/sessions?")) return new Response(JSON.stringify({ sessions: [session] }), { status: 200 });
       return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
     });
+  });
+
+  // The brain books its timed wake with no address (a Mac has none): the route takes it while the Mac switch lets
+  // the account reach its Macs, and the cron starts it four minutes ahead; a Linux computer still needs its address.
+  it("a Mac books a timed wake with no address, only while the account reaches its Macs", async () => {
+    const at = NOW + HOUR;
+    const booked = await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at });
+    expect(booked.status).toBe(200);
+    expect(await booked.json()).toEqual({ ok: true, wakeAt: at - 4 * MINUTE });
+    expect(harness.rows("select wake_url, wake_at from cloud_wakes where instance_id = ?", MAC)).toEqual([{ wake_url: "", wake_at: at }]);
+    // Already starting: the cron's start finds nothing to do and settles it.
+    await runCloudWakes(harness.env, { now: at - 4 * MINUTE, wakeMac: macTimedWake(harness.env) });
+    expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'timed_wake'", MAC)).toEqual([{ reason: "awake" }]);
+
+    harness.exec("update cloud_settings set value = 'off' where key = 'mac_computers'");
+    expect((await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at })).status).toBe(409);
+    expect(harness.rows("select 1 from cloud_wakes where instance_id = ?", MAC)).toEqual([]);
   });
 
   // Every app on every device polls the same Mac: a client's read must never cost a provider call per poll,

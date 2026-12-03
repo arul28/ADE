@@ -226,8 +226,9 @@ export async function blockAccount(env: CloudEnv, provider: CloudProvider | null
     ]);
   }
   forgetNotBlocked(userId);
-  // Timed wakes would only knock on stopped computers; they go.
+  // Timed and pull request wakes would only knock on stopped computers; they go.
   await env.DB.prepare("delete from cloud_wakes where user_id = ?").bind(userId).run();
+  await env.DB.prepare("delete from cloud_pr_wakes where user_id = ?").bind(userId).run();
 
   const computers = (await listComputers(env, userId)).filter((computer) => !isPendingId(computer.instance_id));
   let stopped = 0;

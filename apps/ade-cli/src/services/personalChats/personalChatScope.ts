@@ -281,7 +281,7 @@ export class PersonalChatScope {
   }
 
   /** The cloud busy list's read. Same rule as `activitySummary`: never boots the runtime to answer. */
-  async busyFacts(): Promise<Pick<CloudBusyFacts, "chats" | "terminals">> {
+  async busyFacts(): Promise<Pick<CloudBusyFacts, "chats" | "terminals" | "watchedTerminals">> {
     const runtime = await this.runtimePromise?.catch(() => null);
     return runtime ? readRuntimeBusyFacts(runtime) : { chats: [], terminals: [] };
   }

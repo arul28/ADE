@@ -24,6 +24,7 @@ import path from "node:path";
 import { browseProjectDirectories } from "../../desktop/src/main/services/projects/projectBrowserService";
 import { measureProjectCopySize } from "../../desktop/src/main/services/storage/projectCopySize";
 import { forgetCliSessionsToReopen } from "../../desktop/src/main/services/pty/cliReopenAfterRestart";
+import type { PrWatchRestSnapshot } from "../../desktop/src/main/services/prs/prWatchService";
 import {
   getProjectDetail,
   getProjectWorkSummary,
@@ -648,24 +649,41 @@ export async function readMachineRuntimeActivitySummary(args: BootedRuntimeSourc
 /** What the cloud busy list reads, across every project this brain booted and its personal chats. */
 export async function readMachineBusyFacts(args: BootedRuntimeSources & {
   personalChatScope: Partial<Pick<PersonalChatScope, "busyFacts">>;
-}): Promise<Pick<CloudBusyFacts, "chats" | "terminals" | "laneSetups">> {
-  const parts: Array<Pick<CloudBusyFacts, "chats" | "terminals" | "laneSetups">> = [
+}): Promise<Pick<CloudBusyFacts, "chats" | "terminals" | "laneSetups" | "watchedTerminals">> {
+  const parts: Array<Pick<CloudBusyFacts, "chats" | "terminals" | "laneSetups" | "watchedTerminals">> = [
     ...await mapBootedProjectRuntimes(args, (runtime) => readRuntimeBusyFacts(runtime)),
     typeof args.personalChatScope.busyFacts === "function"
       ? await args.personalChatScope.busyFacts()
       : { chats: [], terminals: [] },
   ];
   const laneSetups = parts.reduce((total, part) => total + (part.laneSetups ?? 0), 0);
+  const watchedTerminals = parts.reduce((total, part) => total + (part.watchedTerminals ?? 0), 0);
   return {
     chats: parts.flatMap((part) => part.chats),
     terminals: parts.flatMap((part) => part.terminals),
     ...(laneSetups > 0 ? { laneSetups } : {}),
+    ...(watchedTerminals > 0 ? { watchedTerminals } : {}),
   };
 }
 
-/** A runtime's scheduled chat wake-ups and automation crons, in epoch ms. */
+/** A read that must never throw: one broken source never hides the others' timers. */
+function readTimerOrNull(read: () => number | null | undefined): number | null {
+  try {
+    const at = read();
+    return typeof at === "number" && Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A runtime's timers, in epoch ms: scheduled chat wake-ups, automation
+ * crons, scheduled sends (drafts), chat waits' deadlines and chat notify
+ * webhooks' retries. Each fires on this machine, so each needs it awake.
+ */
 async function scheduledWakeTimesOf(runtime: AdeRuntime): Promise<number[]> {
-  const items = await runtime.agentChatService?.listScheduledWork?.({}).catch(() => []) ?? [];
+  const chat = runtime.agentChatService;
+  const items = await chat?.listScheduledWork?.({}).catch(() => []) ?? [];
   // Automations on a cron fire on this machine too.
   let rules: Array<{ enabled?: boolean; nextRunAt?: string | null }> = [];
   try {
@@ -674,11 +692,14 @@ async function scheduledWakeTimesOf(runtime: AdeRuntime): Promise<number[]> {
     rules = [];
   }
   return [
-    ...items.filter((item) => item.status === "scheduled").map((item) => item.nextRunAt),
-    ...rules.filter((rule) => rule.enabled !== false).map((rule) => rule.nextRunAt),
-  ]
-    .map((at) => (at ? Date.parse(at) : Number.NaN))
-    .filter((at) => Number.isFinite(at));
+    ...[
+      ...items.filter((item) => item.status === "scheduled").map((item) => item.nextRunAt),
+      ...rules.filter((rule) => rule.enabled !== false).map((rule) => rule.nextRunAt),
+    ].map((at) => (at ? Date.parse(at) : Number.NaN)),
+    readTimerOrNull(() => chat?.nextScheduledDraftAt?.()),
+    readTimerOrNull(() => chat?.nextChatWaitExpiryAt?.()),
+    readTimerOrNull(() => chat?.nextChatWebhookWakeAt?.()),
+  ].filter((at): at is number => typeof at === "number" && Number.isFinite(at));
 }
 
 /**
@@ -701,6 +722,22 @@ export async function readMachineNextScheduledWakeAt(args: BootedRuntimeSources 
 }
 
 /**
+ * Every live PR watch (`daex prs watch`, `daex prs ship`) in the projects
+ * this brain has booted, for a resting DAEX Cloud computer to hand to the
+ * account server. Personal chats run no PR watches.
+ */
+export async function readMachineActivePrWatches(args: BootedRuntimeSources): Promise<PrWatchRestSnapshot[]> {
+  const parts = await mapBootedProjectRuntimes(args, (runtime) => {
+    try {
+      return runtime.prWatchService?.listActiveWatchSnapshots?.() ?? [];
+    } catch {
+      return [];
+    }
+  });
+  return parts.flat();
+}
+
+/**
  * After an ADE Cloud computer wakes: every chat's scheduled work and
  * scheduled sends are armed again from the wall clock, in each project this
  * brain has booted and its personal chats. A timer counts the monotonic clock,
@@ -711,11 +748,24 @@ export async function readMachineNextScheduledWakeAt(args: BootedRuntimeSources 
 export async function rearmMachineTimersAfterWake(args: BootedRuntimeSources & {
   personalChatScope: Partial<Pick<PersonalChatScope, "bootedRuntime">>;
 }): Promise<void> {
+  // Each service on its own: one that fails never holds the others back.
   const rearm = async (runtime: AdeRuntime): Promise<void> => {
     try {
+      // Scheduled work, scheduled sends (overdue ones go now), chat waits and notify webhooks.
       await runtime.agentChatService?.rearmScheduledWorkAfterFreeze?.();
     } catch {
       // One project's chats never hold the others back; the next timer re-arms it.
+    }
+    try {
+      runtime.automationService?.rearmSchedulesAfterFreeze?.();
+    } catch {
+      // The automation's own next tick re-arms it.
+    }
+    try {
+      // A PR may have changed while the computer slept: read every watched one now.
+      await runtime.prWatchService?.evaluate?.({ force: true });
+    } catch {
+      // The watch's own poll reads it again.
     }
   };
   // The personal chats' lookup never holds the projects back.

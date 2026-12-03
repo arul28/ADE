@@ -7,7 +7,9 @@ import {
   summarizePrWatchChanges,
   type PrChatWatchSummary,
   type PrMergeQueueRemoval,
+  type PrWatchMode,
   type PrWatchRemark,
+  type PrWatchState,
 } from "../../../shared/prWatch";
 import type { AgentChatMessageSessionArgs } from "../../../shared/types/chat";
 import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
@@ -65,6 +67,34 @@ export type PrWatchServiceDeps = {
   tickMs?: number;
   now?: () => number;
 };
+
+/**
+ * One live PR watch as a resting DAEX Cloud computer hands it to the account
+ * server, which watches the PR while the computer sleeps and wakes it on news.
+ */
+export type PrWatchRestSnapshot = {
+  watchId: string;
+  prId: string;
+  sessionId: string;
+  repoOwner: string;
+  repoName: string;
+  githubPrNumber: number;
+  headSha: string | null;
+  updatedAt: string | null;
+  mode: PrWatchMode;
+  /** CI on the head still has news to give: running, or not yet reported and not yet told so. */
+  checksPending: boolean;
+};
+
+/**
+ * Whether the watch still waits on CI for the head: GitHub says checks are
+ * running, or the watch has seen neither a pass nor a failure and has not yet
+ * told the agent that no CI reported.
+ */
+function prWatchChecksPending(state: PrWatchState, pr: Pick<PrSummary, "checksStatus">): boolean {
+  if (pr.checksStatus === "pending") return true;
+  return !state.passed && state.failedChecks.length === 0 && !state.noChecksTold;
+}
 
 type WatchMemory = {
   lastDetailAtMs: number;
@@ -441,6 +471,39 @@ export function createPrWatchService(deps: PrWatchServiceDeps) {
       evaluateInBackground({ prIds, force: true });
     },
     evaluate,
+    /**
+     * Every live watch this machine runs, for a DAEX Cloud computer to hand
+     * over before it rests. Skips the watches a pass would stop or leave
+     * alone (a gone or archived chat, a chat moved to another machine, a
+     * missing PR) and PRs already merged or closed.
+     */
+    listActiveWatchSnapshots(): PrWatchRestSnapshot[] {
+      if (disposed) return [];
+      const records = store.list({ activeOnly: true });
+      if (records.length === 0) return [];
+      const prs = new Map(prService.listAll().map((pr) => [pr.id, pr] as const));
+      const snapshots: PrWatchRestSnapshot[] = [];
+      for (const record of records) {
+        const chat = chatStateFor(record.sessionId);
+        if (!chat || chat.archived) continue;
+        if (deps.isChatMovedAway?.(record.sessionId)) continue;
+        const pr = prs.get(record.prId);
+        if (!pr || pr.state === "merged" || pr.state === "closed") continue;
+        snapshots.push({
+          watchId: record.id,
+          prId: pr.id,
+          sessionId: record.sessionId,
+          repoOwner: pr.repoOwner,
+          repoName: pr.repoName,
+          githubPrNumber: pr.githubPrNumber,
+          headSha: pr.headSha ?? record.state.headSha ?? null,
+          updatedAt: pr.updatedAt || null,
+          mode: record.mode,
+          checksPending: prWatchChecksPending(record.state, pr),
+        });
+      }
+      return snapshots;
+    },
     dispose(): void {
       disposed = true;
       if (timer) clearInterval(timer);

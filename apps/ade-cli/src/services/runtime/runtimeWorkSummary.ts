@@ -38,7 +38,7 @@ export function summarizeRuntimeActivity(runtime: AdeRuntime): RuntimeActivityCo
 }
 
 /** What the cloud busy list reads from this runtime (`decideCloudBusy`). */
-export function readRuntimeBusyFacts(runtime: AdeRuntime): Pick<CloudBusyFacts, "chats" | "terminals" | "laneSetups"> {
+export function readRuntimeBusyFacts(runtime: AdeRuntime): Pick<CloudBusyFacts, "chats" | "terminals" | "laneSetups" | "watchedTerminals"> {
   let laneSetups = 0;
   try {
     // A launch's fetch, checkout and setup run outside any turn or terminal.
@@ -48,10 +48,19 @@ export function readRuntimeBusyFacts(runtime: AdeRuntime): Pick<CloudBusyFacts, 
     laneSetups = 1;
     runtime.logger?.warn("cloud.lane_setups_read_failed", { error: error instanceof Error ? error.message : String(error) });
   }
+  let watchedTerminals = 0;
+  try {
+    // A chat waiting on a terminal's output (`daex terminal watch`), however quiet it is.
+    watchedTerminals = runtime.terminalWatchService?.listActiveWatchedTerminalIds?.().length ?? 0;
+  } catch (error) {
+    // The watches are in memory; a failed read leaves the terminals' own facts to decide.
+    runtime.logger?.warn("cloud.terminal_watches_read_failed", { error: error instanceof Error ? error.message : String(error) });
+  }
   return {
     chats: runtime.agentChatService?.listBusyFacts?.() ?? [],
     terminals: runtime.ptyService.listBusyFacts?.() ?? [],
     ...(laneSetups > 0 ? { laneSetups } : {}),
+    ...(watchedTerminals > 0 ? { watchedTerminals } : {}),
   };
 }
 

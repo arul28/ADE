@@ -1,5 +1,6 @@
 import { runCloudWakes } from "./cloudWake";
-import { createComputerSettled, forkComputerSettled, handleCloudRequest, isCloudRequest } from "./cloud/routes";
+import { createComputerSettled, forkComputerSettled, handleCloudRequest, isCloudRequest, macTimedWake, prWakeComputer } from "./cloud/routes";
+import { runCloudPrWakes } from "./cloud/prWakes";
 import { noteAutomationLaunchProgress, runCloudAutomations } from "./cloud/automations";
 import { handleInviteLookup, isInviteLookupRequest } from "./cloud/referrals";
 import { runCloudMinuteCron } from "./cloud/cron";
@@ -244,8 +245,13 @@ export default Sentry.withSentry(sentryOptions, {
         // Lane shares: clock-derived states written, rows closed 90 days ago
         // deleted, invite budget rows past a week. Bounded per tick.
         settle("lane_shares", () => cleanupLaneShares(env)),
-        // the provider timed wakes: requests each due machine's wake URL.
-        settle("cloud_wakes", () => runCloudWakes(env)),
+        // Timed wakes: requests each due Linux machine's wake URL, and starts
+        // each due Mac through the provider (`macTimedWake`).
+        settle("cloud_wakes", () => runCloudWakes(env, { wakeMac: macTimedWake(env) })),
+        // Pull request wakes (`cloud/prWakes.ts`): reads resting computers'
+        // pull requests at GitHub with ETags, and wakes a computer only when
+        // one changed. One indexed read when none is due.
+        settle("cloud_pr_wakes", () => runCloudPrWakes(env, prWakeComputer(env))),
         // ADE Cloud: reads the provider list once, meters hours, stops computers
         // at 0 hours, and runs the daily and ten-minute checks. No computers, no
         // provider calls. First, each on its own, the two sweeps that re-rate

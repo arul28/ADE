@@ -7,7 +7,8 @@ import { CLOUD_CAPSULE_MAX_BYTES, CLOUD_CAPSULE_MAX_PART_BYTES } from "../../../
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
 import type { AdeRuntime } from "../../bootstrap";
 import type { CloudChatUploadPendingResult } from "./cloudChatUploader";
-import { createCloudRestSave, splitCapsule } from "./cloudRestSave";
+import { createCloudRestSave, splitCapsule, type CloudPrWakesSyncStatus } from "./cloudRestSave";
+import type { PrWatchRestSnapshot } from "../../../../desktop/src/main/services/prs/prWatchService";
 
 describe("splitCapsule", () => {
   const bytes = (length: number) => Uint8Array.from({ length }, (_, index) => index % 251);
@@ -316,5 +317,83 @@ describe("createCloudRestSave @ menu", () => {
     await createCloudRestSave({ ...options, adeHome: fs.mkdtempSync(path.join(os.tmpdir(), "ade-rest-save-")) })
       .save({ budgetMs: 60_000, reason: "idle", stillIdle: () => true });
     expect(saved.map((body) => (body as { partial?: boolean }).partial ?? false)).toEqual([false, false, false, true]);
+  });
+});
+
+describe("createCloudRestSave PR wakes", () => {
+  // The server watches a resting computer's PRs and wakes it on news; it
+  // compares against what the computer last sent, so each rest sends the
+  // whole list. One left on the server after its watch ended wakes a paid
+  // computer for nothing; one the server can't watch needs the computer's own wake.
+  it("sends every rest's watches (one per PR, CI pending when any watch waits on it), clears once when none are left, and says whether the server watches them", async () => {
+    const snapshot = (patch: Partial<PrWatchRestSnapshot>): PrWatchRestSnapshot => ({
+      watchId: "w", prId: "pr", sessionId: "chat", repoOwner: "acme", repoName: "widgets", githubPrNumber: 7,
+      headSha: null, updatedAt: null, mode: "watch", checksPending: false, ...patch,
+    });
+    let watches: PrWatchRestSnapshot[] = [
+      snapshot({ watchId: "w1", headSha: "old", updatedAt: "2026-12-01T10:00:00.000Z", checksPending: true }),
+      snapshot({ watchId: "w2", repoOwner: "ACME", headSha: null, updatedAt: "2026-12-01T11:00:00.000Z" }),
+      snapshot({ watchId: "w3", githubPrNumber: 8, headSha: "abc", updatedAt: "2026-12-01T09:00:00.000Z" }),
+    ];
+    const runtime = {
+      projectId: "project-1",
+      projectRoot: fs.mkdtempSync(path.join(os.tmpdir(), "ade-rest-prs-")),
+      sessionService: { list: () => [] },
+      laneService: { list: async () => [] },
+      prWatchService: { listActiveWatchSnapshots: () => watches },
+    } as unknown as AdeRuntime;
+    let answer: { watches: number; serverWatched: boolean } | null | "throws" = { watches: 2, serverWatched: true };
+    const sent: unknown[] = [];
+    const api = {
+      putGitSummary: async () => ({ kept: false }),
+      putEventWakes: async () => null,
+      setPrWakes: vi.fn(async (_instance: string, list: unknown[]) => {
+        if (answer === "throws") throw new Error("502");
+        sent.push(list);
+        return answer;
+      }),
+    } as unknown as CloudApiClient;
+    const statuses: CloudPrWakesSyncStatus[] = [];
+    const saver = createCloudRestSave({
+      adeHome: fs.mkdtempSync(path.join(os.tmpdir(), "ade-rest-save-")),
+      instanceId: "instance-1",
+      logger: { info: () => {}, warn: () => {} },
+      api: async () => api,
+      machineKey: () => "machine-1",
+      openRuntimes: async () => [{ projectId: "project-1", runtime }],
+      flushChats: async () => ({}) as CloudChatUploadPendingResult,
+      accountUserId: () => null,
+      onPrWakesSynced: (status) => statuses.push(status),
+    });
+    const save = () => saver.save({ budgetMs: 60_000, reason: "idle", stillIdle: () => true });
+
+    await save();
+    await save();
+    const list = [
+      // Two chats watch #7: one row, CI pending, the newer change's time, the older one's head (the newer has none).
+      { repoOwner: "ACME", repoName: "widgets", prNumber: 7, headSha: "old", updatedAt: "2026-12-01T11:00:00.000Z", checksPending: true },
+      { repoOwner: "acme", repoName: "widgets", prNumber: 8, headSha: "abc", updatedAt: "2026-12-01T09:00:00.000Z", checksPending: false },
+    ];
+    // Unchanged, it still goes at every rest: the server's baseline is the last rest's.
+    expect(sent).toEqual([list, list]);
+    expect(statuses.at(-1)).toEqual({ activeCount: 2, checksPending: true, serverWatched: true });
+
+    // No GitHub App sign-in (or an older server, or a failed send): the computer wakes itself.
+    answer = { watches: 2, serverWatched: false };
+    await save();
+    answer = null;
+    await save();
+    answer = "throws";
+    await save();
+    expect(statuses.slice(-3).map((status) => status.serverWatched)).toEqual([false, false, false]);
+
+    // The watches ended: the server's rows are cleared once, then left alone.
+    answer = { watches: 0, serverWatched: true };
+    watches = [];
+    await save();
+    await save();
+    expect(sent.slice(-1)).toEqual([[]]);
+    expect(api.setPrWakes).toHaveBeenCalledTimes(6);
+    expect(statuses.at(-1)).toEqual({ activeCount: 0, checksPending: false, serverWatched: false });
   });
 });

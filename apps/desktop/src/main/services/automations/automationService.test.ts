@@ -994,7 +994,7 @@ describe("automationService integration", () => {
     }
   });
 
-  it("uses the current rule config when a schedule callback fires after a config reload", async () => {
+  it("uses the current rule config when a schedule callback fires after a config reload or a freeze", async () => {
     const { db } = createInMemoryAdeDb();
     const callbacks: Array<(scheduledAt?: Date | string) => void> = [];
     const stops: Array<ReturnType<typeof vi.fn>> = [];
@@ -1104,6 +1104,16 @@ describe("automationService integration", () => {
       callbacks[1]!(new Date("2026-07-30T13:01:00.000Z"));
       await vi.waitFor(() => {
         expect(agentChatService.createSession).toHaveBeenCalledTimes(2);
+      });
+
+      // After a freeze the cron task is scheduled again from the wall clock,
+      // and the new task still runs the rule.
+      service.rearmSchedulesAfterFreeze();
+      expect(stops[1]).toHaveBeenCalledTimes(1);
+      expect(callbacks).toHaveLength(3);
+      callbacks[2]!(new Date("2026-07-31T14:00:00.000Z"));
+      await vi.waitFor(() => {
+        expect(agentChatService.createSession).toHaveBeenCalledTimes(3);
       });
     } finally {
       service.dispose();

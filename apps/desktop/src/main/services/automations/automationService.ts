@@ -6740,6 +6740,29 @@ export function createAutomationService({
       emit({ type: "runs-updated" });
     },
 
+    /**
+     * After the machine thawed (a DAEX Cloud computer woke): every cron task
+     * is stopped and scheduled again, so its next slot is read from the wall
+     * clock and not from a timer that was frozen with the machine.
+     */
+    rearmSchedulesAfterFreeze(): void {
+      for (const task of scheduleTasks.values()) {
+        try {
+          task.stop();
+        } catch {
+          // ignore
+        }
+      }
+      scheduleTasks.clear();
+      try {
+        syncFromConfig();
+      } catch (error) {
+        logger.warn("automations.schedule.rearm_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+
     dispose() {
       if (scheduledCleanupTimer) {
         clearInterval(scheduledCleanupTimer);

@@ -172,6 +172,48 @@ describe("draftScheduler", () => {
     scheduler.stop();
   });
 
+  // A frozen VM's timer fires late; on wake a send that came due while it
+  // slept goes out at once, not one retry delay later.
+  it("sends what came due during a freeze as soon as the machine wakes", async () => {
+    const outcomes: string[] = [];
+    const timers = fakeTimers();
+    let nowMs = 1_000_000;
+    let due: DraftEntry[] = [];
+    const scheduler = createDraftScheduler({
+      dueNow: () => due,
+      nextFireAt: () => 1_030_000,
+      deliver: async () => ({ status: "sent", firedAt: "x" }),
+      onOutcome: (entry) => { outcomes.push(entry.id); due = []; },
+      timers: timers.api,
+      now: () => nowMs,
+      retryDelayMs: 60_000,
+      logger,
+    });
+
+    scheduler.start();
+    await vi.waitFor(() => expect(timers.delayMs).toBe(30_000));
+    // The machine slept past the fire time; its armed timer has not run.
+    nowMs = 2_000_000;
+    due = [draft("a")];
+    expect(scheduler.nextFireAt()).toBe(1_030_000);
+    scheduler.rearmAfterFreeze();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a"]));
+    scheduler.stop();
+    expect(scheduler.nextFireAt()).toBeNull();
+  });
+
+  it("reports no next fire time when the read fails", () => {
+    const scheduler = createDraftScheduler({
+      dueNow: () => [],
+      nextFireAt: () => { throw new Error("database gone"); },
+      deliver: async () => ({ status: "sent", firedAt: "x" }),
+      onOutcome: () => {},
+      timers: fakeTimers().api,
+      logger,
+    });
+    expect(scheduler.nextFireAt()).toBeNull();
+  });
+
   it("keeps going when one row blows up", async () => {
     const outcomes: string[] = [];
     const timers = fakeTimers();

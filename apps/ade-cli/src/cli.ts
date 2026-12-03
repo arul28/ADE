@@ -31458,6 +31458,7 @@ async function runServe(
       readMachineRuntimeActivitySummary,
       readMachineBusyFacts,
       readMachineNextScheduledWakeAt,
+      readMachineActivePrWatches,
       readMachineUpdateImpact,
       rearmMachineTimersAfterWake,
     },
@@ -32483,6 +32484,14 @@ async function runServe(
     : null;
   // Loaded already once the relay runs; read by the idle sleep's freeze, long after this start.
   const syncTunnelModule = cloudKeepAwakeModule && readCloudBusy ? await import("./services/sync/syncTunnelClientService") : null;
+  // What the last rest save's PR wake step said (`cloudRestSave.ts`); null before it, or while a save runs.
+  let cloudPrWakesStatus: import("./services/cloudChats/cloudRestSave").CloudPrWakesSyncStatus | null = null;
+  const readyProjectScopes: Pick<InstanceType<typeof ProjectScopeRegistry>, "getIfBooted"> = {
+    getIfBooted: (projectId) => {
+      const scope = scopeRegistry.getIfReady(projectId);
+      return scope ? Promise.resolve(scope) : null;
+    },
+  };
   const cloudKeepAwake = cloudKeepAwakeModule && readCloudBusy
     ? cloudKeepAwakeModule.createCloudKeepAwake({
         adeHome: layout.adeDir,
@@ -32508,7 +32517,17 @@ async function runServe(
         diskGrowDueNow: () => (isAdeCloudMac() ? false : cloudDiskGrower?.growDueNow() ?? false),
         reportUse: async (lastWorkAt, stillIdle) => await cloudDiskUsageReporter?.report(lastWorkAt, stillIdle),
         // Copies and Git summaries before the sleep: the lane reads the same with no computer awake.
-        saveForRest: async (stillIdle: () => boolean): Promise<string | null> => (cloudRest ? await cloudRest.saveAtIdle(stillIdle) : null),
+        saveForRest: async (stillIdle: () => boolean): Promise<string | null> => {
+          cloudPrWakesStatus = null;
+          return cloudRest ? await cloudRest.saveAtIdle(stillIdle) : null;
+        },
+        // PR watches the server can't watch (no GitHub App sign-in, an older server, a failed
+        // send): the computer wakes itself to read them, a few minutes after it rests.
+        restWakeAfterMs: async () => cloudKeepAwakeModule.prWatchRestWakeAfterMs({
+          watches: await readMachineActivePrWatches({ projectRegistry, scopeRegistry: readyProjectScopes }),
+          serverWatched: cloudPrWakesStatus?.serverWatched === true,
+          onMac: isAdeCloudMac(),
+        }),
         // The relay link closes for the idle sleep's freeze, and opens again when it lifts (`syncTunnelClientService.ts`).
         // The machine-wide link, whichever runtime made it (keyed by its config path, as at shutdown).
         relayLink: {
@@ -32523,12 +32542,7 @@ async function runServe(
           // Ready projects only: one still opening arms its timers from the wall clock when it starts.
           void rearmMachineTimersAfterWake({
             projectRegistry,
-            scopeRegistry: {
-              getIfBooted: (projectId) => {
-                const scope = scopeRegistry.getIfReady(projectId);
-                return scope ? Promise.resolve(scope) : null;
-              },
-            },
+            scopeRegistry: readyProjectScopes,
             personalChatScope,
           });
         },
@@ -32553,7 +32567,10 @@ async function runServe(
           const response = await fetch(`${base.replace(/\/+$/, "")}/cloud/wake`, {
             method: "clear" in wake ? "DELETE" : "PUT",
             headers: { ...cloudClientHeaders(), "content-type": "application/json", authorization: `Bearer ${token}` },
-            body: JSON.stringify("clear" in wake ? { instanceId: wake.instanceId } : wake),
+            // A DAEX Cloud Mac sends no `url` (the server refuses one from a Mac).
+            body: JSON.stringify("clear" in wake
+              ? { instanceId: wake.instanceId }
+              : { instanceId: wake.instanceId, at: wake.at, ...(wake.url ? { url: wake.url } : {}) }),
             signal: AbortSignal.timeout(15_000),
           });
           if (!response.ok) throw new Error(`the account server answered ${response.status}`);
@@ -34438,6 +34455,9 @@ async function runServe(
       accountUserId: () => brainAccountAuthService.getStatus().userId ?? null,
       uploadSubagentCopy: uploadSubagentCloudCopy,
       savedChats: savedCloudChats,
+      onPrWakesSynced: (status) => {
+        cloudPrWakesStatus = status;
+      },
       backupLanes: laneBackup.createBackupLaneLister({
         cachePath: path.join(layout.adeDir, "cloud", "backup-lanes.json"),
         projects: () => projectRegistry.list().map((record) => ({

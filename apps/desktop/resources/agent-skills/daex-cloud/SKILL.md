@@ -206,10 +206,11 @@ the disk grew. Never ask the person to grow it instead.
 On a lane's cloud computer with a full disk, `daex actions run cloud.clear_caches`
 deletes package and build caches there (never a repository or dependencies). It
 asks the person with a card first; with nobody watching the answer is no. A computer sleeps 3 minutes after its last
-activity and wakes on use, so you rarely need `sleep` or `wake`. The one
-exception: `daex chat send` or `daex chat message` to a chat on a sleeping cloud
-computer does not wake it. The "not found" answer names the computer and the
-`daex cloud wake <id>` to run; run it (a wake uses credits, except on a Small), then send again.
+activity and wakes on use, so you rarely need `sleep` or `wake`. `daex chat send`
+or `daex chat message` to a chat on a sleeping cloud computer wakes it and sends
+(a wake uses credits, except on a Small); a read (`daex chat read`) does not, and
+names the `daex cloud wake <id>` to run. A subagent's report to its parent on a
+sleeping cloud computer wakes it too.
 `daex cloud work-state` lists the lanes with work not pushed yet. Freeing a computer (keeping its lane) is refused while the agent works: stop it or wait.
 With nobody there you cannot change a size: ask with `daex cloud resize --request`, as in Never.
 `daex cloud invite --text` shows the person's invite link, friends joined and credits earned. Only the person enters a friend's invite, in Settings › Account.

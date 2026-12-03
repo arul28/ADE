@@ -4,8 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The network is the boundary: DNS answers a public address, and each POST is
-// recorded and answered 200.
+// recorded and answered 200 (or the next status queued in `answers`).
 const posts: Array<{ url: string; authorization: string | undefined; body: Record<string, unknown> }> = [];
+const answers: number[] = [];
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]) }));
 vi.mock("node:https", () => {
   const request = (url: URL, options: { headers: Record<string, string> }, onResponse: (response: { statusCode: number; resume: () => void; destroy: () => void }) => void) => ({
@@ -13,7 +14,7 @@ vi.mock("node:https", () => {
     destroy: () => undefined,
     end: (body: string) => {
       posts.push({ url: url.toString(), authorization: options.headers.authorization, body: JSON.parse(body) });
-      onResponse({ statusCode: 200, resume: () => undefined, destroy: () => undefined });
+      onResponse({ statusCode: answers.shift() ?? 200, resume: () => undefined, destroy: () => undefined });
     },
   });
   return { default: { request } };
@@ -43,6 +44,7 @@ describe("chat webhooks", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     posts.length = 0;
+    answers.length = 0;
     secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-chat-webhooks-"));
   });
 
@@ -82,6 +84,34 @@ describe("chat webhooks", () => {
     registry.signal("chat-1", { type: "done", status: "failed" });
     await vi.advanceTimersByTimeAsync(300);
     expect(posts.map((post) => post.body.event)).toEqual(["chat.idle", "chat.failed"]);
+    registry.dispose();
+  });
+
+  it("names a failed post's retry as its next wake, and posts it at once after a freeze", async () => {
+    const { registry, summaries } = brain(secretsDir, { runs: true });
+    summaries.set("chat-1", { status: "idle" });
+    const armedAt = Date.now();
+    await registry.arm({ sessionId: "chat-1", url: "https://hooks.example.com/ade" });
+    await vi.advanceTimersByTimeAsync(300);
+    // Nothing queued: the next post is the webhook's own end.
+    expect(registry.nextWakeAt()).toBe(armedAt + 7 * 24 * 60 * 60_000);
+
+    answers.push(503);
+    registry.signal("chat-1", { type: "status", turnStatus: "started" });
+    await vi.advanceTimersByTimeAsync(300);
+    registry.signal("chat-1", { type: "done" });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(posts).toHaveLength(1);
+    const retryAt = registry.nextWakeAt();
+    expect(retryAt).toBeGreaterThan(Date.now());
+    expect(retryAt).toBeLessThan(Date.now() + 10_000);
+
+    // The computer slept past the retry; no timer of this brain has run.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    registry.rearmAfterFreeze();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(posts.map((post) => post.body.event)).toEqual(["chat.idle", "chat.idle"]);
+    expect(registry.nextWakeAt()).toBe(armedAt + 7 * 24 * 60 * 60_000);
     registry.dispose();
   });
 

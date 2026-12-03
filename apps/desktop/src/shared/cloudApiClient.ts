@@ -110,6 +110,7 @@ import {
   CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER,
   CLOUD_LAUNCH_ZEN_QUERY,
   cloudInstanceEventWakesPath,
+  cloudInstancePrWakesPath,
   type CloudAccountSecretKind,
   type CloudAccountSecrets,
   type CloudAccountSignInsWithCarried,
@@ -118,6 +119,9 @@ import {
   type CloudCtoCopySummary,
   type CloudEventWakesRequest,
   type CloudEventWakesResult,
+  type CloudPrWakesRequest,
+  type CloudPrWakesResult,
+  type CloudPrWatchInput,
   type CloudJiraIssueRequest,
   type CloudJiraIssueResult,
   type CloudJiraSearchRequest,
@@ -818,6 +822,17 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     putEventWakes: (instanceId: string, topics: string[]) =>
       orNullOn404(() => request<CloudEventWakesResult>("PUT", cloudInstanceEventWakesPath(instanceId), {
         body: { topics } satisfies CloudEventWakesRequest,
+        headers: { [CLOUD_INSTANCE_HEADER]: instanceId },
+      })),
+    /**
+     * From the computer, at rest: the open pull requests the server watches
+     * for it (the whole list; `[]` removes it). `serverWatched: false` means
+     * the account has no usable GitHub App sign-in, so the computer keeps its
+     * own timed wake for them. Null: no such computer (or an older server).
+     */
+    setPrWakes: (instanceId: string, watches: CloudPrWatchInput[]) =>
+      orNullOn404(() => request<CloudPrWakesResult>("PUT", cloudInstancePrWakesPath(instanceId), {
+        body: { watches } satisfies CloudPrWakesRequest,
         headers: { [CLOUD_INSTANCE_HEADER]: instanceId },
       })),
   };

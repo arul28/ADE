@@ -420,6 +420,44 @@ describe("agent machine bridge", () => {
     expect(delivered()).toHaveLength(1);
   });
 
+  // A subagent's report is what its parent waits on: a parent on a sleeping
+  // cloud computer is started for it, as a send would be. An offline laptop is
+  // not a computer to start, and a start the account refuses is no crash: both
+  // are "failed", and the outbox tries again later.
+  it.each<[string, string, string, "starts" | "not_cloud" | "refused", string]>([
+    ["a sleeping Linux parent is started, and gets the report", "machine-cloud", "linux", "starts", "delivered"],
+    ["a sleeping Mac parent is started (minutes), and gets the report", "machine-cloud-mac", "mac", "starts", "delivered"],
+    ["an offline machine that is no cloud computer is left alone", "machine-cloud", "linux", "not_cloud", "failed"],
+    ["a start the account refuses (credits, the cap) fails the try", "machine-cloud-mac", "mac", "refused", "failed"],
+  ])("a report to a parent on an offline machine: %s", async (_label, machineKey, kind, wake, expected) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    try {
+      const { createAgentMachineBridge } = await import("./agentMachineBridge");
+      target.cloud.upAfterMs[machineKey] = kind === "mac" ? 3 * 60_000 : 30_000;
+      delete target.cloud.wokeAt[machineKey];
+      const wakeForUse = vi.fn(async () => {
+        if (wake === "refused") throw new Error("Out of credits.");
+        if (wake === "not_cloud") return false;
+        target.cloud.wokeAt[machineKey] = Date.now();
+        return true;
+      });
+      const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [], wakeForUse });
+      target.received.length = 0;
+      let outcome: string | null = null;
+      void bridge.deliverWake(machineKey, { parentChatSessionId: "chat-a", wakeToken: "wake-token-1", wake: { childSessionId: "child-1" } })
+        .then((result) => { outcome = result; }, (error: Error) => { outcome = `threw ${error.message}`; });
+      for (let step = 0; step < 10 * 60 && !outcome; step += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(outcome).toBe(expected);
+      expect(wakeForUse).toHaveBeenCalledTimes(1);
+      expect(target.received.filter((entry) => entry.method === "machines.deliverWake")).toHaveLength(expected === "delivered" ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // A machine with two checkouts of the repository (`~/ADE` and a sandbox
   // clone): a chat's calls land in the one holding its work copy there, and
   // stay there, so the pick never moves with "last opened" and splits the

@@ -31,6 +31,18 @@ export type DraftScheduler = {
   refresh(): void;
   /** Run the due sends now; resolves once they have all been attempted. */
   runDueNow(): Promise<void>;
+  /**
+   * After the machine thawed (a DAEX Cloud computer woke): send what came due
+   * while it slept now, then re-arm from the wall clock. `refresh` alone
+   * waits a retry delay for a fire time already in the past.
+   */
+  rearmAfterFreeze(): void;
+  /**
+   * The soonest pending fire time this machine has to wake for (ms since the
+   * epoch, possibly in the past for a send still due), or null when there is
+   * none, the scheduler is stopped, or the read failed.
+   */
+  nextFireAt(): number | null;
 };
 
 const DEFAULT_RETRY_DELAY_MS = 60_000;
@@ -153,6 +165,22 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
     },
     runDueNow: async () => {
       await tick();
+    },
+    rearmAfterFreeze: () => {
+      if (stopped) return;
+      // A tick already running re-arms from its own finally.
+      void tick();
+    },
+    nextFireAt: () => {
+      if (stopped) return null;
+      try {
+        return options.nextFireAt(now());
+      } catch (error) {
+        options.logger.warn("draft.scheduler_next_fire_read_failed", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      }
     },
   };
 }

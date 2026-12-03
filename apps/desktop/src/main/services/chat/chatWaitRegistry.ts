@@ -617,6 +617,39 @@ export function createChatWaitRegistry(deps: ChatWaitRegistryDeps) {
       return { cancelled: true };
     },
 
+    /**
+     * The soonest deadline (ms since the epoch) among the waiters this brain
+     * fires, so a sleeping computer wakes for a wait's timeout; null when it
+     * fires none. A time in the past means a wait is due now.
+     */
+    nextExpiryAt(): number | null {
+      let soonest: number | null = null;
+      for (const waiter of waiters) {
+        const deliverTo = waiter.action.kind === "send" ? waiter.action.sessionId : waiter.callerSessionId;
+        if (deliverTo && deps.getMovedAwayTarget?.(deliverTo)) continue;
+        if (deliverTo && deps.ownedByAnotherBrain(deliverTo)) continue;
+        const expiresAtMs = Date.parse(waiter.expiresAt);
+        if (!Number.isFinite(expiresAtMs)) continue;
+        if (soonest == null || expiresAtMs < soonest) soonest = expiresAtMs;
+      }
+      return soonest;
+    },
+
+    /**
+     * After the machine thawed (a DAEX Cloud computer woke): check every
+     * waiter now, and let each long-poll re-read, rather than wait up to the
+     * 15 s backstop for timers that were frozen.
+     */
+    rearmAfterFreeze(): void {
+      if (disposed) return;
+      for (const waiting of listeners.values()) {
+        for (const listener of [...waiting]) listener();
+      }
+      if (waiters.length === 0) return;
+      syncBackstop();
+      scheduleCheck();
+    },
+
     /** Waiters armed before a restart resume watching once the service is ready. */
     start(): void {
       if (waiters.length === 0) return;

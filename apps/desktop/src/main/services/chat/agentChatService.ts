@@ -81302,11 +81302,17 @@ export function createAgentChatService(args: {
     await scheduledWorkScheduler?.refreshGlobalPause();
   };
 
-  /** After the machine thawed (an ADE Cloud computer woke): timers armed again from the wall clock. */
+  /**
+   * After the machine thawed (a DAEX Cloud computer woke): timers armed again
+   * from the wall clock, and what came due while it slept (a scheduled send,
+   * a wait's timeout, a webhook retry) runs now.
+   */
   const rearmScheduledWorkAfterFreeze = async (): Promise<void> => {
     await scheduledWorkReady;
     scheduledWorkScheduler?.rearmAfterFreeze();
-    draftScheduler.refresh();
+    draftScheduler.rearmAfterFreeze();
+    chatWaitRegistry.rearmAfterFreeze();
+    chatWebhookRegistry.rearmAfterFreeze();
   };
 
   /**
@@ -94019,6 +94025,12 @@ ${schedule.prompt}`
     },
     refreshScheduledWork,
     rearmScheduledWorkAfterFreeze,
+    /** This machine's soonest scheduled send (ms since the epoch), so a sleeping computer wakes for it. */
+    nextScheduledDraftAt: (): number | null => draftScheduler.nextFireAt(),
+    /** The soonest deadline of a chat wait this brain fires (ms since the epoch). */
+    nextChatWaitExpiryAt: (): number | null => chatWaitRegistry.nextExpiryAt(),
+    /** When this brain next posts a chat webhook: a queued retry or an end (ms since the epoch). */
+    nextChatWebhookWakeAt: (): number | null => chatWebhookRegistry.nextWakeAt(),
     readTranscript,
     getCodexGoal,
     setCodexGoal,
