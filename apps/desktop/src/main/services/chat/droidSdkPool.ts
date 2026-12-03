@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Logger } from "../logging/logger";
+import { providerMakesImages } from "../ai/providerMachineSettings";
 import { terminateChildProcessTree } from "../shared/utils";
 import type {
   DroidSdkAskUserRequest,
@@ -397,6 +398,7 @@ async function createDroidSdkConnection(args: Parameters<typeof acquireDroidSdkC
     ...(args.allowedMcpServerNames
       ? { allowedMcpServerNames: [...args.allowedMcpServerNames] }
       : {}),
+    ...(providerMakesImages("droid") ? {} : { disabledToolIds: ["GenerateImage"] }),
     ...(args.systemPromptAppend?.trim() ? { systemPromptAppend: args.systemPromptAppend } : {}),
   };
   let ready: DroidSdkReady;

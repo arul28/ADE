@@ -321,6 +321,8 @@ export type AdeCloudTileAction =
   | { kind: "recheck" }
   /** Sign in on this computer (carried providers). */
   | { kind: "sign-in-here" }
+  /** Copilot signs in with the GitHub login of Settings › Integrations. */
+  | { kind: "connect-github" }
   /** Copy Antigravity's sign-in from this computer's OS keyring. */
   | { kind: "allow-keychain" }
   /** Sign in on the reporting cloud computer (fallback providers). */
@@ -522,13 +524,9 @@ function carriedTile(input: AdeCloudTileInput, row: ProviderLoginProviderStatus 
   if (provider === "antigravity" && input.keyringIsThisComputer && row?.keychain?.canAllow && keyringHasIt) {
     return notSignedIn("T11", `It is in ${keyringAllowWords(row.keychain.store).where}`, { kind: "allow-keychain" });
   }
-  // Copilot comes from a computer's GitHub CLI login, once it is turned on there (this computer's page).
+  // Copilot signs in with the account's GitHub login.
   if (provider === "copilot") {
-    const gh = row?.ghCli ?? null;
-    if (gh?.allowed && (gh.unsupported || gh.lastError)) {
-      return notSignedIn("T13", "Couldn't copy this computer's GitHub CLI login", { kind: "sign-in-here" });
-    }
-    return notSignedIn("T10", "Turn on a GitHub CLI login on a computer", { kind: "sign-in-here" });
+    return row?.gitHubLogin ? signedIn("T13", [{ text: "Uses your GitHub login" }]) : notSignedIn("T10", "Connect GitHub to use it here", { kind: "connect-github" });
   }
   return notSignedIn("T10", "Sign in on a computer to use it here", { kind: "sign-in-here" });
 }

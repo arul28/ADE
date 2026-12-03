@@ -417,7 +417,7 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   // no agent or automation closes the person's apps.
   machine_stats: ["stopProcessGroup"],
   // Which sign-ins ADE Cloud uses, removing one from the account, and the one OS keyring read on the person's desktop (P5).
-  provider_logins: [...PROVIDER_LOGIN_ACCOUNT_WRITES, "allowKeychain", "allowGitHubCli"],
+  provider_logins: [...PROVIDER_LOGIN_ACCOUNT_WRITES, "allowKeychain"],
   // What the person chose to stop seeing in Settings. An agent that hid a
   // warning would hide it from the person it is working for.
   project_health: ["ignore", "unignore"],
@@ -1938,7 +1938,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   /*
    * The sign-ins the account keeps for ADE Cloud (P5). `status` returns no
    * token, key, file content or hash, so agents and other machines may read
-   * it. `captureNow`, `allowKeychain` and `allowGitHubCli` are the person's.
+   * it. `captureNow` and `allowKeychain` are the person's.
    */
   provider_logins: [...PROVIDER_LOGIN_ACTIONS],
 };

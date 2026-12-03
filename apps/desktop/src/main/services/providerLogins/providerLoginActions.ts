@@ -1,10 +1,8 @@
 /**
  * The `provider_logins` actions: `status` (a read for anyone), `captureNow`
  * (the person's "look now"), `allowKeychain` (the person's one OS keyring read
- * on their desktop, user-only and machine-scoped), `allowGitHubCli` (the person's
- * switch for Copilot's GitHub CLI login on one computer, user-only and
- * machine-scoped; on is for that computer's desktop only), and the person's five writes `use`, `setCloud`,
- * `setCloudAll`, `setCloudBalance` and `remove` (user-only: the desktop app, never the CLI, an
+ * on their desktop, user-only and machine-scoped), and the person's writes `use`, `setCloud`,
+ * `setCloudAll`, `setCloudBalance`, `setOnComputer`, `chooseComputers`, `signOutEverywhere` and `remove` (user-only: the desktop app, never the CLI, an
  * agent or an outside app; `actionPolicy.ts`). Each one runs on the brain the
  * call reaches; the writes are account-wide, so any brain of the person's
  * answers the same. None ever returns a token, a key, a file's content or a
@@ -17,6 +15,7 @@ import {
   type ProviderLoginProvider,
   type ProviderLoginStatus,
 } from "../../../shared/types/providerLogins";
+import type { WhereScope } from "../../../shared/whereScope";
 import { isRecord } from "../shared/utils";
 import { PROVIDER_LOGIN_CARRY } from "./providerLoginCarry";
 import { PROVIDER_LOGIN_NOT_THIS_RUNTIME, providerLoginSync } from "./providerLoginSync";
@@ -94,14 +93,6 @@ export function buildProviderLoginsDomainService(): Record<ProviderLoginAction, 
       }
       return await requireSync().allowKeychain({ provider, slot: raw ?? null });
     },
-    /**
-     * `{on}`: Copilot's GitHub CLI login for ADE Cloud on this computer (G1).
-     * On is only for this computer's desktop (`thisDesktopOnlyRefusalFor`), off
-     * for any of the person's desktops. Refused on a cloud computer.
-     */
-    async allowGitHubCli(args?: unknown): Promise<ProviderLoginStatus> {
-      return await requireSync().allowGitHubCli({ on: readOn(args) });
-    },
     /** `{provider, key}`: a vault key, "key" for the saved key, or null for the newest. Pi takes `slot` with null. */
     async use(args?: unknown): Promise<ProviderLoginStatus> {
       const provider = readProvider(args);
@@ -122,6 +113,46 @@ export function buildProviderLoginsDomainService(): Record<ProviderLoginAction, 
       const provider = readProvider(args);
       if (provider !== "claude") throw new Error("provider_logins.setCloudBalance needs provider \"claude\".");
       return await requireSync().setCloudBalance({ provider, on: readOn(args) });
+    },
+    /**
+     * `{provider, key?, slot?, on, machineKey?, replace?, evenIfInUse?}`: have one account on a computer, or not. It
+     * runs on that computer; `machineKey` names one that is off, or DAEX Cloud. The answer is `change`.
+     */
+    async setOnComputer(args?: unknown): Promise<ProviderLoginStatus> {
+      const provider = readProvider(args);
+      if (!provider) throw new Error("provider_logins.setOnComputer needs provider.");
+      const fields = isRecord(args) ? args : {};
+      const optional = (name: string): string | null => (fields[name] === undefined || fields[name] === null || fields[name] === "" ? null : readKey(args, name));
+      return await requireSync().setOnComputer({
+        provider,
+        key: optional("key"),
+        slot: optional("slot"),
+        on: readOn(args),
+        machineKey: optional("machineKey"),
+        replace: fields.replace === true,
+        evenIfInUse: fields.evenIfInUse === true,
+      });
+    },
+    /** `{provider, where}`: the computers the next new sign-in here is for; null for every computer. */
+    async chooseComputers(args?: unknown): Promise<ProviderLoginStatus> {
+      const provider = readProvider(args);
+      if (!provider) throw new Error("provider_logins.chooseComputers needs provider.");
+      const raw = isRecord(args) ? args.where : undefined;
+      let where: WhereScope | null = null;
+      if (raw !== null && raw !== undefined) {
+        const machines = isRecord(raw) && Array.isArray(raw.machines) ? raw.machines : null;
+        if (!isRecord(raw) || (raw.mode !== "everywhere" && raw.mode !== "only" && raw.mode !== "except") || !machines?.every((key) => typeof key === "string" && key.trim())) {
+          throw new Error("provider_logins.chooseComputers needs where: { mode, machines }.");
+        }
+        where = { mode: raw.mode, machines: [...new Set(machines as string[])] };
+      }
+      return await requireSync().chooseComputers({ provider, where });
+    },
+    /** `{provider, key, evenIfInUse?}`: every computer removes its copy, and the login itself ends when the provider can do that. */
+    async signOutEverywhere(args?: unknown): Promise<ProviderLoginStatus> {
+      const provider = readProvider(args);
+      if (!provider) throw new Error("provider_logins.signOutEverywhere needs provider.");
+      return await requireSync().signOutEverywhere({ provider, key: readKey(args), evenIfInUse: isRecord(args) && args.evenIfInUse === true });
     },
     async remove(args?: unknown): Promise<ProviderLoginStatus> {
       return await requireSync().remove({ key: readKey(args) });

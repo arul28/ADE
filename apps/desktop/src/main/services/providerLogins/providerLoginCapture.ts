@@ -21,18 +21,16 @@ import fs from "node:fs";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { PROVIDER_LOGINS_CLOUD_SETTING, cloudChoiceKey, readCloudSetting } from "../../../shared/providerLoginsCloudSetting";
 import { isRecord } from "../shared/utils";
-import type { ProviderLoginLocalState, ProviderLoginProvider } from "../../../shared/types/providerLogins";
+import { accountIdentityOf, type ProviderLoginLocalState, type ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import {
-  GH_BUNDLE_ID,
-  GH_READ_PART,
-  GH_TOKEN_PART,
   PROVIDER_LOGIN_CARRY,
+  carryRow,
   type CarryBundle,
   type CarryFileSpec,
   type CarryRow,
   type ParsedLogin,
 } from "./providerLoginCarry";
-import { ghReadEnv, isClassicGitHubToken, readGhHostsGithubCom, runGhAuthToken, type GhTokenRead } from "./providerLoginGhCli";
+import { isLoginSetAside } from "../ai/agentCliLoginSetAside";
 import { notifyProviderLoginPass, notifyProviderLoginsChanged } from "./providerLoginHooks";
 import {
   PROVIDER_LOGIN_MAX_CHARS,
@@ -40,6 +38,7 @@ import {
   buildProviderLoginPayload,
   isNewerProviderLoginPayload,
   loginContentHash,
+  isOriginOf,
   originId,
   parseProviderLoginKey,
   providerLoginKey,
@@ -47,11 +46,11 @@ import {
   shortHash,
   type ProviderLoginMachine,
 } from "./providerLoginPayload";
-import { sameMarks, writeProviderLoginState, type FileMark, type GhCliChoice, type ProviderLoginStateFile } from "./providerLoginState";
+import { sameMarks, writeProviderLoginState, type FileMark, type ProviderLoginStateFile } from "./providerLoginState";
 import {
   ABSENT_REMOVE_MS,
-  GH_READ_MS,
-  GH_READ_ON_CLICK_MS,
+  accountHash,
+  isOffHere,
   STABLE_AGE_MS,
   laterExpiry,
   sameAccountCopyFor,
@@ -64,10 +63,9 @@ import {
 } from "./providerLoginSyncShared";
 
 export function createCapture(s: SyncShared) {
-  const { deps, now, env, platform, ctx, bundleMemos, localStates, jobs } = s;
+  const { deps, now, ctx, bundleMemos, localStates, jobs } = s;
   const { captureOffReason, setLocal, loadState, metaFor } = s;
 
-  const ghRunner = deps.ghTokenRunner ?? runGhAuthToken;
 
   /**
    * Before this computer's copy leaves the account at a sign-out here: a
@@ -152,6 +150,18 @@ export function createCapture(s: SyncShared) {
     return sameMarks(marks, after) ? contents : null;
   }
 
+  /** `observeBundle`, with the key each login has in the account now. */
+  async function observeLogins(
+    row: CarryRow, bundle: CarryBundle, state: ProviderLoginStateFile, origin12: string, forceRead: boolean,
+    vault: ProviderLoginVault, rows: Map<string, VaultRow>,
+  ): Promise<BundleObservation> {
+    const observation = await observeBundle(row, bundle, state, origin12, forceRead);
+    if (observation.kind !== "parsed" || deps.cloudComputer) return observation;
+    const logins = observation.logins.map((login) =>
+      ({ ...login, memo: { ...login.memo, key: jobs.ownKeyOf({ provider: row.provider, memo: login.memo, vault, rows, state }) } }));
+    return { ...observation, logins };
+  }
+
   async function observeBundle(
     row: CarryRow,
     bundle: CarryBundle,
@@ -173,17 +183,11 @@ export function createCapture(s: SyncShared) {
       if (memo.unreadable) return { kind: "unreadable" };
       return { kind: "parsed", logins: memo.logins.map((login) => ({ memo: login, full: null })), skipped: memo.skipped };
     }
-    if (bundle.id === GH_BUNDLE_ID && !forceRead && !memo) {
-      // After a restart of the brain: the gh login read before, unchanged since, and in the account. No gh process.
-      const restored = restoreGhMemo(bundle, marks, state, origin12);
-      if (restored) return restored;
-    }
     const contents = await stableRead(bundle, marks);
     // Not stable yet: keep the old marks, so the next pass reads it again.
     if (!contents) return { kind: "settling" };
     // Not readable now: the old marks stay too, so each pass tries again.
     if (contents === "unreadable") return { kind: "unreadable" };
-    if (bundle.id === GH_BUNDLE_ID) await ghTokenStep(contents, JSON.stringify(marks), state);
     const parsed = row.parse!(bundle, contents, ctx);
     state.bundles[bundle.id] = { files: marks };
     if ("unreadable" in parsed) {
@@ -204,69 +208,6 @@ export function createCapture(s: SyncShared) {
     }));
     bundleMemos.set(bundle.id, { logins: logins.map((login) => login.memo), skipped: parsed.skipped });
     return { kind: "parsed", logins, skipped: parsed.skipped };
-  }
-
-  /**
-   * Copilot's GitHub CLI login (G1): give the parse the token. The file's own
-   * token (gh's plain-text storage) needs no process. Otherwise one `gh auth
-   * token` runs, only after the person turned it on, and only when hosts.yml
-   * changed since the last read or the person pressed again. A read that gave
-   * no token waits for the file to change (no retry on the tick).
-   */
-  async function ghTokenStep(contents: Map<string, Buffer>, mark: string, state: ProviderLoginStateFile): Promise<void> {
-    const choice = state.ghCli;
-    if (!choice) return;
-    const host = readGhHostsGithubCom(contents.get("hosts.yml")?.toString("utf8") ?? null);
-    const record = (result: NonNullable<GhCliChoice["read"]>["result"]) => {
-      choice.read = { mark, at: now(), result, user: host.user };
-    };
-    if (!host.user && !host.token) {
-      if (choice.read?.mark !== mark) record("no_token");
-      return;
-    }
-    if (host.token) {
-      if (choice.read?.mark !== mark) record(isClassicGitHubToken(host.token) ? "classic_token" : "ok");
-      return;
-    }
-    let read: GhTokenRead | null = null;
-    if (!s.ghForce && s.ghMemo?.mark === mark) {
-      read = s.ghMemo.read;
-    } else if (!s.ghForce && choice.read?.mark === mark && choice.read.result !== "ok") {
-      // The last read gave no token and the file has not changed: wait for a change or the person's click.
-      contents.set(GH_READ_PART, Buffer.from(choice.read.result));
-      return;
-    }
-    if (!read) {
-      const timeoutMs = s.ghForce ? GH_READ_ON_CLICK_MS : GH_READ_MS;
-      s.ghForce = false;
-      read = await ghRunner({ env: ghReadEnv(env, platform), timeoutMs }).catch((): GhTokenRead => ({ ok: false, reason: "failed" }));
-      s.ghMemo = { mark, read };
-      record(read.ok ? (isClassicGitHubToken(read.token) ? "classic_token" : "ok") : read.reason);
-      deps.logger.info("provider_login.gh_read", { result: choice.read!.result });
-    }
-    if (read.ok && !isClassicGitHubToken(read.token)) contents.set(GH_TOKEN_PART, Buffer.from(read.token));
-    else contents.set(GH_READ_PART, Buffer.from(read.ok ? "classic_token" : read.reason));
-  }
-
-  /** The gh login's memo from the marks file, when the last read was a token, hosts.yml is unchanged, and this computer pushed it. */
-  function restoreGhMemo(bundle: CarryBundle, marks: FileMark[], state: ProviderLoginStateFile, origin12: string): BundleObservation | null {
-    const read = state.ghCli?.read;
-    if (!read || read.result !== "ok" || read.mark !== JSON.stringify(marks)) return null;
-    const key = providerLoginKey("copilot", origin12, "gh");
-    const pushed = state.pushed[key];
-    if (!pushed) return null;
-    const login: LoginMemo = {
-      slot: "gh",
-      key,
-      contentHash: pushed.pushedHash,
-      familyHash: pushed.familyHash,
-      class: "fixed",
-      expiresAt: null,
-      account: read.user ? { email: null, id: read.user } : null,
-    };
-    state.bundles[bundle.id] = { files: marks };
-    bundleMemos.set(bundle.id, { logins: [login], skipped: [] });
-    return { kind: "parsed", logins: [{ memo: login, full: null }], skipped: [] };
   }
 
   /**
@@ -299,6 +240,8 @@ export function createCapture(s: SyncShared) {
       return { push: true };
     }
     if (!row) return { push: true };
+    // Not for this computer (`leaveHere` takes the login away): a newer copy of it still goes up first.
+    if (row.withheld) return metaFor(vault, row)?.contentHash === login.contentHash ? { push: false, state: "captured" } : { push: true };
     // A copy this computer cannot decrypt, or one a newer ADE wrote, is unknown, not missing:
     // capture never writes over it. A copy it decrypts but cannot parse is damaged: replace it.
     if (!row.readable) return { push: false, state: "account_unreadable" };
@@ -383,11 +326,17 @@ export function createCapture(s: SyncShared) {
     // A cloud computer names itself only for a sign-in it took the renewal
     // over for (step 3b); a sign-in made on it renews nowhere (no owner).
     const owner = login.class === "renewing" && (!deps.cloudComputer || takeover) ? machine.deviceId : null;
-    const written = vault.set(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, memo.key, value, { refreshOwner: owner });
+    // Which computers a new sign-in is for; every other write keeps what the account has.
+    const where = takeover || deps.cloudComputer ? undefined : jobs.whereForPush(provider, memo, vault, rows, state, machine);
+    const written = vault.set(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, memo.key, value, {
+      refreshOwner: owner,
+      ...(where !== undefined ? { where } : {}),
+    });
     if (!written) {
       deps.logger.warn("provider_login.capture_write_refused", { provider, slot: memo.slot });
       return "not_checked";
     }
+    if (where) jobs.matchCloudSwitch(memo.key, where);
     state.pushed[memo.key] = { pushedHash: memo.contentHash, familyHash: memo.familyHash, pushedAt: now(), absentSince: null, absentPasses: 0 };
     if (state.signedOut?.[memo.key]) delete state.signedOut[memo.key];
     deps.logger.info("provider_login.captured", {
@@ -432,6 +381,7 @@ export function createCapture(s: SyncShared) {
     const origin12 = originId(machine.machineKey);
     // What apply wrote here (a cloud computer's apply, an own computer's sync down) is known before capture looks.
     await jobs.loadApplied(accountUserId);
+    await jobs.codexAccounts?.forgetOthers(accountUserId);
     const state = loadState(accountUserId);
     const before = JSON.stringify(state);
     let accountChanged = false;
@@ -440,6 +390,7 @@ export function createCapture(s: SyncShared) {
       if (row.kind === PROVIDER_LOGIN_VAULT_KIND) rows.set(row.key, row);
     }
     const parked = new Set(vault.parkedKeys?.(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND) ?? []);
+    const pendingKeys = new Set(vault.pendingKeys?.(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND) ?? []);
     const seenKeys = new Set<string>();
     const uncertain = new Set<ProviderLoginProvider>();
     const writeBacks: Array<{ provider: ProviderLoginProvider; memo: LoginMemo; slotId: string; bundleId: string }> = [];
@@ -449,19 +400,14 @@ export function createCapture(s: SyncShared) {
       if (row.carry !== "carried" || !row.locate || !row.parse) continue;
       if (providers && !providers.has(row.provider)) continue;
       localStates.set(row.provider, new Map());
-      if (row.provider === "copilot" && (deps.cloudComputer || !state.ghCli)) {
-        // The GitHub CLI login is read only after the person turns it on here
-        // (G1); never on a cloud computer. Not looked at, so not "signed in":
-        // a copy pushed before the person turned it off leaves by the absence rule.
-        if (deps.cloudComputer) uncertain.add(row.provider);
-        continue;
-      }
       const bundles = row.locate(ctx);
       // Not looked at here (Antigravity on a Mac, read only on the person's
       // Allow): its sign-in is not "gone from this computer".
       if (!bundles.length) uncertain.add(row.provider);
       for (const bundle of bundles) {
-        let observation = await observeBundle(row, bundle, state, origin12, false);
+        let observation = await observeLogins(row, bundle, state, origin12, false, vault, rows);
+        // Moved aside while the person signs in to another account: not signed out.
+        if (observation.kind === "absent" && bundle.files.some((file) => isLoginSetAside(file.abs))) observation = { kind: "settling" };
         if (observation.kind === "absent") {
           setLocal(row.provider, bundle.id, "not_signed_in", null);
           continue;
@@ -485,9 +431,10 @@ export function createCapture(s: SyncShared) {
         // A slot ADE could not read may still hold a login: only a positive "no login" counts toward the absence rule.
         if (observation.skipped.some((skipped) => skipped.state === "unreadable")) uncertain.add(row.provider);
         // A login that must go up but came from the memo is read again, in full.
-        const needsFull = observation.logins.some((login) => !login.full && decide(login.memo, vault, rows, state, machine).push);
+        const needsFull = observation.logins.some((login) => !login.full
+          && (decide(login.memo, vault, rows, state, machine).push || (!deps.cloudComputer && isOffHere(rows.get(login.memo.key)))));
         if (needsFull) {
-          observation = await observeBundle(row, bundle, state, origin12, true);
+          observation = await observeLogins(row, bundle, state, origin12, true, vault, rows);
           if (observation.kind !== "parsed") {
             uncertain.add(row.provider);
             setLocal(row.provider, bundle.id, observation.kind === "absent" ? "not_signed_in" : observation.kind, null);
@@ -508,10 +455,10 @@ export function createCapture(s: SyncShared) {
           // A sign-in this cloud computer took the renewal over for, renewed here
           // (by ADE or by its CLI): it goes back into that sign-in's own key, never
           // into a new one, and only while this computer still owns it (step 3b).
-          const takeover = deps.cloudComputer ? jobs.ownedPlaceFor(row.provider, observed) : null;
+          const takeover = jobs.ownedPlaceFor(row.provider, observed);
           const memo = takeover ? { ...observed, key: takeover.source } : observed;
           if (takeover) {
-            uncertain.add(row.provider);
+            if (deps.cloudComputer) uncertain.add(row.provider);
             const ownedRow = rows.get(takeover.source);
             if (!ownedRow || ownedRow.deleted || ownedRow.refreshOwner !== machine.deviceId) {
               // The person removed it, or the origin claimed it back: never pushed from here.
@@ -520,11 +467,21 @@ export function createCapture(s: SyncShared) {
             }
           } else {
             seenKeys.add(memo.key);
+            // Turned off on this computer: its login leaves here, once the account has the newest copy of it.
+            const leaves = deps.cloudComputer
+              ? "stays"
+              : await jobs.leaveHere({ provider: row.provider, memo, full, vault, rows, pending: pendingKeys, state, machine });
+            if (leaves !== "stays") {
+              setLocal(row.provider, `${bundle.id}:${memo.slot}`, leaves === "left" ? "not_signed_in" : "settling", null);
+              if (leaves === "left") bundleMemos.delete(bundle.id);
+              continue;
+            }
           }
           const pushed = state.pushed[memo.key];
           if (pushed) {
             pushed.absentSince = null;
             pushed.absentPasses = 0;
+            if (memo.account && pushed.pushedHash === memo.contentHash) pushed.accountHash = accountHash(memo.account);
           }
           const decision = decide(memo, vault, rows, state, machine);
           if (!decision.push && decision.writeBack) {
@@ -549,13 +506,19 @@ export function createCapture(s: SyncShared) {
     // This computer's sign-ins that are gone here: two passes 60 s apart remove them from the account.
     for (const [key, pushed] of Object.entries(state.pushed)) {
       const parsedKey = parseProviderLoginKey(key);
-      if (!parsedKey || parsedKey.origin12 !== origin12 || seenKeys.has(key)) continue;
+      if (!parsedKey || !isOriginOf(parsedKey.origin12, origin12) || seenKeys.has(key)) continue;
       if (providers && !providers.has(parsedKey.provider)) continue;
       if (uncertain.has(parsedKey.provider)) continue;
+      // Off on this computer, or a login DAEX no longer copies (Copilot's): its absence here says nothing about the account's copy.
+      if (isOffHere(rows.get(key)) || carryRow(parsedKey.provider).carry !== "carried") {
+        delete state.pushed[key];
+        continue;
+      }
       pushed.absentSince ??= now();
       pushed.absentPasses += 1;
       if (pushed.absentPasses < 2 || now() - pushed.absentSince < ABSENT_REMOVE_MS) continue;
       const row = rows.get(key);
+      if (row && parsedKey.provider === "codex") jobs.codexAccounts?.keepOut(state, accountIdentityOf("codex", metaFor(vault, row)?.account ?? null));
       if (row && !row.deleted) {
         movePickOffLeavingCopy(vault, row, parsedKey.provider, parsedKey.slot);
         if (vault.remove(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, key)) {
@@ -576,7 +539,7 @@ export function createCapture(s: SyncShared) {
     // the person is still signed out here. A new sign-in here clears the mark.
     for (const key of Object.keys(state.signedOut ?? {})) {
       const parsedKey = parseProviderLoginKey(key);
-      if (!parsedKey || parsedKey.origin12 !== origin12 || seenKeys.has(key)) {
+      if (!parsedKey || !isOriginOf(parsedKey.origin12, origin12) || seenKeys.has(key)) {
         delete state.signedOut![key];
         continue;
       }
@@ -588,6 +551,9 @@ export function createCapture(s: SyncShared) {
       }
     }
 
+    // What this first pass found was there before a sign-in could name its computers, and stays where it is.
+    state.whereSeen = [...new Set([...(state.whereSeen ?? []), ...[...(providers ?? PROVIDER_LOGIN_CARRY.map((row) => row.provider))].filter((provider) => !uncertain.has(provider))])].sort();
+
     if (JSON.stringify(state) !== before) {
       try {
         writeProviderLoginState(deps.adeDir, state);
@@ -596,9 +562,11 @@ export function createCapture(s: SyncShared) {
       }
     }
     if (accountChanged) notifyProviderLoginsChanged();
+    await jobs.settleWhere(vault, accountUserId, machine);
     // A cloud computer applies the account's picks; an own computer takes them down where it has no sign-in.
     await jobs.runApply(vault, accountUserId, origin12, machine.deviceId, providers, true);
-    if (deps.cloudComputer) jobs.checkArmed();
+    jobs.checkArmed();
+    if (!providers || providers.has("codex")) await jobs.codexAccounts?.pass(vault, state, machine);
     await jobs.planRenewals(vault, machine, origin12, state);
     notifyProviderLoginPass({
       accountUserId,
@@ -637,5 +605,5 @@ export function createCapture(s: SyncShared) {
     return s.inFlight;
   }
 
-  return { pass, decide, push, statBundle, stableRead, ghTokenStep, ofSameSignIn };
+  return { pass, decide, push, statBundle, stableRead, ofSameSignIn };
 }

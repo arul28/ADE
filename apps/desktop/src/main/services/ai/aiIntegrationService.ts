@@ -56,6 +56,7 @@ import {
 import { backgroundUtilityModelAllowed, backgroundUtilityReasoningEffort } from "../../../shared/backgroundUtilityModel";
 import { ADE_FREE_MODELS_UNWATCHED_MESSAGE } from "../freeModels/adeFreeModelsLaunch";
 import { disabledProviderSet, isProviderDisabled } from "../../../shared/providerEnablement";
+import { isProviderOffHere, setProviderOffHere } from "./providerOffHere";
 import { presetSourceLabel } from "../../../shared/harnessPresets";
 import { applyPersistedAcpModelCatalogs, warmAcpModelCatalog } from "../chat/acpHost/acpModelDiscovery";
 import { readHarnessPresetsOrEmpty } from "../chat/harnessPresetSettings";
@@ -2460,9 +2461,10 @@ export function createAiIntegrationService(args: {
           // (`verifyProviderSignIn`), through runtime health.
           const copilotProbe: CopilotSdkAuthProbe = { runtime: resolveCopilotSdkRuntime({ auth, env: process.env }), auth: null };
           const copilotLogins = await timePhase("read_copilot_logins", () => readCopilotRecordedLogins());
-          // One recorded login names the account; with several, which one is
-          // current is not recorded, so none is named.
-          if (copilotLogins.length === 1 && copilotLogins[0]) {
+          // Signed in to Copilot itself again (here or in a terminal): no longer off.
+          if (copilotLogins.length && isProviderOffHere("copilot")) setProviderOffHere("copilot", false);
+          // The one Copilot uses is first.
+          if (copilotLogins[0]) {
             const login = copilotLogins[0];
             auth = auth.map((entry) => entry.type === "cli-subscription" && entry.cli === "copilot" ? { ...entry, login } : entry);
           }
@@ -2527,7 +2529,7 @@ export function createAiIntegrationService(args: {
           // list. Its settings tile still renders (as "Disabled") from the
           // connection status, so the switch stays findable.
           const disabledProviders = disabledProviderSet(projectConfigService.get().effective.ai);
-          const enabled = (provider: string): boolean => !disabledProviders.has(provider);
+          const enabled = (provider: string): boolean => !disabledProviders.has(provider) && !isProviderOffHere(provider);
           // Signed in with ADE's copy still to download lists its models like
           // a ready one, so the first turn can start (and download it).
           const listable = (provider: string, connection: AiProviderConnectionStatus | null | undefined): boolean =>

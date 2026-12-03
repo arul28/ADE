@@ -114,7 +114,7 @@ import { runGit } from "../../desktop/src/main/services/git/git";
 import { parseDiffNameOnly, resolvePathWithinRoot } from "../../desktop/src/main/services/shared/utils";
 import { buildAdeCliInlineGuidance } from "../../desktop/src/shared/adeCliGuidance";
 import { cloudMacCliGuidance } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
-import { thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../../desktop/src/shared/adeActionAccess";
+import { thisDesktopOnlyRefusal } from "../../desktop/src/shared/adeActionAccess";
 import { isSceneParseFailure, parseSceneFence } from "../../desktop/src/shared/chatScene";
 import {
   SCENE_PREVIEW_MAX_SOURCE_BYTES,
@@ -7300,7 +7300,7 @@ async function runTool(args: {
         `run_ade_action:${domain}.${action}`,
       );
     }
-    const thisDesktopOnly = thisDesktopOnlyRefusalFor(domain, action, argsList ? argsList[0] : hasScalarArg ? toolArgs.arg : toolArgs.args);
+    const thisDesktopOnly = thisDesktopOnlyRefusal(domain, action);
     if (thisDesktopOnly && !mayUseThisDesktopOnlyActions(session)) {
       // It acts on this computer's screen (a macOS prompt): never for a desktop on another computer.
       throw new JsonRpcError(JsonRpcErrorCode.policyDenied, thisDesktopOnly);

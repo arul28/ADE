@@ -49,6 +49,7 @@ type OpenCodePermissionAction =
   | "read"
   | "webfetch"
   | "websearch"
+  | "generate_image"
   | "doom_loop"
   | "external_directory"
   | "question"
@@ -200,9 +201,11 @@ export function adeOpenCodeMode(mode: string | null | undefined): PermissionMode
  * user's own config (`config-toml`) gets only the lane guard: its permission
  * policy is the user's, but the lane is still ADE's.
  */
-export function openCodeSessionRulesFor(mode: string | null | undefined): OpenCodePermissionRule[] {
+export function openCodeSessionRulesFor(mode: string | null | undefined, options: { images?: boolean } = {}): OpenCodePermissionRule[] {
   const effective = adeOpenCodeMode(mode);
-  return effective ? buildOpenCodePermissions(effective) : [...OPENCODE_LANE_GUARD_RULES];
+  const rules = effective ? buildOpenCodePermissions(effective) : [...OPENCODE_LANE_GUARD_RULES];
+  // Last, because the last matching rule wins.
+  return options.images === false ? [...rules, rule("generate_image", "deny")] : rules;
 }
 
 /** The ADE agent a session runs under for a permission mode, or null when ADE sets none. */

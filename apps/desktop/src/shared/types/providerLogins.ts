@@ -10,6 +10,7 @@
 
 /** The providers ADE knows how to talk about here, carried or not. */
 import type { ClaudePassStatusEntry } from "../cloudSignIns";
+import type { WhereScope } from "../whereScope";
 import type { AgentChatProviderLoginNotice } from "./chat";
 
 const PROVIDER_LOGIN_PROVIDERS = [
@@ -45,9 +46,13 @@ export function isProviderLoginProvider(value: unknown): value is ProviderLoginP
  * checks alone would let them through; only the desktop's client names reach a
  * user-only action.
  */
-export const PROVIDER_LOGIN_ACCOUNT_WRITES = ["use", "setCloud", "setCloudAll", "setCloudBalance", "remove"] as const;
-/** Every action but `status`: the person's (copy now, the OS keyring read, the GitHub CLI switch, and the account writes). */
-export const PROVIDER_LOGIN_PERSON_ACTIONS = ["captureNow", "allowKeychain", "allowGitHubCli", ...PROVIDER_LOGIN_ACCOUNT_WRITES] as const;
+export const PROVIDER_LOGIN_ACCOUNT_WRITES = [
+  "use", "setCloud", "setCloudAll", "setCloudBalance", "remove",
+  // Which computers have an account (`ProviderLoginChange`).
+  "setOnComputer", "chooseComputers", "signOutEverywhere",
+] as const;
+/** Every action but `status`: the person's (copy now, the OS keyring read, and the account writes). */
+export const PROVIDER_LOGIN_PERSON_ACTIONS = ["captureNow", "allowKeychain", ...PROVIDER_LOGIN_ACCOUNT_WRITES] as const;
 export const PROVIDER_LOGIN_ACTIONS = ["status", ...PROVIDER_LOGIN_PERSON_ACTIONS] as const;
 export type ProviderLoginAction = (typeof PROVIDER_LOGIN_ACTIONS)[number];
 
@@ -159,6 +164,63 @@ export type ProviderLoginSignIn = {
   onForCloud: boolean;
   /** True when ADE Cloud uses this sign-in for its provider. */
   inUseOnCloud: boolean;
+  /**
+   * The computers this sign-in is for (machine keys; `__ade_cloud__` is DAEX
+   * Cloud). Absent: it follows the rule from before the person could choose.
+   * `whereAllowsMachine` reads it. With `WHERE_AS_BEFORE_KEY` in it, a computer
+   * it allows may not have the sign-in: that computer's own status says.
+   */
+  where?: WhereScope;
+};
+
+/**
+ * An account that is off on the computer that answers: its login is gone here
+ * (`removed`), or will be as soon as the account holds its newest copy or the
+ * login file is free. Absent from an older DAEX.
+ */
+export type ProviderLoginOffHere = {
+  key: string;
+  provider: ProviderLoginProvider;
+  account: { email: string | null; id: string | null } | null;
+  removed: boolean;
+};
+
+/**
+ * A Codex account a computer has besides its base login (Settings › Providers ›
+ * Accounts). It is not in `signIns`: DAEX Cloud uses the base login.
+ */
+export type ProviderLoginCodexAccount = {
+  /** For `setOnComputer` and `signOutEverywhere`. */
+  key: string;
+  account: { email: string | null; id: string | null } | null;
+  origin: { label: string; machineKey?: string };
+  where?: WhereScope;
+  /** The account's id on the computer that answers, or null when it is not there. */
+  instanceId: string | null;
+};
+
+/**
+ * What `setOnComputer` and `signOutEverywhere` did (`ProviderLoginStatus.change`).
+ * Only `done`, `later_offline` and `finishing` changed anything.
+ * - `done`: it is so now.
+ * - `later_offline`: the account knows; that computer applies it when it is back on.
+ * - `finishing`: switched, and the login files here follow in a moment.
+ * - `in_use`: `chats` chats or terminals use it there now. Ask the person, then call again with `evenIfInUse`.
+ * - `other_account`: that computer has another account in a tool that holds one. Ask, then call again with `replace`.
+ * - `sign_in_there`: this provider signs in on each computer (or its login can't be copied now).
+ * - `failed`: nothing changed; `message` says why.
+ * A computer with an older DAEX does not know these actions: the call itself fails as an unknown action.
+ */
+export type ProviderLoginChange = {
+  result: "done" | "later_offline" | "finishing" | "in_use" | "other_account" | "sign_in_there" | "failed";
+  /** Plain words for the person. */
+  message: string;
+  /** For `in_use`: how many chats and terminals. */
+  chats?: number;
+  /** For `other_account`: the account that is there now. */
+  otherAccount?: string | null;
+  /** For `signOutEverywhere`: the provider ended the login itself, not only DAEX's copies. */
+  ended?: boolean;
 };
 
 /**
@@ -216,18 +278,20 @@ export type ProviderLoginProviderStatus = {
     /** Plain words for the tile, such as "Your DAEX account has a copy of this sign-in, made on Nov 10, 2026. …" */
     message: string;
   };
-  /** Copilot only, on a person's own computer: this computer's GitHub CLI login (P5 G1). Absent elsewhere. */
+  /** Copilot only: the account has a GitHub login (Settings › Integrations › GitHub) that Copilot uses on ADE Cloud. Absent from an older ADE. */
+  gitHubLogin?: boolean;
+  /** Copilot only, on a person's own computer: this computer's GitHub CLI login. Absent elsewhere. */
   ghCli?: ProviderLoginGhCliStatus;
+  /** Copilot and Muse, whose login stays on this computer: whether it has one. Copilot uses it before the GitHub CLI's. Absent from an older DAEX. */
+  ownLogin?: { signedIn: boolean; account: string | null };
 };
 
 /** The OS store of a keyring Allow: the macOS Keychain, Windows Credential Manager, or a Linux Secret Service keyring. */
 export type ProviderLoginKeyringStore = "keychain" | "credential_manager" | "keyring";
 
 /**
- * This computer's GitHub CLI login for github.com, which ADE copies for
- * Copilot on ADE Cloud only after the person turns it on here
- * (`providerLogins.allowGitHubCli`). Off at the start. `present` and `user`
- * come from gh's `hosts.yml` only (a file read, never a process or the
+ * This computer's GitHub CLI login for github.com, which Copilot signs in
+ * with. From gh's `hosts.yml` only (a file read, never a process or the
  * Keychain). No token, no hash.
  */
 export type ProviderLoginGhCliStatus = {
@@ -237,21 +301,8 @@ export type ProviderLoginGhCliStatus = {
   readFailed?: boolean;
   /** Its active user, from `hosts.yml`. */
   user: string | null;
-  /** The person turned it on for this computer (it lasts until they turn it off or sign out of ADE). */
-  allowed: boolean;
-  /**
-   * True when turning it on can work now: this computer copies sign-ins, or
-   * only the one off switch for all is off (then the choice is kept and
-   * nothing leaves this computer until that switch is on again:
-   * `thisComputer.reason === "all_off"`). False on a cloud computer.
-   */
-  canAllow: boolean;
-  /** The login is a classic personal token (`ghp_`), which Copilot does not accept: not copied. */
-  unsupported?: "classic_token";
-  /** Why the last read gave no token, in plain words (gh missing, a timeout, an error). */
+  /** Why it could not be read, in plain words. */
   lastError?: string;
-  /** When ADE last read the login with gh (ISO), after the person turned it on. */
-  lastReadAt?: string;
 };
 
 /**
@@ -324,6 +375,8 @@ export type ProviderLoginGateOptions = {
    * only then does the gate give it and set the mark that it was shown.
    */
   firstCloudChat?: boolean;
+  /** The provider account (Claude, Codex) the turn runs on, when the caller knows it. */
+  instanceId?: string | null;
 };
 
 export type ProviderLoginStatus = {
@@ -359,6 +412,12 @@ export type ProviderLoginStatus = {
   providers: ProviderLoginProviderStatus[];
   /** On a cloud computer, what it applied for each place; null on every other computer. */
   applied: ProviderLoginApplied[] | null;
+  /** The accounts that are off on this computer. Absent from a DAEX that can't switch one off. */
+  offHere?: ProviderLoginOffHere[];
+  /** The Codex accounts besides the base logins. */
+  codexAccounts?: ProviderLoginCodexAccount[];
+  /** The answer of `setOnComputer` and `signOutEverywhere`. */
+  change?: ProviderLoginChange;
 } & ProviderLoginStatusParts;
 
 /**

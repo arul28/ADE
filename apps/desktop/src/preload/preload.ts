@@ -46,6 +46,7 @@ import type {
   LaneShareUpdateRightsResult,
 } from "../shared/types/laneShare";
 import type { ProviderLoginProvider, ProviderLoginStatus as ProviderLoginSyncStatus } from "../shared/types/providerLogins";
+import type { WhereScope } from "../shared/whereScope";
 import type {
   PasswordImportResult,
   PasswordItemSummary,
@@ -364,7 +365,7 @@ import type {
   BuiltInBrowserRemoteTabFrame,
   FailedFrontSummary,
 } from "../shared/types";
-import { adeActionAccess, thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../shared/adeActionAccess";
+import { adeActionAccess, thisDesktopOnlyRefusal } from "../shared/adeActionAccess";
 import type {
   ClaudePluginUiActArgs,
   ClaudePluginUiActResult,
@@ -13512,22 +13513,6 @@ const adeBridge = {
       }
       return await ipcRenderer.invoke(IPC.providerLoginsCall, { action: "allowKeychain", args: { ...args } }) as ProviderLoginSyncStatus;
     },
-    /**
-     * Copilot's GitHub CLI login for ADE Cloud, on one computer. On runs `gh`
-     * there, which can ask to unlock a keychain on that screen, so on is only
-     * for the computer in front of the person (a remote pin or binding is
-     * refused here, and the brain refuses it too). Off goes to the pinned
-     * computer from any of the person's desktops.
-     */
-    allowGitHubCli: async (args: { on: boolean }, pin?: OpenProjectBinding | null): Promise<ProviderLoginSyncStatus> => {
-      if (args.on !== false) {
-        if (pin?.kind === "remote" || (!pin && !unpinnedProviderLoginsGoHere(pin) && await getRemoteProjectBinding())) {
-          throw new Error(thisDesktopOnlyRefusalFor("provider_logins", "allowGitHubCli", args) ?? "Turn this on at that computer.");
-        }
-        return await ipcRenderer.invoke(IPC.providerLoginsCall, { action: "allowGitHubCli", args: { on: true } }) as ProviderLoginSyncStatus;
-      }
-      return await callProviderLogins<ProviderLoginSyncStatus>("allowGitHubCli", { on: false }, pin);
-    },
     use: (args: { provider: ProviderLoginProvider; key: string | null; slot?: string | null }, pin?: OpenProjectBinding | null): Promise<ProviderLoginSyncStatus> =>
       callProviderLogins<ProviderLoginSyncStatus>("use", args, pin),
     setCloud: (args: { key: string; on: boolean }, pin?: OpenProjectBinding | null): Promise<ProviderLoginSyncStatus> =>
@@ -13538,6 +13523,15 @@ const adeBridge = {
       callProviderLogins<ProviderLoginSyncStatus>("setCloudBalance", args, pin),
     remove: (args: { key: string }, pin?: OpenProjectBinding | null): Promise<ProviderLoginSyncStatus> =>
       callProviderLogins<ProviderLoginSyncStatus>("remove", args, pin),
+    // These three act on the pinned computer (its login files, its next sign-in).
+    setOnComputer: (
+      args: { provider: ProviderLoginProvider; key?: string | null; slot?: string | null; on: boolean; machineKey?: string | null; replace?: boolean; evenIfInUse?: boolean },
+      pin?: OpenProjectBinding | null,
+    ): Promise<ProviderLoginSyncStatus> => callProviderLogins<ProviderLoginSyncStatus>("setOnComputer", args, pin),
+    chooseComputers: (args: { provider: ProviderLoginProvider; where: WhereScope | null }, pin?: OpenProjectBinding | null): Promise<ProviderLoginSyncStatus> =>
+      callProviderLogins<ProviderLoginSyncStatus>("chooseComputers", args, pin),
+    signOutEverywhere: (args: { provider: ProviderLoginProvider; key: string; evenIfInUse?: boolean }, pin?: OpenProjectBinding | null): Promise<ProviderLoginSyncStatus> =>
+      callProviderLogins<ProviderLoginSyncStatus>("signOutEverywhere", args, pin),
     // A pin listens to that machine's sign-ins. With no pin, the listener
     // keeps the tab machine's fan-out, as before.
     onChanged: (cb: () => void, pin?: OpenProjectBinding | null): (() => void) =>

@@ -5,6 +5,7 @@
  * marks file. Never a token, a key, a file's content or a hash.
  */
 
+import { readAgentCliSavedLogin } from "../ai/authDetector";
 import {
   isProviderLoginProvider,
   type ProviderLoginApplied,
@@ -15,7 +16,7 @@ import {
 import { PROVIDER_LOGIN_CARRY } from "./providerLoginCarry";
 import { readProviderLoginStatusParts } from "./providerLoginHooks";
 import { originId } from "./providerLoginPayload";
-import { APPLY_MESSAGES, LOCAL_MESSAGES, LOCAL_STATE_RANK, OFF_MESSAGES, type SyncShared } from "./providerLoginSyncShared";
+import { APPLY_MESSAGES, accountGithubLogin, LOCAL_MESSAGES, LOCAL_STATE_RANK, OFF_MESSAGES, type SyncShared } from "./providerLoginSyncShared";
 import { BRAND } from "../../../shared/brand";
 
 export function createStatus(s: SyncShared) {
@@ -28,11 +29,17 @@ export function createStatus(s: SyncShared) {
     const machine = deps.staticOff ? null : deps.machine();
     const setting = cloudSetting();
     const origin12 = machine ? originId(machine.machineKey) : null;
-    const signIns = signInsFromVault(deps.accountUserId() ? vault : null, origin12, setting, machine?.deviceId ?? null)
+    const signIns = signInsFromVault(deps.accountUserId() ? vault : null, origin12, setting, machine?.deviceId ?? null, true)
       .filter((signIn) => !provider || signIn.provider === provider);
     const accountUserId = deps.staticOff ? null : deps.accountUserId();
     const writtenBack = accountUserId ? loadState(accountUserId).writtenBack ?? {} : {};
-    const ghCli = !provider || provider === "copilot" ? await jobs.ghCliStatus(off) : null;
+    const ghCli = !provider || provider === "copilot" ? await jobs.ghCliStatus() : null;
+    const ownLogins = new Map(await Promise.all((["copilot", "muse"] as const)
+      .filter((own) => !deps.cloudComputer && (!provider || provider === own))
+      .map(async (own) => {
+        const { signedIn, account } = await readAgentCliSavedLogin(own, ctx.env);
+        return [own as ProviderLoginProvider, { signedIn, account: account ?? null }] as const;
+      })));
     const providers = PROVIDER_LOGIN_CARRY
       .filter((row) => !provider || row.provider === provider)
       .map((row) => {
@@ -51,7 +58,6 @@ export function createStatus(s: SyncShared) {
           best = { state: "captured", key: keychain.key };
           message = keychain.part.message;
         }
-        if (row.provider === "copilot" && ghCli) message = jobs.ghCliMessage(ghCli, off, message);
         return {
           provider: row.provider,
           carry: row.carry,
@@ -63,6 +69,8 @@ export function createStatus(s: SyncShared) {
           },
           ...(keychain ? { keychain: keychain.part } : {}),
           ...(row.provider === "copilot" && ghCli ? { ghCli } : {}),
+          ...(ownLogins.has(row.provider) ? { ownLogin: ownLogins.get(row.provider) } : {}),
+          ...(row.provider === "copilot" ? { gitHubLogin: Boolean(vault && accountUserId && accountGithubLogin(vault)) } : {}),
         };
       });
     return {
@@ -77,6 +85,8 @@ export function createStatus(s: SyncShared) {
       cloud: { enabled: setting.enabled, inUse: { ...setting.inUse }, claude: { smartBalance: setting.smartBalance } },
       signIns,
       providers,
+      offHere: jobs.offHereStatus(accountUserId, vault).filter((entry) => !provider || entry.provider === provider),
+      ...(!provider || provider === "codex" ? { codexAccounts: jobs.codexAccounts?.status(accountUserId, vault) ?? [] } : {}),
       applied: deps.cloudComputer && !deps.staticOff ? appliedStatus(provider ?? null) : null,
       // Fields other packages add (P6: `claudePasses`), never the sync's own.
       ...(deps.staticOff ? {} : await readProviderLoginStatusParts(provider ?? null)),

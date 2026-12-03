@@ -296,6 +296,11 @@ export type AccountCacheStoreConfig<
     { rows: TRemote[]; cursor: string | null; truncated: boolean } | null
   >;
   /**
+   * The account's row differs from the cached one at the same stamp, in a part
+   * this machine's own write does not carry (which computers the item is for).
+   */
+  changedAtSameStamp?(remote: TRemote, cached: TRow): boolean;
+  /**
    * Turn a pulled row into a cached one, or return `null` to keep what is
    * already here. Only called once the row is known to be newer.
    */
@@ -946,7 +951,11 @@ export function createAccountCacheStore<
           // own upload legitimately contains stale rows, and applying one would
           // revert the user's edit in front of them.
           const cached = after.rows[key];
-          if (cached && Date.parse(remote.updatedAt) <= Date.parse(cached.updatedAt)) {
+          if (
+            cached
+            && Date.parse(remote.updatedAt) <= Date.parse(cached.updatedAt)
+            && !(remote.updatedAt === cached.updatedAt && config.changedAtSameStamp?.(remote, cached))
+          ) {
             // Two tombstones agree the key is gone, so the stamp that decides
             // anything later is the relay's. A tombstone this machine wrote
             // carries its own clock, and leaving that in place would make a key

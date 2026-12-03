@@ -4,6 +4,8 @@ import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projec
 import {
   DEFAULT_PROVIDER_MACHINE_SETTINGS,
   isPiCacheWarmingMode,
+  PROVIDER_IMAGE_SETTINGS,
+  type ImageSettingProvider,
   piChatCacheWarmingMode,
   type PiCacheWarmingMode,
   piSettingsFileCacheWarming,
@@ -39,13 +41,15 @@ export function providerMachineSettingsPath(env: NodeJS.ProcessEnv = process.env
 function normalize(raw: unknown): ProviderMachineSettings {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const bool = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
+  const images = Object.fromEntries(Object.values(PROVIDER_IMAGE_SETTINGS)
+    .map((key) => [key, bool(record[key], DEFAULT_PROVIDER_MACHINE_SETTINGS[key])])) as Pick<ProviderMachineSettings, (typeof PROVIDER_IMAGE_SETTINGS)[ImageSettingProvider]>;
   return {
+    ...images,
     claudeKeepChatHistory: bool(record.claudeKeepChatHistory, DEFAULT_PROVIDER_MACHINE_SETTINGS.claudeKeepChatHistory),
     claudeAllowOwnWorktrees: bool(record.claudeAllowOwnWorktrees, DEFAULT_PROVIDER_MACHINE_SETTINGS.claudeAllowOwnWorktrees),
     piCacheWarmBetweenMessages: typeof record.piCacheWarmBetweenMessages === "boolean"
       ? record.piCacheWarmBetweenMessages
       : null,
-    copilotImageGeneration: bool(record.copilotImageGeneration, DEFAULT_PROVIDER_MACHINE_SETTINGS.copilotImageGeneration),
   };
 }
 
@@ -63,6 +67,11 @@ export function readProviderMachineSettings(env: NodeJS.ProcessEnv = process.env
     captureError(error, { tags: { area: "provider_machine_settings", step: "read" }, handled: true, level: "warning" });
     return { ...DEFAULT_PROVIDER_MACHINE_SETTINGS };
   }
+}
+
+/** Whether chats of this provider may make pictures on this machine. */
+export function providerMakesImages(provider: ImageSettingProvider, env: NodeJS.ProcessEnv = process.env): boolean {
+  return readProviderMachineSettings(env)[PROVIDER_IMAGE_SETTINGS[provider]];
 }
 
 function writeProviderMachineSettings(settings: ProviderMachineSettings, env: NodeJS.ProcessEnv): void {

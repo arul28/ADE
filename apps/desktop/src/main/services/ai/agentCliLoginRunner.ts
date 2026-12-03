@@ -227,6 +227,8 @@ type LoginRecord = {
   baseline: AgentCliSavedLogin | null;
   /** The start says the provider refused the saved login (`savedLoginRejected`). */
   savedLoginRejected: boolean;
+  /** To another account, so a login that works is moved aside too. */
+  switchAccount: boolean;
   /** A dead login moved aside for this sign-in: dropped when it succeeds, put back otherwise. */
   setAside: LoginSetAside | null;
   pty: AgentCliLoginPty | null;
@@ -450,12 +452,12 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
     // exits "Logged in" when its token is not yet due, revoked or not. Either
     // would end this sign-in "signed in" on the login the provider refused.
     if ((spec.refusesWhenSignedIn || spec.keepsWorkingLogin) && record.baseline?.signedIn) {
-      const verdict = deps.verifySavedLogin
+      const verdict = deps.verifySavedLogin && !record.switchAccount
         ? await deps.verifySavedLogin(provider, cli, { ...record.env, ...cli.env }).catch(() => "unknown" as const)
         : "unknown";
       if (!isLive(record)) return;
       const dead = verdict === "signed-out" || (verdict === "unknown" && record.savedLoginRejected);
-      if (!dead) {
+      if (!dead && !record.switchAccount) {
         if (spec.refusesWhenSignedIn) succeed(record, record.baseline.account);
         else spawnLogin(record, cli);
         return;
@@ -563,6 +565,7 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
       env,
       baseline,
       savedLoginRejected: args.savedLoginRejected === true,
+      switchAccount: args.switchAccount === true,
       setAside: null,
       pty: null,
       rawOutput: "",

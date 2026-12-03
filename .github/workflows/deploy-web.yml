@@ -92,6 +92,7 @@ jobs:
               - "package-lock.json"
             push-relay:
               - "apps/push-relay/**"
+              - "apps/account-directory/src/whereScope.ts"
               - "package-lock.json"
             password-key-service:
               - "apps/password-key-service/**"

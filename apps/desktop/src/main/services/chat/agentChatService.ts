@@ -110,7 +110,7 @@ import { z, type ZodType } from "zod";
 import { buildClaudeV2MessageAsync, inferAttachmentMediaType } from "./buildClaudeV2Message";
 import { claudeFastModeFallback } from "./claudeFastModeNotice";
 import { applyClaudeMachineSettingsToSdkOptions, CLAUDE_SET_GOAL_TOOL } from "./claudeMachineLaunch";
-import { piChatCacheWarmingInit, readProviderMachineSettings } from "../ai/providerMachineSettings";
+import { piChatCacheWarmingInit, providerMakesImages, readProviderMachineSettings } from "../ai/providerMachineSettings";
 import {
   emptyClaudeRetainedMedia,
   parseClaudeRetainedMedia,
@@ -1347,6 +1347,7 @@ import {
 import { pathKey, pathsEqual } from "../shared/pathCompare";
 import { stripHostRuntimeEnv, userProcessEnv } from "../shared/hostRuntimeEnv";
 import { isProviderDisabled } from "../../../shared/providerEnablement";
+import { isProviderOffHere } from "../ai/providerOffHere";
 import {
   buildProviderGroupBlocks,
   createModelOrderMap,
@@ -2100,7 +2101,7 @@ import {
   cursorSdkSettingSources,
   denyCursorHook,
   evaluateCursorSdkHook,
-  resolveCursorSdkPolicy,
+  resolveCursorSdkPolicy as resolveCursorSdkModePolicy,
 } from "./cursorSdkPolicy";
 import {
   CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
@@ -8190,6 +8191,12 @@ type CodexThreadConfigOptions = {
    */
   userServers?: Record<string, Record<string, unknown>> | null;
 };
+
+/** A chat's Cursor policy, without the picture tool when this machine's setting is off. */
+function resolveCursorSdkPolicy(session: Parameters<typeof resolveCursorSdkModePolicy>[0]): ReturnType<typeof resolveCursorSdkModePolicy> {
+  const policy = resolveCursorSdkModePolicy(session);
+  return providerMakesImages("cursor") ? policy : { ...policy, disallowedTools: [...(policy.disallowedTools ?? []), "generateImage"] };
+}
 
 function codexThreadConfigArgs(
   options: CodexThreadConfigOptions = {},
@@ -14468,6 +14475,7 @@ export function createAgentChatService(args: {
       config: {
         ...args.config,
         ...codexThreadIdentityConfig(managed).config,
+        ...(providerMakesImages("codex") ? {} : { "features.image_generation": false }),
         ...(compact.atTokens ? { model_auto_compact_token_limit: Math.min(compact.atTokens, window || compact.atTokens) } : {}),
       },
     };
@@ -23243,7 +23251,7 @@ export function createAgentChatService(args: {
         directory: managed.laneWorktreePath,
         agent,
         model,
-        permissions: openCodeSessionRulesFor(permMode),
+        permissions: openCodeSessionRulesFor(permMode, { images: providerMakesImages("opencode") }),
         title: manualSessionTitleForRuntime(managed),
         sessionId: persisted?.providerSessionId,
         instructions,
@@ -46493,7 +46501,7 @@ export function createAgentChatService(args: {
       await applyOpenCodeSessionMode(client, current, {
         agent,
         model,
-        rules: openCodeSessionRulesFor(runtime.permissionMode),
+        rules: openCodeSessionRulesFor(runtime.permissionMode, { images: providerMakesImages("opencode") }),
       });
       runtime.model = model;
       const instructions = buildOpenCodeSessionInstructions(managed, runtime.permissionMode);
@@ -72444,7 +72452,7 @@ export function createAgentChatService(args: {
         // worker turns off every server Copilot would load by itself.
         ...(managed.session.strictMcpConfig === true ? { strictMcp: true } : {}),
         // This machine's choice (Settings › Providers › Copilot), read at open.
-        imageGeneration: readProviderMachineSettings().copilotImageGeneration,
+        imageGeneration: providerMakesImages("copilot"),
         skillDirectories: isPersonalSession(managed.session) ? [] : adePromptAgentSkillRoots({ cwd: managed.laneWorktreePath }),
         // The system message is Copilot's persistent instruction channel, so
         // the session lineage rides here too and no turn repeats the guidance.
@@ -73999,6 +74007,7 @@ export function createAgentChatService(args: {
     const loginLines = !sessionTurnRunning(managed);
     const loginGate = providerLoginGate(managed.session.provider, {
       firstCloudChat: loginLines,
+      instanceId: resolvedInstanceIdOf(managed),
       onWait: (message, providerLogin) => {
         if (loginLines) emitChatEvent(managed, { type: "system_notice", noticeKind: "info", message, ...(providerLogin ? { providerLogin } : {}) });
       },
@@ -79081,6 +79090,17 @@ export function createAgentChatService(args: {
       logger.info("agent_chat.login_restart_requested", { provider: id, restarted, deferred, pooledEnded });
     }
     return { restarted, deferred, pooledEnded };
+  };
+
+  /** Chats of `provider` with a turn running now; with `instanceIds`, only those accounts'. */
+  const countTurnsOfProvider = (provider: string, instanceIds?: readonly string[]): number => {
+    let count = 0;
+    for (const managed of managedSessions.values()) {
+      if (managed.session.provider !== provider || managed.deleted || !sessionTurnRunning(managed)) continue;
+      if (instanceIds && !instanceIds.includes(resolvedInstanceIdOf(managed) ?? "")) continue;
+      count += 1;
+    }
+    return count;
   };
 
   /**
@@ -87700,7 +87720,7 @@ export function createAgentChatService(args: {
    * and without a cache-invalidation dance of its own.
    */
   const providerIsDisabled = (candidate: string): boolean =>
-    isProviderDisabled(projectConfigService.get().effective.ai, candidate);
+    isProviderDisabled(projectConfigService.get().effective.ai, candidate) || isProviderOffHere(candidate);
 
   const getAvailableModels = async ({
     provider,
@@ -97487,6 +97507,7 @@ ${schedule.prompt}`
       return cli ? await agentCliActions.restartSession(cli, restartArgs) : await restartSession(restartArgs);
     },
     restartProviderRuntimesWhenIdle,
+    countTurnsOfProvider,
     mcpRegistryChatStatus,
     waitFor: chatWaitRegistry.waitFor,
     armWait: chatWaitRegistry.arm,

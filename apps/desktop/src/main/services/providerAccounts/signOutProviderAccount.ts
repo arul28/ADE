@@ -15,18 +15,21 @@ import {
 import { invalidateCachedClaudeCredentials } from "../ai/providerCredentialSources";
 import { userProcessEnv } from "../shared/hostRuntimeEnv";
 import { killWindowsProcessTreeAsync, resolveCliSpawnInvocation } from "../shared/processExecution";
+import { signOutOfSharedLogin } from "../providerLogins/providerLoginHooks";
 import { refreshProviderAccounts } from "./refreshProviderAccounts";
 
 const SIGN_OUT_TIMEOUT_MS = 30_000;
 
 type UsageRefresher = { forceRefresh: () => Promise<unknown> } | null | undefined;
 
-/** Runs the provider CLI's logout for one account; rejects with a short sentence. */
-async function runLogout(id: string): Promise<void> {
+/** Signs one account out: the provider CLI's logout, or only this computer's copy of a login that others share; rejects with a short sentence. */
+async function runLogout(id: string, provider: string | undefined): Promise<void> {
+  if (provider === "codex" && await signOutOfSharedLogin(id)) return;
   await getMachineProviderInstanceStore().whileSigningOut(id, runLogoutCommand);
 }
 
-async function runLogoutCommand(command: ProviderInstanceLoginCommand): Promise<void> {
+/** Runs a provider CLI's logout against the config home in `command.env`; it ends that home's login at the provider. */
+export async function runLogoutCommand(command: ProviderInstanceLoginCommand): Promise<void> {
   // The account store names ADE's pinned CLI, or the bare provider name before
   // this machine has downloaded it; sign-out then waits for that download and
   // never runs a `claude`/`codex` from the PATH.
@@ -82,7 +85,7 @@ export async function signOutProviderAccount(idOrEmail: string, usage: UsageRefr
   const instance = store.get(idOrEmail);
   // An account may be named by its email; everything below keys on its id.
   const id = instance?.id ?? idOrEmail;
-  await runLogout(id);
+  await runLogout(id, instance?.provider);
   forgetCachedLogin(instance);
   await refreshProviderAccounts({ provider: instance?.provider, instanceId: id }, usage);
   return store.get(id);
@@ -106,7 +109,7 @@ export async function removeProviderAccount(idOrEmail: string): Promise<Provider
   // signed out on the way to that refusal.
   if (instance && !instance.isDefault && !isBaseProviderInstance(instance) && (instance.signedIn || instance.loginBroken)) {
     try {
-      await runLogout(id);
+      await runLogout(id, instance.provider);
       forgetCachedLogin(instance);
     } catch (error) {
       signOutError = error instanceof Error ? error.message : String(error);

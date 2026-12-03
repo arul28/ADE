@@ -26,7 +26,11 @@ import type {
 
 type Gate = (provider: string) => Promise<void>;
 /** The sync's own gate: what it found, for a caller that shows the person why a turn waits or fails. */
-type BaseGate = (provider: string, options?: ProviderLoginGateOptions) => Promise<ProviderLoginGateOutcome | void>;
+type BaseGate = {
+  (provider: string, options?: ProviderLoginGateOptions): Promise<ProviderLoginGateOutcome | void>;
+  /** An own computer's gate: false when no turn of this provider has to wait now, so nothing runs. */
+  applies?: (provider: string, options?: ProviderLoginGateOptions) => boolean;
+};
 
 let gate: BaseGate | null = null;
 
@@ -48,7 +52,7 @@ export const PROVIDER_LOGIN_GATE_HOLD_MS = 30_000;
 /** The boot's hold, until the sync installs its gate or the boot gives up on it. */
 let held: { gate: BaseGate; release: () => void } | null = null;
 
-/** The sync installs the gate on a cloud computer only; everywhere else it stays null. */
+/** The sync installs the gate: on a cloud computer for every turn, on a person's own computer only for a copy that is about to end. */
 export function installProviderLoginGate(next: BaseGate | null): void {
   const hold = held;
   held = null;
@@ -133,7 +137,7 @@ async function runGate(
 export const providerLoginGate = Object.assign(
   (provider: string, options?: ProviderLoginGateOptions): Promise<ProviderLoginGateOutcome | null> | null => {
     // No installed gate (every computer but a cloud computer with the sync on): nothing runs, not even a registered check.
-    if (!gate) return null;
+    if (!gate || (gate.applies && !gate.applies(provider, options))) return null;
     return runGate(provider, gate, options);
   },
   { register: registerProviderLoginGate },
@@ -189,6 +193,8 @@ export type ProviderLoginRuntimeHooks = {
   restartProviderRuntimesWhenIdle(provider: string, options?: ProviderLoginRestartOptions): void;
   /** Tell this runtime's clients the sign-ins changed (`provider_logins_changed`). */
   notifyChanged(): void;
+  /** Chats with a turn running and live CLI sessions of this provider; with `instanceIds`, only those accounts' chats. */
+  countInUse?(provider: string, instanceIds?: readonly string[]): number;
 };
 
 const runtimes = new Set<ProviderLoginRuntimeHooks>();
@@ -210,6 +216,32 @@ export function restartProviderRuntimesWhenIdle(provider: string, options?: Prov
       reportSeamFailure("restart_when_idle", error, provider);
     }
   }
+}
+
+/** How many chats and terminals use the provider's login here now, over every project. */
+export function countProviderLoginInUse(provider: string, instanceIds?: readonly string[]): number {
+  let count = 0;
+  for (const hooks of [...runtimes]) {
+    try {
+      count += hooks.countInUse?.(provider, instanceIds) ?? 0;
+    } catch (error) {
+      reportSeamFailure("count_in_use", error, provider);
+    }
+  }
+  return count;
+}
+
+/** Signs a Codex account out of this computer only, when its login is one the account's computers share; false when it isn't. */
+type SharedSignOut = (instanceId: string) => Promise<boolean>;
+let sharedSignOut: SharedSignOut | null = null;
+
+export function installSharedSignOut(next: SharedSignOut | null): void {
+  sharedSignOut = next;
+}
+
+/** Before a Codex logout, which ends the login on every computer that has a copy. Rejects when the copy here could not go. */
+export async function signOutOfSharedLogin(instanceId: string): Promise<boolean> {
+  return sharedSignOut ? await sharedSignOut(instanceId) : false;
 }
 
 export function notifyProviderLoginsChanged(): void {

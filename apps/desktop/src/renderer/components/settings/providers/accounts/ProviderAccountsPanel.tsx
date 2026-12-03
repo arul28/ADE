@@ -52,8 +52,9 @@ import { AdeCloudPassLink, passAccountLine, passAccountTitle, useComputerPassRow
 import { claudePassKeyOfAccountId, isClaudePassAccountId } from "../../../../../shared/types/providerLogins";
 import { BRAND } from "../../../../../shared/brand";
 import { AccountPlaces, AccountRows, AddAccountButton, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
+import { picksComputers } from "../computers/AccountComputersMenu";
 import { ElsewhereAccountCard } from "./ElsewhereAccountCard";
-import { accountOfInstance, countedAccounts } from "../computers/computerSignInsModel";
+import { accountOfInstance, countedAccounts, signsInOnEach, type ProviderAccount, type SignInComputer } from "../computers/computerSignInsModel";
 
 export const SMART_BALANCE_HINT =
   "On: each new chat goes to the account furthest behind the pace needed to use its weekly room before it resets, after counting the chats already running there, so no account's room expires unused and no account is stacked with more work than it can finish. A chat that hits a usage limit moves to another account that still has room. Off: new chats use the account marked New chats. Click an account to use it.";
@@ -147,11 +148,16 @@ export function ProviderAccountsPanel({
     useProviderInstances(provider);
   // The usage numbers come from the same machine as the accounts.
   const { snapshot } = useUsageSnapshot({ pin });
+  /** The computers an account can be put on, when there is more than one. */
+  const choosing = place === "everywhere" && where != null && where.computers.length > 1;
   const signInSheet = useAccountSignInSheet({
     provider,
     providerLabel,
+    // DAEX Cloud uses the main account, never an added one.
+    useOn: choosing && !signsInOnEach(provider) ? where.computers.filter((computer) => computer.kind !== "cloud") : null,
     onChanged: (signedIn) => {
       void reload();
+      where?.refresh();
       // A new login may be another account: the provider's own check on this
       // machine, which also drops the caches the pickers and cards read.
       if (signedIn) void checkProviderSignIn(provider, pin);
@@ -352,6 +358,22 @@ export function ProviderAccountsPanel({
   }
 
   const shownError = actionError ?? error;
+  /** A checked computer signs in right here when the login can't be copied to it. */
+  const signInOn = (email: string | null) => (computers: readonly SignInComputer[]) => signInSheet.openEach(computers.flatMap((computer) => {
+    const read = where?.signIns.reads.get(computer.id);
+    const reach = where?.signIns.reach(computer.id);
+    if (!reach) return [];
+    // Its signed-out login first, so the sign-in lands there and not beside it.
+    const empty = read?.state === "ok" ? read.instances?.find((entry) => entry.provider === provider && !entry.signedIn && !isClaudePassAccountId(entry.id)) : undefined;
+    return [{
+      existing: empty ?? null,
+      ...(email ? { email } : {}),
+      machine: { pin: reach.pin, isThisMachine: computer.kind === "this", machineName: computer.name },
+    }];
+  }));
+  const chooseFor = (account: ProviderAccount) => (choosing && picksComputers(provider, account)
+    ? { where, account, onSignIn: signInOn(account.kind === "account" ? account.title : null) }
+    : null);
   /** The account of each card, as the computers list names it. A pass is DAEX Cloud's, not a computer's login. */
   const whereOf = new Map(where
     ? instances.flatMap((instance) => {
@@ -383,9 +405,10 @@ export function ProviderAccountsPanel({
           <>
             {where ? <AskComputersButton where={where} /> : null}
             <AddAccountButton
-              where={where}
+              where={signsInOnEach(provider) ? where : null}
               style={outlineButton({ height: 26, padding: "0 10px", fontSize: 12 })}
               onAddHere={() => openSheet({ existing: null })}
+              onAddOn={signInOn(null)}
             />
           </>
         }
@@ -504,7 +527,7 @@ export function ProviderAccountsPanel({
                 onSignIn={(target) => openSheet({ existing: target })}
                 replacedNote={replacedNote}
                 places={state.kind !== "copy" && whereOf.has(instance.id)
-                  ? <AccountPlaces provider={provider} account={providerAccountName(instance)} places={whereOf.get(instance.id)!.places} />
+                  ? <AccountPlaces provider={provider} account={providerAccountName(instance)} places={whereOf.get(instance.id)!.places} choose={chooseFor(whereOf.get(instance.id)!)} />
                   : null}
                 pass={isClaudePassAccountId(instance.id)
                   ? {
@@ -522,7 +545,7 @@ export function ProviderAccountsPanel({
               name={account.title}
               email={usageEmail(account.title)}
               snapshot={snapshot}
-              places={<AccountPlaces provider={provider} account={account.title} places={account.places} />}
+              places={<AccountPlaces provider={provider} account={account.title} places={account.places} choose={chooseFor(account)} />}
               nowMs={nowMs}
               reducedMotion={reducedMotion}
             />

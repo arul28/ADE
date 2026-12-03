@@ -59,6 +59,7 @@ import {
   parseAntigravitySettings,
   type CarriedFile,
   type CarryContext,
+  type ParsedLogin,
 } from "./providerLoginCarry";
 import { carriedFileBytes, loginContentHash, shortHash } from "./providerLoginPayload";
 
@@ -109,6 +110,8 @@ export type AppliedStateFile = {
    * signs in there on its own (B14-9). Absent on a cloud computer.
    */
   declined?: Record<string, number>;
+  /** An own computer's places where the person just turned an account on: its vault key, until that copy is here. */
+  chosen?: Record<string, string>;
 };
 
 export function emptyAppliedState(accountUserId: string | null): AppliedStateFile {
@@ -135,6 +138,7 @@ export function readAppliedState(adeDir: string): AppliedStateFile | null {
     env: isRecord(parsed.env) ? parsed.env as Record<string, string> : {},
     ...(typeof parsed.firstChatAt === "string" ? { firstChatAt: parsed.firstChatAt } : {}),
     ...(isRecord(parsed.declined) ? { declined: parsed.declined as Record<string, number> } : {}),
+    ...(isRecord(parsed.chosen) ? { chosen: parsed.chosen as Record<string, string> } : {}),
   };
 }
 
@@ -441,9 +445,13 @@ async function removeOpenCodeRows(rows: readonly OpenCodeAppliedRow[]): Promise<
 }
 
 export function readBackLoginHashes(provider: ProviderLoginProvider, slot: string | null, ctx: CarryContext): string[] {
+  return readBackLogins(provider, slot, ctx).map(loginContentHash);
+}
+
+export function readBackLogins(provider: ProviderLoginProvider, slot: string | null, ctx: CarryContext): ParsedLogin[] {
   const row = carryRow(provider);
   if (!row.locate || !row.parse) return [];
-  const hashes: string[] = [];
+  const logins: ParsedLogin[] = [];
   for (const bundle of row.locate(ctx)) {
     const contents = new Map<string, Buffer>();
     for (const spec of bundle.files) {
@@ -454,13 +462,73 @@ export function readBackLoginHashes(provider: ProviderLoginProvider, slot: strin
     const parsed = row.parse(bundle, contents, ctx);
     if ("unreadable" in parsed) continue;
     for (const login of parsed.logins) {
-      if (slot == null || login.slot === slot) hashes.push(loginContentHash(login));
+      if (slot == null || login.slot === slot) logins.push(login);
     }
   }
-  return hashes;
+  return logins;
 }
 
 // ── apply one sign-in ─────────────────────────────────────────────────
+
+/**
+ * The login this computer made itself, as an entry `removeApplied` takes away:
+ * exactly the bytes capture read, so a file its CLI changes meanwhile stays.
+ * Null for a login DAEX can't take out (a Qwen key in its `.env`, or in
+ * settings with comments). What goes with a login but is not one stays: Kimi's device id.
+ */
+export function entryOfLocalLogin(provider: ProviderLoginProvider, key: string, login: ParsedLogin, ctx: CarryContext, now: number): AppliedEntry | null {
+  if (provider === "proxy" || provider === "copilot") return null;
+  const entry: AppliedEntry = {
+    provider, source: key, contentHash: loginContentHash(login), accessOnly: false, renewalSafe: true, files: [], loginHashes: [], appliedAt: now,
+  };
+  if (provider === "qwen") {
+    // The key sits in the person's own settings: only the sign-in part leaves. A `.env` there can hold anything.
+    const settingsPath = path.join(carryRootDir("qwenHome", ctx)!, "settings.json");
+    const settings = readJsonObject(settingsPath);
+    if (!isRecord(settings) || login.files.some((file) => file.rel === ".env" && carriedFileBytes(file).toString("utf8").trim())) return null;
+    const providers = isRecord(settings.modelProviders) ? Object.values(settings.modelProviders).flat() : [];
+    const env = isRecord(settings.env) ? settings.env : {};
+    const envKeys = providers.flatMap((entry) => (isRecord(entry) && typeof entry.envKey === "string" && entry.envKey in env ? [entry.envKey] : []));
+    entry.qwen = { path: settingsPath, partHash: qwenPartHash(qwenPartOf(settings, envKeys)), envKeys, wroteProviders: false };
+    return entry;
+  }
+  for (const file of login.files) {
+    if (file.rel === "device_id") continue;
+    const dir = carryRootDir(file.root, ctx);
+    if (!dir) return null;
+    entry.files.push({ abs: path.join(dir, ...file.rel.split("/")), hash: shortHash(carriedFileBytes(file)) });
+  }
+  if (provider === "pi" && isRecord(login.parts?.piEntry)) {
+    entry.pi = { authPath: path.join(carryRootDir("piAgent", ctx)!, "auth.json"), slot: login.slot, entryHash: shortHash(JSON.stringify(login.parts.piEntry)) };
+  }
+  const row = provider === "opencode" && isRecord(login.parts?.openCodeCredential) ? login.parts.openCodeCredential : null;
+  if (row && typeof row.id === "string") {
+    entry.openCode = { dbPath: path.join(carryRootDir("openCodeData", ctx)!, OPENCODE_DB_REL), id: row.id, valueHash: shortHash(JSON.stringify(row.value)) };
+  }
+  return entry.files.length || entry.pi || entry.openCode ? entry : null;
+}
+
+/**
+ * Take this computer's logins of a provider out of its login files, with no
+ * account involved. `slot`: one model provider inside Pi, whatever its sign-in is.
+ */
+export async function removeLocalLogins(provider: ProviderLoginProvider, slot: string | null, ctx: CarryContext, now: number): Promise<"removed" | "kept" | "none"> {
+  let entries: Array<AppliedEntry | null>;
+  if (provider === "pi") {
+    const authPath = path.join(carryRootDir("piAgent", ctx)!, "auth.json");
+    const current = readJsonObject(authPath);
+    if (!slot || !isRecord(current) || !(slot in current)) return "none";
+    entries = [{
+      provider, source: "", contentHash: "", accessOnly: false, renewalSafe: true, files: [], loginHashes: [], appliedAt: now,
+      pi: { authPath, slot, entryHash: shortHash(JSON.stringify(current[slot])) },
+    }];
+  } else {
+    entries = readBackLogins(provider, null, ctx).map((login) => entryOfLocalLogin(provider, "", login, ctx, now));
+  }
+  if (!entries.length) return "none";
+  for (const entry of entries) if (!entry || (await removeWholeLogin(entry)).kept) return "kept";
+  return provider !== "pi" && readBackLogins(provider, null, ctx).length ? "kept" : "removed";
+}
 
 export type ApplySignIn = {
   place: string;
@@ -791,8 +859,18 @@ export function applyQwenKey(source: string, token: string, ctx: CarryContext, p
  */
 export async function removeApplied(entry: AppliedEntry): Promise<{ kept: number }> {
   let kept = 0;
-  for (const file of entry.files) {
-    if (removeIfOurs(file) === "changed") kept += 1;
+  const taken: Array<{ abs: string; bytes: Buffer }> = [];
+  try {
+    for (const file of entry.files) {
+      const bytes = readBytes(file.abs);
+      const result = removeIfOurs(file);
+      if (result === "changed") kept += 1;
+      if (result === "removed" && bytes) taken.push({ abs: file.abs, bytes });
+    }
+  } catch (error) {
+    // A login is never left with half its files.
+    for (const { abs, bytes } of taken) writePrivateFileAtomic(abs, bytes);
+    throw error;
   }
   /** A login file someone changed since apply wrote it stays, and so does what goes with it. */
   const filesKept = kept > 0;
@@ -863,6 +941,11 @@ export async function removeApplied(entry: AppliedEntry): Promise<{ kept: number
     }
   }
   return { kept };
+}
+
+/** `removeApplied` for a login that leaves whole: one that changed since it was read stays whole. */
+export async function removeWholeLogin(entry: AppliedEntry): Promise<{ kept: number }> {
+  return appliedEntryUnchanged(entry) ? await removeApplied(entry) : { kept: 1 };
 }
 
 /**

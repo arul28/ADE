@@ -23,7 +23,7 @@ import { isPersonFixConnectionFailure, type RemoteRuntimeConnectionStatus } from
 import { connectionPhaseKind, type RemoteConnectionPhase } from "../../shared/remoteConnectionPhase";
 import { connectionLinkSlow, machineReadTimeoutForConnection } from "./machineReadTimeout";
 import { FAR_RTT_ON_MS } from "../../shared/slowLinkMode";
-import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
+import { machineIdOfSlot, THIS_MACHINE_ID } from "../../shared/machineIdentity";
 import { readLocalSyncStatus } from "../lib/localSyncStatusReader";
 import { useAppStore, useRootAppStore } from "./appStore";
 import { isAdeCloudComputer, useAdeCloudLaneComputers } from "./adeCloudLaneIndex";
@@ -563,8 +563,14 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
       ...withRepo,
       ...withoutRepo.filter((machine) => !machine.isThisMachine),
     ];
+    // One row per computer: a second checkout of the repository is the same one.
+    const computers = ordered.filter((machine, index) => {
+      const id = machineIdOfSlot(machine.machineId);
+      const row = ordered.findIndex((other) => other.machineId === id);
+      return index === (row >= 0 ? row : ordered.findIndex((other) => machineIdOfSlot(other.machineId) === id));
+    });
     // ADE Cloud is one machine: no cloud computer shows its own name.
-    return ordered.flatMap((machine) => {
+    return computers.flatMap((machine) => {
       if (!isAdeCloudProjectMachine(machine, cloudIndex)) return [machine];
       if (ownOnly) return [];
       return [machine.machineName === ADE_CLOUD_NAME ? machine : { ...machine, machineName: ADE_CLOUD_NAME }];

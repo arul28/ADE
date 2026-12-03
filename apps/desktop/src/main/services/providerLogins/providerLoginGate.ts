@@ -30,7 +30,6 @@ import {
   SHORT_WAIT_POLL_LIMIT_MS,
   SHORT_WAIT_POLL_MS,
   SHORT_WAIT_RENEWING_MS,
-  TAKEOVER_HOW,
   delay,
   isSavedKeySource,
   type SyncShared,
@@ -231,12 +230,13 @@ export function createGate(s: SyncShared) {
     const ownerLabel = jobs.ownerLabelOf(key);
     // One line per turn, and a true one: this computer's while it renews (or is
     // about to: the owner's time is over), else the owner's (step 3d).
-    const claimFrom = TAKEOVER_HOW[provider] ? jobs.claimAt(key) : null;
+    const claimFrom = jobs.takeoverHow(provider, key) ? jobs.claimAt(key) : null;
     const renewingHere = Boolean(running) || (claimFrom != null && claimFrom <= now());
     const name = PROVIDER_NAMES[provider] ?? provider;
     try {
       if (renewingHere) {
-        options.onWait?.(`This cloud computer is renewing the ${name} sign-in…`, { kind: "renewing", provider, byLabel: deps.machine()?.label || "this cloud computer" });
+        const here = deps.cloudComputer ? "this cloud computer" : "this computer";
+        options.onWait?.(`T${here.slice(1)} is renewing the ${name} sign-in…`, { kind: "renewing", provider, byLabel: deps.machine()?.label || here });
       } else {
         options.onWait?.(`Getting a fresh ${name} sign-in from ${ownerLabel}…`);
       }
@@ -248,7 +248,7 @@ export function createGate(s: SyncShared) {
       if (await pullAndApply()) return { result: "ok" };
       // Step 2: the owner may be renewing now (Grok renews 200 s before expiry), until 60 s past expiry.
       const expiresAt = expiring.entry.expiresAt ?? 0;
-      if (now() < expiresAt + SHORT_WAIT_RENEWING_MS) {
+      if (now() < expiresAt + SHORT_WAIT_RENEWING_MS && !renewingHere) {
         const pollEnd = Math.min(
           now() + SHORT_WAIT_POLL_LIMIT_MS,
           expiresAt + SHORT_WAIT_RENEWING_MS,

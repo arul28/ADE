@@ -58,7 +58,9 @@ import { signInMachineWords } from "./signInSheetParts";
 import { ReportIssueButton } from "../../app/ReportIssueButton";
 import { useSettingsMachines } from "../machines/settingsMachinesContext";
 import { useComputerSignIns } from "./computers/useComputerSignIns";
-import { providerAccounts, providerWhere, signedInWhere, type SignInComputer } from "./computers/computerSignInsModel";
+import { SignOutHere } from "./computers/SignOutHere";
+import { NAMES_SHOWN, providerAccounts, providerWhere, signedInWhere, signsInOnEach, type SignInComputer } from "./computers/computerSignInsModel";
+import { SignInUsedOn } from "./computers/AccountComputersMenu";
 import { useOpenOnComputer, type AccountsWhere } from "./computers/AccountPlaces";
 
 /**
@@ -343,7 +345,7 @@ export function ProviderDetailPage({
     [computers, ctx.status, descriptor.id, reads, showWhere, signInAccount, signInNames, whereProvider],
   );
   const where: AccountsWhere | null = accountsWhere && pageComputerId && whereProvider
-    ? { ...accountsWhere, provider: whereProvider, computers, computerId: pageComputerId, refreshing: askingComputers, refresh: askComputers }
+    ? { ...accountsWhere, provider: whereProvider, computers, computerId: pageComputerId, refreshing: askingComputers, refresh: askComputers, providerLabel: descriptor.label, signIns: computerSignIns }
     : null;
   // The sign-in below acts on the page's computer: say which one when the account has more than one.
   const { machines, openMachine } = useSettingsMachines();
@@ -376,8 +378,8 @@ export function ProviderDetailPage({
     return labels;
   }, [models]);
   const modelLabel = useCallback((id: string) => modelLabels.get(id) ?? id, [modelLabels]);
-  // Cursor also owns its OAuth sign-out action after connection.
-  const showAuthActions = Boolean(AuthActions) && (!connected || descriptor.id === "cursor");
+  // Signed in, it offers another account. Claude and Codex have their accounts for that.
+  const showAuthActions = Boolean(AuthActions) && (!connected || !multiAccountProvider);
   const SignInExtra = descriptor.SignInExtra;
   const SignInList = descriptor.SignIn;
   const hasStatusDetails = !everywhere && (showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0);
@@ -409,6 +411,7 @@ export function ProviderDetailPage({
     || signInUnknown
     || (status.state === "connected" && status.label !== SIGNED_IN_LABEL);
   const signInRef = useRef<HTMLElement | null>(null);
+  const resendUsedOn = useRef<(() => void) | null>(null);
   const goToSignIn = useCallback(() => {
     const section = signInRef.current;
     if (!section) return;
@@ -424,13 +427,28 @@ export function ProviderDetailPage({
   const signInTitle = descriptor.signInTitle ?? (connected ? `${descriptor.label} account` : `Sign in to ${descriptor.label}`);
   const ownSignInCard = Boolean(SignInList) || !(multiAccountProvider || signInsProvider);
   const signInSection = { ref: signInRef, tabIndex: -1, "aria-label": signInTitle, "data-testid": "provider-sign-in" };
+  // Its login is copied to the person's other computers: say which, before the sign-in.
+  const signInGoesTo = everywhere && where && where.computers.length > 1 && (!connected || SignInList)
+    && whereProvider && !signsInOnEach(whereProvider) ? where : null;
+  // Several accounts, its own sign-out (Cursor), or one sign-in per model provider (OpenCode, Pi).
+  const signsOut = connected && signInsProvider && !SignInList && descriptor.id !== "cursor" ? signInsProvider : null;
+  // The other computers have a copy of this computer's sign-in, so they follow a switch here.
+  const followers = signsOut && where ? where.accounts.find((account) => account.places.some((entry) => entry.own && entry.computer.id === where.computerId))
+    ?.places.flatMap((entry) => (entry.own || entry.computer.kind === "cloud" ? [] : [entry.computer.name])) ?? [] : [];
   const signInBody = (
     <>
       {SignInList ? <SignInList ctx={ctx} /> : null}
-      {AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
+      {signsOut ? (
+        <div className="ade-pv-signin-account">
+          {followers.length ? <span className="ade-pv-signin-note" data-ph-mask="">A switch also changes {followers.length > NAMES_SHOWN ? `${followers.length} other computers` : followers.join(" and ")}</span> : null}
+          {AuthActions ? <AuthActions ctx={ctx} /> : null}
+          <SignOutHere provider={signsOut} label={descriptor.label} onDone={() => { void refreshStatus({ force: true, silent: true }); askComputers(); }} />
+        </div>
+      ) : AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
       {SignInExtra ? <SignInExtra ctx={ctx} /> : null}
     </>
   );
+  const signInUsedOn = signInGoesTo ? <SignInUsedOn where={signInGoesTo} resendRef={resendUsedOn} /> : null;
   const signIn = !hasSignIn ? null : ownSignInCard ? (
     <section {...signInSection} className="kit-card ade-pv-signin">
       <header className="kit-card-head">
@@ -442,14 +460,16 @@ export function ProviderDetailPage({
           </span>
         ) : null}
       </header>
-      <div className="kit-card-body ade-pv-signin-body">{signInBody}</div>
+      <div className="kit-card-body ade-pv-signin-body" onClickCapture={() => resendUsedOn.current?.()}>{signInBody}</div>
+      {signInUsedOn}
     </section>
   ) : (
     <section {...signInSection} className="ade-pv-signin ade-pv-signin-strip">
       <span className="ade-pv-signin-words" data-ph-mask="">
         {connected ? "Account" : "Sign in"}{namesSignInMachine ? ` on ${signInMachineWords(isThisMachine, machineName)}` : null}
       </span>
-      <div className="ade-pv-signin-body">{signInBody}</div>
+      <div className="ade-pv-signin-body" onClickCapture={() => resendUsedOn.current?.()}>{signInBody}</div>
+      {signInUsedOn}
     </section>
   );
 
@@ -544,8 +564,8 @@ export function ProviderDetailPage({
                   <Body ctx={ctx} />
                 </section>
               ) : null}
-              {/* How this provider behaves on the page's machine (Claude, Pi). */}
-              <ProviderMachineSettingsPanel providerId={descriptor.id} />
+              {/* How this provider behaves on the page's machine (history, caches, pictures). */}
+              <ProviderMachineSettingsPanel providerId={descriptor.id} label={descriptor.label} />
               {/* Compaction is saved per project copy; the machine route has none. */}
               {ctx.projectConfigEditable ? (
                 <CompactionSettings provider={descriptor.id} value={ctx.projectConfigSnapshot?.effective.ai?.compaction?.[descriptor.id]}

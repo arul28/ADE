@@ -102,7 +102,8 @@ import {
   transportGatedMcpInjection,
   withOptionalEnv,
 } from "./shared";
-import { grokReasoningEffortFlags, resolveGrokReasoningEffort } from "../../../../../shared/cliLaunch";
+import { GROK_CONFIG_OVERLAY_ENV, grokConfigOverlay, grokReasoningEffortFlags, resolveGrokReasoningEffort } from "../../../../../shared/cliLaunch";
+import { providerMakesImages } from "../../../ai/providerMachineSettings";
 import { readGrokAccount } from "./acpAccounts";
 import { normalizeGrokSessionUpdate } from "./grokSessionUpdates";
 import {
@@ -378,6 +379,7 @@ function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
     env: withOptionalEnv(context.baseEnv, {
       GROK_HOME: context.configHome,
       ...grokSupervisionEnv(),
+      ...(providerMakesImages("grok") ? {} : grokConfigOverlay(context.baseEnv[GROK_CONFIG_OVERLAY_ENV], "features", { image_gen: false })),
       ...pinnedToolSelfUpdateEnv("grok"),
     }),
   };

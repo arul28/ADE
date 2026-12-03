@@ -288,13 +288,23 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
   return pooled;
 }
 
+type CopilotAccountCall = { env: NodeJS.ProcessEnv; baseDirectory: string; logger?: Logger };
+
 /** Read quota through the SDK's server-level account RPC, without opening a chat session. */
-export async function readCopilotAccountQuota(args: {
-  env: NodeJS.ProcessEnv;
-  baseDirectory: string;
-  gitHubToken?: string;
-  logger?: Logger;
-}): Promise<unknown> {
+export async function readCopilotAccountQuota({ gitHubToken, ...args }: CopilotAccountCall & { gitHubToken?: string }): Promise<unknown> {
+  return await withCopilotAccount(args, (pooled) => pooled.accountQuota(gitHubToken));
+}
+
+/**
+ * Copilot's own logout of one saved account: its token leaves this computer's
+ * keychain and Copilot's config. GitHub keeps the token valid, and the GitHub
+ * CLI's login is not touched.
+ */
+export async function signOutCopilotLogin({ host, login, ...args }: CopilotAccountCall & { host: string; login: string }): Promise<void> {
+  await withCopilotAccount(args, (pooled) => pooled.request("account_logout", { host, login }));
+}
+
+async function withCopilotAccount<T>(args: CopilotAccountCall, run: (pooled: CopilotSdkPooled) => Promise<T>): Promise<T> {
   const executable = resolveCopilotSdkRuntime({ env: args.env });
   if (executable.source === "fallback-command") throw pinnedToolNotReadyError("copilot", "the Copilot runtime");
   const acquired = await acquireCopilotSdkConnection({
@@ -304,7 +314,7 @@ export async function readCopilotAccountQuota(args: {
     logger: args.logger,
   });
   try {
-    return await acquired.pooled.accountQuota(args.gitHubToken);
+    return await run(acquired.pooled);
   } finally {
     releaseCopilotSdkConnection(acquired.poolKey, acquired.generation);
   }

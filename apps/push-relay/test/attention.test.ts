@@ -235,6 +235,7 @@ class SqliteD1Database {
         "../migrations/0013_passwords.sql",
         "../migrations/0014_retention_prune_indexes.sql",
         "../migrations/0015_machine_sign_out.sql",
+        "../migrations/0016_vault_where.sql",
       ]) {
         this.native.exec(readFileSync(new URL(migration, import.meta.url), "utf8"));
       }

@@ -4,7 +4,7 @@
  * machine (`ai.cliLogin*`), drawn in the shared sign-in frame.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { SignIn } from "@phosphor-icons/react";
+import { ArrowsLeftRight, SignIn } from "@phosphor-icons/react";
 import { COLORS, SANS_FONT, outlineButton } from "../../lanes/laneDesignTokens";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { isUnsupportedAdeActionError } from "../../../../shared/codedError";
@@ -17,6 +17,7 @@ import {
 import { providerActionMessage } from "./providerErrorMessage";
 import { linkHost, signInAccountMismatch, type SignInStage } from "./signInSheetParts";
 import { isCheckingCode, SignInSheetFrame, STATUS_POLL_MS, useSuccessHold, verifyingHintFor, type SignInMachine, type SignInSheetView } from "./signInSheetFrame";
+import { useSignInQueue } from "./signInQueue";
 import { useSettingsMachineScope } from "../SettingsMachineScope";
 import type { ProvidersViewContext } from "./types";
 import { BRAND } from "../../../../shared/brand";
@@ -58,6 +59,8 @@ type CliSignInSheetProps = SignInMachine & {
   providerLabel: string;
   /** The account the machine named before this sign-in, when it names one. */
   expectedAccount?: string | null;
+  /** To another account: a login that still works makes room for it. */
+  switchAccount?: boolean;
   /** Called on every close. `changed` once a sign-in ended (either way); `signedIn` only when it worked. */
   onClose: (changed: boolean, signedIn?: boolean) => void;
 };
@@ -69,7 +72,7 @@ type CliSignInSheetProps = SignInMachine & {
  * pasted code. The sheet polls the status and closes once that machine reads
  * the provider's saved login back.
  */
-export function CliSignInSheet({ provider, providerLabel, pin, isThisMachine, machineName, expectedAccount = null, onClose }: CliSignInSheetProps) {
+export function CliSignInSheet({ provider, providerLabel, pin, isThisMachine, machineName, expectedAccount = null, switchAccount = false, onClose }: CliSignInSheetProps) {
   const needsRegion = provider === "kimi";
   const [phase, setPhase] = useState<CliPhase>(needsRegion ? "form" : "signing");
   const [region, setRegion] = useState<KimiLoginRegion>("global");
@@ -159,7 +162,7 @@ export function CliSignInSheet({ provider, providerLabel, pin, isThisMachine, ma
     loginRef.current = null;
     setPhase("signing");
     try {
-      const next = await begin({ provider, ...(needsRegion ? { kimiRegion: region } : {}) }, pinRef.current);
+      const next = await begin({ provider, ...(needsRegion ? { kimiRegion: region } : {}), ...(switchAccount ? { switchAccount } : {}) }, pinRef.current);
       if (seq !== startSeqRef.current) {
         cancelOnHost(next);
         return;
@@ -170,7 +173,7 @@ export function CliSignInSheet({ provider, providerLabel, pin, isThisMachine, ma
       setError(cliStartFailure(err));
       setPhase("failed");
     }
-  }, [applyLogin, cancelOnHost, needsRegion, pin, provider, region]);
+  }, [applyLogin, cancelOnHost, needsRegion, pin, provider, region, switchAccount]);
 
   // Everything but Kimi (which asks for its region first) starts on open.
   const startedRef = useRef(false);
@@ -312,7 +315,7 @@ export function CliSignInSheet({ provider, providerLabel, pin, isThisMachine, ma
     <SignInSheetFrame
       providerId={CLI_BRAND[provider]}
       providerLabel={providerLabel}
-      title={`Sign in to ${providerLabel}`}
+      title={switchAccount ? `Switch ${providerLabel} account` : `Sign in to ${providerLabel}`}
       machine={{ pin, isThisMachine, machineName }}
       view={view}
       onClose={close}
@@ -335,6 +338,7 @@ export function useAgentCliSignInSheet({
   isThisMachine,
   machineName,
   expectedAccount = null,
+  switchAccount = false,
   onChanged,
 }: Omit<CliSignInSheetProps, "onClose"> & { onChanged: (signedIn: boolean) => void }): { open: () => void; element: React.ReactNode } {
   const [openCount, setOpenCount] = useState(0);
@@ -356,6 +360,7 @@ export function useAgentCliSignInSheet({
       isThisMachine={isThisMachine}
       machineName={machineName}
       expectedAccount={shown.expected}
+      switchAccount={switchAccount}
       onClose={(changed, signedIn) => {
         setShown(null);
         if (changed) onChanged(signedIn === true);
@@ -363,6 +368,31 @@ export function useAgentCliSignInSheet({
     />
   ) : null;
   return { open, element };
+}
+
+/** Signs in on several computers, one after another. */
+export function useCliSignInOnEach({ provider, providerLabel, onChanged }: {
+  /** Null: not a provider DAEX signs in itself. */
+  provider: AgentCliLoginProvider | null;
+  providerLabel: string;
+  onChanged: (computerId: string) => void;
+}): { openEach: (targets: ReadonlyArray<SignInMachine & { id: string }>) => void; element: React.ReactNode } {
+  const { current, open, end, frame } = useSignInQueue<SignInMachine & { id: string }>();
+  const element = current && provider ? frame(
+    <CliSignInSheet
+      key={current.id}
+      provider={provider}
+      providerLabel={providerLabel}
+      pin={current.pin}
+      isThisMachine={current.isThisMachine}
+      machineName={current.machineName}
+      onClose={(changed, signedIn) => {
+        end(signedIn === true);
+        if (changed) onChanged(current.id);
+      }}
+    />,
+  ) : null;
+  return { openEach: open, element };
 }
 
 /**
@@ -375,7 +405,7 @@ export function SettingsAgentCliSignIn({
   provider,
   providerLabel,
   fallback,
-  again = false,
+  again = null,
   offered = true,
   uncertain = false,
 }: {
@@ -383,8 +413,8 @@ export function SettingsAgentCliSignIn({
   provider: AgentCliLoginProvider;
   providerLabel: string;
   fallback: React.ReactNode;
-  /** Already signed in: a quieter "Sign in again", to switch accounts or renew the login. */
-  again?: boolean;
+  /** Already signed in: switch to another account, or renew a login that stopped working. */
+  again?: "switch" | "renew" | null;
   /**
    * The status read could not tell whether it is signed in ("Unknown"): a
    * Re-check beside the sign-in, and words that are right either way.
@@ -405,7 +435,9 @@ export function SettingsAgentCliSignIn({
     pin,
     isThisMachine,
     machineName,
-    expectedAccount: ctx.status?.providerConnections?.[provider]?.accountEmail ?? null,
+    // Another account is the point of a switch.
+    expectedAccount: again === "switch" ? null : ctx.status?.providerConnections?.[provider]?.accountEmail ?? null,
+    switchAccount: again === "switch",
     // A sign-in that worked gets the provider's own check (which reads the
     // status again after); one that did not only reads the status again.
     onChanged: (signedIn) => void (signedIn ? ctx.actions.verifySignIn(provider) : refreshStatus({ force: true, silent: true })),
@@ -420,9 +452,10 @@ export function SettingsAgentCliSignIn({
         <button
           type="button"
           onClick={sheet.open}
-          style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start", ...(again ? { opacity: 0.85 } : {}) })}
+          style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start" })}
         >
-          <SignIn size={13} /> {again ? "Sign in again" : `Sign in to ${providerLabel}`}
+          {again === "switch" ? <ArrowsLeftRight size={13} /> : <SignIn size={13} />}
+          {again === "switch" ? "Switch account" : again ? "Sign in again" : `Sign in to ${providerLabel}`}
         </button>
         {uncertain && !again ? (
           <button
@@ -436,13 +469,13 @@ export function SettingsAgentCliSignIn({
           </button>
         ) : null}
       </div>
-      <div style={{ fontSize: 10, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.5 }}>
-        {again
-          ? `Runs ${providerLabel}'s own sign-in again on ${where}, to switch accounts or renew the login. The new login replaces the one it has now.`
-          : uncertain
+      {again ? null : (
+        <div style={{ fontSize: 10, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.5 }}>
+          {uncertain
             ? `${BRAND.NAME} can't tell from ${where}'s files whether ${providerLabel} is signed in. Re-check asks ${providerLabel} itself; sign in if it says you're not.`
             : `Runs ${providerLabel}'s own sign-in with ${BRAND.NAME}'s copy on ${where} (downloading it first if needed). You approve in the browser, and ${providerLabel} keeps the login in its usual place.`}
-      </div>
+        </div>
+      )}
       {sheet.element}
     </div>
   );

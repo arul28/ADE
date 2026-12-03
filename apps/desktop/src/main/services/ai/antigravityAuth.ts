@@ -355,6 +355,28 @@ export function antigravityKeyringItemExists(
   return asked;
 }
 
+/** Take the CLI's sign-in out of this computer's OS keyring. Its Google login stays valid for other computers. */
+export async function removeAntigravityKeyringItem(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const probe = keyringPresenceProbe(platform, env);
+  if (!probe) return;
+  const run = (args: string[]) => new Promise<string>((resolve, reject) => {
+    execFile(probe.command, args, { timeout: 10_000, windowsHide: true, maxBuffer: 64 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout ?? ""))));
+  });
+  try {
+    if (platform === "darwin") await run(["delete-generic-password", ...probe.args.slice(1)]);
+    else if (platform === "win32") await run([`/delete:${ANTIGRAVITY_KEYCHAIN_SERVICE}:${ANTIGRAVITY_KEYRING_USER}`]);
+    else {
+      for (const [, item] of (await run(probe.args)).matchAll(/'(\/org\/freedesktop\/secrets\/[^']+)'/g)) {
+        await run(["call", "--session", "--dest", "org.freedesktop.secrets", "--object-path", item!, "--method", "org.freedesktop.Secret.Item.Delete"]);
+      }
+    }
+  } finally {
+    invalidateAntigravityAuthCache();
+  }
+  // A command that found nothing to delete can succeed too.
+  if (await antigravityKeyringItemExists(env, platform)) throw new Error("Antigravity's sign-in is still in the keyring.");
+}
+
 /** The last keyring answer, without asking again: null before the first, and when the check failed. */
 export function peekAntigravityKeyringPresent(): boolean | null {
   return keyringCache ? keyringCache.present : null;

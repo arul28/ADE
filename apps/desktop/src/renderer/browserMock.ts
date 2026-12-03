@@ -1,5 +1,6 @@
 import { BRAND } from "../shared/brand";
 import { projectRecordScope } from "../shared/projectRecord";
+import { DEFAULT_PROVIDER_MACHINE_SETTINGS, type ProviderMachineSettingsSnapshot, type ProviderMachineSettingsUpdate } from "../shared/providerMachineSettings";
 import { createBrowserMockMusic } from "./browserMockMusic";
 import { browserMockProviderContextInventory } from "./browserMockProviderContext";
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
@@ -1618,6 +1619,10 @@ function browserMockGithubStatus<T extends { credentialStates: Array<Record<stri
   };
 }
 
+let browserMockProviderMachineSettings: ProviderMachineSettingsSnapshot = {
+  settings: DEFAULT_PROVIDER_MACHINE_SETTINGS,
+  piSettingsFile: { state: "missing", path: "~/.pi/agent/settings.json" },
+};
 let browserMockContinueAfterRestart = true;
 
 /* ── DAEX Scouts (`bot` in code): a few scouts across homes, for the Vite preview ──
@@ -8787,6 +8792,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       onEvent: () => () => {},
     },
     ai: {
+      getProviderMachineSettings: async () => browserMockProviderMachineSettings,
+      setProviderMachineSettings: async ({ patch }: ProviderMachineSettingsUpdate) => {
+        browserMockProviderMachineSettings = {
+          ...browserMockProviderMachineSettings,
+          settings: { ...browserMockProviderMachineSettings.settings, ...patch },
+        };
+        return { ...browserMockProviderMachineSettings, piSettingsFileError: null };
+      },
       // One value per machine; the preview keeps it for the session.
       // Settings › Chat's Smart decisions asks this; the preview has no Jev.
       jevStatus: resolved(null),
