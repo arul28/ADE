@@ -547,6 +547,34 @@ describe("ProjectRegistry", () => {
     clock.mockReturnValue(startMs + 12 * 60_000);
     expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/Renamed.git");
     expect(spawnSyncMock).not.toHaveBeenCalled();
+
+    // Account links follow the checkout only while its origin names the same
+    // repository: a case-only change keeps them; another repository (which no
+    // account list joins) drops them, so work meant for the old one can't land here.
+    const registryPath = path.join(registryDir, "projects.json");
+    const link = (origin: string) => {
+      const file = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { projects: Array<Record<string, unknown>> };
+      for (const record of file.projects) {
+        if (record.projectId !== registered.projectId) continue;
+        Object.assign(record, {
+          gitOriginUrl: origin,
+          githubRepoId: 42,
+          accountProjectId: `ap_${"a".repeat(32)}`,
+          accountProjectUserId: "user-1",
+        });
+      }
+      fs.writeFileSync(registryPath, JSON.stringify(file));
+    };
+    link("https://github.com/arul28/renamed.git");
+    clock.mockReturnValue(startMs + 13 * 60_000);
+    expect(registry.get(registered.projectId)).toMatchObject({ accountProjectId: `ap_${"a".repeat(32)}`, githubRepoId: 42 });
+
+    link("https://github.com/someone-else/other.git");
+    clock.mockReturnValue(startMs + 14 * 60_000);
+    const moved = registry.get(registered.projectId);
+    expect(moved?.gitOriginUrl).toBe("https://github.com/arul28/Renamed.git");
+    expect(moved?.accountProjectId).toBeUndefined();
+    expect(moved?.githubRepoId).toBeUndefined();
   });
 
   it("sends a repository key to this machine's one checkout of it, and never guesses between two", () => {

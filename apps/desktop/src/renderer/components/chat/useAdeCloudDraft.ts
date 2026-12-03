@@ -273,7 +273,9 @@ export function useAdeCloudDraft({
     /** The account's computers from the shared read (empty until it answers). */
     machines: result?.machines ?? NO_MACHINES,
     /** True once any read (or the saved copy) said which lanes exist. */
-    lanesKnown: index.known,
+    // A lane that matches only through a renamed repository's other address
+    // is missing until the account's project list loads: not known before then.
+    lanesKnown: index.known && accountProjects.state !== "unknown",
     projectLanes,
     /** The account's lane computers: the Run on menu lists them under ADE Cloud, not as computers. */
     computers,
