@@ -36342,6 +36342,7 @@ async function runServe(
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
         secretsDir: layout.secretsDir,
+        runningVersion: VERSION,
         projectRoots: accountProjectRoots,
         // The one monitor this brain has, shared with the chat service and with
         // the desktop's forwarded suspend beat. Borrowed rather than owned: the

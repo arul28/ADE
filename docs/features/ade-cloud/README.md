@@ -1969,6 +1969,10 @@ Cloud computers update themselves (image and DAEX) only when idle
 (`updates.ts`): before sleeping, the keep-awake loop asks
 `GET /cloud/instances/:id/update-check`. Only a tested image
 (`auto_update_<channel>`); a computer follows the track of the app that made it.
+While one of the person's own computers is on Beta (`machines.update_track`, its
+heartbeat), every cloud computer is made on Beta, whatever started it, and a
+Stable one moves to Beta at its next idle check (`accountOnBeta`,
+`followAccountTrack`); it never moves back.
 Each brain start posts `POST /cloud/instances/:id/booted`; no report in 15
 minutes rolls back once to `previous_template`. Automatic updates use a free
 window, not the person's credits. Clients show "Updates itself when idle",

@@ -4,7 +4,7 @@ import "../../desktop/src/shared/envAliasesInit";
 import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../../desktop/src/shared/envAliases";
 import "./lib/packagedRuntimeFlag";
 import type { PasswordService } from "./services/passwords/passwordService";
-import { resolveSelectedUpdateTrack } from "./services/runtime/updateTrackStore";
+import { resolveCloudUpdateTrack } from "./services/runtime/updateTrackStore";
 import { registerProviderLoginRuntime } from "../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { onAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { assertLocalProjectDataAvailable, recordLocalProjectDatabaseIdentity } from "./services/projects/projectRegistry";
@@ -4451,9 +4451,7 @@ export async function createAdeRuntime(args: {
           const compiled = automationService.cloudHomeSpec(ruleId, origin);
           if (!("spec" in compiled)) return compiled;
           // Runs are made on this ADE's update track (the machine's saved one, else this build's).
-          const version = process.env.ADE_CLI_VERSION?.trim() || BUNDLED_ADE_VERSION || null;
-          // An Alpha build makes Beta computers, as every other cloud create does (`cloudAccess.updateChannel`).
-          const track = /-alpha\b/i.test(version ?? "") ? "beta" : resolveSelectedUpdateTrack(version);
+          const track = resolveCloudUpdateTrack(process.env.ADE_CLI_VERSION?.trim() || BUNDLED_ADE_VERSION || null);
           return { spec: { ...compiled.spec, channel: track } };
         },
         api: () => {

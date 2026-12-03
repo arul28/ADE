@@ -78,6 +78,8 @@ import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeClo
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
 import { readHostUpdatingState } from "../runtime/hostUpdatingState";
+import { resolveCloudUpdateTrack } from "../runtime/updateTrackStore";
+import type { UpdateTrack } from "../../../../desktop/src/shared/updateTrack";
 
 export const ACCOUNT_MACHINE_HEARTBEAT_MS = 60_000;
 /** How long an update install waits for the directory to hear "installing". */
@@ -157,6 +159,12 @@ export type AccountMachineRegistration = {
   channel?: AdeInstallChannel;
   /** The install's ADE home, as `~/.ade-alpha`. Never the full path. */
   adeHome?: string;
+  /**
+   * The update track this computer follows. The account's DAEX Cloud computers
+   * are on Beta while one of its own computers is, whatever started them. A
+   * cloud computer sends none: it follows the account, never leads it.
+   */
+  updateTrack?: UpdateTrack;
   /**
    * This machine's battery and wall power, omitted when we could not read it.
    * A machine with no battery reports a null `batteryPercent`, never a zero.
@@ -752,6 +760,7 @@ export function buildAccountMachineRegistration(args: {
   inventory?: MachineInventorySummary | null;
   /** Which install this is; see `describeAdeInstall`. */
   install?: { channel?: AdeInstallChannel; adeHome?: string } | null;
+  updateTrack?: UpdateTrack | null;
 }): AccountMachineRegistration | null {
   const machineKey = args.machineKey.trim();
   const connectInfo = args.snapshot.pairingConnectInfo;
@@ -836,6 +845,7 @@ export function buildAccountMachineRegistration(args: {
     ...(args.inventory ? { inventory: args.inventory } : {}),
     ...(args.install?.channel ? { channel: args.install.channel } : {}),
     ...(args.install?.adeHome ? { adeHome: args.install.adeHome } : {}),
+    ...(args.updateTrack ? { updateTrack: args.updateTrack } : {}),
   }, args.powerPublication ?? null);
 }
 
@@ -962,6 +972,8 @@ export function createAccountMachinePublisherService(options: {
    * directory's flag.
    */
   readUpdateAnnouncement?: () => { targetVersion: string | null } | null;
+  /** The update track this computer follows, read on every publish; null sends none. */
+  readUpdateTrack?: () => UpdateTrack | null;
   /**
    * The ADE process that holds the machine-wide sync host lease when it is NOT
    * this one, or null when this brain holds it (or no conflict is readable).
@@ -1581,6 +1593,7 @@ export function createAccountMachinePublisherService(options: {
       publicKeyRawBase64,
       powerPublication: readPowerPublication(),
       install: readAdeInstall(),
+      updateTrack: options.readUpdateTrack?.() ?? null,
     });
     if (!observedRegistration) {
       outcome("machine_key_unavailable", {
@@ -2381,6 +2394,8 @@ export type AccountMachinePublisherService = ReturnType<
  */
 export function createBrainAccountMachinePublisherService(options: {
   secretsDir: string;
+  /** The running DAEX version: its track, when the person never chose one. Left out, no track is sent. */
+  runningVersion?: string;
   projectRoots: () => Iterable<string>;
   isSyncEnabled: () => boolean;
   getSnapshot: () => Promise<AccountMachineRegistrationSnapshot | null>;
@@ -2465,6 +2480,7 @@ export function createBrainAccountMachinePublisherService(options: {
       const updating = readHostUpdatingState();
       return updating ? { targetVersion: updating.targetVersion ?? null } : null;
     },
+    readUpdateTrack: () => (options.runningVersion && !isAdeCloudComputer() ? resolveCloudUpdateTrack(options.runningVersion) : null),
     readCompetingSyncHostOwner: options.readCompetingSyncHostOwner,
     getMachineIdentitySigningPublicKey: () =>
       signingStore.getOrCreate().publicKeyRawBase64,
