@@ -27,7 +27,8 @@ let cachedMachineKey: { secretsDir: string; value: string | null; at: number } |
  * the identity file every DAEX process on this computer shares. Cached for a
  * minute: it changes only on a rare key rotation. Read-only on purpose: the
  * brain's identity store mints and repairs the file, never a request. Null
- * when it cannot be read; the request then simply goes without the header.
+ * when it cannot be read: most requests then go without the header, but the
+ * push relay's settings, vault and Passwords calls are not sent at all.
  */
 export function readLocalAccountMachineKey(secretsDir?: string): string | null {
   let dir: string;
