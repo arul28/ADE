@@ -229,7 +229,12 @@ export interface CtoOperatorToolDeps {
    * `replyNow`: post a short answer into the CTO's own chat while its turn
    * keeps running. Allowed only for a person's mid-task message.
    */
-  postInterimReply?: (args: { text: string }) => Promise<{ posted: boolean; note?: string }>;
+  postInterimReply?: (args: { text: string; replyTo?: string }) => Promise<{ posted: boolean; note?: string }>;
+  /**
+   * `replyTo`: link the CTO's next reply to a specific earlier person message
+   * (key or matching phrase) so the UI shows a subtle `↩ preview` mark above it.
+   */
+  setReplyTarget?: (args: { target: string }) => Promise<{ linked: boolean; targetKey?: string; preview?: string; note?: string }>;
   /** `noReply`: end the CTO's running turn with no written reply. */
   endTurnQuietly?: () => Promise<{ quiet: boolean; note?: string }>;
   /** `react`: an emoji on the person's newest message, in place of a reply. */
@@ -4106,7 +4111,13 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       try {
         const result = memory.finishWork(id, outcome ?? null);
         if (!result.ok) return { success: false, error: result.error };
-        return { success: true, id: result.item.id, text: result.item.text };
+        return {
+          success: true,
+          id: result.item.id,
+          title: result.item.title ?? null,
+          text: result.item.text,
+          outcome: result.item.outcome ?? outcome ?? null,
+        };
       } catch (error) {
         return { success: false, error: getErrorMessage(error) };
       }
@@ -4143,15 +4154,38 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     description:
       "Answer the person right away while you keep working. Use it only when they wrote to you mid-task and asked "
       + "something or changed the plan: one or two sentences, then continue the task. Not for progress updates; "
-      + "everything else goes in your final reply.",
+      + "everything else goes in your final reply. Automatically links to the person's mid-task message; pass `replyTo` "
+      + "only if you are answering a specific earlier message.",
     inputSchema: z.object({
       message: z.string().trim().min(1).max(600).describe("The answer, 1-600 characters."),
+      replyTo: z.string().trim().min(1).max(200).optional()
+        .describe("Optional: message key or a short phrase from the person's message you are answering."),
     }),
-    execute: async ({ message }) => {
+    execute: async ({ message, replyTo }) => {
       if (!deps.postInterimReply) return { success: false, error: "Quick replies are not available on this runtime." };
       try {
-        const result = await deps.postInterimReply({ text: message });
+        const result = await deps.postInterimReply({ text: message, ...(replyTo ? { replyTo } : {}) });
         return { success: true, ...result };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  }));
+
+  defineLazyTool(tools, "replyTo", () => core({
+    description:
+      "Mark which earlier person message your next reply answers, when you are not simply answering their newest "
+      + "message (for example, after a mid-task message or another reply landed in between). Shows a faint ↩ preview "
+      + "line above your reply that jumps to that message on click.",
+    inputSchema: z.object({
+      target: z.string().trim().min(1).max(200)
+        .describe("The message key (steer:/message:/turn:) or a short phrase from the person's message."),
+    }),
+    execute: async ({ target }) => {
+      if (!deps.setReplyTarget) return { success: false, error: "Reply targets are not available on this runtime." };
+      try {
+        const result = await deps.setReplyTarget({ target });
+        return result.linked ? { success: true, ...result } : { success: false, error: result.note ?? "Message not found." };
       } catch (error) {
         return { success: false, error: getErrorMessage(error) };
       }
@@ -4179,7 +4213,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   defineLazyTool(tools, "react", () => core({
     description: CTO_REACT_TOOL_DESCRIPTION,
     inputSchema: z.object({
-      emoji: z.enum(CTO_REACTION_EMOJIS as [CtoReactionEmoji, ...CtoReactionEmoji[]]),
+      emoji: z.enum([...CTO_REACTION_EMOJIS] as [CtoReactionEmoji, ...CtoReactionEmoji[]]),
     }),
     execute: async ({ emoji }) => {
       if (!deps.reactToMessage) return { success: false, error: "Reactions are not available on this runtime." };

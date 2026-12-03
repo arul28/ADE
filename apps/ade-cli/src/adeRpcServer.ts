@@ -1629,13 +1629,26 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "replyNow",
-    description: "Answer the person right away while you keep working: only when they wrote mid-task and asked something or changed the plan. One or two sentences, then continue.",
+    description: "Answer the person right away while you keep working: only when they wrote mid-task and asked something or changed the plan. One or two sentences, then continue. Automatically links to their mid-task message; pass replyTo to link a specific earlier message.",
     inputSchema: {
       type: "object",
       required: ["message"],
       additionalProperties: false,
       properties: {
-        message: { type: "string", minLength: 1, maxLength: 600 }
+        message: { type: "string", minLength: 1, maxLength: 600 },
+        replyTo: { type: "string", minLength: 1, maxLength: 200 }
+      }
+    }
+  },
+  {
+    name: "replyTo",
+    description: "Mark which earlier person message your next reply answers, when you are not simply answering their newest message. Pass the message key or a short phrase from their message; shows a faint ↩ preview above your reply.",
+    inputSchema: {
+      type: "object",
+      required: ["target"],
+      additionalProperties: false,
+      properties: {
+        target: { type: "string", minLength: 1, maxLength: 200 }
       }
     }
   },
@@ -6175,7 +6188,8 @@ async function runCtoOperatorBridgeTool(
     ctoMemoryService: runtime.ctoMemoryService ?? null,
     readHistory: (historyArgs) => agentChatService.readCtoHistory(historyArgs),
     readProjectStatus: () => runtime.ctoStateService.readProjectStatus(),
-    postInterimReply: ({ text }) => agentChatService.postCtoInterimReply({ sessionId: ctoChatSessionId, text }),
+    postInterimReply: ({ text, replyTo }) => agentChatService.postCtoInterimReply({ sessionId: ctoChatSessionId, text, ...(replyTo ? { replyTo } : {}) }),
+    setReplyTarget: async ({ target }) => agentChatService.setCtoReplyTarget({ sessionId: ctoChatSessionId, target }),
     endTurnQuietly: async () => agentChatService.endCtoTurnQuietly({ sessionId: ctoChatSessionId }),
     reactToMessage: async ({ emoji }) => agentChatService.reactToCtoMessage({ sessionId: ctoChatSessionId, emoji }),
     // Same caller as `replyNow`: the service refuses a chat this CTO did not start.

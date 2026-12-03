@@ -111,7 +111,12 @@ h6 {
   letter-spacing: -0.02em;
 }
 
-/* Theme-aware prose for agent chat markdown */
+/* Theme-aware prose for agent chat markdown.
+   The desktop renderer does not install `@tailwindcss/typography`, so block
+   rhythm (paragraphs, blockquotes, horizontal rules, nested lists) lives here
+   rather than in `prose-*` utilities. Margins collapse naturally with explicit
+   heading/list/table/code margins in `chatMarkdownBlock.tsx`, and outer edges
+   stay flush (`:first-child` / `:last-child`). */
 .ade-prose-themed {
   font-family: var(--font-sans);
   color: var(--color-fg);
@@ -124,6 +129,52 @@ h6 {
 
 .ade-prose-themed :is(code, pre, kbd, samp) {
   font-family: var(--font-mono);
+}
+
+.ade-prose-themed p {
+  margin-block: 0.75em;
+}
+
+.ade-prose-themed > :first-child {
+  margin-top: 0;
+}
+
+.ade-prose-themed > :last-child {
+  margin-bottom: 0;
+}
+
+.ade-prose-themed li > p {
+  margin-block: 0;
+}
+
+.ade-prose-themed li > p + p {
+  margin-top: 0.5em;
+}
+
+.ade-prose-themed li > :is(ul, ol) {
+  margin-block: 0.375em;
+}
+
+.ade-prose-themed blockquote > :first-child {
+  margin-top: 0;
+}
+
+.ade-prose-themed blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.ade-prose-themed hr {
+  margin-block: 1.25em;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--chat-ink, var(--color-fg)) 10%, transparent);
+}
+
+.ade-prose-themed.ade-thought-text p {
+  margin-block: 0.5em;
+}
+
+.ade-prose-themed.ade-bubble-prose p {
+  margin-block: 0.6em;
 }
 
 /* ═══════════════════════════════════════════════════════════

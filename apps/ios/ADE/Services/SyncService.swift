@@ -18593,16 +18593,31 @@ final class SyncService: ObservableObject {
   func reactToMessage(
     sessionId: String,
     targetKey: String,
-    emoji: String
+    emoji: String?,
+    part: WorkChatReactionPart? = nil
   ) async throws -> AgentChatReactToMessageResult {
     let normalizedTargetKey = targetKey.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !normalizedTargetKey.isEmpty, let normalizedEmoji = normalizedChatReactionEmoji(emoji) else {
+    let normalizedEmoji: String?
+    if let emoji {
+      guard let valid = normalizedChatReactionEmoji(emoji) else {
+        throw NSError(
+          domain: "ADE",
+          code: 24,
+          userInfo: [NSLocalizedDescriptionKey: "That reaction can't be sent."]
+        )
+      }
+      normalizedEmoji = valid
+    } else {
+      normalizedEmoji = nil
+    }
+    guard !normalizedTargetKey.isEmpty else {
       throw NSError(
         domain: "ADE",
         code: 24,
         userInfo: [NSLocalizedDescriptionKey: "That reaction can't be sent."]
       )
     }
+    let normalizedPart = part.flatMap { workNormalizedChatReactionPart(id: $0.id, quote: $0.quote) }
     let actionName = chatActionName("chat.reactToMessage", sessionId: sessionId)
     // Asked of the chat's own machine, which may not be the tab's.
     guard supportsChatRemoteAction("chat.reactToMessage", sessionId: sessionId) else {
@@ -18618,7 +18633,8 @@ final class SyncService: ObservableObject {
       payload: AgentChatReactToMessageRequest(
         sessionId: sessionId,
         targetKey: normalizedTargetKey,
-        emoji: normalizedEmoji
+        emoji: normalizedEmoji,
+        part: normalizedPart
       ),
       targetProjectId: scope.projectId,
       targetProjectRootPath: scope.rootPath,

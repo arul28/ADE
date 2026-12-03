@@ -91,6 +91,7 @@ function summaryOf(value: unknown, bot: BotSummary): AgentChatSessionSummary | n
   return {
     ...(raw as Partial<AgentChatSessionSummary>),
     sessionId,
+    identityKey: typeof raw.identityKey === "string" && raw.identityKey ? raw.identityKey : "cto",
     laneId: typeof raw.laneId === "string" ? raw.laneId : "",
     provider: (raw.provider as AgentChatSessionSummary["provider"]) ?? "claude",
     model: typeof raw.model === "string" ? raw.model : bot.brain?.modelId ?? "",
@@ -112,6 +113,7 @@ function restingSummary(bot: BotSummary): AgentChatSessionSummary {
   const provider = (descriptor ? resolveChatProviderForDescriptor(descriptor).provider : "claude") as AgentChatSessionSummary["provider"];
   return {
     sessionId: bot.status?.sessionId ?? `bot-pending:${bot.id}`,
+    identityKey: "cto",
     laneId: "",
     provider,
     model: modelId,

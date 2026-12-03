@@ -20,6 +20,24 @@ let workChatContextPreambles = [
 let workChatContextSourcedPrefix = "The user quoted this from "
 let workChatContextReplyClause = "The text that follows this block, up to the next quote, is their reply to it:"
 
+let workCtoMidTaskWrapperPrefix =
+  "The person sent this while you were working. Reply briefly now with replyNow if they asked a question or need a quick answer, or answer at the end of your turn:\n\n"
+let workCtoMidTaskWrapperSuffix =
+  "\n\n(Sent while you were working — read and respond to it.)"
+
+/// Strips the host's mid-task wrapper from scout steers so quotes, review blocks,
+/// and plain text show cleanly in bubbles and previews (matches desktop `unwrapCtoMidTaskText`).
+func workUnwrapCtoMidTaskText(_ text: String) -> String {
+  var result = text
+  if result.hasPrefix(workCtoMidTaskWrapperPrefix) {
+    result = String(result.dropFirst(workCtoMidTaskWrapperPrefix.count))
+  }
+  if result.hasSuffix(workCtoMidTaskWrapperSuffix) {
+    result = String(result.dropLast(workCtoMidTaskWrapperSuffix.count))
+  }
+  return result
+}
+
 func workThreadCommentsHaveSendable(_ comments: [ChatThreadComment]) -> Bool {
   comments.contains { $0.includeInNextSend }
 }
@@ -129,9 +147,12 @@ func workTextWithoutLeadingThreadReview(_ text: String) -> String {
 /// ahead of the typed words lets the bubble draw the comment card, and the
 /// echo key (`normalizedWorkLocalEchoText`) strips it again.
 func workUserMessageShownText(text: String, displayText: String?) -> String {
-  guard let typed = displayText, !typed.isEmpty else { return text }
+  let raw = workUnwrapCtoMidTaskText(text)
+  guard let rawTyped = displayText else { return raw }
+  let typed = workUnwrapCtoMidTaskText(rawTyped)
+  guard !typed.isEmpty else { return raw }
   guard !workTextStartsWithThreadReview(typed),
-        let review = workParseThreadReviewBlock(text)
+        let review = workParseThreadReviewBlock(raw)
   else { return typed }
   return review.block + "\n\n" + typed
 }

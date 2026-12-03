@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AssistantReplyFooter, UserMessageReaction, type AgentChatReactHandler } from "./ChatMessageReactions";
+import {
+  AssistantReplyFooter,
+  ChatReactionContextMenu,
+  UserMessageReaction,
+  type AgentChatReactHandler,
+  type ChatReactionMenuState,
+} from "./ChatMessageReactions";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   RESET_CREDIT_OUTCOME_TEXT,
@@ -15,6 +21,7 @@ import {
   CaretRight,
   ArrowRight,
   Bug,
+  ArrowBendUpLeft,
   ArrowBendUpRight,
   CloudArrowUp,
   GitFork,
@@ -68,7 +75,16 @@ import type {
 import { sideChatSendBlocksToMarkdown } from "../../../shared/sideChat";
 import { codexAutoReviewItemId, type CodexAutoReviewVerdict } from "../../../shared/codexAutoReview";
 import type { ChatGoalStatus } from "../../../shared/chatGoals";
-import { CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS, CTO_CONTEXT_REFRESHED_STATUS, SUBAGENT_ANSWER_UNSENT_NOTICE_STATUS, assistantMessageReactionKey } from "../../../shared/types/chat";
+import {
+  CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS,
+  CTO_CONTEXT_REFRESHED_STATUS,
+  SUBAGENT_ANSWER_UNSENT_NOTICE_STATUS,
+  assistantMessageReactionKey,
+  normalizeChatReactionPart,
+  userMessageReactionKey,
+  type AgentChatReplyTo,
+  type ChatReactionEmoji,
+} from "../../../shared/types/chat";
 import { CloudQueuedBubbleStatus } from "./CloudQueuedMessages";
 import { SideChatTranscriptContext } from "./sideChatState";
 import type { OpenProjectBinding } from "../../../shared/types/core";
@@ -98,7 +114,11 @@ import { latestScenePreviewOutput, ScenePreviewThumb } from "./ScenePreviewThumb
 import { SCENE_FENCE_LANGUAGE } from "../../../shared/chatScene";
 import { userMessageStartsTurn } from "../../../shared/chatTranscript";
 import { MarkdownBlock } from "./chatMarkdownBlock";
-import { splitChatOutputContextSegments } from "../../../shared/chatOutputContext";
+import {
+  extractTypedUserPreviewText,
+  formatChatOutputContextBlock,
+  splitChatOutputContextSegments,
+} from "../../../shared/chatOutputContext";
 import {
   ChatContextSegments,
   ThreadReviewSentCard,
@@ -110,6 +130,7 @@ import { ThreadCommentLayer } from "./ThreadCommentLayer";
 import { ThreadMediaActions } from "./ThreadMediaActions";
 import {
   resolveUserMessageBody,
+  userMessageCopyText,
   userMessageHasPastedPrompt,
   type FoldedMessage,
   type FoldedMessageSource,
@@ -362,7 +383,12 @@ import { CtoLearnedRow } from "./cto/CtoLearnedRow";
 import { CtoWorkingLine } from "./cto/CtoWorkingLine";
 import { CtoSpawnRows } from "./cto/CtoSpawnRows";
 import { ctoTranscriptRows } from "./cto/ctoSpawnRules";
-import { drawsCtoChips, keepCtoChipRowsVisible } from "./cto/ctoToolWords";
+import {
+  deriveCtoTurnTrackedSpawns,
+  drawsCtoChips,
+  keepCtoChipRowsVisible,
+  type CtoTrackedChatInfo,
+} from "./cto/ctoToolWords";
 import { SponsoredInlineOutlet } from "./sponsored/sponsoredOutlets";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
@@ -3291,6 +3317,17 @@ function renderEvent(
     onEditUnprocessedMessage?: (event: UserMessageEvent) => void;
     onDismissUnprocessedMessage?: (event: UserMessageEvent) => void | Promise<void>;
     onReactToMessage?: AgentChatReactHandler;
+    onOpenReactionMenu?: (menu: ChatReactionMenuState) => void;
+    /** Show the subtle `↩ preview` line above this assistant reply. */
+    showReplyTo?: boolean;
+    /** Jump to the user message this assistant reply is answering. */
+    onJumpToReplyTarget?: (targetKey: string, sourceRowKey: string) => void;
+    /** True while paging older history to reach the reply-to target. */
+    replyToLoading?: boolean;
+    /** True briefly when the reply-to target is no longer in the transcript. */
+    replyToUnavailable?: boolean;
+    /** Same-turn `trackWork` metadata keyed by child chat session id (for CTO spawn rows). */
+    trackedSpawnsBySessionId?: ReadonlyMap<string, CtoTrackedChatInfo>;
     turnModel?: { label: string; modelId?: string; model?: string } | null;
     surfaceMode?: ChatSurfaceMode;
     surfaceProfile?: ChatSurfaceProfile;
@@ -3580,13 +3617,7 @@ function renderEvent(
   /* ── User message ── */
   if (event.type === "user_message" && userBody) {
     const playSendEntrance = claimUserMessageSendEntrance(envelope.key) && playEntrance;
-    const hasPastedTextPromptAttachment = userMessageHasPastedPrompt(event);
-    const copyText = event.displayText?.trim() || (
-      event.metadata?.hideFullPrompt === true
-      || hasPastedTextPromptAttachment
-        ? ""
-        : event.text
-    );
+    const copyText = userMessageCopyText(event);
     const metadataKind = event.metadata?.hideFullPrompt === true && typeof event.metadata?.kind === "string"
       ? event.metadata.kind
       : null;
@@ -3659,7 +3690,7 @@ function renderEvent(
                 onClick={() => options.onRewindFiles?.({
                   messageId: event.messageId!,
                   timestamp: envelope.timestamp,
-                  text: event.displayText?.trim() || event.text,
+                  text: extractTypedUserPreviewText(event.displayText?.trim() || event.text),
                 })}
               >
                 <span aria-hidden>↶</span>
@@ -3795,7 +3826,71 @@ function renderEvent(
         transition={{ duration: 0.14, ease: "easeOut" }}
       >
         {/* Unbubbled assistant prose — plain markdown on the flat canvas (Codex reference). */}
-        <div className="group relative min-w-0 max-w-full overflow-visible py-0.5 text-[length:var(--chat-font-size)] leading-[1.7]">
+        <div
+          className="group relative min-w-0 max-w-full overflow-visible py-0.5 text-[length:var(--chat-font-size)] leading-[1.7]"
+          data-assistant-react-key={reactKey ?? undefined}
+          onContextMenu={(mouseEvent) => {
+            if (!reactKey || !options?.onReactToMessage || !options?.onOpenReactionMenu || mouseEvent.defaultPrevented) return;
+            const target = mouseEvent.target instanceof HTMLElement ? mouseEvent.target : null;
+            if (target?.closest('a, button, input, textarea, select, [role="button"], [data-thread-comment-ignore], [data-radix-popper-content-wrapper]')) return;
+            const sel = typeof window !== "undefined" ? window.getSelection() : null;
+            const rawSelected = sel && !sel.isCollapsed && sel.anchorNode && mouseEvent.currentTarget.contains(sel.anchorNode)
+              ? sel.toString().trim()
+              : "";
+            const part = rawSelected ? normalizeChatReactionPart({ quote: rawSelected }) : null;
+            const existingPartEmoji = part
+              ? (event.partReactions?.find((entry) => entry.id === part.id)?.emoji ?? null)
+              : null;
+            mouseEvent.preventDefault();
+            options.onOpenReactionMenu({
+              targetKey: reactKey,
+              x: mouseEvent.clientX,
+              y: mouseEvent.clientY,
+              mode: "contextmenu",
+              current: part ? existingPartEmoji : (event.userReaction ?? null),
+              part,
+              copyText: shownText,
+              selectedText: rawSelected || null,
+            });
+          }}
+          onDoubleClick={(mouseEvent) => {
+            if (!reactKey || !options?.onReactToMessage || !options?.onOpenReactionMenu || mouseEvent.defaultPrevented) return;
+            const target = mouseEvent.target instanceof HTMLElement ? mouseEvent.target : null;
+            if (target?.closest('a, button, input, textarea, select, [role="button"], [data-thread-comment-ignore], [data-radix-popper-content-wrapper]')) return;
+            // Do not call preventDefault(): native double-click word selection stays intact.
+            options.onOpenReactionMenu({
+              targetKey: reactKey,
+              x: mouseEvent.clientX,
+              y: mouseEvent.clientY,
+              mode: "doubleclick",
+              current: event.userReaction ?? null,
+              part: null,
+              copyText: shownText,
+              selectedText: null,
+            });
+          }}
+        >
+          {options?.showReplyTo && event.replyTo ? (
+            <div className="mb-1 flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                data-testid="assistant-reply-to-indicator"
+                data-reply-target-key={event.replyTo.targetKey}
+                onClick={() => options.onJumpToReplyTarget?.(event.replyTo!.targetKey, envelope.key)}
+                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded px-1 py-0.5 -ml-1 text-left font-sans text-[11.5px] leading-tight text-fg/42 transition-colors hover:bg-fg/[0.05] hover:text-fg/68 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-fg/20"
+                title={event.replyTo.preview ? `Jump to message: ${event.replyTo.preview}` : "Jump to original message"}
+              >
+                <ArrowBendUpLeft size={11} weight="bold" className="shrink-0 opacity-75" aria-hidden />
+                <span className="truncate">
+                  {options.replyToLoading
+                    ? "Loading earlier message…"
+                    : options.replyToUnavailable
+                      ? "Original message unavailable"
+                      : event.replyTo.preview || "Earlier message"}
+                </span>
+              </button>
+            </div>
+          ) : null}
           <AssistantTextBody
             text={shownText}
             paced={options?.pacedTextReveal === true}
@@ -3827,13 +3922,23 @@ function renderEvent(
               strip above the next row or the turn-end line. */}
           <AssistantReplyFooter
             className={cn(
-              "flex h-5 items-center gap-1",
-              options?.interimText || options?.turnEndText
-                ? "pointer-events-none absolute left-0 top-full z-10 group-hover:pointer-events-auto focus-within:pointer-events-auto"
-                : "mt-0.5",
+              "flex min-h-5 flex-wrap items-center gap-1",
+              // Float the hover strip into the gap below so an invisible footer
+              // never reserves empty height between consecutive replies (and
+              // hovering never shifts text). Once a reaction pill is present,
+              // stay in flow so the pill never collides with the next row.
+              event.userReaction || event.partReactions?.length
+                ? "mt-1.5"
+                : "pointer-events-none absolute left-0 top-full z-20 group-hover:pointer-events-auto focus-within:pointer-events-auto",
             )}
-            reaction={reactKey && (options?.onReactToMessage || event.userReaction)
-              ? { targetKey: reactKey, current: event.userReaction ?? null, onReact: options?.onReactToMessage }
+            floating={!(event.userReaction || event.partReactions?.length)}
+            reaction={reactKey && (options?.onReactToMessage || event.userReaction || event.partReactions?.length)
+              ? {
+                  targetKey: reactKey,
+                  current: event.userReaction ?? null,
+                  partReactions: event.partReactions,
+                  onReact: options?.onReactToMessage,
+                }
               : null}
             hoverActions={<>
               {event.originTimestamp || envelope.timestampSynthetic !== true
@@ -4030,6 +4135,7 @@ function renderEvent(
           runtimePin={options.runtimePin ?? null}
           onOpenTranscript={options.chatInfoHostAvailable ? (taskId: string) => openChatInfoFromActivity(options.sessionId, taskId) : undefined}
           onStopSubagent={options.onStopSubagent}
+          trackedBySessionId={options.trackedSpawnsBySessionId}
         />
       );
     }
@@ -5910,6 +6016,46 @@ function getGroupedTurnId(envelope: TranscriptGroupedEnvelope | undefined): stri
 
 /* ── Main component ── */
 
+/**
+ * Whether an assistant reply carrying `replyTo` should display the faint
+ * `↩ <preview>` indicator above its prose.
+ *
+ * Hidden when the reply directly answers the newest person message immediately
+ * above it (with no newer person message or reply to a different message in
+ * between). Shown whenever another message intervened or the target is earlier
+ * / not yet loaded in the window.
+ */
+export function shouldShowReplyToIndicator(
+  rows: readonly { event: AgentChatEvent | { type: string } }[],
+  rowIndex: number,
+  replyTo: AgentChatReplyTo | null | undefined,
+): boolean {
+  const targetKey = replyTo?.targetKey?.trim();
+  if (!targetKey) return false;
+  const currentRow = rows[rowIndex];
+  const currentTurnId = currentRow && "turnId" in currentRow.event ? (currentRow.event as { turnId?: string }).turnId : undefined;
+  for (let i = rowIndex - 1; i >= 0; i -= 1) {
+    const event = rows[i]?.event;
+    if (!event) continue;
+    if (event.type === "user_message") {
+      const userEvent = event as Extract<AgentChatEvent, { type: "user_message" }>;
+      if (!isReaderAuthoredMessage(userEvent.metadata)) continue;
+      return userMessageReactionKey(userEvent) !== targetKey;
+    }
+    if (event.type === "text") {
+      const textEvent = event as Extract<AgentChatEvent, { type: "text" }>;
+      if (textEvent.replyTo?.targetKey) {
+        if (textEvent.replyTo.targetKey !== targetKey) return true;
+        continue;
+      }
+      if (currentTurnId && textEvent.turnId && textEvent.turnId !== currentTurnId) {
+        return true;
+      }
+    }
+  }
+  return true;
+}
+
 type EventRowProps = SpawnedChatProviderProps & {
   envelope: TranscriptGroupedEnvelope;
   showTurnDivider: boolean;
@@ -5932,6 +6078,13 @@ type EventRowProps = SpawnedChatProviderProps & {
   onDismissUnprocessedMessage?: (event: UserMessageEvent) => void | Promise<void>;
   /** CTO chats only: the person's emoji on one of the CTO's messages. */
   onReactToMessage?: AgentChatReactHandler;
+  onOpenReactionMenu?: (menu: ChatReactionMenuState) => void;
+  showReplyTo?: boolean;
+  onJumpToReplyTarget?: (targetKey: string, sourceRowKey: string) => void;
+  replyToLoading?: boolean;
+  replyToUnavailable?: boolean;
+  suppressedTrackedSessionIds?: ReadonlySet<string>;
+  trackedSpawnsBySessionId?: ReadonlyMap<string, CtoTrackedChatInfo>;
   surfaceMode?: ChatSurfaceMode;
   surfaceProfile?: ChatSurfaceProfile;
   assistantLabel?: string;
@@ -6020,6 +6173,13 @@ const EventRow = React.memo(function EventRow({
   onEditUnprocessedMessage,
   onDismissUnprocessedMessage,
   onReactToMessage,
+  onOpenReactionMenu,
+  showReplyTo,
+  onJumpToReplyTarget,
+  replyToLoading,
+  replyToUnavailable,
+  suppressedTrackedSessionIds,
+  trackedSpawnsBySessionId,
   surfaceMode = "standard",
   surfaceProfile = "standard",
   assistantLabel,
@@ -6086,9 +6246,13 @@ const EventRow = React.memo(function EventRow({
       data-chat-anchored-row={anchored ? "true" : undefined}
       className={cn(
         "min-w-0 max-w-full space-y-3 transition-colors duration-700",
-        // Interim assistant hover actions extend below their text row; keep
-        // horizontal overflow contained without clipping that vertical footer.
-        interimText || turnEndText ? "overflow-x-clip" : "overflow-hidden",
+        // Assistant hover actions float below their text row; keep horizontal
+        // overflow contained without clipping the vertical footer, and lift
+        // the hovered/focused row above its sibling so the smiley & copy
+        // buttons are never covered by the row below.
+        envelope.event.type === "text" || interimText || turnEndText
+          ? "relative overflow-x-clip hover:z-20 focus-within:z-20"
+          : "overflow-hidden",
         anchored && "rounded-lg bg-amber-300/[0.08] ring-1 ring-amber-300/15",
       )}
     >
@@ -6139,9 +6303,13 @@ const EventRow = React.memo(function EventRow({
         // Only groups holding computer-use actions reach the timeline; their
         // other tools stay in the tools toggle. The CTO thread also keeps its
         // state changes, drawn as quiet chips.
-        surfaceProfile === "persistent_identity" && drawsCtoChips(envelope.event.entries) ? (
+        surfaceProfile === "persistent_identity" && drawsCtoChips(envelope.event.entries, suppressedTrackedSessionIds) ? (
           <>
-            <CtoToolChips entries={envelope.event.entries} />
+            <CtoToolChips
+              entries={envelope.event.entries}
+              suppressedTrackedSessionIds={suppressedTrackedSessionIds}
+              trackedBySessionId={trackedSpawnsBySessionId}
+            />
             {hasComputerUseEntries(envelope.event.entries)
               ? <ChatComputerUseActionRun entries={envelope.event.entries} compactAll={envelope.event.computerUseCompact === true} />
               : null}
@@ -6163,6 +6331,12 @@ const EventRow = React.memo(function EventRow({
             onEditUnprocessedMessage,
             onDismissUnprocessedMessage,
             onReactToMessage,
+            onOpenReactionMenu,
+            showReplyTo,
+            onJumpToReplyTarget,
+            replyToLoading,
+            replyToUnavailable,
+            trackedSpawnsBySessionId,
             turnModel,
             surfaceMode,
             surfaceProfile,
@@ -7739,14 +7913,22 @@ function AgentChatMessageListMain({
   // Then one row per schedule (`foldScheduledWorkRows`), and an ended turn's
   // schedules move onto its turn-end line (`moveScheduledWorkToTurnEnds`).
   const ctoSurface = surfaceProfile === "persistent_identity";
+  // Match same-turn `trackWork(chatSessionId)` calls to the "Started a new task"
+  // rows so they render as one element instead of a spawn row + separate chip.
+  const ctoTurnTrackedSpawns = useMemo(
+    () => (ctoSurface ? deriveCtoTurnTrackedSpawns(allGroupedRows) : null),
+    [allGroupedRows, ctoSurface],
+  );
   const scheduledWorkAtTurnEnd = useMemo(
     () => moveScheduledWorkToTurnEnds(foldScheduledWorkRows(allGroupedRows.filter((row) => {
       if (row.event.type === "work_log_group") {
-        return hasComputerUseEntries(row.event.entries) || (ctoSurface && drawsCtoChips(row.event.entries));
+        const suppressed = ctoTurnTrackedSpawns?.suppressedSessionIdsByRowKey.get(row.key);
+        return hasComputerUseEntries(row.event.entries) || (ctoSurface && drawsCtoChips(row.event.entries, suppressed));
       }
       // The CTO re-sends the person's message after a fresh context or a model
-      // switch; the bubble they typed is already on screen, so the copy is not drawn.
-      if (ctoSurface && row.event.type === "user_message" && row.event.metadata?.ctoResend) return false;
+      // switch, or runs an internal reaction action (e.g. 👍 approval / 👎 stop);
+      // the person already sees their message or reaction, so hide the synthetic row.
+      if (ctoSurface && row.event.type === "user_message" && (row.event.metadata?.ctoResend || row.event.metadata?.ctoReactionAction)) return false;
       if (
         row.event.type === "turn_diff_summary"
         && row.event.turnId
@@ -7754,7 +7936,7 @@ function AgentChatMessageListMain({
       ) return false;
       return true;
     }))),
-    [allGroupedRows, ctoSurface, doneTurnIds],
+    [allGroupedRows, ctoSurface, ctoTurnTrackedSpawns, doneTurnIds],
   );
   const scheduledWorkByTurnEndKey = scheduledWorkAtTurnEnd.byTurnEndKey;
   const previousPresentedRowsRef = useRef<readonly TranscriptGroupedEnvelope[]>([]);
@@ -7786,7 +7968,7 @@ function AgentChatMessageListMain({
       const event = row.event;
       if (event.type === "user_message") {
         if (isReaderAuthoredMessage(event.metadata)) {
-          nextUserText = event.displayText?.trim() || event.text;
+          nextUserText = extractTypedUserPreviewText(event.displayText?.trim() || event.text);
         }
         continue;
       }
@@ -7822,9 +8004,11 @@ function AgentChatMessageListMain({
         readTurnEndSnapshots(collapseCacheState.cache.context),
         // The CTO's state chips stay visible under its fold: they are what
         // the turn changed, not how it got there.
-        ctoSurface ? keepCtoChipRowsVisible : undefined,
+        ctoSurface
+          ? (row) => keepCtoChipRowsVisible(row, ctoTurnTrackedSpawns?.suppressedSessionIdsByRowKey)
+          : undefined,
       ),
-      [collapseCacheState, ctoSurface, presentedRows],
+      [collapseCacheState, ctoSurface, ctoTurnTrackedSpawns, presentedRows],
     ),
     sameTurnFolds,
   );
@@ -8215,12 +8399,11 @@ function AgentChatMessageListMain({
       ctoSurface
       && row.event.type === "done"
       && row.event.status === "completed"
-      && !wakeTurnFoldIdByTurnEndKey.has(row.key)
       && !wakeChainByAnchorKey.has(row.key)
       && !scheduledWorkByTurnEndKey.has(row.key)
       && !turnProofByRowKey.has(row.key)
       && !turnProofTimeline.inlineByRowKey.has(row.key)
-      && !(transcriptToolActivity.fileEntriesByDoneRowKey.get(row.key)?.length)
+      && !(!foldedTurnEndKeys.has(row.key) && transcriptToolActivity.fileEntriesByDoneRowKey.get(row.key)?.length)
       && !(row.event.turnId && (
         checkpointDiffTurnIds.has(row.event.turnId)
         || (turnSourcesByTurnId.get(row.event.turnId)?.length ?? 0) > 0
@@ -8229,7 +8412,7 @@ function AgentChatMessageListMain({
       && !(calmTurnId && row.event.type === "reasoning" && row.event.turnId === calmTurnId)
       && !quietCtoTurnEnd(row));
     return drawn.length === arranged.rows.length ? arranged.rows : drawn;
-  }, [activeTurnId, checkpointDiffTurnIds, ctoSurface, openTurnFolds, presentedRows, rowDrawContext, scheduledWorkByTurnEndKey, sessionEnded, transcriptToolActivity, turnProofByRowKey, turnProofTimeline, turnSourcesByTurnId, showStreamingIndicator, turnFolds, unreadSince, wakeChainByAnchorKey, wakeChains, wakeTurnFoldIdByTurnEndKey, wakeTurnIds]);
+  }, [activeTurnId, checkpointDiffTurnIds, ctoSurface, foldedTurnEndKeys, openTurnFolds, presentedRows, rowDrawContext, scheduledWorkByTurnEndKey, sessionEnded, transcriptToolActivity, turnProofByRowKey, turnProofTimeline, turnSourcesByTurnId, showStreamingIndicator, turnFolds, unreadSince, wakeChainByAnchorKey, wakeChains, wakeTurnFoldIdByTurnEndKey, wakeTurnIds]);
   // A Thought row merged into the row before it answers to that row: jumps,
   // highlights, event anchors, inline proof, and scroll-memory anchors that
   // name it land on the merged row.
@@ -9078,6 +9261,129 @@ function AgentChatMessageListMain({
       setAnchoredRowKey((current) => (current === rowKey ? null : current));
     }, 2000);
   }, []);
+
+  // Map every valid user-message key (`steer:...`, `message:...`, `turn:...`) -> drawn row key
+  // so clicking a scout's `↩ <preview>` indicator always finds and highlights that bubble even
+  // when a mid-task message carries both `steerId` and `messageId`.
+  const userMessageRowKeyByReactionKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const row of groupedRows) {
+      if (row.event.type !== "user_message") continue;
+      const primary = userMessageReactionKey(row.event);
+      if (primary) map.set(primary, row.key);
+      const mid = row.event.messageId?.trim();
+      if (mid) map.set(`message:${mid}`, row.key);
+      const sid = row.event.steerId?.trim();
+      if (sid) map.set(`steer:${sid}`, row.key);
+      const tid = row.event.turnId?.trim();
+      if (tid && !map.has(`turn:${tid}`)) map.set(`turn:${tid}`, row.key);
+    }
+    return map;
+  }, [groupedRows]);
+
+  const [replyToJumpPending, setReplyToJumpPending] = useState<{ targetKey: string; sourceRowKey: string } | null>(null);
+  const [replyToUnavailableRowKey, setReplyToUnavailableRowKey] = useState<string | null>(null);
+  const [reactionContextMenu, setReactionContextMenu] = useState<ChatReactionMenuState | null>(null);
+  const handleCloseReactionMenu = useCallback(() => setReactionContextMenu(null), []);
+  const handleOpenReactionMenu = useCallback((menu: ChatReactionMenuState) => {
+    setReactionContextMenu(menu);
+  }, []);
+  const handleReactSelection = useCallback(
+    (targetKey: string, quote: string, emoji: ChatReactionEmoji) => {
+      if (!onReactToMessage) return;
+      const part = normalizeChatReactionPart({ quote });
+      if (!part) return;
+      void onReactToMessage(targetKey, emoji, part);
+    },
+    [onReactToMessage],
+  );
+  const handleQuoteFromReactionMenu = useCallback(
+    (selectedText: string) => {
+      if (!onInsertDraft) return;
+      const block = formatChatOutputContextBlock(selectedText);
+      if (block) onInsertDraft(block);
+    },
+    [onInsertDraft],
+  );
+  const replyToUnavailableTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const replyToLoadPagesRef = useRef(0);
+
+  useEffect(() => () => {
+    if (replyToUnavailableTimerRef.current) clearTimeout(replyToUnavailableTimerRef.current);
+  }, []);
+
+  const flashReplyToUnavailable = useCallback((sourceRowKey: string) => {
+    setReplyToUnavailableRowKey(sourceRowKey);
+    if (replyToUnavailableTimerRef.current) clearTimeout(replyToUnavailableTimerRef.current);
+    replyToUnavailableTimerRef.current = setTimeout(() => {
+      replyToUnavailableTimerRef.current = null;
+      setReplyToUnavailableRowKey((current) => (current === sourceRowKey ? null : current));
+    }, 2500);
+  }, []);
+
+  const handleJumpToReplyTarget = useCallback((targetKey: string, sourceRowKey: string) => {
+    const rowKey = userMessageRowKeyByReactionKey.get(targetKey);
+    if (rowKey) {
+      setReplyToJumpPending(null);
+      setReplyToUnavailableRowKey(null);
+      scrollToRowKey(rowKey);
+      highlightRow(rowKey);
+      scheduleAnchoredRowCorrection(rowKey);
+      return;
+    }
+    if (hasOlderHistoryRef.current) {
+      replyToLoadPagesRef.current = 0;
+      setReplyToUnavailableRowKey(null);
+      setReplyToJumpPending({ targetKey, sourceRowKey });
+      armOlderHistoryBackfill();
+      maybeRequestOlderHistory(0, "reader");
+      return;
+    }
+    flashReplyToUnavailable(sourceRowKey);
+  }, [
+    armOlderHistoryBackfill,
+    flashReplyToUnavailable,
+    highlightRow,
+    maybeRequestOlderHistory,
+    scheduleAnchoredRowCorrection,
+    scrollToRowKey,
+    userMessageRowKeyByReactionKey,
+  ]);
+
+  useEffect(() => {
+    if (!replyToJumpPending) return;
+    const rowKey = userMessageRowKeyByReactionKey.get(replyToJumpPending.targetKey);
+    if (rowKey) {
+      setReplyToJumpPending(null);
+      scrollToRowKey(rowKey);
+      highlightRow(rowKey);
+      scheduleAnchoredRowCorrection(rowKey);
+      return;
+    }
+    if (!hasOlderHistory || olderHistoryError || replyToLoadPagesRef.current >= 25) {
+      const sourceRowKey = replyToJumpPending.sourceRowKey;
+      setReplyToJumpPending(null);
+      flashReplyToUnavailable(sourceRowKey);
+      return;
+    }
+    if (!loadingOlderHistory) {
+      replyToLoadPagesRef.current += 1;
+      armOlderHistoryBackfill();
+      maybeRequestOlderHistory(0, "reader");
+    }
+  }, [
+    armOlderHistoryBackfill,
+    flashReplyToUnavailable,
+    hasOlderHistory,
+    highlightRow,
+    loadingOlderHistory,
+    maybeRequestOlderHistory,
+    olderHistoryError,
+    replyToJumpPending,
+    scheduleAnchoredRowCorrection,
+    scrollToRowKey,
+    userMessageRowKeyByReactionKey,
+  ]);
 
   // Finish a jump that had to open a fold first. The fold's rows exist after
   // this commit; newly revealed rows lay out on estimates in the virtualized
@@ -10064,6 +10370,13 @@ function AgentChatMessageListMain({
     // re-rendered the whole transcript when it changed, and a switch to a chat
     // on another model changes it one render after the rows mount.
     const rowAssistantLabel = envelope.event.type === "reasoning" ? assistantLabel : undefined;
+    const showReplyTo = envelope.event.type === "text" && envelope.event.replyTo
+      ? shouldShowReplyToIndicator(groupedRows, index, envelope.event.replyTo)
+      : false;
+    const replyToLoading = Boolean(showReplyTo && replyToJumpPending?.sourceRowKey === envelope.key);
+    const replyToUnavailable = Boolean(showReplyTo && replyToUnavailableRowKey === envelope.key);
+    const suppressedTrackedSessionIds = ctoTurnTrackedSpawns?.suppressedSessionIdsByRowKey.get(envelope.key);
+    const trackedSpawnsBySessionId = ctoTurnTrackedSpawns?.trackedByRowKey.get(envelope.key);
 
     if (virtualized) {
       return (
@@ -10098,6 +10411,13 @@ function AgentChatMessageListMain({
           onEditUnprocessedMessage={onEditUnprocessedMessage}
           onDismissUnprocessedMessage={onDismissUnprocessedMessage}
           onReactToMessage={onReactToMessage}
+          onOpenReactionMenu={onReactToMessage ? handleOpenReactionMenu : undefined}
+          showReplyTo={showReplyTo}
+          onJumpToReplyTarget={showReplyTo ? handleJumpToReplyTarget : undefined}
+          replyToLoading={replyToLoading}
+          replyToUnavailable={replyToUnavailable}
+          suppressedTrackedSessionIds={suppressedTrackedSessionIds}
+          trackedSpawnsBySessionId={trackedSpawnsBySessionId}
           surfaceMode={surfaceMode}
           surfaceProfile={surfaceProfile}
           assistantLabel={rowAssistantLabel}
@@ -10178,6 +10498,13 @@ function AgentChatMessageListMain({
         onEditUnprocessedMessage={onEditUnprocessedMessage}
         onDismissUnprocessedMessage={onDismissUnprocessedMessage}
         onReactToMessage={onReactToMessage}
+        onOpenReactionMenu={onReactToMessage ? handleOpenReactionMenu : undefined}
+        showReplyTo={showReplyTo}
+        onJumpToReplyTarget={showReplyTo ? handleJumpToReplyTarget : undefined}
+        replyToLoading={replyToLoading}
+        replyToUnavailable={replyToUnavailable}
+        suppressedTrackedSessionIds={suppressedTrackedSessionIds}
+        trackedSpawnsBySessionId={trackedSpawnsBySessionId}
         surfaceMode={surfaceMode}
         surfaceProfile={surfaceProfile}
         assistantLabel={rowAssistantLabel}
@@ -10226,7 +10553,7 @@ function AgentChatMessageListMain({
         turnWorkInFold={turnWorkInFold}
       />
     );
-  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
+  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, groupedRows, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
 
   // Compute the bottom spacer height for virtualized mode.
   const bottomSpacerHeight = useMemo(() => {
@@ -10448,13 +10775,27 @@ function AgentChatMessageListMain({
           onAddToChat={onInsertDraft}
           onAttachMedia={onAddAttachment}
           onCreateIssue={createIssueFromSelection}
+          onReactSelection={onReactToMessage ? handleReactSelection : undefined}
         />
       ) : (
         <>
           <ThreadMediaActions rootRef={listRootRef} scrollRef={scrollRef} onAttach={onAddAttachment} />
-          <AssistantOutputSelectionToolbar rootRef={listRootRef} onAddToChat={onInsertDraft} onCreateIssue={createIssueFromSelection} />
+          <AssistantOutputSelectionToolbar
+            rootRef={listRootRef}
+            onAddToChat={onInsertDraft}
+            onCreateIssue={createIssueFromSelection}
+            onReactSelection={onReactToMessage ? handleReactSelection : undefined}
+          />
         </>
       )}
+      {onReactToMessage ? (
+        <ChatReactionContextMenu
+          menu={reactionContextMenu}
+          onClose={handleCloseReactionMenu}
+          onReact={onReactToMessage}
+          onAddToChat={onInsertDraft ? handleQuoteFromReactionMenu : undefined}
+        />
+      ) : null}
     </div>
     </RowEntranceGateContext.Provider>
     </SceneAnswerContext.Provider>

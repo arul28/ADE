@@ -40,11 +40,13 @@ func buildWorkChatMessages(from transcript: [WorkChatEnvelope]) -> [WorkChatMess
   for envelope in transcript {
     fold.consume(envelope)
   }
+  let assistantReactions = workAssistantMessageReactionStatesByKey(from: transcript)
   return fold.finished(
     metadataByTurn: workTurnModelMetadataByTurn(from: transcript),
     resolutionBySteerId: workUserMessageResolutionsBySteerId(from: transcript),
     reactionByKey: workUserMessageReactionsByKey(from: transcript),
-    assistantReactionByKey: workAssistantMessageReactionsByKey(from: transcript)
+    assistantReactionByKey: assistantReactions.whole,
+    assistantPartReactionsByKey: assistantReactions.parts
   )
 }
 
@@ -57,13 +59,60 @@ func workUserMessageReactionsByKey(from transcript: [WorkChatEnvelope]) -> [Stri
   }
 }
 
-/// The person's newest `assistant_message_reaction` emoji per target key.
-/// Applied to the CTO's messages by `WorkChatMessageFold.finished`.
-func workAssistantMessageReactionsByKey(from transcript: [WorkChatEnvelope]) -> [String: String] {
-  workNewestReactionByKey(from: transcript) { event in
-    guard case .assistantMessageReaction(let targetKey, let emoji) = event else { return nil }
-    return (targetKey, emoji)
+/// Whole-message and per-part reactions per assistant message target key,
+/// honoring removals (`removed == true` or `emoji == nil`).
+func workAssistantMessageReactionStatesByKey(
+  from transcript: [WorkChatEnvelope]
+) -> (whole: [String: String], parts: [String: [WorkAssistantPartReaction]]) {
+  var wholeEmojiByKey: [String: String] = [:]
+  var wholeOrderByKey: [String: (timestamp: String, sequence: Int)] = [:]
+  var partStateByComposite: [String: (targetKey: String, part: WorkChatReactionPart, emoji: String?, order: (timestamp: String, sequence: Int), firstSeen: Int)] = [:]
+  var seenIndex = 0
+  for envelope in transcript {
+    guard case .assistantMessageReaction(let targetKey, let emoji, let removed, let part) = envelope.event else { continue }
+    let sequence = envelope.sequence ?? 0
+    let effectiveEmoji = removed ? nil : emoji
+    if let part {
+      let composite = "\(targetKey)\u{0}\(part.id)"
+      if let existing = partStateByComposite[composite],
+         envelope.timestamp < existing.order.timestamp
+          || (envelope.timestamp == existing.order.timestamp && sequence < existing.order.sequence) {
+        continue
+      }
+      let firstSeen = partStateByComposite[composite]?.firstSeen ?? seenIndex
+      seenIndex += 1
+      partStateByComposite[composite] = (targetKey, part, effectiveEmoji, (envelope.timestamp, sequence), firstSeen)
+    } else {
+      if let existing = wholeOrderByKey[targetKey],
+         envelope.timestamp < existing.timestamp
+          || (envelope.timestamp == existing.timestamp && sequence < existing.sequence) {
+        continue
+      }
+      wholeOrderByKey[targetKey] = (envelope.timestamp, sequence)
+      if let effectiveEmoji {
+        wholeEmojiByKey[targetKey] = effectiveEmoji
+      } else {
+        wholeEmojiByKey.removeValue(forKey: targetKey)
+      }
+    }
   }
+  var partsByKey: [String: [(firstSeen: Int, reaction: WorkAssistantPartReaction)]] = [:]
+  for entry in partStateByComposite.values {
+    guard let emoji = entry.emoji else { continue }
+    partsByKey[entry.targetKey, default: []].append((
+      entry.firstSeen,
+      WorkAssistantPartReaction(id: entry.part.id, quote: entry.part.quote, emoji: emoji)
+    ))
+  }
+  let sortedParts = partsByKey.mapValues { list in
+    list.sorted { $0.firstSeen < $1.firstSeen }.map(\.reaction)
+  }
+  return (wholeEmojiByKey, sortedParts)
+}
+
+/// The person's newest whole-message `assistant_message_reaction` emoji per target key.
+func workAssistantMessageReactionsByKey(from transcript: [WorkChatEnvelope]) -> [String: String] {
+  workAssistantMessageReactionStatesByKey(from: transcript).whole
 }
 
 /// The newest reaction emoji per target key, by timestamp, then sequence; a
@@ -216,7 +265,9 @@ struct WorkChatMessageFold {
       // it (desktop `transcriptEventDrawsNothing`). Nor the hidden review turn
       // the host starts after the person corrects the CTO: its "Learned" card
       // shows what came of it.
-      if envelope.userMessageAdeReason == "cto_child_report" || envelope.userMessageAdeReason == "cto_review" { return }
+      if envelope.userMessageAdeReason == "cto_child_report"
+          || envelope.userMessageAdeReason == "cto_review"
+          || envelope.userMessageAdeReason == "cto_reaction_action" { return }
       // Queued steers render as inline cards above the composer, not in the message stream.
       if deliveryState == "queued", steerId != nil {
         return
@@ -309,6 +360,7 @@ struct WorkChatMessageFold {
       if let itemIndex = assistantFragmentIndexByItemId(turnId: turnId, itemId: itemId, textPhase: textPhase) {
         messages[itemIndex].markdown = mergeWorkStreamingText(messages[itemIndex].markdown, text)
         messages[itemIndex].textPhase = messages[itemIndex].textPhase ?? textPhase
+        messages[itemIndex].replyTo = messages[itemIndex].replyTo ?? envelope.assistantReplyTo
         messages[itemIndex].assistantPreview = nil
         metadataTurnKeys[itemIndex].append(metadataKey)
       } else if let lastIndex = messages.indices.last,
@@ -319,9 +371,11 @@ struct WorkChatMessageFold {
          canMergeWithPreviousAssistant {
         messages[lastIndex].markdown = mergeWorkStreamingText(messages[lastIndex].markdown, text)
         messages[lastIndex].textPhase = messages[lastIndex].textPhase ?? textPhase
+        messages[lastIndex].replyTo = messages[lastIndex].replyTo ?? envelope.assistantReplyTo
         messages[lastIndex].assistantPreview = nil
       } else if let duplicate = duplicateAssistantFragment(turnId: turnId, textPhase: textPhase, incoming: text) {
         messages[duplicate.index].markdown = duplicate.merged
+        messages[duplicate.index].replyTo = messages[duplicate.index].replyTo ?? envelope.assistantReplyTo
       } else {
         appendAssistant(WorkChatMessage(
           id: envelope.id,
@@ -333,7 +387,8 @@ struct WorkChatMessageFold {
           textPhase: textPhase,
           // A merged message keeps its first fragment's key, as on desktop.
           assistantReactionKey: envelope.assistantMessageReactionKey,
-          threadCommentKey: envelope.threadCommentMessageKey
+          threadCommentKey: envelope.threadCommentMessageKey,
+          replyTo: envelope.assistantReplyTo
         ), metadataKey: metadataKey)
       }
       previousEnvelopeWasAssistantText = true
@@ -373,7 +428,8 @@ struct WorkChatMessageFold {
     metadataByTurn: [String: WorkTurnModelMetadata],
     resolutionBySteerId: [String: WorkUserMessageResolution],
     reactionByKey: [String: String],
-    assistantReactionByKey: [String: String] = [:]
+    assistantReactionByKey: [String: String] = [:],
+    assistantPartReactionsByKey: [String: [WorkAssistantPartReaction]] = [:]
   ) -> [WorkChatMessage] {
     var result = messages
     if !metadataByTurn.isEmpty {
@@ -400,6 +456,9 @@ struct WorkChatMessageFold {
         result[index].unprocessedResolution = resolution
       }
     }
+    for index in result.indices where result[index].role == "user" {
+      result[index].userReactionKeys = reactionKeys[index]
+    }
     if !reactionByKey.isEmpty {
       // Like desktop `attachUserMessageReaction`: each reaction lands on the
       // newest message its key names; one whose message is not here draws nothing.
@@ -412,15 +471,20 @@ struct WorkChatMessageFold {
         }
       }
     }
-    if !assistantReactionByKey.isEmpty {
+    if !assistantReactionByKey.isEmpty || !assistantPartReactionsByKey.isEmpty {
       // Like desktop `attachAssistantMessageReaction`: each lands on the
       // newest assistant message its key names.
       var unplaced = assistantReactionByKey
+      var unplacedParts = assistantPartReactionsByKey
       for index in result.indices.reversed() where result[index].role == "assistant" {
-        guard !unplaced.isEmpty else { break }
-        guard let key = result[index].assistantReactionKey,
-              let emoji = unplaced.removeValue(forKey: key) else { continue }
-        result[index].assistantReaction = emoji
+        guard !unplaced.isEmpty || !unplacedParts.isEmpty else { break }
+        guard let key = result[index].assistantReactionKey else { continue }
+        if let emoji = unplaced.removeValue(forKey: key) {
+          result[index].assistantReaction = emoji
+        }
+        if let parts = unplacedParts.removeValue(forKey: key) {
+          result[index].assistantPartReactions = parts
+        }
       }
     }
     return result
@@ -1260,8 +1324,9 @@ func makeWorkChatEnvelope(from entry: AgentChatEventEnvelope) -> WorkChatEnvelop
   envelope.userMessageIsRestartResume = entry.userMessageIsRestartResume
   envelope.userMessageClientSendId = entry.userMessageClientSendId
   envelope.userMessageReactionKey = entry.userMessageReactionKey
-  if case .text(_, let messageId, let turnId, let itemId, let phase) = entry.event {
+  if case .text(_, let messageId, let turnId, let itemId, let phase, let replyTo) = entry.event {
     envelope.assistantMessageReactionKey = workAssistantMessageReactionKey(messageId: messageId, itemId: itemId, turnId: turnId, phase: phase)
+    envelope.assistantReplyTo = replyTo
     envelope.threadCommentMessageKey = workThreadCommentMessageKey(messageId: messageId, turnId: turnId, itemId: itemId)
   }
   envelope.omittedRowOffset = entry.omittedRowOffset
@@ -1326,7 +1391,7 @@ struct WorkSubagentTranscriptFilter {
 }
 
 private func agentChatEventTextPhase(_ event: AgentChatEvent) -> String? {
-  guard case .text(_, _, _, _, let phase) = event else { return nil }
+  guard case .text(_, _, _, _, let phase, _) = event else { return nil }
   return phase
 }
 
@@ -1634,6 +1699,7 @@ private func mergedWorkChatEnvelope(existing: WorkChatEnvelope, incoming: WorkCh
     )
     // The reply's first fragment names it, as on desktop.
     merged.assistantMessageReactionKey = existing.assistantMessageReactionKey ?? incoming.assistantMessageReactionKey
+    merged.assistantReplyTo = existing.assistantReplyTo ?? incoming.assistantReplyTo
     merged.threadCommentMessageKey = existing.threadCommentMessageKey ?? incoming.threadCommentMessageKey
     return merged
   default:
@@ -2773,8 +2839,8 @@ func workChatEventMergeKey(_ event: WorkChatEvent) -> String {
     // marked undone); the card fold draws the newest in the first one's place.
     let state = changes.map { "\($0.id):\($0.undone ? "1" : "0")" }.joined(separator: ",")
     return ["cto_learned", turnId ?? "", learnId, state].joined(separator: "|")
-  case .assistantMessageReaction(let targetKey, let emoji):
-    return ["assistant_message_reaction", targetKey, emoji].joined(separator: "|")
+  case .assistantMessageReaction(let targetKey, let emoji, let removed, let part):
+    return ["assistant_message_reaction", targetKey, part?.id ?? "", removed ? "removed" : (emoji ?? "")].joined(separator: "|")
   case .assistantText(let text, let turnId, let itemId):
     let normalizedItemId = itemId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if !normalizedItemId.isEmpty {

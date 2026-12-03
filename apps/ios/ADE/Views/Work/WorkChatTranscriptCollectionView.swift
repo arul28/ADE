@@ -316,6 +316,10 @@ final class WorkChatTranscriptScroller {
     controller?.scrollRowIntoView(id: id, reason: reason)
   }
 
+  func scrollToRow(id: String, reason: String) {
+    controller?.scrollToRow(id: id, reason: reason)
+  }
+
   /// How far the content's end is below a row's bottom edge (its cell, margins
   /// included), or nil while the row isn't in the list. A layout lookup, no
   /// measuring: read on a geometry pass to place something drawn in that row.

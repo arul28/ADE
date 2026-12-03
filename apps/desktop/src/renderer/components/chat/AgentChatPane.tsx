@@ -12,6 +12,7 @@ import { sentenceCase } from "../../lib/format";
 import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { MUSE_LOGIN_COMMAND, PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { captureError } from "../../../shared/sentry/capture";
+import { unwrapCtoMidTaskText } from "../../../shared/chatOutputContext";
 import { CloneToMachineDialog } from "../projects/CloneToMachineDialog";
 import { Suspense, lazy, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { compactFirstOffer } from "../../../shared/compactFirst";
@@ -123,6 +124,7 @@ import {
   isAgentChatDevinPermissionMode,
   type AgentChatDevinPermissionMode,
   type ChatReactionEmoji,
+  type ChatReactionPart,
 } from "../../../shared/types/chat";
 import {
   devinPermissionModeFromAcpPermissionMode,
@@ -20369,7 +20371,7 @@ export function AgentChatPane({
   );
   const handleEditUnprocessedMessage = useCallback(
     (event: Extract<AgentChatEvent, { type: "user_message" }>) => {
-      insertComposerDraft(event.displayText?.trim() || event.text);
+      insertComposerDraft(unwrapCtoMidTaskText(event.displayText?.trim() || event.text));
     },
     [insertComposerDraft],
   );
@@ -20390,15 +20392,35 @@ export function AgentChatPane({
   );
   // The person's emoji on a CTO message goes to the machine the CTO runs on.
   const handleReactToMessage = useCallback(
-    async (targetKey: string, emoji: ChatReactionEmoji) => {
-      const sessionId = selectedSessionIdRef.current;
+    async (targetKey: string, emoji: ChatReactionEmoji | null, part?: ChatReactionPart | null) => {
+      const sessionId = selectedSessionIdRef.current ?? renderedSessionIdRef.current;
       if (!sessionId) throw new Error("This chat is no longer selected.");
       try {
-        await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.reactToMessage({
+        const result = await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.reactToMessage({
           sessionId,
           targetKey,
           emoji,
+          ...(part ? { part } : {}),
         }, chatPin));
+        const resolvedPart = result?.part ?? part ?? undefined;
+        const resolvedEmoji = result ? result.emoji : emoji;
+        const synthetic: AgentChatEventEnvelope = {
+          sessionId,
+          timestamp: new Date().toISOString(),
+          event: {
+            type: "assistant_message_reaction",
+            targetKey,
+            emoji: resolvedEmoji ?? "",
+            ...(resolvedEmoji ? {} : { removed: true }),
+            ...(resolvedPart ? { part: resolvedPart } : {}),
+          },
+        };
+        const currentEvents = eventsBySessionRef.current[sessionId];
+        if (currentEvents) {
+          const nextRecord = { ...eventsBySessionRef.current, [sessionId]: [...currentEvents, synthetic] };
+          eventsBySessionRef.current = nextRecord;
+          setEventsBySession(nextRecord);
+        }
       } catch (reactError) {
         const message = reactError instanceof Error ? reactError.message : String(reactError);
         // A machine on an older ADE does not know the action yet.
@@ -25673,7 +25695,7 @@ export function AgentChatPane({
                         onRunUnprocessedMessage={handleRunUnprocessedMessage}
                         onEditUnprocessedMessage={listEditUnprocessedMessage}
                         onDismissUnprocessedMessage={handleDismissUnprocessedMessage}
-                        onReactToMessage={!subagentView && selectedSession?.identityKey === "cto" && !selectedSession.archivedAt ? handleReactToMessage : undefined}
+                        onReactToMessage={!subagentView && (renderedSession?.identityKey === "cto" || isPersistentIdentitySurface) && !renderedSession?.archivedAt ? handleReactToMessage : undefined}
                         onRetryProviderFailure={listRetryProviderFailure}
                         onRetryCompaction={retryCompaction}
                         latestCompactionKey={latestCompactionKey}

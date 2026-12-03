@@ -331,24 +331,44 @@ enum CtoPreviewData {
   }
 
   static var transcript: [WorkChatEnvelope] {
-    // The CTO's 👀 on the first question, and the person's 🎉 on its answer.
+    // The CTO's 👀 on the first question, and the person's 🎉 + part reaction on its answer.
     var firstQuestion = envelope(1, .userMessage(text: "Morning. Where are we on the login flake?", attachments: nil, turnId: "t1", steerId: nil, deliveryState: "delivered", processed: true), minutesAgo: 30)
     firstQuestion.userMessageReactionKey = "turn:t1"
-    var firstAnswer = envelope(4, .assistantText(text: "Good news: the flake was a race between the token refresh and the first request. The fix is on **auth-fix** as PR #482; checks are running.", turnId: "t1", itemId: "m-1"), minutesAgo: 29.5)
+    var firstAnswer = envelope(4, .assistantText(text: "Good news: the flake was a race between the token refresh and the first request.\n\nThe fix is on **auth-fix** as PR #482; checks are running.", turnId: "t1", itemId: "m-1"), minutesAgo: 29.5)
     firstAnswer.assistantMessageReactionKey = "item:m-1"
+    let partQuote = "The fix is on auth-fix as PR #482; checks are running."
+    let part = WorkChatReactionPart(id: workAssistantReactionPartId(partQuote), quote: partQuote)
+    let quotedMidTask = workUserMessageShownText(
+      text: workCtoMidTaskWrapperPrefix
+        + "<ade-chat-context>\nThe user quoted this from your earlier output. The text that follows this block, up to the next quote, is their reply to it:\nThe fix is on auth-fix as PR #482; checks are running.\n</ade-chat-context>\n\nAlso check if staging is green?"
+        + workCtoMidTaskWrapperSuffix,
+      displayText: nil
+    )
+    var midTaskSteer = envelope(18, .userMessage(text: quotedMidTask, attachments: nil, turnId: "t2", steerId: "steer-1", deliveryState: "delivered", processed: true), minutesAgo: 0.6)
+    midTaskSteer.userMessageReactionKey = "steer:steer-1"
+    var linkedReply = envelope(19, .assistantText(text: "Yes, staging passed at 9:12 and PR #482 checks are green.", turnId: "t2", itemId: "m-2"), minutesAgo: 0.5)
+    linkedReply.assistantMessageReactionKey = "item:m-2"
+    linkedReply.assistantReplyTo = WorkChatReplyTo(targetKey: "turn:t1", preview: "Morning. Where are we on the login flake?")
+    let startedTask = envelope(28, .subagentStarted(taskId: "chat:child-pr-links", agentId: "child-pr-links", agentType: "codex", parentToolUseId: nil, description: "PR links in scout chats open the PR", background: false, label: nil, model: "gpt-6-luna", reasoningEffort: nil, turnId: "t1"), minutesAgo: 29.35)
     return [
       firstQuestion,
       envelope(2, .toolCall(tool: "mcp__ade__getPullRequestStatus", argsText: #"{"prNumber":482}"#, itemId: "tc-1", parentItemId: nil, turnId: "t1"), minutesAgo: 29.8),
       envelope(3, .toolResult(tool: "mcp__ade__getPullRequestStatus", resultText: #"{"state":"open"}"#, itemId: "tc-1", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.7),
+      startedTask,
       firstAnswer,
       envelope(5, .toolCall(tool: "mcp__ade__remember", argsText: #"{"note":"Login flake = token refresh race; fixed in #482"}"#, itemId: "tc-2", parentItemId: nil, turnId: "t1"), minutesAgo: 29.4),
       envelope(6, .toolResult(tool: "mcp__ade__remember", resultText: #"{"success":true}"#, itemId: "tc-2", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.4),
-      envelope(7, .toolCall(tool: "mcp__ade__trackWork", argsText: #"{"text":"Land the login race fix"}"#, itemId: "tc-3", parentItemId: nil, turnId: "t1"), minutesAgo: 29.3),
-      envelope(8, .toolResult(tool: "mcp__ade__trackWork", resultText: #"{"success":true}"#, itemId: "tc-3", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.3),
+      // Same-turn trackWork linked to `child-pr-links`: merges into "Started a new task · … · Tracking".
+      envelope(7, .toolCall(tool: "mcp__ade__trackWork", argsText: #"{"title":"PR links in scout chats","text":"A PR link in a scout chat must open the PR tab directly.","chatSessionId":"child-pr-links"}"#, itemId: "tc-3", parentItemId: nil, turnId: "t1"), minutesAgo: 29.3),
+      envelope(8, .toolResult(tool: "mcp__ade__trackWork", resultText: #"{"success":true,"title":"PR links in scout chats","text":"A PR link in a scout chat must open the PR tab directly.","link":{"kind":"chat","sessionId":"child-pr-links"}}"#, itemId: "tc-3", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.3),
+      // Closed to-do item with title + outcome.
+      envelope(29, .toolCall(tool: "mcp__ade__finishWork", argsText: #"{"id":"ow-1","outcome":"Moved into the scout chat fixes lane"}"#, itemId: "tc-3b", parentItemId: nil, turnId: "t1"), minutesAgo: 29.25),
+      envelope(30, .toolResult(tool: "mcp__ade__finishWork", resultText: #"{"success":true,"id":"ow-1","title":"Scout chat fixes","text":"After Friday's stable, fix desktop, web, and iOS scout chat polish.","outcome":"Moved into the scout chat fixes lane"}"#, itemId: "tc-3b", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.25),
       envelope(9, .toolCall(tool: "mcp__ade__scheduleWork", argsText: #"{"reason":"Recheck PR #482","delaySeconds":1500}"#, itemId: "tc-4", parentItemId: nil, turnId: "t1"), minutesAgo: 29.2),
       envelope(10, .toolResult(tool: "mcp__ade__scheduleWork", resultText: #"{"success":true,"item":{"title":"Recheck PR #482"}}"#, itemId: "tc-4", parentItemId: nil, turnId: "t1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 29.2),
       envelope(21, .userMessageReaction(targetKey: "turn:t1", emoji: "👀", turnId: "t1"), minutesAgo: 29.9),
       envelope(22, .assistantMessageReaction(targetKey: "item:m-1", emoji: "🎉"), minutesAgo: 28),
+      envelope(31, .assistantMessageReaction(targetKey: "item:m-1", emoji: "👍", part: part), minutesAgo: 27.5),
       envelope(11, .ctoLearned(learnId: "learn-t1", changes: learnedChanges(undoneLast: false), turnId: "t1"), minutesAgo: 29.1),
       envelope(12, .done(status: "completed", summary: "", usage: WorkUsageSummary(turnCount: 1, inputTokens: 18_420, outputTokens: 1_120, cacheReadTokens: 9_200, cacheCreationTokens: 0, costUsd: 0.04), turnId: "t1", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5"), minutesAgo: 29),
       envelope(13, .ctoLearned(learnId: "learn-t1", changes: learnedChanges(undoneLast: true), turnId: "t1"), minutesAgo: 12),
@@ -356,8 +376,8 @@ enum CtoPreviewData {
       envelope(15, .userMessage(text: "Land it once checks pass, then start on the release notes.", attachments: nil, turnId: "t2", steerId: nil, deliveryState: "delivered", processed: true), minutesAgo: 1),
       envelope(16, .toolCall(tool: "mcp__ade__listPullRequests", argsText: "{}", itemId: "tc-5", parentItemId: nil, turnId: "t2"), minutesAgo: 0.9),
       envelope(17, .toolResult(tool: "mcp__ade__listPullRequests", resultText: "{}", itemId: "tc-5", parentItemId: nil, turnId: "t2", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 0.85),
-      envelope(18, .userMessage(text: "Is staging green too?", attachments: nil, turnId: "t2", steerId: "steer-1", deliveryState: "delivered", processed: true), minutesAgo: 0.6),
-      envelope(19, .assistantText(text: "Yes, staging passed at 9:12. Checking #482 now.", turnId: "t2", itemId: "m-2"), minutesAgo: 0.5),
+      midTaskSteer,
+      linkedReply,
       envelope(20, .toolCall(tool: "mcp__ade__getPullRequestStatus", argsText: #"{"prNumber":482}"#, itemId: "tc-6", parentItemId: nil, turnId: "t2"), minutesAgo: 0.3),
       // What the thread keeps out of sight: two routine warnings (one "Turn
       // details" row elsewhere), a finished background command, and a running
@@ -542,7 +562,7 @@ private struct CtoThreadFixture: View {
   /// Takes reactions like a live CTO chat; a pick goes nowhere.
   private var reactableThread: WorkChatSessionView {
     var view = workPreviewChatSessionView(transcript: transcript, isStreaming: isStreaming, ctoLive: live)
-    view.onReactToAssistantMessage = { _, _ in }
+    view.onReactToAssistantMessage = { _, _, _ in }
     // The chat filed proof: a Work chat would float a "24 proof" pill.
     view.chatInfoPill = WorkChatInfoPillModel(running: 0, proof: 24)
     view.onOpenChatInfo = {}

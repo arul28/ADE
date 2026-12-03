@@ -129,3 +129,83 @@ export function splitChatOutputContextSegments(text: string): ChatOutputContextS
   }
   return segments;
 }
+
+/**
+ * Wrapper the host adds around a person's inline message to a running scout
+ * turn so the model knows to use `replyNow` if needed. Never shown to the
+ * person; `unwrapCtoMidTaskText` strips it back out defensively when reading
+ * saved transcripts or previews that only have `event.text`.
+ */
+export const CTO_MID_TASK_WRAPPER_PREFIX = "The person sent this while you were working:\n\n";
+export const CTO_MID_TASK_WRAPPER_SUFFIX =
+  "\n\nIf it asks something or changes the plan, answer briefly with the replyNow tool, then continue the task. "
+  + "Otherwise take it into account and keep going.";
+
+export function wrapCtoMidTaskText(text: string): string {
+  return `${CTO_MID_TASK_WRAPPER_PREFIX}${text}${CTO_MID_TASK_WRAPPER_SUFFIX}`;
+}
+
+export function unwrapCtoMidTaskText(text: string): string {
+  const normalized = normalizeNewlines(text);
+  if (normalized.startsWith(CTO_MID_TASK_WRAPPER_PREFIX) && normalized.endsWith(CTO_MID_TASK_WRAPPER_SUFFIX)) {
+    return normalized.slice(
+      CTO_MID_TASK_WRAPPER_PREFIX.length,
+      normalized.length - CTO_MID_TASK_WRAPPER_SUFFIX.length,
+    );
+  }
+  return text;
+}
+
+/**
+ * Formats text that may carry `<ade-chat-context>` quote blocks and/or the
+ * mid-task wrapper into clean human-readable text (for clipboard copy, never
+ * leaking raw tags or prompt instructions).
+ */
+export function formatChatOutputContextForCopy(text: string): string {
+  const unwrapped = unwrapCtoMidTaskText(text);
+  if (!hasChatOutputContext(unwrapped)) return unwrapped;
+  const segments = splitChatOutputContextSegments(unwrapped);
+  const parts: string[] = [];
+  for (const segment of segments) {
+    if (segment.kind === "context") {
+      const quoted = segment.quote
+        .split("\n")
+        .map((line) => (line.trim() ? `> ${line}` : ">"))
+        .join("\n");
+      if (quoted) parts.push(quoted);
+    } else {
+      const trimmed = segment.text.trim();
+      if (trimmed) parts.push(trimmed);
+    }
+  }
+  return parts.join("\n\n");
+}
+
+/**
+ * What the person typed, for single-line previews (reply-to indicator, minimap,
+ * etc.): strips the mid-task wrapper, leading `<ade-review>` blocks, and
+ * `<ade-chat-context>` quote blocks. Falls back to the quoted text if the
+ * message held only quotes.
+ */
+export function extractTypedUserPreviewText(text: string): string {
+  let cleaned = unwrapCtoMidTaskText(text).trim();
+  const reviewOpen = "<ade-review>";
+  const reviewClose = "</ade-review>";
+  if (cleaned.startsWith(reviewOpen)) {
+    const end = cleaned.indexOf(reviewClose);
+    if (end >= 0) {
+      cleaned = cleaned.slice(end + reviewClose.length).trim();
+    }
+  }
+  if (!hasChatOutputContext(cleaned)) return cleaned;
+  const segments = splitChatOutputContextSegments(cleaned);
+  const typed = segments
+    .filter((segment): segment is Extract<ChatOutputContextSegment, { kind: "text" }> => segment.kind === "text")
+    .map((segment) => segment.text.trim())
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  if (typed) return typed;
+  const firstQuote = segments.find((segment): segment is Extract<ChatOutputContextSegment, { kind: "context" }> => segment.kind === "context");
+  return firstQuote?.quote.trim() ?? "";
+}

@@ -153,6 +153,7 @@ func workChatTranscriptRowRevision(_ entry: WorkTimelineRenderEntry) -> Int {
 private func workCombineAssistantReactionSignature(_ reaction: WorkAssistantReactionInfo, into hasher: inout Hasher) {
   hasher.combine(reaction.emoji)
   if reaction.emoji != nil { hasher.combine(reaction.isLastRow) }
+  hasher.combine(reaction.partReactions)
 }
 
 /// The row signature of one timeline entry. Shared by a whole entry row and
@@ -183,6 +184,8 @@ private func workCombineTimelineEntryRowSignature(_ timelineEntry: WorkTimelineE
   // under a CTO answer (which adds height).
   hasher.combine(message.ctoReaction)
   hasher.combine(message.assistantReaction)
+  hasher.combine(message.assistantPartReactions)
+  hasher.combine(message.replyTo)
   workTimelineCombineMessageTextSignature(message, into: &hasher)
   if let preview = message.assistantPreview {
     // A preview is a pure function of the message text, and the text is
@@ -318,6 +321,72 @@ func workUserMessageSegments(_ message: WorkChatMessage) -> [WorkUserBubbleSegme
 /// row measures one block. Shorter answers stay one row (fewer cells).
 let workAssistantSplitCharacterThreshold = 1_500
 
+/// Same rule as desktop `shouldShowReplyToIndicator`: hide when the reply
+/// directly answers the newest person message immediately above it.
+func workShouldShowReplyToIndicator(
+  in entries: [WorkTimelineEntry],
+  at entryIndex: Int,
+  replyTo: WorkChatReplyTo?
+) -> Bool {
+  guard let replyTo else { return false }
+  let targetKey = replyTo.targetKey.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !targetKey.isEmpty else { return false }
+  let currentTurnId: String?
+  if case .message(let currentMessage) = entries[entryIndex].payload {
+    currentTurnId = currentMessage.turnId
+  } else {
+    currentTurnId = nil
+  }
+  var idx = entryIndex - 1
+  while idx >= 0 {
+    if case .message(let msg) = entries[idx].payload {
+      if msg.role == "user" {
+        if msg.writtenByAde || msg.adeReason != nil {
+          idx -= 1
+          continue
+        }
+        return !msg.userReactionKeys.contains(targetKey)
+      }
+      if msg.role == "assistant" {
+        if let otherTarget = msg.replyTo?.targetKey.trimmingCharacters(in: .whitespacesAndNewlines), !otherTarget.isEmpty {
+          if otherTarget != targetKey { return true }
+          idx -= 1
+          continue
+        }
+        if let currentTurnId, let otherTurnId = msg.turnId, otherTurnId != currentTurnId {
+          return true
+        }
+      }
+    }
+    idx -= 1
+  }
+  return true
+}
+
+/// Assigns each per-part reaction to the markdown block whose text matches it,
+/// or to the last block as a fallback so no part reaction is ever lost.
+private func workPartReactionsByBlockIndex(
+  parts: [WorkAssistantPartReaction],
+  blocks: [WorkMarkdownBlock]
+) -> [Int: [WorkAssistantPartReaction]] {
+  guard !parts.isEmpty, !blocks.isEmpty else { return [:] }
+  let normalizedBlocks = blocks.map { block -> String in
+    let raw = block.kind.inlineTexts.joined(separator: " ")
+    return raw.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+  }
+  var result: [Int: [WorkAssistantPartReaction]] = [:]
+  let lastIndex = blocks.count - 1
+  for part in parts {
+    let needle = part.quote.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    var matchedIndex: Int?
+    if !needle.isEmpty {
+      matchedIndex = normalizedBlocks.firstIndex { $0 == needle || $0.contains(needle) }
+    }
+    result[matchedIndex ?? lastIndex, default: []].append(part)
+  }
+  return result
+}
+
 func workTimelineRenderEntries(
   from entries: [WorkTimelineEntry],
   streamingAssistantMessageId: String?,
@@ -326,7 +395,7 @@ func workTimelineRenderEntries(
   var rendered: [WorkTimelineRenderEntry] = []
   rendered.reserveCapacity(entries.count)
 
-  for entry in entries {
+  for (entryIndex, entry) in entries.enumerated() {
     if case .message(let message) = entry.payload,
        message.role == "user",
        let segments = workUserMessageSegments(message) {
@@ -354,17 +423,29 @@ func workTimelineRenderEntries(
     }
 
     let preview = message.assistantPreview ?? workAssistantMessagePreview(message.markdown)
+    let shownReplyTo = workShouldShowReplyToIndicator(in: entries, at: entryIndex, replyTo: message.replyTo)
+      ? message.replyTo
+      : nil
     let shouldSplitAssistantMessage = (
       message.id == streamingAssistantMessageId
       || message.id == splitAssistantMessageId
       || preview.totalCharacterCount >= workAssistantSplitCharacterThreshold
     )
     guard shouldSplitAssistantMessage else {
+      var updatedMessage = message
+      updatedMessage.replyTo = shownReplyTo
+      let updatedEntry = WorkTimelineEntry(
+        id: entry.id,
+        timestamp: entry.timestamp,
+        rank: entry.rank,
+        payload: .message(updatedMessage),
+        turnId: entry.turnId
+      )
       rendered.append(WorkTimelineRenderEntry(
         id: entry.id,
         sourceEntryId: entry.id,
         timestamp: entry.timestamp,
-        payload: .entry(entry)
+        payload: .entry(updatedEntry)
       ))
       continue
     }
@@ -385,7 +466,12 @@ func workTimelineRenderEntries(
         text: preview.text,
         accessibilityLabel: accessibilityLabel,
         sourceDigest: "\(message.markdownDigest ?? ""):\(message.markdownRevision)",
-        reaction: WorkAssistantReactionInfo(key: message.assistantReactionKey, emoji: message.assistantReaction)
+        reaction: WorkAssistantReactionInfo(
+          key: message.assistantReactionKey,
+          emoji: message.assistantReaction,
+          partReactions: message.assistantPartReactions
+        ),
+        replyTo: shownReplyTo
       )
       rendered.append(WorkTimelineRenderEntry(
         id: model.id,
@@ -410,9 +496,10 @@ func workTimelineRenderEntries(
         )
       rendered.reserveCapacity(rendered.count + blocks.count)
       let streamingTailBlockId = message.id == streamingAssistantMessageId ? blocks.last?.id : nil
-      for block in blocks {
+      let partReactionsByBlock = workPartReactionsByBlockIndex(parts: message.assistantPartReactions, blocks: blocks)
+      for (blockIndex, block) in blocks.enumerated() {
         let model = WorkAssistantMarkdownBlockRenderModel(
-          id: block.id == blocks.first?.id ? entry.id : "\(entry.id)-\(block.id)",
+          id: blockIndex == 0 ? entry.id : "\(entry.id)-\(block.id)",
           messageId: message.id,
           turnId: message.turnId,
           itemId: message.itemId,
@@ -422,8 +509,10 @@ func workTimelineRenderEntries(
           reaction: WorkAssistantReactionInfo(
             key: message.assistantReactionKey,
             emoji: message.assistantReaction,
-            isLastRow: block.id == blocks.last?.id
-          )
+            partReactions: partReactionsByBlock[blockIndex] ?? [],
+            isLastRow: blockIndex == blocks.count - 1
+          ),
+          replyTo: blockIndex == 0 ? shownReplyTo : nil
         )
         rendered.append(WorkTimelineRenderEntry(
           id: model.id,

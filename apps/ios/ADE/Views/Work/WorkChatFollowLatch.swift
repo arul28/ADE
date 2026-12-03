@@ -31,6 +31,8 @@ enum WorkChatFollowEvent: Equatable {
   case sendMessage
   /// The reader tapped the jump-to-latest pill.
   case jumpToLatest
+  /// The reader jumped to an earlier message (e.g. tapping a reply-to indicator).
+  case jumpToRow
 }
 
 /// The whole of the transcript's scroll authority.
@@ -89,6 +91,9 @@ func workChatFollowLatch(
     next.following = true
   case .jumpToLatest:
     next.following = true
+    next.inUserSession = false
+  case .jumpToRow:
+    next.following = false
     next.inUserSession = false
   }
   return next

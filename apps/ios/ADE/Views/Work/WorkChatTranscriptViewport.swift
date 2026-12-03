@@ -154,6 +154,7 @@ extension WorkChatTranscriptController: UICollectionViewDelegate {
     case pinToBottom(animated: Bool)
     case setOffset(CGFloat)
     case revealRow(String)
+    case centerRow(String)
   }
 
   /// The only function in the transcript that moves the viewport.
@@ -192,6 +193,21 @@ extension WorkChatTranscriptController: UICollectionViewDelegate {
         + collectionView.contentInset.bottom
       target = min(max(minOffset, bottomAligned), maxOffset)
       animated = true
+    case .centerRow(let rowId):
+      guard let index = orderedRowIds.firstIndex(of: rowId) else { return }
+      let indexPath = IndexPath(item: index, section: 0)
+      if let attributes = collectionView.layoutAttributesForItem(at: indexPath),
+         attributes.frame.height > 0 {
+        let visibleHeight = max(1, collectionView.bounds.height - collectionView.contentInset.top - collectionView.contentInset.bottom)
+        let centered = attributes.frame.midY - collectionView.contentInset.top - visibleHeight / 2
+        target = min(max(minOffset, centered), maxOffset)
+        animated = false
+      } else {
+        collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
+        liveAnchor = captureAnchor()
+        publishGeometry()
+        return
+      }
     }
 
     // On a device pixel. A fractional offset (an anchor restore lands on
@@ -255,6 +271,17 @@ extension WorkChatTranscriptController: UICollectionViewDelegate {
   func scrollRowIntoView(id: String, reason: String) {
     guard isViewLoaded else { return }
     performScrollWrite(.revealRow(id), reason: reason)
+  }
+
+  func scrollToRow(id: String, reason: String) {
+    guard isViewLoaded else { return }
+    applyFollowEvent(.jumpToRow, reason: reason)
+    followPinNeeded = false
+    animatingToLatest = false
+    liveAnchor = nil
+    performScrollWrite(.centerRow(id), reason: reason)
+    liveAnchor = captureAnchor()
+    publishGeometry()
   }
 
   func resetForNewSession() {

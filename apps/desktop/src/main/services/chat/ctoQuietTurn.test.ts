@@ -71,7 +71,7 @@ describe("stepCtoQuietTurn", () => {
       start: quietIn("t-1"),
       events: [person("m-1", { deliveryState: "delivered" }), said("answer", "t-1")],
       shown: ["answer"],
-      end: { quiet: null, reactTarget: "message:m-1" },
+      end: { quiet: null, reactTarget: "message:m-1", replyTarget: { targetKey: "message:m-1", preview: "hi" } },
     },
     {
       name: "a steer that comes back unread stops being the reaction target",
@@ -88,7 +88,13 @@ describe("stepCtoQuietTurn", () => {
         person("m-2", { text: "thanks", deliveryState: "delivered" }),
       ],
       shown: [],
-      end: { quiet: null, reactTarget: "message:m-2", correction: "No, never push straight to main" },
+      end: {
+        quiet: null,
+        reactTarget: "message:m-2",
+        correction: "No, never push straight to main",
+        replyTarget: { targetKey: "message:m-1", preview: "No, never push straight to main" },
+        midTaskTargets: [{ targetKey: "message:m-2", preview: "thanks" }],
+      },
     },
     {
       name: "the hidden review's message silences its turn up to its done",
@@ -109,7 +115,12 @@ describe("stepCtoQuietTurn", () => {
       start: { quiet: null, reactTarget: null },
       events: [review, person("m-1", { deliveryState: "delivered" }), said("answer", "t-2")],
       shown: ["answer"],
-      end: { quiet: null, reactTarget: "message:m-1", reviewPending: false },
+      end: {
+        quiet: null,
+        reactTarget: "message:m-1",
+        reviewPending: false,
+        replyTarget: { targetKey: "message:m-1", preview: "hi" },
+      },
     },
   ])("$name", ({ start, events, shown, end }) => {
     const result = run(start, events);

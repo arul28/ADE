@@ -55,6 +55,18 @@
   white-space: nowrap;
 }
 
+.ade-cto-chip[data-has-detail="true"] {
+  max-width: min(100%, 42em);
+}
+
+.ade-cto-chip-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--color-fg) 46%, transparent);
+}
+
 .ade-cto-chip[data-failed="true"] {
   --chip-accent: var(--kit-warn, #f59e0b);
 }
@@ -221,14 +233,13 @@ button.ade-cto-working-line:focus-visible {
   margin-top: 8px;
 }
 
-/* A finished CTO turn's stats line (time, tokens, tools) stays out of sight
-   until the reply is hovered or focused; keyboard users still reach it. */
+/* A finished CTO turn's stats line only stays in the list when it carries
+   something visible (proof, sources, diffs, scheduled work, wake chain), so
+   keep it subtly visible instead of an invisible empty gap. */
 .ade-cto-turnend {
-  opacity: 0;
+  opacity: 0.78;
   transition: opacity 160ms ease;
 }
-/* Unseen until hover, so it gives back the turn-end line's own margins: the
-   row gap alone separates it from the reply and the event rows after it. */
 .ade-cto-turnend > .group\/turnend {
   margin-block: 0;
 }
@@ -456,6 +467,26 @@ button.ade-cto-working-line:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 540;
+}
+
+.ade-cto-spawn-tracked {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px 0 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--cto-accent, var(--chat-accent, var(--color-accent))) 24%, transparent);
+  background: color-mix(in srgb, var(--cto-accent, var(--chat-accent, var(--color-accent))) 8%, transparent);
+  font-size: calc(var(--chat-font-size, 14px) * 10 / 14);
+  font-weight: 520;
+  color: color-mix(in srgb, var(--color-fg) 56%, transparent);
+}
+
+.ade-cto-spawn-tracked-dot {
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--cto-accent, var(--chat-accent, var(--color-accent))) 80%, var(--color-fg));
 }
 
 .ade-cto-spawn-caret {

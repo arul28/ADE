@@ -6,7 +6,12 @@
  * branch both of them take. Pure: no React, no components.
  */
 import { hostContinuationReasonLabel, type AgentChatEvent } from "../../../shared/types/chat";
-import { splitChatOutputContextSegments, type ChatOutputContextSegment } from "../../../shared/chatOutputContext";
+import {
+  formatChatOutputContextForCopy,
+  splitChatOutputContextSegments,
+  unwrapCtoMidTaskText,
+  type ChatOutputContextSegment,
+} from "../../../shared/chatOutputContext";
 import { parseThreadReviewBlock, type ParsedThreadReviewComment } from "../../../shared/threadComments";
 import { BRAND } from "../../../shared/brand";
 
@@ -206,26 +211,56 @@ export function resolveUserMessageBody(event: UserMessageEvent): UserMessageBody
   // A hidden prompt keeps its brief: its display line is the whole point.
   const fold = event.metadata?.hideFullPrompt === true ? null : foldedMessage(event);
   if (fold) return { kind: "folded", fold };
-  const displayText = event.displayText?.trim() ?? "";
+  const displayText = event.displayText?.trim() ? unwrapCtoMidTaskText(event.displayText.trim()) : "";
+  const unwrappedText = unwrapCtoMidTaskText(event.text);
   if (event.metadata?.hideFullPrompt === true) return { kind: "brief", text: displayText };
   const pastedPrompt = userMessageHasPastedPrompt(event);
-  const review = parseThreadReviewBlock(event.text);
+  const review = parseThreadReviewBlock(unwrappedText) ?? (displayText ? parseThreadReviewBlock(displayText) : null);
   if (review) {
-    return { kind: "review", comments: review.comments, typed: pastedPrompt ? displayText : displayText || review.rest.trim() };
+    const displayWithoutReview = displayText ? (parseThreadReviewBlock(displayText)?.rest.trim() ?? displayText) : "";
+    return {
+      kind: "review",
+      comments: review.comments,
+      typed: pastedPrompt ? displayWithoutReview : displayWithoutReview || review.rest.trim(),
+    };
   }
-  // `text` is what the provider received (mention blocks expanded);
-  // `displayText` is what the user typed. Show only what they typed.
+  // `text` is what the provider received (mention blocks expanded, or the
+  // scout mid-task instruction wrapper); `displayText` is what the user typed.
+  // Show only what they typed, while still parsing quotes (`<ade-chat-context>`)
+  // and leading iOS context chips inside it.
   if (pastedPrompt) return { kind: "typed", text: displayText };
-  if (displayText && displayText !== event.text.trim()) {
-    return { kind: "text", text: displayText, markdown: userTextLooksLikeMarkdown(displayText) };
-  }
-  const parsed = parseLeadingIosContextChips(event.text);
+  const visibleText = displayText && displayText !== event.text.trim() ? displayText : unwrappedText;
+  const parsed = parseLeadingIosContextChips(visibleText);
   const segments = splitChatOutputContextSegments(parsed.rest);
   const hasOutputContext = segments.some((segment) => segment.kind === "context");
   if (!parsed.chips.length && !hasOutputContext) {
-    return { kind: "text", text: event.text, markdown: userTextLooksLikeMarkdown(event.text) };
+    return { kind: "text", text: visibleText, markdown: userTextLooksLikeMarkdown(visibleText) };
   }
   return { kind: "chips", chips: parsed.chips, rest: parsed.rest, segments: hasOutputContext ? segments : null };
+}
+
+/**
+ * Plain text the user bubble's Copy button puts on the clipboard: never leaks
+ * hidden prompts, raw `<ade-chat-context>` / `<ade-review>` tags, or the scout
+ * mid-task wrapper.
+ */
+export function userMessageCopyText(event: UserMessageEvent): string {
+  const hasPastedPrompt = userMessageHasPastedPrompt(event);
+  const displayText = event.displayText?.trim() ? unwrapCtoMidTaskText(event.displayText.trim()) : "";
+  if (event.metadata?.hideFullPrompt === true || hasPastedPrompt) {
+    return formatChatOutputContextForCopy(displayText);
+  }
+  const raw = displayText || unwrapCtoMidTaskText(event.text);
+  const review = parseThreadReviewBlock(raw) ?? parseThreadReviewBlock(unwrapCtoMidTaskText(event.text));
+  if (review) {
+    const displayTyped = displayText ? (parseThreadReviewBlock(displayText)?.rest.trim() ?? displayText) : review.rest.trim();
+    const typed = formatChatOutputContextForCopy(displayTyped);
+    if (typed) return typed;
+    return review.comments
+      .map((comment) => (comment.quote ? `> ${comment.quote}\n${comment.note}` : comment.note))
+      .join("\n\n");
+  }
+  return formatChatOutputContextForCopy(raw);
 }
 
 /** Text of quote segments as the row draws them: quotes, then the typed runs. */
