@@ -1,7 +1,7 @@
 import { Sparkle } from "@phosphor-icons/react";
 import type { AnnouncementPageProps } from "../announcementPages";
 import { WhatsNewFeature } from "./WhatsNewFeature";
-import shot from "./assets/free-models.webp";
+import picture from "./assets/free-models.webp";
 import { BRAND } from "../../../../shared/brand";
 
 export default function FreeModelsAnnouncement({ close }: AnnouncementPageProps) {
@@ -12,12 +12,7 @@ export default function FreeModelsAnnouncement({ close }: AnnouncementPageProps)
       headline="Chat for free."
       sentence={"Pick DeepSeek or GLM and start, with no AI account or key. Ads pay for it."}
       action={{ tipId: "free-models", label: "Try it in a new chat" }}
-      media={{
-        kind: "images",
-        width: 1440,
-        height: 951,
-        images: [{ src: shot, alt: "The Free page of the model picker, with DeepSeek V4.1 Flash picked" }],
-      }}
+      picture={{ src: picture, alt: "A message ready to send, with DeepSeek V4.1 Flash picked from the free models" }}
     />
   );
 }
