@@ -91,28 +91,65 @@ export function requestMachineKey(request: Request): string | null {
   return value && value.length <= MAX_MACHINE_KEY_CHARS ? value : null;
 }
 
+/** A token issued before the account's latest removal, on a route that holds secrets: renew it and retry. */
+export const ACCOUNT_TOKEN_STALE_CODE = "account_token_stale";
+
+/** The 401 that asks the caller to renew its token (`ACCOUNT_TOKEN_STALE_CODE`). Every DAEX client retries once after a 401 with a fresh one. */
+export function accountTokenStaleResponse(): Response {
+  return json({
+    error: "Your DAEX sign-in needs a refresh. Try again.",
+    code: ACCOUNT_TOKEN_STALE_CODE,
+  }, { status: 401 });
+}
+
 /**
- * The refusal for a request whose `X-ADE-Machine-Key` names a computer that
- * was removed from this account (`revoked_machines.sign_out = 1`), or null.
- * No header, no read. Call it right after the bearer is verified.
+ * The refusal for a request from a computer that was removed from this
+ * account (`revoked_machines.sign_out = 1`), or null. Call it right after the
+ * bearer is verified.
+ *
+ * - `X-ADE-Machine-Key` names a removed computer: `403 machine_signed_out`.
+ *   Without `secrets`, no header means no read.
+ * - `secrets` (routes that hold secrets or hand out credentials): the access
+ *   token was issued before the account's latest removal, with or without the
+ *   header: `401 account_token_stale`. The caller renews its token and the
+ *   renewed one is accepted; Remove ended the removed computer's grant, so
+ *   that computer has no renewed token to send.
  */
 export async function refuseSignedOutMachine(
   request: Request,
   userId: string,
   env: Pick<MachineGrantEnv, "DB">,
+  secrets?: { tokenIssuedAtMs: number | null },
 ): Promise<Response | null> {
   const machineKey = requestMachineKey(request);
-  if (!machineKey) return null;
-  const row = await env.DB.prepare(
-    "select revoked_at from revoked_machines where user_id = ? and machine_key = ? and sign_out = 1",
-  ).bind(userId, machineKey).first<{ revoked_at: number }>();
-  if (!row) return null;
-  logCloud("directory.signed_out_refused", { machineKeyPrefix: machineKey.slice(0, 8), path: new URL(request.url).pathname.split("/").slice(0, 3).join("/") });
-  return json({
-    error: "This computer was removed from your account and signed out. Sign in again to use it.",
-    code: MACHINE_SIGNED_OUT_CODE,
-    revokedAt: row.revoked_at,
-  }, { status: 403 });
+  if (!machineKey && !secrets) return null;
+  const row = secrets
+    ? await env.DB.prepare(`
+        select
+          max(case when machine_key = ? then revoked_at end) as revoked_at,
+          max(revoked_at) as latest_revoked_at
+        from revoked_machines
+        where user_id = ? and sign_out = 1
+      `).bind(machineKey, userId).first<{ revoked_at: number | null; latest_revoked_at: number | null }>()
+    : await env.DB.prepare(
+      "select revoked_at, null as latest_revoked_at from revoked_machines where user_id = ? and machine_key = ? and sign_out = 1",
+    ).bind(userId, machineKey).first<{ revoked_at: number | null; latest_revoked_at: number | null }>();
+  const path = new URL(request.url).pathname.split("/").slice(0, 3).join("/");
+  if (machineKey && row?.revoked_at != null) {
+    logCloud("directory.signed_out_refused", { machineKeyPrefix: machineKey.slice(0, 8), path });
+    return json({
+      error: "This computer was removed from your account and signed out. Sign in again to use it.",
+      code: MACHINE_SIGNED_OUT_CODE,
+      revokedAt: row.revoked_at,
+    }, { status: 403 });
+  }
+  if (!secrets) return null;
+  const latestRemovalMs = Number(row?.latest_revoked_at ?? Number.NaN);
+  if (!Number.isFinite(latestRemovalMs)) return null;
+  // `iat` is whole seconds: a token from the removal's own second passes.
+  if (secrets.tokenIssuedAtMs !== null && secrets.tokenIssuedAtMs + 1_000 > latestRemovalMs) return null;
+  logCloud("directory.stale_token_refused", { path });
+  return accountTokenStaleResponse();
 }
 
 /**

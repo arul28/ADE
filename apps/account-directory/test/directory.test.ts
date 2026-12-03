@@ -1619,6 +1619,44 @@ describe("Remove signs the computer out, Forget hides it", () => {
     expect(await cloudRefused.json()).toMatchObject({ code: "machine_signed_out" });
   });
 
+  // `removedAfterTokenMs`: how long after the token was issued the account removed a computer.
+  it.each([
+    ["a secrets route, a token from before the removal", "/cloud/sign-ins", {}, 60_000, null, "stale"],
+    ["a secrets route, another computer's key, a token from before the removal", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, 60_000, null, "stale"],
+    ["a secrets route, a token from after the removal", "/cloud/sign-ins", {}, -60_000, null, "allowed"],
+    ["another route, a token from before the removal", "/cloud/account", {}, 60_000, null, "allowed"],
+    ["a secrets route whose relay asks for a renewed token", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, -60_000, "account_token_stale", "stale"],
+  ] as const)("after a computer's removal: %s", async (_label, path, headers, removedAfterTokenMs, relayCode, expected) => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    h.data.exec(`insert into revoked_machines (user_id, machine_key, revoked_at, sign_out) values ('user_1', 'machine-a', ${Date.now() + removedAfterTokenMs}, 1)`);
+    const relayKeys: Array<string | null> = [];
+    const env = relayCode
+      ? {
+          ...h.env,
+          PUSH_RELAY_URL: RELAY_URL,
+          ACTIVITY_RELAY: {
+            fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+              relayKeys.push(new Headers(init?.headers).get("x-ade-machine-key"));
+              return new Response(JSON.stringify({ ok: false, code: relayCode }), { status: 401 });
+            },
+          },
+        }
+      : h.env;
+    const response = await handleCloudRequest(new Request(`https://directory.test${path}`, {
+      headers: { authorization: `Bearer ${token}`, ...headers },
+    }), env as never);
+    if (expected === "allowed") {
+      expect(response.status).not.toBe(401);
+      expect(await response.text()).not.toContain("account_token_stale");
+      return;
+    }
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "account_token_stale" });
+    // The relay calls made for the request name the caller's computer.
+    if (relayCode) expect(relayKeys.length > 0 && relayKeys.every((key) => key === "machine-b")).toBe(true);
+  });
+
   it("keeps a forgotten machine off the list until a deliberate reconnect or Show again", async () => {
     const h = signOutHarness();
     const token = await mintToken({ sub: "user_1" });

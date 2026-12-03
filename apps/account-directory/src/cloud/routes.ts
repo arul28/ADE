@@ -1,7 +1,7 @@
 import { adsOnHere, countStoredFirstProof, firstMessageRoom, freeSmallWayOut, messageTurnIds, nextProofDayAt, noRoomOf, noteActivityReport, noteOutsideAgentWork, proofDayFull, readWakePrice, syncComputerPrice, wakeRateMilli, type ProofAnswer } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
-import { refuseSignedOutMachine } from "../machineGrants";
+import { accountTokenStaleResponse, refuseSignedOutMachine } from "../machineGrants";
 import { liveUsedWithPhones } from "./credits";
 import { handleCloudWakeRequest, isCloudWakeRequest } from "../cloudWake";
 import { readBoundedJson } from "../sinkUtils";
@@ -27,7 +27,7 @@ import { createAnswerOf, createInProgress, type CreateComputerExtras, type Creat
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
 import { handleFreeStart, routeFrees } from "./frees";
 import { handleCopyStart, routeCopies, type CopyRouteDeps } from "./copies";
-import { serverGitCheck } from "./accountVault";
+import { relayCallerOf, serverGitCheck, type RelayEnv } from "./accountVault";
 import { routeAccountSignIns } from "./accountSignIns";
 import { routeAccountSecrets } from "./accountSecrets";
 import { routeCtoCopy } from "./ctoCopy";
@@ -2605,10 +2605,28 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       ? fail("unavailable", "DAEX Cloud can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
-  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
-  const signedOut = await refuseSignedOutMachine(request, caller.userId, env);
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is
+  // signed out here too; the routes that hold secrets also want a token
+  // issued after the account's latest removal.
+  const secrets = holdsAccountSecrets(path);
+  const signedOut = await refuseSignedOutMachine(
+    request,
+    caller.userId,
+    env,
+    secrets ? { tokenIssuedAtMs: caller.tokenIssuedAtMs } : undefined,
+  );
   if (signedOut) return signedOut;
-  const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
+  // The relay calls made for this request carry its computer's key, and a
+  // relay that asked for a renewed token is answered the same way here: on a
+  // secrets route always, elsewhere when the route failed (a launch that
+  // went ahead stays answered; its replay is the same launch).
+  const relayCaller = relayCallerOf(request);
+  const callerEnv: RelayEnv = { ...env, relayCaller };
+  const routed = await routeAccountRequest(request, callerEnv, url, path, caller.userId, waitUntil);
+  if (relayCaller.tokenStale && (secrets || !routed.ok)) {
+    await routed.body?.cancel().catch(() => {});
+    return accountTokenStaleResponse();
+  }
   return knowsPricingV3(request) ? wayOutHere(request, env, caller.userId, routed) : todaysOutOfHours(env, caller.userId, routed);
 }
 
@@ -2669,6 +2687,18 @@ async function todaysOutOfHours(env: CloudEnv, userId: string, response: Respons
   if (error?.code !== "out_of_hours" || error.freeGithub != null || typeof error.message !== "string" || !OUT_OF_HOURS_SENTENCES.has(error.message)) return response;
   const account = await loadAccount(env, userId, Date.now());
   return outOfHours(account, await smallUsesNoHoursToday(env as GravityEnv, account));
+}
+
+/** The cloud routes that read the account vault's secrets or use its credentials (`refuseSignedOutMachine`'s `secrets`). */
+function holdsAccountSecrets(path: string): boolean {
+  return path === CLOUD_PATHS.signIns
+    || path.startsWith(`${CLOUD_PATHS.signIns}/`)
+    || path === CLOUD_EDGE_PATHS.limits
+    || path === CLOUD_EDGE_PATHS.accountSecrets
+    || path === CLOUD_EDGE_PATHS.cto
+    || path === CLOUD_EDGE_PATHS.linearQuery
+    || path === CLOUD_EDGE_PATHS.jiraSearch
+    || path === CLOUD_EDGE_PATHS.jiraIssue;
 }
 
 async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, path: string, userId: string, waitUntil?: CloudWaitUntil): Promise<Response> {

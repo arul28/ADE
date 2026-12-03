@@ -3,6 +3,7 @@ import { GITHUB_APP_INSTALL_URL } from "../../../desktop/src/shared/github/githu
 import { githubAppRuntime, serveToken, type GithubAppEnv } from "../githubApp/grants";
 import { sendCloudEmail } from "./email";
 import { logCloud, reportCloudFailure, type CloudEnv } from "./store";
+import { ACCOUNT_TOKEN_STALE_CODE, MACHINE_KEY_HEADER, requestMachineKey } from "../machineGrants";
 
 /**
  * What ADE Cloud's server reads from the account's vault on the push relay,
@@ -20,7 +21,35 @@ export type RelayEnv = CloudEnv & {
   PUSH_RELAY_URL?: string;
   ACTIVITY_RELAY?: { fetch: typeof fetch };
   DIRECTORY_AUTH_SECRET?: string;
+  /** The request a relay call with the caller's token acts for (`relayCallerOf`); unset off a request. */
+  relayCaller?: RelayCaller;
 };
+
+/** The caller of one request: its computer's key, and whether the relay asked it to renew its token. */
+export type RelayCaller = { machineKey: string | null; tokenStale: boolean };
+
+export function relayCallerOf(request: Request): RelayCaller {
+  return { machineKey: requestMachineKey(request), tokenStale: false };
+}
+
+/** The caller's `X-ADE-Machine-Key`, for a relay call made with its token. */
+export function relayCallerHeaders(env: RelayEnv): Record<string, string> {
+  const machineKey = env.relayCaller?.machineKey;
+  return machineKey ? { [MACHINE_KEY_HEADER]: machineKey } : {};
+}
+
+/**
+ * Drain a refused relay answer. A `401 account_token_stale` marks the caller,
+ * whose request is then answered the same way, so it renews and retries.
+ */
+export async function drainRelayRefusal(env: RelayEnv, response: Response): Promise<void> {
+  if (response.status !== 401) {
+    await response.body?.cancel().catch(() => {});
+    return;
+  }
+  const body = await response.json().catch(() => null) as { code?: unknown } | null;
+  if (body?.code === ACCOUNT_TOKEN_STALE_CODE && env.relayCaller) env.relayCaller.tokenStale = true;
+}
 
 /** The vault items a cloud computer's git can use (`ACCOUNT_GIT_CREDENTIAL_ITEMS` in cloudGitCredential.ts). */
 const GIT_CREDENTIAL_KEYS = ["github", "github-cli"] as const;
@@ -110,7 +139,7 @@ async function relayGet(env: RelayEnv, authorization: string, path: string, even
   if (!relay) return { ok: false, reason: "failed" };
   try {
     const response = await relay.fetch(`${relay.base}${path}`, {
-      headers: { accept: "application/json", authorization },
+      headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) },
       redirect: "manual",
       signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
@@ -119,7 +148,7 @@ async function relayGet(env: RelayEnv, authorization: string, path: string, even
       return { ok: false, reason: "no_route" };
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      await drainRelayRefusal(env, response);
       logCloud(`${event}_refused`, { status: response.status });
       return { ok: false, reason: "failed" };
     }
@@ -232,13 +261,13 @@ export async function writeVaultItem(
   try {
     const response = await relay.fetch(`${relay.base}/attention/account/vault`, {
       method: "PUT",
-      headers: { accept: "application/json", "content-type": "application/json", authorization },
+      headers: { accept: "application/json", "content-type": "application/json", authorization, ...relayCallerHeaders(env) },
       body: JSON.stringify({ deviceId: writer, sentAt: at, itemResults: true, items: [{ ...item, writtenAt: at }] }),
       redirect: "manual",
       signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      await drainRelayRefusal(env, response);
       logCloud("cloud.vault_write_refused", { status: response.status });
       return "failed";
     }

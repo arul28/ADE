@@ -542,7 +542,7 @@ export function createPushRelayClient(args: {
           };
         }
         headers.authorization = `Bearer ${token}`;
-        Object.assign(headers, accountMachineKeyHeaders(options?.machineKey ??args.getAccountMachineKey?.()));
+        Object.assign(headers, accountMachineKeyHeaders(options?.machineKey ?? args.getAccountMachineKey?.()));
       }
 
       const controller = new AbortController();

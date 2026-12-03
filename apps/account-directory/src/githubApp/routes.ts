@@ -186,8 +186,10 @@ async function routeRequest(request: Request, env: GithubAppEnv, route: Route | 
       ? fail("unavailable", "DAEX can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to connect GitHub.", 401);
   }
-  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
-  const signedOut = await refuseSignedOutMachine(request, caller.userId, env);
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is
+  // signed out here too, and these routes hand out GitHub credentials, so they
+  // want a token issued after the account's latest removal.
+  const signedOut = await refuseSignedOutMachine(request, caller.userId, env, { tokenIssuedAtMs: caller.tokenIssuedAtMs });
   if (signedOut) return signedOut;
   const rt = await githubAppRuntime(env);
   if (!rt) return notConfigured();

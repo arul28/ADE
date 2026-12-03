@@ -163,7 +163,7 @@ export function registerCloudIpc(args: {
   const account = () => getSharedAccountAuthService();
   let machineStore: EncryptedFileCredentialStore | null = null;
   const getMachineStore = () => (machineStore ??= new EncryptedFileCredentialStore({ secretsDir: resolveMachineAdeLayout().secretsDir }));
-  const getAccountToken = () => getSignedInAccountAccessToken(account());
+  const getAccountToken = (options?: { forceRefresh?: boolean }) => getSignedInAccountAccessToken(account(), options);
   const credentials: CloudAccessDeps = cloudAccessDepsFor({
     account,
     directoryBaseUrl: () => getSharedAccountDirectoryBaseUrl(),
@@ -292,7 +292,7 @@ export function registerCloudIpc(args: {
   const accountApi = () => {
     const baseUrl = directoryBaseUrl();
     if (!baseUrl) throw new AdeExpectedError(`${BRAND.NAME}'s account service isn't set up on this computer.`, "environment");
-    return createCloudApiClient({ baseUrl, accessToken: () => getAccountToken() });
+    return createCloudApiClient({ baseUrl, accessToken: (options) => getAccountToken(options) });
   };
   // Sponsored cards on Free-plan ADE Cloud chats (`gravity.ts`). Account level,
   // so no pin: the server checks the plan, the answer, and that the chat's

@@ -149,8 +149,8 @@ export type CloudApiFetch = (input: string, init?: RequestInit) => Promise<Respo
 export type CloudApiClientOptions = {
   /** The account directory's origin (`https://…`), no trailing path. */
   baseUrl: string;
-  /** The account token, read fresh for each call; null when signed out. */
-  accessToken: () => Promise<string | null> | string | null;
+  /** The account token, read fresh for each call; null when signed out. `forceRefresh`: the server asked for a renewed one. */
+  accessToken: (options?: { forceRefresh?: boolean }) => Promise<string | null> | string | null;
   fetch?: CloudApiFetch;
   /** Per call; a file upload gets four times this. */
   timeoutMs?: number;
@@ -211,6 +211,8 @@ type RequestOptions = {
   timeoutMs?: number;
   /** Answer the raw response (a file's bytes). */
   rawResponse?: boolean;
+  /** The retry after a `401 account_token_stale`: asks for a renewed token. */
+  renewedToken?: boolean;
 };
 
 export function createCloudApiClient(options: CloudApiClientOptions) {
@@ -233,7 +235,7 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
         timer = setTimeout(() => reject(outOfTime()), limitMs);
       });
       // Started in the chain, so a token callback that throws rejects here and the timer is cleared.
-      const tokenWait = Promise.resolve().then(() => options.accessToken());
+      const tokenWait = Promise.resolve().then(() => options.accessToken(init.renewedToken ? { forceRefresh: true } : undefined));
       // A token that fails after the limit has nobody waiting for it.
       tokenWait.catch(() => undefined);
       const token = await Promise.race([tokenWait, late]).finally(() => clearTimeout(timer));
@@ -282,6 +284,14 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       parsed = null;
     }
     if (!response.ok) {
+      // A token issued before the account's latest computer removal, on a route
+      // that holds secrets: once, with a renewed token (never a streamed upload).
+      if (
+        response.status === 401 && !init.anonymous && !init.raw && !init.renewedToken
+        && parsed && typeof parsed === "object" && (parsed as { code?: unknown }).code === "account_token_stale"
+      ) {
+        return await request<T>(method, path, { ...init, renewedToken: true });
+      }
       if (response.status === 403 && parsed && typeof parsed === "object" && (parsed as { code?: unknown }).code === "machine_signed_out") {
         const revokedAt = (parsed as { revokedAt?: unknown }).revokedAt;
         try {

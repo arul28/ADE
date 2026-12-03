@@ -20,7 +20,7 @@ import { CLAUDE_PASS_KEY_PREFIX, isProviderLoginProvider } from "../../../deskto
 import { PROVIDER_LOGINS_CLOUD_SETTING, readCloudSetting, type ProviderLoginsCloudSetting } from "../../../desktop/src/shared/providerLoginsCloudSetting";
 import { randomHex } from "../githubApp/seal";
 import type { CloudAccountSignIn, CloudAccountSignInId, CloudAccountSignInsWithCarried, CloudCarriedSignIns, CloudCarriedSignInsOn } from "./contract";
-import { readVaultItem, readVaultKeyList, relayFetch, type RelayEnv, type VaultKeyRecord } from "./accountVault";
+import { drainRelayRefusal, readVaultItem, readVaultKeyList, relayCallerHeaders, relayFetch, type RelayEnv, type VaultKeyRecord } from "./accountVault";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { logCloud } from "./store";
 
@@ -74,12 +74,12 @@ async function readItems(env: RelayEnv, authorization: string): Promise<VaultIte
       }
       const url = `${relay.base}/attention/account/vault?scope=${SCOPE}${since ? `&since=${encodeURIComponent(since)}` : ""}`;
       const response = await relay.fetch(url, {
-        headers: { accept: "application/json", authorization },
+        headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) },
         redirect: "manual",
         signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
       });
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
+        await drainRelayRefusal(env, response);
         logCloud("cloud.sign_ins_read_refused", { status: response.status });
         return null;
       }
@@ -123,12 +123,12 @@ async function readCloudSignInSetting(env: RelayEnv, authorization: string): Pro
   if (!relay) return undefined;
   try {
     const response = await relay.fetch(`${relay.base}/attention/account/settings?scope=all`, {
-      headers: { accept: "application/json", authorization },
+      headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) },
       redirect: "manual",
       signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      await drainRelayRefusal(env, response);
       logCloud("cloud.sign_ins_setting_read_refused", { status: response.status });
       return undefined;
     }
@@ -234,13 +234,16 @@ async function writeItem(env: RelayEnv, authorization: string, item: { kind: str
   try {
     const response = await relay.fetch(`${relay.base}/attention/account/vault`, {
       method: "PUT",
-      headers: { accept: "application/json", "content-type": "application/json", authorization },
+      headers: { accept: "application/json", "content-type": "application/json", authorization, ...relayCallerHeaders(env) },
       body: JSON.stringify({ deviceId: WRITER, sentAt: at, items: [{ scope: SCOPE, ...item, writtenAt: at }] }),
       redirect: "manual",
       signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
-    await response.body?.cancel().catch(() => {});
-    if (!response.ok) logCloud("cloud.sign_ins_write_refused", { status: response.status });
+    if (response.ok) await response.body?.cancel().catch(() => {});
+    else {
+      await drainRelayRefusal(env, response);
+      logCloud("cloud.sign_ins_write_refused", { status: response.status });
+    }
     return response.ok;
   } catch (error) {
     logCloud("cloud.sign_ins_write_failed", { error: error instanceof Error ? error.name : "unknown" });
@@ -254,9 +257,10 @@ async function deleteItem(env: RelayEnv, authorization: string, kind: string, ke
   try {
     const response = await relay.fetch(
       `${relay.base}/attention/account/vault/${SCOPE}/${encodeURIComponent(kind)}/${encodeURIComponent(key)}?deviceId=${WRITER}`,
-      { method: "DELETE", headers: { accept: "application/json", authorization }, redirect: "manual", signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) },
+      { method: "DELETE", headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) }, redirect: "manual", signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) },
     );
-    await response.body?.cancel().catch(() => {});
+    if (response.ok) await response.body?.cancel().catch(() => {});
+    else await drainRelayRefusal(env, response);
     return response.ok;
   } catch (error) {
     logCloud("cloud.sign_ins_delete_failed", { error: error instanceof Error ? error.name : "unknown" });
