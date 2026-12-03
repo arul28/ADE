@@ -1,4 +1,5 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
+import { recordMachinesForgotten } from "../../desktop/src/main/services/remoteRuntime/machinesForgottenMarker";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
 import { repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
@@ -2101,6 +2102,8 @@ export function createMultiProjectRpcRequestHandler(
     // CLI's logout, or this computer being removed or wiped). A session that
     // is only unreadable for a moment also reads as signed out; it keeps them.
     if (accountAuthService.getStatus().sessionState !== "signed_out") return;
+    // A desktop that is closed now drops its remote recents on launch.
+    recordMachinesForgotten();
     try {
       reconcileAccountOwnership(null, { signedOut: true });
     } catch (error) {

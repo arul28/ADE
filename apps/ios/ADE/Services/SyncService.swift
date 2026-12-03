@@ -11251,6 +11251,11 @@ final class SyncService: ObservableObject {
     lastPairingErrorCode = nil
     lastPairingFailure = nil
     relayAuthorizationRequirement = nil
+    let signOutGenerationAtStart = pairingSignOutGeneration
+    // The secret this pairing saved before its hello, to take back out if a
+    // sign-out lands while it runs.
+    var savedSecretHostKey: String??
+    var savedSecret: String?
     do {
       try ensureDatabaseReady()
     } catch {
@@ -11466,8 +11471,14 @@ final class SyncService: ObservableObject {
       // seconds, far inside that window.
       try await syncPersistPairingBeforeHello(
         persist: {
+          // A sign-out or a newer pairing since: save nothing over it. The
+          // hello below then ends this attempt.
+          guard self.isCurrentConnectAttempt(connectAttemptGeneration),
+                self.pairingSignOutGeneration == signOutGenerationAtStart else { return }
           self.keychain.saveToken(secret)
           self.keychain.saveToken(secret, hostKey: self.profileStorageKey(profile))
+          savedSecretHostKey = .some(self.profileStorageKey(profile))
+          savedSecret = secret
         },
         hello: {
           try await self.hello(
@@ -11499,6 +11510,11 @@ final class SyncService: ObservableObject {
           )
         }
       }
+      // Signed out while this pairing ran: sign-out forgot every computer,
+      // so this one must not come back.
+      guard pairingSignOutGeneration == signOutGenerationAtStart else {
+        throw NSError(domain: "ADE", code: 37, userInfo: [NSLocalizedDescriptionKey: "You signed out while pairing. Pair again to connect."])
+      }
       let finalizedProfile = syncProfileAfterDirectPairing(
         connectedProfile: activeHostProfile ?? profile,
         previousProfile: previousProfile,
@@ -11514,6 +11530,13 @@ final class SyncService: ObservableObject {
       LiveActivityService.shared.start()
       ProductAnalytics.shared.capturePairingOutcome(.connected)
     } catch {
+      if pairingSignOutGeneration != signOutGenerationAtStart, let hostKey = savedSecretHostKey, let savedSecret {
+        // The secret saved before the hello outlived the sign-out's cleanup.
+        // Only while it is still this pairing's: a newer pairing of the same
+        // computer may have saved its own since.
+        if keychain.loadToken() == savedSecret { keychain.clearToken() }
+        if keychain.loadToken(hostKey: hostKey) == savedSecret { keychain.clearToken(hostKey: hostKey) }
+      }
       guard isCurrentConnectAttempt(connectAttemptGeneration) else { return }
       let friendlyMessage = SyncUserFacingError.message(for: error)
       resetAndCancelReconnectLoop()
@@ -11698,7 +11721,15 @@ final class SyncService: ObservableObject {
   /// however it was paired (account, code, link or SSH), with everything it
   /// synced, so a signed-out phone can reach none of them. A session that
   /// only expired never comes here.
+  /// Bumped by every sign-out: a pairing that was in flight when it happened
+  /// must not save its secret or profile afterwards (`pairAndConnect`).
+  private var pairingSignOutGeneration: UInt64 = 0
+
   func removeAllPairingsForSignOut() {
+    pairingSignOutGeneration &+= 1
+    // Ends any connection attempt, a first pairing still in its hello too:
+    // with no computer saved yet, nothing below would stop it saving one.
+    disconnect(suspendAutoReconnect: false)
     removeAccountOwnedPairings(matching: { _ in true }, resetWhenNoneOwned: true, includeDirect: true)
     // Also a secret no saved profile names (a direct pairing whose first hello
     // failed): signing out leaves no connection secret behind.
