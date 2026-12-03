@@ -8324,11 +8324,23 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
       harness.exec("update cloud_computers set status = 'sleeping', awake_since = null, backup_rest_at = ? where instance_id = ?", NOW, INSTANCE);
       harness.net.instances.get(INSTANCE)!.status = "sleeping";
       await release();
-      expect(asked).toEqual([{ accounts: [{ userId: OWNER, botIds: [BOT] }] }]);
+      // The batch's check, then the same question once more right before the delete.
+      expect(asked).toEqual([{ accounts: [{ userId: OWNER, botIds: [BOT] }] }, { accounts: [{ userId: OWNER, botIds: [BOT] }] }]);
       expect(deletes()).toHaveLength(1);
       clock = NOW + HOUR;
       await release();
-      expect([asked.length, deletes().length]).toEqual([1, 1]);
+      expect([asked.length, deletes().length]).toEqual([2, 1]);
+    });
+
+    it("keeps it when a scout is homed on it between the check and the delete", async () => {
+      const fetchFacts = (harness.env as unknown as { ACTIVITY_RELAY: { fetch: typeof fetch } }).ACTIVITY_RELAY.fetch;
+      (harness.env as unknown as { ACTIVITY_RELAY: { fetch: typeof fetch } }).ACTIVITY_RELAY.fetch = async (input, init) => {
+        const answer = await fetchFacts(input, init);
+        facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: INSTANCE, machineKey: null }];
+        return answer;
+      };
+      await release();
+      expect([asked.length, deletes().length, computer(harness).deleted_at]).toEqual([2, 0, null]);
     });
   });
 });

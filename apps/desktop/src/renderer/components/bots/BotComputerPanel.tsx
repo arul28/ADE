@@ -60,9 +60,17 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
     return [...(copy?.toolUse ?? [])].sort(compareSessionToolUse);
   }, [copyRead.state.data, home.resting]);
 
+  // A re-read of the same home (a turn ended, a window opened or closed, a Retry) keeps what is shown until the
+  // answer comes, so an open live view stays mounted; another scout or home starts empty.
+  const readHomeKey = `${bot.id}\u0000${home.key}`;
+  const shownHomeKey = React.useRef<string | null>(null);
   useEffect(() => {
-    setView(null);
-    setRemoteWork([]);
+    const sameHome = shownHomeKey.current === readHomeKey;
+    shownHomeKey.current = readHomeKey;
+    if (!sameHome || !target) {
+      setView(null);
+      setRemoteWork([]);
+    }
     setError(null);
     if (!target) return undefined;
     let cancelled = false;

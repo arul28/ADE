@@ -21,7 +21,8 @@
  * An awake computer waits: it is checked again once it rests. Each resting
  * scout computer is asked about at most every `CHECK_EVERY_MS`
  * (`release_checked_at`), at most `CHECKS_PER_TICK` a tick in one relay call,
- * and at most `RELEASES_PER_TICK` deletes a tick. A deleted computer is never
+ * and at most `RELEASES_PER_TICK` deletes a tick, each asked about once more
+ * right before it. A deleted computer is never
  * read again, so a repeat does nothing. Logged with the delete reason
  * `bot_deleted`.
  */
@@ -73,7 +74,13 @@ export async function runBotComputerReleases(env: RelayEnv, provider: CloudProvi
   if (!facts) return;
   const inJobs = await computersInJobs(env);
   const freeable = candidates.filter((candidate) => !inJobs.has(candidate.instance_id) && scoutDeletedAndAlone(candidate, facts.get(candidate.user_id)));
-  for (const candidate of freeable.slice(0, RELEASES_PER_TICK)) await release(env, provider, candidate, now, waitUntil);
+  for (const candidate of freeable.slice(0, RELEASES_PER_TICK)) {
+    // Asked again right before its delete: a scout homed on it since the batch's answer keeps it. A home that
+    // lands after this wakes the computer to take its copy, and the delete holds only while the rest lasts.
+    const fresh = await askRelay(relay, secret, [candidate]);
+    if (!scoutDeletedAndAlone(candidate, fresh?.get(candidate.user_id))) continue;
+    await release(env, provider, candidate, now, waitUntil);
+  }
 }
 
 /** The scout is deleted for good, and no live scout's home names this computer. Unknown (no answer for the account) is no. */
