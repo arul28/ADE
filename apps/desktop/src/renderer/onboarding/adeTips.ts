@@ -697,7 +697,7 @@ const TIP_LIST = [
   },
   {
     id: "quick-prompt", group: "yours", icon: PaperPlaneTilt, title: "Quick prompt", size: "wide",
-    sentence: "Press a key in any app to send your CTO a message, with a screenshot if you want.",
+    sentence: "Press a key in any app and start a chat right there.",
     desktopOnly: true,
     action: setting("keyboard.quick-prompt", "Turn it on here and pick its keys."),
   },
