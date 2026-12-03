@@ -334,6 +334,8 @@ export function ProjectHomePage({ active }: { active: boolean }) {
 
 function ProjectHome({ tab }: { tab: RepositoryTab }) {
   const theme = useAppStore((state) => state.theme);
+  const projectKey = useAppStore(selectActiveProjectStateKey);
+  const setWorkView = useAppStore((state) => state.setWorkViewState);
   const appearance = useHomeLayoutStore((state) => state.layout.appearance);
   const navigate = useNavigate();
   const copies = useRepositoryCopies(tab);
@@ -414,7 +416,7 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
                   tone={pr.checksStatus === "failing" ? "crit" : "warn"} onClick={() => void openExternalUrl(pr.githubUrl)} />
               </li>)}
             </ul>
-          </div> : <Empty>{!reports ? "Loading work and checks…" : reported ? "You’re all caught up." : "Work and checks are unavailable for this machine scope."}</Empty>}
+          </div> : <Empty>{!reports ? "Loading work and checks…" : reported && reported === localPossible && !includesCloud ? "You’re all caught up." : reported ? "No pending work on the machines that reported." : "Work and checks are unavailable for this machine scope."}</Empty>}
         </section>;
       case "projectActive":
         return <section className="kit-card ade-home-card">
@@ -466,10 +468,8 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
         </div>
         <div className="ade-home-actions">
           <HomeAction icon={NotePencil} primary label="New chat" onClick={() => {
-            const state = useAppStore.getState();
-            const key = selectActiveProjectStateKey(state);
-            if (!key) return;
-            openStartChatDraft(state.setWorkViewState, key, "", null);
+            if (!projectKey) return;
+            openStartChatDraft(setWorkView, projectKey, "", null);
             navigate("/work");
           }} />
           <select aria-label="Project machine scope" className="ade-home-action" value={selected} onChange={(event) => { setScope(event.target.value); savePreference(scopeKey, event.target.value); }}>
