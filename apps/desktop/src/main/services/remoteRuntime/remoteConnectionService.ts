@@ -826,7 +826,6 @@ export class RemoteConnectionService {
     // a write that fails below must not skip the teardown.
     const removedTargetIds = new Set<string>(forgetAll
       ? [
-        ...this.registry.list().map((target) => target.id),
         ...this.statusById.keys(),
         ...this.explicitlyConnectedTargetIds,
         ...this.manuallyDisconnectedTargetIds,
@@ -834,6 +833,8 @@ export class RemoteConnectionService {
       : []);
     let removedCredentials: ReturnType<DesktopPairedMachineStore["removeAll"]> = [];
     try {
+      // Inside the try: an unreadable file must not skip the teardown below.
+      if (forgetAll) for (const target of this.registry.list()) removedTargetIds.add(target.id);
       const removedTargets = forgetAll
         ? this.registry.removeAll()
         : currentOwnerUserId ? this.registry.pruneAccountOwned(currentOwnerUserId) : [];
