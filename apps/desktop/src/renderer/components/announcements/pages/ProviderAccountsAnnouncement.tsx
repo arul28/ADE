@@ -8,10 +8,10 @@ export default function ProviderAccountsAnnouncement({ close }: AnnouncementPage
     <WhatsNewFeature
       close={close}
       place={{ icon: <UserCircle size={17} weight="fill" />, name: "Providers" }}
-      headline="Every account, in full detail."
-      sentence="Add accounts and check their usage, in Settings › Providers."
+      headline="Your AI accounts, on every computer."
+      sentence="See which account is signed in where, and how much each has left."
       action={{ tipId: "another-account", label: "Open Providers" }}
-      picture={{ src: picture, alt: "Two accounts, each with how much of its limits is left" }}
+      picture={{ src: picture, alt: "AI tools, each with the computers it is signed in on" }}
     />
   );
 }

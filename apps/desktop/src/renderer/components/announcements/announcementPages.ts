@@ -136,7 +136,7 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
   {
     id: "manage-provider-accounts",
     added: "2026-10-28",
-    title: "Manage your accounts in detail",
+    title: "Accounts on every computer",
     ...lazyPage(() => import("./pages/ProviderAccountsAnnouncement")),
   },
   {

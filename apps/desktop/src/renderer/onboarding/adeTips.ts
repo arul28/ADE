@@ -492,7 +492,7 @@ const TIP_LIST = [
   },
   {
     id: "sign-in-once", group: "machines", icon: Key, title: "Sign in once",
-    size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: Codex, Cursor, Droid, Copilot and Pi, each signed in from MacBook or Mac Studio` },
+    size: "screen", shot: { src: signInOnceShot, alt: "AI tools, each with the computers it is signed in on" },
     // Only what `providerLoginCarry.ts` carries: Claude's own login and Muse's never travel.
     sentence: `Sign in to an agent once, and your other computers and ${BRAND.CLOUD_NAME} have it too. Claude and Muse are the exceptions.`,
     action: setting("agents.providers", `Sign in to a provider here. Open ${BRAND.CLOUD_NAME} below the list to see where each sign-in came from.`),
