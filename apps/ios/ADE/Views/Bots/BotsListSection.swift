@@ -434,7 +434,7 @@ extension View {
         Button("Keep it", role: .cancel) {}
       } message: { target in
         Text(target.kind == .cto
-          ? "Its chat, memory and routines go for good, on every computer, and this project's CTO is not made again."
+          ? "It leaves every computer and this project's CTO is not made again. Its chat and memory stay in the project's own files."
           : "Its chat, memory and routines go for good, on every computer.")
       }
       .alert(
