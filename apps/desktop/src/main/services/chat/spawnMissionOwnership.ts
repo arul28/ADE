@@ -122,6 +122,10 @@ export const HOST_AUTHORED_MESSAGE_PROVENANCE_KEYS = [
   // person's message; a caller asserting one would mislabel its own words.
   "ctoMidTask",
   "ctoResend",
+  // A scout's answer in the chat that asked it: stamped in-process when the
+  // relay delivers it (`botAskRelay`). A caller asserting one would draw its
+  // own words with a scout's name and look, as that scout's reply.
+  "botReply",
   ...NON_DIRECTIVE_METADATA_KEYS,
   // Host-only dispatch markers are host-authored provenance too, and they are
   // the load-bearing kind: each one exempts its message from the auto-resume
@@ -135,6 +139,15 @@ export const HOST_AUTHORED_MESSAGE_PROVENANCE_KEYS = [
 
 export const stripHostAuthoredMessageProvenance = (metadata: Record<string, unknown>): void => {
   for (const key of HOST_AUTHORED_MESSAGE_PROVENANCE_KEYS) delete metadata[key];
+  // `sentBy` is the CTO's own label (`ctoSentByMetadata`), which its tools
+  // send through these entry points, so kind "cto" stays. Kinds "bot" and
+  // "chat" mark a scout's ask or answer and are stamped in-process only
+  // (`acceptBotAsk`, the relay's delivery): a caller asserting one would pass
+  // its words off as another scout's or chat's question.
+  const sentBy = metadata.sentBy;
+  if (sentBy !== undefined && !(sentBy && typeof sentBy === "object" && (sentBy as { kind?: unknown }).kind === "cto")) {
+    delete metadata.sentBy;
+  }
 };
 
 /**
@@ -181,6 +194,9 @@ export const messageClearsAttentionMarkers = (
   // A board move into Needs you is the user parking the chat for their input,
   // so it must not count as agent activity. Every other target does.
   if (metadata.boardMove) return metadata.boardMove.to !== "needs_you";
+  // A scout's or a chat's ask (or a scout's answer) is another agent's words:
+  // it must not lower the hand a scout raised to the person.
+  if (metadata.sentBy?.kind === "bot" || metadata.sentBy?.kind === "chat") return false;
   return !HOST_AUTHORED_NON_USER_ACTIVITY_KEYS.some((key) => metadata[key]);
 };
 

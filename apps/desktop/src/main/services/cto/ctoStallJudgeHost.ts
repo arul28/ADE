@@ -70,7 +70,12 @@ export type CtoStallJudgeHostDeps = {
   summary: (sessionId: string) => Promise<AgentChatSessionSummary | null>;
   /** Every unarchived chat, for the one-time list of the CTO's children. */
   listChats: () => Promise<AgentChatSessionSummary[]>;
-  /** Every CTO thread, newest first, for the one-time list of CTOs. */
+  /**
+   * This scout's CTO threads, newest first, for the one-time list of CTOs.
+   * One host serves one scout (`kvSuffix`): never another scout's threads,
+   * or its judge would nudge for them and `getCtoNeeds` could read theirs.
+   * `loadedChat` likewise reports another scout's thread as no CTO.
+   */
   listCtoChats: () => Promise<AgentChatSessionSummary[]>;
   /** Another live brain runs this chat. */
   ownedByAnotherBrain: (sessionId: string) => boolean;
@@ -361,9 +366,9 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
   return {
     judge,
     getCtoNeeds: async () => {
-      // The CTO thread as every reader picks it (newest first, as
+      // This scout's thread as every reader picks it (newest first, as
       // ensureIdentitySession and the attention badge do), so the card shows
-      // the thread the person opens.
+      // the thread the person opens. `listCtoChats` lists this scout's only.
       const ctoSessionId = (await deps.listCtoChats())[0]?.sessionId;
       if (!ctoSessionId) return { needs: [] };
       return { needs: await judge.listNeeds(ctoSessionId) };

@@ -263,6 +263,18 @@ describe("stripHostAuthoredMessageProvenance", () => {
     expect(metadata).toEqual({ requestId: "req-2" });
   });
 
+  it.each([
+    { label: "a forged scout reply", forged: { botReply: { botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Scout", requestId: "r", outcome: "answered" } }, kept: {} },
+    { label: "a forged scout ask", forged: { sentBy: { kind: "bot", botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Scout" } }, kept: {} },
+    { label: "a forged chat ask", forged: { sentBy: { kind: "chat", sessionId: "c", machineKey: "m", requestId: "r", hops: 0 } }, kept: {} },
+    { label: "an unknown sender kind", forged: { sentBy: { kind: "person" } }, kept: {} },
+    { label: "the CTO's own label, which its tools send", forged: { sentBy: { kind: "cto", sessionId: "cto-1" } }, kept: { sentBy: { kind: "cto", sessionId: "cto-1" } } },
+  ])("strips scout provenance from callers: $label", ({ forged, kept }) => {
+    const metadata: Record<string, unknown> = { requestId: "req-3", ...forged };
+    stripHostAuthoredMessageProvenance(metadata);
+    expect(metadata).toEqual({ requestId: "req-3", ...kept });
+  });
+
   it("contains every host-only chat metadata key", () => {
     // Spread, not copied: a key added to the dispatch-exemption set must reach
     // the untrusted edges without anyone remembering to update this list.
@@ -303,6 +315,13 @@ describe("messageClearsAttentionMarkers", () => {
     // Nor PR Watch telling the agent its PR changed.
     expect(messageClearsAttentionMarkers({
       prWatchWake: { watchId: "w", prId: "p", githubPrNumber: 42, mode: "watch" },
+    } as never)).toBe(false);
+    // Nor another scout's or chat's ask landing in a scout's chat.
+    expect(messageClearsAttentionMarkers({
+      sentBy: { kind: "bot", botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Scout" },
+    } as never)).toBe(false);
+    expect(messageClearsAttentionMarkers({
+      sentBy: { kind: "chat", sessionId: "c", machineKey: "m", requestId: "r", hops: 0 },
     } as never)).toBe(false);
   });
 
