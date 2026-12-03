@@ -6,7 +6,6 @@ import { machineEntryForBinding } from "../../state/crossMachineLanes";
 import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { openIssueRef } from "../../lib/issueNavigation";
 import { resolveProjectGitHubNumber } from "../issues/githubIssueStore";
-import { isActiveBindingPin } from "../../lib/chatMachineRouting";
 
 /**
  * Opening the `ade://` links that appear inside a chat — a chip in a reply, a
@@ -96,16 +95,10 @@ export function openChatDeeplinkTarget(
       prNumber,
       ...(repo ? { repoOwner: repo.owner, repoName: repo.repo } : {}),
     });
-    // The chat's project, asked through the chat's machine. A surface that
-    // does not say its project root (a scene) only asks when the chat runs on
-    // the tab's copy, whose root is the tab's.
-    const state = rootAppStoreApi.getState();
-    const tabRoot = state.projectBinding?.kind === "remote"
-      ? state.projectBinding.rootPath ?? null
-      : state.project?.rootPath ?? null;
+    // The chat's project, asked through the chat's machine; its copy's root
+    // (the surface's, else the pin's own) keys the GitHub caches.
     const chatPin = scope.pin;
-    const projectRoot = scope.rootPath
-      ?? (chatPin && isActiveBindingPin(chatPin, state.projectBinding) ? tabRoot : null);
+    const projectRoot = scope.rootPath ?? chatPin?.rootPath ?? null;
     if (!chatPin || !projectRoot) {
       openPr();
       return;
