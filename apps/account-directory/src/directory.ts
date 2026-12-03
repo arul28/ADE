@@ -1585,17 +1585,16 @@ async function handleDelete(
       // Removing wins over hiding: the forget marker goes with the row.
       env.DB.prepare("delete from forgotten_machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
     ]);
-  }
-  if (known || wipe) {
     // End the computer's sign-in at Clerk. A grant Clerk did not confirm stays
     // queued for the minute cron, so a Clerk outage delays it, never drops it.
+    // A wipe keeps them until its receipt (`endWipedMachineSignIn`): the
+    // computer collects the wipe on a signed-in register call.
     grants = await revokeMachineGrants(env, { userId, machineKey, nowMs });
     logCloud("directory.machine_removed", {
       correlationId,
       grantsRevoked: grants.revoked,
       grantsPending: grants.pending,
       grantsUnknown: grants.unknown,
-      ...(wipe ? { wipe: true } : {}),
     });
   }
   const grantFields = { grantsRevoked: grants.revoked, grantsUnknown: grants.unknown };
@@ -1605,7 +1604,9 @@ async function handleDelete(
   const purged = await callActivityRelay(request, env, {
     // `remove` tells the relay this key is signed out too, so its vault and
     // settings refuse the key; a key this account never had is only purged.
-    operation: known || wipe ? "remove" : "purge",
+    // A wipe only purges: `remove` would sign the computer out at the relay
+    // before it collects the wipe.
+    operation: known ? "remove" : "purge",
     machineKey,
     correlationId,
     options: relayOptions,
@@ -1636,6 +1637,31 @@ async function handleDelete(
     }, { status: 502 });
   }
   return json({ ok: true, machineKey, ...grantFields, ...(wipe ? { wipe } : {}) });
+}
+
+/**
+ * A wiped computer's receipt arrived: now it is signed out like a removed one.
+ * Its kept sign-ins end (a grant Clerk did not confirm stays queued for the
+ * minute cron) and its key is refused as signed out on every route.
+ */
+async function endWipedMachineSignIn(env: Env, userId: string, machineKey: string): Promise<void> {
+  try {
+    await env.DB.prepare(`
+      update revoked_machines set reason = 'removed', sign_out = 1
+       where user_id = ? and machine_key = ?
+    `).bind(userId, machineKey).run();
+    const grants = await revokeMachineGrants(env, { userId, machineKey, nowMs: Date.now() });
+    logCloud("directory.machine_wipe_signed_out", {
+      grantsRevoked: grants.revoked,
+      grantsPending: grants.pending,
+      grantsUnknown: grants.unknown,
+    });
+  } catch (error) {
+    reportCloudFailure("directory.machine_wipe_sign_out_failed", {
+      userId,
+      message: scrubString(error instanceof Error ? error.message : String(error)),
+    });
+  }
 }
 
 /** A DAEX Cloud computer of this account that has not been deleted carries this key. */
@@ -1973,7 +1999,10 @@ async function handleRequestCore(
   if (!route) return text("not found", 404);
   // The wiped computer's receipt carries no bearer: it signed out first. Its
   // machine identity signature is the proof (`machineWipes.ts`).
-  if (route.kind === "wipe-receipt") return await handleWipeReceipt(request, env.DB, route.machineKey, Date.now());
+  if (route.kind === "wipe-receipt") {
+    const machineKey = route.machineKey;
+    return await handleWipeReceipt(request, env.DB, machineKey, Date.now(), (userId) => endWipedMachineSignIn(env, userId, machineKey));
+  }
   const timeMachineList = route.kind === "list" && request.method === "GET";
   const authStartedAt = timeMachineList ? performance.now() : 0;
   const authentication = await authenticate(request, env);

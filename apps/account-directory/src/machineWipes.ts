@@ -119,13 +119,14 @@ async function recordMachineWipe(
 ): Promise<MachineWipeStatus | null> {
   await db.batch([
     db.prepare(`
-      insert into revoked_machines(user_id, machine_key, device_id, revoked_at, reason, sign_out)
-      values (?, ?, ?, ?, 'removed', 1)
+      -- Not sign_out = 1 (as Remove writes) until the receipt: that answer
+      -- signs the computer out on whatever it asks first, and a signed-out
+      -- computer can no longer make the register call that hands it the wipe.
+      insert into revoked_machines(user_id, machine_key, device_id, revoked_at)
+      values (?, ?, ?, ?)
       on conflict(user_id, machine_key) do update set
         device_id = coalesce(excluded.device_id, revoked_machines.device_id),
-        revoked_at = excluded.revoked_at,
-        reason = excluded.reason,
-        sign_out = 1
+        revoked_at = excluded.revoked_at
     `).bind(args.userId, args.machineKey, args.deviceId, args.nowMs),
     db.prepare(`
       insert into machine_wipes(user_id, machine_key, device_id, name, pubkey, nonce, requested_at, requested_by)
@@ -329,7 +330,18 @@ function jsonResponse(value: unknown, status = 200): Response {
  * bearer: the computer signed out before it sent this. The nonce names the
  * wipe and the signature proves the computer itself sent it.
  */
-export async function handleWipeReceipt(request: Request, db: D1Database, machineKey: string, nowMs: number): Promise<Response> {
+export async function handleWipeReceipt(
+  request: Request,
+  db: D1Database,
+  machineKey: string,
+  nowMs: number,
+  /**
+   * Runs once, when this receipt is the one that confirmed the wipe: the
+   * computer's kept sign-ins end only now, since ending them earlier would
+   * stop it from collecting the wipe. A failure here never fails the receipt.
+   */
+  onConfirmed?: (userId: string) => Promise<void>,
+): Promise<Response> {
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
   let raw: unknown;
   try {
@@ -361,10 +373,17 @@ export async function handleWipeReceipt(request: Request, db: D1Database, machin
   // Compare and write in one statement: a second receipt changes nothing.
   // The gaps are the computer's word (not covered by the signature, which it
   // made before it knew them); they only ever weaken the "wiped" claim.
-  await db.prepare(`
+  const confirmed = await db.prepare(`
     update machine_wipes
        set confirmed_at = ?, delivered_at = coalesce(delivered_at, ?), gaps = ?
      where user_id = ? and machine_key = ? and nonce = ? and confirmed_at is null
   `).bind(nowMs, nowMs, JSON.stringify(parseGaps(record?.gaps)), row.user_id, machineKey, nonce).run();
+  if (onConfirmed && Number(confirmed.meta?.changes ?? 0) > 0) {
+    try {
+      await onConfirmed(row.user_id);
+    } catch {
+      // The wipe is confirmed either way; the caller reports its own failure.
+    }
+  }
   return jsonResponse({ ok: true, confirmedAt: nowMs });
 }

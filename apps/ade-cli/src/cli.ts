@@ -35804,10 +35804,12 @@ async function runServe(
           // A computer this account signed out and wiped may still hold a
           // pairing with this one. Drop it, and close it if it is connected.
           for (const deviceId of event.wipedDeviceIds) {
-            if (!brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId)) continue;
-            brainMachineSyncStores.pairingStore.revoke(deviceId);
-            // The projectless ingress: its sockets never reread the store.
+            const paired = brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId);
+            if (paired) brainMachineSyncStores.pairingStore.revoke(deviceId);
+            // The projectless ingress: its sockets never reread the store, and
+            // it remembers every id so a hello in flight cannot pair it again.
             for (const listener of droppedDeviceListeners) listener(deviceId);
+            if (!paired) continue;
             void activeSyncHostScopeWithoutBooting()
               .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
               .catch((error: unknown) => {

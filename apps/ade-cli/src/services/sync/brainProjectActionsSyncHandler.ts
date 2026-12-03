@@ -188,6 +188,9 @@ import { BRAND } from "../../../../desktop/src/shared/brand";
 import { cloudFreezeRefusal } from "../power/cloudDeleteFreeze";
 import { isSyncMachineWork } from "../power/cloudMoveMark";
 
+/** The account server lists at most 50 wiped device ids; keep a few heartbeats' worth. */
+const MAX_DROPPED_DEVICE_IDS = 200;
+
 type BrainProjectActionsSyncHandlerArgs = {
   logger: Logger;
   /**
@@ -830,7 +833,19 @@ export function createBrainProjectActionsSyncHandler(
   // command is routed to its project's scope.
 
   const peers = new Set<BrainPeerState>();
+  /**
+   * Wiped device ids this brain heard of, newest last. An account hello that
+   * was mid-flight when its pairing was dropped would pair it again; the
+   * hello's last step checks here. Bounded like the server's list (50).
+   */
+  const droppedDeviceIds = new Set<string>();
   args.subscribeDroppedDevices?.((deviceId) => {
+    droppedDeviceIds.delete(deviceId);
+    droppedDeviceIds.add(deviceId);
+    if (droppedDeviceIds.size > MAX_DROPPED_DEVICE_IDS) {
+      const oldest = droppedDeviceIds.values().next().value;
+      if (oldest !== undefined) droppedDeviceIds.delete(oldest);
+    }
     for (const peer of peers) {
       if (!peer.authenticated || peer.metadata?.deviceId !== deviceId) continue;
       args.logger.warn("sync_brain.dropped_device_closed", { peerDeviceId: deviceId });
@@ -2190,9 +2205,16 @@ export function createBrainProjectActionsSyncHandler(
             return;
           }
           // A pairing dropped while this hello waited (on the account lease) must
-          // not authenticate: the device was signed out and wiped meanwhile.
-          if (auth?.kind === "paired" && !pairingStore.hasPairingRecord(auth.deviceId)) {
-            args.logger.warn("sync_brain.paired_hello_pairing_dropped", { peerDeviceId: auth.deviceId });
+          // not authenticate: the device was signed out and wiped meanwhile. An
+          // account hello may have just paired a wiped device again: undo it.
+          const droppedPaired = auth?.kind === "paired" && !pairingStore.hasPairingRecord(auth.deviceId);
+          const droppedAccount = auth?.kind === "account" && droppedDeviceIds.has(hello.peer.deviceId);
+          if (droppedPaired || droppedAccount) {
+            if (droppedAccount && pairingStore.hasPairingRecord(hello.peer.deviceId)) pairingStore.revoke(hello.peer.deviceId);
+            args.logger.warn("sync_brain.paired_hello_pairing_dropped", {
+              peerDeviceId: hello.peer.deviceId,
+              authKind: auth?.kind ?? null,
+            });
             send(ws, "hello_error", { code: "auth_failed", message: "Pairing revoked." }, envelope.requestId);
             closeSocketQuietly(ws, 4003, "Pairing revoked");
             return;

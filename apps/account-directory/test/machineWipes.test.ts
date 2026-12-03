@@ -63,6 +63,16 @@ describe("sign out and wipe a computer", () => {
     expect(await elsewhere.json()).not.toHaveProperty("wipe");
     expect(data.rows("select machine_key from machines where user_id = 'user_1'")).toEqual([{ machine_key: "desk" }]);
 
+    // Not signed out before its receipt: another route the laptop calls first
+    // must not sign it out, or it could never make the register call that
+    // hands it the wipe.
+    const fromLaptop = () => {
+      const req = request("GET", "/account/machines", owner);
+      req.headers.set("X-ADE-Machine-Key", "laptop");
+      return call(req);
+    };
+    expect((await fromLaptop()).status).toBe(200);
+
     // The owner's other computer learns the laptop's device id, to drop its pairing.
     const deskBeat = await registerAs(owner, "desk", desk.pubkey);
     expect(await deskBeat.json()).toMatchObject({ wipedDeviceIds: ["device-laptop"] });
@@ -85,6 +95,10 @@ describe("sign out and wipe a computer", () => {
     const signed = await receipt(sign(null, message, laptop.privateKey).toString("base64"));
     expect(signed.status).toBe(200);
     expect((await listed()).wipes?.[0]).toMatchObject({ state: "wiped", confirmedAt: expect.any(Number), gaps: ["held_files", "keychain_shared"] });
+    // Wiped: now its old key is signed out like a removed computer's.
+    const signedOut = await fromLaptop();
+    expect(signedOut.status).toBe(403);
+    expect(await signedOut.json()).toMatchObject({ code: "machine_signed_out" });
 
     // Done means done: the old key stays revoked for this account, with no wipe to hand out.
     const after = await registerAs(owner, "laptop", laptop.pubkey);
