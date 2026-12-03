@@ -200,7 +200,6 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
       thisComputer: { ...status.thisComputer, label: computer.name },
       signIns: accountSignIns(status.signIns, computer.machineKey),
       providers: rowsFor(status.providers, computer.machineKey),
-      claudePasses: status.claudePasses,
     };
   };
 

@@ -556,8 +556,8 @@ function applyBrowserMockUpdateScenario(ade: MockUpdateAde): void {
   });
   const snapshot = { connections, connectedCount: connections.length, updatedAt: now };
   // `settings`: the two other machines hold this project too, so they are
-  // routable the way a real machine with the repo is (Providers picker, a
-  // machine's own page). Written to the root store's cross-machine union.
+  // routable the way a real machine with the repo is (a machine's own
+  // page and its AI tools). Written to the root store's cross-machine union.
   if (urlParam("adeUpdate") === "settings") {
     const seedUnion = () => {
       void import("./state/appStore").then(({ rootAppStoreApi }) => {

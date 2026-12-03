@@ -45,9 +45,9 @@ import { extraKeyProviders } from "./keys/providerKeySpecs";
 import { persistOpenCodeProviderBlock } from "./keys/openCodeCustomProviders";
 import { withProjectSettingsBound } from "../ProjectCopyScope";
 import { formatProviderDiagnosticsReport } from "./providerDiagnosticsReport";
-import type { AcpSettingsProviderId, ProviderDescriptor, ProvidersViewContext } from "./types";
+import type { AcpSettingsProviderId, ProviderDescriptor, ProviderFact, ProviderStatusView, ProvidersViewContext } from "./types";
 import { isProviderInstanceProvider } from "../../../../shared/types/providerInstances";
-import { isProviderLoginProvider } from "../../../../shared/types/providerLogins";
+import { isProviderLoginProvider, type ProviderLoginProvider } from "../../../../shared/types/providerLogins";
 import { ProviderSignInsPanel } from "./cloud/ProviderSignInsPanel";
 import { useProvidersPlace, useSettingsMachineScope } from "../SettingsMachineScope";
 import { isWebClientMode } from "../../../lib/webClientMode";
@@ -57,7 +57,7 @@ import { signInMachineWords } from "./signInSheetParts";
 import { ReportIssueButton } from "../../app/ReportIssueButton";
 import { useSettingsMachines } from "../machines/settingsMachinesContext";
 import { useComputerSignIns } from "./computers/useComputerSignIns";
-import { providerAccounts, WHERE_PROVIDERS, type SignInComputer } from "./computers/computerSignInsModel";
+import { providerAccounts, providerWhere, signedInWhere, type SignInComputer } from "./computers/computerSignInsModel";
 import { useOpenOnComputer, type AccountsWhere } from "./computers/AccountPlaces";
 
 /**
@@ -193,12 +193,106 @@ function useAddAccountLink(): (() => void) | null {
   }, [asked, location.hash, location.pathname, location.search, navigate]);
 }
 
+/** Ask the provider again, switch it off, and what to send when it doesn't work. */
+function TroubleshootingCard({ descriptor, ctx, status, version, facts }: {
+  descriptor: ProviderDescriptor;
+  ctx: ProvidersViewContext;
+  status: ProviderStatusView;
+  version: string | null;
+  facts: ProviderFact[];
+}) {
+  const Diagnostics = descriptor.Diagnostics;
+  const disabled = ctx.disabledProviders.has(descriptor.id);
+  const signInCheck = ctx.signInChecks[descriptor.id] ?? null;
+  const checkingSignIn = ctx.signInCheckBusy === descriptor.id;
+  const diagnosticReport = formatProviderDiagnosticsReport({
+    label: descriptor.label,
+    status,
+    version,
+    facts,
+    acp: ctx.acpDiagnostics[descriptor.id as AcpSettingsProviderId] ?? null,
+  });
+  return (
+    <section className="kit-card">
+      <header className="kit-card-head">
+        <Wrench size={14} />
+        Troubleshooting
+      </header>
+      <div className="kit-card-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {/* Asks the provider itself (its CLI, agent or SDK) on the page's
+              machine, up to 20 s. The status above only reads what is saved. */}
+          <button
+            type="button"
+            style={{ ...outlineButton({ height: 26 }), display: "inline-flex", alignItems: "center", gap: 5 }}
+            disabled={checkingSignIn}
+            aria-busy={checkingSignIn}
+            onClick={() => void ctx.actions.verifySignIn(descriptor.id)}
+          >
+            <ArrowsClockwise size={12} weight="bold" />
+            {checkingSignIn ? "Checking…" : "Re-check"}
+          </button>
+          {ctx.projectConfigEditable ? (
+            <button
+              type="button"
+              aria-pressed={disabled}
+              style={{ ...outlineButton({ height: 26 }), display: "inline-flex", alignItems: "center", gap: 5 }}
+              disabled={ctx.savingDisabledFor === descriptor.id}
+              onClick={() => void ctx.actions.setProviderDisabled(descriptor.id, !disabled)}
+            >
+              <Power size={12} weight="bold" />
+              {ctx.savingDisabledFor === descriptor.id
+                ? "Saving…"
+                : disabled
+                  ? `Enable ${descriptor.label}`
+                  : `Disable ${descriptor.label}`}
+            </button>
+          ) : null}
+        </div>
+        {ctx.projectConfigEditable ? null : (
+          <ProjectConfigNote machineName={ctx.machineName} sentence={`Turning ${descriptor.label} off is saved per project.`} />
+        )}
+        {signInCheck && !checkingSignIn ? (
+          <div role="status" style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 11, fontFamily: SANS_FONT, color: COLORS.textSecondary, lineHeight: 1.45 }}>
+            <i
+              aria-hidden
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                marginTop: 5,
+                flexShrink: 0,
+                background: providerStatusColor((CHECK_WORDS[signInCheck.state] ?? CHECK_WORDS.unknown).tone),
+              }}
+            />
+            <span style={{ overflowWrap: "anywhere" }}>{signInCheckLine(signInCheck)}</span>
+          </div>
+        ) : null}
+        {Diagnostics ? <Diagnostics ctx={ctx} /> : null}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <CopyReportButton report={diagnosticReport} label="Copy diagnostics" />
+          <ReportIssueButton
+            context={{ surface: "provider_settings", headline: `${descriptor.label} provider`, code: `provider_${descriptor.id}`, technicalDetail: diagnosticReport }}
+          />
+        </div>
+        <Link
+          to={settingsRouteFor("storage.diagnostics")}
+          style={{ fontSize: 11, fontFamily: SANS_FONT, color: COLORS.accent, textDecoration: "none" }}
+        >
+          Open diagnostics
+        </Link>
+      </div>
+    </section>
+  );
+}
+
 /** Models of a provider that isn't set up on this computer: where it is. */
-function ModelsElsewhere({ label, computers, openOn }: {
+function ModelsElsewhere({ provider, label, computers }: {
+  provider: ProviderLoginProvider;
   label: string;
   computers: readonly SignInComputer[];
-  openOn: ReturnType<typeof useOpenOnComputer>;
 }) {
+  const openOn = useOpenOnComputer(provider);
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 12, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.45 }}>
       <span style={{ flexBasis: "100%" }}>{label} isn't set up on this computer. Its models are on:</span>
@@ -222,11 +316,9 @@ export function ProviderDetailPage({
   const everywhere = place === "everywhere";
   const onAddOpened = useAddAccountLink();
   const status = providerStatusFor(descriptor, ctx);
-  const disabled = ctx.disabledProviders.has(descriptor.id);
   const version = normalizeProviderVersion(descriptor.version?.(ctx));
   const facts = descriptor.facts?.(ctx) ?? [];
   const AuthActions = descriptor.AuthActions;
-  const Diagnostics = descriptor.Diagnostics;
   const Body = descriptor.Body;
   const connected = status.state === "connected";
   // Claude and Codex are the only providers that can hold more than one local
@@ -235,7 +327,7 @@ export function ProviderDetailPage({
   const signInsProvider = !multiAccountProvider && descriptor.id !== "claude" && isProviderLoginProvider(descriptor.id) ? descriptor.id : null;
   // Where each account of this provider is, on every computer of the account
   // (read-only). One read per computer on open and on Refresh; never DAEX Cloud's.
-  const whereProvider = isProviderLoginProvider(descriptor.id) && WHERE_PROVIDERS.includes(descriptor.id) ? descriptor.id : null;
+  const whereProvider = isProviderLoginProvider(descriptor.id) ? descriptor.id : null;
   // One of several computers' own page names only what that computer has.
   const computerSignIns = useComputerSignIns({ accounts: multiAccountProvider != null, enabled: whereProvider != null && place !== "computer" });
   const { computers, reads, account: signInAccount, names: signInNames } = computerSignIns;
@@ -252,7 +344,6 @@ export function ProviderDetailPage({
   const where: AccountsWhere | null = accountsWhere && pageComputerId && whereProvider
     ? { ...accountsWhere, provider: whereProvider, computers, computerId: pageComputerId, refreshing: askingComputers, refresh: askComputers }
     : null;
-  const openOn = useOpenOnComputer(whereProvider ?? "claude");
   // The sign-in below acts on the page's computer: say which one when the account has more than one.
   const { machines, openMachine } = useSettingsMachines();
   const namesSignInMachine = machines.filter((machine) => !machine.isAdeCloud).length > 1;
@@ -271,13 +362,6 @@ export function ProviderDetailPage({
   // it better; the status sentence would only repeat it.
   const showStatusMessage = !connected && Boolean(status.message)
     && !(status.state === "not-installed" && pinnedTool.status);
-  const diagnosticReport = formatProviderDiagnosticsReport({
-    label: descriptor.label,
-    status,
-    version,
-    facts,
-    acp: ctx.acpDiagnostics[descriptor.id as AcpSettingsProviderId] ?? null,
-  });
 
   const brand = providerBrand(descriptor.id);
   const models = useMemo(() => descriptor.models(ctx), [descriptor, ctx]);
@@ -295,23 +379,24 @@ export function ProviderDetailPage({
   const showAuthActions = Boolean(AuthActions) && (!connected || descriptor.id === "cursor");
   const SignInExtra = descriptor.SignInExtra;
   const SignInList = descriptor.SignIn;
-  const signInCheck = ctx.signInChecks[descriptor.id] ?? null;
-  const checkingSignIn = ctx.signInCheckBusy === descriptor.id;
-  const hasStatusDetails = showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0;
+  const hasStatusDetails = !everywhere && (showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0);
 
   // Not set up here, but on another computer: neither "Not signed in" nor a push to sign in is true of the provider.
   const notHere = status.state === "sign-in" || status.state === "unknown" || status.state === "not-installed";
-  const otherComputers = everywhere && notHere && where
-    ? computers.filter((computer) => computer.id !== where.computerId && computer.kind !== "cloud"
-      && where.accounts.some((account) => account.places.some((entry) => entry.computer.id === computer.id)))
-    : [];
-  const setUpElsewhere = otherComputers.length > 0;
-  const askingElsewhere = everywhere && notHere && !setUpElsewhere && where?.gaps.some((gap) => gap.label === "Checking") === true;
-  const heroStatus: typeof status = setUpElsewhere
-    ? { ...status, state: "connected", label: `Signed in on ${otherComputers.length === 1 ? otherComputers[0]!.name : `${otherComputers.length} computers`}`, account: undefined }
-    : askingElsewhere
-      ? { ...status, state: "checking", label: "Checking…", account: undefined }
-      : everywhere ? { ...status, account: undefined } : status;
+  const found = everywhere && notHere && where ? providerWhere(where, computers) : null;
+  const signedIn = found ? signedInWhere(found, null, { state: status.state, signedIn: false }) : null;
+  const elsewhere = signedIn && !signedIn.again ? signedIn.elsewhere : [];
+  const ownElsewhere = elsewhere.filter((computer) => computer.kind !== "cloud");
+  // Its models are on a computer of the person's own; DAEX Cloud's follow its sign-ins.
+  const modelComputers = ownElsewhere.filter((computer) => computers.includes(computer));
+  const askingElsewhere = found?.checking === true && !elsewhere.length && !signedIn?.again;
+  const heroStatus = ((): typeof status => {
+    if (!everywhere) return status;
+    const named = ownElsewhere.length ? ownElsewhere : elsewhere;
+    if (named.length) return { ...status, state: "connected", label: `Signed in on ${named.length === 1 ? named[0]!.name : `${named.length} computers`}`, account: undefined };
+    if (askingElsewhere) return { ...status, state: "checking", label: "Checking…", account: undefined };
+    return { ...status, account: undefined };
+  })();
 
   // The provider's own sign-in leads the page, so a short window still shows
   // it. Not signed in also covers OpenCode's "Ready": it runs, with no sign-in.
@@ -337,37 +422,35 @@ export function ProviderDetailPage({
   // renders nothing (the first status read).
   const signInTitle = descriptor.signInTitle ?? (connected ? `${descriptor.label} account` : `Sign in to ${descriptor.label}`);
   const ownSignInCard = Boolean(SignInList) || !(multiAccountProvider || signInsProvider);
-  const signInWords = connected ? "Account" : "Sign in";
-  const signIn = hasSignIn ? (
-    <section
-      ref={signInRef}
-      tabIndex={-1}
-      className={ownSignInCard ? "kit-card ade-pv-signin" : "ade-pv-signin ade-pv-signin-strip"}
-      aria-label={signInTitle}
-      data-testid="provider-sign-in"
-    >
-      {ownSignInCard ? (
-        <header className="kit-card-head">
-          <SignIn size={14} />
-          {signInTitle}
-          {namesSignInMachine ? (
-            <span className="kit-tag" title={`Sign-in and sign-out here act on ${signInMachineWords(isThisMachine, machineName)}`} data-ph-mask="">
-              {isThisMachine ? "This computer" : machineName}
-            </span>
-          ) : null}
-        </header>
-      ) : (
-        <span className="ade-pv-signin-words" data-ph-mask="">
-          {namesSignInMachine ? `${signInWords} on ${signInMachineWords(isThisMachine, machineName)}` : signInWords}
-        </span>
-      )}
-      <div className={ownSignInCard ? "kit-card-body ade-pv-signin-body" : "ade-pv-signin-body"}>
-        {SignInList ? <SignInList ctx={ctx} /> : null}
-        {AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
-        {SignInExtra ? <SignInExtra ctx={ctx} /> : null}
-      </div>
+  const signInSection = { ref: signInRef, tabIndex: -1, "aria-label": signInTitle, "data-testid": "provider-sign-in" };
+  const signInBody = (
+    <>
+      {SignInList ? <SignInList ctx={ctx} /> : null}
+      {AuthActions && showAuthActions ? <AuthActions ctx={ctx} /> : null}
+      {SignInExtra ? <SignInExtra ctx={ctx} /> : null}
+    </>
+  );
+  const signIn = !hasSignIn ? null : ownSignInCard ? (
+    <section {...signInSection} className="kit-card ade-pv-signin">
+      <header className="kit-card-head">
+        <SignIn size={14} />
+        {signInTitle}
+        {namesSignInMachine ? (
+          <span className="kit-tag" title={`Sign-in and sign-out here act on ${signInMachineWords(isThisMachine, machineName)}`} data-ph-mask="">
+            {isThisMachine ? "This computer" : machineName}
+          </span>
+        ) : null}
+      </header>
+      <div className="kit-card-body ade-pv-signin-body">{signInBody}</div>
     </section>
-  ) : null;
+  ) : (
+    <section {...signInSection} className="ade-pv-signin ade-pv-signin-strip">
+      <span className="ade-pv-signin-words" data-ph-mask="">
+        {connected ? "Account" : "Sign in"}{namesSignInMachine ? ` on ${signInMachineWords(isThisMachine, machineName)}` : null}
+      </span>
+      <div className="ade-pv-signin-body">{signInBody}</div>
+    </section>
+  );
 
   return (
     <div className="ade-pv-provider" style={providerThemeVars(brand)}>
@@ -377,7 +460,7 @@ export function ProviderDetailPage({
         version={everywhere ? null : version}
         pin={pin}
         modelLabel={modelLabel}
-        action={hasSignIn && needsSignIn && !setUpElsewhere && !askingElsewhere ? (
+        action={hasSignIn && needsSignIn && !elsewhere.length && !askingElsewhere ? (
           <button type="button" className="ade-pv-hero-signin" onClick={goToSignIn}>
             <SignIn size={14} weight="bold" />
             {signInUnknown ? "Sign in or re-check" : "Sign in"}
@@ -395,7 +478,7 @@ export function ProviderDetailPage({
       <div className="ade-pv-provider-body">
         {/* ── Left: state, models, troubleshooting ── */}
         <div className="ade-pv-provider-col">
-          {hasStatusDetails && !everywhere ? (
+          {hasStatusDetails ? (
             <section className="kit-card">
               <header className="kit-card-head">
                 <Pulse size={14} />
@@ -435,112 +518,47 @@ export function ProviderDetailPage({
             <header className="kit-card-head">
               <Cube size={14} />
               Models
-              {setUpElsewhere ? null : <span className="kit-card-head-count">{models.length}</span>}
-              {everywhere && !setUpElsewhere ? <span className="kit-tag">This computer</span> : null}
+              {modelComputers.length ? null : <span className="kit-card-head-count">{models.length}</span>}
+              {everywhere && !modelComputers.length ? <span className="kit-tag">This computer</span> : null}
             </header>
             <div className="kit-card-body">
-              {setUpElsewhere
-                ? <ModelsElsewhere label={descriptor.label} computers={otherComputers} openOn={openOn} />
+              {whereProvider && modelComputers.length
+                ? <ModelsElsewhere provider={whereProvider} label={descriptor.label} computers={modelComputers} />
                 : <ModelsListBody descriptor={descriptor} ctx={ctx} models={models} />}
             </div>
           </section>
 
-          {everywhere ? null : <section className="kit-card">
-            <header className="kit-card-head">
-              <Wrench size={14} />
-              Troubleshooting
-            </header>
-            <div className="kit-card-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {/* Asks the provider itself (its CLI, agent or SDK) on the page's
-                    machine, up to 20 s. The status above only reads what is saved. */}
-                <button
-                  type="button"
-                  style={{ ...outlineButton({ height: 26 }), display: "inline-flex", alignItems: "center", gap: 5 }}
-                  disabled={checkingSignIn}
-                  aria-busy={checkingSignIn}
-                  onClick={() => void ctx.actions.verifySignIn(descriptor.id)}
-                >
-                  <ArrowsClockwise size={12} weight="bold" />
-                  {checkingSignIn ? "Checking…" : "Re-check"}
-                </button>
-                {ctx.projectConfigEditable ? (
-                  <button
-                    type="button"
-                    aria-pressed={disabled}
-                    style={{ ...outlineButton({ height: 26 }), display: "inline-flex", alignItems: "center", gap: 5 }}
-                    disabled={ctx.savingDisabledFor === descriptor.id}
-                    onClick={() => void ctx.actions.setProviderDisabled(descriptor.id, !disabled)}
-                  >
-                    <Power size={12} weight="bold" />
-                    {ctx.savingDisabledFor === descriptor.id
-                      ? "Saving…"
-                      : disabled
-                        ? `Enable ${descriptor.label}`
-                        : `Disable ${descriptor.label}`}
-                  </button>
-                ) : null}
-              </div>
-              {ctx.projectConfigEditable ? null : (
-                <ProjectConfigNote machineName={ctx.machineName} sentence={`Turning ${descriptor.label} off is saved per project.`} />
-              )}
-              {signInCheck && !checkingSignIn ? (
-                <div role="status" style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 11, fontFamily: SANS_FONT, color: COLORS.textSecondary, lineHeight: 1.45 }}>
-                  <i
-                    aria-hidden
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: 999,
-                      marginTop: 5,
-                      flexShrink: 0,
-                      background: providerStatusColor((CHECK_WORDS[signInCheck.state] ?? CHECK_WORDS.unknown).tone),
-                    }}
-                  />
-                  <span style={{ overflowWrap: "anywhere" }}>{signInCheckLine(signInCheck)}</span>
-                </div>
-              ) : null}
-              {Diagnostics ? <Diagnostics ctx={ctx} /> : null}
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <CopyReportButton report={diagnosticReport} label="Copy diagnostics" />
-                <ReportIssueButton
-                  context={{ surface: "provider_settings", headline: `${descriptor.label} provider`, code: `provider_${descriptor.id}`, technicalDetail: diagnosticReport }}
-                />
-              </div>
-              <Link
-                to={settingsRouteFor("storage.diagnostics")}
-                style={{ fontSize: 11, fontFamily: SANS_FONT, color: COLORS.accent, textDecoration: "none" }}
-              >
-                Open diagnostics
-              </Link>
-            </div>
-          </section>}
+          {everywhere ? null : <TroubleshootingCard descriptor={descriptor} ctx={ctx} status={status} version={version} facts={facts} />}
         </div>
 
         {/* ── Right: this provider's own settings, then the starting context ── */}
         <div className="ade-pv-provider-col">
-          {/* The provider's bespoke extra (e.g. Devin Cloud) sits above the API
-              keys: it is what makes this provider different, keys are generic.
-              Hidden when it renders nothing. */}
-          {Body && !everywhere ? (
-            <section className="kit-card ade-pv-provider-extra" style={{ padding: 14 }}>
-              <Body ctx={ctx} />
-            </section>
-          ) : null}
-          {/* How this provider behaves on the page's machine (Claude, Pi). */}
-          {everywhere ? null : <ProviderMachineSettingsPanel providerId={descriptor.id} />}
-          {/* Compaction is saved per project copy; the machine route has none. */}
-          {ctx.projectConfigEditable && !everywhere ? (
-            <CompactionSettings provider={descriptor.id} value={ctx.projectConfigSnapshot?.effective.ai?.compaction?.[descriptor.id]}
-              onChange={async (value) => {
-                await withProjectSettingsBound(
-                  window.ade.ai.updateConfig({ compaction: { [descriptor.id]: value ?? {} } }, ctx.projectPin ?? pin),
-                  ctx.machineName,
-                  isThisMachine,
-                );
-                await ctx.actions.refreshStatus();
-              }} />
-          ) : null}
+          {everywhere ? null : (
+            <>
+              {/* The provider's bespoke extra (e.g. Devin Cloud) sits above the
+                  API keys: it is what makes this provider different, keys are
+                  generic. Hidden when it renders nothing. */}
+              {Body ? (
+                <section className="kit-card ade-pv-provider-extra" style={{ padding: 14 }}>
+                  <Body ctx={ctx} />
+                </section>
+              ) : null}
+              {/* How this provider behaves on the page's machine (Claude, Pi). */}
+              <ProviderMachineSettingsPanel providerId={descriptor.id} />
+              {/* Compaction is saved per project copy; the machine route has none. */}
+              {ctx.projectConfigEditable ? (
+                <CompactionSettings provider={descriptor.id} value={ctx.projectConfigSnapshot?.effective.ai?.compaction?.[descriptor.id]}
+                  onChange={async (value) => {
+                    await withProjectSettingsBound(
+                      window.ade.ai.updateConfig({ compaction: { [descriptor.id]: value ?? {} } }, ctx.projectPin ?? pin),
+                      ctx.machineName,
+                      isThisMachine,
+                    );
+                    await ctx.actions.refreshStatus();
+                  }} />
+              ) : null}
+            </>
+          )}
           <ProviderApiKeysPanel
             provider={descriptor.id}
             providerLabel={descriptor.label}
@@ -578,13 +596,12 @@ export function ProviderDetailPage({
               </span>
               <CaretRight size={12} weight="bold" aria-hidden />
             </button>
-          ) : null}
-          {/* Last: the starting context is long and read-only, so it never
-              pushes a control down. It lists the project's files, so it is
-              read from this repository's copy there when there is one
-              (bounded: its drive can stop answering), else from the machine.
-              Its paths open on This computer only. */}
-          {everywhere ? null : (
+          ) : (
+            // Last: the starting context is long and read-only, so it never
+            // pushes a control down. It lists the project's files, so it is
+            // read from this repository's copy there when there is one
+            // (bounded: its drive can stop answering), else from the machine.
+            // Its paths open on This computer only.
             <ProviderContextPanel providerId={descriptor.id} providerLabel={descriptor.label} providerLogo={descriptor.logo(14)} pin={ctx.projectPin ?? pin}
               canReveal={isThisMachine && (!pin || pin.kind === "local") && !isWebClientMode()} />
           )}

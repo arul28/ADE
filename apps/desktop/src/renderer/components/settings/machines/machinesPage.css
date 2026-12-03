@@ -288,7 +288,7 @@
 }
 
 /* A machine picker: a tile, a name and a caret. In a page title it takes the
-   title's size and sits on the title's line ("Providers on [machine ▾]"). */
+   title's size and sits on the title's line ("Android on [machine ▾]"). */
 .ade-mpick-trigger {
   display: inline-flex;
   align-items: center;

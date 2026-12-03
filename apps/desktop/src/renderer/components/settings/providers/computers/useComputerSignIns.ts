@@ -1,18 +1,19 @@
 /**
- * The reads behind a provider's accounts list (which computers each account is
- * on) and "On this computer" (a machine's page): one `provider_logins.status`
- * per computer the person can reach, through that computer's own pin, and its
- * Claude and Codex accounts (`provider_instances.list`). DAEX Cloud is never asked: its row
- * comes from the account part (this computer's read), so drawing these
- * screens never wakes a cloud computer.
+ * The reads behind the Providers list and a provider's page (which computers
+ * each account is on) and "On this computer" (a machine's page): one
+ * `provider_logins.status` per computer the person can reach, through that
+ * computer's own pin, and its Claude and Codex accounts
+ * (`provider_instances.list`). DAEX Cloud is never asked: its row comes from
+ * the account part (this computer's read), so drawing these screens never
+ * wakes a cloud computer.
  *
  * Cost: one read per reachable computer when the page opens, and again on
- * Refresh. No timer and no poll. This computer reads again on its own
- * `providerLogins.onChanged` (a sign-in made here); another computer only on
- * Refresh. Each read keeps its answer only for the pin key it started with,
+ * Refresh. No timer and no poll. A computer reads again by itself only when
+ * its own connection comes back, and this one on its own
+ * `providerLogins.onChanged` (a sign-in made here). Each read keeps its answer only for the pin key it started with,
  * and only while the account that started it is still signed in: every answer
  * holds the account's sign-ins, this computer's own too (`isAccountReadCurrent`).
- * An account change clears every answer and reads again.
+ * An account change drops every answer and reads again.
  *
  * The last answers stay in memory, so a page that opens again shows them at
  * once while it asks again. Never in the web client, and never past an
@@ -29,14 +30,18 @@ import { isWebClientMode } from "../../../../lib/webClientMode";
 import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useRemoteConnectionSnapshot, withMachineTimeout, type ProjectMachine } from "../../../../state/projectMachines";
 import { routedPageFor, settingsMachinePageFor } from "../../SettingsMachinesNav";
+import { ADE_CLOUD_PLACE_ID } from "../../SettingsMachineScope";
 import { useSettingsMachines } from "../../machines/settingsMachinesContext";
 import { useThisComputerColorKey } from "../../machines/machineFacts";
 import { useAccountMachineNames } from "../cloud/useAccountMachineNames";
 import { machinePlatform } from "../../../remoteTargets/MachineIdentity";
 import { rendererRuntimeTarget } from "../../../../lib/platform";
-import { DAEX_CLOUD_COMPUTER_ID, computerLabel, originNames, type ComputerRead, type SignInComputer } from "./computerSignInsModel";
+import { computerLabel, originNames, type ComputerRead, type SignInComputer } from "./computerSignInsModel";
 
 type Target = { computer: SignInComputer; pin: OpenProjectBinding | null; read: "ask" | "offline" | "unreachable" };
+
+/** A computer's answer, for the account and the copy it was read for. */
+type Answer = { epoch: number; pinKey: string | null; read: ComputerRead };
 
 /** The last answer of each computer, by its id and pin. */
 const lastAnswers = new Map<string, Extract<ComputerRead, { state: "ok" }>>();
@@ -169,19 +174,19 @@ export function useComputerSignIns({
   const computers = useMemo<SignInComputer[]>(() => {
     const own = targets.map((target) => target.computer);
     if (onlyMachineId || !cloudOn) return own;
-    return [...own, { id: DAEX_CLOUD_COMPUTER_ID, name: BRAND.CLOUD_NAME, kind: "cloud", online: true, lastSeenAt: null, machineKey: null, platform: "linux" }];
+    return [...own, { id: ADE_CLOUD_PLACE_ID, name: BRAND.CLOUD_NAME, kind: "cloud", online: true, lastSeenAt: null, machineKey: null, platform: "linux" }];
   }, [cloudOn, onlyMachineId, targets]);
 
   // ── Reads ──
-  const [answers, setAnswers] = useState<ReadonlyMap<string, { pinKey: string | null; read: ComputerRead }>>(new Map());
+  const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
+  const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
   const [tick, setTick] = useState(0);
-  const [thisTick, setThisTick] = useState(0);
-  const [refreshing, setRefreshing] = useState(false);
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
   const askKey = targets.map((target) => `${target.computer.id}|${target.read}|${target.pin?.key ?? ""}`).join("\n");
-  const requestRef = useRef(0);
-  const seenDropRef = useRef(dropEpoch);
+  /** What each computer was last asked for, and its newest request. */
+  const askedRef = useRef(new Map<string, string>());
+  const requestsRef = useRef(new Map<string, number>());
 
   const readOne = useCallback(async (target: Target): Promise<ComputerRead> => {
     if (target.read !== "ask" || !bridge?.status) return { state: target.read === "ask" ? "failed" : target.read };
@@ -199,79 +204,66 @@ export function useComputerSignIns({
     return status ? { state: "ok", status, instances } : { state: "failed" };
   }, [accounts, bridge]);
 
-  // Every computer on open, on Refresh, and after an account change.
-  useEffect(() => {
-    if (!enabled || !available) return undefined;
-    const request = ++requestRef.current;
+  /** Asks one computer. What it said stays on screen until the new one lands; only its newest request counts. */
+  const ask = useCallback((target: Target) => {
+    const id = target.computer.id;
     const stamp = accountReadStamp();
-    const list = targetsRef.current;
-    // After an account change nothing the last account read stays on screen,
-    // This computer's answer included (it holds the account's sign-ins). A
-    // Refresh keeps each answer on screen until its new one lands.
-    const dropped = seenDropRef.current !== dropEpoch;
-    seenDropRef.current = dropEpoch;
-    setAnswers((current) => {
-      const next = new Map<string, { pinKey: string | null; read: ComputerRead }>();
-      for (const target of list) {
-        const kept = dropped ? undefined : current.get(target.computer.id);
-        next.set(target.computer.id, kept && kept.pinKey === (target.pin?.key ?? null)
-          ? kept
-          : { pinKey: target.pin?.key ?? null, read: keptAnswer(target, accounts) ?? { state: "loading" } });
-      }
-      return next;
-    });
-    setRefreshing(true);
-    let cancelled = false;
-    void Promise.all(list.map(async (target) => {
-      const read = await readOne(target);
-      const pinKey = target.pin?.key ?? null;
-      if (cancelled || !isAccountReadCurrent(stamp)) return;
+    const request = (requestsRef.current.get(id) ?? 0) + 1;
+    requestsRef.current.set(id, request);
+    setAsking((current) => new Set(current).add(id));
+    // A computer that comes back is being asked; it has not failed again.
+    setAnswers((current) => (current.get(id)?.read.state === "failed" ? new Map([...current].filter(([other]) => other !== id)) : current));
+    void readOne(target).then((read) => {
+      if (requestsRef.current.get(id) !== request) return;
+      setAsking((current) => new Set([...current].filter((other) => other !== id)));
+      if (!isAccountReadCurrent(stamp)) return;
       keepAnswer(target, read);
-      setAnswers((current) => new Map(current).set(target.computer.id, { pinKey, read }));
-    })).finally(() => {
-      if (!cancelled && requestRef.current === request) setRefreshing(false);
+      setAnswers((current) => new Map(current).set(id, { epoch: dropEpoch, pinKey: target.pin?.key ?? null, read }));
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [accounts, askKey, available, dropEpoch, enabled, readOne, tick]);
+  }, [dropEpoch, readOne]);
+
+  // Every computer on open, on Refresh, and after an account change; else only
+  // the one whose connection changed.
+  useEffect(() => {
+    const asked = askedRef.current;
+    if (!enabled || !available) {
+      asked.clear();
+      return;
+    }
+    for (const target of targetsRef.current) {
+      const want = [target.read, target.pin?.key ?? "", dropEpoch, tick, accounts].join("|");
+      if (asked.get(target.computer.id) === want) continue;
+      asked.set(target.computer.id, want);
+      if (target.read === "ask") ask(target);
+    }
+  }, [accounts, ask, askKey, available, dropEpoch, enabled, tick]);
 
   // This computer only: a sign-in made here reads again at once.
   const thisTarget = targets.find((target) => target.computer.kind === "this") ?? null;
   const thisPinKey = thisTarget?.pin?.key ?? null;
   useEffect(() => {
     if (!enabled || !thisTarget || thisTarget.read !== "ask") return undefined;
-    const off = bridge?.onChanged?.(() => setThisTick((value) => value + 1), thisTarget.pin);
+    const off = bridge?.onChanged?.(() => {
+      const target = targetsRef.current.find((entry) => entry.computer.kind === "this");
+      if (target?.read === "ask") ask(target);
+    }, thisTarget.pin);
     return () => off?.();
     // The pin's key, never the object: a rebuilt pin is the same computer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, enabled, thisPinKey]);
-  useEffect(() => {
-    if (thisTick === 0) return undefined;
-    const target = targetsRef.current.find((entry) => entry.computer.kind === "this");
-    if (!target) return undefined;
-    let cancelled = false;
-    const stamp = accountReadStamp();
-    void readOne(target).then((read) => {
-      if (cancelled || !isAccountReadCurrent(stamp)) return;
-      keepAnswer(target, read);
-      setAnswers((current) => new Map(current).set(target.computer.id, { pinKey: target.pin?.key ?? null, read }));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [readOne, thisTick]);
+  }, [ask, bridge, enabled, thisPinKey]);
 
   const reads = useMemo(() => {
     const map = new Map<string, ComputerRead>();
     for (const target of targets) {
       const answer = answers.get(target.computer.id);
-      map.set(target.computer.id, answer && answer.pinKey === (target.pin?.key ?? null) ? answer.read
-        : target.read !== "ask" ? { state: target.read }
-          : (available ? keptAnswer(target, accounts) : null) ?? { state: available ? "loading" : "failed" });
+      map.set(target.computer.id, target.read !== "ask" ? { state: target.read }
+        : !available ? { state: "failed" }
+          // Never another account's answer, and never another copy's.
+          : answer && answer.epoch === dropEpoch && answer.pinKey === (target.pin?.key ?? null) ? answer.read
+            : keptAnswer(target, accounts) ?? { state: "loading" });
     }
     return map;
-  }, [accounts, answers, available, targets]);
+  }, [accounts, answers, available, dropEpoch, targets]);
 
   const account = useMemo<ProviderLoginStatus | null>(() => {
     const thisRead = thisTarget ? reads.get(thisTarget.computer.id) : undefined;
@@ -290,5 +282,5 @@ export function useComputerSignIns({
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
-  return { available, computers, reads, account, names, refreshing, refresh };
+  return { available, computers, reads, account, names, refreshing: asking.size > 0, refresh };
 }

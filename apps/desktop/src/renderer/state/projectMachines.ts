@@ -47,6 +47,11 @@ export type ProjectMachinesState = {
    * way). Before that, a short list may just mean "not read yet".
    */
   settled: boolean;
+  /**
+   * True once the snapshot alone has settled (either way): no more machines
+   * are on the way. It answers from memory, long before a slow identity read.
+   */
+  listed: boolean;
   /** Connected remote machines, counted from the snapshot. */
   connectedRemoteCount: number;
 };
@@ -571,11 +576,13 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
     [cloudIndex, snapshot],
   );
 
+  // A snapshot kept from an earlier activation still counts as an answer.
+  const listed = snapshotLoaded || snapshot != null;
   return {
     machines,
     thisMachineDeviceName: local.name,
-    // A snapshot kept from an earlier activation still counts as an answer.
-    settled: (snapshotLoaded || snapshot != null) && local.loaded,
+    listed,
+    settled: listed && local.loaded,
     connectedRemoteCount,
   };
 }

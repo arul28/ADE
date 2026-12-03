@@ -11,7 +11,7 @@ import { AnchoredMenu } from "../../../ui/AnchoredMenu";
 import { MachineAvatar, machineFormFactor } from "../../../remoteTargets/MachineIdentity";
 import { CloudMark } from "../../../remoteTargets/cloudBrand";
 import { useSettingsMachines } from "../../machines/settingsMachinesContext";
-import { ADE_CLOUD_PLACE_ID, useProvidersPlace } from "../../SettingsMachineScope";
+import { useProvidersPlace } from "../../SettingsMachineScope";
 import { HintDot } from "../accounts/HintDot";
 import { computerLabel, type AccountPlace, type ProviderAccount, type ProviderAccounts, type SignInComputer } from "./computerSignInsModel";
 import "../../machines/machinesPage.css";
@@ -58,10 +58,8 @@ export function useOpenOnComputer(provider: ProviderLoginProvider): (computer: S
   const { machines, openMachine } = useSettingsMachines();
   const place = useProvidersPlace();
   return (computer) => {
-    const id = computer.kind === "cloud"
-      ? ADE_CLOUD_PLACE_ID
-      : place === "everywhere" && machines.some((machine) => machine.machineId === computer.id) ? computer.id : null;
-    return id ? () => openMachine(id, "agents", { provider, from: "provider" }) : null;
+    const opens = computer.kind === "cloud" || (place === "everywhere" && machines.some((machine) => machine.machineId === computer.id));
+    return opens ? () => openMachine(computer.id, "agents", { provider, from: "provider" }) : null;
   };
 }
 

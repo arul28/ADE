@@ -27,12 +27,13 @@ import type { ProjectMachine } from "../../../state/projectMachines";
 import { withMachineTimeout } from "../../../state/projectMachines";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { accountReadStamp, isAccountReadCurrent } from "../../../state/accountScopedStorage";
-import { isReadStillOwned, useAccountOwnedDropEpoch, useAccountOwnedReadEpoch } from "../../../state/accountOwnedCaches";
+import { useAccountOwnedDropEpoch } from "../../../state/accountOwnedCaches";
 import { ProviderLogo } from "../../shared/ProviderLogos";
 import { humanizeProvider } from "../../usage/usageProviderNames";
 import { machineRouteNeedsUpdate, routedPageFor, type SettingsMachinePage } from "../SettingsMachinesNav";
 import { useComputerSignIns } from "../providers/computers/useComputerSignIns";
-import { computerRow, WHERE_PROVIDERS } from "../providers/computers/computerSignInsModel";
+import { computerRow, noAnswerGap } from "../providers/computers/computerSignInsModel";
+import { SIGN_IN_PROVIDERS } from "../providers/descriptors";
 import { useSettingsMachines } from "./settingsMachinesContext";
 import "../providers/computers/computerSignIns.css";
 
@@ -56,8 +57,10 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
   const pin = page?.pin ?? null;
   const pinKey = pin?.key ?? null;
   const needsUpdate = !scope.isThisMachine && machineRouteNeedsUpdate(scope, "passwords");
-  const epoch = useAccountOwnedReadEpoch(pinKey);
-  const [read, setRead] = useState<{ key: string; read: PasswordsRead } | null>(null);
+  // The list is the account's, on every computer: another account's answer is never shown.
+  const epoch = useAccountOwnedDropEpoch();
+  const owner = `${pinKey ?? "this"}|${epoch}`;
+  const [read, setRead] = useState<{ owner: string; tick: number; read: PasswordsRead } | null>(null);
   const why = web
     ? WEB_PASSWORDS_SENTENCE
     : !scope.isThisMachine && !scope.online
@@ -67,7 +70,6 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
         : !scope.isThisMachine && !pin
           ? "Can't be reached from here"
           : null;
-  const readKey = `${pinKey ?? "this"}|${tick}|${epoch}`;
   useEffect(() => {
     if (why) return undefined;
     const api = window.ade?.passwords;
@@ -80,11 +82,11 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
       withMachineTimeout(api.list({}, pin), name),
     ]).then(
       ([status, items]) => {
-        if (!cancelled && isReadStillOwned(pinKey, stamp)) setRead({ key: readKey, read: { state: "ok", status, items } });
+        if (!cancelled && isAccountReadCurrent(stamp)) setRead({ owner, tick, read: { state: "ok", status, items } });
       },
       (error: unknown) => {
         console.warn(`[machines] reading Passwords on ${name} failed`, error);
-        if (!cancelled) setRead({ key: readKey, read: { state: "unknown", why: "Didn't answer" } });
+        if (!cancelled) setRead({ owner, tick, read: { state: "unknown", why: "Didn't answer" } });
       },
     );
     return () => {
@@ -92,10 +94,11 @@ function usePasswordsOn(scope: SettingsMachinePage, tick: number): PasswordsRead
     };
     // The pin's key, never the object.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readKey, why]);
+  }, [owner, tick, why]);
   if (why) return { state: "unknown", why };
   if (typeof window.ade?.passwords?.list !== "function") return { state: "unknown", why: `This ${BRAND.NAME} can't read Passwords` };
-  return read?.key === readKey ? read.read : read?.read.state === "ok" ? read.read : { state: "loading" };
+  // A Refresh keeps the last answer on screen until the new one lands.
+  return read?.owner === owner && (read.tick === tick || read.read.state === "ok") ? read.read : { state: "loading" };
 }
 
 /** The account's MCP servers on for that computer: the account list less its own off list (account settings, read here). */
@@ -206,14 +209,14 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
   const ai = useMemo(() => {
     if (!computer) return [];
     const now = Date.now();
-    return WHERE_PROVIDERS
+    return SIGN_IN_PROVIDERS
       .map((provider) => ({ provider, row: computerRow(provider, computer, read, signIns.account, signIns.names, now) }))
       // What it has: a sign-in it uses, or one the account kept from it while it can't be asked.
       .filter(({ row }) => row.held.length > 0);
   }, [computer, read, signIns.account, signIns.names]);
   const aiKnown = read.state === "ok";
   // Why nothing is known (offline, unreachable, no answer): the same words for every provider.
-  const unknown = computer && read.state !== "ok" ? computerRow("claude", computer, read, null, signIns.names, Date.now()).gap : null;
+  const unknown = computer && read.state !== "ok" ? noAnswerGap(computer, read, Date.now()) : null;
   const unknownWords = unknown ? [unknown.label, unknown.detail].filter(Boolean).join(", ") : "Not known";
 
   const logins = passwords.state === "ok" ? passwords.items.filter((item) => item.kind === "login" || item.kind === "passkey") : [];

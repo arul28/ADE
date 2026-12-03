@@ -698,12 +698,8 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
  */
 const AGENTS_TAB_KIND = "machine" satisfies PickableSectionKind;
 
-/**
- * How a tab whose title names its machine reaches one, for the title's
- * machine picker: Providers by the machine route, else its section's kind.
- */
+/** How a tab whose title picks its machine (Android, Apple devices) reaches one. */
 export function settingsTabPickerKind(tab: SettingsTabId): PickableSectionKind {
-  if (tab === "agents") return AGENTS_TAB_KIND;
   const kind = TAB_SECTIONS[tab]?.[0]?.machine;
   return kind === "machine" ? kind : "routed";
 }
@@ -840,6 +836,8 @@ function MachineTabContent({
   machine: SettingsMachinePage | null;
   standalone: boolean;
 }) {
+  // One computer's providers are its "AI tools" everywhere else.
+  const agentsTitles = [useProvidersPlace() === "computer" ? "AI tools" : "Providers"];
   // A machine's own page lists every machine, offline ones included, and says
   // so itself.
   if (tab === "machines") return <SettingsColumn wide><MachinesPage machine={machine} /></SettingsColumn>;
@@ -861,9 +859,9 @@ function MachineTabContent({
     );
     if (!machine) return content;
     if (!machineSectionAvailable(AGENTS_TAB_KIND, machine)) {
-      return <MachineUnavailableNotice machine={machine} unavailableTitles={["Providers"]} />;
+      return <MachineUnavailableNotice machine={machine} unavailableTitles={agentsTitles} />;
     }
-    return <MachineRouted page={machine} titles={["Providers"]}>{content}</MachineRouted>;
+    return <MachineRouted page={machine} titles={agentsTitles}>{content}</MachineRouted>;
   }
   const sections = TAB_SECTIONS[tab];
   if (!sections) return null;

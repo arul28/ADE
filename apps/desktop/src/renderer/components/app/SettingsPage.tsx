@@ -289,7 +289,7 @@ export function SettingsPage({
   const machineParam = searchParams.get("machine");
   const machinesEnabled = !isWebClientMode();
   // Machine-level settings are for the person's own computers; ADE Cloud has its own place.
-  const { machines, thisMachineDeviceName, settled: machinesSettled } = useProjectMachines(active && machinesEnabled, { ownOnly: true });
+  const { machines, thisMachineDeviceName, settled: machinesSettled, listed: machinesListed } = useProjectMachines(active && machinesEnabled, { ownOnly: true });
   // With no `?machine=`, a link to a setting about the tab's own machine
   // (GitHub, Linear, link opening) lands on that machine; anything else lands
   // on This computer. For a tab open on this computer the two agree.
@@ -457,7 +457,7 @@ export function SettingsPage({
   }, [active, location.hash, location.pathname, navigate, searchParams, tabParam]);
 
   // `machineId`: a machine for Providers or Machines; null clears it (the
-  // sidebar opens Providers on This computer and Machines on its list);
+  // sidebar opens both on every computer);
   // undefined keeps whatever the URL has.
   const navigateToTab = useCallback((next: SettingsTabId, hash?: string, machineId?: string | null, page?: ProviderPageLink) => {
     setSection(next);
@@ -634,14 +634,17 @@ export function SettingsPage({
   // this window doesn't know is never shown as another one.
   const adeCloudPlace = section === "agents" && machinesEnabled && cloudEnabled && machineParam === ADE_CLOUD_PLACE_ID;
   const machineNamed = machineParam != null && machines.some((machine) => machine.machineId === machineParam);
+  const oneMachine = machines.every((machine) => machine.isThisMachine);
   const providersPlace: ProvidersPlace = section !== "agents" || !machinesEnabled
     ? "only"
     : adeCloudPlace
       ? "ade-cloud"
-      : machines.every((machine) => machine.isThisMachine) ? "only" : machineNamed ? "computer" : "everywhere";
-  // The machines are still being read: the page waits for the one it names.
-  const machinePending = section === "agents" && machinesEnabled && !machinesSettled
-    && machineParam != null && machineParam !== ADE_CLOUD_PLACE_ID && !machineNamed;
+      : oneMachine ? "only" : machineNamed ? "computer" : "everywhere";
+  // The machines are still being read: the page waits for the one it names,
+  // and for the first list, so "one computer" is never a guess.
+  const machinePending = section === "agents" && machinesEnabled && !adeCloudPlace
+    && ((oneMachine && !machinesListed)
+      || (!machinesSettled && machineParam != null && machineParam !== ADE_CLOUD_PLACE_ID && !machineNamed));
 
   const projectDisplayName = useAppStore((state) => state.project?.displayName);
   const hasOpenProject = Boolean(projectDisplayName);
@@ -659,7 +662,7 @@ export function SettingsPage({
         type="button"
         data-tour={`settings.${TOUR_IDS[tab.id] ?? tab.id}`}
         aria-current={isActive ? "page" : undefined}
-        // A machine-picked page opens on This computer from the sidebar.
+        // Providers and Machines open on every computer from the sidebar.
         onClick={() => navigateToTab(tab.id, undefined, isMachineSettingsTab(tab.id) ? null : undefined)}
         onMouseEnter={() => setHoveredId(tab.id)}
         onMouseLeave={() => setHoveredId(null)}
@@ -724,8 +727,8 @@ export function SettingsPage({
     ? pageMachine
     : isProjectSettingsTab(section) ? projectMachine : null;
   const pageScope = useSettingsMachinePage(scopeMachine);
-  // These pages name their machine themselves (the Providers picker, a
-  // machine's page, This computer's pages), so the remote banner stands down.
+  // These pages name their machine themselves (Providers, a machine's page,
+  // This computer's pages), so the remote banner stands down.
   const namesOwnMachine = isMachineSettingsTab(section) || isThisComputerOnlyTab(section);
 
   const activeTab = tabs.find((tab) => tab.id === section)
@@ -740,26 +743,21 @@ export function SettingsPage({
     || searchParams.get("harnesses") === "1"
     || machineDetailOpen
     || providersPlace === "computer"
-    || adeCloudPlace;
+    || providersPlace === "ade-cloud";
   const closeSubView = () => {
     const next = new URLSearchParams(searchParams);
     for (const name of PROVIDER_PAGE_PARAMS) next.delete(name);
     if (section === "machines") next.delete("machine");
-    // One computer's AI tools go back to what opened them: that provider's
-    // page, the computer's list of tools, or the computer's page.
-    if (providersPlace === "computer") {
-      const from = searchParams.get("from");
-      if (openProvider && from === "provider") {
-        next.set("provider", openProvider);
-        next.delete("machine");
-      } else if (!openProvider || from !== "tools") {
-        next.set("tab", "machines");
-        setSection("machines");
-      }
-    } else if (adeCloudPlace && openProvider && searchParams.get("from") === "provider") {
+    // One computer's AI tools, and DAEX Cloud's, go back to what opened them:
+    // that provider's page, the list of tools, or (a computer) its page.
+    const from = searchParams.get("from");
+    if ((providersPlace === "computer" || providersPlace === "ade-cloud") && openProvider && from === "provider") {
       next.set("provider", openProvider);
       next.delete("machine");
-    } else if (adeCloudPlace && !openProvider) {
+    } else if (providersPlace === "computer" && (!openProvider || from !== "tools")) {
+      next.set("tab", "machines");
+      setSection("machines");
+    } else if (providersPlace === "ade-cloud" && !openProvider) {
       next.delete("machine");
     }
     const search = next.toString();
@@ -952,7 +950,7 @@ export function SettingsPage({
                       <span data-ph-mask="">{pageMachine.isThisMachine ? "this computer" : machinesValue.machineNames.get(pageMachine.machineId) ?? pageMachine.machineName}</span>
                     </>
                   )
-                  : adeCloudPlace ? `${activeTab.label} on ${BRAND.CLOUD_NAME}`
+                  : providersPlace === "ade-cloud" ? `${activeTab.label} on ${BRAND.CLOUD_NAME}`
                     : titlePicker ? `${activeTab.label} on` : activeTab.label}
               </h1>
               {titlePicker ? (

@@ -25,6 +25,7 @@ import { MuseAuthActions } from "./bodies/MuseAuthActions";
 import { MuseBody } from "./bodies/MuseBody";
 import { MUSE_DEFAULT_MODEL_ID, listCuratedModelDescriptors } from "../../../../shared/modelRegistry";
 import { PROVIDER_DISPLAY_NAME } from "../../../../shared/providers";
+import { isProviderLoginProvider, type ProviderLoginProvider } from "../../../../shared/types/providerLogins";
 import { OpenCodeBody, OpenCodeSignIn } from "./bodies/OpenCodeBody";
 import { ACP_PROVIDER_DESCRIPTORS } from "./acpProviders";
 import type {
@@ -436,6 +437,10 @@ export function providerStatusFor(
   }
   return descriptor.status(ctx);
 }
+
+/** The providers with sign-ins to show per computer, in the list's order: every one of them. */
+export const SIGN_IN_PROVIDERS: readonly ProviderLoginProvider[] = PROVIDER_DESCRIPTORS
+  .flatMap(({ id }) => (isProviderLoginProvider(id) ? [id] : []));
 
 export function providerDescriptor(id: string): ProviderDescriptor | null {
   return BY_ID.get(id as SettingsProviderId) ?? null;
