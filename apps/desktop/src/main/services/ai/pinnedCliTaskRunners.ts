@@ -20,7 +20,9 @@ import { userProcessEnv } from "../shared/hostRuntimeEnv";
 import { openProviderTaskMcpOff } from "../mcp/providerTaskMcpOff";
 import {
   DEVIN_IN_PROCESS_ARGS,
+  GROK_CONFIG_OVERLAY_ENV,
   grokReasoningEffortFlags,
+  grokSessionConfigEnv,
   resolveDevinCliModelForLaunch,
   resolveGrokCliModelForLaunch,
   resolveKimiCliModelForLaunch,
@@ -28,7 +30,6 @@ import {
   resolveQwenCliModelForLaunch,
   piThinkingLevel,
 } from "../../../shared/cliLaunch";
-import { stripAttachmentTokens } from "../../../shared/attachmentLabels";
 import { requirePinnedProviderCli } from "../pty/pinnedProviderCli";
 import { inspectAntigravityCredentials } from "./antigravityAuth";
 import { runAcpOneShotPrompt } from "../chat/acpHost/acpOneShotPrompt";
@@ -52,6 +53,7 @@ async function runAcpOneShotTask(
     argv: string[];
     providerLabel: string;
     stdinText?: string;
+    extraEnv?: Record<string, string>;
   },
 ): Promise<ProviderTaskRunnerResult> {
   const env = providerSelfUpdateEnv(config.provider);
@@ -68,7 +70,7 @@ async function runAcpOneShotTask(
     cwd: config.provider === "qwen" ? args.cwd : oneShotScratchCwd(),
     timeoutMs: args.timeoutMs,
     stdinText: config.stdinText,
-    env: { ...env, ...mcpOff?.env },
+    env: { ...env, ...mcpOff?.env, ...config.extraEnv },
   }).finally(() => mcpOff?.close());
   if (result.exitCode !== 0) {
     throw new Error(describeCliFailure(config.providerLabel, result));
@@ -81,26 +83,14 @@ async function runAcpOneShotTask(
   };
 }
 
-/**
- * Background helpers (lane/chat names, summaries) keep a session on its own
- * vendor rather than failing over to another provider. When a prompt carries
- * both text and images on a one-shot CLI with no image flag, drop the images
- * and name from the text (matching Claude, Cursor, Muse, and OpenCode); refuse
- * only when the caller explicitly requested image analysis or gave no text.
- */
 export function rejectUnsupportedAcpTaskImages(args: ProviderTaskRunnerArgs, providerLabel: string): void {
-  if ((args.imagePaths?.length ?? 0) === 0) return;
-  if (args.backgroundUtility) {
-    const remaining = stripAttachmentTokens(args.prompt)
-      .replace(/^\s*(?:opening request|primary request)\s*:/imu, "")
-      .trim();
-    if (remaining.length > 0) return;
+  if ((args.imagePaths?.length ?? 0) > 0) {
+    throw new Error(
+      "Image input is not supported with "
+        + providerLabel
+        + " native metadata tasks; retry with a provider that supports image input.",
+    );
   }
-  throw new Error(
-    "Image input is not supported with "
-      + providerLabel
-      + " native metadata tasks; retry with a provider that supports image input.",
-  );
 }
 
 export async function runQwenTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRunnerResult> {
@@ -169,7 +159,8 @@ export async function runGrokTask(args: ProviderTaskRunnerArgs): Promise<Provide
   const cliArgs = [GROK_NO_AUTO_UPDATE_ARG, "--permission-mode", "plan", "--no-subagents", "--disable-web-search"];
   const model = resolveGrokCliModelForLaunch(args.descriptor.providerModelId);
   if (model) cliArgs.push("--model", model);
-  cliArgs.push(...grokReasoningEffortFlags(resolveTaskReasoningEffort(args)));
+  const effort = resolveTaskReasoningEffort(args);
+  cliArgs.push(...grokReasoningEffortFlags(effort));
   if (args.jsonSchema) {
     cliArgs.push("--json-schema", JSON.stringify(args.jsonSchema));
   } else {
@@ -177,7 +168,15 @@ export async function runGrokTask(args: ProviderTaskRunnerArgs): Promise<Provide
   }
   cliArgs.push("--single", combinedPrompt);
   const resolved = await requirePinnedProviderExecutable("grok", () => resolveGrokExecutable());
-  return await runAcpOneShotTask(args, { provider: "grok", resolved, argv: cliArgs, providerLabel: "Grok" });
+  // Keep Grok's `--model` and `--reasoning-effort` out of the user's saved
+  // `~/.grok/config.toml` even when `openProviderTaskMcpOff` falls back to the
+  // real config folder.
+  const extraEnv = grokSessionConfigEnv(
+    args.descriptor.providerModelId,
+    effort,
+    userProcessEnv()[GROK_CONFIG_OVERLAY_ENV],
+  );
+  return await runAcpOneShotTask(args, { provider: "grok", resolved, argv: cliArgs, providerLabel: "Grok", extraEnv });
 }
 
 function combinedTaskPrompt(args: ProviderTaskRunnerArgs): string {
@@ -338,5 +337,8 @@ export async function runAntigravityTask(args: ProviderTaskRunnerArgs): Promise<
     lowestReasoningEffort: args.backgroundUtility === true,
     timeoutMs: Math.max(1_000, args.timeoutMs ?? 120_000),
   });
-  return textTaskResult(args, result.text, result.sessionId);
+  return {
+    ...textTaskResult(args, result.text, result.sessionId),
+    ...(result.imagesSent ? { imagesSent: true } : {}),
+  };
 }

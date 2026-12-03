@@ -16,6 +16,8 @@ import path from "node:path";
 import { REASONING_TIERS_LOW_TO_HIGH } from "../../../../shared/backgroundUtilityModel";
 import { isAcpAuthError, acpProbeConfigHome } from "../../ai/acpAuthProbe";
 import type { AcpExecutableResolution } from "../../ai/acpExecutables";
+import { ONE_SHOT_IMAGE_MAX_BYTES } from "../../ai/providerTaskCommon";
+import { getMachineMainLogger } from "../../logging/machineLogger";
 import type { AcpChatProvider } from "../../../../shared/types/chat";
 import { ACP_TERMINATE_GRACE_MS, createAcpConnection, initializeAcpConnection } from "./acpConnection";
 import { acpDialectFor } from "./acpDialects";
@@ -24,19 +26,22 @@ import { buildAcpPromptBlocks, type AcpResolvedAttachment } from "./acpPromptBlo
 import { ACP_METHOD, normalizeAcpConfigOptions, type AcpContentBlock, type AcpSessionConfigOption } from "./acpProtocolTypes";
 import { resolveAcpConfigValue } from "./acpRuntimeCoordinator";
 
-export type AcpOneShotPromptResult = { text: string; sessionId: string | null };
+export type AcpOneShotPromptResult = { text: string; sessionId: string | null; imagesSent?: boolean };
 
 function updateOneShotConfigOptions(
   current: AcpSessionConfigOption[],
   response: unknown,
   configId: string,
   value: string,
+  dropConfigIdIfUnreported?: string | null,
 ): AcpSessionConfigOption[] {
-  const reported = response && typeof response === "object"
-    ? normalizeAcpConfigOptions((response as Record<string, unknown>).configOptions)
+  const reported = response && typeof response === "object" && "configOptions" in response
+    ? normalizeAcpConfigOptions(response.configOptions)
     : [];
   if (reported.length) return reported;
-  return current.map((option) => (option.id === configId ? { ...option, value } : option));
+  return current
+    .filter((option) => !dropConfigIdIfUnreported || option.id !== dropConfigIdIfUnreported)
+    .map((option) => (option.id === configId ? { ...option, value } : option));
 }
 
 function resolveOneShotReasoningEffort(
@@ -44,22 +49,26 @@ function resolveOneShotReasoningEffort(
   option: NonNullable<AcpDialect["reasoningEffortOption"]>,
   args: { reasoningEffort?: string | null; lowestReasoningEffort?: boolean },
 ): { value: string; current: boolean } | null {
-  if (args.lowestReasoningEffort) {
-    for (const tier of REASONING_TIERS_LOW_TO_HIGH) {
-      const wire = option.toAgentValue(tier);
-      if (!wire) continue;
-      const resolved = resolveAcpConfigValue(configOptions, option.configId, wire);
-      if (resolved.kind === "advertised") return { value: resolved.value, current: resolved.current };
-    }
-  }
   const explicit = args.reasoningEffort?.trim();
-  if (explicit) {
-    const wire = option.toAgentValue(explicit);
-    if (!wire) return null;
+  const candidates = [
+    ...(args.lowestReasoningEffort ? REASONING_TIERS_LOW_TO_HIGH : []),
+    ...(explicit ? [explicit] : []),
+  ];
+  for (const tier of candidates) {
+    const wire = option.toAgentValue(tier);
+    if (!wire) continue;
     const resolved = resolveAcpConfigValue(configOptions, option.configId, wire);
-    return resolved.kind === "advertised" ? { value: resolved.value, current: resolved.current } : null;
+    if (resolved.kind === "advertised") return { value: resolved.value, current: resolved.current };
   }
   return null;
+}
+
+async function readOneShotImageBytes(filePath: string): Promise<Buffer> {
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.isFile() || stat.size > ONE_SHOT_IMAGE_MAX_BYTES) {
+    throw new Error("Image attachment is not a readable file within the size limit.");
+  }
+  return await fs.promises.readFile(filePath);
 }
 
 export async function runAcpOneShotPrompt(args: {
@@ -106,13 +115,17 @@ export async function runAcpOneShotPrompt(args: {
       if (!sessionId) throw new Error(`${dialect.displayName} opened no session.`);
 
       let configOptions = normalizeAcpConfigOptions(created?.configOptions);
+      let configOptionUpdates = 0;
       let text = "";
       connection.onSessionUpdate((notification) => {
         if (notification.sessionId !== sessionId) return;
         const update = notification.update;
         if (update.sessionUpdate === "config_option_update") {
           const reported = normalizeAcpConfigOptions(update.configOptions);
-          if (reported.length) configOptions = reported;
+          if (reported.length) {
+            configOptions = reported;
+            configOptionUpdates += 1;
+          }
           return;
         }
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
@@ -120,19 +133,34 @@ export async function runAcpOneShotPrompt(args: {
         }
       });
 
+      const setConfig = behaviorOf(dialect.sessionConfig);
+      const applyConfigOption = async (
+        call: { method: string; params: Record<string, unknown> },
+        configId: string,
+        value: string,
+        dropConfigIdIfUnreported?: string | null,
+      ): Promise<void> => {
+        const updatesBefore = configOptionUpdates;
+        const updated = await connection.request(call.method, call.params);
+        configOptions = updateOneShotConfigOptions(
+          configOptions,
+          updated,
+          configId,
+          value,
+          configOptionUpdates === updatesBefore ? dropConfigIdIfUnreported : null,
+        );
+      };
+
       // The agent's ask-first mode, whatever mode a session opens in. agy's
       // terminal default became Auto in 1.5.7, where nothing asks; its ACP
       // sessions still open in `default` (verified 1.5.19), so this is a guard.
       // Devin's `default` maps to Code, which edits; its read-only mode is Ask.
       // (Devin's own one-shots run `devin -p` today; this keeps this path safe.)
       const askMode = dialect.nativeModeValue?.(args.provider === "devin" ? "ask" : "default") ?? null;
-      const setConfig = behaviorOf(dialect.sessionConfig);
       if (askMode && setConfig) {
         const mode = resolveAcpConfigValue(configOptions, "mode", askMode);
         if (mode.kind === "advertised" && !mode.current) {
-          const call = setConfig({ sessionId, configId: "mode", value: mode.value });
-          const updated = await connection.request(call.method, call.params);
-          configOptions = updateOneShotConfigOptions(configOptions, updated, "mode", mode.value);
+          await applyConfigOption(setConfig({ sessionId, configId: "mode", value: mode.value }), "mode", mode.value);
         }
       }
 
@@ -149,26 +177,42 @@ export async function runAcpOneShotPrompt(args: {
             ? setModel({ sessionId, modelId: resolution.value })
             : setConfig?.({ sessionId, configId: optionId, value: resolution.value });
           if (!call) throw new Error(`${dialect.displayName} cannot switch its model over ACP.`);
-          const updated = await connection.request(call.method, call.params);
-          configOptions = updateOneShotConfigOptions(configOptions, updated, optionId, resolution.value);
+          // If switching models returns no refreshed configOptions, drop the
+          // previous model's reasoning option so we never send stale effort
+          // values to a model that does not support reasoning effort.
+          await applyConfigOption(call, optionId, resolution.value, dialect.reasoningEffortOption?.configId ?? null);
         }
       }
 
       // Background helpers run at the active model's lowest advertised reasoning
       // effort (`thought_level` for Antigravity). Read from the live session
       // options after model selection so models whose tiers are not cached yet
-      // still step down to their lowest level.
+      // still step down to their lowest level. Non-fatal on rejection so a
+      // model quirk never aborts the one-shot prompt.
       if (dialect.reasoningEffortOption && setConfig) {
         const effort = resolveOneShotReasoningEffort(configOptions, dialect.reasoningEffortOption, args);
         if (effort && !effort.current) {
-          const call = setConfig({ sessionId, configId: dialect.reasoningEffortOption.configId, value: effort.value });
-          const updated = await connection.request(call.method, call.params);
-          configOptions = updateOneShotConfigOptions(configOptions, updated, dialect.reasoningEffortOption.configId, effort.value);
+          try {
+            await applyConfigOption(
+              setConfig({ sessionId, configId: dialect.reasoningEffortOption.configId, value: effort.value }),
+              dialect.reasoningEffortOption.configId,
+              effort.value,
+            );
+          } catch (error) {
+            getMachineMainLogger().warn("agent_chat.acp_oneshot_reasoning_effort_failed", {
+              provider: args.provider,
+              modelToken: args.modelToken,
+              configId: dialect.reasoningEffortOption.configId,
+              value: effort.value,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
       }
 
       const imagePaths = (args.imagePaths ?? []).map((entry) => entry.trim()).filter(Boolean);
-      const promptBlocks: AcpContentBlock[] = imagePaths.length
+      const imagePrompt = behaviorOf(dialect.imagePrompts);
+      const promptBlocks: AcpContentBlock[] = imagePaths.length && agentSupportsImages && imagePrompt
         ? await buildAcpPromptBlocks({
           promptText: args.prompt,
           attachments: imagePaths.map((imagePath): AcpResolvedAttachment => ({
@@ -178,17 +222,18 @@ export async function runAcpOneShotPrompt(args: {
             _rootPath: path.dirname(imagePath),
           })),
           agentSupportsImages,
-          imagePrompt: behaviorOf(dialect.imagePrompts),
-          readAttachmentBytes: (attachment) => fs.promises.readFile(attachment._resolvedPath),
+          imagePrompt,
+          readAttachmentBytes: (attachment) => readOneShotImageBytes(attachment._resolvedPath),
         })
         : [{ type: "text", text: args.prompt }];
 
+      const imagesSent = promptBlocks.some((block) => block.type === "image");
       await connection.request(
         ACP_METHOD.sessionPrompt,
         { sessionId, prompt: promptBlocks },
         { timeoutMs: args.timeoutMs },
       );
-      return { text: text.trim(), sessionId };
+      return { text: text.trim(), sessionId, imagesSent };
     };
     return await Promise.race([
       run(),

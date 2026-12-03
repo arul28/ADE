@@ -1294,6 +1294,13 @@ enum WorkAttachmentTokenGrammar {
     }
   }
 
+  /// Removes `[Image #k]` / `[File #k: name]` attachment placeholders from prompt text.
+  static func stripTokens(in text: String) -> String {
+    guard !text.isEmpty, text.contains("[") else { return text }
+    let full = NSRange(location: 0, length: (text as NSString).length)
+    return regex.stringByReplacingMatches(in: text, options: [], range: full, withTemplate: " ")
+  }
+
   /// Every token in `text`, in document order.
   static func tokens(in text: NSString) -> [WorkAttachmentToken] {
     guard text.length > 0, text.range(of: "[").location != NSNotFound else { return [] }

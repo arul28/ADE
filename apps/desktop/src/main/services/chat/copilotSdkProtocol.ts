@@ -118,6 +118,15 @@ export type CopilotSdkQueueResult = { queued: boolean; done: boolean; order: str
 /** What `listTools` answers: each connected server and its tools as the server listed them. */
 export type CopilotSdkMcpAppsTools = Array<{ server: string; tools: Array<Record<string, unknown>> }>;
 
+/** One-shot utility prompt payload for Copilot SDK metadata tasks. */
+export type CopilotSdkUtilityRequest = {
+  cwd: string;
+  prompt: string;
+  model?: string;
+  reasoningEffort?: string | null;
+  systemMessage?: string;
+};
+
 /** One earlier message for `import_conversation`. */
 export type CopilotSdkImportedMessage = { role: "user" | "assistant"; text: string };
 
@@ -171,7 +180,7 @@ export type CopilotSdkWorkerRequest =
   | { type: "respond_elicitation"; requestId: string; payload: { waiterId: string; result: ElicitationResult; byPerson?: boolean } }
   /** Carries a shell password: the worker hands it to Copilot and logs nothing of it. */
   | { type: "respond_shell_auth"; requestId: string; payload: { waiterId: string; result: ShellAuthenticationResponse } }
-  | { type: "utility"; requestId: string; payload: { cwd: string; prompt: string; model?: string; reasoningEffort?: string | null; systemMessage?: string } };
+  | { type: "utility"; requestId: string; payload: CopilotSdkUtilityRequest };
 
 export type CopilotSdkWorkerResponse =
   | { type: "response"; requestId: string; ok: true; result?: unknown }

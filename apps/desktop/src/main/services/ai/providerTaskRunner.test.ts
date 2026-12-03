@@ -939,7 +939,7 @@ describe("runProviderTask", () => {
     }));
   });
 
-  it("drops images on text-bearing background utility tasks for non-vision CLIs and forwards lowest effort", async () => {
+  it("forwards lowest reasoning effort for Grok and reasoning-capable Copilot tasks, and skips it on Copilot auto/non-reasoning models", async () => {
     spawnMock.mockImplementationOnce(() => createMockProcess({ stdout: '{"laneTitle":"Grok Bot UI","branchFragment":"grok-bot-ui"}' }));
     const grokResult = await runProviderTask({
       cwd: "/tmp/lane",
@@ -950,8 +950,7 @@ describe("runProviderTask", () => {
         providerModelId: "xai/grok-4.6",
         reasoningTiers: ["low", "medium", "high"],
       } as any,
-      prompt: "Opening request:\n[Image #1] check out grok bot",
-      imagePaths: ["/tmp/shot.png"],
+      prompt: "Opening request:\ncheck out grok bot",
       reasoningEffort: "low",
       backgroundUtility: true,
       jsonSchema: { type: "object", properties: { laneTitle: { type: "string" } } },
@@ -959,18 +958,12 @@ describe("runProviderTask", () => {
       projectConfig: {} as any,
     });
     expect(grokResult.structuredOutput).toEqual({ laneTitle: "Grok Bot UI", branchFragment: "grok-bot-ui" });
-    expect(launchArgvContainsRun(spawnMock.mock.calls.at(-1)![1], ["--reasoning-effort", "low"])).toBe(true);
-
-    // Image-only background utility prompt still rejects when the CLI cannot read images.
-    await expect(runProviderTask({
-      cwd: "/tmp/lane",
-      descriptor: { family: "xai", providerRoute: "grok-acp", isCliWrapped: true, providerModelId: "xai/grok-4.6" } as any,
-      prompt: "Opening request:\n[Image #1]",
-      imagePaths: ["/tmp/shot.png"],
-      backgroundUtility: true,
-      feature: "session-metadata",
-      projectConfig: {} as any,
-    })).rejects.toThrow(/Image input is not supported with Grok/);
+    const grokCall = spawnMock.mock.calls.at(-1)!;
+    expect(launchArgvContainsRun(grokCall[1], ["--reasoning-effort", "low"])).toBe(true);
+    const grokEnv = (grokCall[2] as { env?: Record<string, string> } | undefined)?.env;
+    expect(JSON.parse(grokEnv?.GROK_CONFIG ?? "{}")).toMatchObject({
+      models: { default: "grok-4.6", default_reasoning_effort: "low" },
+    });
 
     copilotUtilityMock.mockResolvedValueOnce({ data: { content: "Copilot Title" } });
     const copilotResult = await runProviderTask({
@@ -980,10 +973,10 @@ describe("runProviderTask", () => {
         providerRoute: "copilot-acp",
         isCliWrapped: true,
         providerModelId: "gpt-5.4",
+        capabilities: { reasoning: true },
         reasoningTiers: ["low", "medium", "high"],
       } as any,
-      prompt: "Opening request:\n[Image #1] polish card frame",
-      imagePaths: ["/tmp/shot.png"],
+      prompt: "Opening request:\npolish card frame",
       reasoningEffort: "low",
       backgroundUtility: true,
       feature: "session-metadata",
@@ -994,5 +987,22 @@ describe("runProviderTask", () => {
       model: "gpt-5.4",
       reasoningEffort: "low",
     });
+
+    copilotUtilityMock.mockResolvedValueOnce({ data: { content: "Auto Title" } });
+    await runProviderTask({
+      cwd: "/tmp/lane",
+      descriptor: {
+        family: "github-copilot",
+        providerRoute: "copilot-acp",
+        isCliWrapped: true,
+        providerModelId: "auto",
+        capabilities: { reasoning: false },
+      } as any,
+      prompt: "Opening request:\npolish card frame",
+      reasoningEffort: "low",
+      feature: "session-metadata",
+      projectConfig: {} as any,
+    });
+    expect(copilotUtilityMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("reasoningEffort");
   });
 });

@@ -743,7 +743,7 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
       sessionId: id,
       cwd: req.payload.cwd,
       model: req.payload.model,
-      ...(req.payload.reasoningEffort ? { reasoningEffort: req.payload.reasoningEffort } : {}),
+      reasoningEffort: req.payload.model && req.payload.model !== "auto" ? req.payload.reasoningEffort : undefined,
       systemMessage: req.payload.systemMessage,
       disabledMcpServers: configuredNames,
       utility: true,

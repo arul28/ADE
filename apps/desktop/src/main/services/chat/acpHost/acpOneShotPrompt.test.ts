@@ -132,6 +132,7 @@ describe("runAcpOneShotPrompt", () => {
     expect(result).toEqual({
       text: '{"laneTitle":"Grok Bot MCP UI","branchFragment":"grok-bot-mcp-ui"}',
       sessionId: "sess-1",
+      imagesSent: true,
     });
 
     // Model switched to hydrogen, then thought_level stepped down to the active model's lowest tier ("minimal").
@@ -155,5 +156,54 @@ describe("runAcpOneShotPrompt", () => {
       expect.objectContaining({ type: "image", mimeType: "image/png" }),
     ]);
     expect(disposeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops stale thought_level after a model switch without refreshed configOptions and survives a rejected effort call", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-acp-oneshot-"));
+    tempDirs.push(dir);
+
+    initializeMock.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentCapabilities: { promptCapabilities: { image: false } },
+    });
+    requestMock.mockImplementation(async (method: string, params: any) => {
+      if (method === ACP_METHOD.sessionNew) {
+        return {
+          sessionId: "sess-2",
+          configOptions: [
+            { id: "model", name: "Model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon" }, { value: "claude-sonnet-5-5" }] },
+            { id: "thought_level", name: "Thought Level", currentValue: "high", options: [{ value: "low" }, { value: "high" }] },
+          ],
+        };
+      }
+      if (method === ACP_METHOD.sessionSetConfigOption && params.configId === "model") {
+        // Model switch omits configOptions; stale thought_level must not be sent.
+        return {};
+      }
+      if (method === ACP_METHOD.sessionPrompt) {
+        updateHandler?.({
+          sessionId: "sess-2",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Clean Title" } },
+        });
+        return { stopReason: "end_turn" };
+      }
+      throw new Error(`Unexpected method ${method} (${JSON.stringify(params)})`);
+    });
+
+    const result = await runAcpOneShotPrompt({
+      provider: "antigravity",
+      executable: { path: "/tools/antigravity/agy", source: "tools-cache" },
+      cwd: dir,
+      baseEnv: {},
+      modelToken: "claude-sonnet-5-5",
+      prompt: "Name this chat",
+      imagePaths: [path.join(dir, "missing.png")],
+      lowestReasoningEffort: true,
+      timeoutMs: 10_000,
+    });
+
+    expect(result).toEqual({ text: "Clean Title", sessionId: "sess-2", imagesSent: false });
+    const promptCall = requestMock.mock.calls.find(([method]) => method === ACP_METHOD.sessionPrompt);
+    expect(promptCall?.[1]?.prompt).toEqual([{ type: "text", text: "Name this chat" }]);
   });
 });
