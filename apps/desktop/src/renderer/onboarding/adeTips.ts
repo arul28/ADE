@@ -411,7 +411,7 @@ const TIP_LIST = [
   },
   {
     id: "connect-machine", group: "machines", icon: DesktopTower, title: "Connect another computer",
-    size: "screen", shot: { src: machinesShot, alt: `The Connections panel: a connected computer, one not reachable right now, and ${BRAND.CLOUD_NAME}` },
+    size: "screen", shot: { src: machinesShot, alt: `The Connections panel: three connected computers, one not reachable right now, and ${BRAND.CLOUD_NAME}` },
     sentence: "One project tab shows every computer's work. Connect a computer to drive its lanes and chats from here.",
     action: connections("machines", "Your computers. Connect one to drive its lanes and chats from here."),
   },
