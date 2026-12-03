@@ -12,7 +12,7 @@ export default function CloudMacAnnouncement({ close }: AnnouncementPageProps) {
       headline="A Mac, from any computer."
       sentence={`Start a lane on a ${BRAND.CLOUD_NAME} Mac with Xcode, and your agent builds and runs your Apple app there. Your monthly credits cover it.`}
       action={{ tipId: "cloud-mac", label: "Try it in a new chat" }}
-      picture={{ src: picture, alt: "A Mac in the cloud picked for a new chat, beside a coffee shop app in the iPhone simulator" }}
+      picture={{ src: picture, alt: "The choice of a Mac in the cloud for a new chat, with its price in credits" }}
     />
   );
 }

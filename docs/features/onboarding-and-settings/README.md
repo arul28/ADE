@@ -452,8 +452,9 @@ CTO first run is the model picker: a project with no stored CTO model opens on
 with one entry at the top of `ANNOUNCEMENT_PAGES` (`announcementPages.ts`,
 through `lazyPage`). The default component takes `{ close }` and draws
 `WhatsNewFeature`: a headline, one or two sentences, a button that runs a DAEX
-Tip's "Try it", and one still picture (`pages/assets/<id>.webp`, 1600x1120, made
-of the app's real screens with made-up data).
+Tip's "Try it", and either a screen recording (an `.mp4` with a still for reduce
+motion) or one picture of the app's real screens (1600x1120 by default). Never
+draw a screen: show the real feature, and use made-up data only inside it.
 
 - **Once per page per account**, keyed by `id`: a local copy and the account
   setting `announcements.seen` merge across devices

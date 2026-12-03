@@ -13,7 +13,7 @@ export default function MusicAnnouncement({ close }: AnnouncementPageProps) {
       headline={`Your music, without leaving ${BRAND.NAME}.`}
       sentence="Play Apple Music or Spotify from the Music tab or the top bar."
       action={{ tipId: "music", label: "Open Music" }}
-      picture={{ src: picture, alt: "Albums in the Music tab, with a song playing beside them" }}
+      picture={{ src: picture, width: 1200, height: 754, alt: "The Music tab playing an album from Apple Music, with Now playing on the right" }}
     />
   );
 }

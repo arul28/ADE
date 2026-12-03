@@ -98,8 +98,9 @@
 }
 
 /* As wide as it can be at full height, but never wider than the half. */
-img.ade-wnf-plate {
-  width: min(100cqw, 100cqh * 1.4286);
+img.ade-wnf-plate,
+video.ade-wnf-plate {
+  width: min(100cqw, 100cqh * var(--wnf-ratio, 1.4286));
   max-width: 100%;
   height: auto;
 }

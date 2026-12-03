@@ -1,7 +1,8 @@
 import { ChatsCircle } from "@phosphor-icons/react";
 import type { AnnouncementPageProps } from "../announcementPages";
 import { WhatsNewFeature } from "./WhatsNewFeature";
-import picture from "./assets/side-chat.webp";
+import video from "./assets/side-chat.mp4";
+import still from "./assets/side-chat-still.webp";
 
 /** `/side`: a read-only side chat that knows the conversation. */
 export default function SideChatsAnnouncement({ close }: AnnouncementPageProps) {
@@ -12,7 +13,13 @@ export default function SideChatsAnnouncement({ close }: AnnouncementPageProps) 
       headline="Ask aside, without derailing the chat."
       sentence="Type /side and a question. The side chat knows the conversation and changes nothing."
       action={{ tipId: "side-chats", label: "Try /side" }}
-      picture={{ src: picture, alt: "A side chat answering a question, and sending a note to the main chat" }}
+      recording={{
+        video,
+        still,
+        width: 1600,
+        height: 1004,
+        alt: "Typing /side in a chat opens a side chat that answers, then sends a note to the main chat",
+      }}
     />
   );
 }

@@ -92,7 +92,6 @@ import adeCloudShot from "../components/onboarding/tips/assets/ade-cloud.webp";
 import automationsShot from "../components/onboarding/tips/assets/automations.webp";
 import awakeShot from "../components/onboarding/tips/assets/awake.webp";
 import betaShot from "../components/onboarding/tips/assets/beta-track.webp";
-import cloudIphoneShot from "../components/onboarding/tips/assets/cloud-iphone.webp";
 import cloudMacShot from "../components/onboarding/tips/assets/cloud-mac.webp";
 import commentsShot from "../components/onboarding/tips/assets/comments.webp";
 import ctoShot from "../components/onboarding/tips/assets/cto.webp";
@@ -291,7 +290,6 @@ const TIP_LIST = [
   },
   {
     id: "cloud-iphone", group: "free", icon: DeviceMobileCamera, title: "An iPhone in the cloud", size: "wide",
-    shot: { src: cloudIphoneShot, alt: "An app running on a cloud iPhone" },
     sentence: "Run your iPhone app on a simulator from any computer. No Mac needed.",
     offer: () => !isMacPlatform() && cloudAccountNow()?.phone?.access === "on",
     action: inAChat(
@@ -357,7 +355,7 @@ const TIP_LIST = [
   },
   {
     id: "comments", group: "agents", icon: ChatCenteredText, title: "Comments on replies",
-    size: "screen", shot: { src: commentsShot, alt: "A comment typed on a screenshot an agent posted: make the yellow button green" },
+    size: "screen", shot: { src: commentsShot, alt: "A comment on a line of an agent's reply, set to send with the next message" },
     sentence: "Comment on any part of a reply, an image or a video, then send your comments to the chat.",
     action: inOpenChat(
       at("[data-thread-comment-key]", "Select a few words in this reply, then pick Comment."),
@@ -663,7 +661,7 @@ const TIP_LIST = [
   },
   {
     id: "music", group: "yours", icon: MusicNotes, title: "Music", size: "wide",
-    shot: { src: musicShot, alt: "Two albums in the Music tab" },
+    shot: { src: musicShot, alt: "An album open in the Music tab, ready to play" },
     sentence: `Play, pause and skip what you are listening to without leaving ${BRAND.NAME}.`,
     card: false,
     action: {
