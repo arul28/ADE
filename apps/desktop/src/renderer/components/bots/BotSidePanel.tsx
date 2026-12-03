@@ -1,9 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CaretRight, Coffee, HandWaving, Notebook, X } from "@phosphor-icons/react";
+import { CaretRight, ClockCountdown, Coffee, FileText, GitPullRequest, HandWaving, Image, Notebook, VideoCamera, X } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
-import { botColorById, type BotAvatarState, type BotSummary } from "../../../shared/types/bots";
-import type { AgentChatSessionSummary, CtoNeedsSnapshot, CtoUpdateOpenWorkArgs, TerminalToolType } from "../../../shared/types";
+import { relativeWhen } from "../../lib/format";
+import type { BotAvatarState, BotSummary } from "../../../shared/types/bots";
+import { cronSentence } from "../automations/cronDescribe";
+import { BOT_PAGE_ACCENT } from "../cto/ctoLook";
+import type { AgentChatSessionSummary, ComputerUseArtifactView, CtoNeedsSnapshot, CtoUpdateOpenWorkArgs, PrSummary, TerminalToolType } from "../../../shared/types";
+import { openExternalUrl } from "../../lib/openExternal";
+import { Dialog } from "../ui/dialog";
+import { artifactOwnerChatId } from "../cto/ctoNavigation";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { ToolLogo } from "../terminals/ToolLogos";
 import { CtoOpenWorkList } from "../cto/CtoOpenWorkList";
@@ -13,6 +19,7 @@ import { CtoCopyBody } from "../cto/CtoAccountCopyView";
 import { useCtoMemory } from "../cto/useCtoMemory";
 import { useCtoHomeBridge } from "../cto/ctoHomeBridge";
 import { BotAvatar } from "./avatar/BotAvatar";
+import { botActivityLine } from "../../state/botsStore";
 import { listBotChildren } from "./botAgentChatApi";
 import type { BotHomeView } from "./botHome";
 import { BotAppsPanel } from "./BotAppsPanel";
@@ -64,6 +71,108 @@ function useBotActivity(bot: BotSummary, home: BotHomeView, turnsFinished: numbe
   return { children, needs };
 }
 
+/** What `bots.call({ method: "chat.listOutputs" })` answers: the PRs and proof of the scout's chat and the chats it started. */
+type BotOutputs = { prs: PrSummary[]; proof: ComputerUseArtifactView[] };
+
+const PROOF_SHOWN = 6;
+
+/**
+ * The scout's open PRs and its proof (what the CTO's Library held), read from
+ * its live home with its other Activity: once on open, again when one of its
+ * turns ends. A home whose DAEX is older than this call answers nothing, and
+ * the sections stay away. Never read while a cloud home rests.
+ */
+function useBotOutputs(bot: BotSummary, home: BotHomeView, turnsFinished: number, visible: boolean): BotOutputs | null {
+  const [outputs, setOutputs] = useState<BotOutputs | null>(null);
+  const target = home.live ? home.target : null;
+  useEffect(() => {
+    setOutputs(null);
+  }, [home.key]);
+  useEffect(() => {
+    if (!visible || !target) return undefined;
+    let cancelled = false;
+    void window.ade.bots.call<Partial<BotOutputs> | null>({ botId: bot.id, method: "chat.listOutputs", args: {} }, target)
+      .then((answer) => {
+        if (cancelled) return;
+        setOutputs({
+          prs: Array.isArray(answer?.prs) ? answer.prs : [],
+          proof: Array.isArray(answer?.proof) ? answer.proof : [],
+        });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // Keyed on the home's key: a rebuilt target for the same home reads nothing again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot.id, home.key, turnsFinished, visible]);
+  return outputs;
+}
+
+const PR_STATE_WORD: Record<PrSummary["state"], string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
+
+function proofKindWord(kind: ComputerUseArtifactView["kind"]): string {
+  switch (kind) {
+    case "screenshot": return "Screenshot";
+    case "video_recording": return "Recording";
+    case "browser_trace": return "Browser trace";
+    case "browser_verification": return "Browser check";
+    case "console_logs": return "Console log";
+    default: return "Proof";
+  }
+}
+
+function ProofGlyph({ kind }: { kind: ComputerUseArtifactView["kind"] }) {
+  if (kind === "screenshot") return <Image size={13} />;
+  if (kind === "video_recording") return <VideoCamera size={13} />;
+  return <FileText size={13} />;
+}
+
+/** One proof item opened in place: a screenshot read from the home (where it was filed), else where to find it. */
+function BotProofPreview({
+  bot,
+  home,
+  artifact,
+  ownerChat,
+  onOpenChat,
+  onClose,
+}: {
+  bot: BotSummary;
+  home: BotHomeView;
+  artifact: ComputerUseArtifactView;
+  ownerChat: AgentChatSessionSummary | null;
+  onOpenChat: (child: AgentChatSessionSummary) => void;
+  onClose: () => void;
+}) {
+  const [image, setImage] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
+  const target = home.live ? home.target : null;
+  const isPicture = artifact.kind === "screenshot" && artifact.storageKind === "file";
+  useEffect(() => {
+    if (!isPicture || !target) return undefined;
+    let cancelled = false;
+    void window.ade.bots.call<{ dataUrl?: string }>({ botId: bot.id, method: "chat.getImageDataUrl", args: { path: artifact.uri } }, target)
+      .then((answer) => { if (!cancelled) setImage({ url: answer?.dataUrl ?? null, failed: !answer?.dataUrl }); })
+      .catch(() => { if (!cancelled) setImage({ url: null, failed: true }); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [artifact.id, bot.id, home.key, isPicture]);
+  const actions = ownerChat
+    ? [{ label: "Open its chat", onClick: () => onOpenChat(ownerChat), variant: "secondary" as const }]
+    : [];
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} title={artifact.title || proofKindWord(artifact.kind)} width={720} actions={actions} testId="bot-proof-preview">
+      {isPicture && image.url ? (
+        <img src={image.url} alt={artifact.title || "Screenshot"} className="block max-h-[70vh] w-full rounded-md object-contain" />
+      ) : isPicture && !image.failed ? (
+        <p className="ade-modern-muted" role="status">Loading…</p>
+      ) : (
+        <p className="ade-modern-muted">
+          {ownerChat ? `It's in the chat that filed it, on ${home.label}.` : `${proofKindWord(artifact.kind)} filed on ${home.label}.`}
+        </p>
+      )}
+      {artifact.description ? <p className="mt-2 text-[12px] text-[var(--kit-text-2)]">{artifact.description}</p> : null}
+    </Dialog>
+  );
+}
+
 export function BotSidePanel({
   bot,
   home,
@@ -94,7 +203,7 @@ export function BotSidePanel({
   onClose: () => void;
   sheet?: boolean;
 }) {
-  const accent = botColorById(bot.look.color).legacyHex;
+  const accent = BOT_PAGE_ACCENT;
   return (
     <aside
       className="ade-cto-panel"
@@ -155,6 +264,8 @@ function BotActivityTab({
 }) {
   const navigate = useNavigate();
   const { children, needs } = useBotActivity(bot, home, turnsFinished, true);
+  const outputs = useBotOutputs(bot, home, turnsFinished, true);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const memory = useCtoMemory(null);
   const refreshMemory = memory.refresh;
   useEffect(() => {
@@ -178,6 +289,11 @@ function BotActivityTab({
   if (home.offline) {
     return <CtoEmptyLine icon={<Coffee size={14} />} hint="It shows here once that computer is back.">Its work is on {home.label}</CtoEmptyLine>;
   }
+  if (home.resting) return <BotRestingActivity bot={bot} />;
+  const openPrs = (outputs?.prs ?? []).filter((pr) => pr.state === "open" || pr.state === "draft");
+  const proof = outputs?.proof ?? [];
+  const childById = new Map(children.map((child) => [child.sessionId, child]));
+  const previewed = previewId ? proof.find((artifact) => artifact.id === previewId) ?? null : null;
   return (
     <>
       <section className="ade-cto-section" aria-label="Now">
@@ -231,6 +347,61 @@ function BotActivityTab({
         </section>
       ) : null}
 
+      {openPrs.length > 0 ? (
+        <section className="ade-cto-section" aria-label="PRs" data-testid="bot-activity-prs">
+          <h3 className="ade-cto-section-title">PRs <span className="ade-cto-section-count">{openPrs.length}</span></h3>
+          <ul className="ade-cto-list">
+            {openPrs.map((pr) => (
+              <li key={pr.id}>
+                <button type="button" className="ade-cto-row" title={`${pr.title}\n#${pr.githubPrNumber}`} onClick={() => openExternalUrl(pr.githubUrl)}>
+                  <span className="ade-cto-row-icon" data-pr-state={pr.state}><GitPullRequest size={13} weight="bold" /></span>
+                  <span className="ade-cto-row-body">
+                    <span className="ade-cto-row-title">{pr.title || `PR #${pr.githubPrNumber}`}</span>
+                    <span className="ade-cto-row-detail">{PR_STATE_WORD[pr.state]} · #{pr.githubPrNumber}</span>
+                  </span>
+                  <span className="ade-cto-row-meta">{relativeWhen(pr.updatedAt)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {proof.length > 0 ? (
+        <section className="ade-cto-section" aria-label="Proof" data-testid="bot-activity-proof">
+          <h3 className="ade-cto-section-title">Proof <span className="ade-cto-section-count">{proof.length}</span></h3>
+          <ul className="ade-cto-list">
+            {proof.slice(0, PROOF_SHOWN).map((artifact) => {
+              const owner = childById.get(artifactOwnerChatId(artifact) ?? "") ?? null;
+              const detail = `${proofKindWord(artifact.kind)}${owner?.title ? ` · ${owner.title}` : ""}`;
+              return (
+                <li key={artifact.id}>
+                  <button type="button" className="ade-cto-row" title={`${artifact.title}\n${detail}`} onClick={() => setPreviewId(artifact.id)}>
+                    <span className="ade-cto-row-icon"><ProofGlyph kind={artifact.kind} /></span>
+                    <span className="ade-cto-row-body">
+                      <span className="ade-cto-row-title">{artifact.title || proofKindWord(artifact.kind)}</span>
+                      <span className="ade-cto-row-detail">{detail}</span>
+                    </span>
+                    <span className="ade-cto-row-meta">{relativeWhen(artifact.createdAt)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {proof.length > PROOF_SHOWN ? <p className="ade-cto-more">+{proof.length - PROOF_SHOWN} more</p> : null}
+        </section>
+      ) : null}
+      {previewed ? (
+        <BotProofPreview
+          bot={bot}
+          home={home}
+          artifact={previewed}
+          ownerChat={childById.get(artifactOwnerChatId(previewed) ?? "") ?? null}
+          onOpenChat={(child) => { setPreviewId(null); openChild(child); }}
+          onClose={() => setPreviewId(null)}
+        />
+      ) : null}
+
       {home.live && sessionId ? (
         <section className="ade-cto-section" aria-label="Upcoming">
           <h3 className="ade-cto-section-title">Upcoming</h3>
@@ -251,6 +422,80 @@ function BotActivityTab({
       ) : home.kind === "none" ? (
         <CtoEmptyLine icon={<Coffee size={14} />} hint="Choose where it lives in its settings">No home yet</CtoEmptyLine>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * Activity while a DAEX Cloud home rests: what its computer saved to the
+ * account after its last turn (the story, open work, routines), read from the
+ * account so nothing wakes. With no copy yet, one calm sentence. Never a wait
+ * on a wake.
+ */
+function BotRestingActivity({ bot }: { bot: BotSummary }) {
+  const copyRead = useAdeCloudAccountRead({ call: "botCopy" as const, botId: bot.id });
+  const copy = copyRead.state.data?.available ? copyRead.state.data.copy : null;
+  const openWork = useMemo(() => noteLines(copy?.openWork), [copy?.openWork]);
+  const working = bot.status?.working === true;
+  const nowSection = (
+    <section className="ade-cto-section" aria-label="Now">
+      <h3 className="ade-cto-section-title">Now</h3>
+      {working ? (
+        <div className="ade-cto-now-line">
+          <BotAvatar look={bot.look} size={16} />
+          <span>{botActivityLine(bot.status) ?? "Working"}</span>
+        </div>
+      ) : <CtoEmptyLine icon={<Coffee size={14} />}>Nothing running</CtoEmptyLine>}
+    </section>
+  );
+  if (!copy) {
+    return (
+      <>
+        {nowSection}
+        <p className="ade-cto-more" data-testid="bot-resting-activity-empty">
+          {copyRead.state.status === "loading"
+            ? "Loading…"
+            : `Its ${BRAND.CLOUD_NAME} computer saves what it did after each turn. Nothing saved yet.`}
+        </p>
+      </>
+    );
+  }
+  return (
+    <>
+      {nowSection}
+      {copy.story?.summary ? (
+        <section className="ade-cto-section" aria-label="Lately" data-testid="bot-resting-activity-story">
+          <h3 className="ade-cto-section-title">Lately</h3>
+          <p className="ade-bot-story">{copy.story.summary}</p>
+        </section>
+      ) : null}
+      {openWork.length > 0 ? (
+        <section className="ade-cto-section" aria-label="Open work">
+          <h3 className="ade-cto-section-title">Open work <span className="ade-cto-section-count">{openWork.length}</span></h3>
+          <ul className="ade-cto-notes">
+            {openWork.slice(0, 8).map((line, index) => <li key={`${index}:${line}`} title={line}>{line}</li>)}
+          </ul>
+        </section>
+      ) : null}
+      {copy.routines.length > 0 ? (
+        <section className="ade-cto-section" aria-label="Routines">
+          <h3 className="ade-cto-section-title">Routines</h3>
+          <ul className="ade-cto-list">
+            {copy.routines.map((routine) => (
+              <li key={`${routine.title}:${routine.cron}`}>
+                <div className="ade-cto-row" title={routine.title}>
+                  <span className="ade-cto-row-icon"><ClockCountdown size={13} /></span>
+                  <span className="ade-cto-row-body">
+                    <span className="ade-cto-row-title">{routine.title}</span>
+                    <span className="ade-cto-row-detail">{routine.paused ? "Paused" : cronSentence(routine.cron)}</span>
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {copy.savedAt ? <p className="ade-cto-more">Saved {relativeWhen(copy.savedAt)}</p> : null}
     </>
   );
 }

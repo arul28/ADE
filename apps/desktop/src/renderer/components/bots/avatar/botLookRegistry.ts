@@ -65,5 +65,5 @@ export function botRecordOf(bot: BotSummary, change: Partial<Pick<BotRecord, "na
 }
 
 export function botLookKey(look: BotLook | null | undefined): string {
-  return look ? `${look.animal}:${look.color}` : "";
+  return look ? `${look.animal}:${look.color}:${look.skin ?? "natural"}` : "";
 }

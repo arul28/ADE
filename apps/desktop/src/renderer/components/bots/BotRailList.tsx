@@ -3,7 +3,7 @@ import { BellSlash, SpinnerGap } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { botBadges } from "../../../shared/botRegistry";
 import type { BotId, BotSummary } from "../../../shared/types/bots";
-import { isBotSendQueued, useBotsById, useBotsLoad } from "../../state/botsStore";
+import { botActivityLine, isBotSendQueued, useBotsById, useBotsLoad } from "../../state/botsStore";
 import { cn } from "../ui/cn";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { useBotHomeResolver } from "./botHome";
@@ -24,7 +24,7 @@ export function botRowLine(bot: BotSummary, home: { label: string; offline: bool
   if (bot.status?.needsYou) return { text: "Needs you", tone: "warn" };
   if (home.offline) return { text: "Machine offline", tone: "muted" };
   if (queued) return { text: "On its way", tone: "live" };
-  if (bot.status?.working) return { text: "Working", tone: "live" };
+  if (bot.status?.working) return { text: botActivityLine(bot.status) ?? "Working", tone: "live" };
   return { text: home.label, tone: "plain" };
 }
 

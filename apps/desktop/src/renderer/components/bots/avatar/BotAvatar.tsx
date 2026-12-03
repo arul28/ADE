@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { botColorById, type BotAvatarState, type BotLook } from "../../../../shared/types/bots";
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import type { BotAvatarState, BotLook } from "../../../../shared/types/bots";
 import { cn } from "../../ui/cn";
 import {
   BOT_AVATAR_STILL_MAX_SIZE,
@@ -16,11 +16,13 @@ import {
   type BotClip,
   type BotSheet,
 } from "./botSprites";
+import { botSkinHue, loadSkinnedUrl, peekSkinnedUrl } from "./botSkinArt";
 import "./botAvatar.css";
 
 /**
- * A scout's face: one of twelve pre-rendered animals on a soft disc of its
- * colour (`BotLook`).
+ * A scout's face: one of twelve pre-rendered animals, drawn straight on the
+ * surface with no disc or ring (`BotLook`; its colour is shown nowhere). The
+ * dark animals get a faint light rim on dark surfaces so their outline holds.
  *
  * - 24 px and under: the 48 px still, a plain image. No effect, observer,
  *   timer or animation; a list of dozens of scouts costs what a list of icons
@@ -39,6 +41,10 @@ import "./botAvatar.css";
  *   window); `claimBotPlayback` enforces it, newest wins.
  * - Off screen, in a hidden window, under reduced motion (the system's or
  *   DAEX's own) and `offline`: the still only.
+ * - A skin other than `natural` is the same art turned round the colour
+ *   wheel (`botSkinArt.ts`): each picture is recoloured once per window and
+ *   kept, the still before it shows (no flash of the natural colours), a
+ *   sheet only when it is about to play. `natural` draws the shipped files.
  */
 
 export type BotAvatarProps = {
@@ -68,8 +74,6 @@ export type BotAvatarProps = {
   hoverPlays?: boolean;
   /** Avatars in one group move one at a time. Default: the whole window. */
   playbackGroup?: string;
-  /** The soft colour disc behind the animal. Default on. */
-  disc?: boolean;
   className?: string;
   /** Accessible label. Without it the avatar is decoration (aria-hidden). */
   title?: string;
@@ -77,12 +81,11 @@ export type BotAvatarProps = {
 
 const DEFAULT_GROUP = "window";
 
-function rootStyle(look: BotLook, size: number): React.CSSProperties {
-  return {
-    width: size,
-    height: size,
-    ["--bot-av-color" as string]: `var(${botColorById(look.color).cssVar})`,
-  };
+/** The animals dark enough to lose their outline on a dark surface (`botAvatar.css` gives them a faint rim). */
+const DARK_ANIMALS: ReadonlySet<BotLook["animal"]> = new Set(["bear"]);
+
+function rootStyle(size: number): React.CSSProperties {
+  return { width: size, height: size };
 }
 
 function a11y(title: string | undefined) {
@@ -91,12 +94,61 @@ function a11y(title: string | undefined) {
     : { "aria-hidden": true as const };
 }
 
+/**
+ * The still's address in the scout's skin: the shipped file for `natural`;
+ * otherwise the recoloured copy, or null until it is made (the image stays
+ * hidden meanwhile), or the shipped file if recolouring failed.
+ */
+function useSkinnedStillUrl(url: string, hue: number): string | null {
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [, madeOne] = useReducer((count: number) => count + 1, 0);
+  const key = `${hue}|${url}`;
+  const ready = peekSkinnedUrl(url, hue, "still");
+  useEffect(() => {
+    if (ready) return undefined;
+    let cancelled = false;
+    loadSkinnedUrl(url, hue, "still").then(
+      () => { if (!cancelled) madeOne(); },
+      () => { if (!cancelled) setFailedKey(key); },
+    );
+    return () => { cancelled = true; };
+  }, [ready, url, hue, key]);
+  return ready ?? (failedKey === key ? url : null);
+}
+
+function SkinnedStill({ url, hue, size }: { url: string; hue: number; size: number }) {
+  const src = useSkinnedStillUrl(url, hue);
+  return (
+    <img
+      className="bot-av-still"
+      src={src ?? undefined}
+      width={size}
+      height={size}
+      alt=""
+      draggable={false}
+      decoding="async"
+      style={src ? undefined : { visibility: "hidden" }}
+    />
+  );
+}
+
+/** The still image: a plain `<img>` for `natural`, the recoloured copy for any other skin. */
+function StillImage({ look, size }: { look: BotLook; size: number }) {
+  const url = botStillUrl(look.animal, size);
+  const hue = botSkinHue(look.skin);
+  if (hue === 0) return <img className="bot-av-still" src={url} width={size} height={size} alt="" draggable={false} decoding="async" />;
+  return <SkinnedStill url={url} hue={hue} size={size} />;
+}
+
 export function BotAvatar(props: BotAvatarProps) {
   return props.size <= BOT_AVATAR_STILL_MAX_SIZE ? <BotAvatarStill {...props} /> : <BotAvatarLive {...props} />;
 }
 
-/** 24 px and under: a picture. The only hook runs a delete's `onExited` at once (nothing fades this small). */
-function BotAvatarStill({ look, size, exiting, onExited, offline, disc = true, className, title }: BotAvatarProps) {
+/**
+ * 24 px and under: a picture. The only hook runs a delete's `onExited` at once
+ * (nothing fades this small); a skin adds one recolour per window, not per avatar.
+ */
+function BotAvatarStill({ look, size, exiting, onExited, offline, className, title }: BotAvatarProps) {
   useEffect(() => {
     if (exiting) onExited?.();
   }, [exiting, onExited]);
@@ -105,11 +157,11 @@ function BotAvatarStill({ look, size, exiting, onExited, offline, disc = true, c
       className={cn("bot-av", className)}
       data-tier="still"
       data-offline={offline ? "true" : undefined}
-      style={rootStyle(look, size)}
+      data-dark-animal={DARK_ANIMALS.has(look.animal) ? "true" : undefined}
+      style={rootStyle(size)}
       {...a11y(title)}
     >
-      {disc ? <span className="bot-av-disc" /> : null}
-      <img className="bot-av-still" src={botStillUrl(look.animal, size)} width={size} height={size} alt="" draggable={false} decoding="async" />
+      <StillImage look={look} size={size} />
     </span>
   );
 }
@@ -141,13 +193,13 @@ function BotAvatarLive({
   offline,
   hoverPlays,
   playbackGroup = DEFAULT_GROUP,
-  disc = true,
   className,
   title,
 }: BotAvatarProps) {
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const sheetRef = useRef<HTMLImageElement | null>(null);
   const tier = botSheetTierFor(size, typeof window === "undefined" ? 1 : window.devicePixelRatio);
+  const skinHue = botSkinHue(look.skin);
 
   /* ── What is asked for ── */
 
@@ -267,10 +319,14 @@ function BotAvatarLive({
     if (activeId == null || !activeClip) return undefined;
     let cancelled = false;
     loadBotSheet(look.animal, activeClip, tier)
-      .then((sheet) => {
+      .then(async (sheet) => {
         if (cancelled) return;
         if (!sheet) throw new Error("missing sheet");
-        setActive((current) => (current && current.id === activeId ? { ...current, sheet } : current));
+        // A skin plays its own recoloured sheet, made the first time it plays
+        // in this window; a failed recolour plays nothing (never the wrong colours).
+        const url = skinHue === 0 ? sheet.url : await loadSkinnedUrl(sheet.url, skinHue, "sheet");
+        if (cancelled) return;
+        setActive((current) => (current && current.id === activeId ? { ...current, sheet: { ...sheet, url } } : current));
       })
       .catch(() => {
         if (cancelled) return;
@@ -281,7 +337,7 @@ function BotAvatarLive({
     return () => {
       cancelled = true;
     };
-  }, [activeId, activeClip, look.animal, tier]);
+  }, [activeId, activeClip, look.animal, skinHue, tier]);
 
   // Decode before it shows: the keyframes go on only once the image is ready.
   const sheetUrl = active?.sheet?.url ?? null;
@@ -367,13 +423,13 @@ function BotAvatarLive({
       // compositor, while the step clock would seek it from a main-thread
       // timer at every frame (36 style recalcs/s measured), so it stays CSS.
       data-loop-clock="off"
-      style={rootStyle(look, size)}
+      data-dark-animal={DARK_ANIMALS.has(look.animal) ? "true" : undefined}
+      style={rootStyle(size)}
       onPointerEnter={onPointerEnter}
       {...a11y(title)}
     >
       <span className="bot-av-body" onAnimationEnd={onBodyAnimationEnd}>
-        {disc ? <span className="bot-av-disc" /> : null}
-        <img className="bot-av-still" src={botStillUrl(look.animal, size)} width={size} height={size} alt="" draggable={false} decoding="async" />
+        <StillImage look={look} size={size} />
         {sheet ? (
           <span className="bot-av-window">
             <img

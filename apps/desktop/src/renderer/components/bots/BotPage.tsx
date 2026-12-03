@@ -3,27 +3,29 @@ import { useNavigate } from "react-router-dom";
 import { GearSix, SidebarSimple } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { getAppDefaultModelDescriptor } from "../../../shared/modelRegistry";
-import { botColorById, type BotAvatarState, type BotId, type BotSummary } from "../../../shared/types/bots";
+import type { BotAvatarState, BotId, BotSummary } from "../../../shared/types/bots";
 import type { AgentChatSessionSummary, ChatSurfacePresentation } from "../../../shared/types";
-import { markBotRead, refreshBots, useBot, useBotSendQueued, useBotsLoad } from "../../state/botsStore";
+import { botActivityLine, markBotRead, refreshBots, useBot, useBotSendQueued, useBotsLoad } from "../../state/botsStore";
 import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ChatPaneScope } from "../chat/agentChatApi";
 import { Dialog } from "../ui/dialog";
 import { CtoStateCard } from "../cto/CtoPage";
 import { CtoGreeting } from "../cto/CtoGreeting";
-import { CtoLookProvider } from "../cto/ctoLook";
+import { BOT_PAGE_ACCENT, CtoLookProvider } from "../cto/ctoLook";
 import { CtoHomeBridgeProvider } from "../cto/ctoHomeBridge";
 import { useCtoLiveState } from "../cto/useCtoLiveState";
 import { CTO_PANEL_DOCK_MIN_WIDTH } from "../cto/ctoSessionViewState";
 import { DEFAULT_CTO_AVATAR_LOOK } from "../../../shared/types/cto";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { createBotAgentChatApi, createBotCtoBridge } from "./botAgentChatApi";
+import { useBotHomeProjectPin } from "./useBotHomeProjectPin";
 import { useBotHome, type BotHomeView } from "./botHome";
 import { BotSidePanel, type BotPanelTab } from "./BotSidePanel";
 import { BotSettings } from "./BotSettings";
 import { botPath } from "./BotsPage";
 import { noteBotPageOpen } from "../../hooks/useBotAttention";
 import { registerBotCaptureTarget } from "./botCaptureTarget";
+import { rememberAdeCloudChatAddress } from "../../state/adeCloudChatQueue";
 import "../cto/ctoPage.css";
 
 /**
@@ -196,6 +198,9 @@ function BotPageBody({
   /* ── The chat's API and the home's bridge, bound to the home ── */
 
   const brainModelKey = bot.brain?.modelId ?? null;
+  // A project's CTO scout: its project runtime on the home pushes its chat's events.
+  const projectPin = useBotHomeProjectPin(bot, home);
+  const projectPinKey = projectPin?.key ?? null;
   const agentChat = useMemo(
     () => createBotAgentChatApi(botId, {
       target: home.target,
@@ -203,10 +208,11 @@ function BotPageBody({
       machineKey: home.machineKey,
       sessionId: statusSessionId,
       restingSummary: home.resting ? restingSummary(bot) : null,
+      projectPin,
     }),
-    // Keyed on the home's key (its target and liveness), not the view object.
+    // Keyed on the home's key (its target and liveness) and the pin's key, not the objects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [botId, home.key, statusSessionId, brainModelKey],
+    [botId, home.key, statusSessionId, brainModelKey, projectPinKey],
   );
   const bridge = useMemo(
     () => (home.live && home.target ? createBotCtoBridge(botId, home.target, agentChat, home.key) : null),
@@ -218,7 +224,12 @@ function BotPageBody({
     agentChat,
     modelCatalogScopeKey: `bot:${botId}`,
     machineName: home.label,
-  }), [agentChat, botId, home.label]);
+    resting: home.resting,
+  }), [agentChat, botId, home.label, home.resting]);
+  // A resting cloud home's chat: its pane shows what the account's queue holds for it.
+  useEffect(() => {
+    if (home.resting && home.machineKey && statusSessionId) rememberAdeCloudChatAddress(statusSessionId, home.machineKey);
+  }, [home.machineKey, home.resting, statusSessionId]);
 
   /* ── The never-ending chat ── */
 
@@ -293,7 +304,7 @@ function BotPageBody({
       : needsYou
         ? "Needs you"
         : working
-          ? (live.step ?? "Working")
+          ? (live.step ?? botActivityLine(bot.status) ?? "Working")
           : queued
             ? "On its way"
             : null;
@@ -325,7 +336,7 @@ function BotPageBody({
   const docked = pageWidth === 0 || pageWidth >= CTO_PANEL_DOCK_MIN_WIDTH;
   const panelAvailable = !settings && home.kind !== "none";
   const panelShown = panelAvailable && panelOpen;
-  const accent = botColorById(bot.look.color).legacyHex;
+  const accent = BOT_PAGE_ACCENT;
 
   const presentation = useMemo<ChatSurfacePresentation>(() => ({
     mode: "standard",

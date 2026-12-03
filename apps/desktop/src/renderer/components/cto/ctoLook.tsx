@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 import { DEFAULT_CTO_AVATAR_LOOK, type CtoAvatarLook } from "../../../shared/types/cto";
 import type { BotLook } from "../../../shared/types/bots";
-import { BOT_COLORS, isBotAnimal, isBotColorId } from "../../../shared/types/bots";
+import { isBotAnimal, isBotColorId, isBotSkinId } from "../../../shared/types/bots";
 import { normalizeCtoAvatarLook } from "../../../shared/ctoAvatarLook";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
@@ -99,13 +99,19 @@ function writeAll(next: Record<string, Remembered>): void {
 
 function validBotLook(value: unknown): BotLook | null {
   const look = value as Partial<BotLook> | null | undefined;
-  return look && isBotAnimal(look.animal) && isBotColorId(look.color) ? { animal: look.animal, color: look.color } : null;
+  if (!look || !isBotAnimal(look.animal) || !isBotColorId(look.color)) return null;
+  return { animal: look.animal, color: look.color, ...(isBotSkinId(look.skin) ? { skin: look.skin } : {}) };
+}
+
+function sameBotLook(a: BotLook | null | undefined, b: BotLook | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.animal === b.animal && a.color === b.color && (a.skin ?? "natural") === (b.skin ?? "natural");
 }
 
 function sameLook(a: Remembered | undefined, b: CtoAvatarLook, bot: BotLook | null): boolean {
   return Boolean(a)
     && a!.shape === b.shape && a!.color === b.color && a!.eyes === b.eyes && a!.energy === b.energy
-    && (a!.bot?.animal ?? null) === (bot?.animal ?? null) && (a!.bot?.color ?? null) === (bot?.color ?? null);
+    && sameBotLook(a!.bot, bot);
 }
 
 registerAccountOwnedCache("ctoRememberedBotLooks", () => {
@@ -132,7 +138,7 @@ export function rememberCtoLook(scopeKey: string | null | undefined, look: CtoAv
     const held = memoryBotLooks.get(scopeKey);
     if (bot) memoryBotLooks.set(scopeKey, bot);
     else memoryBotLooks.delete(scopeKey);
-    if ((held?.animal ?? null) !== (bot?.animal ?? null) || (held?.color ?? null) !== (bot?.color ?? null)) {
+    if (!sameBotLook(held, bot)) {
       for (const listener of listeners) listener();
     }
   }
@@ -159,7 +165,7 @@ function rememberedFor(scopeKey: string | null | undefined): CtoDrawnLook {
 const botLookObjects = new Map<string, BotLook>();
 function botLookCache(scopeKey: string, look: BotLook): BotLook {
   const held = botLookObjects.get(scopeKey);
-  if (held && held.animal === look.animal && held.color === look.color) return held;
+  if (held && sameBotLook(held, look)) return held;
   botLookObjects.set(scopeKey, look);
   return look;
 }
@@ -169,8 +175,13 @@ export function useRememberedCtoLook(scopeKey: string | null | undefined): CtoDr
   return useSyncExternalStore(subscribe, () => rememberedFor(scopeKey));
 }
 
-/** The CTO page's accent for a look: an animal look's colour as its old swatch hex. */
+/**
+ * The CTO page's accent for a look. An animal look's colour is shown nowhere
+ * (owner, 2026-12-03): it takes the CTO page's neutral default.
+ */
 export function ctoLookAccent(look: CtoDrawnLook): string {
-  if (!isBotLook(look)) return look.color;
-  return BOT_COLORS.find((color) => color.id === look.color)?.legacyHex ?? BOT_COLORS[0].legacyHex;
+  return isBotLook(look) ? BOT_PAGE_ACCENT : look.color;
 }
+
+/** The accent (ambient glow, active marks) of every scout's page: the CTO page's neutral default. */
+export const BOT_PAGE_ACCENT = DEFAULT_CTO_AVATAR_LOOK.color;

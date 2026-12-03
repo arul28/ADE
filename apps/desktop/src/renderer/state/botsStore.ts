@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { botBadges } from "../../shared/botRegistry";
-import type { BotId, BotRegistryWrite, BotStatus, BotSummary } from "../../shared/types/bots";
+import { BOT_ACTIVITY_MAX_CHARS, type BotId, type BotRegistryWrite, type BotStatus, type BotSummary } from "../../shared/types/bots";
 import { registerAccountOwnedCache } from "./accountOwnedCaches";
 import { accountReadStamp, isAccountReadCurrent } from "./accountScopedStorage";
 
@@ -63,6 +63,19 @@ function emit(next: Snapshot): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * What a working scout is doing, in one plain line (`BotStatus.activity`,
+ * written by its home brain), or null when it says nothing (older data, or
+ * it stopped working).
+ */
+export function botActivityLine(status: BotStatus | null | undefined): string | null {
+  // Older builds write no `activity`; read it as null.
+  const activity: unknown = status?.activity;
+  if (typeof activity !== "string") return null;
+  const line = activity.replace(/\s+/g, " ").trim();
+  return line ? line.slice(0, BOT_ACTIVITY_MAX_CHARS) : null;
+}
+
 function sameStatus(a: BotStatus | null, b: BotStatus | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -73,6 +86,7 @@ function sameStatus(a: BotStatus | null, b: BotStatus | null): boolean {
     && a.needsYou === b.needsYou
     && a.needsYouSince === b.needsYouSince
     && a.working === b.working
+    && botActivityLine(a) === botActivityLine(b)
     && a.updatedAt === b.updatedAt;
 }
 

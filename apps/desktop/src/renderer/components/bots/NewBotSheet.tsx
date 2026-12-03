@@ -1,11 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Cloud, Desktop, Laptop } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { defaultBotLookFor, newBotId, normalizeBotName } from "../../../shared/botRegistry";
 import {
   BOT_NAME_MAX_CHARS,
   BOTS_MAX_PER_ACCOUNT,
-  type BotHome,
   type BotId,
   type BotLook,
   type BotProjectNote,
@@ -13,17 +11,11 @@ import {
   type BotSummary,
 } from "../../../shared/types/bots";
 import type { RecentProjectSummary } from "../../../shared/types";
-import { isWebClientMode } from "../../lib/webClientMode";
-import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { botsSnapshot, noteBotMade, refreshBots, useBotIds } from "../../state/botsStore";
-import { connectionOnline } from "../../state/laneMachineRouting";
-import { useRemoteConnectionSnapshot } from "../../state/projectMachines";
-import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { Dialog } from "../ui/dialog";
 import { cn } from "../ui/cn";
-import { BotAvatar } from "./avatar/BotAvatar";
-import { BotLookRows } from "./avatar/BotLookPicker";
-import { useLocalDeviceId } from "./botHome";
+import { BotLookEditor } from "./avatar/BotLookPicker";
+import { useBotWhereOptions } from "./botWhereOptions";
 
 /**
  * Making a scout: a name, a look (from the name until the person picks one),
@@ -35,14 +27,6 @@ import { useLocalDeviceId } from "./botHome";
  * computers is made there by its first call; one on DAEX Cloud gets its
  * computer with its first message.
  */
-
-type WhereOption = {
-  id: string;
-  label: string;
-  detail: string | null;
-  icon: React.ReactNode;
-  home: () => BotHome;
-};
 
 type ProjectOption = { key: string; note: NonNullable<BotProjectNote> };
 
@@ -66,14 +50,10 @@ function projectOptions(projects: readonly RecentProjectSummary[], localDeviceId
 }
 
 export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: (id: BotId) => void }) {
-  const web = isWebClientMode();
-  const localDeviceId = useLocalDeviceId();
-  const { snapshot } = useRemoteConnectionSnapshot(true);
-  const cloudIndex = useAdeCloudLaneComputers();
+  const { options: whereOptions, localDeviceId, web } = useBotWhereOptions();
   const count = useBotIds().length;
   const [name, setName] = useState("");
   const [pickedLook, setPickedLook] = useState<BotLook | null>(null);
-  const [lookOpen, setLookOpen] = useState(false);
   const [whereId, setWhereId] = useState<string | null>(null);
   const [projects, setProjects] = useState<RecentProjectSummary[]>([]);
   const [projectKey, setProjectKey] = useState<string>("");
@@ -88,46 +68,9 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
     return () => { cancelled = true; };
   }, []);
 
-  // The look follows the name until the person picks one; twins differ by colour.
+  // The look follows the name until the person picks one (its colour is still written, shown nowhere).
   const takenLooks = useMemo(() => [...botsSnapshot().byId.values()].map((bot) => bot.look), []);
   const look = pickedLook ?? defaultBotLookFor(name.trim().toLowerCase() || "scout", takenLooks);
-
-  const whereOptions = useMemo<WhereOption[]>(() => {
-    const now = () => new Date().toISOString();
-    const options: WhereOption[] = [];
-    if (!web && localDeviceId) {
-      const local = peekLocalSyncStatus()?.localDevice;
-      options.push({
-        id: "this",
-        label: "This computer",
-        detail: local?.name ?? null,
-        icon: <Laptop size={15} />,
-        home: () => ({ kind: "machine", deviceId: localDeviceId, name: local?.name || "This computer", hostname: local?.lastHost ?? null, chosenAt: now() }),
-      });
-    }
-    // The person's other computers that are connected now (a cloud lane's computer is not one of them).
-    for (const connection of snapshot?.connections ?? []) {
-      const deviceId = connection.target.pairedMachine?.hostIdentity?.trim();
-      if (!deviceId || deviceId === localDeviceId || !connectionOnline(connection)) continue;
-      if (isAdeCloudComputer({ hostname: connection.target.hostname, machineKey: connection.target.pairedMachine?.machineKey ?? null, targetId: connection.target.id }, cloudIndex)) continue;
-      if (options.some((option) => option.id === `machine:${deviceId}`)) continue;
-      options.push({
-        id: `machine:${deviceId}`,
-        label: connection.target.name,
-        detail: null,
-        icon: <Desktop size={15} />,
-        home: () => ({ kind: "machine", deviceId, name: connection.target.name, hostname: connection.target.hostname, chosenAt: now() }),
-      });
-    }
-    options.push({
-      id: "cloud",
-      label: BRAND.CLOUD_NAME,
-      detail: "Works while your computers are off",
-      icon: <Cloud size={15} />,
-      home: () => ({ kind: "cloud", instanceId: null, deviceId: null, machineKey: null, chosenAt: now() }),
-    });
-    return options;
-  }, [cloudIndex, localDeviceId, snapshot?.connections, web]);
 
   // On the desktop a new scout lives on this computer unless picked otherwise; on the web, DAEX Cloud.
   const defaultWhere = whereOptions.find((option) => option.id === (web ? "cloud" : "this"))?.id ?? whereOptions[0]?.id ?? null;
@@ -181,36 +124,17 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
       ]}
     >
       <div className="flex flex-col gap-5">
-        <div className="flex items-center gap-4">
-          <button
-            type="button"
-            className="ade-bot-sheet-look"
-            onClick={() => setLookOpen((open) => !open)}
-            aria-expanded={lookOpen}
-            aria-label="Change its look"
-            title="Change its look"
-          >
-            <BotAvatar look={look} size={64} hoverPlays title={`${cleanName ?? BRAND.BOT_NOUN}'s look`} />
-          </button>
-          <label className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Name</span>
-            <input
-              autoFocus
-              className="kit-input"
-              value={name}
-              maxLength={BOT_NAME_MAX_CHARS}
-              placeholder="Release watcher"
-              aria-label="Name"
-              onChange={(event) => setName(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") void make(); }}
-            />
-          </label>
-        </div>
-        {lookOpen ? (
-          <div className="ade-modern-rows" data-testid="new-bot-look">
-            <BotLookRows look={look} onChange={setPickedLook} />
-          </div>
-        ) : null}
+        <BotLookEditor
+          look={look}
+          onChange={setPickedLook}
+          name={name}
+          onNameChange={setName}
+          onNameSubmit={() => void make()}
+          namePlaceholder="Name it"
+          nameMaxLength={BOT_NAME_MAX_CHARS}
+          autoFocusName
+          heroSize={96}
+        />
 
         <fieldset className="flex flex-col gap-1.5">
           <legend className="mb-1.5 text-[11.5px] font-medium text-[var(--kit-text-2)]">Where it lives</legend>

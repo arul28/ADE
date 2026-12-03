@@ -1,13 +1,28 @@
-import React, { useState } from "react";
-import { BOT_ANIMALS, BOT_COLORS, type BotAnimal, type BotAvatarState, type BotLook } from "../../../../shared/types/bots";
-import { ModernRow } from "../../settings/primitives";
+import React, { useEffect, useRef, useState } from "react";
+import { BOT_ANIMALS, BOT_SKINS, type BotAnimal, type BotLook, type BotSkinId } from "../../../../shared/types/bots";
+import { DEFAULT_CTO_AVATAR_LOOK } from "../../../../shared/types/cto";
 import { BotAvatar } from "./BotAvatar";
+import "./botLookPicker.css";
 
 /**
- * Picking a scout's look: a live preview that plays each state on request,
- * the twelve animals (pointing at one plays its signature move) and the
- * closed list of colours. Used by the CTO's Settings › Look once the CTO has
- * an animal look, and by the Scouts settings.
+ * Picking a scout's look, the same design as the iPhone's Look screen (owner,
+ * 2026-12-03): the animal first, then its colour.
+ *
+ * - Hero: the animal large, in its skin, on the scout page's soft glow (no
+ *   disc, no ring). It plays its signature move once when the animal or the
+ *   skin changes (never under reduced motion). Under it, the name as an
+ *   inline-editable title and the animal's name, muted.
+ * - Animal: the twelve animals as drawn, no boxes and no labels (the name is
+ *   the tooltip and the accessible name). The picked one sits a little larger
+ *   on a soft accent glow that springs to it.
+ * - Colour: one row of six round swatches, each the picked animal's head in
+ *   that skin, the picked one ringed in the accent. No names: "Natural", then
+ *   "Skin 2" to "Skin 6".
+ *
+ * Each grid is one Tab stop; the arrow keys move and pick inside it. A
+ * scout's `color` is kept in its record but shown and picked nowhere.
+ * Used by a scout's Settings › Look (and the CTO's, once it has an animal)
+ * and by the new-scout sheet.
  */
 
 const ANIMAL_LABELS: Record<BotAnimal, string> = {
@@ -29,112 +44,200 @@ export function botAnimalLabel(animal: BotAnimal): string {
   return ANIMAL_LABELS[animal];
 }
 
-const PREVIEW_STATES: ReadonlyArray<{ state: BotAvatarState | "offline"; label: string }> = [
-  { state: "still", label: "Rest" },
-  { state: "idle", label: "Idle" },
-  { state: "signature", label: "Signature" },
-  { state: "thinking", label: "Thinking" },
-  { state: "done", label: "Done" },
-  { state: "failed", label: "Failed" },
-  { state: "offline", label: "Offline" },
-];
+/** Skins have no names (owner, 2026-12-03): "Natural", then "Skin 2" to "Skin 6". */
+function skinLabel(index: number): string {
+  return index === 0 ? "Natural" : `Skin ${index + 1}`;
+}
 
-const TILE_GRID: React.CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fill, minmax(78px, 1fr))",
-  gap: 8,
-  marginTop: 10,
+/** The one accent: the scout page's own (the CTO page's neutral default). */
+const LOOK_ACCENT = DEFAULT_CTO_AVATAR_LOOK.color;
+const ANIMAL_COLUMNS = 6;
+
+export type BotLookEditorProps = {
+  look: BotLook;
+  onChange: (next: BotLook) => void;
+  name: string;
+  onNameChange: (next: string) => void;
+  /** Enter in the name (the new-scout sheet makes the scout). */
+  onNameSubmit?: () => void;
+  namePlaceholder?: string;
+  nameMaxLength: number;
+  nameInputId?: string;
+  autoFocusName?: boolean;
+  /** The hero's size: smaller in the new-scout sheet. */
+  heroSize?: number;
 };
 
-/**
- * The large preview. `canBeOffline` is false for a scout on DAEX Cloud,
- * which has no offline look, so the button is not offered.
- */
-export function BotLookPreview({ look, name, canBeOffline }: { look: BotLook; name: string; canBeOffline: boolean }) {
-  const [preview, setPreview] = useState<{ state: BotAvatarState | "offline"; key: number }>({ state: "still", key: 0 });
-  const color = BOT_COLORS.find((entry) => entry.id === look.color) ?? BOT_COLORS[0];
-  const states = canBeOffline ? PREVIEW_STATES : PREVIEW_STATES.filter((entry) => entry.state !== "offline");
+export function BotLookEditor({
+  look,
+  onChange,
+  name,
+  onNameChange,
+  onNameSubmit,
+  namePlaceholder,
+  nameMaxLength,
+  nameInputId,
+  autoFocusName,
+  heroSize = 120,
+}: BotLookEditorProps) {
+  const skin: BotSkinId = look.skin ?? "natural";
+  const lookKey = `${look.animal}:${skin}`;
+  // The signature plays on a change, never on the first draw.
+  const firstKeyRef = useRef(lookKey);
+  const [playKey, setPlayKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (lookKey !== firstKeyRef.current || playKey) setPlayKey(lookKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the look only
+  }, [lookKey]);
+
+  const animalIndex = Math.max(0, BOT_ANIMALS.indexOf(look.animal));
+  const skinIndex = Math.max(0, BOT_SKINS.findIndex((entry) => entry.id === skin));
+
   return (
-    <div
-      className="flex flex-col items-center gap-4 rounded-[var(--radius-lg)] border border-[var(--kit-panel-edge)] px-4 pb-4 pt-8"
-      style={{
-        background: `radial-gradient(ellipse 60% 70% at 50% 62%, color-mix(in srgb, var(${color.cssVar}) 13%, transparent), transparent 70%), var(--kit-panel-bg)`,
-      }}
-    >
-      <BotAvatar
-        look={look}
-        size={132}
-        state={preview.state === "offline" ? "still" : preview.state}
-        playKey={preview.key}
-        offline={preview.state === "offline"}
-        hoverPlays
-        title={`${name}, ${botAnimalLabel(look.animal)}`}
-      />
-      <div className="max-w-full truncate text-[15px] font-semibold text-fg">{name}</div>
-      <div className="kit-seg max-w-full overflow-x-auto" data-case="sentence" role="group" aria-label="Play a state">
-        {states.map((entry) => (
-          <button
-            key={entry.state}
-            type="button"
-            aria-pressed={preview.state === entry.state}
-            onClick={() => setPreview((current) => ({ state: entry.state, key: current.key + 1 }))}
-          >
-            {entry.label}
-          </button>
-        ))}
+    <div className="ade-look" style={{ "--look-accent": LOOK_ACCENT } as React.CSSProperties}>
+      <div className="ade-look-hero">
+        <span className="ade-look-halo" aria-hidden style={{ width: heroSize * 1.7, height: heroSize * 1.4 }} />
+        <BotAvatar
+          look={{ ...look, skin }}
+          size={heroSize}
+          state={playKey ? "signature" : "still"}
+          playKey={playKey ?? undefined}
+          hoverPlays
+          playbackGroup="bot-look"
+          title={`${name.trim() || namePlaceholder || ""}, ${botAnimalLabel(look.animal)}`.replace(/^, /, "")}
+        />
+        <input
+          id={nameInputId}
+          className="ade-look-name"
+          value={name}
+          maxLength={nameMaxLength}
+          placeholder={namePlaceholder}
+          aria-label="Name"
+          spellCheck={false}
+          autoComplete="off"
+          autoFocus={autoFocusName}
+          onChange={(event) => onNameChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && onNameSubmit) onNameSubmit();
+          }}
+        />
+        <div className="ade-look-kind">{botAnimalLabel(look.animal)}</div>
       </div>
+
+      <section className="ade-look-section" aria-labelledby="ade-look-animal-title">
+        <h3 id="ade-look-animal-title" className="ade-look-title">Animal</h3>
+        <RovingGrid
+          label="Animal"
+          className="ade-look-animals"
+          count={BOT_ANIMALS.length}
+          columns={ANIMAL_COLUMNS}
+          selected={animalIndex}
+          onSelect={(index) => onChange({ ...look, animal: BOT_ANIMALS[index]! })}
+          style={{ "--col": animalIndex % ANIMAL_COLUMNS, "--row": Math.floor(animalIndex / ANIMAL_COLUMNS) } as React.CSSProperties}
+          before={<span className="ade-look-animal-glow" aria-hidden />}
+          renderItem={(index, selected) => {
+            const animal = BOT_ANIMALS[index]!;
+            return {
+              label: botAnimalLabel(animal),
+              className: "ade-look-animal",
+              content: (
+                <span className="ade-look-animal-art" data-selected={selected ? "true" : undefined}>
+                  <BotAvatar look={{ ...look, animal, skin: "natural" }} size={40} hoverPlays />
+                </span>
+              ),
+            };
+          }}
+        />
+      </section>
+
+      <section className="ade-look-section" aria-labelledby="ade-look-colour-title">
+        <h3 id="ade-look-colour-title" className="ade-look-title">Colour</h3>
+        <RovingGrid
+          label="Colour"
+          className="ade-look-skins"
+          count={BOT_SKINS.length}
+          columns={BOT_SKINS.length}
+          selected={skinIndex}
+          onSelect={(index) => onChange({ ...look, skin: BOT_SKINS[index]!.id })}
+          renderItem={(index) => ({
+            label: skinLabel(index),
+            className: "ade-look-skin",
+            content: <BotAvatar look={{ ...look, skin: BOT_SKINS[index]!.id }} size={30} />,
+          })}
+        />
+      </section>
     </div>
   );
 }
 
-/** The Animal and Colour rows. Every tile is a still; pointing at one plays its signature move once. */
-export function BotLookRows({ look, onChange }: { look: BotLook; onChange: (next: BotLook) => void }) {
+/**
+ * A radio group that is one Tab stop: the picked item takes focus, the arrow
+ * keys move (up and down by a row), Home and End go to the ends, and moving
+ * picks, as radio buttons do.
+ */
+function RovingGrid({
+  label,
+  className,
+  count,
+  columns,
+  selected,
+  onSelect,
+  renderItem,
+  before,
+  style,
+}: {
+  label: string;
+  className: string;
+  count: number;
+  columns: number;
+  selected: number;
+  onSelect: (index: number) => void;
+  renderItem: (index: number, selected: boolean) => { label: string; className: string; content: React.ReactNode };
+  before?: React.ReactNode;
+  style?: React.CSSProperties;
+}) {
+  const itemsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
+    let next: number | null = null;
+    if (event.key in moves) {
+      const target = selected + moves[event.key]!;
+      // Left and right wrap; up and down stop at the edge.
+      next = Math.abs(moves[event.key]!) === 1 ? (target + count) % count : target >= 0 && target < count ? target : selected;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = count - 1;
+    }
+    if (next == null) return;
+    event.preventDefault();
+    if (next !== selected) onSelect(next);
+    itemsRef.current[next]?.focus();
+  };
   return (
-    <>
-      <ModernRow title="Animal">
-        <div style={TILE_GRID} role="group" aria-label="Animal">
-          {BOT_ANIMALS.map((animal) => {
-            const active = look.animal === animal;
-            return (
-              <button
-                key={animal}
-                type="button"
-                className="ade-ap-choice"
-                data-active={active ? "true" : undefined}
-                aria-pressed={active}
-                onClick={() => onChange({ ...look, animal })}
-              >
-                <span className="flex items-center justify-center pb-1 pt-3">
-                  <BotAvatar look={{ ...look, animal }} size={44} hoverPlays />
-                </span>
-                <span className="pb-2.5 text-center text-[11.5px] font-medium text-[var(--kit-text-2)]">{botAnimalLabel(animal)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </ModernRow>
-      <ModernRow title="Colour">
-        <div className="mt-2.5 flex flex-wrap items-center gap-2.5" role="group" aria-label="Colour">
-          {BOT_COLORS.map((color) => {
-            const selected = color.id === look.color;
-            return (
-              <button
-                key={color.id}
-                type="button"
-                title={color.label}
-                aria-label={color.label}
-                aria-pressed={selected}
-                onClick={() => onChange({ ...look, color: color.id })}
-                className="h-[26px] w-[26px] rounded-full transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg/60 motion-reduce:transition-none motion-reduce:hover:scale-100"
-                style={{
-                  background: `var(${color.cssVar})`,
-                  boxShadow: selected ? `0 0 0 2px var(--color-bg), 0 0 0 4px var(${color.cssVar})` : undefined,
-                }}
-              />
-            );
-          })}
-        </div>
-      </ModernRow>
-    </>
+    <div role="radiogroup" aria-label={label} className={className} style={style} onKeyDown={onKeyDown}>
+      {before}
+      {Array.from({ length: count }, (_, index) => {
+        const isSelected = index === selected;
+        const item = renderItem(index, isSelected);
+        return (
+          <button
+            key={index}
+            ref={(element) => { itemsRef.current[index] = element; }}
+            type="button"
+            role="radio"
+            aria-checked={isSelected}
+            aria-label={item.label}
+            title={item.label}
+            tabIndex={isSelected ? 0 : -1}
+            className={item.className}
+            data-selected={isSelected ? "true" : undefined}
+            onClick={() => onSelect(index)}
+          >
+            {item.content}
+          </button>
+        );
+      })}
+    </div>
   );
 }

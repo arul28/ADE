@@ -28,9 +28,8 @@ import { CtoSettingsPage, type CtoIdentityPatch, type CtoSettingsSection } from 
 import { resolveModelSelection, useCtoModelOptions } from "./useCtoModelOptions";
 import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/CtoAvatar";
 import { resolveCtoAvatarLook } from "./avatar/ctoAvatarLook";
-import { CtoLookProvider, rememberCtoLook, type CtoDrawnLook } from "./ctoLook";
+import { CtoLookProvider, ctoLookAccent, rememberCtoLook, type CtoDrawnLook } from "./ctoLook";
 import { renameBot, useCtoBot } from "../bots/avatar/botLookRegistry";
-import { botColorById } from "../../../shared/types/bots";
 import { CtoHeaderPill } from "./CtoHeaderPill";
 import { CtoSidePanel, type CtoPanelTab } from "./CtoSidePanel";
 import { CtoWelcome } from "./CtoWelcome";
@@ -218,7 +217,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the look's values
     [botLook?.animal, botLook?.color, look],
   );
-  const accent = botLook ? botColorById(botLook.color).legacyHex : look.color;
+  const accent = ctoLookAccent(drawnLook);
   const homeOnCloud = ctoHome.cloudInstanceId != null || ctoBot?.home?.kind === "cloud";
 
   // The sidebar's CTO entry wears the same look, from the first frame next launch.
@@ -963,7 +962,6 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               active={active}
               bot={ctoBot}
               name={ctoBot?.name ?? null}
-              cloudHome={homeOnCloud}
               pin={ctoPin}
               identity={ctoIdentity}
               sessionId={ctoSessionId}

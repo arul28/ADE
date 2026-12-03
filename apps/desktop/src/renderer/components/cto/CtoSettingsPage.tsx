@@ -69,7 +69,7 @@ import type {
   AgentChatFallbackChainState,
   AgentChatFallbackChainView,
 } from "../../../shared/chatFallbackChain";
-import { getModelById } from "../../../shared/modelRegistry";
+import { getModelById, type ProviderFamily } from "../../../shared/modelRegistry";
 import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
 import { fallbackChainMarkModel } from "../chat/fallbackChain/fallbackChainPresentation";
 import { confirmDialog } from "../ui/dialog/confirm";
@@ -104,7 +104,7 @@ import { CtoContextWindowRow, CtoFusionProfileRow } from "./CtoCopilotRows";
 import { BRAND } from "../../../shared/brand";
 import type { BotLook, BotSummary } from "../../../shared/types/bots";
 import { botLookToLegacyAvatar } from "../../../shared/botRegistry";
-import { BotLookPreview, BotLookRows } from "../bots/avatar/BotLookPicker";
+import { BotLookEditor } from "../bots/avatar/BotLookPicker";
 import { writeBotLook } from "../bots/avatar/botLookRegistry";
 import { ctoLookAccent, type CtoDrawnLook } from "./ctoLook";
 import { useCtoHomeBridge } from "./ctoHomeBridge";
@@ -131,11 +131,9 @@ export type CtoSettingsPageProps = {
   active?: boolean;
   /**
    * The CTO carried over to a scout (from the account's scout registry). With
-   * it, Look picks an animal and a colour; without it, the old shape kit.
+   * it, Look picks an animal and its colour (skin); without it, the old shape kit.
    */
   bot?: BotSummary | null;
-  /** The scout lives on DAEX Cloud: it has no offline look to preview. */
-  cloudHome?: boolean;
   pin: OpenProjectBinding | null;
   identity: CtoIdentity | null;
   sessionId: string | null;
@@ -147,6 +145,12 @@ export type CtoSettingsPageProps = {
   /** The thread's Copilot Auto (Fusion) profile; null when unset or not on Copilot. */
   currentAutoTier?: AgentChatCopilotAutoTier | null;
   availableModelIds: string[];
+  /**
+   * The machine the models run on, when it is not the one `pin` names (a
+   * scout's home): its sign-ins and the catalog bucket its models were parsed
+   * into. Its picker lists only those models and offers no sign-in here.
+   */
+  modelPickerScope?: { providerAuthStatus: Partial<Record<ProviderFamily, "ok">>; catalogScopeKey: string } | null;
   loadingModels: boolean;
   switchingModel: boolean;
   onModelChange: (modelId: string, reasoningEffort: string | null) => void | Promise<void>;
@@ -343,13 +347,11 @@ function useQueuedBotLookSave(bot: BotSummary | null | undefined, queueIdentity:
 function LookPane({
   identity,
   bot,
-  cloudHome,
   nameOverride,
   onIdentityChange,
 }: {
   identity: CtoIdentity | null;
   bot?: BotSummary | null;
-  cloudHome?: boolean;
   /** A scout's registry name: shown and followed instead of the identity's. */
   nameOverride?: string | null;
   onIdentityChange: CtoSettingsPageProps["onIdentityChange"];
@@ -358,7 +360,7 @@ function LookPane({
   const { queue, state: saveState, isPending } = useQueuedIdentitySave(onIdentityChange);
   const botSave = useQueuedBotLookSave(bot, queue, identity?.avatar);
   const [botLook, setBotLook] = useState<BotLook | null>(bot?.look ?? null);
-  const botLookKey = bot ? `${bot.look.animal}:${bot.look.color}` : "";
+  const botLookKey = bot ? `${bot.look.animal}:${bot.look.color}:${bot.look.skin ?? "natural"}` : "";
   useEffect(() => {
     setBotLook(bot?.look ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the look's values
@@ -406,8 +408,24 @@ function LookPane({
         actions={<SavedFlash state={botLook && botSave.state.kind !== "idle" ? botSave.state : saveState} />}
       >
         {botLook ? (
-          <BotLookPreview look={botLook} name={displayName} canBeOffline={!cloudHome} />
+          <BotLookEditor
+            look={botLook}
+            onChange={(next) => {
+              setBotLook(next);
+              botSave.save(next);
+            }}
+            name={name}
+            onNameChange={(next) => {
+              setName(next);
+              const trimmed = next.trim();
+              if (trimmed) queue({ name: trimmed });
+            }}
+            namePlaceholder={nameOverride != null ? BRAND.BOT_NOUN : "CTO"}
+            nameMaxLength={40}
+            nameInputId="cto-name"
+          />
         ) : (
+        <>
         <div
           className="flex flex-col items-center gap-4 rounded-[var(--radius-lg)] border border-[var(--kit-panel-edge)] px-4 pb-4 pt-8"
           style={{
@@ -436,7 +454,6 @@ function LookPane({
             ))}
           </div>
         </div>
-        )}
 
         <ModernRows>
           <ModernRow
@@ -458,16 +475,6 @@ function LookPane({
               />
             }
           />
-          {botLook ? (
-            <BotLookRows
-              look={botLook}
-              onChange={(next) => {
-                setBotLook(next);
-                botSave.save(next);
-              }}
-            />
-          ) : (
-          <>
           <ModernRow title="Shape">
             <div style={TILE_GRID} role="group" aria-label="Shape">
               {CTO_AVATAR_SHAPES.map((shape) => (
@@ -541,9 +548,9 @@ function LookPane({
               />
             }
           />
-          </>
-          )}
         </ModernRows>
+        </>
+        )}
       </ModernSection>
 
       <ModernSection
@@ -600,6 +607,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     currentContextTier = null,
     currentAutoTier = null,
     availableModelIds,
+    modelPickerScope = null,
     loadingModels,
     switchingModel,
     onModelChange,
@@ -752,7 +760,14 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
                   onFastModeChange={fastModeAllowed && onFastModeChange ? (next) => void onFastModeChange(next) : undefined}
                   fastModeAllowed={fastModeAllowed}
                   onChange={(modelId) => void changeMainModel(modelId, mainReasoningEffort)}
-                  onOpenSignIn={onOpenProviderSettings}
+                  {...(modelPickerScope
+                    ? {
+                        providerAuthStatus: modelPickerScope.providerAuthStatus,
+                        providerRuntimeMissing: {},
+                        catalogScopeKey: modelPickerScope.catalogScopeKey,
+                        constrainToAvailableModelIds: true,
+                      }
+                    : { onOpenSignIn: onOpenProviderSettings })}
                 />
                 {mainModelId ? (
                   <ReasoningEffortPicker
@@ -1030,7 +1045,7 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
     if (override !== undefined) return <ModernPage>{override}</ModernPage>;
     switch (section) {
       case "look":
-        return <LookPane identity={identity} bot={props.bot} cloudHome={props.cloudHome} nameOverride={props.name} onIdentityChange={onIdentityChange} />;
+        return <LookPane identity={identity} bot={props.bot} nameOverride={props.name} onIdentityChange={onIdentityChange} />;
       case "brain":
         return <BrainPane {...props} name={name} />;
       case "memory":

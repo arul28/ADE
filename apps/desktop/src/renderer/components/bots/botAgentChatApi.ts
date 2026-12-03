@@ -1,5 +1,6 @@
 import type {
   AgentChatEventEnvelope,
+  OpenProjectBinding,
   AgentChatEventHistoryPage,
   AgentChatEventHistorySnapshot,
   AgentChatListScheduledWorkArgs,
@@ -15,9 +16,10 @@ import { isBotQueuedSend, type BotId, type BotMachineTarget, type BotsCallMethod
 import type { MachineBoundAgentChatApi } from "../chat/agentChatApi";
 import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../chat/chatAttachmentStaging";
 import { boundChatRefusal, boundChatRefusals, type PartialAgentChatApi } from "../chat/boundAgentChatApi";
-import { createChatEventDrain } from "../personalChats/personalAgentChatApi";
+import { personalEnvelopeFromPayload } from "../personalChats/personalAgentChatApi";
 import { savedChatHistoryPage, savedChatSnapshot } from "../../state/cloudSavedChats";
-import { noteBotSendQueued } from "../../state/botsStore";
+import { botsSnapshot, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
+import { noteAdeCloudQueuedSend } from "../../state/adeCloudChatQueue";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
 
@@ -29,9 +31,13 @@ import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
  * - Every call names the scout's home (`target`), never the project tab's
  *   machine; the pin a pane passes is ignored. The home brain lands every
  *   `chat.*` call on the scout's own chat, whatever session id it carries.
- * - Live events come from the home's event buffer (`chat.streamEvents`)
- *   through the same drain the project-less Chats page uses, only while a
- *   pane listens and the window is visible.
+ * - Live events: a project's CTO scout's chat lives in that project's
+ *   runtime on its home, so they come from that runtime's own pushed chat
+ *   stream (`agentChat.onEvent` with the home's project pin). A scout in its
+ *   home's scouts space has no pushed chat stream to this window yet, so its
+ *   home's event buffer (`chat.streamEvents`) is read, backed off: at most
+ *   every 2 s, only while it works or worked in the last 30 s, woken by its
+ *   `status` event, a send from here, or the window showing again.
  * - A DAEX Cloud home that rests is read from the account (its saved chat)
  *   and never called: reading never wakes it. A send goes through the
  *   account's queue (the desktop router answers `BotQueuedSend`) and shows as
@@ -51,7 +57,118 @@ export type BotChatHome = {
   sessionId: string | null;
   /** While resting: the chat as the page names it (its model is the scout's brain), so the pane can send. */
   restingSummary?: AgentChatSessionSummary | null;
+  /**
+   * The home's binding for the scout's project when its chat runs in that
+   * project's runtime there (a project's CTO scout): live events come from
+   * that runtime's pushed chat stream instead of a read of the home.
+   */
+  projectPin?: OpenProjectBinding | null;
 };
+
+/** No read of a scout's event buffer comes sooner than this after the last. */
+const BOT_EVENT_READ_GAP_MS = 2_000;
+/** Reads go on this long after the last sign of a turn (an event, a send, `working`). */
+const BOT_EVENT_ACTIVE_WINDOW_MS = 30_000;
+
+/**
+ * The fallback reader of a scout's event buffer (`chat.streamEvents`) for a
+ * scout with no pushed chat stream: one reader for every subscriber, reading
+ * only while a pane listens, the window shows, and a turn runs or ran in the
+ * last 30 s (the scout's `status` says it works, or an event or a send was
+ * seen), never sooner than 2 s after the last read. Idle, it reads nothing
+ * until the scout's `status` says it started working or a send goes from here.
+ */
+function createBotEventDrain(
+  botId: BotId,
+  streamEvents: (cursor: number) => Promise<PersonalChatStreamEventsResult>,
+): { subscribe: (listener: (event: AgentChatEventEnvelope) => void) => () => void; noteActive: () => void } {
+  const listeners = new Set<(event: AgentChatEventEnvelope) => void>();
+  let cursor = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let reading = false;
+  let lastReadAt = 0;
+  let lastActiveAt = 0;
+  let working = false;
+  let stopStatus: (() => void) | null = null;
+  const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+  const statusWorking = () => botsSnapshot().byId.get(botId)?.status?.working === true;
+  const active = () => working || Date.now() - lastActiveAt < BOT_EVENT_ACTIVE_WINDOW_MS;
+  const schedule = () => {
+    if (timer != null || reading || !listeners.size || hidden() || !active()) return;
+    const wait = Math.max(0, lastReadAt + BOT_EVENT_READ_GAP_MS - Date.now());
+    timer = setTimeout(() => void read(), wait);
+  };
+  const read = async () => {
+    timer = null;
+    if (reading || !listeners.size || hidden()) return;
+    // A timer may fire a hair early: never read sooner than the gap.
+    const early = lastReadAt + BOT_EVENT_READ_GAP_MS - Date.now();
+    if (lastReadAt && early > 0) {
+      timer = setTimeout(() => void read(), early);
+      return;
+    }
+    reading = true;
+    lastReadAt = Date.now();
+    try {
+      const result = await streamEvents(cursor);
+      cursor = result.nextCursor ?? cursor;
+      const events = result.events ?? [];
+      if (events.length) lastActiveAt = Date.now();
+      for (const entry of events) {
+        const envelope = personalEnvelopeFromPayload((entry.payload ?? {}) as Record<string, unknown>);
+        if (!envelope) continue;
+        for (const listener of [...listeners]) {
+          try { listener(envelope); } catch { /* a listener's failure is its own */ }
+        }
+      }
+    } catch {
+      // Transient: the next read retries while the turn is active. The pane's own recovery re-reads history.
+    } finally {
+      reading = false;
+      schedule();
+    }
+  };
+  const onVisibility = () => {
+    // Showing again: catch up once from where it stopped, then go on only if active.
+    if (!hidden() && listeners.size && timer == null && !reading) {
+      timer = setTimeout(() => void read(), Math.max(0, lastReadAt + BOT_EVENT_READ_GAP_MS - Date.now()));
+    }
+  };
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        working = statusWorking();
+        // The scout's status rides the scouts stream (no poll): "started working" wakes the reader.
+        stopStatus = subscribeBots(() => {
+          const next = statusWorking();
+          if (next === working) return;
+          working = next;
+          lastActiveAt = Date.now();
+          schedule();
+        });
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+        // One catch-up read on open; more only while a turn is active.
+        if (timer == null && !reading) void read();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        stopStatus?.();
+        stopStatus = null;
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+        if (timer != null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+    },
+    noteActive() {
+      lastActiveAt = Date.now();
+      schedule();
+    },
+  };
+}
 
 function where(): string {
   return `in a ${BRAND.BOT_NOUN}'s chat`;
@@ -70,19 +187,90 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     return await savedChats.read({ machineKey: home.machineKey, chatId: home.sessionId, ...(args.before != null ? { before: args.before } : {}) });
   };
 
-  const drain = createChatEventDrain((cursor) =>
+  const drain = createBotEventDrain(botId, (cursor) =>
     call<PersonalChatStreamEventsResult>("streamEvents", { cursor, limit: 200 }));
+  // A project's CTO scout: one subscription to its project runtime's pushed
+  // chat stream on the home, shared by every listener on the page.
+  const pushListeners = new Set<(event: AgentChatEventEnvelope) => void>();
+  let stopPush: (() => void) | null = null;
+  const subscribePushed = (pin: OpenProjectBinding, listener: (event: AgentChatEventEnvelope) => void) => {
+    pushListeners.add(listener);
+    if (!stopPush) {
+      stopPush = window.ade.agentChat.onEvent((envelope: AgentChatEventEnvelope) => {
+        for (const each of [...pushListeners]) {
+          try { each(envelope); } catch { /* a listener's failure is its own */ }
+        }
+      }, pin);
+    }
+    return () => {
+      pushListeners.delete(listener);
+      if (pushListeners.size || !stopPush) return;
+      stopPush();
+      stopPush = null;
+    };
+  };
+  // A call that starts or moves a turn: the fallback reader reads while it runs.
+  const acting = <A, R>(fn: (args: A) => Promise<R>) => async (args: A): Promise<R> => {
+    try {
+      return await fn(args);
+    } finally {
+      drain.noteActive();
+    }
+  };
+
+  // Sends the account's queue took, by chat: the pane asks once per send
+  // (`consumeQueuedByAccount`) so it starts no turn and keeps the composer free.
+  const queuedByAccount = new Set<string>();
+  // While resting, the first message of a scout whose computer is not made
+  // yet shows as a waiting bubble from here (no queue row names it).
+  const restingListeners = new Set<(event: AgentChatEventEnvelope) => void>();
+
+  const hasFiles = (args: Record<string, unknown>): boolean =>
+    (Array.isArray(args.attachments) && args.attachments.length > 0)
+    || (Array.isArray(args.contextAttachments) && args.contextAttachments.length > 0);
 
   const send = async (args: Record<string, unknown>): Promise<void> => {
-    if (!home.target && home.resting) {
-      // No computer yet: this computer's brain keeps the message and starts one.
-      const text = typeof args.text === "string" ? args.text : "";
+    const paneSessionId = typeof args.sessionId === "string" ? args.sessionId : "";
+    const text = typeof args.text === "string" ? args.text : "";
+    if (home.resting && (!home.target || !home.sessionId || !home.machineKey)) {
+      // No computer (or no chat) yet: this computer's brain keeps the message
+      // and starts one. Only words go: files wait until it is up.
+      if (hasFiles(args)) throw new Error(`Send the words first; files can go once its ${BRAND.CLOUD_NAME} computer is up.`);
       await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
       noteBotSendQueued(botId);
+      queuedByAccount.add(paneSessionId);
+      const envelope: AgentChatEventEnvelope = {
+        sessionId: paneSessionId,
+        timestamp: new Date().toISOString(),
+        event: {
+          type: "user_message",
+          text: typeof args.displayText === "string" && args.displayText ? args.displayText : text,
+          deliveryState: "queued",
+          ...(typeof args.clientSendId === "string" ? { clientSendId: args.clientSendId } : {}),
+        },
+      } as AgentChatEventEnvelope;
+      for (const listener of restingListeners) listener(envelope);
+      return;
+    }
+    if (home.resting && home.machineKey && home.sessionId && !hasFiles(args)) {
+      // Plain words for a resting home: the account's queue keeps them and
+      // wakes the computer, which sends them. Only the chat and the text go
+      // (anything more needs the computer itself, which a send then wakes).
+      const result = await call<unknown>("send", { sessionId: home.sessionId, text });
+      if (isBotQueuedSend(result)) {
+        noteBotSendQueued(botId);
+        noteAdeCloudQueuedSend(
+          { machineKey: home.machineKey, chatId: home.sessionId },
+          { state: "sent", messageId: result.messageId, wake: result.wake },
+          { text, provider: home.restingSummary?.provider ?? null, modelId: home.restingSummary?.modelId ?? null },
+        );
+        queuedByAccount.add(paneSessionId);
+      }
       return;
     }
     const result = await call<unknown>("send", args);
     if (isBotQueuedSend(result)) noteBotSendQueued(botId);
+    else drain.noteActive();
   };
 
   const api = {
@@ -93,22 +281,22 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     getSummary: async (_args: { sessionId: string }) => (home.resting ? home.restingSummary ?? null : call<AgentChatSessionSummary | null>("getSummary")),
     create: boundChatRefusal(`Starting another chat`, where()),
     send,
-    steer: (args: Record<string, unknown>) => call("steer", args),
+    steer: acting((args: Record<string, unknown>) => call("steer", args)),
     cancelSteer: (args: unknown) => call<void>("cancelSteer", args),
     editSteer: (args: unknown) => call<void>("editSteer", args),
     moveSteer: (args: unknown) => call<void>("moveSteer", args),
-    dispatchSteer: (args: unknown) => call("dispatchSteer", args),
+    dispatchSteer: acting((args: unknown) => call("dispatchSteer", args)),
     cancelDispatchedSteer: (args: unknown) => call("cancelDispatchedSteer", args),
-    interrupt: (args: unknown) => call("interrupt", args),
-    stopTask: (args: unknown) => call("stopTask", args),
+    interrupt: acting((args: unknown) => call("interrupt", args)),
+    stopTask: acting((args: unknown) => call("stopTask", args)),
     restoreCancelledQueue: (args: unknown) => call("restoreCancelledQueue", args),
-    recoverTurn: (args: unknown) => call("recoverTurn", args),
+    recoverTurn: acting((args: unknown) => call("recoverTurn", args)),
     resolveUnprocessedMessage: (args: unknown) => call("resolveUnprocessedMessage", args),
     dismissPendingInput: (args: unknown) => call("dismissPendingInput", args),
     respondToInput: (args: AgentChatRespondToInputArgs) => args.planAction === "new_chat"
       ? boundChatRefusal("Implementing a plan in a new chat", where())()
-      : call<void>("respondToInput", args),
-    approve: (args: unknown) => call<void>("approve", args),
+      : acting((input: AgentChatRespondToInputArgs) => call<void>("respondToInput", input))(args),
+    approve: acting((args: unknown) => call<void>("approve", args)),
     updateSession: (args: unknown) => call("updateSession", args),
     archive: boundChatRefusal("Archiving", where()),
     unarchive: boundChatRefusal("Unarchiving", where()),
@@ -116,7 +304,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     listScheduledWork: (args?: AgentChatListScheduledWorkArgs) =>
       call<AgentChatScheduledWorkItem[]>("listScheduledWork", { includeTerminal: args?.includeTerminal === true }),
     setScheduledWorkItemPaused: (args: unknown) => call("setScheduledWorkItemPaused", args),
-    runScheduledWorkNow: (args: unknown) => call("runScheduledWorkNow", args),
+    runScheduledWorkNow: acting((args: unknown) => call("runScheduledWorkNow", args)),
     cancelScheduledWork: (args: unknown) => call("cancelScheduledWork", args),
     setScheduledWorkPaused: (args: unknown) => call("setScheduledWorkPaused", args),
     // Model reads go to a live home only: a call to a resting cloud home wakes it.
@@ -164,9 +352,20 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       call<{ path: string }>("saveTempAttachment", { base64: args.data, filename: args.filename }),
     getImageDataUrl: (path: string) => call<{ dataUrl: string }>("getImageDataUrl", { path }),
     // A resting cloud home is never read live: its stream would wake it.
-    onEvent: (listener: (event: AgentChatEventEnvelope) => void) => (home.resting || !home.target ? () => undefined : drain.subscribe(listener)),
+    onEvent: (listener: (event: AgentChatEventEnvelope) => void) => {
+      if (home.resting || !home.target) {
+        restingListeners.add(listener);
+        return () => { restingListeners.delete(listener); };
+      }
+      // A project's CTO scout: its project runtime on the home pushes its chat's events.
+      if (home.projectPin) return subscribePushed(home.projectPin, listener);
+      return drain.subscribe(listener);
+    },
   } satisfies PartialAgentChatApi;
-  return api as PartialAgentChatApi as unknown as MachineBoundAgentChatApi;
+  const bound: Pick<MachineBoundAgentChatApi, "consumeQueuedByAccount"> = {
+    consumeQueuedByAccount: (sessionId: string) => queuedByAccount.delete(sessionId),
+  };
+  return Object.assign(api, bound) as PartialAgentChatApi as unknown as MachineBoundAgentChatApi;
 }
 
 /** The chats a scout started (its Activity), from its home. Never called while a cloud home rests. */
@@ -178,8 +377,8 @@ export async function listBotChildren(botId: BotId, target: BotMachineTarget): P
 /**
  * The CTO components' home bridge for a scout (`cto/ctoHomeBridge.tsx`):
  * memory, skills, routines and live state, all through `bots.call` to the
- * scout's home. Its chat events ride the pane's own drain (`agentChat`), so a
- * scout page polls its home once, however many parts of the page listen.
+ * scout's home. Its chat events ride the pane's own event source
+ * (`agentChat.onEvent`), so a scout page has one, however many parts listen.
  * Built only while the home is live: a resting cloud home is read from the
  * account instead, and an own computer that is off is not called.
  */

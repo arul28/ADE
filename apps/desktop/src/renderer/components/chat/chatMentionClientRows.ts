@@ -88,7 +88,8 @@ function botMentionRows(excludeSessionId: string | null): ChatMentionSuggestion[
       title: mentionFirstLine(bot.name) ?? bot.id,
       subtitle: [bot.project?.name ?? null, home, state].filter(Boolean).join(" · "),
       lastActivityAt: mentionEpoch(bot.status?.lastReplyAt ?? null) ?? mentionEpoch(bot.createdAt),
-      bot: { look: { animal: bot.look.animal, color: bot.look.color }, homeKind: bot.home?.kind ?? null },
+      // The whole look, so the menu draws the scout in its skin (`normalizeBotLook` reads it).
+      bot: { look: bot.look, homeKind: bot.home?.kind ?? null },
     });
   }
   return rows;

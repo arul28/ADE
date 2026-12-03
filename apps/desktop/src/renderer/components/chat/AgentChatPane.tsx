@@ -297,7 +297,7 @@ import { ChatSlowLinkChip } from "./ChatSlowLinkChip";
 import { useGoTo } from "../onboarding/spotlight/useGoTo";
 import { settingsCardSelector, showSpotlight } from "../onboarding/spotlight/spotlight";
 import { noteFastModeAllowedFromHost, useFastModeEnabled } from "../../lib/fastModePolicy";
-import { AgentChatApiProvider, useChatPaneScope, type AgentChatApi, type ChatPaneScope } from "./agentChatApi";
+import { AgentChatApiProvider, useChatPaneScope, type AgentChatApi, type ChatPaneScope, type MachineBoundAgentChatApi } from "./agentChatApi";
 import { subscribeWhenChatApiReady } from "./chatEventSubscription";
 import {
   markCloudWakeForSend,
@@ -343,6 +343,7 @@ const NO_NESTING: ReadonlyMap<string, string> = new Map();
 const NO_SPAWNED_CHAT_SESSIONS: readonly AgentChatSessionSummary[] = [];
 const NO_PENDING_STEERS: PendingSteerEntry[] = [];
 const NO_CHAT_EVENTS: AgentChatEventEnvelope[] = [];
+const NO_QUEUED_OPEN: Parameters<typeof useComposerSendStart>[0]["queuedOpen"] = [];
 
 export {
   advanceOlderHistoryCursor,
@@ -578,7 +579,7 @@ import { useDraftAttachmentAnnotation } from "./draftAttachmentAnnotation";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
-import { CloudQueuedBubbleContext, CloudQueuedMessages, draftWithPutBack } from "./CloudQueuedMessages";
+import { CloudQueuedBubbleContext, CloudQueuedBubbleNoteContext, CloudQueuedMessages, draftWithPutBack } from "./CloudQueuedMessages";
 import { cloudQueueWaitLine, useCloudQueuedBubbles } from "./useCloudQueuedBubbles";
 import { chatMentionMenu } from "./chatMentionClientRows";
 import { restingMentionSnapshot } from "./cloudMentionSnapshotCache";
@@ -4965,7 +4966,7 @@ export function AgentChatPane({
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
-  const agentChatApiRef = useRef<AgentChatApi & { consumeSavedAsDraft?: (sessionId: string) => boolean }>(
+  const agentChatApiRef = useRef<AgentChatApi & Pick<MachineBoundAgentChatApi, "consumeSavedAsDraft" | "consumeQueuedByAccount">>(
     chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat),
   );
   agentChatApiRef.current = chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat);
@@ -6539,7 +6540,12 @@ export function AgentChatPane({
   // "Thinking", no Stop, no steer.
   const chatMachineEntry = useMachineEntryForBinding(chatRuntimePin);
   const { computers: chatCloudLaneComputers } = useAdeCloudLaneComputers();
-  const chatComputerResting = chatMachineEntry != null && machineIsCloudResting(chatMachineEntry, chatCloudLaneComputers);
+  // A scout's resting DAEX Cloud home says so through its scope (it has no pin).
+  const scopeComputerResting = chatScope?.resting === true;
+  const scopeComputerRestingRef = useRef(scopeComputerResting);
+  scopeComputerRestingRef.current = scopeComputerResting;
+  const chatComputerResting = scopeComputerResting
+    || (chatMachineEntry != null && machineIsCloudResting(chatMachineEntry, chatCloudLaneComputers));
   const chatComputerRestingRef = useRef(chatComputerResting);
   chatComputerRestingRef.current = chatComputerResting;
   // The chat's ADE Cloud computer was deleted, so no turn runs there either.
@@ -7945,7 +7951,8 @@ export function AgentChatPane({
     computerGone: chatComputerGone,
     machineEntry: chatMachineEntry,
     cloudLaneComputers: chatCloudLaneComputers,
-    queuedOpen: cloudQueuedBubbles.open,
+    // A resting scope's queued messages wait calmly ("On its way"): the composer stays free.
+    queuedOpen: scopeComputerResting ? NO_QUEUED_OPEN : cloudQueuedBubbles.open,
   });
   const composerTurnStateRef = useRef({ real: turnActive, starting: sendStarting });
   composerTurnStateRef.current = { real: turnActive, starting: sendStarting };
@@ -12067,13 +12074,13 @@ export function AgentChatPane({
   // read above covers it.
   const chatConnectionMark = useRemoteConnectionMark(chatRuntimePin?.kind === "remote" ? chatRuntimePin.targetId : null);
   // While queued messages wait, the working line under the chat says for what.
-  const cloudQueueWait = useMemo(() => cloudQueueWaitLine(cloudQueuedBubbles.open, {
+  const cloudQueueWait = useMemo(() => (scopeComputerResting ? null : cloudQueueWaitLine(cloudQueuedBubbles.open, {
     laneChange: chatLaneChangeKind,
     wake: cloudQueue.wake?.state,
     waking: cloudQueue.waking,
     connected: Boolean(chatConnectionMark),
     agentLabel: providerDisplayLabel(selectedSession?.provider, "the agent"),
-  }), [chatConnectionMark, chatLaneChangeKind, cloudQueue.wake?.state, cloudQueue.waking, cloudQueuedBubbles.open, selectedSession?.provider]);
+  })), [chatConnectionMark, chatLaneChangeKind, cloudQueue.wake?.state, cloudQueue.waking, cloudQueuedBubbles.open, scopeComputerResting, selectedSession?.provider]);
   const lastChatConnectionMarkRef = useRef(chatConnectionMark);
   useEffect(() => {
     const previous = lastChatConnectionMarkRef.current;
@@ -19280,10 +19287,13 @@ export function AgentChatPane({
           // queued bubble takes this one's place, and goes with a Cancel. A
           // shared lane may keep the message as a draft for the owner instead:
           // no turn starts and no `user_message` event arrives.
-          const queuedByAccount = adeCloudQueueHoldsMessage(sendAttemptId);
+          const queuedByAccount = adeCloudQueueHoldsMessage(sendAttemptId)
+            || Boolean(agentChatApiRef.current.consumeQueuedByAccount?.(sessionId));
           const keptAsDraft = !queuedByAccount && Boolean(agentChatApiRef.current.consumeSavedAsDraft?.(sessionId));
           if (queuedByAccount || keptAsDraft) setOptimisticOutgoingMessageSynced(null);
-          if (keptAsDraft) {
+          // A resting scope's computer starts no turn here either: the queued
+          // bubble says "On its way" and the composer is free for the next one.
+          if (keptAsDraft || (queuedByAccount && scopeComputerRestingRef.current)) {
             clearChatSendStart(sessionId, sendAttemptId);
             undoListPatchForDraft();
           } else noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
@@ -25067,6 +25077,7 @@ export function AgentChatPane({
                       <ChatTerminalRevealContext.Provider value={subagentView ? false : chatTerminalVisible ? revealCodeBlockTerminal : null}>
                       <SponsoredOutletsContext.Provider value={sponsoredSlotHidden ? null : sponsoredOutlets}>
                       <CloudQueuedBubbleContext.Provider value={subagentView ? null : cloudQueue.cancel}>
+                      <CloudQueuedBubbleNoteContext.Provider value={scopeComputerResting && !subagentView ? "On its way" : null}>
                       <LiveChatMessageList
                         liveTranscript={subagentView ? null : liveTranscript}
                         key={renderedSessionId ?? "chat-draft"}
@@ -25190,6 +25201,7 @@ export function AgentChatPane({
                         onOpenTurnSources={subagentView ? undefined : openTurnSources}
                         onForkFromTurn={subagentView || !canShowHandoff || !handoffForkSupported ? undefined : openForkFromTurn}
                       />
+                      </CloudQueuedBubbleNoteContext.Provider>
                       </CloudQueuedBubbleContext.Provider>
                       </SponsoredOutletsContext.Provider>
                       </ChatTerminalRevealContext.Provider>

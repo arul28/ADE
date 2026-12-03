@@ -1,0 +1,90 @@
+import { useEffect, useMemo, useState } from "react";
+import type { BotSummary } from "../../../shared/types/bots";
+import type { BotComputerScreen } from "../../../shared/botScreen";
+import type { OpenProjectBinding, RecentProjectSummary } from "../../../shared/types";
+import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
+import { useRemoteConnectionSnapshot } from "../../state/projectMachines";
+import { resolveThisMachineBindingForOrigin } from "../../state/crossMachineLanes";
+import type { BotHomeView } from "./botHome";
+
+/**
+ * The home's pin for the scout's project, when its chat runs in that
+ * project's runtime there (a project's CTO with a checkout on its home).
+ * Other scouts run in their home's scouts space, which no pin addresses yet:
+ * null, and the viewer says so rather than use the tab's machine.
+ */
+export function useBotHomeProjectPin(bot: BotSummary, home: BotHomeView): OpenProjectBinding | null {
+  const origin = bot.kind === "cto" ? bot.project?.origin ?? null : null;
+  const { snapshot } = useRemoteConnectionSnapshot(Boolean(origin) && home.live && home.kind !== "this");
+  const [recent, setRecent] = useState<RecentProjectSummary[] | null>(null);
+  useEffect(() => {
+    if (!origin || home.kind !== "this") return undefined;
+    let cancelled = false;
+    void window.ade?.project?.listRecent?.()
+      .then((rows) => { if (!cancelled) setRecent(Array.isArray(rows) ? rows : []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [home.kind, origin]);
+  return useMemo(() => {
+    if (!origin || !home.live) return null;
+    if (home.kind === "this") return recent ? resolveThisMachineBindingForOrigin(recent, origin) : null;
+    const targetId = home.target?.machineId ?? null;
+    const connection = targetId ? snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null : null;
+    const identity = normalizeGitRemoteIdentity(origin);
+    const project = connection?.projects.find((entry) => entry.exists !== false && normalizeGitRemoteIdentity(entry.gitOriginUrl) === identity) ?? null;
+    if (!connection || !project) return null;
+    return {
+      kind: "remote",
+      key: remoteProjectBindingKey(connection.target.id, project.projectId),
+      targetId: connection.target.id,
+      runtimeName: connection.target.name,
+      transport: "paired",
+      hostname: connection.target.hostname,
+      projectId: project.projectId,
+      rootPath: project.rootPath,
+      displayName: project.displayName,
+      gitOriginUrl: project.gitOriginUrl,
+    };
+  }, [home.kind, home.live, home.target?.machineId, origin, recent, snapshot?.connections]);
+}
+
+/**
+ * The pin a scout's screen is watched through: the home's machine, the
+ * runtime that holds the screen (`screen.projectId`). A CTO's lane screen is
+ * its project's, so the project pin above when it names that runtime. A
+ * scout's own screen is in its home's scouts space: a remote home is
+ * addressed by its machine and that id; this computer's scouts space has no
+ * local address the renderer can build (a local pin is a folder), so null.
+ * Never the tab's machine.
+ */
+export function useBotScreenPin(
+  home: BotHomeView,
+  screen: BotComputerScreen | null,
+  homeProjectPin: OpenProjectBinding | null,
+): OpenProjectBinding | null {
+  const ownScreen = screen?.ownerKind === "bot";
+  const { snapshot } = useRemoteConnectionSnapshot(ownScreen && home.live && home.kind !== "this");
+  return useMemo(() => {
+    if (!screen || !home.live) return null;
+    if (screen.ownerKind === "lane") {
+      if (!homeProjectPin) return null;
+      return homeProjectPin.kind === "local" || homeProjectPin.projectId === screen.projectId ? homeProjectPin : null;
+    }
+    if (home.kind === "this") return null;
+    const targetId = home.target?.machineId ?? null;
+    const connection = targetId ? snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null : null;
+    if (!connection) return null;
+    return {
+      kind: "remote",
+      key: remoteProjectBindingKey(connection.target.id, screen.projectId),
+      targetId: connection.target.id,
+      runtimeName: connection.target.name,
+      transport: "paired",
+      hostname: connection.target.hostname,
+      projectId: screen.projectId,
+      rootPath: "",
+      displayName: home.label,
+    };
+  }, [home.kind, home.label, home.live, home.target?.machineId, homeProjectPin, screen, snapshot?.connections]);
+}

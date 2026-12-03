@@ -179,9 +179,9 @@ function resetStore() {
     standaloneSettingsOpen: false,
     openNewTab: vi.fn(),
     cancelNewTab: vi.fn(),
-    personalChatsTabOpen: false,
-    setPersonalChatsTabOpen: vi.fn(),
-    closePersonalChatsTab: vi.fn(),
+    botsTabOpen: false,
+    setBotsTabOpen: vi.fn(),
+    closeBotsTab: vi.fn(),
     projectTransition: null,
     projectTransitionError: null,
     openRemoteProjectTabs: [],
@@ -240,7 +240,7 @@ function renderChatsTopBar({
     project: null,
     projectHydrated: true,
     showWelcome: true,
-    personalChatsTabOpen: true,
+    botsTabOpen: true,
     ...storeOverrides,
   } as any);
   const onNavigate = vi.fn();
@@ -617,20 +617,20 @@ describe("TopBar", () => {
     });
   });
 
-  it("shows a closable Chats pseudo-tab when chats are open without a project", () => {
+  it("shows a closable Scouts tab when it is open without a project", () => {
     const { onNavigate } = renderChatsTopBar({
       personalChatsRouteActive: true,
     });
 
-    expect(screen.getByText("Chats")).toBeTruthy();
-    const closeButton = screen.getByTitle("Close chats");
-    expect(useAppStore.getState().closePersonalChatsTab).not.toHaveBeenCalled();
+    expect(screen.getByText("Scouts")).toBeTruthy();
+    const closeButton = screen.getByTitle("Close scouts");
+    expect(useAppStore.getState().closeBotsTab).not.toHaveBeenCalled();
     fireEvent.click(closeButton);
-    expect(useAppStore.getState().closePersonalChatsTab).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().closeBotsTab).toHaveBeenCalledOnce();
     expect(onNavigate).toHaveBeenCalledWith("/work", { replace: true });
   });
 
-  it("opens and activates New Tab from projectless Chats without closing Chats", () => {
+  it("opens and activates New Tab from the projectless Scouts tab without closing it", () => {
     const { onNavigate, rerender } = renderChatsTopBar({
       personalChatsRouteActive: true,
     });
@@ -644,33 +644,33 @@ describe("TopBar", () => {
     rerender(<TopBar personalChatsRouteActive={false} onNavigate={onNavigate} />);
 
     expect(screen.getByText("New Tab").parentElement?.getAttribute("data-state")).toBe("active");
-    expect(screen.getByText("Chats").parentElement?.getAttribute("data-state")).toBeNull();
+    expect(screen.getByText("Scouts").parentElement?.getAttribute("data-state")).toBeNull();
   });
 
-  it("navigates to an inactive Chats tab", () => {
+  it("navigates to an inactive Scouts tab", () => {
     const { onNavigate } = renderChatsTopBar({
       personalChatsRouteActive: false,
       storeOverrides: { isNewTabOpen: true },
     });
 
-    fireEvent.click(screen.getByText("Chats").parentElement!);
+    fireEvent.click(screen.getByText("Scouts").parentElement!);
 
     expect(onNavigate).toHaveBeenCalledOnce();
-    expect(onNavigate).toHaveBeenCalledWith("/chats");
+    expect(onNavigate).toHaveBeenCalledWith("/bots");
   });
 
   it.each([
-    // [Chats open, Browser open, Music open, where closing the projectless New Tab lands]
-    [true, true, true, "/chats"],
+    // [Scouts open, Browser open, Music open, where closing the projectless New Tab lands]
+    [true, true, true, "/bots"],
     [false, true, true, "/browser"],
     [false, false, true, "/music"],
     [false, false, false, null],
-  ])("closing the projectless New Tab with Chats=%s Browser=%s Music=%s lands on %s", (chats, browser, music, route) => {
+  ])("closing the projectless New Tab with Scouts=%s Browser=%s Music=%s lands on %s", (chats, browser, music, route) => {
     const { onNavigate } = renderChatsTopBar({
       personalChatsRouteActive: false,
       storeOverrides: {
         isNewTabOpen: true,
-        personalChatsTabOpen: chats,
+        botsTabOpen: chats,
         browserTabOpen: browser,
         musicTabOpen: music,
       },
@@ -682,15 +682,15 @@ describe("TopBar", () => {
     expect(onNavigate.mock.calls).toEqual(route ? [[route]] : []);
   });
 
-  it("closes an inactive Chats tab without navigating away from New Tab", () => {
+  it("closes an inactive Scouts tab without navigating away from New Tab", () => {
     const { onNavigate } = renderChatsTopBar({
       personalChatsRouteActive: false,
       storeOverrides: { isNewTabOpen: true },
     });
 
-    fireEvent.click(screen.getByTitle("Close chats"));
+    fireEvent.click(screen.getByTitle("Close scouts"));
 
-    expect(useAppStore.getState().closePersonalChatsTab).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().closeBotsTab).toHaveBeenCalledOnce();
     expect(useAppStore.getState().cancelNewTab).not.toHaveBeenCalled();
     expect(onNavigate).not.toHaveBeenCalled();
   });
@@ -701,12 +701,12 @@ describe("TopBar", () => {
       storeOverrides: { isNewTabOpen: true },
     });
 
-    fireEvent.keyDown(screen.getByTitle("Close chats"), { key: "Enter" });
+    fireEvent.keyDown(screen.getByTitle("Close scouts"), { key: "Enter" });
 
     expect(onNavigate).not.toHaveBeenCalled();
   });
 
-  it("routes back to the project when its tab is clicked while Chats is foreground", () => {
+  it("routes back to the project when its tab is clicked while Scouts is foreground", () => {
     const root = "/Users/arul/ADE";
     const { onNavigate } = renderChatsTopBar({
       personalChatsRouteActive: true,

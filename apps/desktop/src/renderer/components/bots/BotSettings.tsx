@@ -14,6 +14,10 @@ import { resolveModelSelection, useCtoModelOptions } from "../cto/useCtoModelOpt
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
 import { botRecordOf, renameBot } from "./avatar/botLookRegistry";
 import type { BotHomeView } from "./botHome";
+import { useBotModelOptions } from "./useBotModelOptions";
+import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
+import { CtoCopyBody } from "../cto/CtoAccountCopyView";
+import { getModelById } from "../../../shared/modelRegistry";
 import { botPath } from "./BotsPage";
 import { useLocalDeviceId } from "./botHome";
 
@@ -54,7 +58,14 @@ export function BotSettings({
   const navigate = useNavigate();
   const [identity, setIdentity] = useState<CtoIdentity | null>(null);
   const [switchingModel, setSwitchingModel] = useState(false);
-  const { availableModelIds, loadingModels, openProviderSettings } = useCtoModelOptions(null);
+  // The home's sign-ins decide what it can run on, not this computer's.
+  const { availableModelIds, loadingModels, providerAuthStatus, catalogScopeKey } = useBotModelOptions(bot.id, home);
+  // This computer's own picker is right only when the scout lives here.
+  const modelPickerScope = useMemo(
+    () => (home.kind === "this" ? null : { providerAuthStatus, catalogScopeKey }),
+    [catalogScopeKey, home.kind, providerAuthStatus],
+  );
+  const { openProviderSettings } = useCtoModelOptions(null);
   const target = home.live ? home.target : null;
 
   // The home's identity (instructions, personality, the live model) while it is live.
@@ -70,8 +81,9 @@ export function BotSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bot.id, home.key]);
 
-  // A section that needs the home, on a resting cloud home: wake it (any call
-  // to a resting cloud home's computer wakes it), once per open.
+  // A section that changes what lives on a resting cloud home: the person
+  // wakes it ("Wake to change"; any call to its computer wakes it). Opening a
+  // section never does.
   const [waking, setWaking] = useState(false);
   const wake = useCallback(() => {
     if (!home.resting || !home.target || waking) return;
@@ -121,13 +133,26 @@ export function BotSettings({
     }
   }, [bot.id, switchingModel, target]);
 
+  const currentModelId = liveSummary?.modelId ?? identity?.modelPreferences?.modelId ?? bot.brain?.modelId ?? "";
+  const currentEffort = liveSummary?.reasoningEffort ?? identity?.modelPreferences?.reasoningEffort ?? bot.brain?.reasoningEffort ?? null;
+
   const paneOverride = useCallback((pane: CtoSettingsSection): React.ReactNode | undefined => {
     if (pane === "look" || bridge) return undefined;
     if (home.offline) return <p className="ade-modern-muted">These live on {home.label}. They open once that computer is back.</p>;
-    if (home.resting && !home.target) return <p className="ade-modern-muted">These open once its {BRAND.CLOUD_NAME} computer starts, with its first message.</p>;
-    if (home.resting) return <WakeLine onWake={wake} />;
+    if (home.resting) {
+      return (
+        <RestingPane
+          bot={bot}
+          pane={pane}
+          modelId={currentModelId}
+          canWake={Boolean(home.target)}
+          waking={waking}
+          onWake={wake}
+        />
+      );
+    }
     return <p className="ade-modern-muted">Loading…</p>;
-  }, [bridge, home.label, home.offline, home.resting, home.target, wake]);
+  }, [bot, bridge, currentModelId, home.label, home.offline, home.resting, home.target, wake, waking]);
 
   const extraSections = useMemo<CtoSettingsExtraSection[]>(() => [
     { id: "project", label: "Project", icon: <FolderSimple size={15} />, render: () => <ProjectSection bot={bot} /> },
@@ -141,14 +166,10 @@ export function BotSettings({
     },
   ], [bot, navigate]);
 
-  const currentModelId = liveSummary?.modelId ?? identity?.modelPreferences?.modelId ?? bot.brain?.modelId ?? "";
-  const currentEffort = liveSummary?.reasoningEffort ?? identity?.modelPreferences?.reasoningEffort ?? bot.brain?.reasoningEffort ?? null;
-
   return (
     <CtoSettingsPage
       bot={bot}
       name={bot.name}
-      cloudHome={home.kind === "cloud"}
       pin={null}
       identity={identity}
       sessionId={sessionId}
@@ -156,6 +177,7 @@ export function BotSettings({
       currentReasoningEffort={currentEffort}
       currentFastMode={liveSummary?.fastMode === true}
       availableModelIds={availableModelIds}
+      modelPickerScope={modelPickerScope}
       loadingModels={loadingModels}
       switchingModel={switchingModel}
       onModelChange={onModelChange}
@@ -171,11 +193,59 @@ export function BotSettings({
   );
 }
 
-function WakeLine({ onWake }: { onWake: () => void }) {
-  useEffect(() => {
-    onWake();
-  }, [onWake]);
-  return <p className="ade-modern-muted" role="status">Waking…</p>;
+/**
+ * A section of a resting DAEX Cloud home: what the account copy last recorded
+ * (reading it wakes nothing), and "Wake to change" for what only the computer
+ * can change. Never shown asleep. Not made yet: it starts with its first message.
+ */
+function RestingPane({
+  bot,
+  pane,
+  modelId,
+  canWake,
+  waking,
+  onWake,
+}: {
+  bot: BotSummary;
+  pane: CtoSettingsSection;
+  modelId: string;
+  canWake: boolean;
+  waking: boolean;
+  onWake: () => void;
+}) {
+  const copyRead = useAdeCloudAccountRead(pane === "brain" ? null : { call: "botCopy" as const, botId: bot.id });
+  const copy = copyRead.state.data?.available ? copyRead.state.data.copy : null;
+  const action = !canWake
+    ? <p className="ade-modern-muted">Its {BRAND.CLOUD_NAME} computer starts with its first message; change these then.</p>
+    : waking
+      ? <p className="ade-modern-muted" role="status">Waking its {BRAND.CLOUD_NAME} computer…</p>
+      : (
+        <div className="flex items-center gap-2">
+          <button type="button" className="kit-btn" data-size="sm" onClick={onWake} data-testid="bot-wake-to-change">Wake to change</button>
+          <span className="ade-modern-muted">
+            {pane === "brain" ? `Its ${BRAND.CLOUD_NAME} computer's sign-ins decide what it can run on.` : "Changes are made on its computer."}
+          </span>
+        </div>
+      );
+  if (pane === "brain") {
+    const label = modelId ? getModelById(modelId)?.displayName ?? modelId : null;
+    return (
+      <ModernSection group={CTO_SETTINGS_GROUP} anchor="bot.brain.resting" title="Brain">
+        <ModernRows>
+          <ModernRow title="Main model" hint={label ? "What it last ran on" : "It picks one when its computer starts"} control={<span className="text-[12.5px] text-fg">{label ?? "Not chosen yet"}</span>} />
+        </ModernRows>
+        <div className="mt-3">{action}</div>
+      </ModernSection>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {copy ? <CtoCopyBody copy={copy} origin={bot.project?.origin ?? null} active homeName={BRAND.CLOUD_NAME} /> : (
+        <p className="ade-modern-muted">{copyRead.state.status === "loading" ? "Loading…" : "Nothing saved from its computer yet."}</p>
+      )}
+      {action}
+    </div>
+  );
 }
 
 function ProjectSection({ bot }: { bot: BotSummary }) {

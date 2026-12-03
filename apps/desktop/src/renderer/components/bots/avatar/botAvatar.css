@@ -5,8 +5,9 @@
  *   paint or filter per frame. A loop (infinite) changes 16-18 times a second,
  *   so the app's step clock drives it (`lib/steppedLoopClock.ts`).
  * - Nothing at 24 px and under animates (`data-tier="still"`).
- * - The colour is a soft disc behind the full-size animal; ears and antlers
- *   may cross its edge.
+ * - The animal sits straight on the surface: no disc, no ring, no colour.
+ *   The dark animals get a faint light rim on dark surfaces (a static filter
+ *   on the still and on the sheet's own layer, rasterised once, not per frame).
  * - Reduced motion (the system's or DAEX's own) shows the still only.
  */
 
@@ -15,48 +16,23 @@
   display: inline-block;
   flex: none;
   vertical-align: middle;
-  /* Disc strength: dark pages. Light pages restate them below. */
-  --bot-av-disc-in: 30%;
-  --bot-av-disc-out: 11%;
-  --bot-av-disc-edge: 34%;
 }
 
-[data-theme="light"] .bot-av {
-  --bot-av-disc-in: 24%;
-  --bot-av-disc-out: 8%;
-  --bot-av-disc-edge: 40%;
+/* A dark animal on a dark surface: a faint light rim so the silhouette holds. */
+.bot-av[data-dark-animal="true"] .bot-av-still,
+.bot-av[data-dark-animal="true"] .bot-av-sheet {
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.22));
+}
+
+[data-theme="light"] .bot-av[data-dark-animal="true"] .bot-av-still,
+[data-theme="light"] .bot-av[data-dark-animal="true"] .bot-av-sheet {
+  filter: none;
 }
 
 .bot-av-body {
   position: absolute;
   inset: 0;
   display: block;
-}
-
-/*
- * Above 24 px the art leaves room around the head (the done hop rises 8%),
- * so the head fills about 70% of the frame. The disc is a little wider than
- * the head and sits a little low like the heads: its colour shows round
- * every face, and big ears, antlers and tufts still cross its edge.
- */
-.bot-av-disc {
-  position: absolute;
-  inset: 9% 8% 7%;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle at 50% 42%,
-    color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-in), transparent),
-    color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-out), transparent) 72%
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-edge), transparent);
-  pointer-events: none;
-}
-
-/* Small: a flat tint and a firmer edge, so the colour still reads at 16-24 px. */
-.bot-av[data-tier="still"] .bot-av-disc {
-  inset: 4%;
-  background: color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-in), transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bot-av-color) 55%, transparent);
 }
 
 .bot-av-still,
@@ -129,10 +105,6 @@
 .bot-av[data-offline="true"] .bot-av-still {
   opacity: 0.5;
   filter: saturate(0.35);
-}
-
-.bot-av[data-offline="true"] .bot-av-disc {
-  opacity: 0.45;
 }
 
 /* Birth: the still scales in (then the signature move plays once). Delete: it fades. */
