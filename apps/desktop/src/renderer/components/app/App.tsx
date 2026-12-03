@@ -49,6 +49,7 @@ import { ProjectSidebarHold, ProjectSidebarSlotProvider } from "./projectSidebar
 import { useAppBannerAnchorRef } from "../ui/notice/appBannerAnchor";
 // Home loads when a window has no project, not with every launch (its tool
 // logos alone are a few hundred KB).
+const ProjectHomePage = React.lazy(() => import("../projects/ProjectHomePage").then((module) => ({ default: module.ProjectHomePage })));
 const ProjectWelcomePage = React.lazy(() => import("../projects/ProjectWelcomePage").then((module) => ({ default: module.ProjectWelcomePage })));
 import { OnboardingBootstrap } from "../onboarding/OnboardingBootstrap";
 import { LaunchGate } from "../onboarding/LaunchGate";
@@ -739,6 +740,11 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
                   <Routes location={pageLocation ?? undefined}>
                     <Route path="/" element={<Navigate to="/work" replace />} />
                     <Route path="/onboarding" element={<Navigate to="/work" replace />} />
+                    <Route path="/home" element={
+                      <PageErrorBoundary>
+                        <React.Suspense fallback={LazyFallback}><ProjectHomePage active={pageActive} /></React.Suspense>
+                      </PageErrorBoundary>
+                    } />
                     <Route path="/files" element={
                       <PageErrorBoundary>
                         <React.Suspense fallback={LazyFallback}><FilesTab active={pageActive} /></React.Suspense>

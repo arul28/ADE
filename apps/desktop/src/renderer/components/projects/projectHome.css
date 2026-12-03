@@ -1,0 +1,90 @@
+.ade-project-home-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.ade-project-home .ade-project-home-content {
+  overflow: auto;
+}
+
+.ade-project-home .ade-home-actions {
+  align-items: center;
+}
+
+.ade-project-home select.ade-home-action {
+  color: var(--color-fg);
+  cursor: pointer;
+}
+
+.ade-project-home-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--welcome-gap);
+  align-items: start;
+}
+
+.ade-project-home-wide { grid-column: 1 / -1; }
+
+.ade-project-home-list {
+  display: grid;
+  gap: 8px;
+  padding-inline-start: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.ade-project-home-list.kit-card-body { padding-inline-start: 14px; }
+.ade-project-home-subtitle,
+.ade-project-home-empty,
+.ade-project-home-cto time { color: var(--kit-text-2); font-size: 12px; }
+.ade-project-home-subtitle { display: block; overflow-wrap: anywhere; }
+
+.ade-project-home-link {
+  width: 100%;
+  text-align: left;
+  color: var(--color-fg);
+  overflow-wrap: anywhere;
+}
+.ade-project-home-link:not(:disabled):hover { text-decoration: underline; }
+
+.ade-project-home-issue,
+.ade-project-home-cto,
+.ade-project-home-copies > div { display: grid; gap: 6px; }
+
+.ade-project-home-issue-controls,
+.ade-project-home-related,
+.ade-project-home-cto form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ade-project-home-issue-controls [role="group"] { display: flex; gap: 4px; }
+.ade-project-home-related .kit-card-head-action { margin-inline-start: 0; }
+.ade-project-home-issue-controls button[aria-pressed="true"] { border-color: var(--color-accent); }
+.ade-project-home-issue-controls label { color: var(--kit-text-2); font-size: 12px; }
+
+.ade-project-home-board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(210px, 1fr);
+  overflow-x: auto;
+  gap: var(--welcome-gap);
+}
+
+.ade-project-home-copies { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.ade-project-home-cto input {
+  flex: 1;
+  min-width: 8em;
+  padding: 7px 8px;
+  border: 1px solid var(--kit-rule);
+  border-radius: 8px;
+  color: var(--color-fg);
+  background: var(--color-bg);
+}
+.ade-project-home-cto p { margin: 0; overflow-wrap: anywhere; }
+
+@container welcome (max-width: 850px) {
+  .ade-project-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container welcome (max-width: 580px) {
+  .ade-project-home-grid, .ade-project-home-copies { grid-template-columns: minmax(0, 1fr); }
+  .ade-project-home .ade-home-hero { flex-wrap: wrap; }
+}

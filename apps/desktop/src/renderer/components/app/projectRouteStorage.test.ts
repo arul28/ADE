@@ -12,12 +12,12 @@ describe("project route memory", () => {
   });
 
   it("never remembers a machine-scoped settings page, and restores a stale one to the default", () => {
-    writeStoredProjectRoute(BINDING_KEY, "/lanes");
+    writeStoredProjectRoute(BINDING_KEY, "/home");
     writeStoredProjectRoute(BINDING_KEY, "/settings?tab=storage#diagnostics");
     // `#diagnostics` names a This computer card, so it wins over `?tab=chat`.
     writeStoredProjectRoute(BINDING_KEY, "/settings?tab=chat#diagnostics");
     writeStoredProjectRoute(BINDING_KEY, "/settings?tab=passwords");
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBe("/lanes");
+    expect(readStoredProjectRoute(BINDING_KEY)).toBe("/home");
 
     // A project settings page is still remembered.
     writeStoredProjectRoute(BINDING_KEY, "/settings?tab=memory");
