@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GitHubAccountAppAccountStatus } from "../../shared/types";
 import { markFoundHere } from "../onboarding/foundFeatures";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 import { BRAND } from "../../shared/brand";
 
 /**
@@ -52,6 +53,8 @@ type Store = {
   loaded: boolean;
   /** Epoch ms of the last answer (0 before the first). */
   loadedAt: number;
+  /** Bumped on account changes so an older account's in-flight read cannot land. */
+  generation: number;
   inFlight: Promise<GitHubAccountAppAccountStatus | null> | null;
   phase: GithubAccountAppSignInPhase;
   pollTimer: number | null;
@@ -62,6 +65,7 @@ const store: Store = {
   status: null,
   loaded: false,
   loadedAt: 0,
+  generation: 0,
   inFlight: null,
   phase: { kind: "idle" },
   pollTimer: null,
@@ -92,13 +96,16 @@ export function refreshGithubAccountApp(): Promise<GitHubAccountAppAccountStatus
     return Promise.resolve(null);
   }
   if (store.inFlight) return store.inFlight;
+  const generation = store.generation;
   const pending = api.getStatus()
     .then((status) => {
+      if (store.generation !== generation) return null;
       store.status = status;
       store.loadedAt = Date.now();
       return status;
-    }, () => store.status)
+    }, () => (store.generation === generation ? store.status : null))
     .finally(() => {
+      if (store.generation !== generation) return;
       store.loaded = true;
       if (store.inFlight === pending) store.inFlight = null;
       emit();
@@ -117,19 +124,20 @@ function stopPolling(): void {
   store.pollTimer = null;
 }
 
-function schedulePoll(signInId: string, until: number, onDone: () => void): void {
+function schedulePoll(signInId: string, until: number, onDone: () => void, generation: number): void {
   stopPolling();
   store.pollTimer = window.setTimeout(async () => {
     store.pollTimer = null;
     const api = accountAppApi();
-    if (!api || store.phase.kind !== "waiting" || store.phase.signInId !== signInId) return;
+    if (!api || store.generation !== generation || store.phase.kind !== "waiting" || store.phase.signInId !== signInId) return;
     const result = await api.read({ signInId }).catch(() => null);
-    if (store.phase.kind !== "waiting" || store.phase.signInId !== signInId) return;
+    if (store.generation !== generation || store.phase.kind !== "waiting" || store.phase.signInId !== signInId) return;
     if (result?.ok && result.status === "done") {
       setPhase({ kind: "done", githubLogin: result.githubLogin });
       // GitHub, the tracker this page connects, is connected to the account.
       markFoundHere("issues");
       await refreshGithubAccountApp();
+      if (store.generation !== generation) return;
       onDone();
       return;
     }
@@ -151,7 +159,7 @@ function schedulePoll(signInId: string, until: number, onDone: () => void): void
       setPhase({ kind: "failed", reason: "expired", message: null });
       return;
     }
-    schedulePoll(signInId, until, onDone);
+    schedulePoll(signInId, until, onDone, generation);
   }, SIGN_IN_POLL_MS);
 }
 
@@ -159,8 +167,10 @@ function schedulePoll(signInId: string, until: number, onDone: () => void): void
 export async function startGithubAccountAppSignIn(onDone: () => void): Promise<void> {
   const api = accountAppApi();
   if (!api || store.phase.kind === "starting" || store.phase.kind === "waiting") return;
+  const generation = store.generation;
   setPhase({ kind: "starting" });
   const result = await api.start().catch(() => ({ ok: false as const, error: "unavailable", message: null }));
+  if (store.generation !== generation) return;
   if (!result.ok) {
     const reason = result.error === "unsupported" || result.error === "signed_out" || result.error === "rate_limited"
       ? result.error
@@ -170,7 +180,7 @@ export async function startGithubAccountAppSignIn(onDone: () => void): Promise<v
   }
   const until = Date.now() + SIGN_IN_MAX_MS;
   setPhase({ kind: "waiting", signInId: result.signInId, until });
-  schedulePoll(result.signInId, until, onDone);
+  schedulePoll(result.signInId, until, onDone, generation);
 }
 
 /** Stops following a sign-in (the person closed the browser tab and gave up). */
@@ -183,7 +193,11 @@ export function cancelGithubAccountAppSignIn(): void {
 export async function signOutGithubAccountApp(): Promise<{ ok: boolean; deletedAtGitHub: boolean; revokeAtGitHubUrl: string | null }> {
   const api = accountAppApi();
   if (!api) return { ok: false, deletedAtGitHub: false, revokeAtGitHubUrl: null };
+  const generation = store.generation;
   const result = await api.signOut().catch(() => ({ ok: false as const, error: "unavailable" }));
+  if (store.generation !== generation) {
+    return { ok: false, deletedAtGitHub: false, revokeAtGitHubUrl: null };
+  }
   stopPolling();
   setPhase({ kind: "idle" });
   await refreshGithubAccountApp();
@@ -213,6 +227,8 @@ export function useGithubAccountApp() {
   const refresh = useCallback(() => refreshGithubAccountApp(), []);
   const status = store.status;
   return {
+    /** Whether this host exposes the account-directory GitHub App API. */
+    hasApi: accountAppApi() !== null,
     /** The account directory answered and has the GitHub App sign-in. */
     supported: Boolean(status?.available),
     loaded: store.loaded,
@@ -222,6 +238,33 @@ export function useGithubAccountApp() {
     phase: store.phase,
     refresh,
   };
+}
+
+/** Drops cached account App status on sign-out or account change, and re-reads for mounted views. */
+registerAccountOwnedCache("githubAccountApp", () => {
+  stopPolling();
+  store.generation += 1;
+  store.status = null;
+  store.loaded = false;
+  store.loadedAt = 0;
+  store.inFlight = null;
+  store.phase = { kind: "idle" };
+  emit();
+  if (store.listeners.size > 0 && accountAppApi()) {
+    void refreshGithubAccountApp();
+  }
+});
+
+/** Drops module-level state so one test cannot leak into the next. */
+export function resetGithubAccountAppForTests(): void {
+  stopPolling();
+  store.generation += 1;
+  store.status = null;
+  store.loaded = false;
+  store.loadedAt = 0;
+  store.inFlight = null;
+  store.phase = { kind: "idle" };
+  store.listeners.clear();
 }
 
 /** Why a GitHub sign-in that failed didn't finish, and what to do next. */

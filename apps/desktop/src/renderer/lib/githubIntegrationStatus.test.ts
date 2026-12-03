@@ -10,6 +10,7 @@ import {
 } from "../../shared/types";
 import {
   GITHUB_AUTHORIZATION_PAUSED_COPY,
+  deriveEffectiveGithubAccountAuthState,
   deriveGithubAccountAuthState,
   deriveGithubRealtimeBlock,
   deriveGithubRepoConnectionState,
@@ -376,6 +377,102 @@ describe("deriveGithubRealtimeBlock", () => {
     expect(deriveGithubRealtimeBlock("missing", "unknown")).toEqual({ kind: "account", account: "missing" });
     expect(deriveGithubRealtimeBlock("valid", "not_installed")).toEqual({ kind: "repo", repo: "not_installed" });
     expect(deriveGithubRealtimeBlock("valid", "connected")).toBeNull();
+  });
+});
+
+describe("deriveEffectiveGithubAccountAuthState", () => {
+  const missingLocal = makeAppAuth({ tokenStored: false, credentialState: "missing" });
+
+  it("prefers a non-missing local device-flow credential over account App status", () => {
+    const blocked = makeAppAuth({ credentialState: "blocked" });
+    expect(
+      deriveEffectiveGithubAccountAuthState(blocked, {
+        accountAppStatus: {
+          available: true,
+          error: null,
+          connected: true,
+          state: "active",
+          stateReason: null,
+          githubLogin: "arul28",
+          connectedAt: 1,
+          origin: "web_flow",
+        },
+      }),
+    ).toBe("blocked");
+  });
+
+  it("maps an active DAEX account GitHub App sign-in to valid and needs_reauth to needs_reauth", () => {
+    expect(
+      deriveEffectiveGithubAccountAuthState(missingLocal, {
+        accountAppStatus: {
+          available: true,
+          error: null,
+          connected: true,
+          state: "active",
+          stateReason: null,
+          githubLogin: "arul28",
+          connectedAt: 1,
+          origin: "web_flow",
+        },
+      }),
+    ).toBe("valid");
+
+    expect(
+      deriveEffectiveGithubAccountAuthState(missingLocal, {
+        accountAppStatus: {
+          available: true,
+          error: null,
+          connected: true,
+          state: "needs_reauth",
+          stateReason: "revoked",
+          githubLogin: "arul28",
+          connectedAt: 1,
+          origin: "web_flow",
+        },
+      }),
+    ).toBe("needs_reauth");
+  });
+
+  it("treats an explicit directory disconnect as missing even if the machine snapshot is stale", () => {
+    expect(
+      deriveEffectiveGithubAccountAuthState(missingLocal, {
+        accountAppStatus: {
+          available: true,
+          error: null,
+          connected: false,
+          state: null,
+          stateReason: null,
+          githubLogin: null,
+          connectedAt: null,
+          origin: null,
+        },
+        machineAccountApp: {
+          connected: true,
+          state: "connected",
+          stateReason: null,
+          githubLogin: "arul28",
+          localLogin: null,
+          loginMismatch: false,
+          repoGrant: null,
+        },
+      }),
+    ).toBe("missing");
+  });
+
+  it("falls back to the machine accountApp snapshot when directory status is absent", () => {
+    expect(
+      deriveEffectiveGithubAccountAuthState(missingLocal, {
+        machineAccountApp: {
+          connected: true,
+          state: "connected",
+          stateReason: null,
+          githubLogin: "arul28",
+          localLogin: null,
+          loginMismatch: false,
+          repoGrant: null,
+        },
+      }),
+    ).toBe("valid");
   });
 });
 

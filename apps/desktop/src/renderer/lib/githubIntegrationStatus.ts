@@ -1,4 +1,6 @@
 import type {
+  GitHubAccountAppAccountStatus,
+  GitHubAccountAppStatus,
   GitHubAppInstallationStatus,
   GitHubAppUserAuthStatus,
   GitHubSetTokenResult,
@@ -237,6 +239,38 @@ export function deriveGithubAccountAuthState(
     default:
       return legacyAccountAuthState(appAuth);
   }
+}
+
+export type GithubAccountAppAuthInput = {
+  /** Account-directory GitHub App sign-in (`useGithubAccountApp()`). */
+  accountAppStatus?: GitHubAccountAppAccountStatus | null;
+  /** Machine-reported account App snapshot (`githubStatus?.accountApp`). */
+  machineAccountApp?: GitHubAccountAppStatus | null;
+};
+
+/**
+ * The effective GitHub App account axis shared by Settings and app banners:
+ * this machine's legacy device-flow credential first while it has one, else the
+ * DAEX account's GitHub App sign-in.
+ */
+export function deriveEffectiveGithubAccountAuthState(
+  appAuth: GitHubAppUserAuthStatus | null,
+  accountApp?: GithubAccountAppAuthInput | null,
+): GithubAccountAuthState {
+  const own = deriveGithubAccountAuthState(appAuth);
+  if (own !== "missing") return own;
+  const directory = accountApp?.accountAppStatus;
+  if (directory?.available) {
+    if (directory.connected && directory.state === "active") return "valid";
+    if (directory.connected && directory.state === "needs_reauth") return "needs_reauth";
+    return "missing";
+  }
+  const machine = accountApp?.machineAccountApp;
+  if (machine) {
+    if (machine.connected && machine.state === "connected") return "valid";
+    if (machine.state === "needs_reauth") return "needs_reauth";
+  }
+  return "missing";
 }
 
 /**

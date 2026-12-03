@@ -19,6 +19,7 @@ import {
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
 import { isFreshSince } from "../../lib/parkedFreshness";
 import {
+  deriveEffectiveGithubAccountAuthState,
   deriveGithubAccountAuthState,
   deriveGithubRealtimeBlock,
   deriveGithubRepoConnectionState,
@@ -31,6 +32,8 @@ import {
   githubRepoIssueCopy,
   isGithubAppUserAuthSupported,
 } from "../../lib/githubIntegrationStatus";
+import { subscribeGithubAppInstallationStatus } from "../../lib/githubAppInstallSync";
+import { useGithubAccountApp } from "../../lib/useGithubAccountApp";
 import { useGitHubIssueWriteAccess, useProjectGitHubRepo } from "../issues/githubIssueStore";
 import { useGithubConnectMode } from "../../lib/githubConnectMode";
 import { isWebClientMode } from "../../lib/webClientMode";
@@ -116,6 +119,11 @@ function rememberAppStatusIn(
   auth: GitHubAppUserAuthStatus | null,
 ): void {
   if (key == null) return;
+  // Never pin a transient installation-check failure as fresh across tab switches.
+  if (!install || install.state === "error") {
+    kept.delete(key);
+    return;
+  }
   setBounded(kept, key, { install, auth, at: Date.now() }, APP_STATUS_KEPT_SCOPES);
 }
 
@@ -142,9 +150,14 @@ export function IntegrationBanners({
 
   // "GitHub CLI only" (Settings › GitHub, account-wide): no app prompts.
   const githubCliOnly = useGithubConnectMode().mode === "cli_only";
+  // The DAEX account's GitHub App sign-in: shared with GitHubAppInstallPanel so
+  // Settings and banners derive the exact same account axis.
+  const accountAppUi = useGithubAccountApp();
   const [appInstall, setAppInstall] = useState<GitHubAppInstallationStatus | null>(null);
   const [appAuth, setAppAuth] = useState<GitHubAppUserAuthStatus | null>(null);
   const [appStatusLoaded, setAppStatusLoaded] = useState(false);
+  const appAuthRef = useRef<GitHubAppUserAuthStatus | null>(null);
+  appAuthRef.current = appAuth;
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
   // The GitHub App state is the repository's: read it from the reader copy.
@@ -294,6 +307,19 @@ export function IntegrationBanners({
     if (offPrs) disposers.push(offPrs);
     const offGithub = window.ade?.github?.onStatusChanged?.(() => void loadAppStatus(true), pin);
     if (offGithub) disposers.push(offGithub);
+    const offInstallSync = subscribeGithubAppInstallationStatus(pin, (nextInstall) => {
+      if (!mountedRef.current || readerPinRef.current?.key !== pin.key) return;
+      setAppInstall(nextInstall);
+      if (appAuthRef.current != null) {
+        rememberAppStatusIn(
+          knownAppStatusRef.current,
+          accountScopedKey(currentScopeRef.current),
+          nextInstall,
+          appAuthRef.current,
+        );
+      }
+    });
+    disposers.push(offInstallSync);
     return () => {
       if (prRefreshTimerRef.current != null) {
         clearTimeout(prRefreshTimerRef.current);
@@ -302,6 +328,38 @@ export function IntegrationBanners({
       for (const dispose of disposers) dispose();
     };
   }, [githubCliOnly, loadAppStatus, readerPinKey]);
+
+  // Re-check installation status whenever the account-wide GitHub App sign-in
+  // connects, disconnects, or enters needs_reauth, so banners clear or update
+  // immediately without waiting for a PR event or window reload.
+  const accountAppSignal = accountAppUi.connected
+    ? "connected"
+    : accountAppUi.needsReauth
+      ? "needs_reauth"
+      : accountAppUi.loaded
+        ? "disconnected"
+        : null;
+  const previousAccountAppSignalRef = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = previousAccountAppSignalRef.current;
+    previousAccountAppSignalRef.current = accountAppSignal;
+    if (previous === null || accountAppSignal === null || previous === accountAppSignal) return;
+    if (githubCliOnly || !readerPinRef.current) return;
+    void loadAppStatus(true);
+  }, [accountAppSignal, githubCliOnly, loadAppStatus]);
+
+  const ownAccountState = deriveGithubAccountAuthState(appAuth);
+  const effectiveAccountState = deriveEffectiveGithubAccountAuthState(appAuth, {
+    accountAppStatus: accountAppUi.status,
+    machineAccountApp: githubStatus?.accountApp ?? null,
+  });
+  // While this machine has no legacy device-flow credential and the host
+  // exposes the account-directory GitHub App API, wait for its initial read
+  // before deciding the account is missing.
+  const accountAppPending = ownAccountState === "missing"
+    && effectiveAccountState === "missing"
+    && accountAppUi.hasApi
+    && !accountAppUi.loaded;
 
   // The relay outage crosses its grace on wall-clock time, not on an event;
   // this re-renders once at that moment (a single timer, no polling).
@@ -330,7 +388,7 @@ export function IntegrationBanners({
       if (repoName) rememberGithubWorkingAccess(`${machineId}:${repoName}`);
       for (const scope of alarmScopes) clearGithubAlarms(scope, "github-cli");
     }
-    if (appStatusLoaded && loadedScope === appStatusScope && deriveGithubAccountAuthState(appAuth) === "valid") {
+    if (appStatusLoaded && loadedScope === appStatusScope && effectiveAccountState === "valid") {
       for (const scope of alarmScopes) clearGithubAlarms(scope, "github-app-account");
     }
     if (githubStatus?.gitTransport?.state === "ok") {
@@ -349,7 +407,7 @@ export function IntegrationBanners({
     relayOutage,
     offline,
     appStatusLoaded,
-    appAuth,
+    effectiveAccountState,
     appInstall,
     githubStatus,
     hasAnyAiProvider,
@@ -436,8 +494,8 @@ export function IntegrationBanners({
       && authDtoIsReal;
     // "GitHub CLI only" (Settings › GitHub): the person can't use the app, so
     // nothing asks them to install or authorize it.
-    if (!githubSuppressed && !githubCliOnly && appStatusLoaded && currentProjectRoot && loadedScope === appStatusScope && githubAppStatusSupported) {
-      const account = deriveGithubAccountAuthState(appAuth);
+    if (!githubSuppressed && !githubCliOnly && appStatusLoaded && !accountAppPending && currentProjectRoot && loadedScope === appStatusScope && githubAppStatusSupported) {
+      const account = effectiveAccountState;
       const repo = deriveGithubRepoConnectionState(appInstall, account);
       const block = deriveGithubRealtimeBlock(account, repo);
       if (block?.kind === "account") {
@@ -702,6 +760,8 @@ export function IntegrationBanners({
     offline,
     relayHealth,
     appStatusLoaded,
+    accountAppPending,
+    effectiveAccountState,
     appAuth,
     appInstall,
     currentProjectRoot,

@@ -14,6 +14,7 @@ import { Banner } from "../ui/notice";
 import { confirmDialog } from "../ui/dialog";
 import { COLORS, MONO_FONT, SANS_FONT, inlineBadge, outlineButton, primaryButton, fgTint } from "../lanes/laneDesignTokens";
 import {
+  deriveEffectiveGithubAccountAuthState,
   deriveGithubAccountAuthState,
   deriveGithubRepoConnectionState,
   describeGithubAccountAxis,
@@ -26,6 +27,7 @@ import {
   type GithubAccountAuthState,
   type GithubAccountAxisTone,
 } from "../../lib/githubIntegrationStatus";
+import { publishGithubAppInstallationStatus } from "../../lib/githubAppInstallSync";
 import { useGithubAppUserAuth } from "../../lib/useGithubAppUserAuth";
 import {
   githubSignInFailureDetail,
@@ -124,6 +126,7 @@ export function GitHubAppInstallPanel({
         }, pin);
         if (!mountedRef.current || statusRequestSeqRef.current !== requestSeq) return;
         setStatus(latestStatus);
+        publishGithubAppInstallationStatus(pin, latestStatus);
         if (!opts.retryAfterAuthorization || !isGithubRepoAccessPending(latestStatus)) break;
         const retryDelay = POST_AUTH_STATUS_RETRY_DELAYS_MS[attempt];
         if (retryDelay == null) break;
@@ -316,12 +319,6 @@ export function GitHubAppInstallPanel({
     void loadStatus(false);
   }, [loadStatus]);
 
-  // The account axis is "checking" until the account read lands, and nothing
-  // else decides that. `loading` belongs to the REPO status beside it, and
-  // gating on it reported an unread account as `missing` — an offer to
-  // authorize a machine that may already be authorized — whenever the repo
-  // status settled first.
-  const accountChecking = !appAuthLoaded;
   // This machine's own (device-code) App sign-in.
   const ownAccountState = deriveGithubAccountAuthState(appAuth);
   // The ADE account's App sign-in replaces the device code once this machine
@@ -329,10 +326,18 @@ export function GitHubAppInstallPanel({
   // own sign-in, the device-code rows stay as they were (it moves to the
   // account in the background).
   const accountAppUi = useGithubAccountApp();
+  // The account axis is "checking" until both this machine's auth read and
+  // (when it has no own sign-in and the host exposes it) the account-directory
+  // read have landed, so the card never flashes the legacy device-code UI.
+  const accountChecking = !appAuthLoaded
+    || (ownAccountState === "missing" && accountAppUi.hasApi && !accountAppUi.loaded);
   const useAccountFlow = accountAppUi.supported && ownAccountState === "missing" && !accountChecking;
   // Two independent axes, derived by the shared helper so Settings and the
   // banner can never disagree.
-  const accountState: GithubAccountAuthState = useAccountFlow && accountAppUi.connected ? "valid" : ownAccountState;
+  const accountState: GithubAccountAuthState = deriveEffectiveGithubAccountAuthState(appAuth, {
+    accountAppStatus: accountAppUi.status,
+    machineAccountApp: accountApp,
+  });
   const repoState = deriveGithubRepoConnectionState(status, accountState);
   const appAuthorized = accountState === "valid";
   const repoLabel = status?.repo ? `${status.repo.owner}/${status.repo.name}` : null;

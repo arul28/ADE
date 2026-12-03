@@ -899,8 +899,16 @@ to the next chat or terminal started there.
 - **How GitHub connects** is an account setting: **GitHub CLI only** uses
   `gh auth login`; **App, token or CLI** restores every choice.
 - **The DAEX GitHub App** (`github/GitHubAppInstallPanel.tsx`,
-  `renderer/lib/githubIntegrationStatus.ts`) has two axes: the account token
-  (`valid` / `blocked` / `needs_reauth` / `missing`) and the repo install.
+  `app/IntegrationBanners.tsx`, `renderer/lib/githubIntegrationStatus.ts`) has
+  two axes: the account token (`valid` / `blocked` / `needs_reauth` /
+  `missing`) and the repo install. Both Settings and the app-shell banners
+  derive the account axis through `deriveEffectiveGithubAccountAuthState`
+  (this machine's legacy device-flow credential while present, else the DAEX
+  account's GitHub App sign-in from `useGithubAccountApp()` /
+  `githubStatus.accountApp`) and sync fresh installation reads through
+  `githubAppInstallSync.ts` so they cannot disagree. While the machine uses the
+  account-wide App sign-in, **Your sign-in** in Settings hides the obsolete
+  unavailable legacy `app` row and shows `account_app` in its precedence slot.
   **Never judge the account by `expiresAt`**: the token lives 8 hours and renews
   on use. `describeGithubCliBanner` resolves in a fixed order: unreadable store,
   then no token, then an outage. Device flow, token store and refresh lease live
