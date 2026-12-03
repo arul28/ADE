@@ -44,7 +44,3 @@ export function subscribeGithubAppInstallationStatus(
     if (current.size === 0) listenersByScope.delete(key);
   };
 }
-
-export function resetGithubAppInstallationSyncForTests(): void {
-  listenersByScope.clear();
-}

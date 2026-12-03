@@ -13,14 +13,12 @@ import {
   ArrowSquareOut,
   TerminalWindow,
   CaretDown,
-  Code,
   WebhooksLogo,
 } from "@phosphor-icons/react";
 import { getGitHubTokenAccessState, REQUIRED_GITHUB_CLASSIC_SCOPES } from "../../../shared/githubScopes";
 import { GitHubAppInstallPanel } from "../github/GitHubAppInstallPanel";
 import {
   describeGithubPatVerification,
-  describeGithubAppCredentialBadge,
   describeGithubAuthFailure,
   deriveGithubAccountAuthState,
   formatGithubShortTime,
@@ -28,9 +26,20 @@ import {
   describeGithubOutage,
   describeGitTransportFailure,
   gitTransportPushesWithLabel,
+  resolveGithubAppAccountAxis,
   GH_AUTH_LOGIN_COMMAND,
-  type GithubAccountAuthState,
 } from "../../lib/githubIntegrationStatus";
+import {
+  accountLine,
+  authSourceLabel,
+  credentialSourceDetail,
+  credentialSourceIcon,
+  credentialSourceLabel,
+  credentialStateBadge,
+  GH_AUTH_REFRESH_COMMAND,
+  selectGithubSignInRows,
+  type StatusTone,
+} from "./githubCredentialPresentation";
 import { useGithubAppUserAuth } from "../../lib/useGithubAppUserAuth";
 import { useGithubAccountApp } from "../../lib/useGithubAccountApp";
 import { GITHUB_CREDENTIAL_STORE_UNREADABLE_COPY } from "../../../shared/types";
@@ -64,11 +73,11 @@ import { Banner } from "../ui/notice";
 import { confirmDialog } from "../ui/dialog";
 import { plainErrorText } from "../../lib/plainError";
 import { requirePin } from "../../state/repositoryScope";
+import { onAccountScopeChange } from "../../state/accountScopedStorage";
 import { BRAND } from "../../../shared/brand";
 
 type TokenType = "classic" | "fine-grained" | "unknown";
 
-const GH_AUTH_REFRESH_COMMAND = "gh auth refresh -h github.com -s repo -s workflow";
 const GH_AUTH_LOGIN_WITH_GIST_COMMAND = "gh auth login -h github.com -s repo -s workflow -s gist";
 const GH_AUTH_REFRESH_WITH_GIST_COMMAND = "gh auth refresh -h github.com -s repo -s workflow -s gist";
 const GITHUB_CLASSIC_TOKEN_NEW_URL = `https://github.com/settings/tokens/new?description=${BRAND.NAME}%20desktop%20PR%20workflows&scopes=repo,workflow`;
@@ -103,187 +112,6 @@ function tokenTypeDetectionLabel(type: TokenType): string {
   }
 }
 
-function credentialSourceLabel(source: GitHubStatus["authSource"] | undefined): string {
-  switch (source) {
-    case "app":
-      return `${BRAND.NAME} for GitHub`;
-    case "gh":
-      return "GitHub CLI";
-    case "pat":
-      return "Personal access token";
-    case "account_gh":
-      // Short enough for the hero's "Reads with" cell.
-      return "GitHub CLI from account";
-    case "account_app":
-      return `${BRAND.NAME} for GitHub, from your ${BRAND.NAME} account`;
-    case "environment":
-      return "Environment token";
-    default:
-      return "Not connected";
-  }
-}
-
-/** Where a sign-in comes from, in a few words: one line beside the controls. */
-function credentialSourceDetail(
-  source: GitHubCredentialState["source"],
-  account: GitHubStatus["accountCredentials"] | undefined,
-  accountApp?: GitHubStatus["accountApp"],
-  /** GitHub CLI only: the app panel is not on the page to point at. */
-  cliOnly = false,
-  /** Whether the row has a usable credential on this machine. */
-  credentialAvailable = true,
-): string {
-  switch (source) {
-    case "app":
-      return cliOnly ? "Reads only" : "Reads only · set up on the right";
-    case "gh":
-      return "Your gh auth login";
-    case "pat":
-      return account?.patFromAccount ? `From your ${BRAND.NAME} account` : `Saved in ${BRAND.NAME} on this machine`;
-    case "account_gh":
-      return "Signed in with gh on another computer";
-    case "account_app": {
-      if (accountApp?.state === "needs_reauth") {
-        return cliOnly ? "Your GitHub connection ended." : "Your GitHub connection ended · reconnect on the right";
-      }
-      if (!credentialAvailable && !accountApp?.connected) {
-        return cliOnly ? `Not connected to your ${BRAND.NAME} account` : "Set up on the right";
-      }
-      const login = accountApp?.githubLogin ? ` as @${accountApp.githubLogin}` : "";
-      const grant = accountApp?.repoGrant ?? null;
-      // Writes go through it only where the installation on the owner accepted them.
-      if (grant && grant.installed && !grant.canWrite) {
-        return `Connected to your ${BRAND.NAME} account${login}. Reads only on ${grant.owner} until an owner approves the new permissions`;
-      }
-      return `Connected to your ${BRAND.NAME} account${login}`;
-    }
-    case "environment":
-      return "GITHUB_TOKEN or GH_TOKEN variable";
-    default:
-      return "";
-  }
-}
-
-type AccountLineAction = "remove-gh" | "share-gh" | "remove-pat";
-
-/**
- * How a sign-in row relates to the ADE account, as a line under the row (it
- * wraps, so a fix is never cut off), with the one action that changes it and,
- * for a broken account copy, the command to run where it came from.
- * Null when the row has nothing to do with the account.
- */
-function accountLine(
-  credential: GitHubCredentialState,
-  account: GitHubStatus["accountCredentials"] | null,
-  patTokenStored: boolean,
-  /** The active credential's scopes lack what ADE needs. */
-  missingScopes: boolean,
-): { note: string; command?: string; action: AccountLineAction } | null {
-  if (!account) return null;
-  switch (credential.source) {
-    case "gh":
-      if (account.ghSharedFromHere) {
-        return { note: `Shared with your ${BRAND.NAME} account, so your other computers can use it.`, action: "remove-gh" };
-      }
-      if (account.ghRemovedFromAccount && credential.available) {
-        return { note: `Not shared with your ${BRAND.NAME} account.`, action: "share-gh" };
-      }
-      return null;
-    case "pat":
-      return patTokenStored && account.patFromAccount
-        ? { note: "Pasted on another computer.", action: "remove-pat" }
-        : null;
-    case "account_gh":
-      // The fix for this copy is on the computer it came from, not here.
-      if (credential.failure?.kind === "invalid_token") {
-        return {
-          note: "GitHub refused it. Sign in with gh again on the computer it came from:",
-          command: GH_AUTH_LOGIN_COMMAND,
-          action: "remove-gh",
-        };
-      }
-      if (credential.failure?.kind === "permission_denied" || (missingScopes && credential.activeFor.length > 0)) {
-        return {
-          note: `It is missing scopes ${BRAND.NAME} needs. Add them on the computer it came from:`,
-          command: GH_AUTH_REFRESH_COMMAND,
-          action: "remove-gh",
-        };
-      }
-      return { note: `Shared with this computer through your ${BRAND.NAME} account.`, action: "remove-gh" };
-    default:
-      return null;
-  }
-}
-
-function credentialSourceIcon(source: GitHubStatus["authSource"] | undefined) {
-  switch (source) {
-    case "app":
-    case "account_app":
-      return <WebhooksLogo size={15} weight="duotone" />;
-    case "gh":
-    case "account_gh":
-      return <TerminalWindow size={15} weight="duotone" />;
-    case "pat":
-      return <Key size={15} weight="duotone" />;
-    default:
-      return <Code size={15} weight="bold" />;
-  }
-}
-
-function authSourceLabel(status: GitHubStatus | null): string {
-  return credentialSourceLabel(status?.authSource);
-}
-
-
-/**
- * One badge per credential row. Label and color are derived together because
- * they switch on the same states — deriving them apart let the cooldown branch
- * drift between the two.
- */
-function credentialStateBadge(
-  state: GitHubCredentialState,
-  outage: boolean,
-  /** The account axis, which knows why the App credential is idle. */
-  appAccount: { state: GithubAccountAuthState; blockedUntil: string | null } | null,
-  /** The DAEX account's GitHub App sign-in state for the `account_app` row. */
-  accountApp?: GitHubStatus["accountApp"] | null,
-): { label: string; tone: StatusTone } {
-  if (state.activeFor.length === 2) return { label: "Reads & writes", tone: "ok" };
-  if (state.activeFor[0] === "read") return { label: "Reads", tone: "ok" };
-  if (state.activeFor[0] === "write") return { label: "Writes", tone: "ok" };
-  // The App's own credential state outranks the generic ladder states: it is
-  // the only place that can tell a paused renewal from a dead authorization,
-  // and only the dead one may ask the user to re-authorize. It says nothing
-  // about the other rows, so the row decides here rather than at the call site.
-  if (appAccount && state.source === "app") {
-    const badge = describeGithubAppCredentialBadge(appAccount.state, appAccount.blockedUntil);
-    if (badge) return { label: badge.label, tone: badge.tone === "ok" ? "ok" : badge.tone === "warn" ? "warn" : "neutral" };
-  }
-  if (state.source === "account_app" && accountApp?.state === "needs_reauth") {
-    return { label: "Reconnect needed", tone: "warn" };
-  }
-  if (state.state === "cooldown") {
-    // During a GitHub outage a cooldown says nothing about the credential —
-    // it only records that GitHub failed to answer. "Reconnect needed" here
-    // would be an outright false accusation.
-    if (outage) return { label: "Waiting on GitHub", tone: "neutral" };
-    const retryAt = formatGithubShortTime(state.failure?.retryAt);
-    if (state.failure?.kind === "rate_limited") {
-      return { label: retryAt ? `Paused until ${retryAt}` : "Paused", tone: "warn" };
-    }
-    if (state.failure?.kind === "invalid_token") return { label: "Reconnect needed", tone: "warn" };
-    if (state.failure?.kind === "permission_denied") return { label: "Access unavailable", tone: "warn" };
-    return { label: "Temporarily unavailable", tone: "warn" };
-  }
-  if (state.source === "account_app" && !state.available && accountApp?.connected) {
-    return { label: "Connected", tone: "neutral" };
-  }
-  return { label: state.available ? "Fallback" : "Not set up", tone: "neutral" };
-}
-
-/** Colour carries status only: ok, needs attention, or nothing to say. */
-type StatusTone = "ok" | "warn" | "neutral";
-
 export function GitHubSection() {
   const dismissals = useBannerDismissals();
   const projectRoot = useAppStore(selectActiveProjectRoot);
@@ -300,7 +128,7 @@ export function GitHubSection() {
   const [transcriptGistsEnabled, setTranscriptGistsEnabled] = useState(false);
   // Every read and write below goes to this page's machine: its credential
   // store, its gh login, its App authorization.
-  const { pin, machineId } = useSettingsMachineScope();
+  const { pin, machineId, isThisMachine } = useSettingsMachineScope();
   // The App row in the ladder below reports why the App credential is idle, and
   // only this status can tell a paused renewal from a dead authorization. Shared
   // with the install panel on this same page, which is where it is disconnected.
@@ -374,10 +202,12 @@ export function GitHubSection() {
     window.addEventListener("focus", reload);
     document.addEventListener("visibilitychange", onVisibility);
     const offStatus = window.ade.github.onStatusChanged?.(() => reload(), pinRef.current) ?? (() => {});
+    const offAccount = onAccountScopeChange(() => { void readStatus(true); });
     return () => {
       window.removeEventListener("focus", reload);
       document.removeEventListener("visibilitychange", onVisibility);
       offStatus();
+      offAccount();
     };
   }, [pin?.key, readStatus]);
 
@@ -473,40 +303,17 @@ export function GitHubSection() {
   const authFailure = githubStatus?.authFailure ?? null;
   const authFailurePresentation = githubStatus ? describeGithubAuthFailure(githubStatus) : null;
   const credentialFallback = githubStatus?.credentialFallback ?? null;
-  const ownAccountState = deriveGithubAccountAuthState(appAuth);
-  const effectiveAccountApp: GitHubStatus["accountApp"] = accountAppUi.supported
-    ? {
-      connected: accountAppUi.connected,
-      state: accountAppUi.connected ? "connected" : accountAppUi.needsReauth ? "needs_reauth" : "not_connected",
-      stateReason: accountAppUi.status?.stateReason ?? githubStatus?.accountApp?.stateReason ?? null,
-      githubLogin: accountAppUi.status?.githubLogin ?? githubStatus?.accountApp?.githubLogin ?? null,
-      localLogin: githubStatus?.accountApp?.localLogin ?? null,
-      loginMismatch: githubStatus?.accountApp?.loginMismatch ?? false,
-      repoGrant: accountAppUi.connected ? (githubStatus?.accountApp?.repoGrant ?? null) : null,
-    }
-    : (githubStatus?.accountApp ?? null);
-  const rawCredentialStates = githubStatus?.credentialStates ?? [];
-  const hasAccountAppRow = rawCredentialStates.some((credential) => credential.source === "account_app");
-  // Once this machine has no legacy device-flow App credential of its own and
-  // uses the DAEX account's GitHub App sign-in, the right-hand card sets up
-  // `account_app` rather than the obsolete legacy `app` slot.
-  const accountFlowActive = ownAccountState === "missing" && hasAccountAppRow && (
-    (appAuthLoaded && accountAppUi.supported)
-    || githubStatus?.accountApp?.connected === true
-    || githubStatus?.accountApp?.state === "needs_reauth"
-  );
-  // The account's gh copy is a row only while this computer keeps one.
-  const credentialStates = rawCredentialStates.filter((credential) => {
-    if (credential.source === "account_gh") return credential.available;
-    if (credential.source === "app") {
-      if (accountFlowActive && !credential.available && credential.activeFor.length === 0) return false;
-      return true;
-    }
-    if (credential.source === "account_app") {
-      return credential.available || accountFlowActive;
-    }
-    return true;
+  const resolvedAccountAxis = resolveGithubAppAccountAxis({
+    appAuth,
+    appAuthLoaded,
+    accountAppStatus: accountAppUi.status,
+    accountAppLoaded: accountAppUi.loaded,
+    machineAccountApp: githubStatus?.accountApp ?? null,
+    machineCannotUseAccountApp: !isThisMachine && githubStatus != null && githubStatus.accountApp == null,
   });
+  const effectiveAccountApp = resolvedAccountAxis.accountAppSummary;
+  const accountFlowActive = resolvedAccountAxis.source === "account" && resolvedAccountAxis.state !== "checking";
+  const credentialStates = selectGithubSignInRows(githubStatus?.credentialStates ?? [], accountFlowActive);
   const accountCredentials = githubStatus?.accountCredentials ?? null;
   // An older remote runtime reports no credential chain. The token row still
   // has to be there, since it is where a token is added, replaced or removed.
@@ -1031,7 +838,12 @@ export function GitHubSection() {
             </div>
           </IntegrationCard>
         ) : (
-          <GitHubAppInstallPanel pin={pin} accountApp={githubStatus?.accountApp ?? null} onAccountAppChanged={handleRefreshStatus} />
+          <GitHubAppInstallPanel
+            pin={pin}
+            accountApp={githubStatus?.accountApp ?? null}
+            machineCannotUseAccountApp={!isThisMachine && githubStatus != null && githubStatus.accountApp == null}
+            onAccountAppChanged={handleRefreshStatus}
+          />
         )}
       </IntegrationColumns>
     </IntegrationPage>

@@ -7,7 +7,6 @@ import type { GitHubAppInstallationStatus } from "../../../shared/types";
 import { GitHubAppInstallPanel } from "./GitHubAppInstallPanel";
 import { resetGithubAppUserAuthForTests } from "../../lib/useGithubAppUserAuth";
 import { resetGithubAccountAppForTests } from "../../lib/useGithubAccountApp";
-import { resetGithubAppInstallationSyncForTests } from "../../lib/githubAppInstallSync";
 import { makeAppAuth } from "../../lib/githubIntegrationStatus.testFixtures";
 
 function installedStatus(): GitHubAppInstallationStatus {
@@ -43,7 +42,6 @@ describe("GitHubAppInstallPanel", () => {
     // render and would otherwise carry into the next test.
     resetGithubAppUserAuthForTests();
     resetGithubAccountAppForTests();
-    resetGithubAppInstallationSyncForTests();
   });
 
   it("does not claim account authorization while a repo check is rate limited", async () => {

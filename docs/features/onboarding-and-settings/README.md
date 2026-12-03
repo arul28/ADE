@@ -902,7 +902,7 @@ to the next chat or terminal started there.
   `app/IntegrationBanners.tsx`, `renderer/lib/githubIntegrationStatus.ts`) has
   two axes: the account token (`valid` / `blocked` / `needs_reauth` /
   `missing`) and the repo install. Both Settings and the app-shell banners
-  derive the account axis through `deriveEffectiveGithubAccountAuthState`
+  derive the account axis through `resolveGithubAppAccountAxis`
   (this machine's legacy device-flow credential while present, else the DAEX
   account's GitHub App sign-in from `useGithubAccountApp()` /
   `githubStatus.accountApp`) and sync fresh installation reads through

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   GitHubAppInstallationStatus,
   GitHubAppUserAuthStatus,
+  GitHubCredentialState,
   GitHubStatus,
 } from "../../shared/types";
 import {
@@ -10,7 +11,6 @@ import {
 } from "../../shared/types";
 import {
   GITHUB_AUTHORIZATION_PAUSED_COPY,
-  deriveEffectiveGithubAccountAuthState,
   deriveGithubAccountAuthState,
   deriveGithubRealtimeBlock,
   deriveGithubRepoConnectionState,
@@ -28,7 +28,9 @@ import {
   isGithubAuthorizationPausedMessage,
   isGithubRateLimitMessage,
   isGithubRepoAccessPending,
+  resolveGithubAppAccountAxis,
 } from "./githubIntegrationStatus";
+import { selectGithubSignInRows } from "../components/settings/githubCredentialPresentation";
 import { deriveGitHubServiceHealth } from "../../shared/githubServiceHealth";
 import { makeAppAuth } from "./githubIntegrationStatus.testFixtures";
 
@@ -380,99 +382,97 @@ describe("deriveGithubRealtimeBlock", () => {
   });
 });
 
-describe("deriveEffectiveGithubAccountAuthState", () => {
+describe("resolveGithubAppAccountAxis", () => {
   const missingLocal = makeAppAuth({ tokenStored: false, credentialState: "missing" });
+  const dirActive = {
+    available: true,
+    error: null,
+    connected: true,
+    state: "active" as const,
+    stateReason: null,
+    githubLogin: "arul28",
+    connectedAt: 1,
+    origin: "web_flow" as const,
+  };
+  const dirNeedsReauth = { ...dirActive, state: "needs_reauth" as const, stateReason: "revoked" };
+  const dirDisconnected = {
+    available: true,
+    error: null,
+    connected: false,
+    state: null,
+    stateReason: null,
+    githubLogin: null,
+    connectedAt: null,
+    origin: null,
+  };
+  const dirUnavailable = { ...dirDisconnected, available: false, error: "unavailable" as const };
+  const machineConnected = {
+    connected: true,
+    state: "connected" as const,
+    stateReason: null,
+    githubLogin: "arul28",
+    localLogin: null,
+    loginMismatch: false,
+    repoGrant: null,
+  };
 
-  it("prefers a non-missing local device-flow credential over account App status", () => {
-    const blocked = makeAppAuth({ credentialState: "blocked" });
-    expect(
-      deriveEffectiveGithubAccountAuthState(blocked, {
-        accountAppStatus: {
-          available: true,
-          error: null,
-          connected: true,
-          state: "active",
-          stateReason: null,
-          githubLogin: "arul28",
-          connectedAt: 1,
-          origin: "web_flow",
-        },
-      }),
-    ).toBe("blocked");
+  it.each([
+    ["checking while local auth read has not landed", { appAuth: null, appAuthLoaded: false, accountAppStatus: dirActive, accountAppLoaded: true }, { state: "checking", source: "machine" }],
+    ["prefers non-missing local device-flow credential", { appAuth: makeAppAuth({ credentialState: "blocked" }), appAuthLoaded: true, accountAppStatus: dirActive, accountAppLoaded: true }, { state: "blocked", source: "machine" }],
+    ["maps active account App to valid", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirActive, accountAppLoaded: true }, { state: "valid", source: "account" }],
+    ["maps account App needs_reauth to needs_reauth", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirNeedsReauth, accountAppLoaded: true }, { state: "needs_reauth", source: "account" }],
+    ["explicit directory disconnect overrides stale machine snapshot", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirDisconnected, accountAppLoaded: true, machineAccountApp: machineConnected }, { state: "missing", source: "account" }],
+    ["falls back to machine snapshot when directory is unavailable", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirUnavailable, accountAppLoaded: true, machineAccountApp: machineConnected }, { state: "valid", source: "account" }],
+    ["reports unavailable (not missing) when directory is unreachable and nothing is known", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirUnavailable, accountAppLoaded: true, machineAccountApp: null }, { state: "unavailable", source: "account" }],
+    ["stays on machine when remote machine is signed out of DAEX account", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirActive, accountAppLoaded: true, machineAccountApp: { ...machineConnected, connected: false, state: "signed_out" as const } }, { state: "missing", source: "machine" }],
+    ["stays on machine for older remote runtime without accountApp", { appAuth: missingLocal, appAuthLoaded: true, accountAppStatus: dirActive, accountAppLoaded: true, machineAccountApp: null, machineCannotUseAccountApp: true }, { state: "missing", source: "machine" }],
+  ])("%s", (_label, input, expected) => {
+    expect(resolveGithubAppAccountAxis(input)).toMatchObject(expected);
+  });
+});
+
+describe("selectGithubSignInRows", () => {
+  const row = (
+    source: GitHubCredentialState["source"],
+    available: boolean,
+    active = false,
+  ): GitHubCredentialState => ({
+    source,
+    available,
+    capabilities: source === "app" ? ["read"] : ["read", "write"],
+    activeFor: active ? ["read"] : [],
+    state: active ? "active" : available ? "ready" : "unavailable",
+    failure: null,
+    rateLimit: null,
   });
 
-  it("maps an active DAEX account GitHub App sign-in to valid and needs_reauth to needs_reauth", () => {
-    expect(
-      deriveEffectiveGithubAccountAuthState(missingLocal, {
-        accountAppStatus: {
-          available: true,
-          error: null,
-          connected: true,
-          state: "active",
-          stateReason: null,
-          githubLogin: "arul28",
-          connectedAt: 1,
-          origin: "web_flow",
-        },
-      }),
-    ).toBe("valid");
-
-    expect(
-      deriveEffectiveGithubAccountAuthState(missingLocal, {
-        accountAppStatus: {
-          available: true,
-          error: null,
-          connected: true,
-          state: "needs_reauth",
-          stateReason: "revoked",
-          githubLogin: "arul28",
-          connectedAt: 1,
-          origin: "web_flow",
-        },
-      }),
-    ).toBe("needs_reauth");
-  });
-
-  it("treats an explicit directory disconnect as missing even if the machine snapshot is stale", () => {
-    expect(
-      deriveEffectiveGithubAccountAuthState(missingLocal, {
-        accountAppStatus: {
-          available: true,
-          error: null,
-          connected: false,
-          state: null,
-          stateReason: null,
-          githubLogin: null,
-          connectedAt: null,
-          origin: null,
-        },
-        machineAccountApp: {
-          connected: true,
-          state: "connected",
-          stateReason: null,
-          githubLogin: "arul28",
-          localLogin: null,
-          loginMismatch: false,
-          repoGrant: null,
-        },
-      }),
-    ).toBe("missing");
-  });
-
-  it("falls back to the machine accountApp snapshot when directory status is absent", () => {
-    expect(
-      deriveEffectiveGithubAccountAuthState(missingLocal, {
-        machineAccountApp: {
-          connected: true,
-          state: "connected",
-          stateReason: null,
-          githubLogin: "arul28",
-          localLogin: null,
-          loginMismatch: false,
-          repoGrant: null,
-        },
-      }),
-    ).toBe("valid");
+  it.each([
+    [
+      "hides unavailable legacy app and keeps account_app in account-flow mode",
+      [row("environment", false), row("app", false), row("gh", true, true), row("account_app", true), row("account_gh", false)],
+      true,
+      ["environment", "gh", "account_app"],
+    ],
+    [
+      "keeps account_app visible as setup slot when account flow is active and not yet connected",
+      [row("app", false), row("gh", true, true), row("account_app", false)],
+      true,
+      ["gh", "account_app"],
+    ],
+    [
+      "keeps legacy app row when a local device-flow credential is present",
+      [row("app", true, true), row("gh", true), row("account_app", false)],
+      false,
+      ["app", "gh"],
+    ],
+    [
+      "keeps legacy app row on older runtimes that omit account_app",
+      [row("app", false), row("gh", true, true)],
+      true,
+      ["app", "gh"],
+    ],
+  ])("%s", (_label, rows, accountFlowActive, expectedSources) => {
+    expect(selectGithubSignInRows(rows, accountFlowActive).map((entry) => entry.source)).toEqual(expectedSources);
   });
 });
 
