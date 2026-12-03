@@ -12,7 +12,7 @@ import type {
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { BRAND } from "../../../shared/brand";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
-import { isBotQueuedSend, type BotId, type BotMachineTarget, type BotsCallMethod } from "../../../shared/types/bots";
+import { isBotQueuedSend, type BotChatPushPayload, type BotId, type BotMachineTarget, type BotsCallMethod } from "../../../shared/types/bots";
 import type { MachineBoundAgentChatApi } from "../chat/agentChatApi";
 import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../chat/chatAttachmentStaging";
 import { boundChatRefusal, boundChatRefusals, type PartialAgentChatApi } from "../chat/boundAgentChatApi";
@@ -35,11 +35,12 @@ import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
  *   runtime on its home, so they come from that runtime's own pushed chat
  *   stream (`agentChat.onEvent` with the home's project pin). A scout in its
  *   home's scouts space gets its chat's events pushed from its home
- *   (`window.ade.bots.onChatEvent`, the home's `bots.subscribeChatEvents`).
- *   Only a home whose DAEX is older than that push (or a push that ended) has
- *   its event buffer (`chat.streamEvents`) read instead, backed off: at most
- *   every 2 s, only while it works or worked in the last 30 s, woken by its
- *   `status` event, a send from here, or the window showing again.
+ *   (`window.ade.bots.onChatEvent`, the home's `bots.subscribeChatEvents`);
+ *   a push that drops is tried again and reads only the events it missed.
+ *   Only a home whose DAEX is older than that push, and the hosted web
+ *   client, have its event buffer (`chat.streamEvents`) read instead, backed
+ *   off: at most every 2 s, only while it works or worked in the last 30 s,
+ *   woken by its `status` event, a send from here, or the window showing again.
  * - A DAEX Cloud home that rests is read from the account (its saved chat)
  *   and never called: reading never wakes it. A send goes through the
  *   account's queue (the desktop router answers `BotQueuedSend`) and shows as
@@ -172,41 +173,136 @@ function createBotEventDrain(
   };
 }
 
+/** A push that is not live is tried again after this, doubling up to the cap. */
+const BOT_PUSH_RETRY_FIRST_MS = 2_000;
+const BOT_PUSH_RETRY_MAX_MS = 30_000;
+/** Pages of the scout's buffer a push reads at most to catch up when it goes live. */
+const BOT_PUSH_CATCH_UP_PAGES = 5;
+
 /**
  * One push of the scout's chat events from its home for every listener on the
- * page, falling back to the backed-off buffer read (`drain`) when the home has
- * no push (an older DAEX) or the push ends (its connection dropped).
+ * page (`window.ade.bots.onChatEvent`).
+ *
+ * - The backed-off buffer read (`drain`) runs only where there is no push to
+ *   have: a home whose DAEX is older than the push (`older_home`), or the
+ *   hosted web client (no `onChatEvent`).
+ * - A push that ends (the connection dropped) or cannot start now (the home is
+ *   off, a call failed) is tried again, from 2 s doubling to 30 s.
+ * - Each time it goes live it reads the scout's buffer past its last cursor
+ *   (`chat.streamEvents`, a few pages at most; the whole buffer on a first
+ *   open or after the home restarted, as the buffer read did) before it
+ *   passes on the events held meanwhile, in order and once.
  */
 function createBotChatPush(
   botId: BotId,
   target: () => BotMachineTarget | null,
   drain: { subscribe: (listener: (event: AgentChatEventEnvelope) => void) => () => void },
+  streamEvents: (cursor: number) => Promise<PersonalChatStreamEventsResult>,
 ): { subscribe: (listener: (event: AgentChatEventEnvelope) => void) => () => void } {
   const listeners = new Set<(event: AgentChatEventEnvelope) => void>();
   let stopPush: (() => void) | null = null;
   let stopDrain: (() => void) | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryMs = BOT_PUSH_RETRY_FIRST_MS;
+  // Where this page is in the home's buffer: null until the first push's mark.
+  let cursor: number | null = null;
+  let epoch: string | null = null;
+  // Going live: pushed events wait here while the buffer past the cursor is read.
+  let held: BotChatPushPayload[] | null = null;
+  // Bumped on every start and stop: a late answer of an old push does nothing.
+  let generation = 0;
+
   const fanout = (envelope: AgentChatEventEnvelope) => {
     for (const listener of [...listeners]) {
       try { listener(envelope); } catch { /* a listener's failure is its own */ }
     }
   };
-  const fallBack = () => {
-    stopPush?.();
-    stopPush = null;
-    if (!stopDrain && listeners.size) stopDrain = drain.subscribe(fanout);
+  const deliver = (next: number, envelope: Record<string, unknown> | null) => {
+    if (cursor != null && next <= cursor) return;
+    cursor = next;
+    const parsed = envelope ? personalEnvelopeFromPayload(envelope) : null;
+    if (parsed) fanout(parsed);
   };
-  const start = () => {
-    const home = target();
-    const onChatEvent = window.ade.bots.onChatEvent;
-    if (!home || !onChatEvent) {
-      fallBack();
+  const take = (payload: BotChatPushPayload) => {
+    if (held) {
+      held.push(payload);
       return;
     }
+    if (typeof payload.cursor !== "number") return;
+    if (payload.epoch !== epoch) {
+      // The first mark, or a home that restarted: start from here.
+      epoch = payload.epoch;
+      cursor = null;
+    }
+    deliver(payload.cursor, payload.envelope);
+  };
+  const catchUp = async (run: number) => {
+    // The stream's mark comes first: its epoch says which buffer the cursor is in.
+    const mark = held?.[0];
+    if (mark && typeof mark.cursor === "number") {
+      if (mark.epoch !== epoch) {
+        // A first open, or a home that restarted: everything in its buffer is new here.
+        epoch = mark.epoch;
+        cursor = null;
+      }
+      try {
+        let at = cursor ?? 0;
+        for (let page = 0; page < BOT_PUSH_CATCH_UP_PAGES; page += 1) {
+          const result = await streamEvents(at);
+          if (run !== generation) return;
+          if (result.eventEpoch && result.eventEpoch !== epoch) break;
+          for (const entry of result.events ?? []) deliver(entry.id, (entry.payload ?? null) as Record<string, unknown> | null);
+          at = Math.max(at, result.nextCursor ?? at);
+          if (!result.hasMore) break;
+        }
+      } catch {
+        // The gap stays unread; the pane's own history read covers it.
+      }
+      if (run !== generation) return;
+    }
+    const queued = held ?? [];
+    held = null;
+    for (const payload of queued) take(payload);
+  };
+  const useDrain = () => {
+    if (!stopDrain && listeners.size) stopDrain = drain.subscribe(fanout);
+  };
+  const retryLater = () => {
+    if (retryTimer != null || !listeners.size) return;
+    const wait = retryMs;
+    retryMs = Math.min(retryMs * 2, BOT_PUSH_RETRY_MAX_MS);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (listeners.size && !stopPush && !stopDrain) start();
+    }, wait);
+  };
+  const start = () => {
+    const onChatEvent = window.ade.bots.onChatEvent;
+    if (!onChatEvent) {
+      // The hosted web client has no push.
+      useDrain();
+      return;
+    }
+    const home = target();
+    if (!home) return;
+    const run = ++generation;
     stopPush = onChatEvent(botId, home, (payload) => {
-      const envelope = personalEnvelopeFromPayload(payload);
-      if (envelope) fanout(envelope);
-    }, (state) => {
-      if (state !== "live") fallBack();
+      if (run === generation) take(payload);
+    }, (state, reason) => {
+      if (run !== generation) return;
+      if (state === "live") {
+        retryMs = BOT_PUSH_RETRY_FIRST_MS;
+        // Read what the buffer holds past this page's cursor (all of it on a
+        // first open, as the buffer read did) before the events that wait.
+        // The mark and anything since are flushed to `held` right after this.
+        held = [];
+        queueMicrotask(() => void catchUp(run));
+        return;
+      }
+      stopPush = null;
+      held = null;
+      if (state === "unsupported" && reason === "older_home") useDrain();
+      else retryLater();
     });
   };
   return {
@@ -216,10 +312,18 @@ function createBotChatPush(
       return () => {
         listeners.delete(listener);
         if (listeners.size) return;
+        generation += 1;
         stopPush?.();
         stopPush = null;
         stopDrain?.();
         stopDrain = null;
+        if (retryTimer != null) clearTimeout(retryTimer);
+        retryTimer = null;
+        retryMs = BOT_PUSH_RETRY_FIRST_MS;
+        // A page opened again reads its history itself: nothing to catch up from here.
+        cursor = null;
+        epoch = null;
+        held = null;
       };
     },
   };
@@ -244,7 +348,8 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
 
   const drain = createBotEventDrain(botId, (cursor) =>
     call<PersonalChatStreamEventsResult>("streamEvents", { cursor, limit: 200 }));
-  const chatPush = createBotChatPush(botId, () => home.target, drain);
+  const chatPush = createBotChatPush(botId, () => home.target, drain, (cursor) =>
+    call<PersonalChatStreamEventsResult>("streamEvents", { cursor, limit: 200 }));
   // A project's CTO scout: one subscription to its project runtime's pushed
   // chat stream on the home, shared by every listener on the page.
   const pushListeners = new Set<(event: AgentChatEventEnvelope) => void>();

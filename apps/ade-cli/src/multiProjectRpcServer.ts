@@ -1,6 +1,7 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
+import { BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD, BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD, subscribeBotChatEvents } from "./services/bots/botChatEventRpc";
 import { BOTS_SCOPE_PROJECT_ID, botsScopePersonScreenRefusal, botsScopeProjectCommandRefusal, isBotsScopeRoot } from "./services/bots/botsScopeRouting";
 import { botsCallRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
@@ -430,10 +431,11 @@ export type MultiProjectRpcHandlerOptions = {
   onShutdown?: (() => void) | null;
   /**
    * DAEX Scouts (`services/bots/botHostRouter.ts`): `bots.call` on a scout
-   * hosted here, `bots.list`, and `bots.subscribeEvents` (registry and status
-   * changes, machine-level). Absent: no scouts on this runtime.
+   * hosted here, `bots.list`, `bots.subscribeEvents` (registry and status
+   * changes, machine-level), and `bots.subscribeChatEvents` (one scout's chat
+   * events, for a page watching it). Absent: no scouts on this runtime.
    */
-  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port">> | null;
+  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat">> | null;
   /**
    * DAEX Scouts: the bots scope's folder and its runtime when it is already
    * up. A scout's own `daex` commands carry its folder as their project
@@ -905,6 +907,8 @@ const RUNTIME_METHODS = new Set([
   "bots.list",
   "bots.subscribeEvents",
   "bots.unsubscribeEvents",
+  BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD,
+  BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD,
   "bots.route",
   "bots.ask",
   "botsRegistry.call",
@@ -3454,6 +3458,28 @@ export function createMultiProjectRpcRequestHandler(
    * refused. It never boots the scope: a computer that hosts no scout says so.
    * Lane, Git, PR and test commands are refused with the scout's way instead.
    */
+  /** Who is calling `bots.call` (and its push), for the shared policy (`botsCallRefusal`). */
+  const botsCallCaller = () => {
+    const clientName = callerClientName();
+    const remoteBrain = isAgentRemoteClientName(clientName) || isRemoteBrainCallerClientName(clientName);
+    return {
+      role: callerRole(),
+      userClient: !callerIdentityIsAgent(callerIdentity()) && isDesktopClientName(clientName) && !remoteBrain,
+      remoteBrain,
+    };
+  };
+
+  /** A `BotCallError` as the JSON-RPC error its kind means; anything else as it is. */
+  const botCallRpcError = (error: unknown): unknown => {
+    if (!(error instanceof BotCallError)) return error;
+    const code = error.kind === "params"
+      ? JsonRpcErrorCode.invalidParams
+      : error.kind === "policy" || error.kind === "role"
+        ? JsonRpcErrorCode.policyDenied
+        : JsonRpcErrorCode.toolFailed;
+    return new JsonRpcError(code, error.message, { code: error.code });
+  };
+
   /**
    * Who is asking the bots scope: refuses another machine's agents and
    * brains, and a computer that hosts no scout (never boots it). `person` is
@@ -4634,26 +4660,38 @@ export function createMultiProjectRpcRequestHandler(
     if (method === "bots.call") {
       const bots = options.bots;
       if (!bots) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
-      const clientName = callerClientName();
-      const remoteBrain = isAgentRemoteClientName(clientName) || isRemoteBrainCallerClientName(clientName);
-      const identity = callerIdentity();
       try {
-        return await bots.call(params, {
-          role: callerRole(),
-          userClient: !callerIdentityIsAgent(identity) && isDesktopClientName(clientName) && !remoteBrain,
-          remoteBrain,
+        return await bots.call(params, botsCallCaller());
+      } catch (error) {
+        throw botCallRpcError(error);
+      }
+    }
+
+    // One scout's chat events, pushed to a page watching it (in place of its
+    // backed-off `chat.streamEvents` read): on the scout's HOME only, behind
+    // the same gate as a `bots.call` read. No replay.
+    if (method === BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD) {
+      const bots = options.bots;
+      if (!bots) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      try {
+        return await subscribeBotChatEvents(params, {
+          subscribeChat: bots.subscribeChat ?? null,
+          caller: botsCallCaller(),
+          nextSubscriptionId: () => `bot-chat-events-${nextSubscriptionId++}`,
+          notify: (payload) => notifier?.("runtime/event", payload),
+          register: (subscriptionId, unsubscribe) => {
+            eventSubscriptions.set(subscriptionId, { id: subscriptionId, projectId: null, unsubscribe });
+          },
+          isDisposed: () => disposed,
+          eventEpoch: `bots-${process.pid}`,
         });
       } catch (error) {
-        if (error instanceof BotCallError) {
-          const code = error.kind === "params"
-            ? JsonRpcErrorCode.invalidParams
-            : error.kind === "policy" || error.kind === "role"
-              ? JsonRpcErrorCode.policyDenied
-              : JsonRpcErrorCode.toolFailed;
-          throw new JsonRpcError(code, error.message, { code: error.code });
-        }
-        throw error;
+        throw botCallRpcError(error);
       }
+    }
+
+    if (method === BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD) {
+      return unsubscribeRuntimeEvents(params);
     }
 
     if (method === "bots.list") {
@@ -4744,15 +4782,7 @@ export function createMultiProjectRpcRequestHandler(
         };
         return await bots.port.ask(ask);
       } catch (error) {
-        if (error instanceof BotCallError) {
-          const code = error.kind === "params"
-            ? JsonRpcErrorCode.invalidParams
-            : error.kind === "policy" || error.kind === "role"
-              ? JsonRpcErrorCode.policyDenied
-              : JsonRpcErrorCode.toolFailed;
-          throw new JsonRpcError(code, error.message, { code: error.code });
-        }
-        throw error;
+        throw botCallRpcError(error);
       }
     }
 

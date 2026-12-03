@@ -38,6 +38,8 @@ export type BotChatEventOwner = {
   send(channel: string, ...args: unknown[]): void;
   isDestroyed(): boolean;
   once(event: "destroyed", listener: () => void): void;
+  /** A reload (`did-navigate`) or a crashed page drops that page's streams; the new page subscribes again. */
+  on?(event: "did-navigate" | "render-process-gone", listener: () => void): void;
 };
 
 export type BotChatEventBridgeDeps = {
@@ -69,9 +71,14 @@ export function createBotChatEventBridge(deps: BotChatEventBridgeDeps) {
   const watchOwner = (owner: BotChatEventOwner) => {
     if (watchedOwners.has(owner.id)) return;
     watchedOwners.add(owner.id);
+    const dropPage = () => {
+      for (const [id, entry] of [...live]) if (entry.ownerId === owner.id) stopOne(id);
+    };
+    owner.on?.("did-navigate", dropPage);
+    owner.on?.("render-process-gone", dropPage);
     owner.once("destroyed", () => {
       watchedOwners.delete(owner.id);
-      for (const [id, entry] of [...live]) if (entry.ownerId === owner.id) stopOne(id);
+      dropPage();
     });
   };
 

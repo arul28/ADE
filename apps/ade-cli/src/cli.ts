@@ -3721,7 +3721,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Can fall FROM: Claude, Codex, Cursor, OpenCode, Copilot, Droid, Antigravity.
   Pi, Muse, Qwen, Kimi, Grok and Devin report no usage limit: a chain can fall
   TO them, not past them. On the CTO's chat, steps must be Claude, Codex,
-  Cursor or Copilot models (the CTO runs only there). Not for
+  Cursor, OpenCode or Copilot models (the CTO runs only there). Not for
   subagents, side chats, or provider CLIs in a terminal.
 `,
   "chat resolve-unprocessed": `${ADE_BANNER}
