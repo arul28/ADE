@@ -179,6 +179,9 @@ struct BotRegistryParse {
   var bots: [BotSummary] = []
   var deleted: [(id: String, deletedAt: String)] = []
   var skipped: [BotRowSkip] = []
+  /// The account's pins (`bots.pins`), in order: scout ids and
+  /// `chat:<machineKey>:<sessionId>`, without scouts that are gone.
+  var pins: [String] = []
 
   func isDeleted(_ id: String) -> Bool { deleted.contains { $0.id == id } }
 }
@@ -223,6 +226,54 @@ enum BotRegistry {
   private static let base32Alphabet = Array("abcdefghijklmnopqrstuvwxyz234567")
 
   static func settingKey(_ part: BotRegistryPart, _ id: String) -> String { "\(keyPrefix)\(part.rawValue).\(id)" }
+
+  // MARK: Pins (desktop `BOT_PINS_SETTING_KEY`, `botChatPinId`, `parseBotPinId`, `parseBotPins`)
+
+  /// The account's pins row: one key, not a part of one scout.
+  static let pinsKey = "\(keyPrefix)pins"
+  static let maxPins = 20
+  private static let chatPinPrefix = "chat:"
+  private static let pinPartMax = 200
+
+  private static func hasSpace(_ text: String) -> Bool {
+    text.unicodeScalars.contains { CharacterSet.whitespacesAndNewlines.contains($0) }
+  }
+
+  private static func isPinPart(_ text: String) -> Bool {
+    !text.isEmpty && text.utf16.count <= pinPartMax && !hasSpace(text) && !text.contains(":")
+  }
+
+  /// A plain chat's pin id: `chat:<machineKey>:<sessionId>`, where the machine
+  /// key is the account directory's key for the chat's machine; nil when
+  /// either part can't be one.
+  static func chatPinId(machineKey: String?, sessionId: String?) -> String? {
+    let key = machineKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let id = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard isPinPart(key), !id.isEmpty, id.utf16.count <= pinPartMax, !hasSpace(id) else { return nil }
+    return "\(chatPinPrefix)\(key):\(id)"
+  }
+
+  /// Whether this build can read a pin id: a scout id or a plain chat's.
+  static func isPinId(_ value: Any?) -> Bool {
+    guard let text = value as? String else { return false }
+    if isBotId(text) { return true }
+    guard text.hasPrefix(chatPinPrefix) else { return false }
+    let rest = text.dropFirst(chatPinPrefix.count)
+    guard let colon = rest.firstIndex(of: ":"), colon > rest.startIndex else { return false }
+    return chatPinId(machineKey: String(rest[..<colon]), sessionId: String(rest[rest.index(after: colon)...])) == text
+  }
+
+  /// The pins a `bots.pins` value holds, read tolerantly: ids this build
+  /// can't read are dropped, a repeat keeps its first place, at most 20.
+  static func parsePins(_ value: Any?) -> [String] {
+    guard let object = value as? [String: Any], let ids = object["ids"] as? [Any] else { return [] }
+    var out: [String] = []
+    for id in ids {
+      if out.count >= maxPins { break }
+      if isPinId(id), let text = id as? String, !out.contains(text) { out.append(text) }
+    }
+    return out
+  }
 
   static func isBotId(_ value: Any?) -> Bool {
     guard let value = value as? String else { return false }
@@ -551,7 +602,12 @@ enum BotRegistry {
 
     var skipped: [BotRowSkip] = []
     var parsed: [(key: String, part: BotRegistryPart, id: String, row: BotRegistryRowInput)] = []
+    var pinned: [String] = []
     for (key, row) in newest {
+      if key == pinsKey {
+        pinned = row.deleted ? [] : parsePins(row.value)
+        continue
+      }
       if row.deleted { continue }
       let rest = key.dropFirst(keyPrefix.count)
       guard let dot = rest.firstIndex(of: "."), dot > rest.startIndex else {
@@ -636,7 +692,8 @@ enum BotRegistry {
       return a.id < b.id
     }
     let deleted = deletedAt.map { (id: $0.key, deletedAt: $0.value) }.sorted { $0.id < $1.id }
-    return BotRegistryParse(bots: bots, deleted: deleted, skipped: skipped.sorted { $0.key < $1.key })
+    let pins = pinned.filter { !isBotId($0) || summaries[$0] != nil }
+    return BotRegistryParse(bots: bots, deleted: deleted, skipped: skipped.sorted { $0.key < $1.key }, pins: pins)
   }
 
   // MARK: Writing
@@ -1291,6 +1348,7 @@ final class BotsStore: ObservableObject {
     registry = BotRegistryParse()
     loaded = false
     lastError = nil
+    pinError = nil
     heldFirstMessages = []
     Self.writeHeld([])
   }
@@ -1322,6 +1380,87 @@ final class BotsStore: ObservableObject {
       rows.append(BotRegistryRowInput(scope: row.scope, key: row.key, value: row.value, updatedAt: BotRegistry.nowISO()))
     }
     registry = BotRegistry.parse(rows)
+  }
+
+  // MARK: Opening a scout from a link (`daex://bot/<id>`, a scout's push)
+
+  enum OpenTarget: Equatable {
+    /// The open project's Scouts tab.
+    case projectTab
+    /// The Hub's Scouts list (no project open).
+    case hub
+  }
+
+  struct OpenRequest: Equatable {
+    let id = UUID()
+    let target: OpenTarget
+  }
+
+  /// A link asked for the Scouts list; the surface named by `target` shows it.
+  @Published var openRequest: OpenRequest?
+  /// The scout that link named, for the Scouts list to open once it shows.
+  @Published private(set) var pendingScoutId: String?
+
+  func requestOpen(botId: String?, target: OpenTarget) {
+    pendingScoutId = botId.flatMap { BotRegistry.isBotId($0) ? $0 : nil }
+    openRequest = OpenRequest(target: target)
+  }
+
+  /// The scout a link named, once: nil when it is unknown or deleted (the
+  /// list shows, with no error). Reads the registry first when it isn't listed yet.
+  func takePendingScout() async -> String? {
+    guard let id = pendingScoutId else { return nil }
+    pendingScoutId = nil
+    if bot(id) == nil { await reload() }
+    return bot(id) != nil ? id : nil
+  }
+
+  // MARK: Pins (`bots.pins`)
+
+  /// The account's pins, in order (scouts that are gone already dropped).
+  var pins: [String] { registry.pins }
+  /// The last pin change the account refused, as one line; cleared by the next one that lands.
+  @Published private(set) var pinError: String?
+
+  func isPinned(_ id: String) -> Bool { registry.pins.contains(id) }
+
+  /// Pins one item (to the end of the list) or unpins it.
+  func setPinned(_ id: String, _ pinned: Bool) async {
+    await updatePins { ids in pinned ? ids.filter { $0 != id } + [id] : ids.filter { $0 != id } }
+  }
+
+  /// Replaces the account's pins (the whole list; last writer wins). Shown at
+  /// once; a refused write puts the old pins back and says why in one line.
+  /// Pinned scouts that are gone are dropped on the way; a chat's pin stays
+  /// while its machine is away.
+  func updatePins(_ update: ([String]) -> [String]) async {
+    let started = generation
+    let held = registry.pins
+    let next = BotRegistry.parsePins(["v": 1, "ids": update(held).filter { !BotRegistry.isBotId($0) || bot($0) != nil }])
+    guard next != held else { return }
+    let heldRows = rows.filter { $0.key == BotRegistry.pinsKey }
+    let row = BotRegistryRowWrite(scope: BotRegistry.scope, key: BotRegistry.pinsKey, value: ["v": 1, "ids": next])
+    rows = rows.filter { $0.key != BotRegistry.pinsKey }
+      + [BotRegistryRowInput(scope: row.scope, key: row.key, value: row.value, updatedAt: BotRegistry.nowISO())]
+    registry = BotRegistry.parse(rows)
+    do {
+      #if DEBUG
+      if !fixtureMode { try await client.write([row]) }
+      #else
+      try await client.write([row])
+      #endif
+      guard started == generation else { return }
+      pinError = nil
+    } catch {
+      guard started == generation else { return }
+      // Only when nothing newer replaced this list meanwhile.
+      if registry.pins == next {
+        rows = rows.filter { $0.key != BotRegistry.pinsKey } + heldRows
+        registry = BotRegistry.parse(rows)
+      }
+      let adding = next.count > held.count
+      pinError = "Couldn't \(adding ? "pin" : "unpin") that: \(error.localizedDescription)"
+    }
   }
 
   /// Opening a scout marks its replies read (`bots.read.<id>`). Muting never
@@ -2002,6 +2141,48 @@ extension SyncService {
   }
 
   /// Runtime-scoped (no project) on the home's own socket.
+  // MARK: Make this a scout (`bots.adoptChat`)
+
+  /// Whether the plain chat's machine (`machineKey`, nil for the focused one)
+  /// can make it a scout now: connected, and new enough to have the command.
+  func supportsBotAdopt(machineKey: String?) -> Bool {
+    guard let key = machineKey ?? focusedMachineKey else { return false }
+    if key == focusedMachineKey {
+      return connectionState == .connected && supportsRemoteAction("bots.adoptChat")
+    }
+    guard let connection = machineFleet?.connection(for: key), connection.isLive else { return false }
+    return connection.supportsAction("bots.adoptChat")
+  }
+
+  /// Whether the chat's machine is connected at all (a connected one without
+  /// the command needs an update).
+  func botAdoptMachineLive(machineKey: String?) -> Bool {
+    guard let key = machineKey ?? focusedMachineKey else { return false }
+    if key == focusedMachineKey { return connectionState == .connected }
+    return machineFleet?.connection(for: key)?.isLive == true
+  }
+
+  /// Makes a plain chat a scout on the chat's own machine (runtime scope, no
+  /// project): its history comes along to the scout's new chat, and the plain
+  /// chat goes to Recently deleted. Throws the machine's refusal as it is
+  /// (a turn running, a project chat, a cloud computer, the account full, a
+  /// model a scout can't run on, an older build).
+  func botAdoptChat(sessionId: String, name: String, look: BotLook, machineKey: String?) async throws -> (botId: String, sessionId: String) {
+    guard let key = machineKey ?? focusedMachineKey else {
+      throw BotRegistryRefusal(message: "That chat's computer isn't connected.")
+    }
+    let raw = try await sendBotScreenCommand(
+      "bots.adoptChat",
+      args: ["sessionId": sessionId, "name": name, "look": look.record],
+      machineKey: key
+    )
+    guard let object = raw as? [String: Any],
+          let botId = object["botId"] as? String, BotRegistry.isBotId(botId) else {
+      throw BotRegistryRefusal(message: "That computer answered without the new \(Brand.botNoun).")
+    }
+    return (botId, (object["sessionId"] as? String) ?? "")
+  }
+
   private func sendBotScreenCommand(_ action: String, args: [String: Any], machineKey: String) async throws -> Any {
     if machineKey == focusedMachineKey {
       return try await sendCommand(
@@ -2102,4 +2283,17 @@ extension BotSummary {
   /// `botRunsInBotsScope`). A CTO on one of the person's computers runs in its
   /// project when that computer has the checkout; only that home knows.
   var runsInBotsScope: Bool { !id.hasPrefix("cto_") || home?.isCloud == true }
+}
+
+extension SyncService {
+  /// A plain chat's pin id (`chat:<machineKey>:<sessionId>`), named by its
+  /// machine's account directory key, the same on every client; nil while
+  /// that key isn't known (such a chat can't be pinned or show a pin).
+  func chatPinId(fleetKey: String?, sessionId: String) -> String? {
+    guard let fleetKey = fleetKey ?? focusedMachineKey else { return nil }
+    let accountKey = fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix)
+      ? String(fleetKey.dropFirst(ADECloudMachine.savedFleetKeyPrefix.count))
+      : AccountService.shared.accountMachineKey(forFleetKey: fleetKey)
+    return BotRegistry.chatPinId(machineKey: accountKey, sessionId: sessionId)
+  }
 }

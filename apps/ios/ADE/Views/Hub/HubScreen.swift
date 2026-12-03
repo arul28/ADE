@@ -278,8 +278,17 @@ struct HubScreen: View {
           PersonalChatsScreen(scouts: true)
         }
       }
+      // `daex://bot/<id>` with no project open: the Scouts list (it opens the scout).
+      .onChange(of: bots.openRequest?.id) { _, _ in openScoutsForLink() }
+      .onAppear { openScoutsForLink() }
       .hubHeaderStaysOnTop()
     }
+  }
+
+  private func openScoutsForLink() {
+    guard bots.openRequest?.target == .hub else { return }
+    bots.openRequest = nil
+    personalChatsPresented = true
   }
 
   /// Shows the pending Hub notice as a toast, once the Hub is what the user

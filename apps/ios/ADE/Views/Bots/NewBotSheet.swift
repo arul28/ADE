@@ -469,3 +469,165 @@ struct NewBotLookStep: View {
     .navigationBarTitleDisplayMode(.inline)
   }
 }
+
+// MARK: - Make this a scout
+
+extension Notification.Name {
+  /// A plain chat became a scout (`bots.adoptChat`). userInfo: `botId`, and
+  /// `sessionId` of the plain chat, which now leaves the Chats list.
+  static let daexChatMadeScout = Notification.Name("daex.chatMadeScout")
+}
+
+/// "Make this a scout" on a plain chat (desktop `NewBotSheet` with `adopt`):
+/// the new scout's look step, named after the chat, its home fixed to the
+/// machine the chat lives on (no picker). The chat's own machine makes it
+/// (`bots.adoptChat`, runtime scope); its refusals show as they come.
+struct MakeScoutFromChatSheet: View {
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+  @ObservedObject var store: BotsStore
+  let sessionId: String
+  /// The chat's machine: its fleet key, nil for the focused one.
+  let machineKey: String?
+  let machineName: String
+  /// The new scout's id, after the chat's pin (if any) moved to it.
+  let onMade: (String) -> Void
+  #if DEBUG
+  /// Preview screens: nothing is sent; this sentence stands for the machine's answer.
+  var fixtureRefusal: String? = nil
+  var isFixture = false
+  #endif
+
+  @Environment(\.dismiss) private var dismiss
+  @State private var name: String
+  @State private var pickedLook: BotLook?
+  @State private var busy = false
+  @State private var errorText: String?
+
+  init(store: BotsStore, sessionId: String, chatTitle: String?, machineKey: String?, machineName: String, onMade: @escaping (String) -> Void) {
+    self.store = store
+    self.sessionId = sessionId
+    self.machineKey = machineKey
+    self.machineName = machineName
+    self.onMade = onMade
+    _name = State(initialValue: BotRegistry.normalizeName(chatTitle) ?? "")
+  }
+
+  private var look: BotLook {
+    if let pickedLook { return pickedLook }
+    let seed = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return defaultBotLookFor(seed.isEmpty ? Brand.botNoun : seed, taken: store.bots.map(\.look))
+  }
+
+  private var cleanName: String? { BotRegistry.normalizeName(name) }
+  private var full: Bool { store.bots.count >= BotRegistry.maxPerAccount }
+
+  private var fixture: Bool {
+    #if DEBUG
+    return isFixture
+    #else
+    return false
+    #endif
+  }
+
+  /// Why it can't be sent now, before any call: the machine is away or too old.
+  private var blockedReason: String? {
+    if fixture { return nil }
+    if !syncService.botAdoptMachineLive(machineKey: machineKey) { return "\(machineName) isn't connected. Its chats become \(Brand.botsNoun) while it is." }
+    if !syncService.supportsBotAdopt(machineKey: machineKey) { return "Needs an update on \(machineName)." }
+    return nil
+  }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(spacing: 0) {
+          // Where it lives, fixed, and anything in the way: above the look, so
+          // a refusal is seen where "Make it" was tapped.
+          VStack(alignment: .leading, spacing: 10) {
+            Label {
+              Text("Lives on \(machineName), where this chat is. Its history comes along.")
+                .font(.footnote)
+                .foregroundStyle(ADEColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+              Image(systemName: "desktopcomputer")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(ADEColor.textSecondary)
+            }
+            if full {
+              ADESettingsNotice(message: "Your account has \(BotRegistry.maxPerAccount) \(Brand.botsNoun), the most it can have. Delete one to make another.", tone: .warn)
+            } else if let blockedReason {
+              ADESettingsNotice(message: blockedReason, tone: .warn)
+            }
+            if let errorText {
+              ADESettingsNotice(message: errorText, tone: .crit)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 10)
+          BotLookEditor(look: Binding(get: { look }, set: { pickedLook = $0 }), name: $name, namePlaceholder: "Name it")
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 28)
+      }
+      .scrollDismissesKeyboard(.interactively)
+      .background(ADEColor.pageBackground.ignoresSafeArea())
+      .navigationTitle("Make this a \(Brand.botNoun)")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Cancel") { dismiss() }
+            .disabled(busy)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          if busy {
+            ProgressView()
+          } else {
+            Button("Make it") { Task { await make() } }
+              .fontWeight(.semibold)
+              .disabled(cleanName == nil || full || blockedReason != nil)
+          }
+        }
+      }
+      .interactiveDismissDisabled(busy)
+    }
+  }
+
+  @MainActor
+  private func make() async {
+    guard let cleanName, !full, blockedReason == nil, !busy else { return }
+    busy = true
+    errorText = nil
+    defer { busy = false }
+    #if DEBUG
+    if isFixture {
+      if let fixtureRefusal {
+        ADEHaptics.error()
+        errorText = fixtureRefusal
+      }
+      return
+    }
+    #endif
+    // The chat's pin, named before the chat goes.
+    let pinId = syncService.chatPinId(fleetKey: machineKey, sessionId: sessionId)
+    do {
+      let made = try await syncService.botAdoptChat(sessionId: sessionId, name: cleanName, look: look, machineKey: machineKey)
+      ADEHaptics.success()
+      // The registry first: a pin for a scout not listed yet would be dropped.
+      await store.reload()
+      if let pinId, store.isPinned(pinId) {
+        await store.updatePins { $0.map { $0 == pinId ? made.botId : $0 } }
+      }
+      NotificationCenter.default.post(name: .daexChatMadeScout, object: nil, userInfo: ["botId": made.botId, "sessionId": sessionId])
+      onMade(made.botId)
+      dismiss()
+    } catch {
+      ADEHaptics.error()
+      let message = error.localizedDescription
+      // An older brain answers with an unknown action: that is an update, not a failure.
+      let missing = message.range(of: "unknown (ade )?action|unsupported|not (a )?function|no handler|isn't available|is too old for", options: [.regularExpression, .caseInsensitive]) != nil
+      errorText = missing ? "Needs an update on \(machineName)." : message
+    }
+  }
+}

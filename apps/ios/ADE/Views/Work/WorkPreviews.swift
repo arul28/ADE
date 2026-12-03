@@ -1876,6 +1876,9 @@ enum ADEPreviewScreen: String, CaseIterable {
   case botsListOwnOff = "bots-list-own-off"
   case botsNew = "bots-new"
   case botsNewLook = "bots-new-look"
+  /// "Make this a scout" on a plain chat, and the machine's refusal.
+  case botsMakeScout = "bots-make-scout"
+  case botsMakeScoutRefused = "bots-make-scout-refused"
   case botScreen = "bot-screen"
   case botScreenOffline = "bot-screen-offline"
   case botScreenFirst = "bot-screen-first"
@@ -2286,6 +2289,10 @@ struct ADEPreviewScreenHost: View {
       NewBotPreviewScreen()
     case .botsNewLook:
       NewBotPreviewScreen(lookOpen: true)
+    case .botsMakeScout:
+      MakeScoutPreviewScreen()
+    case .botsMakeScoutRefused:
+      MakeScoutPreviewScreen(refusal: "That chat is working. Wait for its turn to end, then make it a \(Brand.botNoun).")
     case .botScreen:
       BotScreenPreviewScreen(variant: .chat)
     case .botScreenOffline:

@@ -538,6 +538,7 @@ struct WorkSessionDestinationView: View {
   @State var chatInfoPresented = false
   /// The ADE Cloud iPhone, from the chat's Tools menu.
   @State var cloudIphonePresented = false
+  @State var makeScoutPresented = false
   /// The GitHub issue picker opened from the composer's Issue context menu.
   @State var githubIssueAttachPresented = false
   @State var expandedSubagentDetailIds: Set<String> = []
@@ -1972,6 +1973,19 @@ struct WorkSessionDestinationView: View {
     .onAppear { syncDuoShellSidebar() }
     .onDisappear { DuoShellChrome.shared.setSidebarPreferredHidden(false) }
     .onChange(of: duoPaneOpen) { _, _ in syncDuoShellSidebar() }
+    // A plain chat's ⋯ offers "Make this a scout": made on the chat's own machine.
+    .environment(\.workChatMakeScout, personalChat ? { makeScoutPresented = true } : nil)
+    .sheet(isPresented: $makeScoutPresented) {
+      MakeScoutFromChatSheet(
+        store: BotsStore.shared,
+        sessionId: sessionId,
+        chatTitle: composerChatSummary?.title ?? session?.title,
+        machineKey: personalChatMachineKey,
+        machineName: syncService.chatMachineName(sessionId: sessionId) ?? "this computer",
+        // The plain chat is gone: leave it (the Chats list opens the scout).
+        onMade: { _ in dismiss() }
+      )
+    }
   }
 
   private func syncDuoShellSidebar() {

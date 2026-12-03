@@ -248,6 +248,14 @@ final class DeepLinkRouter {
       default:
         break
       }
+    case "bot":
+      // `daex://bot/<id>`: a scout's push, or a link to one. Opens its chat
+      // on the Scouts tab (the Hub's Scouts list with no project open); an
+      // unknown or deleted id opens the list, with no error.
+      routedCount += 1
+      let botId = pathComponents.first
+      let target: BotsStore.OpenTarget = SyncService.shared?.activeProjectId != nil ? .projectTab : .hub
+      BotsStore.shared.requestOpen(botId: botId, target: target)
     case "workspace", "linear-oauth":
       // `ade://workspace` is the widgets' "just open ADE" link, and the Linear
       // OAuth callback is captured by its own web session. Opening the app is

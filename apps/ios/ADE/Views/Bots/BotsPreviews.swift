@@ -87,6 +87,10 @@ enum BotsPreviewData {
         "activity": spec.activity as Any? ?? NSNull(),
       ] as [String: Any])
     }
+    // Pinned: a scout, a plain chat (by its machine's account key), another scout.
+    rows.append(BotRegistryRowInput(scope: BotRegistry.scope, key: BotRegistry.pinsKey, value: [
+      "v": 1, "ids": [docsId, "chat:fixture-studio:pc-2", depsId],
+    ] as [String: Any], updatedAt: iso(minutesAgo: 1)))
     return rows
   }
 
@@ -218,6 +222,25 @@ struct BotsListPreviewScreen: View {
     .onAppear {
       if empty { BotsStore.shared.loadFixtureRows([]) } else { BotsPreviewData.loadStore() }
     }
+  }
+}
+
+/// "Make this a scout" on the "Rename the invoices folder" chat; nothing is sent.
+struct MakeScoutPreviewScreen: View {
+  var refusal: String? = nil
+
+  var body: some View {
+    var sheet = MakeScoutFromChatSheet(
+      store: BotsStore.shared,
+      sessionId: "pc-2",
+      chatTitle: "Rename the invoices folder",
+      machineKey: nil,
+      machineName: "Studio Mac",
+      onMade: { _ in }
+    )
+    sheet.isFixture = true
+    sheet.fixtureRefusal = refusal
+    return sheet.onAppear { BotsPreviewData.loadStore() }
   }
 }
 

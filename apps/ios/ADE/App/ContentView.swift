@@ -155,6 +155,9 @@ struct ContentView: View {
           selectedTab = .prs
         }
       }
+      // `daex://bot/<id>` with a project open: the Scouts tab (its list opens the scout).
+      .onChange(of: bots.openRequest?.id) { _, _ in openScoutsForLink() }
+      .onAppear { openScoutsForLink() }
       .modifier(WorkSessionNavigationModifier(syncService: syncService, selectedTab: $selectedTab))
       // The inner display's edge bar carries the tabs (Views/Duo/DuoShell.swift):
       // this keeps its items, badges and selection in step with the root.
@@ -164,6 +167,13 @@ struct ContentView: View {
         selectedTab: $selectedTab
       ))
       .duoAppNavigationRoot()
+  }
+
+  private func openScoutsForLink() {
+    guard bots.openRequest?.target == .projectTab else { return }
+    bots.openRequest = nil
+    syncService.closeProjectHub()
+    if selectedTab != .cto { selectedTab = .cto }
   }
 
   private var rootWithChrome: some View {

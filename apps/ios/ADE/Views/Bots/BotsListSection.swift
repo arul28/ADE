@@ -23,13 +23,50 @@ func botRowLine(_ bot: BotSummary, home: BotHomeView) -> String {
   return [home.label, project].compactMap { $0 }.joined(separator: " · ")
 }
 
-/// The scouts, as rows in the same kit panel the chats use.
+/// The hairline between two rows of one part of the list, drawn by the row
+/// itself (the list's own separators are off).
+struct BotsRowRule: ViewModifier {
+  let shown: Bool
+  func body(content: Content) -> some View {
+    content.overlay(alignment: .top) {
+      if shown { Rectangle().fill(ADEKit.rule).frame(height: 0.75).padding(.leading, 70) }
+    }
+  }
+}
+
+extension View {
+  /// One row of the Scouts list: flat, no inset, its own hairline above.
+  func botsListRow(ruleAbove: Bool = false) -> some View {
+    modifier(BotsRowRule(shown: ruleAbove))
+      .adeFlatRow(insets: EdgeInsets(), separator: .hidden)
+  }
+}
+
+/// Pin or Unpin, for a row's menu and its leading swipe.
+struct BotsPinButton: View {
+  let pinned: Bool
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+    }
+  }
+}
+
+/// The scouts, as rows of the Scouts list (`PersonalChatsScreen`'s `List`):
+/// "Needs you", then "Pinned" (scouts and plain chats mixed, in pin order),
+/// then the rest.
 struct BotsListSection: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
   @ObservedObject var store: BotsStore
   let searchText: String
   let onNewScout: () -> Void
+  let onOpenScout: (String) -> Void
+  /// Pin ids of the plain chats the Chats list shows now (a chat pin shows
+  /// only while its machine lists the chat), and how to draw one.
+  var listedChatPins: Set<String> = []
+  var pinnedChat: (_ pinId: String, _ ruleAbove: Bool) -> AnyView = { _, _ in AnyView(EmptyView()) }
 
   @State private var pendingDelete: BotSummary?
   @State private var deleteError: String?
@@ -40,9 +77,10 @@ struct BotsListSection: View {
   }
 
   /// Desktop `botRailSections`: scouts waiting on the person float up under
-  /// "Needs you" (the longest waiting first); the rest follow, the most
-  /// recently active first. Same rows; only the order changes.
-  private var sections: (waiting: [BotSummary], rest: [BotSummary]) {
+  /// "Needs you" (the longest waiting first); then the pins, in pin order
+  /// (a pinned scout that needs you stays under "Needs you"); the rest
+  /// follow, the most recently active first. Same rows; only the order changes.
+  private var sections: (waiting: [BotSummary], pinned: [String], rest: [BotSummary]) {
     // Each date is read once, not per comparison.
     func at(_ text: String?) -> Date? { text.flatMap(BotRegistry.parseISODate) }
     func ordered(_ keyed: [(bot: BotSummary, at: Date)], newestFirst: Bool) -> [BotSummary] {
@@ -52,32 +90,49 @@ struct BotsListSection: View {
         return order == .orderedSame ? a.bot.id < b.bot.id : order == .orderedAscending
       }.map(\.bot)
     }
-    let waiting = visible.filter { $0.status?.needsYou == true }
-      .map { (bot: $0, at: at($0.status?.needsYouSince) ?? .distantFuture) }
-    let rest = visible.filter { $0.status?.needsYou != true }
+    let shown = visible
+    let waiting = shown.filter { $0.status?.needsYou == true }
+    let waitingIds = Set(waiting.map(\.id))
+    let shownIds = Set(shown.map(\.id))
+    let pinned = store.pins.filter { BotRegistry.isBotId($0) ? shownIds.contains($0) && !waitingIds.contains($0) : listedChatPins.contains($0) }
+    let pinnedIds = Set(pinned)
+    let rest = shown.filter { $0.status?.needsYou != true && !pinnedIds.contains($0.id) }
       .map { (bot: $0, at: at($0.status?.lastReplyAt) ?? at($0.record.createdAt) ?? .distantPast) }
-    return (ordered(waiting, newestFirst: false), ordered(rest, newestFirst: true))
+    return (
+      ordered(waiting.map { (bot: $0, at: at($0.status?.needsYouSince) ?? .distantFuture) }, newestFirst: false),
+      pinned,
+      ordered(rest, newestFirst: true)
+    )
+  }
+
+  @ViewBuilder
+  private func row(_ bot: BotSummary, ruleAbove: Bool) -> some View {
+    let pinned = store.isPinned(bot.id)
+    Button {
+      onOpenScout(bot.id)
+    } label: {
+      BotRow(bot: bot, home: homeView(bot), pinned: pinned)
+    }
+    .buttonStyle(ADEKitRowButtonStyle())
+    .adeContextMenu {
+      BotsPinButton(pinned: pinned) { Task { await store.setPinned(bot.id, !pinned) } }
+      Button(role: .destructive) {
+        pendingDelete = bot
+      } label: {
+        Label("Delete", systemImage: "trash")
+      }
+    }
+    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+      BotsPinButton(pinned: pinned) { Task { await store.setPinned(bot.id, !pinned) } }
+        .tint(ADEColor.accent)
+    }
+    .botsListRow(ruleAbove: ruleAbove)
   }
 
   @ViewBuilder
   private func rows(_ bots: [BotSummary]) -> some View {
     ForEach(Array(bots.enumerated()), id: \.element.id) { index, bot in
-      if index > 0 {
-        Rectangle().fill(ADEKit.rule).frame(height: 0.75).padding(.leading, 70)
-      }
-      NavigationLink {
-        BotScreen(botId: bot.id)
-      } label: {
-        BotRow(bot: bot, home: homeView(bot))
-      }
-      .buttonStyle(ADEKitRowButtonStyle())
-      .adeContextMenu {
-        Button(role: .destructive) {
-          pendingDelete = bot
-        } label: {
-          Label("Delete", systemImage: "trash")
-        }
-      }
+      row(bot, ruleAbove: index > 0)
     }
   }
 
@@ -99,14 +154,30 @@ struct BotsListSection: View {
   var body: some View {
     let sections = sections
     let waiting = store.loaded ? sections.waiting : []
-    VStack(spacing: 0) {
+    let pinned = store.loaded ? sections.pinned : []
+    // Each part is list rows (no stack around them), so every row has its
+    // own menu and swipe.
+    Group {
       // Scouts waiting on the person float up under "Needs you"; the
       // section is gone when nobody waits.
       if !waiting.isEmpty {
         BotsSectionHeader(title: "Needs you", count: waiting.count)
+          .botsListRow()
         rows(waiting)
       }
-      BotsSectionHeader(title: Brand.botsTabLabel, count: waiting.isEmpty ? store.bots.count : sections.rest.count) {
+      if !pinned.isEmpty {
+        BotsSectionHeader(title: "Pinned", count: pinned.count)
+          .padding(.top, waiting.isEmpty ? 0 : 4)
+          .botsListRow()
+        ForEach(Array(pinned.enumerated()), id: \.element) { index, id in
+          if BotRegistry.isBotId(id) {
+            if let bot = store.bot(id) { row(bot, ruleAbove: index > 0) }
+          } else {
+            pinnedChat(id, index > 0)
+          }
+        }
+      }
+      BotsSectionHeader(title: Brand.botsTabLabel, count: waiting.isEmpty && pinned.isEmpty ? store.bots.count : sections.rest.count) {
         Button(action: onNewScout) {
           Image(systemName: "plus")
             .font(.system(size: 15, weight: .semibold))
@@ -117,9 +188,12 @@ struct BotsListSection: View {
         .buttonStyle(.plain)
         .accessibilityLabel("New \(Brand.botNoun)")
       }
-      // Under "Needs you" the gap matches the one above "Chats" (14): the +
+      // Under another part the gap matches the one above "Chats" (14): the +
       // button's 36 pt target already puts 10 above the title.
-      .padding(.top, waiting.isEmpty ? 0 : 4)
+      .padding(.top, waiting.isEmpty && pinned.isEmpty ? 0 : 4)
+      // One dialog for the list, on a row that is always there.
+      .botDeleteConfirmation(bot: $pendingDelete, store: store, error: $deleteError)
+      .botsListRow()
       if let projectName = legacyCtoProjectName {
         // The open project's CTO before it has a scout record (an older
         // brain): its own CTO screen, on its project's home machine.
@@ -129,9 +203,7 @@ struct BotsListSection: View {
           LegacyCtoRow(name: "\(projectName) CTO", awaiting: syncService.ctoAttention.isAwaitingInput)
         }
         .buttonStyle(ADEKitRowButtonStyle())
-        if !visible.isEmpty || store.loading {
-          Rectangle().fill(ADEKit.rule).frame(height: 0.75).padding(.leading, 70)
-        }
+        .botsListRow()
       }
       if !store.loaded && store.loading {
         HStack(spacing: 10) {
@@ -143,6 +215,7 @@ struct BotsListSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, ADEKit.inset)
         .padding(.vertical, 12)
+        .botsListRow(ruleAbove: legacyCtoProjectName != nil)
       } else if visible.isEmpty {
         Button(action: onNewScout) {
           HStack(spacing: 13) {
@@ -171,19 +244,22 @@ struct BotsListSection: View {
         }
         .buttonStyle(ADEKitRowButtonStyle())
         .disabled(!searchText.isEmpty)
+        .botsListRow(ruleAbove: legacyCtoProjectName != nil)
       } else {
-        rows(sections.rest)
+        ForEach(Array(sections.rest.enumerated()), id: \.element.id) { index, bot in
+          row(bot, ruleAbove: index > 0 || legacyCtoProjectName != nil)
+        }
       }
-      if let lastError = store.lastError, store.loaded {
-        Text(lastError)
+      if let line = store.pinError ?? (store.loaded ? store.lastError : nil) {
+        Text(line)
           .font(.caption)
           .foregroundStyle(ADEColor.warning)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, ADEKit.inset)
           .padding(.vertical, 6)
+          .botsListRow()
       }
     }
-    .botDeleteConfirmation(bot: $pendingDelete, store: store, error: $deleteError)
   }
 }
 
@@ -224,6 +300,7 @@ extension BotsSectionHeader where Trailing == EmptyView {
 struct BotRow: View {
   let bot: BotSummary
   let home: BotHomeView
+  var pinned = false
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   private var line: String { botRowLine(bot, home: home) }
@@ -236,6 +313,7 @@ struct BotRow: View {
     if bot.badges.needsYou { parts.append("Needs you") }
     if bot.badges.unread { parts.append("Unread reply") }
     if bot.muted { parts.append("Muted") }
+    if pinned { parts.append("Pinned") }
     return parts.joined(separator: ", ")
   }
 

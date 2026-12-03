@@ -390,7 +390,14 @@ struct WorkChatRailButtons: View {
 /// The chat's own items (rename, restart, copy, pin, mute, delete), shared by
 /// the phone header's ⋯ menu and the Duo rail's overflow menu so the two can
 /// never offer different actions.
+extension EnvironmentValues {
+  /// "Make this a scout" for the open plain chat (its destination sets it);
+  /// nil for every other chat.
+  @Entry var workChatMakeScout: (() -> Void)? = nil
+}
+
 struct WorkChatSessionMenuItems: View {
+  @Environment(\.workChatMakeScout) private var makeScout
   let model: WorkChatHeaderMenuModel
   /// The rail lists Delete last, after a divider, as a toolbar overflow does.
   var deleteLast: Bool
@@ -405,6 +412,12 @@ struct WorkChatSessionMenuItems: View {
     if model.showsRename {
       Button(action: onRename) {
         Label("Rename", systemImage: "pencil")
+      }
+    }
+
+    if let makeScout {
+      Button(action: makeScout) {
+        Label("Make this a \(Brand.botNoun)", systemImage: "pawprint")
       }
     }
 
