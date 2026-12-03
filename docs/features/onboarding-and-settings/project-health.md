@@ -81,7 +81,8 @@ unpushed lanes, and archives the rest through the pinned
 ## Gotchas
 
 - **No move record, no path fixes.** Rewrites follow the move chain in
-  `<ADE_HOME>/project-moves/*.json`. A project moved by hand has none.
+  `<ADE_HOME>/project-moves/*.json`. A project whose
+  folder was renamed by hand gets one when DAEX follows it (`renamedFolder.ts`).
 - **Lanes usually link `node_modules`** to the main checkout; a missing
   `apps/*` install in a lane is normal.
 - **A malformed `package.json` stays an install unit**, so one half-edited

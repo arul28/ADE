@@ -4529,7 +4529,10 @@ app.whenReady().then(async () => {
    */
   const followRenamedFolder = async (selectedPath: string): Promise<string | null> => {
     const root = normalizeProjectRoot(selectedPath);
-    if (fs.existsSync(root) && (projectContexts.has(root) || new ProjectRegistry().findByRootPath(root))) return null;
+    if (projectContexts.has(root) && fs.existsSync(root)) return null;
+    const registry = new ProjectRegistry();
+    registry.setFolderReadSkip(() => true);
+    if (registry.findByRootPath(root) && fs.existsSync(root)) return null;
     const renamed = await followRenamedProject(root).catch((error: unknown) => {
       localRuntimeLogger.warn("project.renamed_folder_follow_failed", { projectRoot: root, error: error instanceof Error ? error.message : String(error) });
       return null;

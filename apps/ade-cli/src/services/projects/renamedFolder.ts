@@ -80,6 +80,8 @@ export async function followRenamedProject(folder: string): Promise<ProjectMoveR
   const root = path.resolve(folder);
   if (findMoveInProgress(root)) return null;
   const registry = new ProjectRegistry();
+  // Only the saved rows matter here: no project's folder is read for them.
+  registry.setFolderReadSkip(() => true);
   let from: string | null;
   let to: string | null;
   if (fs.existsSync(databaseOf(root))) {

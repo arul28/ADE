@@ -101,6 +101,30 @@ writes the file. Preflight names other processes holding `ade.db`.
 - **Remote**: the move needs this computer's disk, so a project open from
   another machine shows "Move it from DAEX on that computer".
 
+## A folder renamed or moved by hand
+
+A project's id is a hash of its folder, and its database saves absolute paths.
+A folder renamed in Finder, Explorer or a terminal therefore has to be matched
+with the project it was. `apps/ade-cli/src/services/projects/renamedFolder.ts`
+does that on every platform:
+
+- `followRenamedProject(folder)` takes the old or the new folder. The proof is
+  the project's own database: it names the folder it was in, that folder is
+  registered on this computer, and it is gone while its drive is there. A copy
+  (the old folder still exists) and an unplugged drive are never a rename. It
+  moves the registration (`relocate`) and writes a finished move record, so a
+  caller with the old folder or id follows it. From the old folder it looks only
+  at the folders beside it; a project moved elsewhere is matched when the person
+  opens its new folder.
+- `repairRenamedProject` runs as the brain opens the project: saved paths, lane
+  links (`git worktree repair`), git settings, agent history. It also joins the
+  second project row that an older DAEX made for the renamed folder, so the
+  earlier lanes and chats show again. Nothing is deleted.
+
+The desktop follows a rename at start, when a project opens and while it is open
+(`followRenamedFolder` in `main.ts`). Running chats of an open project stop, so
+Settings → Project → Location stays the better way on a Mac.
+
 ## A repository renamed on GitHub
 
 A rename changes nothing on disk: the folders keep the old address, and GitHub
