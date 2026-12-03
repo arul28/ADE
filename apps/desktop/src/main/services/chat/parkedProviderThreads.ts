@@ -146,6 +146,17 @@ export function parkedThreadPointerFor(
   return ref ? { pointer, ref } : null;
 }
 
+/** The newest context meter reading in `envelopes`, in tokens. */
+function newestContextMeterTokens(envelopes: readonly AgentChatEventEnvelope[]): number | null {
+  for (let index = envelopes.length - 1; index >= 0; index -= 1) {
+    const event = envelopes[index]!.event;
+    if (event?.type !== "context_usage") continue;
+    const total = event.usage?.totalTokens;
+    if (typeof total === "number" && Number.isFinite(total) && total > 0) return total;
+  }
+  return null;
+}
+
 /**
  * The end of the last turn this chat's current provider completed, and what
  * its last turn said about the thread: when its prompt cache was last used
@@ -171,9 +182,11 @@ export function lastHeardTurn(envelopes: readonly AgentChatEventEnvelope[]): {
     if (event.status !== "completed" || typeof envelope.sequence !== "number") continue;
     const usage = lastDone.event.usage;
     const requestStarted = nonEmptyString(usage?.lastRequestStartedAt);
+    // Not every provider puts the context size on its `done` (Codex reports
+    // it as a separate context meter reading); the newest reading stands in.
     const contextTokens = typeof usage?.contextTokens === "number" && Number.isFinite(usage.contextTokens)
       ? usage.contextTokens
-      : null;
+      : newestContextMeterTokens(envelopes);
     return {
       heardThroughSequence: envelope.sequence,
       lastActiveAt: requestStarted && Number.isFinite(Date.parse(requestStarted))
