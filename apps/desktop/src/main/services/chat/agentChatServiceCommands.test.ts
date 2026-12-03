@@ -23,7 +23,6 @@ import {
   writeTestTranscriptEnvelopes,
 } from "./agentChatService.testHarness";
 import { COMPACT_REPLAY_HEADER, MISSED_TURNS_REPLAY_HEADER } from "./crossProviderReplayFork";
-import { acquireCopilotSdkConnection } from "./copilotSdkPool";
 import { describe, expect, it, test, vi } from "vitest";
 
 function installAutoTitleAuth(): void {
@@ -1972,32 +1971,18 @@ describe("createAgentChatService", () => {
 
       expect(readPersistedChatState(session.id).parkedProviderThreads?.copilot).toBeTruthy();
       const imported: Array<{ role: string; text: string }> = [];
-      // The move back opens a new connection: give it Copilot's import, which
-      // echoes each imported message as a live event before the call answers,
-      // and a turn whose real answer has the same text as an imported one.
-      const acquire = vi.mocked(acquireCopilotSdkConnection);
-      const opener = acquire.getMockImplementation()!;
-      acquire.mockImplementationOnce(async (...args: Parameters<typeof acquireCopilotSdkConnection>) => {
-        const acquired = await opener(...args);
-        const pooled = acquired.pooled as any;
-        pooled.importConversation = vi.fn(async (chatId: string, messages: Array<{ role: string; text: string }>) => {
-          imported.push(...messages);
-          for (const message of messages) {
-            pooled.bridge.onEvent?.(chatId, {
-              type: message.role === "user" ? "user.message" : "assistant.message",
-              data: { content: message.text, messageId: `imported-${imported.length}` },
-            });
-          }
-        });
-        pooled.send.mockImplementation(async (chatId: string) => {
-          queueMicrotask(() => {
-            pooled.bridge.onEvent?.(chatId, { type: "assistant.message", data: { content: "Noted.", messageId: "real-answer" } });
-            pooled.bridge.onEvent?.(chatId, { type: "session.idle", data: {} });
+      // Copilot's import echoes each imported message as a live event before
+      // the call answers; this turn's real answer has the same text as one.
+      mockState.copilotImportHandler = (pooled, chatId, messages) => {
+        imported.push(...messages);
+        for (const message of messages) {
+          pooled.bridge.onEvent?.(chatId, {
+            type: message.role === "user" ? "user.message" : "assistant.message",
+            data: { content: message.text, messageId: `imported-${imported.length}` },
           });
-          return "copilot-message-2";
-        });
-        return acquired;
-      });
+        }
+      };
+      mockState.copilotSendEvents = [{ type: "assistant.message", data: { content: "Noted.", messageId: "real-answer" } }];
       await service.updateSession({ sessionId: session.id, modelId: "github-copilot/auto" });
       const shownBefore = events.length;
       await service.sendMessage({ sessionId: session.id, text: "Back on Copilot?" }, { awaitDispatch: true });

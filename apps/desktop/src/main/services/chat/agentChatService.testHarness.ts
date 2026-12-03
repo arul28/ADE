@@ -282,6 +282,10 @@ const mockState = vi.hoisted(() => ({
   droidPooled: null as any,
   /** The fake Copilot SDK worker of the last opened Copilot chat. */
   copilotPooled: null as any,
+  /** Answers the Copilot pool's `importConversation`, with the pool to echo through. */
+  copilotImportHandler: null as null | ((pooled: any, chatId: string, messages: Array<{ role: string; text: string }>) => void | Promise<void>),
+  /** Events the Copilot pool's default `send` emits before its `session.idle`. */
+  copilotSendEvents: [] as Array<Record<string, unknown>>,
   droidPromptGate: null as Promise<void> | null,
   droidPromptError: null as unknown,
   emitCodexPayload(payload: Record<string, unknown>) {
@@ -1180,8 +1184,14 @@ vi.mock("./copilotSdkPool", async (importOriginal) => {
           permissionError: null,
         })),
         send: vi.fn(async (chatId: string) => {
-          queueMicrotask(() => pooled.bridge.onEvent?.(chatId, { type: "session.idle", data: {} }));
+          queueMicrotask(() => {
+            for (const event of mockState.copilotSendEvents) pooled.bridge.onEvent?.(chatId, event);
+            pooled.bridge.onEvent?.(chatId, { type: "session.idle", data: {} });
+          });
           return "copilot-message-1";
+        }),
+        importConversation: vi.fn(async (chatId: string, messages: Array<{ role: string; text: string }>) => {
+          await mockState.copilotImportHandler?.(pooled, chatId, messages);
         }),
         request: vi.fn(async () => null),
         setModel: vi.fn(async () => {}),
@@ -2469,6 +2479,8 @@ beforeEach(() => {
   mockState.droidSettingsUpdates = [];
   mockState.droidPooled = null;
   mockState.copilotPooled = null;
+  mockState.copilotImportHandler = null;
+  mockState.copilotSendEvents = [];
   mockState.droidPromptGate = null;
   mockState.droidPromptError = null;
   cursorModelsListMock.mockReset();
