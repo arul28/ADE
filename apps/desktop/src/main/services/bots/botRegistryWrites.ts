@@ -126,6 +126,7 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
 /**
  * The rows one write puts on the account, in the order to write them.
  *
+ * - A renamed repository's CTO named by another address's id is that one CTO.
  * - A delete writes the tombstone first (final on its own), then the record
  *   with `deletedAt` when the record is known (W0's rule: both, never a remove).
  * - A new scout is refused past `BOTS_MAX_PER_ACCOUNT` live scouts.
@@ -141,10 +142,12 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
  * `registry` is required when `botRegistryWriteNeedsRegistry(write)`.
  */
 export function planBotRegistryWrite(
-  write: BotRegistryWrite,
+  named: BotRegistryWrite,
   registry: BotRegistryParse | null,
   now: () => string = () => new Date().toISOString(),
 ): BotRegistryRowWrite[] {
+  const botId = registry?.merged?.[named.botId];
+  const write = !botId ? named : named.part === "bot" ? { ...named, botId, value: { ...named.value, id: botId } } : { ...named, botId };
   const key = botSettingKey(write.part, write.botId);
   const deleted = registry?.deleted.some((bot) => bot.id === write.botId) ?? false;
   const live = registry?.bots.find((bot) => bot.id === write.botId) ?? null;

@@ -54,13 +54,14 @@ const homeKey = (home: CtoHomeMachineRecord): string => `${home.deviceId ?? home
  * The person's newest choice wins. The home a project's open claimed by
  * itself (a second CTO, made before the rename was known) never beats one the
  * person chose. Writes only rows that differ; a DAEX Cloud home with no
- * computer yet can't be filed in the old record, so nothing is touched then.
+ * computer yet can't be filed in the old record, so only a newer choice
+ * replaces it.
  */
 export function settleCtoHome(settings: CtoHomeSettings, keys: RepositoryKeys): void {
   const ids = new Set<BotId>(keys.read.map(ctoBotIdFor));
   const rows = settings.list(BOT_SETTING_SCOPE);
   const cto: BotSummary | null = parseBotRows(rows).bots.find((bot) => ids.has(bot.id)) ?? null;
-  if (!cto || (cto.home && !botHomeToCtoHomeRecord(cto.home))) return;
+  if (!cto) return;
 
   const choices: CtoHomeMachineRecord[] = [];
   const automatic = new Set<string>();
@@ -81,12 +82,13 @@ export function settleCtoHome(settings: CtoHomeSettings, keys: RepositoryKeys): 
   const chosen = choices
     .filter((home) => !automatic.has(homeKey(home)))
     .sort((left, right) => Date.parse(right.chosenAt) - Date.parse(left.chosenAt))[0];
-  const home = chosen ?? (cto.home ? botHomeToCtoHomeRecord(cto.home) : null);
+  const current = cto.home ? botHomeToCtoHomeRecord(cto.home) : null;
+  if (cto.home && !current && !(chosen && Date.parse(chosen.chosenAt) > Date.parse(cto.home.chosenAt))) return;
+  const home = chosen ?? current;
   if (!home) return;
   for (const entry of filed) {
     if (entry.home ? homeKey(entry.home) !== homeKey(home) : entry.scope === keys.write) settings.set(entry.scope, CTO_HOME_SETTING_KEY, home);
   }
   const scoutHome = ctoHomeRecordToBotHome(home);
-  const current = cto.home ? botHomeToCtoHomeRecord(cto.home) : null;
   if (scoutHome && (!current || homeKey(current) !== homeKey(home))) settings.set(BOT_SETTING_SCOPE, botSettingKey("home", cto.id), scoutHome);
 }

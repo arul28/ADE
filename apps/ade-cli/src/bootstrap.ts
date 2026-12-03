@@ -2540,7 +2540,7 @@ export async function createAdeRuntime(args: {
       : null;
     // A renamed repository's CTO goes by one id at every address. Read live:
     // the account may name it only after this project opened.
-    const scoutIdNow = (): BotId | null => (ownScoutId ? scoutsLinkAtOpen?.registry.canonicalId(ownScoutId) ?? ownScoutId : null);
+    const scoutIdNow = (): BotId | null => (ownScoutId ? readScoutsLink()?.registry.canonicalId(ownScoutId) ?? ownScoutId : null);
     let projectScoutId: BotId | null = scoutIdNow();
     const scoutProjectScope = hostsProjectScout
       ? ctoBotScopeFor({ origin: scoutProjectOrigin, deviceId: scoutDeviceId, projectId: scoutRegistryProjectId })
@@ -4091,7 +4091,7 @@ export async function createAdeRuntime(args: {
       : null;
     if (ctoAccountCopy && chatServiceForCtoCopy) {
       // Its chat and memory stay in the project's files, but a CTO the person deleted runs nothing.
-      const ctoDeleted = (): string | null => (projectScoutId && scoutsLinkAtOpen?.registry.isDeleted(projectScoutId)
+      const ctoDeleted = (): string | null => (projectScoutId && readScoutsLink()?.registry.isDeleted(projectScoutId)
         ? `You deleted this project's CTO. Add a ${BRAND.BOT_NOUN} in ${BRAND.BOTS_TAB_LABEL} to have a new one.`
         : null);
       chatServiceForCtoCopy.setCtoAccountCopyHooks({

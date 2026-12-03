@@ -981,7 +981,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   const deliver = async (asked: BotAskArgs, retry: DeferredAsk | null): Promise<Delivery> => {
     if (!isBotId(asked?.botId)) return done(refusal("unknown_bot", `That isn't a ${BRAND.BOT_NOUN}'s id.`));
     const input = withOwnId(asked);
-    if (input.from?.botId && input.from.botId === input.botId) {
+    if (input.from?.botId && registry.canonicalId(input.from.botId) === input.botId) {
       return done(refusal("self", `A ${BRAND.BOT_NOUN} can't ask itself. Answer it in this turn instead.`));
     }
     const resolution = resolve(input.botId);

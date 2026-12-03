@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createBotRegistryStore, type BotRegistrySettings } from "./botRegistryStore";
 import { projectCtoBotId, writeProjectCtoRows } from "./botMigration";
-import { botSettingKey, ctoBotIdFor } from "../../../../desktop/src/shared/botRegistry";
+import { botSettingKey, ctoBotIdFor, parseBotRows } from "../../../../desktop/src/shared/botRegistry";
 import { CTO_HOME_SETTING_KEY } from "../../../../desktop/src/shared/ctoHomeMachine";
 import type { RepositoryKeys } from "../../../../desktop/src/shared/repositoryAliases";
 import { settleCtoHome } from "../../../../desktop/src/main/services/cto/ctoHomeAcrossAddresses";
@@ -112,9 +112,40 @@ describe("a renamed repository's CTO", () => {
     expect(registry.get(ctoBotIdFor(NEW))?.id).toBe(ctoBotIdFor(OLD));
     expect([OLD, NEW].map((scope) => settings.get(scope, CTO_HOME_SETTING_KEY))).toEqual([studio, studio]);
 
-    await registry.write([{ part: "deleted", botId: ctoBotIdFor(OLD), value: { v: 1, deletedAt: "2026-12-04T00:00:00.000Z" } }]);
+    // A client that still holds the other address's id deletes the one CTO.
+    await registry.write([{ part: "deleted", botId: ctoBotIdFor(NEW), value: { v: 1, deletedAt: "2026-12-04T00:00:00.000Z" } }]);
     expect(registry.list()).toEqual([]);
     await expect(writeProjectCtoRows({ registry, keys: keysAt(NEW), project: at("https://github.com/acme/new", "device-b"), identity })).resolves.toMatchObject({ outcome: "deleted" });
+  });
+
+  it("is one scout when two computers each proved only some addresses, and its pin follows", () => {
+    const [a, b, c] = ["repo:github.com/acme/a", "repo:github.com/acme/b", "repo:github.com/acme/c"];
+    const cto = (scope: string, day: number, addresses: string[]) => {
+      const id = ctoBotIdFor(scope);
+      return [
+        { scope: "all", key: botSettingKey("bot", id), value: { v: 1, id, kind: "cto", name: scope, look: {}, createdAt: `2026-11-0${day}T00:00:00.000Z`, createdBy: { kind: "person" } } },
+        { scope: "all", key: botSettingKey("project", id), value: { origin: null, name: "app", addresses } },
+      ];
+    };
+    const parsed = parseBotRows([
+      ...cto(a, 1, [a, c]), ...cto(b, 2, [b, c]),
+      { scope: "all", key: "bots.pins", value: { v: 1, ids: [ctoBotIdFor(b), ctoBotIdFor(a)] } },
+    ]);
+    expect(parsed.bots.map((bot) => bot.id)).toEqual([ctoBotIdFor(a)]);
+    expect(parsed.pins).toEqual([ctoBotIdFor(a)]);
+  });
+
+  it("goes back to a computer the person picks while its DAEX Cloud computer isn't made yet", async () => {
+    const { settings, registry } = accountRows();
+    await writeProjectCtoRows({ registry, keys: keysAt(NEW), project: at("https://github.com/acme/new", "device-a"), identity });
+    const id = ctoBotIdFor(NEW);
+    await registry.write([{ part: "home", botId: id, value: { kind: "cloud", instanceId: null, deviceId: null, machineKey: null, chosenAt: "2026-12-05T00:00:00.000Z" } }]);
+    settings.set(NEW, CTO_HOME_SETTING_KEY, studio);
+    settleCtoHome(settings, keysAt(NEW));
+    expect(registry.get(id)?.home).toMatchObject({ kind: "cloud" });
+    settings.set(NEW, CTO_HOME_SETTING_KEY, { ...studio, chosenAt: "2026-12-06T00:00:00.000Z" });
+    settleCtoHome(settings, keysAt(NEW));
+    expect(registry.get(id)?.home).toMatchObject({ kind: "machine", deviceId: "device-a" });
   });
 
   it("waits for a new computer to learn the addresses before it makes one", async () => {

@@ -632,17 +632,26 @@ export function mainScoutNotes(
 /**
  * The CTO ids that stand for another CTO (`BotRegistryParse.merged`). `bots`
  * is oldest first: of the CTOs one repository's addresses name, the oldest is
- * its CTO, on every client, whichever row lists the addresses.
+ * its CTO, on every client, whichever row lists the addresses. Two computers
+ * may each have proved only some addresses: notes that share one are one group.
  */
 function mergedCtos(bots: readonly BotSummary[]): Record<BotId, BotId> {
-  const merged: Record<BotId, BotId> = {};
+  let groups: Array<Set<BotId>> = [];
   for (const bot of bots) {
     const addresses = bot.kind === "cto" ? bot.project?.addresses ?? [] : [];
     if (!addresses.length) continue;
     const ids = new Set<BotId>([bot.id, ...addresses.map(ctoBotIdFor)]);
-    const oldest = bots.find((other) => ids.has(other.id))!;
-    const into = merged[oldest.id] ?? oldest.id;
-    for (const id of ids) if (id !== into) merged[id] ??= into;
+    const apart: Array<Set<BotId>> = [];
+    for (const group of groups) {
+      if ([...group].some((id) => ids.has(id))) group.forEach((id) => ids.add(id));
+      else apart.push(group);
+    }
+    groups = [...apart, ids];
+  }
+  const merged: Record<BotId, BotId> = {};
+  for (const ids of groups) {
+    const into = bots.find((bot) => ids.has(bot.id))!.id;
+    for (const id of ids) if (id !== into) merged[id] = into;
   }
   return merged;
 }
@@ -872,6 +881,6 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   skipped.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // A pinned scout that is gone is dropped here; a chat's pin is dropped by the list that can't find it.
-  const pins = pinned.filter((id) => !isBotId(id) || (summaries.has(id) && !merged[id]));
+  const pins = [...new Set(pinned.map((id) => (isBotId(id) ? merged[id] ?? id : id)))].filter((id) => !isBotId(id) || summaries.has(id));
   return { bots, deleted, skipped, pins, ...(Object.keys(merged).length ? { merged } : {}) };
 }

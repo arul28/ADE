@@ -533,14 +533,20 @@ enum BotRegistry {
 
   /// The CTO ids that stand for another CTO (`mergedCtos`). `bots` is oldest
   /// first: of the CTOs one repository's addresses name, the oldest is its CTO.
+  /// Notes that share an address are one group.
   private static func mergedCtos(_ bots: [BotSummary]) -> [String: String] {
-    var merged: [String: String] = [:]
+    var groups: [Set<String>] = []
     for bot in bots where bot.record.kind == .cto {
       guard let addresses = bot.project?.addresses, !addresses.isEmpty else { continue }
       let ids = Set([bot.id] + addresses.map { ctoBotId(scope: $0) })
-      guard let oldest = bots.first(where: { ids.contains($0.id) }) else { continue }
-      let into = merged[oldest.id] ?? oldest.id
-      for id in ids where id != into && merged[id] == nil { merged[id] = into }
+      let joined = groups.filter { !$0.isDisjoint(with: ids) }
+      groups.removeAll { !$0.isDisjoint(with: ids) }
+      groups.append(joined.reduce(ids) { $0.union($1) })
+    }
+    var merged: [String: String] = [:]
+    for ids in groups {
+      guard let into = bots.first(where: { ids.contains($0.id) })?.id else { continue }
+      for id in ids where id != into { merged[id] = into }
     }
     return merged
   }
@@ -772,7 +778,8 @@ enum BotRegistry {
     let merged = mergedCtos(live)
     let bots = live.filter { merged[$0.id] == nil }
     let deleted = deletedAt.map { (id: $0.key, deletedAt: $0.value) }.sorted { $0.id < $1.id }
-    let pins = pinned.filter { !isBotId($0) || (summaries[$0] != nil && merged[$0] == nil) }
+    var pins: [String] = []
+    for id in pinned.map({ merged[$0] ?? $0 }) where !pins.contains(id) && (!isBotId(id) || summaries[id] != nil) { pins.append(id) }
     return BotRegistryParse(bots: bots, deleted: deleted, skipped: skipped.sorted { $0.key < $1.key }, pins: pins, merged: merged)
   }
 
@@ -825,7 +832,16 @@ enum BotRegistry {
   }
 
   /// The rows one write puts on the account, in order (`planBotRegistryWrite`).
-  static func plan(_ write: BotRegistryWrite, registry: BotRegistryParse, now: String = nowISO()) throws -> [BotRegistryRowWrite] {
+  static func plan(_ named: BotRegistryWrite, registry: BotRegistryParse, now: String = nowISO()) throws -> [BotRegistryRowWrite] {
+    // A renamed repository's CTO named by another address's id is that one CTO.
+    var write = named
+    if let botId = registry.merged[named.botId] {
+      write.botId = botId
+      if named.part == .bot, var record = named.value as? [String: Any] {
+        record["id"] = botId
+        write.value = record
+      }
+    }
     let key = settingKey(write.part, write.botId)
     let deleted = registry.isDeleted(write.botId)
     let live = registry.bots.first { $0.id == write.botId }
