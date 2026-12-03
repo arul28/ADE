@@ -729,16 +729,22 @@ export function withSavedChatReads(
    * chat said so: ADE Web refuses it before it leaves (the connection dials
    * again). Wake the computer through the account and call once more, so a
    * send wakes it also before the chat shows it asleep.
+   * `repeatable`: running the call twice leaves what running it once leaves
+   * (settings, a comment by its client id, a file copy). Such a call also goes
+   * once more when its answer was lost: the link still looked open to a
+   * computer that had just gone to sleep. A message never does.
    */
   const wakeOnRefusal = async <P extends OpenProjectBinding | null | undefined, T>(
     pin: P,
     sessionId: string,
     run: (pin: P) => Promise<T>,
+    repeatable = false,
   ): Promise<T> => {
     try {
       return await run(pin);
     } catch (error) {
-      if (!refusedBeforeSend(error) || !reach?.wakeForSend || !isCloudPin(pin)) throw error;
+      const mayGoAgain = refusedBeforeSend(error) || (repeatable && isRemoteMachineAwayError(error));
+      if (!mayGoAgain || !reach?.wakeForSend || !isCloudPin(pin)) throw error;
       const wokenPin = await reach.wakeForSend(pin, sessionId);
       if (!wokenPin) throw error;
       // The woken computer's pin: the same kind of value the caller passed.
@@ -906,7 +912,7 @@ export function withSavedChatReads(
       // asleep computer does not answer.
       if (!location || !reach || !(isSavedChatsMachineId(location.machineId) || isCloudConnectionTarget(location.machineId))) {
         // Picks made while the chat rested reach it before this send.
-        await applyDirectSendPicks(args.sessionId, location, (picks) => wakeOnRefusal(pin, args.sessionId, (callPin) => api.updateSession({ sessionId: args.sessionId, ...picks }, callPin)));
+        await applyDirectSendPicks(args.sessionId, location, (picks) => wakeOnRefusal(pin, args.sessionId, (callPin) => api.updateSession({ sessionId: args.sessionId, ...picks }, callPin), true));
         const target = args.clientSendId && reach?.queueSend ? cloudConnectionQueueTarget(pin, args.sessionId) : null;
         if (!target || !reach?.queueSend) return wakeOnRefusal(pin, args.sessionId, (callPin) => api.send(args, callPin));
         return sendToCloudComputer(target, reach.queueSend, args, pin);
@@ -948,7 +954,7 @@ export function withSavedChatReads(
         const reachedPin = await reach.pinFor(location);
         if (reachedPin) return api.updateSession(args, reachedPin);
       }
-      return wakeOnRefusal(pin, args.sessionId, (callPin) => api.updateSession(args, callPin));
+      return wakeOnRefusal(pin, args.sessionId, (callPin) => api.updateSession(args, callPin), true);
     },
     // A message typed while a turn reads running. It names the turn it may
     // join, so after the wake it goes in once or is refused, never twice.
@@ -965,7 +971,7 @@ export function withSavedChatReads(
   /**
    * A write that goes with a send (`ChatSendReach`): to a resting ADE Cloud
    * chat's computer by its machine key, as `send` goes there, else with the
-   * pin as it is, a computer that refused it before it left woken first.
+   * pin as it is, a computer that refused it or lost its answer woken first.
    */
   const forSend: ChatSendReach = async (sessionId, pin, run) => {
     const location = locate(sessionId, pin);
@@ -974,7 +980,7 @@ export function withSavedChatReads(
       const reachedPin = await reach.pinFor(location);
       if (reachedPin) return run(reachedPin);
     }
-    return wakeOnRefusal(pin, sessionId, run);
+    return wakeOnRefusal(pin, sessionId, run, true);
   };
   // Not `{ ...api, ...savedReads }`: the web client's chat API is a Proxy with
   // no own keys (`webclient/adapter/federated.ts`), so a spread copied nothing
@@ -1001,7 +1007,8 @@ export function withSavedChatReads(
  * is. What this device kept while the computer rested goes there this way
  * right before the message (`prepareDeviceHeldForSend`): each file copied
  * (`stageHeldAttachments`), each comment and comment change handed over
- * (`handOverHeldThreadComments`).
+ * (`handOverHeldThreadComments`). `run` can run twice, so it must be
+ * repeatable (`wakeOnRefusal`).
  */
 export type ChatSendReach = <T>(
   sessionId: string,
