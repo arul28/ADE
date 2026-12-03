@@ -15122,6 +15122,8 @@ const adeBridge = {
     },
     removeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
       ipcRenderer.invoke(IPC.accountRemoveMachine, { machineKey }),
+    wipeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
+      ipcRenderer.invoke(IPC.accountWipeMachine, { machineKey }),
     // Account calls: one account-wide answer, so no pin.
     forgetMachine: (machineKey: string): Promise<AdeAccountMachineForgetResult> =>
       ipcRenderer.invoke(IPC.accountForgetMachine, { machineKey }),

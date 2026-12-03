@@ -166,6 +166,8 @@ const mockState = vi.hoisted(() => ({
   codexTurnCounter: 0,
   openCodeSessionCounter: 0,
   openCodeForkCalls: [] as Array<{ id: string }>,
+  /** Session ids the fake OpenCode server no longer has, as after its store lost them. */
+  openCodeMissingSessionIds: new Set<string>(),
   openCodeSessions: new Map<string, {
     events: any[];
     waiters: Array<() => void>;
@@ -569,7 +571,7 @@ vi.mock("@opencode/client", () => ({
         return info;
       };
       const findSession = (sessionID: string): any => {
-        const info = sessions.get(sessionID);
+        const info = mockState.openCodeMissingSessionIds.has(sessionID) ? undefined : sessions.get(sessionID);
         if (!info) throw Object.assign(new Error("Session not found"), { _tag: "SessionNotFoundError" });
         return info;
       };
@@ -1280,7 +1282,7 @@ import { mapPermissionToClaude, mapPermissionToCodex } from "./permissionMapping
 import { acquireCursorSdkConnection, releaseCursorSdkConnection } from "./cursorSdkPool";
 import {
   CODEX_REPLAY_MAX_CHARS,
-  CROSS_PROVIDER_REPLAY_HEADER,
+  COMPACT_REPLAY_HEADER,
 } from "./crossProviderReplayFork";
 import { acquireDroidSdkConnection } from "./droidSdkPool";
 import { clearCursorCliModelsCache, probeCursorSdkModelDiscovery } from "./cursorModelsDiscovery";
@@ -2407,6 +2409,7 @@ beforeEach(() => {
   mockState.openCodeSessionCounter = 0;
   mockState.openCodeForkCalls = [];
   mockState.openCodeSessions.clear();
+  mockState.openCodeMissingSessionIds.clear();
   mockState.openCodePromptAsyncBarrier = null;
   mockState.openCodeV2SteerCalls = [];
   mockState.openCodeEnvironmentCalls = [];
@@ -2640,7 +2643,7 @@ export {
   CLAUDE_MUTATING_BUILTIN_TOOLS,
   CLAUDE_READ_ONLY_TOOLS,
   CODEX_REPLAY_MAX_CHARS,
-  CROSS_PROVIDER_REPLAY_HEADER,
+  COMPACT_REPLAY_HEADER,
   CURSOR_SILENCE_WATCHDOG_TRIP_MS,
   EventEmitter,
   HOST_TOOL_APPROVAL_NAMES,

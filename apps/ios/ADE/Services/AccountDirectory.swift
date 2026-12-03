@@ -321,6 +321,8 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
 
 private struct AccountMachinesResponse: Decodable {
   let machines: [AccountMachine]
+  /// Computers this account signed out and wiped lately. Empty from an older directory.
+  let wipes: [AccountMachineWipe]
   /// Machines someone chose Forget for, newest first. A server that has none
   /// (or sends something unreadable) leaves this empty, never the list.
   let forgotten: [AccountForgottenMachine]
@@ -334,10 +336,61 @@ private struct AccountMachinesResponse: Decodable {
       guard let machine = wire.machine, seen.insert(machine.machineKey).inserted else { return nil }
       return machine
     }
+    wipes = (try? container.decodeIfPresent([AccountMachineWipe].self, forKey: .wipes)) ?? []
   }
 
   private enum CodingKeys: String, CodingKey {
-    case machines, forgotten
+    case machines, forgotten, wipes
+  }
+}
+
+/// One "Sign out and wipe" as the account server holds it
+/// (`apps/account-directory/src/machineWipes.ts`). The computer was revoked
+/// the moment it was asked; `state` is how far its own wipe got.
+struct AccountMachineWipe: Codable, Equatable, Identifiable, Hashable {
+  let machineKey: String
+  let deviceId: String?
+  let name: String?
+  let requestedAt: Double
+  let deliveredAt: Double?
+  let confirmedAt: Double?
+  /// `pending`, `delivered` or `wiped`.
+  let state: String
+  /// What it reported it could not remove (codes, never paths). Absent from an older directory.
+  let gaps: [String]?
+
+  /// The same words as the desktop's `MACHINE_WIPE_GAP_LABELS` (`apps/desktop/src/shared/machineWipe.ts`).
+  private static let gapLabels: [String: String] = [
+    "held_files": "files another program held open",
+    "unreadable_folder": "folders it could not read",
+    "linked_data_folder": "a project's \(Brand.name) folder kept elsewhere through a link",
+    "nested_git": "a git repository inside a \(Brand.name) folder",
+    "unverified_project_files": "CTO memory git could not confirm was uncommitted",
+    "unsafe_project_root": "a project at the home or disk root",
+    "unreachable_project": "projects on a drive or folder it could not reach",
+    "home_not_recognised": "a \(Brand.name) home it did not recognise",
+    "carried_sign_ins": "provider sign-ins copied from your account",
+    "keychain": "keychain items",
+    "keychain_shared": "keychain items another \(Brand.name) install on it shares",
+    "desktop_window_data": "the in-app browser's sign-ins",
+  ]
+
+  var id: String { machineKey }
+  var displayName: String { name?.isEmpty == false ? name! : "Unnamed computer" }
+
+  var statusLine: String {
+    func ago(_ ms: Double) -> String {
+      let date = Date(timeIntervalSince1970: ms / 1000)
+      return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
+    }
+    if state == "wiped", let confirmedAt {
+      let left = (gaps ?? []).compactMap { Self.gapLabels[$0] }
+      return left.isEmpty
+        ? "Signed out and wiped \(ago(confirmedAt))"
+        : "Signed out and wiped \(ago(confirmedAt)) · not removed: \(left.joined(separator: "; "))"
+    }
+    if state == "delivered", let deliveredAt { return "Signed out · wiping since \(ago(deliveredAt)), waiting for its receipt" }
+    return "Signed out \(ago(requestedAt)) · wipe waits until it is online"
   }
 }
 
@@ -393,6 +446,8 @@ private struct AccountForgottenMachineWire: Decodable {
 struct AccountMachineList: Equatable {
   let machines: [AccountMachine]
   let forgotten: [AccountForgottenMachine]
+  /// Computers this account signed out and wiped lately.
+  var wipes: [AccountMachineWipe] = []
 }
 
 /// "Remove from account" signs a computer out of DAEX; "Forget" only hides it
@@ -650,7 +705,7 @@ struct AccountDirectoryClient {
     case 200:
       do {
         let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: data)
-        return AccountMachineList(machines: decoded.machines, forgotten: decoded.forgotten)
+        return AccountMachineList(machines: decoded.machines, forgotten: decoded.forgotten, wipes: decoded.wipes)
       } catch {
         throw DirectoryError.transport("The directory returned unreadable data.")
       }
@@ -712,13 +767,20 @@ extension AccountDirectoryClient {
     baseURL: URL,
     token: String,
     machineKey: String,
+    wipe: Bool = false,
     refreshToken: (() async -> String?)? = nil
   ) async throws {
     let key = machineKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !key.isEmpty else { throw DirectoryError.transport("No machine to remove.") }
-    let url = baseURL
+    var url = baseURL
       .appendingPathComponent("account/machines")
       .appendingPathComponent(key)
+    // "Sign out and wipe": the same removal, plus a wipe the computer runs
+    // the next time it is online. The phone is not a machine, so no `from`.
+    if wipe, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+      components.queryItems = [URLQueryItem(name: "wipe", value: "1")]
+      url = components.url ?? url
+    }
     let (data, response) = try await sendMachineRequest(
       method: "DELETE",
       url: url,
@@ -731,6 +793,12 @@ extension AccountDirectoryClient {
       return
     case 401, 403:
       throw DirectoryError.unauthorized
+    case 404 where wipe:
+      throw DirectoryError.transport("That computer is no longer on your \(Brand.name) account.")
+    case 409 where wipe:
+      // The server says why it refused (a DAEX Cloud computer).
+      let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+      throw DirectoryError.transport(said ?? AccountMachineActionCopy.cloudComputerError)
     case 409:
       throw DirectoryError.transport(AccountMachineActionCopy.cloudComputerError)
     case 502 where ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["machineRemoved"] as? Bool == true:

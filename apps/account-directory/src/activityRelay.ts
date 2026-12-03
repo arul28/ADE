@@ -80,8 +80,10 @@ export async function callActivityRelay(
      * vault, settings and passwords refuse a request that names it.
      * `forget`: Activity out, nothing blocked (the machine stays signed in).
      * `restore`: the deliberate re-pair clears the block.
+     * `block`: Activity out and blocked, NOT signed out ("Sign out and wipe"
+     * before its receipt: the computer still has to collect its wipe).
      */
-    operation: "purge" | "remove" | "forget" | "restore";
+    operation: "purge" | "remove" | "forget" | "restore" | "block";
     machineKey: string;
     correlationId: string;
     options: ActivityRelayOptions;
@@ -102,7 +104,9 @@ export async function callActivityRelay(
       ? `${baseUrl}${path}?signOut=1`
       : args.operation === "forget"
         ? `${baseUrl}${path}?revoke=0`
-        : `${baseUrl}${path}`;
+        : args.operation === "block"
+          ? `${baseUrl}${path}?block=1`
+          : `${baseUrl}${path}`;
   // Typed required and checked by the deploy preflight, but a Worker without
   // the binding must fail closed here, not throw.
   const fetchImpl = args.options.fetchImpl

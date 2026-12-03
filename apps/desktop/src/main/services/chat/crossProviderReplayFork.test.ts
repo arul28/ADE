@@ -4,8 +4,11 @@ import type { AgentChatEventEnvelope } from "../../../shared/types/chat";
 import {
   buildFittedTranscriptReplay,
   buildTranscriptReplayDocument,
+  COMPACT_REPLAY_HEADER,
   CROSS_PROVIDER_REPLAY_HEADER,
   CODEX_REPLAY_MAX_CHARS,
+  envelopesAfterSequence,
+  MISSED_TURNS_REPLAY_HEADER,
   fitTranscriptReplayToBudget,
   fitTranscriptReplayTextToBudget,
   replayMaxCharsForProvider,
@@ -93,6 +96,51 @@ describe("buildTranscriptReplayDocument", () => {
 
     expect(document.turnCount).toBe(0);
     expect(document.text).toBe(document.header);
+  });
+});
+
+describe("compact transcript replay", () => {
+  const conversation = [
+    envelope(1, { type: "user_message", text: "  Fix the banner.  " }),
+    envelope(2, { type: "tool_call", tool: "Read", args: { file_path: "src/Banner.tsx", limit: 400 }, itemId: "tool-1" }),
+    envelope(3, { type: "tool_result", tool: "Read", result: "SECRET FILE BODY", itemId: "tool-1" }),
+    envelope(4, { type: "command", command: "npm test", output: "SECRET TEST OUTPUT", status: "failed", exitCode: 1, itemId: "cmd-1" } as AgentChatEventEnvelope["event"]),
+    envelope(5, { type: "text", text: "Fixed; tests fail for another reason." }),
+  ];
+
+  it.each([
+    ["a first visit", { detail: "compact" as const, sourceSessionId: "chat-9" }, COMPACT_REPLAY_HEADER],
+    ["missed turns", { detail: "compact" as const, sourceSessionId: "chat-9", missedTurns: true }, MISSED_TURNS_REPLAY_HEADER],
+  ])("keeps every message and one line per tool call, no tool output, for %s", (_label, options, header) => {
+    const document = buildTranscriptReplayDocument(conversation, options);
+
+    expect(document.text.startsWith(header)).toBe(true);
+    expect(document.text).toContain("daex chat read chat-9 --page");
+    expect(document.text).toContain("  Fix the banner.  ");
+    expect(document.text).toContain("Fixed; tests fail for another reason.");
+    expect(document.text).toContain("[tool call: Read] file_path=src/Banner.tsx");
+    expect(document.text).toContain("[command failed (exit 1): npm test]");
+    expect(document.text).not.toContain("SECRET FILE BODY");
+    expect(document.text).not.toContain("SECRET TEST OUTPUT");
+  });
+});
+
+describe("envelopesAfterSequence", () => {
+  const stream = [
+    envelope(1, { type: "user_message", text: "one" }),
+    { ...envelope(4, { type: "text", text: "two" }), sequenceStart: 2 },
+    envelope(5, { type: "done", turnId: "t1", status: "completed" } as AgentChatEventEnvelope["event"]),
+    envelope(6, { type: "user_message", text: "three" }),
+  ];
+
+  it.each([
+    [5, [6]],
+    [3, [5, 6]],
+    [6, []],
+    [9, null],
+  ])("after sequence %s gives %j", (anchor, expected) => {
+    const after = envelopesAfterSequence(stream, anchor);
+    expect(after === null ? null : after.map((entry) => entry.sequence)).toEqual(expected);
   });
 });
 
@@ -224,15 +272,19 @@ describe("buildFittedTranscriptReplay", () => {
 });
 
 describe("fitTranscriptReplayTextToBudget", () => {
-  it("keeps the newest complete turn when a later prompt consumes the budget", () => {
+  it.each([
+    ["full", undefined],
+    ["compact", { detail: "compact" as const, sourceSessionId: "chat-9" }],
+  ])("keeps the newest complete turn of a %s replay when a later prompt consumes the budget", (_label, options) => {
     const document = buildTranscriptReplayDocument([
       envelope(1, { type: "user_message", text: "oldest" }),
       envelope(2, { type: "user_message", text: "newest" }),
-    ]);
+    ], options);
     const budget = `${document.header}\n\n[user]\nnewest`.length + 2;
     const text = fitTranscriptReplayTextToBudget(document.text, budget);
 
     expect(text.length).toBeLessThanOrEqual(budget);
+    expect(text.startsWith(document.header)).toBe(true);
     expect(text).toContain("newest");
     expect(text).not.toContain("oldest");
   });
