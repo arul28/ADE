@@ -5543,12 +5543,8 @@ button, [role="button"] {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  /* No transition runs, so no transitionend clears `data-growing`. */
   .ade-thinking-label-box {
     transition: none;
-  }
-  .ade-thinking-label-box[data-growing] > .ade-thinking-label {
-    text-overflow: ellipsis;
   }
   .ade-thinking-glyph-strip,
   .ade-thinking-label,
