@@ -21,8 +21,11 @@ import { createLocalStore, finiteNumber, storedRecord } from "./localStore";
  *   (until "Show me around again"). Skipping the setup cards does not skip
  *   the tour: it waits for the first project and has its own Skip.
  * - `tour`: the guided tour's current step, and when it finished. It waits on
- *   a step for as long as it takes; leaving the screen pauses it, coming back
- *   resumes it, across reloads.
+ *   a step while the person is away from it; leaving the screen pauses it,
+ *   coming back resumes it, across reloads. Left unfinished for
+ *   `TOUR_LAPSE_MS` after `startedAt`, it lapses: it reads as skipped at that
+ *   moment (`readOnboardingProgress`), so the "Tour paused" pill goes and the
+ *   later tiers stop waiting for it.
  * - `hints[id]`: how many times a contextual hint showed, and whether the user
  *   did the thing (`doneAt`) or closed it (`dismissedAt`). Either one ends it.
  */
@@ -93,8 +96,37 @@ function parseProgress(stored: unknown): OnboardingProgress {
 
 const store = createLocalStore({ key: ONBOARDING_PROGRESS_STORAGE_KEY, event: "ade:onboarding-progress", parse: parseProgress });
 
-export function readOnboardingProgress(): OnboardingProgress {
-  return store.get();
+/** A tour left unfinished this long after onboarding started ends as if "Skip tour" was pressed. */
+export const TOUR_LAPSE_MS = 3 * 24 * 3_600_000;
+
+/**
+ * When an unfinished tour lapsed: `TOUR_LAPSE_MS` after onboarding started
+ * (the welcome flow, or "Show me around again"; the tour keeps no start of its
+ * own), once that time has passed. Undefined while the tour is still running,
+ * finished or skipped. The same moment on every copy, so the account record
+ * that carries it (`onboardingProgressRecord`) agrees everywhere.
+ */
+export function tourLapsedAt(progress: OnboardingProgress, now: number): number | undefined {
+  if (!progress.startedAt || progress.skippedAt || progress.tour.completedAt) return undefined;
+  const lapsedAt = progress.startedAt + TOUR_LAPSE_MS;
+  return now >= lapsedAt ? lapsedAt : undefined;
+}
+
+/** The stored progress the lapse was read from, and that progress with the lapse as its skip. */
+let lapsed: { from: OnboardingProgress; value: OnboardingProgress } | null = null;
+
+/**
+ * This computer's progress, with a lapsed tour read as skipped at the moment
+ * it lapsed. Decided on each read, with no timer: nothing is written for it
+ * here, and the account copy learns it from the next sync pass. The same
+ * object comes back while the stored value has not changed.
+ */
+export function readOnboardingProgress(now = Date.now()): OnboardingProgress {
+  const stored = store.get();
+  const skippedAt = tourLapsedAt(stored, now);
+  if (skippedAt === undefined) return stored;
+  if (lapsed?.from !== stored) lapsed = { from: stored, value: { ...stored, skippedAt } };
+  return lapsed.value;
 }
 
 function writeOnboardingProgress(next: OnboardingProgress): void {
@@ -158,7 +190,7 @@ export function isTourOpen(progress: OnboardingProgress = readOnboardingProgress
 }
 
 /**
- * Onboarding is done with this computer (finished, skipped, or never ran),
+ * Onboarding is done with this computer (finished, skipped, lapsed, or never ran),
  * and was done before this app launch: the first session belongs to
  * onboarding, so later tiers (suggestions, tips, "What's new") wait for the
  * next launch.
@@ -241,13 +273,15 @@ function withRecord(base: OnboardingProgress, merged: OnboardingProgressRecord):
     const dismissedAt = hint.dismissedAt ?? answer.dismissedAt;
     if (doneAt !== hint.doneAt || dismissedAt !== hint.dismissedAt) hints[id] = { ...hint, doneAt, dismissedAt };
   }
-  return {
-    ...next,
-    startedAt: next.startedAt ?? merged.startedAt,
-    skippedAt: next.skippedAt ?? merged.skippedAt,
-    tour,
-    hints,
-  };
+  const startedAt = next.startedAt ?? merged.startedAt;
+  let skippedAt = next.skippedAt ?? merged.skippedAt;
+  // The account may know an earlier start than this computer keeps (another computer began
+  // onboarding first): a tour that lapsed from that start has lapsed here too, even before
+  // the computer that saw it lapse wrote it to the account.
+  if (skippedAt === undefined && merged.startedAt !== undefined && (startedAt === undefined || merged.startedAt < startedAt)) {
+    skippedAt = tourLapsedAt({ startedAt: merged.startedAt, tour, hints }, Date.now());
+  }
+  return { ...next, startedAt, skippedAt, tour, hints };
 }
 
 function writeIfChanged(next: OnboardingProgress): void {

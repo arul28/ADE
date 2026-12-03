@@ -422,7 +422,11 @@ walks it as a new user
 6. **The tour** (`onboarding/tour/`): six cards inside a project the person
    opened, never on Home. With no chats, step 5 is **Send your first chat** on a
    cheap model (not saved as last-used). Leaving pauses it; **Skip tour** ends
-   it and every hint; "Show me around again" restarts it.
+   it and every hint; "Show me around again" restarts it. A tour still
+   unfinished three days after onboarding started lapses: it counts as skipped
+   at that moment (`tourLapsedAt` in `onboardingProgress.ts`, decided on read,
+   no timer), so the "Tour paused" pill goes and the later tiers stop waiting.
+   The account record carries that skip, so no copy brings the tour back.
 
 DAEX Web shows only the welcome card, to an account that has not started
 onboarding anywhere (`webWelcomeDue` in `FirstRunSteps.tsx`).
