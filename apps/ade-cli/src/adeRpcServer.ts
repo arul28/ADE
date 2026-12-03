@@ -250,6 +250,8 @@ import {
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
 import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import { getMachineAccountStores } from "./services/account/machineAccountStores";
+import { sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
 
 // Cross-surface (desktop + iOS) model picker favorites & recents.
 // Backed by the per-project cr-sqlite CRR DB (runtime.db) so the three surfaces
@@ -380,6 +382,15 @@ const USER_ONLY_CHAT_ACTIONS: ReadonlySet<string> = new Set([
   ...COPILOT_SHELL_AUTH_ACTION_NAMES,
 ]);
 const THREAD_COMMENT_SEND_ACTIONS = new Set(["sendMessage", "steer", "messageSession"]);
+
+/**
+ * Whether two normalized origins are one repository by this machine's copy of
+ * the signed-in account's project list (a rename), for a chat's work copies in
+ * this machine's checkouts. Exact matching when signed out.
+ */
+function remoteWorkSameRepository(logger: Parameters<typeof getMachineAccountStores>[0]): (left: string, right: string) => boolean {
+  return (left, right) => sameRepositoryOnThisComputer(left, right, getMachineAccountStores(logger).accountUserId());
+}
 
 function withoutIncludeThreadComments(args: Record<string, unknown>): Record<string, unknown> {
   if (!("includeThreadComments" in args)) return args;
@@ -9115,6 +9126,7 @@ async function runTool(args: {
         ended,
         keepUnsynced,
         logger: runtime.logger,
+        sameRepository: remoteWorkSameRepository(runtime.logger),
       });
       return { released: removed.length > 0, removed, ...(kept.length ? { kept } : {}) };
     } catch (error) {
@@ -9131,7 +9143,7 @@ async function runTool(args: {
     if (!owner || !parseForeignCallerSessionId(owner)) {
       throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `Unsupported tool: ${name}`);
     }
-    const copies = remoteWorkCopiesInRepo(runtime.projectRoot, owner, undefined, runtime.logger);
+    const copies = remoteWorkCopiesInRepo(runtime.projectRoot, owner, undefined, runtime.logger, remoteWorkSameRepository(runtime.logger));
     return { projectRoots: copies.map((copy) => copy.projectRoot) };
   }
 

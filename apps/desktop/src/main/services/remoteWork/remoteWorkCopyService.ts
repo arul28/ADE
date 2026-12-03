@@ -415,13 +415,17 @@ export function remoteWorkCopiesInRepo(
   owner: string,
   adeHome: string = defaultAdeHome(),
   logger?: RemoteWorkLogger,
+  /** Whether two normalized origins are one repository by the account's project list (a rename); absent: the address must match. */
+  sameRepository?: (left: string, right: string) => boolean,
 ): Array<RemoteWorkCopy & { projectRoot: string }> {
   const origin = gitRemoteIdentity(readGitOriginUrlFromConfigOrGit(projectRoot));
   const mine = listMachineRemoteWorkCopies(adeHome, logger).filter((copy) => copy.owner === owner);
   const here = readRegistryAt(projectRoot).copies.filter((copy) => copy.owner === owner).map((copy) => ({ ...copy, projectRoot }));
-  const elsewhere = mine.filter((copy) => !pathsEqual(copy.projectRoot, projectRoot)
-    && origin != null
-    && gitRemoteIdentity(readGitOriginUrlFromConfigOrGit(copy.projectRoot)) === origin);
+  const elsewhere = mine.filter((copy) => {
+    if (pathsEqual(copy.projectRoot, projectRoot) || origin == null) return false;
+    const theirs = gitRemoteIdentity(readGitOriginUrlFromConfigOrGit(copy.projectRoot));
+    return theirs != null && (theirs === origin || sameRepository?.(theirs, origin) === true);
+  });
   return [...here, ...elsewhere];
 }
 
@@ -1207,6 +1211,8 @@ export async function releaseChatRemoteWork(args: {
   keepUnsynced: boolean;
   logger?: RemoteWorkLogger;
   adeHome?: string;
+  /** As `remoteWorkCopiesInRepo`'s. */
+  sameRepository?: (left: string, right: string) => boolean;
 }): Promise<{ removed: RemoteWorkReleasedCopy[]; kept: RemoteWorkReleasedCopy[] }> {
   const { projectRoot, owner, ended, keepUnsynced, logger } = args;
   const adeHome = args.adeHome ?? defaultAdeHome();
@@ -1214,7 +1220,7 @@ export async function releaseChatRemoteWork(args: {
   const kept: RemoteWorkReleasedCopy[] = [];
   const others = (ended
     ? listMachineRemoteWorkCopies(adeHome, logger).filter((copy) => copy.owner === owner)
-    : remoteWorkCopiesInRepo(projectRoot, owner, adeHome, logger))
+    : remoteWorkCopiesInRepo(projectRoot, owner, adeHome, logger, args.sameRepository))
     .filter((copy) => !pathsEqual(copy.projectRoot, projectRoot));
   const releaseOne = async (root: string, copyPath: string, service: RemoteWorkCopyService) => {
     if (ended) {

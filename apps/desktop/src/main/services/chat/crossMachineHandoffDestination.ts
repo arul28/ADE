@@ -23,7 +23,7 @@ import {
   isCrossMachineHandoffDefaultPrompt,
   sanitizePortableGitRemote,
 } from "../../../shared/crossMachineHandoff";
-import { isSameGitRepository } from "../github/githubSshAlias";
+import { gitRemoteIdentity, isSameGitRepository, peerGitRemoteIdentity } from "../github/githubSshAlias";
 import { crossMachineScheduledWorkId } from "../../../shared/deterministicChatSessionId";
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
 import type {
@@ -152,6 +152,24 @@ const HANDOFF_RECORD_STATES: ReadonlySet<string> = new Set<CrossMachineHandoffRe
 ]);
 
 /** The source's ids of the scheduled work this capsule recreated here (the source cancels exactly these). */
+/**
+ * Whether this checkout's origin and the one a handoff carries name one
+ * repository: the same address (also an older peer's alias as written), or two
+ * addresses the account's project list joins under GitHub's repository id (a
+ * rename). The source machine routes a move to a checkout on the other
+ * address only for that reason, and this side checks it with its own list.
+ */
+export function isSameHandoffRepository(
+  localOrigin: string | null | undefined,
+  peerOrigin: string | null | undefined,
+  sameRepository: ((localIdentity: string | null, peerIdentity: string | null) => boolean) | undefined,
+): boolean {
+  if (isSameGitRepository(localOrigin, peerOrigin)) return true;
+  const local = gitRemoteIdentity(localOrigin);
+  const peer = peerGitRemoteIdentity(peerOrigin);
+  return Boolean(local && peer && sameRepository?.(local, peer));
+}
+
 export function crossMachineScheduledWorkIds(capsule: AgentChatCrossMachineHandoffCapsule): string[] {
   return (capsule.scheduledWork ?? []).flatMap((item) => (item.id?.trim() ? [item.id.trim()] : []));
 }
@@ -169,6 +187,12 @@ export type CrossMachineHandoffDestinationDeps<TManaged extends { session: Agent
   logger: { info(event: string, data?: Record<string, unknown>): void; warn(event: string, data?: Record<string, unknown>): void };
   /** This machine's account key; empty when it can't be identified. */
   localMachineKey: () => string;
+  /**
+   * Whether this machine's normalized origin and a peer's name one repository
+   * by the account's project list (a rename: arul28/ADE became arul28/DAEX).
+   * Absent: the addresses must match.
+   */
+  sameRepository?: (localIdentity: string | null, peerIdentity: string | null) => boolean;
   /** Git credentials for fetches from origin. */
   gitEnv: () => Promise<NodeJS.ProcessEnv>;
   fastForwardLane: (args: { laneId: string; expectedHead: string }) => Promise<unknown>;
@@ -479,7 +503,7 @@ export function createCrossMachineHandoffDestination<TManaged extends { session:
       "The destination project does not have an origin remote.",
     );
     if (
-      !isSameGitRepository(origin, payload.originUrl)
+      !isSameHandoffRepository(origin, payload.originUrl, deps.sameRepository)
       || sanitizePortableGitRemote(payload.originUrl) !== payload.originUrl
     ) {
       throw new Error("The destination project points at a different Git repository than the batch lane import.");
@@ -921,7 +945,7 @@ export function createCrossMachineHandoffDestination<TManaged extends { session:
       } catch (error) {
         return refuse("lane_blocked", error instanceof Error ? error.message : String(error));
       }
-      if (!isSameGitRepository(destinationOrigin, capsule.source.originUrl)) {
+      if (!isSameHandoffRepository(destinationOrigin, capsule.source.originUrl, deps.sameRepository)) {
         return refuse("lane_mismatch", "The original project now points at a different Git repository.");
       }
 
