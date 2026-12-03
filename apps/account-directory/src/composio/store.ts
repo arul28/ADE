@@ -753,35 +753,18 @@ export async function resolveApproval(
 
   const nextStatus: ComposioApprovalStatus = decision === "deny" ? "denied" : "approved";
   const decisionMode = decision === "always_allow_action" ? "always_action" : decision === "allow_once" ? "once" : null;
-  let consumedAt: number | null = null;
   const parsedActions = decision === "always_allow_action"
     ? parseJsonArray<ComposioApprovalActionItem>(existing.actions_json)
     : [];
-  if (decision === "always_allow_action") {
-    // Only leave an always_action grant unconsumed when a stricter per-chat/bot `ask`
-    // override ignores `conn.allowedActions`; otherwise `conn.allowedActions` authorizes
-    // the retry directly and no unconsumed approval grant is left behind.
-    const policyKey = existing.subject_id?.trim() || existing.chat_session_id;
-    const chatOverride = policyKey ? await getChatPolicyOverride(db, userId, policyKey) : null;
-    const tightenedByChat = parsedActions.some((action) => {
-      if (action.tier === "read" || !action.connectionId) return false;
-      const override = chatOverride?.tierOverrides[action.connectionId];
-      return override?.[action.tier] === "ask";
-    });
-    if (!tightenedByChat) {
-      consumedAt = now;
-    }
-  }
   const res = await db.prepare(`
     UPDATE composio_approvals
-    SET status = ?, decision_mode = ?, consumed_at = COALESCE(consumed_at, ?), resolved_at = ?
+    SET status = ?, decision_mode = ?, resolved_at = ?
     WHERE request_id = ? AND user_id = ? AND status = 'pending' AND (expires_at IS NULL OR expires_at > ?)
-  `).bind(nextStatus, decisionMode, consumedAt, now, requestId, userId, now).run();
+  `).bind(nextStatus, decisionMode, now, requestId, userId, now).run();
 
   if ((res.meta?.changes ?? 0) === 1 && decision === "always_allow_action") {
-    const actions = parsedActions;
     const byConnection = new Map<string, Set<string>>();
-    for (const action of actions) {
+    for (const action of parsedActions) {
       if (!action.connectionId) continue;
       let set = byConnection.get(action.connectionId);
       if (!set) {
@@ -790,11 +773,33 @@ export async function resolveApproval(
       }
       set.add(action.toolSlug.trim().toUpperCase());
     }
+    let allSaved = byConnection.size > 0;
     for (const [connId, slugs] of byConnection.entries()) {
       const conn = await getConnection(db, userId, connId);
-      if (!conn) continue;
+      if (!conn) {
+        allSaved = false;
+        continue;
+      }
       const merged = [...new Set([...conn.allowedActions, ...slugs])];
-      await updateConnectionSettings(db, userId, connId, { allowedActions: merged }, { invalidateAlwaysGrants: false });
+      const saved = await updateConnectionSettings(db, userId, connId, { allowedActions: merged }, { invalidateAlwaysGrants: false });
+      const savedSet = new Set(saved?.allowedActions ?? []);
+      for (const slug of slugs) {
+        if (!savedSet.has(slug)) allSaved = false;
+      }
+    }
+    // Consume the grant immediately when every approved action persisted to `allowedActions`
+    // and no stricter per-chat `ask` override ignores `allowedActions`; otherwise keep a single
+    // retry grant (for tightened chats or connections already at the 200-action cap).
+    const policyKey = existing.subject_id?.trim() || existing.chat_session_id;
+    const chatOverride = policyKey ? await getChatPolicyOverride(db, userId, policyKey) : null;
+    const tightenedByChat = parsedActions.some((action) => {
+      if (action.tier === "read" || !action.connectionId) return false;
+      const override = chatOverride?.tierOverrides[action.connectionId];
+      return override?.[action.tier] === "ask";
+    });
+    if (allSaved && !tightenedByChat) {
+      await db.prepare("UPDATE composio_approvals SET consumed_at = ? WHERE request_id = ? AND consumed_at IS NULL")
+        .bind(now, requestId).run();
     }
   }
 
