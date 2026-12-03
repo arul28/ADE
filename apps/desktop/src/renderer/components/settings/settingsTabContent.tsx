@@ -527,7 +527,7 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // is the machine that owns the project.
   general: [
     {
-      entryIds: ["overview.attention", "overview.glance", "general.about", "general.update-track", "general.auto-updates", "general.update-other-machines"],
+      entryIds: ["overview.attention", "overview.glance", "general.about", "general.update-track", "general.auto-updates", "general.update-other-machines", "general.portable-settings"],
       render: () => <SettingsColumn wide><GeneralPage /></SettingsColumn>,
     },
   ],

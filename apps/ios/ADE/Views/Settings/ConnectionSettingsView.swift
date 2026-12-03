@@ -1,6 +1,8 @@
 import Combine
+import CoreFoundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 struct ConnectionSettingsView: View {
@@ -217,6 +219,7 @@ struct ConnectionSettingsView: View {
       VStack(alignment: .leading, spacing: 2) {
         accountHeader
           .padding(.bottom, 8)
+        PortableSettingsRows()
         ForEach(SettingsRouteGroup.allCases, id: \.self) { group in
           let routes = visibleRoutes.filter { $0.group == group }
           if !routes.isEmpty {
@@ -840,4 +843,132 @@ func settingsMachineRowErrorsRetiring<Failure>(
   var remaining = existing
   remaining.removeValue(forKey: attachedEntryId)
   return remaining
+}
+
+
+private struct PortableSettingsDocument: FileDocument {
+  static var readableContentTypes: [UTType] { [.json] }
+  var contents: Data
+
+  init(contents: Data) { self.contents = contents }
+
+  init(configuration: ReadConfiguration) throws {
+    guard let contents = configuration.file.regularFileContents else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    self.contents = contents
+  }
+
+  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    FileWrapper(regularFileWithContents: contents)
+  }
+}
+
+private struct PortableSettingsRows: View {
+  private let maxBytes = 512 * 1024
+  private let colorKey = "appearance.colorScheme"
+  @AppStorage("ade.colorScheme") private var rawColorScheme = ADEColorSchemeChoice.system.rawValue
+  @State private var importing = false
+  @State private var exporting = false
+  @State private var exportPreview = false
+  @State private var exportFile: PortableSettingsDocument?
+  @State private var importPreview: ImportPreview?
+  @State private var importError: String?
+  @State private var rollback: (oldValue: String, importedValue: String)?
+
+  private struct ImportPreview: Identifiable {
+    var id: String { next?.rawValue ?? "unsupported" }
+    let next: ADEColorSchemeChoice?
+    let unsupported: [String]
+  }
+
+  private var current: ADEColorSchemeChoice { ADEColorSchemeChoice(rawValue: rawColorScheme) ?? .system }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Button { importing = true } label: { Label("Import settings", systemImage: "square.and.arrow.down") }
+      Button { exportPreview = true } label: { Label("Export settings", systemImage: "square.and.arrow.up") }
+      if let rollback, rawColorScheme == rollback.importedValue {
+        Button {
+          rawColorScheme = rollback.oldValue
+          self.rollback = nil
+        } label: { Label("Undo settings import", systemImage: "arrow.uturn.backward") }
+      }
+    }
+    .buttonStyle(.borderless)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+      do {
+        let url = try result.get()
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        guard data.count <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
+        guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              envelope["kind"] as? String == "daex.settings",
+              let version = envelope["version"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(), version == 1,
+              let values = envelope["settings"] as? [String: Any] else {
+          importError = "Unsupported settings file format or version."
+          return
+        }
+        let next = (values[colorKey] as? String).flatMap(ADEColorSchemeChoice.init(rawValue:))
+        if values[colorKey] != nil, next == nil {
+          importError = "The settings file contains an invalid color scheme."
+          return
+        }
+        importPreview = ImportPreview(next: next, unsupported: values.keys.filter { $0 != colorKey }.sorted())
+      } catch {
+        importError = "Couldn’t read this settings file."
+      }
+    }
+    .fileExporter(isPresented: $exporting, document: exportFile, contentType: .json, defaultFilename: "daex-settings") { result in
+      if case .failure = result { importError = "Couldn’t export settings." }
+    }
+    .alert("Import settings", isPresented: Binding(get: { importPreview != nil }, set: { if !$0 { importPreview = nil } }), presenting: importPreview) { preview in
+      Button("Cancel", role: .cancel) {}
+      if let next = preview.next {
+        Button("Apply color scheme") {
+          rollback = (rawColorScheme, next.rawValue)
+          rawColorScheme = next.rawValue
+        }
+      }
+    } message: { preview in
+      Text(importMessage(preview))
+    }
+    .alert("Export settings", isPresented: $exportPreview) {
+      Button("Cancel", role: .cancel) {}
+      Button("Choose where to save") {
+        let envelope: [String: Any] = ["kind": "daex.settings", "version": 1, "settings": [colorKey: current.rawValue]]
+        if let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.prettyPrinted, .sortedKeys]) {
+          exportFile = PortableSettingsDocument(contents: data)
+          exporting = true
+        }
+      }
+    } message: {
+      Text("Color scheme: \(current.label). This file excludes credentials, accounts, device permissions, and desktop-only preferences.")
+    }
+    .alert("Settings files", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+      Button("OK", role: .cancel) { importError = nil }
+    } message: {
+      Text(importError ?? "")
+    }
+  }
+
+  private func importMessage(_ preview: ImportPreview) -> String {
+    var parts: [String] = []
+    if let next = preview.next {
+      parts.append("Color scheme on this device: \(current.label) → \(next.label).")
+    } else {
+      parts.append("This file has no settings this device can apply.")
+    }
+    if !preview.unsupported.isEmpty {
+      parts.append("Unavailable here: \(preview.unsupported.joined(separator: ", ")).")
+    }
+    parts.append("Credentials, device permissions, and account access stay out of settings files.")
+    return parts.joined(separator: "\n\n")
+  }
 }

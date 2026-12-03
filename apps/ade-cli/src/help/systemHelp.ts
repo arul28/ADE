@@ -48,8 +48,10 @@ export const SETTINGS_HELP = `${ADE_BANNER}
   ${BRAND.NAME} settings
 
   Find where a ${BRAND.NAME} setting or page is, as a link the chat shows as a chip.
-  Changing a setting is the person's, in the app.
+  Transfer supported account preferences through a versioned settings file.
 
     $ daex settings find <words> --text              Matching settings and pages, with links
+    $ daex settings export <file>                    Export supported chat and notification preferences
+    $ daex settings import <file> --text             Preview changes before applying them
     $ daex settings actions --text                   Raw settings service actions
 `;

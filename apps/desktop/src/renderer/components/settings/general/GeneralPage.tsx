@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowClockwise, ArrowRight, CircleNotch, Desktop, UserCircle, Wrench } from "@phosphor-icons/react";
 import type { AppInfo } from "../../../../shared/types";
 import { updateTrackLabel } from "../../../../shared/updateTrack";
@@ -27,6 +27,8 @@ import { NeedsAttentionStrip } from "./NeedsAttentionStrip";
 import "./general.css";
 import { BRAND } from "../../../../shared/brand";
 
+const PortableSettingsSection = lazy(() => import("../PortableSettingsSection").then(({ PortableSettingsSection }) => ({ default: PortableSettingsSection })));
+
 function formatCheckTime(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
@@ -51,6 +53,7 @@ export function GeneralPage() {
   return (
     <div className="ade-gen">
       <NeedsAttentionStrip attention={attention} hasProject={hasProject} projectRoot={projectRoot} />
+      <Suspense fallback={null}><PortableSettingsSection /></Suspense>
 
       <div className="ade-gen-pair" id="at-a-glance" data-settings-anchor="at-a-glance">
         <YouCard sources={sources} onOpen={() => openTab("account")} />
