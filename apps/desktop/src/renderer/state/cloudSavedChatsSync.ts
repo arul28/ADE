@@ -20,6 +20,7 @@ import { rootAppStoreApi } from "./appStore";
 import { adeCloudLaneComputerForMachine, adeCloudLaneComputersNow, cloudLaneIndexFresh } from "./adeCloudLaneIndex";
 import { sameMachineKey } from "../../shared/machineAddress";
 import { readWebAccountMachineKeys } from "./webAccountMachineKeys";
+import { sameRepositoryNow } from "./useRepositoryCopies";
 import { projectPinOnMachine } from "../lib/machineConnect";
 import { MachineConnectError } from "../../shared/machineAddress";
 import { adeCloudEnabled } from "./cloudAccess";
@@ -274,8 +275,11 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
       connection?.state === "connected" && store.crossMachineLanesByMachineId[connection.target.id]?.online !== false;
     const byMachine = new Map<string, RoutedSavedChatRow[]>();
     // Only this project's chats, as the server filters them: a row that names
-    // another project never lists in this tab.
-    const projectChats = list.chats.filter((row) => (!row.projectKey || !context.projectKey || row.projectKey === context.projectKey)
+    // another project never lists in this tab. A repository renamed on GitHub
+    // keeps its chats under each address it had (a computer cloned after the
+    // rename saves under the new one), and the server answers every address of
+    // it, so the check joins addresses the same way.
+    const projectChats = list.chats.filter((row) => (!row.projectKey || !context.projectKey || sameRepositoryNow(row.projectKey, context.projectKey))
       && !deletedAfter(startTick, row.laneId, row.chatId));
     for (const row of routeSavedChatsToLaneComputers(projectChats)) {
       const rows = byMachine.get(row.machineKey);
@@ -478,7 +482,7 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
       // A machine whose every saved chat now shows from another computer
       // still gets its lane row here.
       if (!machineKey || showsSavedChats.has(machineKey) || goneMachineKeys.has(machineKey.toLowerCase())) continue;
-      if (!computer.projectOrigin || computer.projectOrigin !== context.projectKey) continue;
+      if (!computer.projectOrigin || !sameRepositoryNow(computer.projectOrigin, context.projectKey)) continue;
       const connection = connectionFor(context.connections, machineKey, computer.instanceId);
       if (liveHere(connection)) continue;
       const machineId = connection?.target.id ?? `${SAVED_CHATS_MACHINE_PREFIX}${machineKey}`;
