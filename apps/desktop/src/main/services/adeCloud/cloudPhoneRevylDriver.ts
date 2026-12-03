@@ -865,6 +865,8 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         case "orientation": {
           const turn = (value ?? "").toLowerCase();
           if (!ORIENTATIONS.has(turn)) return textAnswer("orientation is portrait or landscape.", true);
+          // An open Duo's inner screen is landscape already; turning it too is a pose no read here can place.
+          if (phone.fold === "open" && turn === "landscape") return textAnswer("An open iPhone Duo's inner screen is landscape already. To rotate, daex apple fold closed first.", true);
           const turned = await act(phone, "set_orientation", { orientation: turn }, command());
           // The screen's width and height swap: the next gesture (and screenshot) reads them again.
           phone.points = null;
@@ -877,6 +879,12 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
           const state = FOLDS[pose];
           if (!state) return textAnswer("fold is closed or open.", true);
           if (phone.device !== "iphone-duo") return textAnswer(`Only an iPhone Duo folds, and this cloud iPhone is ${phone.device}. daex apple stop, then daex apple start --device iphone-duo.`, true);
+          // A turned Duo goes back upright first, so a fold never lands in a pose the reads can't place.
+          if (phone.rotated) {
+            const upright = await act(phone, "set_orientation", { orientation: "portrait" }, command());
+            if (upright) return done(upright, "Turning the phone upright before the fold");
+            phone.rotated = false;
+          }
           // Never repeated: Revyl answers once the device confirmed it, and an unconfirmed fold is read, not sent again.
           const failure = await act(phone, "set_fold_state", { fold_state: state }, command());
           phone.points = null;

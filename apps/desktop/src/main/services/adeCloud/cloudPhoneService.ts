@@ -297,6 +297,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
 
 
   function hold(start: CloudPhoneStart, client: CloudProvider, chatSessionId: string | null, origin: object | null = null): Held {
+    // The same live phone held again (a token refresh, a build's start): its fold, rotation and sizes stay as they are.
+    const same = [held, liveRun?.phone].find((phone) => phone?.phoneId === start.phone.id && phone.account === accountOf(client)) ?? null;
     held = {
       account: accountOf(client),
       phoneId: start.phone.id,
@@ -304,9 +306,11 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       device: String(start.phone.device),
       minutes: start.minutes,
       checkedAt: 0,
-      points: start.points ?? null,
+      points: same?.points ?? start.points ?? null,
       // A Duo boots closed, on its outer screen (both providers).
-      ...(start.phone.device === "iphone-duo" ? { fold: "closed" as const } : {}),
+      ...(start.phone.device === "iphone-duo" ? { fold: same?.fold ?? "closed" } : {}),
+      ...(same?.rotated !== undefined ? { rotated: same.rotated } : {}),
+      ...(same?.panel !== undefined ? { panel: same.panel } : {}),
       // A server from before Revyl names none: NoMac.
       ...(start.provider === "revyl"
         ? { provider: "revyl" as const }
