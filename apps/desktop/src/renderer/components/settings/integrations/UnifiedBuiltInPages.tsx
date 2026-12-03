@@ -23,6 +23,7 @@ import { Banner } from "../../ui/notice";
 import { useAutoUpdateSnapshot } from "../../app/useAutoUpdateSnapshot";
 import { MachineAvatar, machineFormFactor } from "../../remoteTargets/MachineIdentity";
 import { GitHubIntegrationSection } from "../GitHubIntegrationSection";
+import type { IntegrationTone } from "./IntegrationChrome";
 import { LinearIntegrationSection } from "../LinearIntegrationSection";
 import { JiraSection } from "../JiraSection";
 import { ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "../ProjectCopyScope";
@@ -38,7 +39,7 @@ type ComputerGitHubRead =
   | { phase: "error" }
   | { phase: "ok"; status: GitHubStatus };
 
-function describeComputerGitHub(read: ComputerGitHubRead): { tone: "ok" | "warn" | "neutral" | "checking"; text: string } {
+function describeComputerGitHub(read: ComputerGitHubRead): { tone: IntegrationTone; text: string } {
   if (read.phase === "loading") return { tone: "checking", text: "Checking…" };
   if (read.phase === "offline") return { tone: "neutral", text: "Offline" };
   if (read.phase === "no_copy") return { tone: "neutral", text: "No checkout of this repo" };
@@ -102,12 +103,12 @@ export function UnifiedGitHubPage() {
         setReads((prev) => ({ ...prev, [entry.machine.machineId]: { phase: "offline" } }));
         continue;
       }
-      if (!entry.machine.isThisMachine && !entry.pin) {
+      if (!entry.pin) {
         setReads((prev) => ({ ...prev, [entry.machine.machineId]: { phase: "no_copy" } }));
         continue;
       }
       setReads((prev) => ({ ...prev, [entry.machine.machineId]: prev[entry.machine.machineId] ?? { phase: "loading" } }));
-      const cacheKey = entry.pin?.key ?? "local:this";
+      const cacheKey = entry.pin.key;
       const call = entry.machine.isThisMachine
         ? window.ade.github.getStatus(undefined, entry.pin)
         : withMachineTimeout(window.ade.github.getStatus(undefined, entry.pin), entry.name);
@@ -133,11 +134,15 @@ export function UnifiedGitHubPage() {
       const found = machineList.find((m) => m.machine.machineId === pickedMachineId);
       if (found) return found;
     }
-    return machineList.find((m) => m.machine.isThisMachine) ?? machineList[0] ?? null;
+    return machineList.find((m) => m.machine.isThisMachine && m.pin != null)
+      ?? machineList.find((m) => m.pin != null && (m.machine.isThisMachine || m.page.online))
+      ?? machineList.find((m) => m.machine.isThisMachine)
+      ?? machineList[0]
+      ?? null;
   }, [machineList, pickedMachineId]);
 
   const activeScope = useMemo(() => {
-    if (!activeEntry) return null;
+    if (!activeEntry || !activeEntry.pin) return null;
     if (activeEntry.machine.isThisMachine && copy.page?.isThisMachine) return copy.page;
     return activeEntry.page;
   }, [activeEntry, copy.page]);
@@ -179,8 +184,8 @@ export function UnifiedGitHubPage() {
               const read = reads[entry.machine.machineId] ?? { phase: "loading" };
               const summary = describeComputerGitHub(read);
               const selected = activeEntry?.machine.machineId === entry.machine.machineId;
-              const disabled = !entry.machine.isThisMachine && (!entry.page.online || !entry.pin);
-              const disabledTitle = !entry.page.online
+              const disabled = !entry.pin || (!entry.machine.isThisMachine && !entry.page.online);
+              const disabledTitle = !entry.machine.isThisMachine && !entry.page.online
                 ? `${entry.name} is offline`
                 : !entry.pin
                   ? `${entry.name} doesn't have a checkout of this repository`

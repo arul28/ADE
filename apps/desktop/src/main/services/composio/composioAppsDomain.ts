@@ -303,7 +303,10 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
         ...(input.permissions && typeof input.permissions === "object" ? { permissions: input.permissions as Partial<ComposioTierPolicy> } : {}),
         ...(Array.isArray(input.allowedActions) ? { allowedActions: input.allowedActions as string[] } : {}),
       });
-      const refreshed = await deps.client.listConnections(false).catch(() => null);
+      const refreshed = await deps.client.listConnections(false).catch((error: unknown) => {
+        console.warn("[composio] post-update cache refresh failed:", error instanceof Error ? error.message : String(error));
+        return null;
+      });
       if (refreshed) syncCache(refreshed.connections);
       return { connection: updated };
     },
@@ -313,7 +316,10 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
       const connectionId = typeof input.connectionId === "string" ? input.connectionId.trim() : "";
       if (!connectionId) throw new AdeExpectedError("connectionId is required.", "user");
       await deps.client.disconnect(connectionId);
-      const refreshed = await deps.client.listConnections(false).catch(() => null);
+      const refreshed = await deps.client.listConnections(false).catch((error: unknown) => {
+        console.warn("[composio] post-disconnect cache refresh failed:", error instanceof Error ? error.message : String(error));
+        return null;
+      });
       if (refreshed) syncCache(refreshed.connections);
       return { ok: true, connectionId };
     },

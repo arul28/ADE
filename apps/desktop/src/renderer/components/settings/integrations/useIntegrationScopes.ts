@@ -15,6 +15,7 @@ import {
   DAEX_CLOUD_WHERE_KEY,
   DEFAULT_PROJECTS_SCOPE,
   DEFAULT_WHERE_SCOPE,
+  normalizeLocalProjectKey,
   normalizeProjectsScope,
   normalizeWhereScope,
   projectsAllowsProject,
@@ -26,6 +27,7 @@ import {
   type WhereMachineOption,
   type WhereScope,
 } from "../../../../shared/whereScope";
+import { BRAND } from "../../../../shared/brand";
 import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
 import { captureError } from "../../../../shared/sentry/capture";
 import { subscribeAccountStatus } from "../../../lib/account";
@@ -154,18 +156,22 @@ export function useIntegrationScopes(): IntegrationScopesState {
       void listMachines()
         .then((res) => {
           if (!active) return;
-          const own: WhereMachineOption[] = (res?.machines ?? [])
+          if (!res || res.state !== "ok") {
+            setRawMachines([]);
+            setMachinesError(res?.state === "signed_out" ? null : "Couldn't load your computers.");
+            setMachinesLoading(false);
+            return;
+          }
+          const own: WhereMachineOption[] = (res.machines ?? [])
             .filter((m) => m.deviceType !== "cloud" && m.machineKey)
             .map((m) => {
               const platform = machinePlatform(m.platform);
               const rawName = m.customName?.trim() || m.name?.trim() || "";
-              const keptSeparate = Boolean((m as { keptSeparate?: boolean }).keptSeparate);
               return {
                 key: m.machineKey,
+                deviceId: m.deviceId ?? null,
                 name: rawName || unnamedComputerLabel(platform),
                 platform,
-                keptSeparate,
-                isThisMachine: Boolean(thisMachineKey && m.machineKey === thisMachineKey),
               };
             });
           setRawMachines(own);
@@ -191,7 +197,7 @@ export function useIntegrationScopes(): IntegrationScopesState {
       active = false;
       unsub();
     };
-  }, [retryTick, thisMachineKey]);
+  }, [retryTick]);
 
   const machines = useMemo<WhereMachineOption[]>(() => {
     const tagged = rawMachines.map((m) => ({
@@ -203,7 +209,7 @@ export function useIntegrationScopes(): IntegrationScopesState {
       if (a.isThisMachine !== b.isThisMachine) return a.isThisMachine ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-    return [...tagged, { key: DAEX_CLOUD_WHERE_KEY, name: "DAEX Cloud", platform: "cloud" }];
+    return [...tagged, { key: DAEX_CLOUD_WHERE_KEY, name: BRAND.CLOUD_NAME, platform: "cloud" }];
   }, [rawMachines, thisMachineKey]);
 
   const thisComputerKeptSeparate = useMemo(
@@ -239,7 +245,7 @@ export function useIntegrationScopes(): IntegrationScopesState {
     // If an open project has a git remote not yet in the account list, or is local-only, still include it!
     let current = options.find((p) => p.isCurrent) ?? null;
     if (!current && openProjectName) {
-      const fallbackKey = openRepoKey ?? (openProjectRoot ? `local:${openProjectRoot.trim().toLowerCase()}` : null);
+      const fallbackKey = openRepoKey ?? normalizeLocalProjectKey(openProjectRoot);
       if (fallbackKey && !seen.has(fallbackKey)) {
         current = {
           key: fallbackKey,
@@ -289,7 +295,7 @@ export function useIntegrationScopes(): IntegrationScopesState {
     ? "Sign in to load your projects."
     : null;
 
-  return {
+  return useMemo(() => ({
     machines,
     machinesLoading,
     machinesError,
@@ -303,5 +309,19 @@ export function useIntegrationScopes(): IntegrationScopesState {
     currentProjectKeys,
     defaultWhereForNewConnection,
     defaultProjectsForApp,
-  };
+  }), [
+    currentProject,
+    currentProjectKeys,
+    defaultProjectsForApp,
+    defaultWhereForNewConnection,
+    machines,
+    machinesError,
+    machinesLoading,
+    projects,
+    projectsError,
+    projectsLoading,
+    retryMachines,
+    thisComputerKeptSeparate,
+    thisMachineKey,
+  ]);
 }

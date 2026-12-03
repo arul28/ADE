@@ -13561,7 +13561,10 @@ export function createAgentChatService(args: {
    */
   adoptHarnessPreset?: ((preset: HarnessPreset) => string | null | void) | null;
   /** Resolve an ADE registry MCP sign-in from the owning brain's account vault. */
-  resolveMcpAuthToken?: ((serverUrl: string) => Promise<McpRegistryAuthLookup>) | null;
+  resolveMcpAuthToken?: ((
+    serverUrl: string,
+    lookupContext?: { serverName?: string | null; projectRoot?: string | null; isPersonalChat?: boolean },
+  ) => Promise<McpRegistryAuthLookup>) | null;
   /** Optional main-process analytics sink for successful desktop voice starts. */
   analytics?: FeatureAnalytics | null;
   /** Control endpoint this runtime actually bound, used for ownership attribution. */
@@ -14254,7 +14257,7 @@ export function createAgentChatService(args: {
     // A personal chat runs outside any project, on its own MCP rules; still attach
     // the secret-free `daex-apps` bridge when account-wide connected apps are active.
     if (isPersonalSession(managed.session)) {
-      const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
+      const isCloud = isAdeCloudComputer();
       const machineKey = readLocalMachineKey(adeHome);
       if (!hasActiveComposioApps(adeHome, { machineKey, isCloud, isPersonalChat: true })) return null;
       const support = registryMcpSupport(managed.session.provider);
@@ -72823,7 +72826,11 @@ export function createAgentChatService(args: {
         );
         if (alreadyAuthorized) return { kind: "cancelled" };
         if (serverUrl && args.resolveMcpAuthToken) {
-          const token: McpRegistryAuthLookup = await args.resolveMcpAuthToken(serverUrl).catch((error: unknown): McpRegistryAuthLookup => {
+          const token: McpRegistryAuthLookup = await args.resolveMcpAuthToken(serverUrl, {
+            serverName,
+            projectRoot: args.projectRoot,
+            isPersonalChat: isPersonalSession(target.session),
+          }).catch((error: unknown): McpRegistryAuthLookup => {
             logger.warn("agent_chat.copilot_mcp_auth_lookup_failed", {
               sessionId: chatId,
               server: serverName,
@@ -96365,10 +96372,9 @@ ${schedule.prompt}`
         mcpMentionRowsCache = { at: Date.now(), rows: [] };
         return [];
       }
-      const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
       const scope = {
         machineKey: context.machineKey ?? null,
-        isCloud,
+        isCloud: context.isCloud === true,
         projectKeys: context.projectKeys ?? [],
       };
       const rows = registry.servers.map((server) => {

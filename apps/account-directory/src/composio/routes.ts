@@ -32,6 +32,7 @@ import {
   humanizeComposioToolSlug,
   normalizeProjectsScope,
   normalizeWhereScope,
+  parseTierPolicyPatch,
   projectsAllowsProject,
   whereAllowsMachine,
   type ComposioApprovalActionItem,
@@ -276,25 +277,9 @@ async function dispatchRoute(
       }
       const label = shortString(body.label, 80) ?? "";
       const appName = shortString(body.appName, 64) ?? toolkitSlug;
-      const where = body.where && typeof body.where === "object" ? normalizeWhereScope(body.where) : undefined;
-      const projects = body.projects && typeof body.projects === "object" ? normalizeProjectsScope(body.projects) : undefined;
-      const permissions: Partial<ComposioTierPolicy> | undefined = body.permissions && typeof body.permissions === "object"
-        ? {
-            ...((body.permissions as Record<string, unknown>).read === "auto" || (body.permissions as Record<string, unknown>).read === "off"
-              ? { read: (body.permissions as Record<string, unknown>).read as "auto" | "off" }
-              : {}),
-            ...((body.permissions as Record<string, unknown>).write === "ask"
-              || (body.permissions as Record<string, unknown>).write === "auto"
-              || (body.permissions as Record<string, unknown>).write === "off"
-              ? { write: (body.permissions as Record<string, unknown>).write as "ask" | "auto" | "off" }
-              : {}),
-            ...((body.permissions as Record<string, unknown>).delete === "ask"
-              || (body.permissions as Record<string, unknown>).delete === "auto"
-              || (body.permissions as Record<string, unknown>).delete === "off"
-              ? { delete: (body.permissions as Record<string, unknown>).delete as "ask" | "auto" | "off" }
-              : {}),
-          }
-        : undefined;
+      const where = parseWherePatch(body.where);
+      const projects = parseProjectsPatch(body.projects);
+      const permissions = parseTierPolicyPatch(body.permissions);
       const allowedOrigin = trustedHttpsOrigin(env.WEB_CLIENT_ORIGIN, { requireExactOrigin: true });
       const returnUrl = safeComposioReturnUrl(shortString(body.returnUrl, 240), allowedOrigin);
       const callback = new URL(COMPOSIO_PATHS.callback, url.origin);
@@ -337,26 +322,12 @@ async function dispatchRoute(
           allowedActions?: string[];
         } = {};
         if (typeof body.label === "string") patch.label = body.label;
-        if (body.where && typeof body.where === "object") {
-          const w = body.where as Record<string, unknown>;
-          if (w.mode === "everywhere" || w.mode === "only" || w.mode === "except") {
-            patch.where = normalizeWhereScope(w);
-          }
-        }
-        if (body.projects && typeof body.projects === "object") {
-          const pr = body.projects as Record<string, unknown>;
-          if (pr.mode === "all" || pr.mode === "only" || pr.mode === "except") {
-            patch.projects = normalizeProjectsScope(pr);
-          }
-        }
-        if (body.permissions && typeof body.permissions === "object") {
-          const p = body.permissions as Record<string, unknown>;
-          patch.permissions = {
-            ...(p.read === "auto" || p.read === "off" ? { read: p.read } : {}),
-            ...(p.write === "ask" || p.write === "auto" || p.write === "off" ? { write: p.write } : {}),
-            ...(p.delete === "ask" || p.delete === "auto" || p.delete === "off" ? { delete: p.delete } : {}),
-          };
-        }
+        const parsedWhere = parseWherePatch(body.where);
+        if (parsedWhere) patch.where = parsedWhere;
+        const parsedProjects = parseProjectsPatch(body.projects);
+        if (parsedProjects) patch.projects = parsedProjects;
+        const parsedPermissions = parseTierPolicyPatch(body.permissions);
+        if (parsedPermissions) patch.permissions = parsedPermissions;
         if (Array.isArray(body.allowedActions)) {
           patch.allowedActions = body.allowedActions.filter((a): a is string => typeof a === "string");
         }
@@ -493,29 +464,51 @@ function mcpToolError(id: unknown, text: string): Response {
   });
 }
 
+function parseWherePatch(raw: unknown): ComposioWhereScope | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const w = raw as Record<string, unknown>;
+  return w.mode === "everywhere" || w.mode === "only" || w.mode === "except"
+    ? normalizeWhereScope(w)
+    : undefined;
+}
+
+function parseProjectsPatch(raw: unknown): ComposioProjectsScope | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const pr = raw as Record<string, unknown>;
+  return pr.mode === "all" || pr.mode === "only" || pr.mode === "except"
+    ? normalizeProjectsScope(pr)
+    : undefined;
+}
+
 async function expandProjectRepoKeys(
   db: D1Database,
   userId: string,
   keys: readonly string[],
 ): Promise<string[]> {
-  if (keys.length === 0) return [];
+  const repoKeys = keys.filter((key) => key.startsWith("repo:")).slice(0, 8);
+  if (repoKeys.length === 0) return [...keys];
   const expanded = new Set<string>(keys);
   try {
-    for (const key of keys.slice(0, 8)) {
-      if (!key.startsWith("repo:")) continue;
-      const rows = await db.prepare(`
-        SELECT repo_key FROM account_project_aliases
-        WHERE user_id = ? AND project_id = (SELECT project_id FROM account_project_aliases WHERE user_id = ? AND repo_key = ?)
-        UNION
-        SELECT repo_key FROM account_projects
-        WHERE user_id = ? AND merged_into IS NULL AND id = (SELECT project_id FROM account_project_aliases WHERE user_id = ? AND repo_key = ?)
-      `).bind(userId, userId, key, userId, userId, key).all<{ repo_key: string | null }>();
-      for (const row of rows.results ?? []) {
-        if (row.repo_key) expanded.add(row.repo_key.trim().toLowerCase());
-      }
+    const placeholders = repoKeys.map(() => "?").join(", ");
+    const rows = await db.prepare(`
+      SELECT repo_key FROM account_project_aliases
+      WHERE user_id = ? AND project_id IN (
+        SELECT project_id FROM account_project_aliases WHERE user_id = ? AND repo_key IN (${placeholders})
+      )
+      UNION
+      SELECT repo_key FROM account_projects
+      WHERE user_id = ? AND merged_into IS NULL AND id IN (
+        SELECT project_id FROM account_project_aliases WHERE user_id = ? AND repo_key IN (${placeholders})
+      )
+    `).bind(userId, userId, ...repoKeys, userId, userId, ...repoKeys).all<{ repo_key: string | null }>();
+    for (const row of rows.results ?? []) {
+      if (row.repo_key) expanded.add(row.repo_key.trim().toLowerCase());
     }
-  } catch {
-    // Best-effort: older test DBs or transient errors still match the caller's provided keys.
+  } catch (error) {
+    console.warn(
+      "[composio] failed to expand project repo aliases:",
+      error instanceof Error ? error.message : String(error),
+    );
   }
   return [...expanded].slice(0, 40);
 }

@@ -24,11 +24,8 @@ import type { AiSettingsStatus } from "../../../../shared/types";
 import { getAiStatusCached, peekAiStatusCached } from "../../../lib/aiDiscoveryCache";
 import type { PasswordItemSummary, PasswordsStatus } from "../../../../shared/types/passwords";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey } from "../../../../shared/accountSettingsScope";
-import { MCP_OFF_SETTING_KEY, MCP_SERVERS_SETTING_KEY, MCP_TRANSPORT_LABEL, normalizeMcpOffList, normalizeMcpRegistry } from "../../../../shared/mcpRegistry";
-import { matchMcpCatalogue } from "../../../../shared/mcpCatalogue";
-import { composioCuratedApp } from "../../../../shared/composioConnections";
-import { DEFAULT_WHERE_SCOPE, normalizeProjectsScope, normalizeWhereScope, whereAllowsMachine } from "../../../../shared/whereScope";
-import { MAC_APPS_META, type MacAppId } from "../../../../shared/types/macAppsIntegration";
+import { MCP_OFF_SETTING_KEY, MCP_SERVERS_SETTING_KEY, normalizeMcpOffList, normalizeMcpRegistry } from "../../../../shared/mcpRegistry";
+import { captureError } from "../../../../shared/sentry/capture";
 import { WEB_PASSWORDS_SENTENCE } from "../../../../shared/adeCloud/accountCalls";
 import { BRAND } from "../../../../shared/brand";
 import type { ProjectMachine } from "../../../state/projectMachines";
@@ -44,6 +41,11 @@ import { computerRow, noAnswerGap } from "../providers/computers/computerSignIns
 import { SIGN_IN_PROVIDERS } from "../providers/descriptors";
 import { providerSignedIn } from "../providers/providerConnected";
 import { ComposioAppIcon, MacAppIcon } from "../integrations/appIcons";
+import {
+  connectedAppsForMachine,
+  type ConnectedAppIconSpec,
+  type ConnectedAppItem,
+} from "./connectedAppsModel";
 import { useSettingsMachines } from "./settingsMachinesContext";
 import "../providers/computers/computerSignIns.css";
 
@@ -55,14 +57,11 @@ type PasswordsRead =
   | { state: "ok"; status: PasswordsStatus | null; items: PasswordItemSummary[] }
   | { state: "unknown"; why: string };
 
-type ConnectedAppItem = {
-  key: string;
-  title: string;
-  value: string | null;
-  side: string | null;
-  icon: ReactNode;
-  openAnchor: string;
-};
+function renderConnectedAppIcon(spec: ConnectedAppIconSpec): ReactNode {
+  if (spec.kind === "composio") return <ComposioAppIcon slug={spec.slug} name={spec.name} size={15} />;
+  if (spec.kind === "mac") return <MacAppIcon id={spec.id} size={15} />;
+  return <Plug size={14} />;
+}
 
 type ConnectedAppsRead =
   | { state: "loading" }
@@ -151,107 +150,54 @@ function useConnectedAppsOn(
     };
 
     const run = async () => {
-      // 1. Resolve this computer's account machineKey and keptSeparate flag.
+      const reportReadFailure = (action: string, error: unknown) => {
+        captureError(error, {
+          tags: { feature: "machine_connected_apps", action },
+          fingerprint: ["machine_connected_apps", action],
+          handled: true,
+        });
+        return null;
+      };
+
+      // 1. Resolve this computer's account machineKey (by local identity or account deviceId).
       const [localId, listedMachines] = await Promise.all([
         scope.isThisMachine
-          ? Promise.resolve(window.ade?.account?.getLocalMachineIdentity?.()).catch(() => null)
+          ? Promise.resolve(window.ade?.account?.getLocalMachineIdentity?.()).catch((error: unknown) =>
+              reportReadFailure("local_identity", error))
           : Promise.resolve(null),
         typeof window.ade?.account?.listMachines === "function"
-          ? window.ade.account.listMachines().catch(() => null)
+          ? window.ade.account.listMachines().catch((error: unknown) => reportReadFailure("list_machines", error))
           : Promise.resolve(null),
       ]);
 
-      let machineKey: string | null = scope.isThisMachine
-        ? (localId?.machineKey?.trim() || null)
-        : (scope.machineId || null);
-      let keptSeparate = false;
       const accountMachines = listedMachines?.state === "ok" ? listedMachines.machines : [];
+      const localMachineKey = scope.isThisMachine ? (localId?.machineKey?.trim() || null) : null;
       const matchedAccountMachine = accountMachines.find((m) =>
-        (machineKey && m.machineKey === machineKey)
-        || (deviceId && m.machineKey === deviceId),
+        (localMachineKey && m.machineKey === localMachineKey)
+        || (deviceId && m.deviceId === deviceId)
+        || (!scope.isThisMachine && m.machineKey === scope.machineId),
       );
-      if (matchedAccountMachine) {
-        machineKey = matchedAccountMachine.machineKey;
-        keptSeparate = Boolean((matchedAccountMachine as { keptSeparate?: boolean }).keptSeparate);
-      }
+      const machineKey: string | null = matchedAccountMachine?.machineKey ?? localMachineKey;
 
       // 2. Read Composio connections + MCP registry (both account-wide; zero call to remote machine).
       const settings = window.ade?.accountSettings;
       const offKey = accountDeviceSettingKey(deviceId, MCP_OFF_SETTING_KEY);
       const [composioRes, serversRow, offRow] = await Promise.all([
         typeof window.ade?.composioApps?.list === "function"
-          ? window.ade.composioApps.list(false).catch(() => null)
+          ? window.ade.composioApps.list(false).catch((error: unknown) => reportReadFailure("composio_list", error))
           : Promise.resolve(null),
         typeof settings?.get === "function"
-          ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: MCP_SERVERS_SETTING_KEY }).catch(() => null)
+          ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: MCP_SERVERS_SETTING_KEY }).catch((error: unknown) =>
+              reportReadFailure("mcp_servers", error))
           : Promise.resolve(null),
         typeof settings?.get === "function" && offKey
-          ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: offKey }).catch(() => null)
+          ? settings.get({ scope: ACCOUNT_SCOPE_ALL, key: offKey }).catch((error: unknown) =>
+              reportReadFailure("mcp_off", error))
           : Promise.resolve(null),
       ]);
 
-      const items: ConnectedAppItem[] = [];
-      let excludedCount = 0;
-
-      if (composioRes && !("error" in composioRes)) {
-        for (const conn of composioRes.connections) {
-          if (conn.status !== "active") continue;
-          const where = normalizeWhereScope(conn.where);
-          if (!whereAllowsMachine(where, machineKey, false, keptSeparate)) {
-            excludedCount += 1;
-            continue;
-          }
-          const proj = normalizeProjectsScope(conn.projects);
-          const projSide = proj.mode === "only"
-            ? (proj.projects.length === 1 ? "1 project" : `${proj.projects.length} projects`)
-            : proj.mode === "except" && proj.projects.length > 0
-              ? "Some projects"
-              : null;
-          const appName = composioCuratedApp(conn.toolkitSlug)?.name ?? conn.toolkitSlug;
-          const accountSub = conn.label && conn.label.toLowerCase() !== appName.toLowerCase()
-            ? [conn.label, conn.accountHint].filter(Boolean).join(" · ")
-            : (conn.accountHint ?? null);
-          items.push({
-            key: `composio:${conn.id}`,
-            title: appName,
-            value: accountSub,
-            side: projSide,
-            icon: <ComposioAppIcon slug={conn.toolkitSlug} name={appName} size={15} />,
-            openAnchor: `app-${conn.toolkitSlug}`,
-          });
-        }
-      }
-
-      if (serversRow?.ok) {
-        const servers = normalizeMcpRegistry(serversRow.value).filter((server) => server.enabled);
-        const off = offRow?.ok ? new Set(normalizeMcpOffList(offRow.value)) : new Set<string>();
-        for (const server of servers) {
-          const where = normalizeWhereScope(server.where ?? DEFAULT_WHERE_SCOPE);
-          if (off.has(server.name) || !whereAllowsMachine(where, machineKey, false, keptSeparate)) {
-            excludedCount += 1;
-            continue;
-          }
-          const entry = matchMcpCatalogue(server);
-          const proj = normalizeProjectsScope(server.projects);
-          const projSide = proj.mode === "only"
-            ? (proj.projects.length === 1 ? "1 project" : `${proj.projects.length} projects`)
-            : proj.mode === "except" && proj.projects.length > 0
-              ? "Some projects"
-              : null;
-          items.push({
-            key: `mcp:${server.name}`,
-            title: entry?.name || server.label || server.name,
-            value: entry
-              ? (server.label && server.label.toLowerCase() !== entry.name.toLowerCase() ? server.label : null)
-              : (MCP_TRANSPORT_LABEL[server.transport] ?? null),
-            side: projSide,
-            icon: <Plug size={14} />,
-            openAnchor: entry ? `vendor-${entry.id}` : "mcp",
-          });
-        }
-      }
-
       // 3. On a Mac, also read its connected Mac native apps via its pin.
+      let macStatuses: import("../../../../shared/types/macAppsIntegration").MacAppStatus[] = [];
       let macNote: string | null = null;
       if (isMac) {
         if (!scope.isThisMachine && !scope.online) {
@@ -260,24 +206,12 @@ function useConnectedAppsOn(
           macNote = `Update ${BRAND.NAME} on ${scope.machineName} to see Mac apps`;
         } else if (typeof window.ade?.macApps?.listStatuses === "function" && (scope.isThisMachine || macPin)) {
           try {
-            const statuses = await withMachineTimeout(
+            macStatuses = await withMachineTimeout(
               window.ade.macApps.listStatuses(macPin),
               scope.machineName,
             );
-            for (const s of statuses) {
-              if (!s.connected) continue;
-              const meta = MAC_APPS_META[s.id as MacAppId];
-              if (!meta) continue;
-              items.push({
-                key: `mac:${s.id}`,
-                title: meta.name,
-                value: s.access === "needs_full_disk_access" ? "Needs Full Disk Access" : "On this Mac",
-                side: null,
-                icon: <MacAppIcon id={s.id as MacAppId} size={15} />,
-                openAnchor: `mac-${s.id}`,
-              });
-            }
-          } catch {
+          } catch (error) {
+            reportReadFailure("mac_apps_list", error);
             macNote = `Couldn't check Mac apps on ${scope.machineName}`;
           }
         }
@@ -288,10 +222,23 @@ function useConnectedAppsOn(
         return;
       }
 
+      const { items, excludedCount } = connectedAppsForMachine({
+        machineKey,
+        composioConnections: composioRes && !("error" in composioRes) ? composioRes.connections : [],
+        mcpServers: serversRow?.ok ? normalizeMcpRegistry(serversRow.value) : [],
+        mcpMachineOffNames: offRow?.ok ? new Set(normalizeMcpOffList(offRow.value)) : new Set<string>(),
+        macStatuses,
+      });
+
       setRead({ state: "ok", items, excludedCount, macNote });
     };
 
-    void run().catch(() => {
+    void run().catch((error: unknown) => {
+      captureError(error, {
+        tags: { feature: "machine_connected_apps", action: "run" },
+        fingerprint: ["machine_connected_apps", "run"],
+        handled: true,
+      });
       setRead({ state: "unknown", why: "Didn't answer" });
     });
 
@@ -520,11 +467,11 @@ export function MachineOnThisComputer({
         ...connectedApps.items.slice(0, ROWS_SHOWN).map((item) => (
           <ItemRow
             key={item.key}
-            icon={item.icon}
+            icon={renderConnectedAppIcon(item.icon)}
             title={item.title}
             value={item.value}
             side={item.side}
-            openLabel={`Open ${item.title} in Connect apps`}
+            openLabel={`Open ${item.title} in Integrations`}
             onOpen={() => openTab("integrations", item.openAnchor)}
           />
         )),

@@ -28,9 +28,14 @@ export function daexAppsBridgeServer(
   const cli = cliCommand?.trim() || process.env.ADE_CLI_PATH?.trim() || "daex";
   const env: Record<string, string> = {};
   if (scope?.projectKeys && scope.projectKeys.length > 0) {
-    env.ADE_PROJECT_REPO_KEYS = scope.projectKeys.filter(Boolean).slice(0, 16).join(",");
+    const joined = scope.projectKeys.filter(Boolean).slice(0, 16).join(",");
+    env.DAEX_PROJECT_REPO_KEYS = joined;
+    // DAEX-WINDOW: keep ADE_ alias while older `daex`/`ade` binaries on PATH may still read ADE_*.
+    env.ADE_PROJECT_REPO_KEYS = joined;
   }
   if (scope?.isPersonalChat) {
+    env.DAEX_IS_PERSONAL_CHAT = "1";
+    // DAEX-WINDOW: keep ADE_ alias while older `daex`/`ade` binaries on PATH may still read ADE_*.
     env.ADE_IS_PERSONAL_CHAT = "1";
   }
   return {
@@ -75,10 +80,9 @@ export function resolveMcpRegistryForLaunch(args: {
   if (!support) return NONE;
   const context = readCachedMcpRegistry(args.adeHome, args.projectRoot);
   const { cached } = context;
-  const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
   const launchScope: McpLaunchScope = {
     machineKey: context.machineKey ?? null,
-    isCloud,
+    isCloud: context.isCloud === true,
     projectKeys: context.projectKeys ?? [],
     isPersonalChat: args.isPersonalChat === true,
   };

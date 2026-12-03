@@ -143,13 +143,6 @@ const PASSWORDS_PAGE_ACTIONS = [
 ] as const;
 
 /**
- * What a machine scope answers: a computer's own settings (Providers, the
- * Machines page's Restarts, Update track, Shell, load and Keep awake,
- * Behaviour's Terminal shell, Android devices, Passwords). The brain lends
- * the machine-owned runtime what these need (`withLentMachineServices`):
- * keep-awake, the Android settings and, with sync on, the account stores.
- */
-/**
  * The Mac native app settings actions reachable over a remote Mac's machine
  * route so Windows, Linux, web, and other Macs can view and manage a paired
  * Mac's 7 native apps without needing a shared repository copy.
@@ -160,6 +153,13 @@ export const MAC_APPS_MACHINE_ACTIONS = [
   "setSettings",
 ] as const;
 
+/**
+ * What a machine scope answers: a computer's own settings (Providers, the
+ * Machines page's Restarts, Update track, Shell, load and Keep awake,
+ * Behaviour's Terminal shell, Android devices, Passwords, Mac apps). The brain
+ * lends the machine-owned runtime what these need (`withLentMachineServices`):
+ * keep-awake, the Android settings and, with sync on, the account stores.
+ */
 const MACHINE_SCOPE_ACTIONS: Readonly<Record<string, MachineScopeRule>> = {
   ai: { all: true, except: [PROJECT_AI_CONFIG_ACTION.action] },
   provider_logins: { all: true, except: [] },

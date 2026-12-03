@@ -71,8 +71,6 @@ export type McpCatalogueEntry = {
   };
   /** ADE has this as an integration; asking for it opens the connect card. */
   native?: ConnectProviderId;
-  /** Default project scope when connecting with a project open. */
-  defaultScope?: DefaultAppProjectScope;
 };
 
 /**
@@ -148,10 +146,9 @@ export const PER_PROJECT_MCP_CATALOGUE_IDS: ReadonlySet<string> = new Set([
 ]);
 
 export function defaultProjectScopeForMcpCatalogue(
-  entry: Pick<McpCatalogueEntry, "id" | "defaultScope"> | null | undefined,
+  entry: Pick<McpCatalogueEntry, "id"> | null | undefined,
 ): DefaultAppProjectScope {
   if (!entry) return "all_projects";
-  if (entry.defaultScope) return entry.defaultScope;
   return PER_PROJECT_MCP_CATALOGUE_IDS.has(entry.id) ? "current_project" : "all_projects";
 }
 

@@ -156,9 +156,13 @@ function asStatus(raw: string): ComposioConnectionStatus {
 
 function mapConnectionRow(row: ConnectionDbRow): ComposioConnectionRecord {
   const projectsMode = asProjectsMode(row.projects_mode);
-  const personalChats = row.personal_chats === undefined || row.personal_chats === null
-    ? projectsMode !== "only"
-    : row.personal_chats !== 0;
+  const projects = normalizeProjectsScope({
+    mode: projectsMode,
+    projects: parseJsonArray<string>(row.projects_json),
+    ...(row.personal_chats !== undefined && row.personal_chats !== null
+      ? { personalChats: row.personal_chats !== 0 }
+      : {}),
+  });
   return {
     id: row.connection_id,
     toolkitSlug: row.toolkit_slug,
@@ -169,11 +173,7 @@ function mapConnectionRow(row: ConnectionDbRow): ComposioConnectionRecord {
       mode: asWhereMode(row.where_mode),
       machines: parseJsonArray<string>(row.where_machines_json),
     },
-    projects: {
-      mode: projectsMode,
-      projects: parseJsonArray<string>(row.projects_json),
-      personalChats,
-    },
+    projects,
     permissions: {
       read: asReadPolicy(row.read_policy),
       write: asActionPolicy(row.write_policy),
@@ -285,6 +285,14 @@ export async function upsertInitializingConnection(
     ) VALUES (?, ?, ?, ?, 'initializing', ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)
     ON CONFLICT(user_id, connection_id) DO UPDATE SET
       label = CASE WHEN excluded.label != '' THEN excluded.label ELSE composio_connections.label END,
+      where_mode = CASE WHEN ? = 1 THEN excluded.where_mode ELSE composio_connections.where_mode END,
+      where_machines_json = CASE WHEN ? = 1 THEN excluded.where_machines_json ELSE composio_connections.where_machines_json END,
+      projects_mode = CASE WHEN ? = 1 THEN excluded.projects_mode ELSE composio_connections.projects_mode END,
+      projects_json = CASE WHEN ? = 1 THEN excluded.projects_json ELSE composio_connections.projects_json END,
+      personal_chats = CASE WHEN ? = 1 THEN excluded.personal_chats ELSE composio_connections.personal_chats END,
+      read_policy = CASE WHEN ? = 1 THEN excluded.read_policy ELSE composio_connections.read_policy END,
+      write_policy = CASE WHEN ? = 1 THEN excluded.write_policy ELSE composio_connections.write_policy END,
+      delete_policy = CASE WHEN ? = 1 THEN excluded.delete_policy ELSE composio_connections.delete_policy END,
       updated_at = excluded.updated_at
   `).bind(
     input.userId,
@@ -301,6 +309,14 @@ export async function upsertInitializingConnection(
     permissions.delete,
     now,
     now,
+    input.where ? 1 : 0,
+    input.where ? 1 : 0,
+    input.projects ? 1 : 0,
+    input.projects ? 1 : 0,
+    input.projects ? 1 : 0,
+    input.permissions?.read ? 1 : 0,
+    input.permissions?.write ? 1 : 0,
+    input.permissions?.delete ? 1 : 0,
   ).run();
   return (await getConnection(db, input.userId, input.connectionId))!;
 }

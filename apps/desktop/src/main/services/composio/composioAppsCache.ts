@@ -14,12 +14,11 @@ import {
   DEFAULT_WHERE_SCOPE,
   normalizeProjectsScope,
   normalizeWhereScope,
-  projectsAllowsProject,
-  whereAllowsMachine,
   type ComposioConnectionRecord,
   type ComposioProjectsScope,
   type ComposioWhereScope,
 } from "../../../shared/composioConnections";
+import { scopeAllows, type ScopeContext } from "../../../shared/whereScope";
 
 export type ComposioCachedEntry = {
   id: string;
@@ -35,13 +34,7 @@ export type ComposioActiveCache = {
   updatedAt: number;
 };
 
-export type ComposioLaunchScope = {
-  machineKey?: string | null;
-  isCloud?: boolean;
-  keptSeparate?: boolean;
-  projectKeys?: readonly string[];
-  isPersonalChat?: boolean;
-};
+export type ComposioLaunchScope = ScopeContext;
 
 const CACHE_FILE = "composio-active.json";
 
@@ -108,8 +101,5 @@ export function hasActiveComposioApps(adeHome: string, scope?: ComposioLaunchSco
   const cache = readComposioActiveCache(adeHome);
   if (cache.activeCount <= 0) return false;
   if (!scope || !cache.entries) return true;
-  return cache.entries.some((entry) =>
-    whereAllowsMachine(entry.where, scope.machineKey ?? null, Boolean(scope.isCloud), Boolean(scope.keptSeparate))
-    && projectsAllowsProject(entry.projects, scope.projectKeys, Boolean(scope.isPersonalChat)),
-  );
+  return cache.entries.some((entry) => scopeAllows(entry.where, entry.projects, scope));
 }

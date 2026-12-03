@@ -2,18 +2,12 @@
  * Multi-account detail page for any direct vendor MCP server in DAEX's
  * catalogue (Sentry, Supabase, Stripe, Notion, PostHog, Cloudflare, Trello, …).
  *
- * Mirrors `ComposioAppPage`:
- * - First account (0 accounts): inline pre-connect setup with Computers +
- *   Projects pickers (pre-filled with smart per-project defaults for infra /
- *   observability / tracker tools) and inline secret inputs for key-based apps.
- * - Connected accounts: editable display label, sign-in / secret status,
- *   Computers & Projects pickers, and confirmed Disconnect.
- * - "Add another account": compact Dialog generating a unique registry name
- *   (`nextUniqueMcpServerName`) with isolated vault credentials and overlap hint.
+ * Shares `useNewAccountDraft`, `IntegrationScopeRows`, and `IntegrationAccountHeader`
+ * with `ComposioAppPage`.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowSquareOut, ArrowsClockwise, PencilSimple, Plus } from "@phosphor-icons/react";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowSquareOut, ArrowsClockwise, Plus } from "@phosphor-icons/react";
 import {
   defaultProjectScopeForMcpCatalogue,
   matchMcpCatalogue,
@@ -45,14 +39,14 @@ import { ModernRow, ModernRows, ModernSection } from "../primitives";
 import { SolidLogo } from "../providers/ProviderHero";
 import { mcpCatalogueBrand } from "../mcp/mcpCatalogueBrand";
 import { missingMcpSecrets, type McpRegistryApi, type McpSecretValue } from "../mcp/useMcpRegistry";
-import { WhereScopePicker } from "./WhereScopePicker";
-import { ProjectScopePicker } from "./ProjectScopePicker";
+import type { IntegrationScopesState } from "./useIntegrationScopes";
 import {
-  describeScopeOverlap,
-  projectsScopeHint,
-  whereScopeHint,
-  type IntegrationScopesState,
-} from "./useIntegrationScopes";
+  IntegrationAccountHeader,
+  IntegrationScopeRows,
+  notifyScopeUpdated,
+  useNewAccountDraft,
+  type IntegrationStatusTone,
+} from "./integrationAppShared";
 
 function VendorAccountCard({
   entry,
@@ -82,7 +76,7 @@ function VendorAccountCard({
   const missing = heldKeys ? missingMcpSecrets(server, heldKeys) : [];
   const missingCmd = server.transport === "stdio" && registry.check?.missingCommands.has(server.name);
 
-  const statusView = useMemo((): { tone: "ok" | "checking" | "warn"; text: string } => {
+  const statusView = useMemo((): { tone: IntegrationStatusTone; text: string } => {
     if (!server.enabled) return { tone: "warn", text: "Turned off" };
     if (signingIn) return { tone: "checking", text: "Waiting for sign-in…" };
     if (signIn?.state === "expired") return { tone: "warn", text: "Sign-in expired" };
@@ -104,12 +98,7 @@ function VendorAccountCard({
       if (err) {
         showToast({ tone: "error", title: `Couldn't update ${entry.name}`, message: err });
       } else if (notifyScope) {
-        showToast({
-          id: "integration-scope-updated",
-          tone: "info",
-          title: "Scope updated",
-          message: "Chats pick this up on their next message.",
-        });
+        notifyScopeUpdated();
       }
     } finally {
       setBusy(false);
@@ -155,80 +144,54 @@ function VendorAccountCard({
 
   return (
     <section className="ade-app-account">
-      <header className="ade-app-account-head">
-        <label className="ade-app-account-name">
-          <input
-            type="text"
-            value={label}
-            placeholder={entry.name}
-            aria-label="Account name"
-            disabled={busy || isWeb}
-            onChange={(e) => setLabel(e.target.value)}
-            onBlur={commitLabel}
-            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-          />
-          {!isWeb ? <PencilSimple size={12} aria-hidden /> : null}
-        </label>
-        <span className="ade-app-account-status">
-          <i className="ade-ig-dot" data-tone={statusView.tone} aria-hidden />
-          {statusView.text}
-          {server.name !== entry.id ? <span className="ade-app-account-hint">{server.name}</span> : null}
-        </span>
-        <div className="ade-app-account-actions">
-          {!isWeb && entry.auth === "oauth" && (signIn?.state === "needed" || signIn?.state === "expired") ? (
-            <Button
-              size="sm"
-              variant="outline"
-              casing="sentence"
-              disabled={busy || signingIn}
-              onClick={() => void handleSignIn()}
-            >
-              {signingIn ? "Signing in…" : signIn.state === "expired" ? "Sign in again" : "Sign in"}
-            </Button>
-          ) : null}
-          {!isWeb ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              casing="sentence"
-              disabled={busy}
-              onClick={() => void handleDisconnect()}
-            >
-              Disconnect
-            </Button>
-          ) : null}
-        </div>
-      </header>
+      <IntegrationAccountHeader
+        label={label}
+        placeholder={entry.name}
+        disabled={busy}
+        readOnly={isWeb}
+        onChangeLabel={setLabel}
+        onCommitLabel={commitLabel}
+        statusTone={statusView.tone}
+        statusText={statusView.text}
+        statusHint={server.name !== entry.id ? server.name : null}
+        actions={(
+          <>
+            {!isWeb && entry.auth === "oauth" && (signIn?.state === "needed" || signIn?.state === "expired") ? (
+              <Button
+                size="sm"
+                variant="outline"
+                casing="sentence"
+                disabled={busy || signingIn}
+                onClick={() => void handleSignIn()}
+              >
+                {signingIn ? "Signing in…" : signIn.state === "expired" ? "Sign in again" : "Sign in"}
+              </Button>
+            ) : null}
+            {!isWeb ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                casing="sentence"
+                disabled={busy}
+                onClick={() => void handleDisconnect()}
+              >
+                Disconnect
+              </Button>
+            ) : null}
+          </>
+        )}
+      />
 
       <ModernRows>
-        <ModernRow
-          title="Computers"
-          hint={isWeb ? "Set on your computer." : whereScopeHint(where)}
-          control={(
-            <WhereScopePicker
-              value={where}
-              machines={scopes.machines}
-              loading={scopes.machinesLoading}
-              error={scopes.machinesError}
-              onRetry={scopes.retryMachines}
-              disabled={busy || isWeb}
-              onChange={(nextWhere) => void savePatch({ where: nextWhere }, true)}
-            />
-          )}
-        />
-        <ModernRow
-          title="Projects"
-          hint={isWeb ? "Set on your computer." : projectsScopeHint(projects)}
-          control={(
-            <ProjectScopePicker
-              value={projects}
-              projects={scopes.projects}
-              loading={scopes.projectsLoading}
-              error={scopes.projectsError}
-              disabled={busy || isWeb}
-              onChange={(nextProjects) => void savePatch({ projects: nextProjects }, true)}
-            />
-          )}
+        <IntegrationScopeRows
+          where={where}
+          projects={projects}
+          scopes={scopes}
+          disabled={busy || isWeb}
+          hidePersonalChats
+          readOnlyHint={isWeb ? "Set on your computer." : null}
+          onChangeWhere={(nextWhere) => void savePatch({ where: nextWhere }, true)}
+          onChangeProjects={(nextProjects) => void savePatch({ projects: nextProjects }, true)}
         />
         <ModernRow
           title="Permissions"
@@ -261,87 +224,40 @@ export function VendorMcpAppPage({
   const field: McpSecretField = entry.transport === "stdio" ? "env" : "header";
   const secretSpecs = entry.secrets ?? [];
 
-  // Inline pre-connect state (when 0 accounts exist).
-  const [preWhere, setPreWhere] = useState<WhereScope>(() => scopes.defaultWhereForNewConnection());
-  const [preProjects, setPreProjects] = useState<ProjectsScope>(() => scopes.defaultProjectsForApp(defaultScopeKind));
+  const draftAccounts = useMemo(
+    () => accounts.map((server) => ({
+      displayName: server.label || server.name,
+      active: server.enabled,
+      where: normalizeWhereScope(server.where ?? DEFAULT_WHERE_SCOPE),
+      projects: normalizeProjectsScope(server.projects ?? DEFAULT_PROJECTS_SCOPE),
+    })),
+    [accounts],
+  );
+
+  const draft = useNewAccountDraft({
+    resetKey: entry.id,
+    appName: entry.name,
+    defaultScopeKind,
+    scopes,
+    accounts: draftAccounts,
+  });
+
   const [preSecrets, setPreSecrets] = useState<Record<string, string>>({});
-  const preEditedRef = useRef({ where: false, projects: false });
-
-  useEffect(() => {
-    preEditedRef.current = { where: false, projects: false };
-    setPreWhere(scopes.defaultWhereForNewConnection());
-    setPreProjects(scopes.defaultProjectsForApp(defaultScopeKind));
-    setPreSecrets({});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.id]);
-
-  useEffect(() => {
-    if (!preEditedRef.current.where) setPreWhere(scopes.defaultWhereForNewConnection());
-  }, [scopes]);
-
-  useEffect(() => {
-    if (!preEditedRef.current.projects) setPreProjects(scopes.defaultProjectsForApp(defaultScopeKind));
-  }, [defaultScopeKind, scopes]);
-
-  // "Add another account" dialog state.
-  const [addOpen, setAddOpen] = useState(false);
-  const [addLabel, setAddLabel] = useState("");
-  const [addWhere, setAddWhere] = useState<WhereScope>(() => scopes.defaultWhereForNewConnection());
-  const [addProjects, setAddProjects] = useState<ProjectsScope>(() => scopes.defaultProjectsForApp(defaultScopeKind));
   const [addSecrets, setAddSecrets] = useState<Record<string, string>>({});
-
   const [phase, setPhase] = useState<"idle" | "signing-in" | "saving">("idle");
   const [error, setError] = useState<string | null>(null);
   const busy = phase !== "idle";
 
+  useEffect(() => {
+    setPreSecrets({});
+    setError(null);
+  }, [entry.id]);
+
   const openAddDialog = () => {
     setError(null);
-    setAddLabel("");
-    setAddWhere(scopes.defaultWhereForNewConnection());
-    setAddProjects(scopes.defaultProjectsForApp(defaultScopeKind));
     setAddSecrets({});
-    setAddOpen(true);
+    draft.openAddDialog();
   };
-
-  const existingNames = useMemo(
-    () => new Set(accounts.map((a) => (a.label || a.name).trim().toLowerCase()).filter(Boolean)),
-    [accounts],
-  );
-  const suggestedPlaceholder = useMemo(() => {
-    for (const candidate of ["Personal", "Work", "Secondary"]) {
-      if (!existingNames.has(candidate.toLowerCase())) return candidate;
-    }
-    return `Account ${accounts.length + 1}`;
-  }, [accounts.length, existingNames]);
-  const duplicateNameError = useMemo(() => {
-    const trimmed = addLabel.trim();
-    if (!trimmed) return null;
-    if (existingNames.has(trimmed.toLowerCase())) {
-      return `An account named "${trimmed}" already exists.`;
-    }
-    return null;
-  }, [addLabel, existingNames]);
-
-  const overlapNote = useMemo(() => {
-    if (!addOpen || accounts.length === 0) return null;
-    for (const existing of accounts) {
-      if (!existing.enabled) continue;
-      const overlap = describeScopeOverlap(
-        {
-          where: normalizeWhereScope(existing.where ?? DEFAULT_WHERE_SCOPE),
-          projects: normalizeProjectsScope(existing.projects ?? DEFAULT_PROJECTS_SCOPE),
-        },
-        { where: addWhere, projects: addProjects },
-        scopes.machines,
-        scopes.projects,
-      );
-      if (overlap) {
-        const existingName = existing.label || existing.name;
-        return `Agents see both ${existingName} and this account on ${overlap}.`;
-      }
-    }
-    return null;
-  }, [accounts, addOpen, addProjects, addWhere, scopes.machines, scopes.projects]);
 
   const connectInstance = async (input: {
     label?: string;
@@ -350,9 +266,9 @@ export function VendorMcpAppPage({
     secretValues: Record<string, string>;
   }): Promise<boolean> => {
     setError(null);
-    const existingNames = registry.servers.map((s) => s.name);
-    const serverName = existingNames.includes(entry.id)
-      ? nextUniqueMcpServerName(entry.id, input.label, existingNames)
+    const registryNames = registry.servers.map((s) => s.name);
+    const serverName = registryNames.includes(entry.id)
+      ? nextUniqueMcpServerName(entry.id, input.label, registryNames)
       : entry.id;
     const server = mcpCatalogueServer(entry, {
       name: serverName,
@@ -361,55 +277,47 @@ export function VendorMcpAppPage({
       projects: input.projects,
     });
 
-    if (entry.auth === "oauth") {
-      setPhase("signing-in");
-      const signRes = await registry.signIn(server);
-      if (!signRes.ok) {
-        setPhase("idle");
-        if (!signRes.cancelled) setError(signRes.message);
+    try {
+      if (entry.auth === "oauth") {
+        setPhase("signing-in");
+        const signRes = await registry.signIn(server);
+        if (!signRes.ok) {
+          if (!signRes.cancelled) setError(signRes.message);
+          return false;
+        }
+      }
+
+      setPhase("saving");
+      const secrets: McpSecretValue[] = [];
+      for (const spec of secretSpecs) {
+        const raw = (input.secretValues[spec.name] ?? "").trim();
+        if (!raw) continue;
+        secrets.push({
+          field,
+          name: spec.name,
+          value: mcpCatalogueSecretValue(entry, spec.name, raw),
+        });
+      }
+      const saveErr = await registry.saveServer(server, secrets, "create");
+      if (saveErr) {
+        if (entry.auth === "oauth") void registry.signOut(server.name);
+        setError(saveErr);
         return false;
       }
+      showToast({ tone: "success", title: `${entry.name} connected` });
+      return true;
+    } finally {
+      setPhase("idle");
     }
-
-    setPhase("saving");
-    const secrets: McpSecretValue[] = [];
-    for (const spec of secretSpecs) {
-      const raw = (input.secretValues[spec.name] ?? "").trim();
-      if (!raw) continue;
-      secrets.push({
-        field,
-        name: spec.name,
-        value: mcpCatalogueSecretValue(entry, spec.name, raw),
-      });
-    }
-    const saveErr = await registry.saveServer(server, secrets, "create");
-    setPhase("idle");
-    if (saveErr) {
-      // Avoid leaving an orphaned OAuth token in the vault if creating the server failed.
-      if (entry.auth === "oauth") void registry.signOut(server.name);
-      setError(saveErr);
-      return false;
-    }
-    showToast({ tone: "success", title: `${entry.name} connected` });
-    return true;
   };
 
   const preMissingRequired = secretSpecs.some((spec) => !(preSecrets[spec.name] ?? "").trim());
   const addMissingRequired = secretSpecs.some((spec) => !(addSecrets[spec.name] ?? "").trim());
-
-  const firstConnectLabel = useMemo(() => {
-    if (phase === "signing-in") return "Waiting for sign-in…";
-    if (phase === "saving") return "Connecting…";
-    if (preProjects.mode === "only" && preProjects.projects.length === 1) {
-      const target = scopes.projects.find((p) =>
-        p.key.toLowerCase() === preProjects.projects[0]!.toLowerCase()
-        || (p.aliases ?? []).some((a) => a.toLowerCase() === preProjects.projects[0]!.toLowerCase()),
-      );
-      if (target) return `Connect ${entry.name} for ${target.name}`;
-    }
-    return `Connect ${entry.name}`;
-  }, [entry.name, phase, preProjects, scopes.projects]);
-
+  const firstConnectLabel = phase === "signing-in"
+    ? "Waiting for sign-in…"
+    : phase === "saving"
+      ? "Connecting…"
+      : draft.firstConnectCta;
   const canConnect = !isWeb && registry.phase === "ready";
 
   return (
@@ -445,8 +353,8 @@ export function VendorMcpAppPage({
                 openAddDialog();
               } else {
                 void connectInstance({
-                  where: preWhere,
-                  projects: preProjects,
+                  where: draft.preWhere,
+                  projects: draft.preProjects,
                   secretValues: preSecrets,
                 });
               }
@@ -473,11 +381,7 @@ export function VendorMcpAppPage({
       {error ? (
         <Banner
           layout="inline"
-          model={{
-            id: `vendor-error-${entry.id}`,
-            tone: "error",
-            title: error,
-          }}
+          model={{ id: `vendor-error-${entry.id}`, tone: "error", title: error }}
         />
       ) : null}
 
@@ -496,40 +400,17 @@ export function VendorMcpAppPage({
         <>
           <ModernSection group={`vendor-where-${entry.id}`} title="Where it works">
             <ModernRows>
-              <ModernRow
-                title="Computers"
-                hint={isWeb ? "Set on your computer." : whereScopeHint(preWhere)}
-                control={(
-                  <WhereScopePicker
-                    value={preWhere}
-                    machines={scopes.machines}
-                    loading={scopes.machinesLoading}
-                    error={scopes.machinesError}
-                    onRetry={scopes.retryMachines}
-                    disabled={busy || isWeb}
-                    onChange={(next) => {
-                      preEditedRef.current.where = true;
-                      setPreWhere(next);
-                    }}
-                  />
-                )}
-              />
-              <ModernRow
-                title="Projects"
-                hint={isWeb ? "Set on your computer." : projectsScopeHint(preProjects, defaultScopeKind, entry.name)}
-                control={(
-                  <ProjectScopePicker
-                    value={preProjects}
-                    projects={scopes.projects}
-                    loading={scopes.projectsLoading}
-                    error={scopes.projectsError}
-                    disabled={busy || isWeb}
-                    onChange={(next) => {
-                      preEditedRef.current.projects = true;
-                      setPreProjects(next);
-                    }}
-                  />
-                )}
+              <IntegrationScopeRows
+                where={draft.preWhere}
+                projects={draft.preProjects}
+                scopes={scopes}
+                disabled={busy || isWeb}
+                hidePersonalChats
+                defaultScopeKind={defaultScopeKind}
+                appName={entry.name}
+                readOnlyHint={isWeb ? "Set on your computer." : null}
+                onChangeWhere={draft.setPreWhere}
+                onChangeProjects={draft.setPreProjects}
               />
               <ModernRow
                 title="Permissions"
@@ -608,31 +489,31 @@ export function VendorMcpAppPage({
       </div>
 
       <Dialog
-        open={addOpen}
+        open={draft.addOpen}
         onOpenChange={(next) => {
-          if (!busy) setAddOpen(next);
+          if (!busy) draft.setAddOpen(next);
         }}
         title={`Add another ${entry.name} account`}
         description="Each account keeps its own sign-in and scope."
         size="sm"
         footer={(
           <>
-            <Button size="md" variant="ghost" casing="sentence" disabled={busy} onClick={() => setAddOpen(false)}>
+            <Button size="md" variant="ghost" casing="sentence" disabled={busy} onClick={() => draft.setAddOpen(false)}>
               Cancel
             </Button>
             <Button
               size="md"
               variant="primary"
               casing="sentence"
-              disabled={busy || !canConnect || addMissingRequired || Boolean(duplicateNameError)}
+              disabled={busy || !canConnect || addMissingRequired || Boolean(draft.duplicateNameError)}
               onClick={async () => {
                 const ok = await connectInstance({
-                  label: addLabel.trim() || undefined,
-                  where: addWhere,
-                  projects: addProjects,
+                  label: draft.addLabel.trim() || undefined,
+                  where: draft.addWhere,
+                  projects: draft.addProjects,
                   secretValues: addSecrets,
                 });
-                if (ok) setAddOpen(false);
+                if (ok) draft.setAddOpen(false);
               }}
             >
               {phase === "signing-in" ? "Waiting for sign-in…" : phase === "saving" ? "Connecting…" : `Connect ${entry.name}`}
@@ -644,51 +525,32 @@ export function VendorMcpAppPage({
           <ModernRows>
             <ModernRow
               title="Account name"
-              hint={duplicateNameError ?? "Helps tell accounts apart (for example Work or Personal)."}
+              hint={draft.duplicateNameError ?? "Helps tell accounts apart (for example Work or Personal)."}
               control={(
                 <input
                   type="text"
                   className="kit-input"
                   data-size="sm"
-                  value={addLabel}
-                  placeholder={suggestedPlaceholder}
+                  value={draft.addLabel}
+                  placeholder={draft.suggestedPlaceholder}
                   aria-label="Account name"
-                  aria-invalid={Boolean(duplicateNameError) || undefined}
+                  aria-invalid={Boolean(draft.duplicateNameError) || undefined}
                   disabled={busy}
-                  onChange={(e) => setAddLabel(e.target.value)}
+                  onChange={(e) => draft.setAddLabel(e.target.value)}
                 />
               )}
             />
-            <ModernRow
-              title="Computers"
-              hint={whereScopeHint(addWhere)}
-              control={(
-                <WhereScopePicker
-                  value={addWhere}
-                  machines={scopes.machines}
-                  loading={scopes.machinesLoading}
-                  error={scopes.machinesError}
-                  onRetry={scopes.retryMachines}
-                  inDialog
-                  disabled={busy}
-                  onChange={setAddWhere}
-                />
-              )}
-            />
-            <ModernRow
-              title="Projects"
-              hint={projectsScopeHint(addProjects, defaultScopeKind, entry.name)}
-              control={(
-                <ProjectScopePicker
-                  value={addProjects}
-                  projects={scopes.projects}
-                  loading={scopes.projectsLoading}
-                  error={scopes.projectsError}
-                  inDialog
-                  disabled={busy}
-                  onChange={setAddProjects}
-                />
-              )}
+            <IntegrationScopeRows
+              where={draft.addWhere}
+              projects={draft.addProjects}
+              scopes={scopes}
+              inDialog
+              hidePersonalChats
+              defaultScopeKind={defaultScopeKind}
+              appName={entry.name}
+              disabled={busy}
+              onChangeWhere={draft.setAddWhere}
+              onChangeProjects={draft.setAddProjects}
             />
             {secretSpecs.map((spec) => (
               <ModernRow
@@ -710,8 +572,8 @@ export function VendorMcpAppPage({
               />
             ))}
           </ModernRows>
-          {overlapNote ? (
-            <p className="ade-app-overlap-note">{overlapNote}</p>
+          {draft.overlapNote ? (
+            <p className="ade-app-overlap-note">{draft.overlapNote}</p>
           ) : null}
           {error ? (
             <Banner layout="inline" model={{ id: `vendor-add-err-${entry.id}`, tone: "error", title: error }} />

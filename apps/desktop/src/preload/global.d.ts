@@ -5744,25 +5744,14 @@ declare global {
       composioApps?: {
         catalog: (query?: string) => Promise<{ configured: boolean; items: import("../shared/composioConnections").ComposioCatalogEntry[] }>;
         list: (sync?: boolean) => Promise<{ configured: boolean; connections: import("../shared/composioConnections").ComposioConnectionRecord[] }>;
-        connect: (args: {
-          toolkitSlug: string;
-          appName?: string;
-          label?: string;
-          where?: import("../shared/composioConnections").ComposioWhereScope;
-          projects?: import("../shared/composioConnections").ComposioProjectsScope;
-          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
+        connect: (args: import("../shared/composioConnections").ComposioConnectInput & {
           openBrowser?: boolean;
         }) => Promise<{
           connection: import("../shared/composioConnections").ComposioConnectionRecord;
           redirectUrl: string;
         }>;
-        update: (args: {
+        update: (args: import("../shared/composioConnections").ComposioConnectionPatch & {
           connectionId: string;
-          label?: string;
-          where?: import("../shared/composioConnections").ComposioWhereScope;
-          projects?: import("../shared/composioConnections").ComposioProjectsScope;
-          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
-          allowedActions?: string[];
         }) => Promise<{ connection: import("../shared/composioConnections").ComposioConnectionRecord }>;
         disconnect: (connectionId: string) => Promise<{ ok: true; connectionId: string }>;
         getChatPolicy: (chatSessionId: string) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;

@@ -431,8 +431,10 @@ function ServerRow({
   onSignOut: () => void;
 }) {
   const state = mcpRegistryState(server, registry.off, {
-    machineKey: registry.context.machineKey ?? null,
-    projectKeys: registry.context.projectKeys ?? [],
+    ...(registry.context.machineKey || registry.context.isCloud
+      ? { machineKey: registry.context.machineKey ?? null, isCloud: registry.context.isCloud === true }
+      : {}),
+    ...(registry.context.projectKeys?.length ? { projectKeys: registry.context.projectKeys } : {}),
   });
   const signIn = registry.check?.signIns.get(server.name) ?? null;
   const missingSecrets = registry.check ? missingMcpSecrets(server, registry.check.heldSecretKeys) : [];

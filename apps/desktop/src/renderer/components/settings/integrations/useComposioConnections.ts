@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ComposioCatalogEntry,
+  ComposioConnectInput,
+  ComposioConnectionPatch,
   ComposioConnectionRecord,
-  ComposioProjectsScope,
-  ComposioTierPolicy,
-  ComposioWhereScope,
 } from "../../../../shared/composioConnections";
 import { captureError } from "../../../../shared/sentry/capture";
 import { subscribeAccountStatus } from "../../../lib/account";
 import { ipcErrorMessage } from "../../../lib/format";
-import { showToast } from "../../app/toast/toastStore";
+import { notifyScopeUpdated } from "./integrationAppShared";
 
 export type ComposioConnectionsState = {
   phase: "loading" | "ready" | "error";
@@ -18,24 +17,8 @@ export type ComposioConnectionsState = {
   remoteCatalog: ComposioCatalogEntry[];
   error: string | null;
   reload: (sync?: boolean) => Promise<void>;
-  connect: (args: {
-    toolkitSlug: string;
-    appName?: string;
-    label?: string;
-    where?: ComposioWhereScope;
-    projects?: ComposioProjectsScope;
-    permissions?: Partial<ComposioTierPolicy>;
-  }) => Promise<{ connection: ComposioConnectionRecord; redirectUrl: string } | null>;
-  update: (
-    connectionId: string,
-    patch: {
-      label?: string;
-      where?: ComposioWhereScope;
-      projects?: ComposioProjectsScope;
-      permissions?: Partial<ComposioTierPolicy>;
-      allowedActions?: string[];
-    },
-  ) => Promise<ComposioConnectionRecord | null>;
+  connect: (args: ComposioConnectInput) => Promise<{ connection: ComposioConnectionRecord; redirectUrl: string } | null>;
+  update: (connectionId: string, patch: ComposioConnectionPatch) => Promise<ComposioConnectionRecord | null>;
   disconnect: (connectionId: string) => Promise<boolean>;
 };
 
@@ -105,14 +88,7 @@ export function useComposioConnections(): ComposioConnectionsState {
     };
   }, [api, reload]);
 
-  const connect = useCallback(async (args: {
-    toolkitSlug: string;
-    appName?: string;
-    label?: string;
-    where?: ComposioWhereScope;
-    projects?: ComposioProjectsScope;
-    permissions?: Partial<ComposioTierPolicy>;
-  }) => {
+  const connect = useCallback(async (args: ComposioConnectInput) => {
     if (!api) return null;
     try {
       const started = await api.connect({ ...args, openBrowser: true });
@@ -125,28 +101,14 @@ export function useComposioConnections(): ComposioConnectionsState {
     }
   }, [api]);
 
-  const update = useCallback(async (
-    connectionId: string,
-    patch: {
-      label?: string;
-      where?: ComposioWhereScope;
-      projects?: ComposioProjectsScope;
-      permissions?: Partial<ComposioTierPolicy>;
-      allowedActions?: string[];
-    },
-  ) => {
+  const update = useCallback(async (connectionId: string, patch: ComposioConnectionPatch) => {
     if (!api) return null;
     try {
       const res = await api.update({ connectionId, ...patch });
       setConnections((prev) => prev.map((c) => (c.id === connectionId ? res.connection : c)));
       setError(null);
       if (patch.where !== undefined || patch.projects !== undefined) {
-        showToast({
-          id: "integration-scope-updated",
-          tone: "info",
-          title: "Scope updated",
-          message: "Chats pick this up on their next message.",
-        });
+        notifyScopeUpdated();
       }
       return res.connection;
     } catch (failure) {

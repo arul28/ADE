@@ -272,10 +272,9 @@ export function listMcpRegistry(deps: McpServerRequestDeps): McpRegistryListing 
   const { servers, off, context, live } = readRegistry(deps);
   const scan = deps.scanConfigs(deps.projectRoot);
   const known = new Set(servers.map((server) => server.name));
-  const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
   const scope = {
     machineKey: context.machineKey ?? null,
-    isCloud,
+    isCloud: context.isCloud === true,
     projectKeys: context.projectKeys ?? [],
   };
   return {

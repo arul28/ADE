@@ -11,8 +11,10 @@ import { useState } from "react";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import {
   MAC_APPS_META,
+  macAppNeedsAttention,
   type MacAppId,
   type MacAppSettings,
+  type MacAppStatus,
 } from "../../../../shared/types/macAppsIntegration";
 import { BRAND } from "../../../../shared/brand";
 import { isWebClientMode } from "../../../lib/webClientMode";
@@ -21,9 +23,29 @@ import { confirmDialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
 import { ModernRow, ModernRows } from "../primitives";
 import { MachineAvatar, machineFormFactor } from "../../remoteTargets/MachineIdentity";
-import { ActionTierControl, ReadTierControl } from "./ComposioAppPage";
+import { ActionTierControl, ReadTierControl } from "./TierControls";
+import type { IntegrationStatusTone } from "./integrationAppShared";
 import { MacAppIcon } from "./appIcons";
 import type { AllMacAppsState, MacHostEntry } from "./useAllMacApps";
+
+function describeMacHostStatus(
+  host: MacHostEntry,
+  status: MacAppStatus | undefined,
+): { tone: IntegrationStatusTone; text: string } {
+  if (host.phase === "loading") return { tone: "checking", text: "Checking…" };
+  if (host.phase === "offline") return { tone: "neutral", text: "Offline" };
+  if (host.phase === "needs_update") return { tone: "warn", text: "Update needed" };
+  if (host.phase === "unsupported") return { tone: "neutral", text: `Manage in ${BRAND.NAME} desktop` };
+  if (host.phase === "error") return { tone: "warn", text: "Couldn't check" };
+  if (!status?.connected) return { tone: "neutral", text: "Not connected" };
+  if (macAppNeedsAttention(status)) {
+    return {
+      tone: "warn",
+      text: status.access === "needs_full_disk_access" ? "Needs Full Disk Access" : "Needs attention",
+    };
+  }
+  return { tone: "ok", text: "Connected" };
+}
 
 function MacHostCard({
   id,
@@ -63,29 +85,7 @@ function MacHostCard({
     }
   };
 
-  const statusTone = host.phase === "needs_update" || host.phase === "error"
-    ? "warn"
-    : host.phase === "offline" || host.phase === "unsupported"
-      ? "neutral"
-      : host.phase === "loading"
-        ? "checking"
-        : status?.connected
-          ? (status.access === "needs_full_disk_access" || status.access === "no_database" ? "warn" : "ok")
-          : "neutral";
-
-  const statusText = host.phase === "loading"
-    ? "Checking…"
-    : host.phase === "offline"
-      ? "Offline"
-      : host.phase === "needs_update"
-        ? "Update needed"
-        : host.phase === "unsupported"
-          ? `Manage on ${host.name}`
-          : host.phase === "error"
-            ? "Couldn't check"
-            : status?.connected
-              ? (status.access === "needs_full_disk_access" ? "Needs Full Disk Access" : "Connected")
-              : "Not connected";
+  const { tone: statusTone, text: statusText } = describeMacHostStatus(host, status);
 
   return (
     <section className="ade-app-account ade-mac-host-card">

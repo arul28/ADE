@@ -16,6 +16,8 @@ export type McpRegistryContext = {
   deviceOffKey: string | null;
   /** This computer's account directory machine key, or null before it has one. */
   machineKey?: string | null;
+  /** True when this process runs inside a DAEX Cloud computer (`isAdeCloudComputer()`). */
+  isCloud?: boolean;
   /** The `repo:<remote>` scope of this project's off list, or null when it has no usable remote. */
   repoScope: string | null;
   /** Every canonical repository key (current origin + rename aliases) for this project. */

@@ -283,19 +283,21 @@ export function useMcpRegistry(): McpRegistryApi {
       const stored = await registry.setSecret({ server: server.name, field: secret.field, name: secret.name, value: secret.value });
       if (!stored.ok) return stored.message;
     }
+    const prevRef: { current: McpRegistryServer | null } = { current: null };
     const written = await writeServers((current) => {
       const index = current.findIndex((entry) => entry.name === server.name);
       if (mode === "create") return addMcpRegistryServer(current, server);
       if (index < 0) return `${server.name} was removed on another computer.`;
+      prevRef.current = current[index] ?? null;
       return current.map((entry, at) => (at === index ? server : entry));
     });
     if (written) return written;
     if (mode === "create") markFoundHere("mcp-once");
-    if (mode === "edit" && server.where) {
+    if (mode === "edit" && server.where && JSON.stringify(prevRef.current?.where ?? null) !== JSON.stringify(server.where)) {
       const target = offTarget("machine");
       if (target) await writeOff(target, server.name, false);
     }
-    if (mode === "edit" && server.projects) {
+    if (mode === "edit" && server.projects && JSON.stringify(prevRef.current?.projects ?? null) !== JSON.stringify(server.projects)) {
       const target = offTarget("project");
       if (target) await writeOff(target, server.name, false);
     }

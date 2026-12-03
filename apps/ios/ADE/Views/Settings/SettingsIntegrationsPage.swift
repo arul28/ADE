@@ -1230,16 +1230,24 @@ private struct SettingsComposioAccountCard: View {
 
   private var projectsSummary: String {
     guard let scope = account.projects else { return "All projects" }
-    if scope.mode == "all" { return "All projects" }
+    let personal = scope.personalChats ?? (scope.mode != "only")
     let count = scope.projects.count
-    if scope.mode == "except" {
-      if count == 0 { return "All projects" }
-      return count == 1 ? "All but 1 project" : "All but \(count) projects"
+    let base: String
+    if scope.mode == "all" {
+      base = "All projects"
+    } else if scope.mode == "except" {
+      if count == 0 { base = "All projects" }
+      else { base = count == 1 ? "All but 1 project" : "All but \(count) projects" }
+    } else {
+      if count == 0 {
+        return personal ? "Personal chats only" : "No projects"
+      }
+      base = count == 1 ? "Only 1 project" : "Only \(count) projects"
     }
-    if count == 0 {
-      return (scope.personalChats ?? false) ? "Personal chats only" : "No projects"
+    if scope.mode == "only" {
+      return personal ? "\(base) + personal chats" : base
     }
-    return count == 1 ? "Only 1 project" : "Only \(count) projects"
+    return personal ? base : "\(base), no personal chats"
   }
 
   private func save(whereScope: ComposioWhereScopeDTO) {

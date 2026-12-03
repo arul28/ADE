@@ -193,6 +193,12 @@ export type McpRegistryAuthLookup = {
   off?: boolean;
 };
 
+export type McpRegistryAuthLookupContext = {
+  serverName?: string | null;
+  projectRoot?: string | null;
+  isPersonalChat?: boolean;
+};
+
 export function createMcpRegistryAuthTokenResolver(args: {
   adeHome: string;
   readSecret: (key: string) => string | null | Promise<string | null>;
@@ -205,22 +211,36 @@ export function createMcpRegistryAuthTokenResolver(args: {
   getVault?: () => RotatingCredentialVault | null | undefined;
   logger?: { warn: (event: string, meta?: Record<string, unknown>) => void } | null;
   fetch?: McpFetch;
-}): (serverUrl: string) => Promise<McpRegistryAuthLookup> {
+}): (serverUrl: string, lookupContext?: McpRegistryAuthLookupContext) => Promise<McpRegistryAuthLookup> {
   const fetchImpl = args.fetch ?? fetch;
   const resolveVault = (): RotatingCredentialVault | null => safeVault(args.getVault, (error) => {
     args.logger?.warn("mcp_registry.account_vault_unavailable", { error: describeVaultFailure(error) });
   });
-  return async (serverUrl) => {
+  return async (serverUrl, lookupContext) => {
     const url = serverUrl.trim();
     if (!url) return { registryConfigured: false };
     try {
-      const context = readCachedMcpRegistry(args.adeHome, null);
+      const projectRoot = lookupContext?.projectRoot?.trim() || null;
+      const context = readCachedMcpRegistry(args.adeHome, projectRoot);
       const { cached } = context;
       if (!cached) return { registryConfigured: false };
-      const matches = cached.servers.filter((candidate) => sameMcpServerUrl(candidate.url, url));
-      if (!matches.length) return { registryConfigured: false };
-      const isCloud = process.env.ADE_CLOUD_MACHINE === "1" || process.env.DAEX_CLOUD_MACHINE === "1";
-      const scope = { machineKey: context.machineKey ?? null, isCloud };
+      const allMatches = cached.servers.filter((candidate) => sameMcpServerUrl(candidate.url, url));
+      if (!allMatches.length) return { registryConfigured: false };
+      // Prefer an exact serverName match when the provider named the server
+      // (avoids handing account A's token to account B on the same vendor URL).
+      const requestedName = lookupContext?.serverName?.trim() || null;
+      const exactMatch = requestedName ? allMatches.find((candidate) => candidate.name === requestedName) : null;
+      const matches = exactMatch ? [exactMatch] : allMatches;
+      const scope = {
+        machineKey: context.machineKey ?? null,
+        isCloud: context.isCloud === true,
+        ...(projectRoot || lookupContext?.isPersonalChat
+          ? {
+              projectKeys: context.projectKeys ?? [],
+              isPersonalChat: lookupContext?.isPersonalChat === true,
+            }
+          : {}),
+      };
       const activeMatches = matches.filter(
         (candidate) => mcpRegistryState(candidate, { machine: cached.off.machine, project: cached.off.project }, scope) === "on",
       );

@@ -4,7 +4,6 @@
  * read, so the two can never disagree about which servers are on here.
  */
 
-import fs from "node:fs";
 import path from "node:path";
 
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey, accountRepoScopeKey } from "../../../shared/accountSettingsScope";
@@ -14,12 +13,14 @@ import {
   normalizeMcpOffList,
   normalizeMcpRegistry,
 } from "../../../shared/mcpRegistry";
+import { normalizeLocalProjectKey } from "../../../shared/whereScope";
 import type { McpRegistryContext } from "../../../shared/types/mcpRegistry";
+import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import { accountSettingsCacheValue, readAccountSettingsCache } from "../account/accountSettingsCacheFile";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { readMachineIdFile } from "../../../../../ade-cli/src/services/sync/machineIdFile";
-import { SYNC_CLOUD_RELAY_FILE_NAME } from "../../../../../ade-cli/src/services/sync/syncCloudRelayStore";
+import { readRelayMachineKey } from "../../../../../ade-cli/src/services/sync/syncCloudRelayStore";
 
 /**
  * This computer's sync device id, or null when it has none yet.
@@ -32,22 +33,11 @@ export function readLocalDeviceId(adeHome: string): string | null {
 }
 
 /**
- * This computer's account directory machine key, read-only from its relay
- * identity file (never mints a new identity).
+ * This computer's account directory machine key, read-only from its memoized
+ * relay identity file (with `.bak` fallback, never mints a new identity).
  */
 export function readLocalMachineKey(adeHome: string): string | null {
-  try {
-    const raw = fs.readFileSync(path.join(adeHome, "secrets", SYNC_CLOUD_RELAY_FILE_NAME), "utf8");
-    const parsed = JSON.parse(raw) as { machineKey?: unknown; machine_key?: unknown };
-    const key = typeof parsed.machineKey === "string"
-      ? parsed.machineKey.trim()
-      : typeof parsed.machine_key === "string"
-        ? parsed.machine_key.trim()
-        : "";
-    return key || null;
-  } catch {
-    return null;
-  }
+  return readRelayMachineKey(path.join(adeHome, "secrets"));
 }
 
 /**
@@ -58,6 +48,7 @@ export function readLocalMachineKey(adeHome: string): string | null {
 export function readCachedMcpRegistry(adeHome: string, projectRoot: string | null): McpRegistryContext {
   const deviceOffKey = accountDeviceSettingKey(readLocalDeviceId(adeHome), MCP_OFF_SETTING_KEY);
   const machineKey = readLocalMachineKey(adeHome);
+  const isCloud = isAdeCloudComputer();
   const own = projectRoot ? accountRepoScopeKey(readGitOriginUrl(projectRoot)) : null;
   const cache = readAccountSettingsCache(adeHome);
   const rows = cache?.rows ?? null;
@@ -65,11 +56,18 @@ export function readCachedMcpRegistry(adeHome: string, projectRoot: string | nul
   // from every address this computer proved, the first holding one winning,
   // so a rename keeps the servers switched off here.
   const keys = own ? repositoryKeysOnThisComputer(own, cache?.accountUserId ?? null) : null;
+  const localKey = !own && projectRoot ? normalizeLocalProjectKey(projectRoot) : null;
+  // Only proved repository addresses (`keys.read`) may grant access under a
+  // project scope. Unproved aliases (`keys.unproven`) can belong to a former
+  // owner of a renamed URL and are only used below for off-lists (which narrow
+  // access, never grant it).
   const projectKeys = keys
-    ? [...new Set([...keys.read, ...keys.unproven].map((k) => k.trim().toLowerCase()).filter(Boolean))]
+    ? [...new Set(keys.read.map((k) => k.trim().toLowerCase()).filter(Boolean))]
     : own
       ? [own.trim().toLowerCase()]
-      : [];
+      : localKey
+        ? [localKey]
+        : [];
   const projectOff = (): unknown => {
     // An off-list only switches servers off, so the project's addresses this
     // computer has not proved count too, after the proved ones.
@@ -82,6 +80,7 @@ export function readCachedMcpRegistry(adeHome: string, projectRoot: string | nul
   return {
     deviceOffKey,
     machineKey,
+    isCloud,
     repoScope: keys?.write ?? own ?? null,
     projectKeys,
     cached: rows ? {

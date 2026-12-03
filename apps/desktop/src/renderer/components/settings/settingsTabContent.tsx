@@ -237,19 +237,36 @@ function AgentsTabContent() {
   );
 }
 
+const MAC_PAGE_PREFIX = "mac-";
+const COMPOSIO_PAGE_PREFIX = "app-";
+const VENDOR_PAGE_PREFIX = "vendor-";
+
 function isMacAppPageId(value: string | null | undefined): value is `mac-${MacAppId}` {
-  if (!value || !value.startsWith("mac-")) return false;
-  return (MAC_APP_IDS as readonly string[]).includes(value.slice(4));
+  if (!value || !value.startsWith(MAC_PAGE_PREFIX)) return false;
+  return (MAC_APP_IDS as readonly string[]).includes(value.slice(MAC_PAGE_PREFIX.length));
 }
 
 function isComposioAppPageId(value: string | null | undefined): value is `app-${string}` {
-  return Boolean(value && value.startsWith("app-") && value.length > 4);
+  return Boolean(value && value.startsWith(COMPOSIO_PAGE_PREFIX) && value.length > COMPOSIO_PAGE_PREFIX.length);
 }
 
 function isVendorMcpPageId(value: string | null | undefined): value is `vendor-${string}` {
-  if (!value || !value.startsWith("vendor-") || value.length <= 7) return false;
-  const entry = mcpCatalogueEntry(value.slice(7));
+  if (!value || !value.startsWith(VENDOR_PAGE_PREFIX) || value.length <= VENDOR_PAGE_PREFIX.length) return false;
+  const entry = mcpCatalogueEntry(value.slice(VENDOR_PAGE_PREFIX.length));
   return Boolean(entry && !entry.native);
+}
+
+function IntegrationRoute({ onBack, children }: { onBack: () => void; children: React.ReactNode }) {
+  return (
+    <SettingsColumn wide>
+      <div className="ade-ig-route">
+        <button type="button" className="ade-ig-back" onClick={onBack}>
+          <CaretLeft size={12} weight="bold" /> Connect apps
+        </button>
+        {children}
+      </div>
+    </SettingsColumn>
+  );
 }
 
 function isIntegrationsPageId(value: string | null | undefined): value is IntegrationsPageId {
@@ -320,104 +337,53 @@ function IntegrationsTabContent({
     navigate({ pathname: location.pathname, search: `?${nextParams.toString()}`, hash: "" }, { replace: true });
   }, [location.pathname, navigate, searchParams]);
 
-  const backButton = (
-    <button type="button" className="ade-ig-back" onClick={() => open(null)}>
-      <CaretLeft size={12} weight="bold" /> Connect apps
-    </button>
-  );
+  const onBack = useCallback(() => open(null), [open]);
 
   if (requested && isComposioAppPageId(requested)) {
-    const slug = requested.slice(4);
     return (
-      <SettingsColumn wide>
-        <div className="ade-ig-route">
-          {backButton}
-          <ComposioAppPage slug={slug} state={composio} scopes={scopes} />
-        </div>
-      </SettingsColumn>
+      <IntegrationRoute onBack={onBack}>
+        <ComposioAppPage slug={requested.slice(COMPOSIO_PAGE_PREFIX.length)} state={composio} scopes={scopes} />
+      </IntegrationRoute>
     );
   }
 
   if (requested && isVendorMcpPageId(requested)) {
-    const entry = mcpCatalogueEntry(requested.slice(7));
+    const entry = mcpCatalogueEntry(requested.slice(VENDOR_PAGE_PREFIX.length));
     if (entry) {
       return (
-        <SettingsColumn wide>
-          <div className="ade-ig-route">
-            {backButton}
-            <VendorMcpAppPage
-              entry={entry}
-              registry={registry}
-              scopes={scopes}
-              onOpenAdvanced={() => open("mcp")}
-            />
-          </div>
-        </SettingsColumn>
+        <IntegrationRoute onBack={onBack}>
+          <VendorMcpAppPage
+            entry={entry}
+            registry={registry}
+            scopes={scopes}
+            onOpenAdvanced={() => open("mcp")}
+          />
+        </IntegrationRoute>
       );
     }
   }
 
   if (requested && isMacAppPageId(requested)) {
-    const macId = requested.slice(4) as MacAppId;
     return (
-      <SettingsColumn wide>
-        <div className="ade-ig-route">
-          {backButton}
-          <MacAppDetailPage id={macId} state={macApps} />
-        </div>
-      </SettingsColumn>
+      <IntegrationRoute onBack={onBack}>
+        <MacAppDetailPage id={requested.slice(MAC_PAGE_PREFIX.length) as MacAppId} state={macApps} />
+      </IntegrationRoute>
     );
   }
 
-  if (requested === "github") {
+  const builtInSection = requested
+    ? TAB_SECTIONS.integrations?.find((section) => section.group === requested)
+    : undefined;
+  if (builtInSection) {
+    const entryIds = builtInSection.entryIds === "tab"
+      ? settingsEntryIdsForTab("integrations")
+      : builtInSection.entryIds;
     return (
-      <SettingsColumn wide>
-        <div className="ade-ig-route">
-          {backButton}
-          <WebSettingsSection entryIds={["integrations.github", "integrations.github-issues-top-bar"]}>
-            <UnifiedGitHubPage />
-          </WebSettingsSection>
-        </div>
-      </SettingsColumn>
-    );
-  }
-
-  if (requested === "linear") {
-    return (
-      <SettingsColumn wide>
-        <div className="ade-ig-route">
-          {backButton}
-          <WebSettingsSection entryIds={["integrations.linear", "integrations.linear-top-bar"]}>
-            <UnifiedProjectTrackerPage kind="linear" standalone={standalone} />
-          </WebSettingsSection>
-        </div>
-      </SettingsColumn>
-    );
-  }
-
-  if (requested === "jira") {
-    return (
-      <SettingsColumn wide>
-        <div className="ade-ig-route">
-          {backButton}
-          <WebSettingsSection entryIds={["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"]}>
-            <UnifiedProjectTrackerPage kind="jira" standalone={standalone} />
-          </WebSettingsSection>
-        </div>
-      </SettingsColumn>
-    );
-  }
-
-  if (requested === "mcp") {
-    return (
-      <SettingsColumn wide>
-        <div className="ade-ig-route">
-          {backButton}
-          <WebSettingsSection entryIds={["mcp.servers", "mcp.found"]}>
-            <McpServersSection />
-          </WebSettingsSection>
-        </div>
-      </SettingsColumn>
+      <IntegrationRoute onBack={onBack}>
+        <WebSettingsSection entryIds={entryIds}>
+          {builtInSection.render({ standalone })}
+        </WebSettingsSection>
+      </IntegrationRoute>
     );
   }
 
@@ -468,7 +434,7 @@ function WebAiAccountsPage() {
  */
 type TabSection = {
   entryIds: readonly string[] | "tab";
-  render: () => React.ReactNode;
+  render: (ctx?: { standalone?: boolean }) => React.ReactNode;
   /** For pages under Machines: how the section reaches its machine. */
   machine?: MachineSectionKind;
   /**
@@ -730,8 +696,8 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // kept in `TAB_SECTIONS` so `STANDALONE_TAB_IDS` and search entries resolve.
   integrations: [
     { entryIds: ["integrations.github", "integrations.github-issues-top-bar"], render: () => <UnifiedGitHubPage />, title: "GitHub", group: "github" },
-    { entryIds: ["integrations.linear", "integrations.linear-top-bar"], render: () => <UnifiedProjectTrackerPage kind="linear" standalone={false} />, title: "Linear", group: "linear" },
-    { entryIds: ["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"], render: () => <UnifiedProjectTrackerPage kind="jira" standalone={false} />, title: "Jira", group: "jira" },
+    { entryIds: ["integrations.linear", "integrations.linear-top-bar"], render: (ctx) => <UnifiedProjectTrackerPage kind="linear" standalone={ctx?.standalone ?? false} />, title: "Linear", group: "linear" },
+    { entryIds: ["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"], render: (ctx) => <UnifiedProjectTrackerPage kind="jira" standalone={ctx?.standalone ?? false} />, title: "Jira", group: "jira" },
     { entryIds: ["mcp.servers", "mcp.found"], render: () => <McpServersSection />, title: "MCP servers", group: "mcp" },
   ],
   // Account-wide: the plan, hours and computers are the account's, so the page

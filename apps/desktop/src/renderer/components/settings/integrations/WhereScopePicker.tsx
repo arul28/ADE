@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CaretDown, Check, Desktop, X } from "@phosphor-icons/react";
+import { Check, Desktop } from "@phosphor-icons/react";
 import {
   DAEX_CLOUD_WHERE_KEY,
   formatWhereLabel,
@@ -19,10 +19,15 @@ import {
   type WhereMode,
   type WhereScope,
 } from "../../../../shared/whereScope";
-import { AnchoredMenu } from "../../ui/AnchoredMenu";
-import { Z_LAYERS } from "../../ui/zLayers";
 import { MachineAvatar, machineFormFactor } from "../../remoteTargets/MachineIdentity";
 import { CloudMark } from "../../remoteTargets/cloudBrand";
+import { ScopeMenuShell } from "./ScopePickerShared";
+
+const COMPUTER_MODES = [
+  ["everywhere", "All"],
+  ["only", "Only"],
+  ["except", "All but"],
+] as const;
 
 export function WhereScopePicker({
   value,
@@ -173,129 +178,89 @@ export function WhereScopePicker({
   const emptyExcept = draftMode === "except" && draftMachines.length === 0;
 
   return (
-    <div className="ade-where-wrap">
-      <button
-        ref={chipRef}
-        type="button"
-        className="ade-where-chip"
-        disabled={disabled || loading}
-        title={loading ? "Loading your computers…" : undefined}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        data-testid="where-scope-trigger"
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <Desktop size={12} weight="bold" aria-hidden />
-        <span>{loading ? "Loading…" : label}</span>
-        <CaretDown size={11} weight="bold" aria-hidden />
-      </button>
-
-      <AnchoredMenu
-        open={open}
-        anchorRef={chipRef}
-        onClose={() => setOpen(false)}
-        placement="bottom-end"
-        offset={6}
-        zIndex={inDialog ? Z_LAYERS.dialogPopover : Z_LAYERS.popover}
-        className="ade-where-menu"
-        role="dialog"
-        aria-label="Computers that can use this connection"
-      >
-        <div className="kit-seg ade-scope-seg" data-case="sentence" role="group" aria-label="Computer scope mode">
-          {([
-            ["everywhere", "All"],
-            ["only", "Only"],
-            ["except", "All but"],
-          ] as const).map(([mode, text]) => (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={draftMode === mode}
-              onClick={() => switchMode(mode)}
-            >
-              {text}
-            </button>
-          ))}
-        </div>
-
-        <div className="ade-where-list">
-          {machines.map((machine) => {
-            const isCloud = machine.key === DAEX_CLOUD_WHERE_KEY;
-            const checked = isTicked(machine);
-            const lockedSeparate = Boolean(machine.keptSeparate) && draftMode === "except";
-            return (
-              <button
-                key={machine.key}
-                type="button"
-                role="checkbox"
-                aria-checked={checked}
-                className="ade-where-item"
-                disabled={lockedSeparate}
-                onClick={() => toggleMachine(machine)}
-              >
-                <span className="ade-where-check" data-checked={checked ? "true" : "false"} aria-hidden>
-                  {checked ? <Check size={10} weight="bold" /> : null}
-                </span>
-                <span className="ade-scope-face" aria-hidden>
-                  {isCloud ? (
-                    <CloudMark size={16} brand />
-                  ) : (
-                    <MachineAvatar
-                      colorKey={machine.key}
-                      name={machine.name}
-                      platform={machine.platform === "mac" || machine.platform === "windows" || machine.platform === "linux" ? machine.platform : "unknown"}
-                      formFactor={machineFormFactor({ name: machine.name })}
-                      size={16}
-                    />
-                  )}
-                </span>
-                <span className="ade-where-item-name">{machine.name}</span>
-                {machine.keptSeparate ? (
-                  <span className="kit-tag ade-scope-badge">Kept separate</span>
-                ) : machine.isThisMachine ? (
-                  <span className="ade-scope-sub">This computer</span>
-                ) : null}
-              </button>
-            );
-          })}
-
-          {removedKeys.map((key) => (
-            <div key={key} className="ade-where-removed">
-              <span className="ade-where-item-name">Removed computer</span>
-              <button
-                type="button"
-                className="kit-btn kit-btn-ghost"
-                data-size="xs"
-                aria-label="Remove missing computer from scope"
-                onClick={() => removeUnknown(key)}
-              >
-                <X size={11} aria-hidden /> Remove
-              </button>
+    <ScopeMenuShell
+      open={open}
+      onToggle={() => setOpen((prev) => !prev)}
+      onClose={() => setOpen(false)}
+      chipRef={chipRef}
+      icon={<Desktop size={12} weight="bold" aria-hidden />}
+      label={loading ? "Loading…" : label}
+      disabled={disabled || loading}
+      testId="where-scope-trigger"
+      menuAriaLabel="Computers that can use this connection"
+      segmentAriaLabel="Computer scope mode"
+      modes={COMPUTER_MODES}
+      activeMode={draftMode}
+      onSelectMode={switchMode}
+      inDialog={inDialog}
+      removedKeys={removedKeys}
+      removedLabel="Removed computer"
+      removedAriaLabel="Remove missing computer from scope"
+      onRemoveUnknown={removeUnknown}
+      footer={(
+        <>
+          {error ? (
+            <div className="ade-scope-footer-warn">
+              <span>{error}</span>
+              {onRetry ? (
+                <button type="button" className="kit-btn kit-btn-ghost" data-size="xs" onClick={onRetry}>
+                  Retry
+                </button>
+              ) : null}
             </div>
-          ))}
-        </div>
-
-        {error ? (
-          <div className="ade-scope-footer-warn">
-            <span>{error}</span>
-            {onRetry ? (
-              <button type="button" className="kit-btn kit-btn-ghost" data-size="xs" onClick={onRetry}>
-                Retry
-              </button>
+          ) : null}
+          {emptyOnly ? (
+            <div className="ade-scope-footer-warn">
+              <span>Pick at least one computer.</span>
+            </div>
+          ) : emptyExcept ? (
+            <div className="ade-scope-footer-hint">
+              <span>Untick any computer to leave it out.</span>
+            </div>
+          ) : null}
+        </>
+      )}
+    >
+      {machines.map((machine) => {
+        const isCloud = machine.key === DAEX_CLOUD_WHERE_KEY;
+        const checked = isTicked(machine);
+        const lockedSeparate = Boolean(machine.keptSeparate) && draftMode === "except";
+        return (
+          <button
+            key={machine.key}
+            type="button"
+            role="checkbox"
+            aria-checked={checked}
+            className="ade-where-item"
+            disabled={lockedSeparate || Boolean(error)}
+            title={lockedSeparate ? "This computer is kept separate — switch to Only to include it." : undefined}
+            onClick={() => toggleMachine(machine)}
+          >
+            <span className="ade-where-check" data-checked={checked ? "true" : "false"} aria-hidden>
+              {checked ? <Check size={10} weight="bold" /> : null}
+            </span>
+            <span className="ade-scope-face" aria-hidden>
+              {isCloud ? (
+                <CloudMark size={16} brand />
+              ) : (
+                <MachineAvatar
+                  colorKey={machine.key}
+                  name={machine.name}
+                  platform={machine.platform === "mac" || machine.platform === "windows" || machine.platform === "linux" ? machine.platform : "unknown"}
+                  formFactor={machineFormFactor({ name: machine.name })}
+                  size={16}
+                />
+              )}
+            </span>
+            <span className="ade-where-item-name">{machine.name}</span>
+            {machine.keptSeparate ? (
+              <span className="kit-tag ade-scope-badge">Kept separate</span>
+            ) : machine.isThisMachine ? (
+              <span className="ade-scope-sub">This computer</span>
             ) : null}
-          </div>
-        ) : null}
-
-        {emptyOnly ? (
-          <div className="ade-scope-footer-warn">
-            <span>Pick at least one computer.</span>
-          </div>
-        ) : emptyExcept ? (
-          <div className="ade-scope-footer-hint">
-            <span>Untick any computer to leave it out.</span>
-          </div>
-        ) : null}
-      </AnchoredMenu>
-    </div>
+          </button>
+        );
+      })}
+    </ScopeMenuShell>
   );
 }

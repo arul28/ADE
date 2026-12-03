@@ -155,6 +155,8 @@ export function projectsAllowsProject(
 export type WhereMachineOption = {
   key: string;
   name: string;
+  /** Optional sync device id for deduplicating against local/paired machines. */
+  deviceId?: string | null;
   /** Optional platform hint (`mac` | `windows` | `linux` | `cloud`). */
   platform?: "mac" | "windows" | "linux" | "cloud" | "unknown";
   /** True when the computer has "Keep this computer separate" turned on. */
@@ -174,6 +176,49 @@ export type ProjectScopeOption = {
   /** True when this project is the currently open tab. */
   isCurrent?: boolean;
 };
+
+/** Canonical local-only project scope key for a checkout with no git origin. */
+export function normalizeLocalProjectKey(rootPath: string | null | undefined): string | null {
+  const trimmed = rootPath?.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/[\\/]+$/, "").toLowerCase();
+  return cleaned ? `local:${cleaned}` : null;
+}
+
+/** Find a project option by its primary key or any rename alias (case-insensitive). */
+export function findProjectOption(
+  projects: readonly ProjectScopeOption[],
+  key: string,
+): ProjectScopeOption | null {
+  const lower = key.trim().toLowerCase();
+  if (!lower) return null;
+  return projects.find((project) =>
+    project.key.toLowerCase() === lower
+    || (project.aliases ?? []).some((alias) => alias.toLowerCase() === lower),
+  ) ?? null;
+}
+
+/** Shared runtime/UI context for evaluating both Computers and Projects scopes. */
+export type ScopeContext = {
+  machineKey?: string | null;
+  isCloud?: boolean;
+  keptSeparate?: boolean;
+  /** Canonical repo/local keys (including rename aliases) for the active project. */
+  projectKeys?: readonly string[];
+  isPersonalChat?: boolean;
+};
+
+/** Evaluate both `WhereScope` and `ProjectsScope` against one `ScopeContext`. */
+export function scopeAllows(
+  where: WhereScope | null | undefined,
+  projects: ProjectsScope | null | undefined,
+  ctx: ScopeContext,
+): boolean {
+  if (!whereAllowsMachine(where ?? DEFAULT_WHERE_SCOPE, ctx.machineKey ?? null, Boolean(ctx.isCloud), Boolean(ctx.keptSeparate))) {
+    return false;
+  }
+  return projectsAllowsProject(projects ?? DEFAULT_PROJECTS_SCOPE, ctx.projectKeys, Boolean(ctx.isPersonalChat));
+}
 
 /**
  * Plain-English chip label for a Computers (`WhereScope`) scope.

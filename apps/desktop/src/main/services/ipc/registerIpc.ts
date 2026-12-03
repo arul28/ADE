@@ -14020,7 +14020,10 @@ export function registerIpc({
       ...(args.permissions !== undefined ? { permissions: args.permissions } : {}),
       ...(args.allowedActions !== undefined ? { allowedActions: args.allowedActions } : {}),
     });
-    const refreshed = await composioClient.listConnections(false).catch(() => null);
+    const refreshed = await composioClient.listConnections(false).catch((error: unknown) => {
+      console.warn("[composio] post-update cache refresh failed:", error instanceof Error ? error.message : String(error));
+      return null;
+    });
     if (refreshed) writeComposioActiveCache(harnessPresetsAdeDir, refreshed.connections);
     return { connection };
   });

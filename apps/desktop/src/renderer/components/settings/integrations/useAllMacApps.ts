@@ -26,6 +26,8 @@ import {
   registerAccountOwnedCache,
   useAccountOwnedDropEpoch,
 } from "../../../state/accountOwnedCaches";
+import { useThisMachineKey } from "../../../state/useRepositoryCopies";
+import { showToast } from "../../app/toast/toastStore";
 import { useAutoUpdateSnapshot } from "../../app/useAutoUpdateSnapshot";
 import { useSettingsMachines } from "../machines/settingsMachinesContext";
 import { useMachineFacts } from "../machines/machineFacts";
@@ -59,6 +61,7 @@ registerAccountOwnedCache("allMacAppsStatuses", () => {
 
 export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = []): AllMacAppsState {
   const isWeb = isWebClientMode();
+  const thisMachineKey = useThisMachineKey(!isWeb);
   const { machines, machineNames } = useSettingsMachines();
   const updateSnapshot = useAutoUpdateSnapshot();
   const facts = useMachineFacts(machines, updateSnapshot.currentVersion || null, !isWeb);
@@ -78,12 +81,15 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
       cacheKey: string;
     }> = [];
     const seenIds = new Set<string>();
+    const seenDeviceIds = new Set<string>();
+    const seenAccountKeys = new Set<string>();
 
     for (const machine of machines) {
       const fact = facts.get(machine.machineId);
       if (fact?.platform !== "mac") continue;
       seenIds.add(machine.machineId);
-      if (machine.deviceId) seenIds.add(machine.deviceId);
+      if (machine.deviceId) seenDeviceIds.add(machine.deviceId);
+      if (machine.isThisMachine && thisMachineKey) seenAccountKeys.add(thisMachineKey);
       const page = settingsMachinePageFor(machine);
       const routed = machine.isThisMachine ? null : routedPageFor(page, "mac_apps");
       const needsUpdate = !machine.isThisMachine && machineRouteNeedsUpdate(page, "mac_apps");
@@ -103,9 +109,13 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
 
     // Include Macs from the account directory (important on hosted web where
     // `useMachineFacts` has no local connection snapshot, and for offline Macs).
+    // Deduplicate against local + paired Macs by account machineKey AND deviceId.
     for (const m of accountMachines) {
-      if (m.platform !== "mac" || seenIds.has(m.key)) continue;
-      seenIds.add(m.key);
+      if (m.platform !== "mac") continue;
+      if (seenIds.has(m.key) || seenAccountKeys.has(m.key)) continue;
+      if (m.deviceId && seenDeviceIds.has(m.deviceId)) continue;
+      seenAccountKeys.add(m.key);
+      if (m.deviceId) seenDeviceIds.add(m.deviceId);
       list.push({
         machineId: m.key,
         name: m.name,
@@ -124,7 +134,7 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
       return a.name.localeCompare(b.name);
     });
     return list;
-  }, [accountMachines, facts, machineNames, machines]);
+  }, [accountMachines, facts, machineNames, machines, thisMachineKey]);
 
   const descriptorsKey = useMemo(
     () => macDescriptors.map((d) => `${d.machineId}:${d.online ? "1" : "0"}:${d.needsUpdate ? "u" : ""}:${d.pin?.key ?? "local"}`).join("|"),
@@ -135,69 +145,37 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
     let cancelled = false;
     const api = window.ade?.macApps;
     const stamp = accountReadStamp();
+    const initialReads: Record<string, { phase: MacHostEntry["phase"]; statuses: MacAppStatus[]; error: string | null }> = {};
+    const toFetch: typeof macDescriptors = [];
 
     for (const desc of macDescriptors) {
+      const cached = macStatusesCache.get(desc.cacheKey) ?? [];
       if (isWeb || typeof api?.listStatuses !== "function") {
-        setReads((prev) => ({
-          ...prev,
-          [desc.machineId]: {
-            phase: "unsupported",
-            statuses: macStatusesCache.get(desc.cacheKey) ?? [],
-            error: null,
-          },
-        }));
-        continue;
-      }
-      if (!desc.isThisMachine && !desc.online) {
-        setReads((prev) => ({
-          ...prev,
-          [desc.machineId]: {
-            phase: "offline",
-            statuses: macStatusesCache.get(desc.cacheKey) ?? [],
-            error: null,
-          },
-        }));
-        continue;
-      }
-      if (desc.needsUpdate) {
-        setReads((prev) => ({
-          ...prev,
-          [desc.machineId]: {
-            phase: "needs_update",
-            statuses: [],
-            error: `Update ${BRAND.NAME} on ${desc.name} to manage Mac apps from here.`,
-          },
-        }));
-        continue;
-      }
-      if (!desc.isThisMachine && !desc.pin) {
-        setReads((prev) => ({
-          ...prev,
-          [desc.machineId]: {
-            phase: "offline",
-            statuses: macStatusesCache.get(desc.cacheKey) ?? [],
-            error: null,
-          },
-        }));
-        continue;
-      }
-
-      const cached = macStatusesCache.get(desc.cacheKey);
-      if (cached) {
-        setReads((prev) => ({
-          ...prev,
-          [desc.machineId]: { phase: "ready", statuses: cached, error: null },
-        }));
+        initialReads[desc.machineId] = { phase: "unsupported", statuses: cached, error: null };
+      } else if (!desc.isThisMachine && (!desc.online || !desc.pin)) {
+        initialReads[desc.machineId] = { phase: "offline", statuses: cached, error: null };
+      } else if (desc.needsUpdate) {
+        initialReads[desc.machineId] = {
+          phase: "needs_update",
+          statuses: [],
+          error: `Update ${BRAND.NAME} on ${desc.name} to manage Mac apps from here.`,
+        };
       } else {
-        setReads((prev) => ({
-          ...prev,
-          [desc.machineId]: { phase: "loading", statuses: [], error: null },
-        }));
+        initialReads[desc.machineId] = cached.length > 0
+          ? { phase: "ready", statuses: cached, error: null }
+          : { phase: "loading", statuses: [], error: null };
+        toFetch.push(desc);
       }
+    }
 
+    if (Object.keys(initialReads).length > 0) {
+      setReads((prev) => ({ ...prev, ...initialReads }));
+    }
+
+    for (const desc of toFetch) {
       const call = desc.isThisMachine
-        ? api.listStatuses()
-        : withMachineTimeout(api.listStatuses(desc.pin), desc.name);
+        ? api!.listStatuses()
+        : withMachineTimeout(api!.listStatuses(desc.pin), desc.name);
 
       void call.then(
         (statuses) => {
@@ -273,12 +251,14 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
       });
       return next;
     } catch (failure) {
+      const message = ipcErrorMessage(failure) || `Couldn't update ${desc.name}.`;
+      showToast({ tone: "error", title: `Couldn't update ${desc.name}`, message });
       setReads((prev) => ({
         ...prev,
         [machineId]: {
           phase: prev[machineId]?.phase ?? "error",
           statuses: prev[machineId]?.statuses ?? [],
-          error: ipcErrorMessage(failure) || `Couldn't update ${desc.name}.`,
+          error: message,
         },
       }));
       return null;

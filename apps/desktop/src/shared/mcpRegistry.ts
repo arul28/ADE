@@ -30,6 +30,7 @@ import {
   projectsAllowsProject,
   whereAllowsMachine,
   type ProjectsScope,
+  type ScopeContext,
   type WhereScope,
 } from "./whereScope";
 
@@ -84,14 +85,7 @@ export type McpRegistryServer = {
 };
 
 /** Runtime context used to evaluate a server's `where` and `projects` scopes at launch. */
-export type McpLaunchScope = {
-  machineKey?: string | null;
-  isCloud?: boolean;
-  keptSeparate?: boolean;
-  /** Canonical repo keys (current origin + rename aliases) for the active project, or empty for personal chats. */
-  projectKeys?: readonly string[];
-  isPersonalChat?: boolean;
-};
+export type McpLaunchScope = ScopeContext;
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 /** Env variable and header names: what a shell and an HTTP header line accept. */
@@ -403,8 +397,10 @@ export function mcpRegistryState(
 ): McpRegistryState {
   if (!server.enabled) return "off-account";
   if (off.machine.includes(server.name)) return "off-machine";
+  const hasMachineContext = scope != null
+    && (scope.machineKey !== undefined || scope.isCloud !== undefined || scope.keptSeparate === true);
   if (
-    scope
+    hasMachineContext
     && (server.where || scope.keptSeparate)
     && !whereAllowsMachine(
       server.where ?? DEFAULT_WHERE_SCOPE,
@@ -416,8 +412,10 @@ export function mcpRegistryState(
     return "off-machine";
   }
   if (off.project.includes(server.name)) return "off-project";
+  const hasProjectContext = scope != null
+    && (scope.projectKeys !== undefined || scope.isPersonalChat !== undefined);
   if (
-    scope
+    hasProjectContext
     && server.projects
     && !projectsAllowsProject(
       server.projects ?? DEFAULT_PROJECTS_SCOPE,
