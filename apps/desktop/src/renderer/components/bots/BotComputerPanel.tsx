@@ -21,6 +21,8 @@ import { useBotHomeResolver, type BotHomeView } from "./botHome";
 import { botWhereIdOf, useBotWhereOptions } from "./botWhereOptions";
 import { useBotHomeProjectPin, useBotScreenPin } from "./useBotHomeProjectPin";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
+import { isWebClientMode } from "../../lib/webClientMode";
+import { BotScreenWebView } from "./BotScreenWebView";
 
 /** What `bots.call({ method: "computerView" })` answers (`screen` from homes that know it). */
 type BotComputerView = { botId: string; sessionId: string | null; laneId: string | null; toolUse: SessionToolUse[]; screen?: BotComputerScreen | null };
@@ -256,7 +258,10 @@ function BotScreenSection({
       {!canWatch ? <div className="ade-bot-story">{cannotWatch}</div> : null}
       {canWatch && watching ? (
         <div className="ade-bot-viewer" data-testid="bot-screen-viewer" data-tool={tool}>
-          <Panel {...viewerProps({ laneId: screen.ownerId, runtimePin: pin, sessionId, remoteWork, deviceMachines: {} })} />
+          {/* The web client watches a scout's own screen through its home's `bots.screen*` (BotScreenWebView). */}
+          {isWebClientMode() && screen.ownerKind === "bot"
+            ? <BotScreenWebView botId={screen.ownerId} pin={pin!} />
+            : <Panel {...viewerProps({ laneId: screen.ownerId, runtimePin: pin, sessionId, remoteWork, deviceMachines: {} })} />}
         </div>
       ) : null}
     </section>

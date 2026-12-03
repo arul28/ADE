@@ -51,6 +51,9 @@ import type {
   SyncMacDesktopStreamRecordPayload,
   SyncMacDesktopStreamSubscribeResult,
 } from "../../../shared/types/sync";
+import { BOTS_SCOPE_PROJECT_ID } from "../../../shared/botScreen";
+import { BRAND } from "../../../shared/brand";
+import { markExpected } from "../../../shared/expectedError";
 import { assertWebRuntimePinRoutable, type RuntimePinArg } from "./runtimePinGuard";
 import type { AdapterInfra } from "./types";
 
@@ -182,8 +185,52 @@ export type MacDesktopWebApi = {
   ) => Promise<MacDesktopRecordingStatus>;
 };
 
+/**
+ * A scout's own screen (`shared/botScreen.ts`). Its pin names the home's bots
+ * scope (`BOTS_SCOPE_PROJECT_ID`), so the federated adapter hands every pinned
+ * call to an adapter bound to that id. No project on the home answers
+ * `macDesktop.*` for it over sync; the home serves the scout's screen through
+ * the runtime-scoped `bots.screen*` commands instead, keyed by the scout's id
+ * (the screen's `ownerId`, which the pane passes as its `laneId`). The records
+ * come back as the same `macDesktop.streamRecord` / `streamEnded` pushes, so
+ * the web player plays them unchanged.
+ *
+ * A scout's screen is watched and stopped from here, nothing more: watching
+ * never starts one, and its home takes no takeover or window command for it.
+ */
+const BOT_SCREEN_SUBSCRIBE = "bots.screenSubscribe";
+const BOT_SCREEN_UNSUBSCRIBE = "bots.screenUnsubscribe";
+const BOT_SCREEN_STOP = "bots.screenStop";
+
+const BOT_SCREEN_REFUSED = [
+  "takeControl",
+  "returnControl",
+  "renewLease",
+  "input",
+  "listWindows",
+  "open",
+  "claimWindow",
+  "releaseWindow",
+  "closeWindow",
+  "screenshot",
+  "startRecording",
+  "stopRecording",
+] as const satisfies readonly (keyof MacDesktopWebApi)[];
+
+function botScreenOnlyWatched(operation: string): Error {
+  return markExpected(
+    new Error(`A ${BRAND.BOT_NOUN}'s screen can only be watched or stopped from ${BRAND.NAME} Web (${operation}).`),
+    "environment",
+  );
+}
+
 export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi {
-  const { client, commands } = infra;
+  const { client, commands, state } = infra;
+  /** This adapter is bound to a home's bots scope: its screens are scouts'. */
+  const botScope = (): boolean => state.getProjectId() === BOTS_SCOPE_PROJECT_ID;
+  const refuse = <T>(operation: string): Promise<T> => Promise.reject(botScreenOnlyWatched(operation));
+  const stopBotScreen = (laneId: string) =>
+    commands.call<MacDesktopStopResult | null>(BOT_SCREEN_STOP, { botId: laneId }, { idempotent: false });
   const routable = (operation: string, pin: RuntimePinArg): void => {
     assertWebRuntimePinRoutable(operation, pin, infra);
   };
@@ -192,9 +239,11 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
   // Every window and capture command is a mutation or a controller read whose
   // empty answer would be a lie, so none of them resolves a fallback.
   const mutation = { idempotent: false } as const;
-  return {
+  const api: MacDesktopWebApi = {
     getStatus: async (args, pin) => {
       routable("macDesktop.getStatus", pin);
+      // What a scout's screen has open is `bots.call` `computerView`.
+      if (botScope()) return null;
       return paneStatus(await commands.call(
         "macDesktop.getStatus",
         { laneId: args?.laneId ?? null },
@@ -203,6 +252,7 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
     },
     start: (args, pin) => {
       routable("macDesktop.start", pin);
+      if (botScope()) return refuse("macDesktop.start");
       return commands.call<MacDesktopStatus | SyncMacDesktopStatus | null>(
         "macDesktop.start",
         {
@@ -214,28 +264,43 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
     },
     stop: (args, pin) => {
       routable("macDesktop.stop", pin);
+      if (botScope()) return stopBotScreen(args.laneId);
       return commands.call(
         "macDesktop.stop",
         { laneId: args.laneId },
         mutation,
       );
     },
-    stopPrivate: (args) =>
+    stopPrivate: (args) => botScope() ? stopBotScreen(args.laneId) :
       commands.call(
         "macDesktop.stopPrivate",
         { laneId: args.laneId },
         mutation,
       ),
-    stopSeat: (args) =>
+    stopSeat: (args) => botScope() ? stopBotScreen(args.laneId) :
       commands.call(
         "macDesktop.stopSeat",
         { laneId: args.laneId },
         mutation,
       ),
-    supportsStopSeat: () => commands.hasAction("macDesktop.stopSeat"),
-    supportsLiveStream: () => client.supportsMacDesktopStream(),
-    streamSubscribe: (args) =>
-      commands.call(
+    supportsStopSeat: () => commands.hasAction(botScope() ? BOT_SCREEN_STOP : "macDesktop.stopSeat"),
+    // A scout's screen: the home serves `bots.screenSubscribe`. Its records are the
+    // same pushes, but the `macDesktopStream` bit describes a project host's lane
+    // screens, which a home with no project open does not advertise.
+    supportsLiveStream: () => botScope()
+      ? commands.hasAction(BOT_SCREEN_SUBSCRIBE)
+      : client.supportsMacDesktopStream(),
+    streamSubscribe: (args) => botScope()
+      ? commands.call<SyncMacDesktopStreamSubscribeResult | null>(
+        BOT_SCREEN_SUBSCRIBE,
+        {
+          botId: args.laneId,
+          subscriptionId: args.subscriptionId,
+          ...(args.viewerLabel ? { viewerLabel: args.viewerLabel } : {}),
+        },
+        mutation,
+      )
+      : commands.call(
         "macDesktop.streamSubscribe",
         {
           laneId: args.laneId,
@@ -246,7 +311,7 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
       ),
     streamUnsubscribe: (args) =>
       commands.call(
-        "macDesktop.streamUnsubscribe",
+        botScope() ? BOT_SCREEN_UNSUBSCRIBE : "macDesktop.streamUnsubscribe",
         { subscriptionId: args.subscriptionId },
         mutation,
       ),
@@ -255,8 +320,9 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
     onConnectionChange: (listener) => client.subscribe((status) => {
       listener(status.state === "connected" && status.readiness === "ready");
     }),
-    supportsMacDesktopControl: () => client.supportsMacDesktopControl(),
-    supportsFullPane: () => client.supportsMacDesktopStream()
+    supportsMacDesktopControl: () => !botScope() && client.supportsMacDesktopControl(),
+    supportsFullPane: () => !botScope()
+      && client.supportsMacDesktopStream()
       && client.supportsMacDesktopControl()
       && MAC_DESKTOP_FULL_PANE_ACTIONS.every((action) => commands.hasAction(action)),
     // Every control call is a mutation: `idempotent: false` makes an
@@ -359,4 +425,12 @@ export function createMacDesktopNamespace(infra: AdapterInfra): MacDesktopWebApi
       );
     },
   };
+  // Takeover, input, windows and capture: a scout's screen takes none of them from here.
+  for (const name of BOT_SCREEN_REFUSED) {
+    const member = api[name] as (...args: unknown[]) => Promise<unknown>;
+    (api as Record<string, unknown>)[name] = (...args: unknown[]) =>
+      botScope() ? refuse(`macDesktop.${name}`) : member(...args);
+  }
+  return api;
 }
+
