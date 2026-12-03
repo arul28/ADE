@@ -413,6 +413,81 @@ struct BotAvatarView: View {
   }
 }
 
+// MARK: - The Scouts icon
+
+/// The DAEX Scouts icon wherever a glyph is drawn (desktop `BotsCluster` and
+/// `BotsFrontFaceIcon`): the person's own scouts as small stills, the one
+/// that needs them (or the newest) in front, a fixed fox, owl and bear before
+/// they have one. Stills only, drawn in their own colours (never a template).
+enum BotsIconArt {
+  /// Where a glyph is named by an SF Symbol string: this name draws the
+  /// front scout's face instead (`BotsGlyph`, the composer pill).
+  static let symbolToken = "daex.scout.face"
+
+  private static let fallback: [BotLook] = [
+    BotLook(animal: .fox, color: .indigo),
+    BotLook(animal: .owl, color: .indigo),
+    BotLook(animal: .bear, color: .indigo),
+  ]
+  private static let images = NSCache<NSString, UIImage>()
+
+  @MainActor
+  static func frontLooks(_ count: Int, store: BotsStore = .shared) -> [BotLook] {
+    let scouts = store.bots.filter { $0.kind == .bot }
+    guard !scouts.isEmpty else { return Array(fallback.prefix(count)) }
+    let ordered = scouts.sorted { left, right in
+      let leftNeeds = left.status?.needsYou == true
+      let rightNeeds = right.status?.needsYou == true
+      if leftNeeds != rightNeeds { return leftNeeds }
+      return left.record.createdAt > right.record.createdAt
+    }
+    return ordered.prefix(count).map(\.look)
+  }
+
+  /// One flat image `size` points tall: the faces overlapping by a third, the
+  /// first in front. For places that take an image, not a view (a tab item,
+  /// a menu row). Empty (never a paw) if the art is missing.
+  static func image(_ looks: [BotLook], size: CGFloat) -> UIImage {
+    let key = "\(looks.map { "\($0.animal.rawValue):\($0.skin.rawValue)" }.joined(separator: "|"))@\(size)" as NSString
+    if let held = images.object(forKey: key) { return held }
+    let stills = looks.compactMap { BotArt.still($0.animal, skin: $0.skin, small: true) }
+    let step = (size * 2 / 3).rounded()
+    let width = size + step * CGFloat(max(0, stills.count - 1))
+    let drawn = UIGraphicsImageRenderer(size: CGSize(width: max(width, 1), height: size)).image { _ in
+      for (index, still) in stills.enumerated().reversed() {
+        still.draw(in: CGRect(x: CGFloat(index) * step, y: 0, width: size, height: size))
+      }
+    }.withRenderingMode(.alwaysOriginal)
+    images.setObject(drawn, forKey: key)
+    return drawn
+  }
+
+  @MainActor
+  static func cluster(size: CGFloat = 16) -> UIImage { image(frontLooks(3), size: size) }
+
+  @MainActor
+  static func frontFace(size: CGFloat = 16) -> UIImage { image(frontLooks(1), size: size) }
+
+  /// The front face from code that may run off the main thread (the
+  /// composer's pill renderer): the fallback face there.
+  static func frontFaceAnywhere(size: CGFloat) -> UIImage {
+    let looks = Thread.isMainThread ? MainActor.assumeIsolated { frontLooks(1) } : Array(fallback.prefix(1))
+    return image(looks, size: size)
+  }
+}
+
+/// The Scouts icon as a view: three faces (`cluster`) or the front one.
+struct BotsGlyph: View {
+  var cluster = false
+  var size: CGFloat = 16
+  @ObservedObject private var store = BotsStore.shared
+
+  var body: some View {
+    Image(uiImage: BotsIconArt.image(BotsIconArt.frontLooks(cluster ? 3 : 1, store: store), size: size))
+      .accessibilityHidden(true)
+  }
+}
+
 extension BotAnimal {
   /// Animals whose dark fur loses its edge on a dark surface.
   var needsRimOnDark: Bool { self == .bear }

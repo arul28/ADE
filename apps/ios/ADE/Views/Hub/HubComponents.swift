@@ -68,13 +68,13 @@ struct HubToolbar: ToolbarContent {
   // than a card in the list (M13); the badge counts what needs the person.
   private var chatsButton: some View {
     Button(action: actions.onOpenChats) {
-      Label(Brand.botsTabLabel, systemImage: "pawprint")
+      Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }
     }
     .badge(actions.chatsAvailable ? actions.chatsAttentionCount : 0)
     .tint(ADEColor.textPrimary)
     .disabled(!actions.chatsAvailable)
     .accessibilityLabel(actions.chatsAttentionCount > 0
-      ? "\(Brand.botsTabLabel), \(actions.chatsAttentionCount) need you"
+      ? "\(Brand.botsTabLabel), \(actions.chatsAttentionCount) need attention"
       : Brand.botsTabLabel)
     .accessibilityHint("Opens your \(Brand.botsNoun) and the chats that aren't linked to a project.")
   }

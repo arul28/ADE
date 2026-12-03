@@ -216,14 +216,32 @@ struct BotsListSection: View {
         .padding(.horizontal, ADEKit.inset)
         .padding(.vertical, 12)
         .botsListRow(ruleAbove: legacyCtoProjectName != nil)
+      } else if store.bots.isEmpty, let error = store.lastError {
+        // A failed read is not an empty list: say so and offer the read again.
+        HStack(spacing: 13) {
+          VStack(alignment: .leading, spacing: 3) {
+            Text("Couldn't load \(Brand.botsNoun)")
+              .font(.system(.subheadline, design: .rounded).weight(.semibold))
+              .foregroundStyle(ADEColor.textPrimary)
+            Text(error)
+              .font(.caption)
+              .foregroundStyle(ADEColor.textSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Spacer(minLength: 8)
+          Button("Retry") { Task { await store.reload() } }
+            .font(.subheadline.weight(.semibold))
+            .disabled(store.loading)
+        }
+        .padding(.horizontal, ADEKit.inset)
+        .padding(.vertical, 11)
+        .botsListRow(ruleAbove: legacyCtoProjectName != nil)
       } else if visible.isEmpty {
         Button(action: onNewScout) {
           HStack(spacing: 13) {
             ZStack {
               Circle().fill(ADEKit.track).frame(width: 40, height: 40)
-              Image(systemName: "pawprint")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(ADEColor.textSecondary)
+              BotsGlyph(size: 24)
             }
             VStack(alignment: .leading, spacing: 3) {
               Text(searchText.isEmpty ? "Make a \(Brand.botNoun)" : "No matching \(Brand.botsNoun)")
@@ -250,7 +268,7 @@ struct BotsListSection: View {
           row(bot, ruleAbove: index > 0 || legacyCtoProjectName != nil)
         }
       }
-      if let line = store.pinError ?? (store.loaded ? store.lastError : nil) {
+      if let line = store.pinError ?? (store.loaded && !store.bots.isEmpty ? store.lastError : nil) {
         Text(line)
           .font(.caption)
           .foregroundStyle(ADEColor.warning)

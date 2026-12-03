@@ -479,6 +479,9 @@ struct BotMemoryPage: View {
           Text(line).font(.subheadline).foregroundStyle(ADEColor.textSecondary).padding(.top, 16)
         } else if home.resting {
           BotWakeLine(bot: bot) { await model.loadMemory(bot, sync: syncService) }
+        } else if model.memory == nil, let readError = model.errors["memory"] {
+          BotReadFailedLine(what: "memory", error: readError) { await model.loadMemory(bot, sync: syncService) }
+            .padding(.top, 12)
         } else {
           ForEach(BotNotesFile.allCases) { file in
             CtoSectionTitle(title: file.title) {
@@ -613,6 +616,10 @@ struct BotRoutinesPage: View {
         Section { Text(line).foregroundStyle(ADEColor.textSecondary) }
       } else if home.resting {
         Section { BotWakeLine(bot: bot) { await model.loadRoutines(bot, sync: syncService) } }
+      } else if model.routines.isEmpty, let readError = model.errors["routines"] {
+        Section {
+          BotReadFailedLine(what: "routines", error: readError) { await model.loadRoutines(bot, sync: syncService) }
+        }
       } else if model.routines.isEmpty {
         Section {
           Text(model.loading.contains("routines") ? "Loading…" : "No routines yet. Ask \(bot.name) in its chat to do something on a schedule.")

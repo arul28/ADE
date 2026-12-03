@@ -544,7 +544,7 @@ struct PersonalChatsScreen: View {
       Button {
         adoptChat = entry
       } label: {
-        Label("Make this a \(Brand.botNoun)", systemImage: "pawprint")
+        Label { Text("Make this a \(Brand.botNoun)") } icon: { Image(uiImage: BotsIconArt.frontFace(size: 18)) }
       }
       if summary.archivedAt == nil {
         Button {

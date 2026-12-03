@@ -177,7 +177,7 @@ struct WorkSmartLink: Equatable {
       case .image: return "photo"
       case .setting: return "gearshape"
       case .place: return "arrow.right.circle"
-      case .bot: return "pawprint"
+      case .bot: return BotsIconArt.symbolToken
       }
     }
   }
@@ -3157,6 +3157,15 @@ enum WorkComposerPillRenderer {
         let ring = UIBezierPath(roundedRect: iconRect, cornerRadius: 3.5)
         ring.lineWidth = 0.5
         ring.stroke()
+      } else if spec.symbolName == BotsIconArt.symbolToken {
+        // A scout: its front face, in its own colours.
+        let face = BotsIconArt.frontFaceAnywhere(size: labelSize)
+        face.draw(in: CGRect(
+          x: iconRect.midX - face.size.width / 2,
+          y: iconRect.midY - face.size.height / 2,
+          width: face.size.width,
+          height: face.size.height
+        ))
       } else {
         let configuration = UIImage.SymbolConfiguration(pointSize: labelSize - 3, weight: .semibold)
         if let symbol = UIImage(systemName: spec.symbolName, withConfiguration: configuration)?

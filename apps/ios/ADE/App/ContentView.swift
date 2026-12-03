@@ -29,7 +29,7 @@ private enum RootTab: String, Hashable, CaseIterable, Identifiable {
     case .lanes: return "square.stack.3d.up"
     case .prs: return "arrow.triangle.pull"
     case .files: return "doc.text"
-    case .cto: return "pawprint"
+    case .cto: return BotsIconArt.symbolToken
     }
   }
 
@@ -452,14 +452,15 @@ struct ContentView: View {
       }
       .adeRootTabBarVisibility()
     } label: {
-      Label(Brand.botsTabLabel, systemImage: "pawprint")
+      Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }
     }
     // Scouts with "needs you" or an unread reply (mute drops only unread).
     .badge(scoutsTabBadge(bots: bots, sync: syncService))
-    // The badge is not part of what VoiceOver reads.
+    // The badge is not part of what VoiceOver reads. It counts unread
+    // replies too, so it says "need attention", not "need you".
     .accessibilityLabel(
       scoutsTabBadge(bots: bots, sync: syncService) > 0
-        ? "\(Brand.botsTabLabel), \(scoutsTabBadge(bots: bots, sync: syncService)) need you"
+        ? "\(Brand.botsTabLabel), \(scoutsTabBadge(bots: bots, sync: syncService)) need attention"
         : Brand.botsTabLabel
     )
   }
@@ -697,7 +698,8 @@ private struct DuoAppNavigationSync: ViewModifier {
         item.badgeNoun = "need you"
       case .cto:
         item.badge = scoutsTabBadge(bots: bots, sync: syncService)
-        item.badgeNoun = "need you"
+        // It counts unread replies too, so not "need you".
+        item.badgeNoun = "need attention"
       default:
         break
       }

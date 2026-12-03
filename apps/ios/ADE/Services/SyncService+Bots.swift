@@ -266,7 +266,10 @@ enum BotRegistry {
   /// The pins a `bots.pins` value holds, read tolerantly: ids this build
   /// can't read are dropped, a repeat keeps its first place, at most 20.
   static func parsePins(_ value: Any?) -> [String] {
-    guard let object = value as? [String: Any], let ids = object["ids"] as? [Any] else { return [] }
+    // Only `v: 1` is a pins value; any other version reads as no pins.
+    guard let object = value as? [String: Any],
+          isOne(object["v"]),
+          let ids = object["ids"] as? [Any] else { return [] }
     var out: [String] = []
     for id in ids {
       if out.count >= maxPins { break }
@@ -1521,6 +1524,7 @@ final class BotsStore: ObservableObject {
   /// Fixtures for the preview screens only.
   /// Preview screens only: reads and writes stay on this phone.
   private var fixtureMode = false
+  var inFixtureMode: Bool { fixtureMode }
   /// The preview screens' home states by scout id (no machine connects there).
   private(set) var fixtureHomeViews: [String: BotHomeView] = [:]
 

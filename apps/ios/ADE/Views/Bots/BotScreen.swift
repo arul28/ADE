@@ -195,6 +195,41 @@ final class BotPageModel: ObservableObject {
   func noteSaved() { savedTick += 1 }
 }
 
+/// A read of the scout's home that failed: says which one, and reads it again.
+/// An empty list shows only after a read that worked.
+struct BotReadFailedLine: View {
+  let what: String
+  let error: String
+  let retry: () async -> Void
+  @State private var retrying = false
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Couldn't load \(what)")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(ADEColor.textPrimary)
+        Text(error)
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 8)
+      Button(retrying ? "Retrying…" : "Retry") {
+        Task {
+          retrying = true
+          await retry()
+          retrying = false
+        }
+      }
+      .font(.subheadline.weight(.semibold))
+      .disabled(retrying)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.vertical, 10)
+  }
+}
+
 /// The page's state that a call decides. Home states (none, offline) are
 /// read from the registry and the connection, never stored here.
 enum BotScreenPhase: Equatable {
@@ -594,7 +629,14 @@ struct BotScreen: View {
     firstError = nil
     defer { firstSending = false }
     do {
-      if view.fleetKey == nil && !syncService.hasLiveBotsBrain {
+      var wakeHome = false
+      if view.kind == .cloud, view.fleetKey != nil, !view.live {
+        // Its computer exists but is not up yet: the message goes on disk
+        // first, so a quit while it starts loses nothing, and `ensure`
+        // delivers it once the home is live.
+        store.holdFirstMessage(text, for: bot.id)
+        wakeHome = true
+      } else if view.fleetKey == nil && !syncService.hasLiveBotsBrain {
         try await syncService.startBotCloudComputer(bot)
         store.holdFirstMessage(text, for: bot.id)
       } else {
@@ -606,6 +648,11 @@ struct BotScreen: View {
       phase = .starting
       // The brain writes the scout's chat and home rows: read them.
       await store.reload()
+      if wakeHome {
+        // Wakes it and waits (a resting computer never wakes on its own). A
+        // home that stays down keeps the message held; nothing is lost.
+        _ = try? await syncService.botsCall(bot, method: "getState")
+      }
     } catch {
       ADEHaptics.error()
       firstError = error.localizedDescription
@@ -816,8 +863,13 @@ struct BotProfileSheet: View {
             .frame(minHeight: 44)
           }
         }
+      } else if let readError = model.errors["children"], !working {
+        BotReadFailedLine(what: "what's running", error: readError) { await model.loadActivity(bot, sync: syncService) }
       } else if !working {
         CtoEmptyLine(symbol: "cup.and.saucer", text: model.loading.contains("children") ? "Loading…" : "Nothing running")
+      }
+      if model.needs.isEmpty, model.errors["children"] == nil, let readError = model.errors["needs"] {
+        BotReadFailedLine(what: "what's waiting on you", error: readError) { await model.loadActivity(bot, sync: syncService) }
       }
       if !model.needs.isEmpty {
         CtoSectionTitle(title: "Waiting on you", count: model.needs.count)
@@ -841,7 +893,9 @@ struct BotProfileSheet: View {
       if home.live {
         CtoSectionTitle(title: "Open work")
         let items = (model.memory?.openWork ?? []).filter { $0.doneAt == nil }
-        if items.isEmpty {
+        if model.memory == nil, let readError = model.errors["memory"] {
+          BotReadFailedLine(what: "open work", error: readError) { await model.loadMemory(bot, sync: syncService) }
+        } else if items.isEmpty {
           CtoEmptyLine(symbol: "checklist", text: "Nothing open")
         } else {
           ADESettingsRows {
@@ -887,7 +941,9 @@ struct BotProfileSheet: View {
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { !$0.isEmpty && !$0.hasPrefix("#") }
         .map { $0.hasPrefix("- ") ? String($0.dropFirst(2)) : $0 }
-      if lines.isEmpty {
+      if model.memory == nil, let readError = model.errors["memory"] {
+        BotReadFailedLine(what: "notes", error: readError) { await model.loadMemory(bot, sync: syncService) }
+      } else if lines.isEmpty {
         CtoEmptyLine(
           symbol: "bookmark",
           text: model.loading.contains("memory") ? "Loading…" : "No notes yet",
@@ -905,7 +961,7 @@ struct BotProfileSheet: View {
           }
         }
       }
-      if let error = model.errors["memory"] {
+      if model.memory != nil, let error = model.errors["memory"] {
         ADESettingsNotice(message: error, tone: .crit).padding(.top, 10)
       }
     }
@@ -920,7 +976,7 @@ struct BotProfileSheet: View {
     } else if !home.live {
       CtoEmptyLine(symbol: "display", text: "Nothing open", hint: "It shows what \(bot.name) has open while its computer is awake.")
     } else if let error = model.errors["computer"] {
-      CtoEmptyLine(symbol: "display", text: "Couldn't read what it has open", hint: error)
+      BotReadFailedLine(what: "what it has open", error: error) { await model.loadComputer(bot, sync: syncService) }
     } else if let snapshot = model.computer {
       let uses = snapshot.listedUses
       if snapshot.screen == nil && uses.isEmpty {
@@ -959,10 +1015,12 @@ struct BotProfileSheet: View {
         .foregroundStyle(ADEColor.textMuted)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)
+    } else if let readError = model.errors["saved"] {
+      BotReadFailedLine(what: "what it last had open", error: readError) { await model.loadComputer(bot, sync: syncService) }
     } else {
       CtoEmptyLine(
         symbol: "display",
-        text: model.savedToolUse == nil && model.errors["saved"] == nil ? "Loading…" : "Nothing open",
+        text: model.savedToolUse == nil ? "Loading…" : "Nothing open",
         hint: "What it opens shows here while its \(Brand.cloudName) computer works."
       )
     }

@@ -118,7 +118,13 @@ struct WorkComposerSuggestionStrip: View {
 
   private func header(title: String, symbol: String, accent: Color, showsProgress: Bool) -> some View {
     HStack(spacing: 6) {
-      Image(systemName: symbol)
+      Group {
+        if symbol == BotsIconArt.symbolToken {
+          BotsGlyph(size: 12)
+        } else {
+          Image(systemName: symbol)
+        }
+      }
         .font(.caption2.weight(.semibold))
         .foregroundStyle(accent)
       Text(title.uppercased())
@@ -214,7 +220,13 @@ struct WorkComposerSuggestionStrip: View {
   private func row(_ suggestion: WorkComposerSuggestion) -> some View {
     let tint = accent(for: suggestion.section)
     return HStack(spacing: 10) {
-      Image(systemName: suggestion.symbolName)
+      Group {
+        if suggestion.symbolName == BotsIconArt.symbolToken {
+          BotsGlyph(size: 18)
+        } else {
+          Image(systemName: suggestion.symbolName)
+        }
+      }
         .font(.footnote.weight(.semibold))
         .foregroundStyle(tint)
         .frame(width: 28, height: 28)

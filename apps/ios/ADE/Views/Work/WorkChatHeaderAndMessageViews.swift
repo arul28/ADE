@@ -421,7 +421,7 @@ struct WorkChatSessionMenuItems: View {
 
     if let makeScout {
       Button(action: makeScout) {
-        Label("Make this a \(Brand.botNoun)", systemImage: "pawprint")
+        Label { Text("Make this a \(Brand.botNoun)") } icon: { Image(uiImage: BotsIconArt.frontFace(size: 18)) }
       }
     }
 
