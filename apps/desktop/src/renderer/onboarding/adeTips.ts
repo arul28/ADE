@@ -249,7 +249,7 @@ const TIP_LIST = [
   // Agents
   {
     id: "import-chats", group: "agents", icon: DownloadSimple, title: "Import your chats",
-    size: "screen", shot: { src: importShot, alt: "The import window: past Claude, Codex and Cursor chats on this computer" },
+    size: "screen", shot: { src: importShot, alt: "The import window: past Droid, Kimi and Grok chats on this computer" },
     sentence: `Bring in past chats from Claude Code, Codex, Cursor and more, and keep going in ${BRAND.NAME}.`,
     action: draft(
       spot("import-pill", "Import past chats from Claude Code, Codex, Cursor and more."),
@@ -258,7 +258,7 @@ const TIP_LIST = [
   },
   {
     id: "at-menu", group: "agents", icon: At, title: "Subagents on any model",
-    size: "screen", shot: { src: subagentsShot, alt: "A message asking for DeepSeek and GPT-6 Luna subagents, and the four subagents it started" },
+    size: "screen", shot: { src: subagentsShot, alt: "A message asking GPT-6 Luna, Claude Haiku and DeepSeek for one job each, and the three subagents it started" },
     sentence: "Type @ to pick any model, from any provider, at the effort you want. It runs as a subagent and reports back.",
     action: draft(spot("composer", "Type @ and a model's name to give part of the task to a subagent on it. Pick as many as you like.")),
   },
@@ -411,7 +411,7 @@ const TIP_LIST = [
   },
   {
     id: "connect-machine", group: "machines", icon: DesktopTower, title: "Connect another computer",
-    size: "screen", shot: { src: machinesShot, alt: "The Connections panel listing connected, available and offline computers" },
+    size: "screen", shot: { src: machinesShot, alt: `The Connections panel: a connected computer, one not reachable right now, and ${BRAND.CLOUD_NAME}` },
     sentence: "One project tab shows every computer's work. Connect a computer to drive its lanes and chats from here.",
     action: connections("machines", "Your computers. Connect one to drive its lanes and chats from here."),
   },
@@ -500,13 +500,13 @@ const TIP_LIST = [
   // Git
   {
     id: "lanes", group: "git", icon: GitFork, title: "Lanes",
-    size: "screen", shot: { src: lanesShot, alt: "A lane: its branch, its commit ahead of main, and the chat that made it" },
+    size: "screen", shot: { src: lanesShot, alt: "A lane: its branch, 3 commits ahead of main, its pull request and the chat that made it" },
     sentence: "Each piece of work gets its own worktree and branch, so agents never step on each other.",
     action: page("/lanes", at('[data-tour="lanes.newLane"]', "New lane: a worktree on its own branch, for one piece of work.")),
   },
   {
     id: "prs", group: "git", icon: GitPullRequest, title: "Pull requests",
-    size: "screen", shot: { src: prsShot, alt: "A pull request with its description, branch and checks" },
+    size: "screen", shot: { src: prsShot, alt: "A pull request with its branch, changes and checks" },
     sentence: "Checks, reviews and merges for this project, without opening GitHub.",
     action: page("/prs", at('[data-tour="prs.list"]', "Every PR in this project, with its checks and reviews.")),
   },
@@ -564,13 +564,13 @@ const TIP_LIST = [
   // Make it yours
   {
     id: "home-widgets", group: "yours", icon: SquaresFour, title: "Home screen widgets",
-    size: "screen", shot: { src: widgetsShot, alt: "The home page: projects, pull requests, weather and contributions" },
+    size: "screen", shot: { src: widgetsShot, alt: "The home page: pull requests and contributions" },
     sentence: "Pick the widgets on your home screen, their sizes and their order.",
     action: { place: { kind: "go", to: "home" }, spots: [spot("home-customize", "Customize: add, move and resize widgets.")] },
   },
   {
     id: "themes", group: "yours", icon: Palette, title: "Themes and backgrounds",
-    size: "screen", shot: { src: themesShot, alt: "Appearance settings: the theme gallery and a live preview" },
+    size: "screen", shot: { src: themesShot, alt: "Appearance settings: the theme gallery" },
     sentence: `Choose a theme, your own colours and fonts, and a picture behind ${BRAND.NAME}, or shuffle pictures sized for your screen.`,
     action: setting("appearance.theme", "Pick a theme. Your own colours, fonts and backgrounds are further down."),
   },
