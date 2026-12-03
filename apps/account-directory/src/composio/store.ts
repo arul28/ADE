@@ -596,11 +596,12 @@ export async function resolveToolTier(
 export async function computeApprovalDedupKey(input: {
   userId: string;
   chatSessionId: string;
-  tools: Array<{ connectionId: string; toolSlug: string; arguments: Record<string, unknown> }>;
+  tools: Array<{ connectionId: string; toolSlug: string; gated?: boolean; arguments: Record<string, unknown> }>;
 }): Promise<string> {
   const canonical = input.tools.map((t) => ({
     id: t.connectionId.trim(),
     s: t.toolSlug.trim().toUpperCase(),
+    g: t.gated !== false,
     a: sortKeysDeep(t.arguments ?? {}),
   }));
   return (await sha256Hex(JSON.stringify({ u: input.userId, c: input.chatSessionId, t: canonical }))).slice(0, 40);
@@ -752,14 +753,33 @@ export async function resolveApproval(
 
   const nextStatus: ComposioApprovalStatus = decision === "deny" ? "denied" : "approved";
   const decisionMode = decision === "always_allow_action" ? "always_action" : decision === "allow_once" ? "once" : null;
+  let consumedAt: number | null = null;
+  const parsedActions = decision === "always_allow_action"
+    ? parseJsonArray<ComposioApprovalActionItem>(existing.actions_json)
+    : [];
+  if (decision === "always_allow_action") {
+    // Only leave an always_action grant unconsumed when a stricter per-chat/bot `ask`
+    // override ignores `conn.allowedActions`; otherwise `conn.allowedActions` authorizes
+    // the retry directly and no unconsumed approval grant is left behind.
+    const policyKey = existing.subject_id?.trim() || existing.chat_session_id;
+    const chatOverride = policyKey ? await getChatPolicyOverride(db, userId, policyKey) : null;
+    const tightenedByChat = parsedActions.some((action) => {
+      if (action.tier === "read" || !action.connectionId) return false;
+      const override = chatOverride?.tierOverrides[action.connectionId];
+      return override?.[action.tier] === "ask";
+    });
+    if (!tightenedByChat) {
+      consumedAt = now;
+    }
+  }
   const res = await db.prepare(`
     UPDATE composio_approvals
-    SET status = ?, decision_mode = ?, resolved_at = ?
+    SET status = ?, decision_mode = ?, consumed_at = COALESCE(consumed_at, ?), resolved_at = ?
     WHERE request_id = ? AND user_id = ? AND status = 'pending' AND (expires_at IS NULL OR expires_at > ?)
-  `).bind(nextStatus, decisionMode, now, requestId, userId, now).run();
+  `).bind(nextStatus, decisionMode, consumedAt, now, requestId, userId, now).run();
 
   if ((res.meta?.changes ?? 0) === 1 && decision === "always_allow_action") {
-    const actions = parseJsonArray<ComposioApprovalActionItem>(existing.actions_json);
+    const actions = parsedActions;
     const byConnection = new Map<string, Set<string>>();
     for (const action of actions) {
       if (!action.connectionId) continue;

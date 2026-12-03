@@ -569,7 +569,7 @@ async function handleMcpGateway(
 
     const gatedActions: ComposioApprovalActionItem[] = [];
     const resolvedToolkits: string[] = [];
-    const resolvedForDedup: Array<{ connectionId: string; toolSlug: string; arguments: Record<string, unknown> }> = [];
+    const resolvedForDedup: Array<{ connectionId: string; toolSlug: string; gated: boolean; arguments: Record<string, unknown> }> = [];
     const pinnedTools: Record<string, unknown>[] = [];
 
     for (const item of parsedTools) {
@@ -606,7 +606,8 @@ async function handleMcpGateway(
       // Stricter per-chat/bot tierOverride ("ask") overrides connection-level allowedActions.
       const tightenedByChat = tier !== "read" && chatTierOverride?.[tier] === "ask";
       const explicitlyAllowed = !tightenedByChat && conn.allowedActions.includes(item.toolSlug);
-      if (tierRule === "ask" && !explicitlyAllowed) {
+      const needsApproval = tierRule === "ask" && !explicitlyAllowed;
+      if (needsApproval) {
         gatedActions.push({
           connectionId: conn.id,
           toolkitSlug: conn.toolkitSlug,
@@ -621,6 +622,7 @@ async function handleMcpGateway(
       resolvedForDedup.push({
         connectionId: conn.id,
         toolSlug: item.toolSlug,
+        gated: needsApproval,
         arguments: item.arguments,
       });
 
