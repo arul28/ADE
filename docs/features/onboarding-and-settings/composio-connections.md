@@ -12,7 +12,7 @@ one Mac — manages the seven **Mac apps** per Mac.
 
 - Account server (`apps/account-directory/`):
   - `migrations/0094_composio_connections.sql`,
-    `migrations/0095_composio_project_scope.sql`: D1 tables for
+    `migrations/0100_composio_project_scope.sql`: D1 tables for
     `composio_connections` (including `projects_mode`, `projects_json`,
     `personal_chats`), `composio_chat_policies`, `composio_approvals`,
     `composio_sessions`, `composio_usage_days`, and `composio_burst_events`.
@@ -66,8 +66,9 @@ one Mac — manages the seven **Mac apps** per Mac.
   - `apps/ade-cli/src/cliApps.ts`: `daex apps` and `daex contacts|notes|reminders|calendar|mail|location`.
 - UI clients:
   - Desktop & hosted web:
-    `renderer/components/settings/integrations/{IntegrationsHome,ComposioAppPage,VendorMcpAppPage,MacAppDetailPage,UnifiedBuiltInPages,WhereScopePicker,ProjectScopePicker,useComposioConnections,useAllMacApps,useIntegrationScopes}.tsx`,
-    `connectApps.css`, `renderer/components/settings/machines/MachineOnThisComputer.tsx`
+    `renderer/components/settings/integrations/{IntegrationsHome,ComposioAppPage,VendorMcpAppPage,MacAppDetailPage,UnifiedBuiltInPages,WhereScopePicker,ProjectScopePicker,ScopePickerShared,TierControls,integrationAppShared}.tsx`,
+    `renderer/components/settings/integrations/{integrationRows,useComposioConnections,useAllMacApps,useIntegrationScopes}.ts`,
+    `connectApps.css`, `renderer/components/settings/machines/{MachineOnThisComputer.tsx,connectedAppsModel.ts}`
     ("Connected apps" tile), `renderer/components/chat/ConnectionApprovalCard.tsx`,
     `renderer/webclient/adapter/index.ts`.
   - App icons (desktop & hosted web):

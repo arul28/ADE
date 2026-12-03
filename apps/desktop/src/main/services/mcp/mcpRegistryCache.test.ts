@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCachedMcpRegistry } from "./mcpRegistryCache";
+import { resolveMcpRegistryForLaunch } from "../chat/mcpRegistryLaunch";
 import {
   mcpRegistryToCallerServers,
   nextUniqueMcpServerName,
@@ -10,6 +11,7 @@ import {
 } from "../../../shared/mcpRegistry";
 import { defaultProjectScopeForMcpCatalogue, mcpCatalogueEntry } from "../../../shared/mcpCatalogue";
 import { defaultProjectScopeForComposioApp } from "../../../shared/composioConnections";
+import { DAEX_CLOUD_WHERE_KEY, normalizeLocalProjectKey } from "../../../shared/whereScope";
 
 const OLD = "repo:github.com/acme/project";
 const NEW = "repo:github.com/acme/renamed";
@@ -124,5 +126,142 @@ describe("Vendor MCP multi-account naming and Computers/Projects scoping", () =>
     expect(defaultProjectScopeForMcpCatalogue(mcpCatalogueEntry("notion")!)).toBe("all_projects");
     expect(defaultProjectScopeForComposioApp("asana")).toBe("current_project");
     expect(defaultProjectScopeForComposioApp("gmail")).toBe("all_projects");
+  });
+
+  it("enforces DAEX Cloud env, local-only project keys, missing machine keys, and proved-only repo aliases at launch", () => {
+    const home = tempDir("ade-mcp-launch-home-");
+    const localProject = tempDir("ade-mcp-local-proj-");
+    const otherLocalProject = tempDir("ade-mcp-local-other-");
+    const localKey = normalizeLocalProjectKey(localProject)!;
+
+    const servers: McpRegistryServer[] = [
+      {
+        name: "cloud-only",
+        transport: "http",
+        url: "https://cloud-only.example/mcp",
+        envNames: [],
+        headerNames: [],
+        enabled: true,
+        where: { mode: "only", machines: [DAEX_CLOUD_WHERE_KEY] },
+      },
+      {
+        name: "no-cloud",
+        transport: "http",
+        url: "https://no-cloud.example/mcp",
+        envNames: [],
+        headerNames: [],
+        enabled: true,
+        where: { mode: "except", machines: [DAEX_CLOUD_WHERE_KEY] },
+      },
+      {
+        name: "mac-only",
+        transport: "http",
+        url: "https://mac-only.example/mcp",
+        envNames: [],
+        headerNames: [],
+        enabled: true,
+        where: { mode: "only", machines: ["mac-other"] },
+      },
+      {
+        name: "local-scoped",
+        transport: "http",
+        url: "https://local-scoped.example/mcp",
+        envNames: [],
+        headerNames: [],
+        enabled: true,
+        projects: { mode: "only", projects: [localKey], personalChats: false },
+      },
+      {
+        name: "old-alias-only",
+        transport: "http",
+        url: "https://old-alias.example/mcp",
+        envNames: [],
+        headerNames: [],
+        enabled: true,
+        projects: { mode: "only", projects: [OLD], personalChats: false },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(home, "account-settings.json"),
+      JSON.stringify({
+        accountUserId: "user_a",
+        settings: { "all\u0000mcp.servers": { value: servers } },
+      }),
+    );
+
+    // 1. Missing machine key (no sync-cloud-relay.json) fails closed for restricted `where` servers,
+    //    while matching a local-only project key by normalized path.
+    vi.stubEnv("ADE_HOME", home);
+    vi.stubEnv("ADE_CLOUD_INSTANCE_ID", "");
+    const localLaunch = resolveMcpRegistryForLaunch({
+      provider: "claude",
+      adeHome: home,
+      projectRoot: localProject,
+      readSecret: () => null,
+    });
+    expect(Object.keys(localLaunch.servers ?? {})).toEqual(["local-scoped"]);
+
+    const otherLocalLaunch = resolveMcpRegistryForLaunch({
+      provider: "claude",
+      adeHome: home,
+      projectRoot: otherLocalProject,
+      readSecret: () => null,
+    });
+    expect(otherLocalLaunch.servers).toBeNull();
+
+    // 2. DAEX Cloud (`ADE_CLOUD_INSTANCE_ID` 10-char id) includes `only:[__ade_cloud__]` and excludes `except:[__ade_cloud__]`.
+    vi.stubEnv("ADE_CLOUD_INSTANCE_ID", "abcde12345");
+    const cloudLaunch = resolveMcpRegistryForLaunch({
+      provider: "claude",
+      adeHome: home,
+      projectRoot: otherLocalProject,
+      readSecret: () => null,
+    });
+    expect(Object.keys(cloudLaunch.servers ?? {})).toEqual(["cloud-only"]);
+
+    // 3. Unproved alias (lookup failed / mismatched repoId) must NOT grant access to `old-alias-only`.
+    vi.stubEnv("ADE_CLOUD_INSTANCE_ID", "");
+    fs.mkdirSync(path.join(home, "secrets"), { recursive: true });
+    fs.writeFileSync(path.join(home, "secrets", "sync-cloud-relay.json"), JSON.stringify({ machineKey: "mac-local" }));
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1,
+      userId: "user_a",
+      cursor: 1,
+      projects: {
+        ap_1: {
+          id: "ap_1",
+          host: "github.com",
+          repoId: 42,
+          repoKey: NEW,
+          owner: "acme",
+          name: "renamed",
+          defaultBranch: null,
+          addedAt: 0,
+          removedAt: null,
+          mergedInto: null,
+          aliases: [OLD, NEW],
+          copies: [],
+        },
+      },
+      firstFill: null,
+      fills: {},
+      published: null,
+      publishFailures: null,
+      mainCheckouts: [],
+      // Checkout reports a different repoId (99 != 42), so OLD is unproven and must not grant access.
+      repoLookups: {
+        [NEW]: { status: "found", repoId: 99, checkedAt: Date.now() - 60_000, foundAt: Date.now() - 60_000, failures: 0, nextAt: Date.now() + 3_600_000 },
+      },
+    }));
+    const renamedProject = tempDir("ade-mcp-unproven-proj-");
+    fs.mkdirSync(path.join(renamedProject, ".git"));
+    fs.writeFileSync(path.join(renamedProject, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/renamed.git\n');
+    const unprovenLaunch = resolveMcpRegistryForLaunch({
+      provider: "claude",
+      adeHome: home,
+      projectRoot: renamedProject,
+      readSecret: () => null,
+    });
+    expect(Object.keys(unprovenLaunch.servers ?? {})).toEqual(["no-cloud"]);
   });
 });

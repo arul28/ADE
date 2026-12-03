@@ -366,6 +366,32 @@ describe("Composio connections security and MCP gateway contract", () => {
     );
     expect(rightProjectRes.status).toBe(202);
 
+    // 3e. Reconnect upsert updates explicitly provided scope/permissions and preserves them when omitted.
+    const reconnected = await upsertInitializingConnection(d1.DB, {
+      userId,
+      connectionId: "ca_work",
+      toolkitSlug: "gmail",
+      label: "Work Updated",
+      where: { mode: "only", machines: ["mac-reconnected"] },
+      projects: { mode: "only", projects: ["repo:github.com/acme/gamma"], personalChats: true },
+      permissions: { read: "auto", write: "auto", delete: "off" },
+    });
+    expect(reconnected.label).toBe("Work Updated");
+    expect(reconnected.where).toEqual({ mode: "only", machines: ["mac-reconnected"] });
+    expect(reconnected.projects).toEqual({ mode: "only", projects: ["repo:github.com/acme/gamma"], personalChats: true });
+    expect(reconnected.permissions).toEqual({ read: "auto", write: "auto", delete: "off" });
+
+    const preserved = await upsertInitializingConnection(d1.DB, {
+      userId,
+      connectionId: "ca_work",
+      toolkitSlug: "gmail",
+      label: "",
+    });
+    expect(preserved.label).toBe("Work Updated");
+    expect(preserved.where).toEqual({ mode: "only", machines: ["mac-reconnected"] });
+    expect(preserved.projects).toEqual({ mode: "only", projects: ["repo:github.com/acme/gamma"], personalChats: true });
+    expect(preserved.permissions).toEqual({ read: "auto", write: "auto", delete: "off" });
+
     // 4. Account deletion erases connections, approvals, AND daily usage rows.
     await deleteComposioAccount(env, userId);
     expect(d1.rows("SELECT 1 FROM composio_connections WHERE user_id = ?", userId)).toHaveLength(0);
