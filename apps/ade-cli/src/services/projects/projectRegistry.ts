@@ -102,6 +102,13 @@ export type ProjectAccountLink = {
   githubRepoId?: number | null;
   accountProjectId?: string | null;
   accountProjectUserId?: string | null;
+  /**
+   * The origin these links were worked out for (the record's origin as
+   * `list()` gave it). Saved with them, so a checkout that moved to another
+   * repository keeps its new links: `list()` drops links whose saved origin
+   * names another repository.
+   */
+  gitOriginUrl?: string | null;
 };
 
 /** The account fields of a stored record, kept only when they have the right shape. */
@@ -564,6 +571,7 @@ export class ProjectRegistry {
       (link.githubRepoId !== undefined && (record.githubRepoId ?? null) !== link.githubRepoId)
       || (link.accountProjectId !== undefined && (record.accountProjectId ?? null) !== link.accountProjectId)
       || (link.accountProjectUserId !== undefined && (record.accountProjectUserId ?? null) !== link.accountProjectUserId)
+      || (link.gitOriginUrl != null && record.gitOriginUrl !== link.gitOriginUrl)
     );
     if (!links.some((link) => differs(current.get(link.projectId), link))) return 0;
     return this.mutate("set_account_links", { count: links.length }, (file) => {
@@ -585,6 +593,7 @@ export class ProjectRegistry {
           if (link.accountProjectUserId === null) delete next.accountProjectUserId;
           else next.accountProjectUserId = link.accountProjectUserId;
         }
+        if (link.gitOriginUrl != null) next.gitOriginUrl = link.gitOriginUrl;
         file.projects[index] = { ...next, ...accountLinkFields(next) };
         changed += 1;
       }

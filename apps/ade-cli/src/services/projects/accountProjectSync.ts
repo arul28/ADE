@@ -671,6 +671,8 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
         githubRepoId: repoId ?? (record.githubRepoId ?? null),
         accountProjectId: projectId,
         accountProjectUserId: projectId ? userId : null,
+        // The origin these links were worked out for: saved with them.
+        gitOriginUrl: record.gitOriginUrl,
       });
     }
     try {

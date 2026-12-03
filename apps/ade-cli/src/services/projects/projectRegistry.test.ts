@@ -575,6 +575,18 @@ describe("ProjectRegistry", () => {
     expect(moved?.gitOriginUrl).toBe("https://github.com/arul28/Renamed.git");
     expect(moved?.accountProjectId).toBeUndefined();
     expect(moved?.githubRepoId).toBeUndefined();
+
+    // Account sync then links the checkout to its new repository, saving the
+    // origin it worked the links out for: they show from then on.
+    registry.setAccountLinks([{
+      projectId: registered.projectId,
+      githubRepoId: 77,
+      accountProjectId: `ap_${"b".repeat(32)}`,
+      accountProjectUserId: "user-1",
+      gitOriginUrl: moved!.gitOriginUrl,
+    }]);
+    clock.mockReturnValue(startMs + 15 * 60_000);
+    expect(registry.get(registered.projectId)).toMatchObject({ accountProjectId: `ap_${"b".repeat(32)}`, githubRepoId: 77 });
   });
 
   it("sends a repository key to this machine's one checkout of it, and never guesses between two", () => {
