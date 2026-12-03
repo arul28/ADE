@@ -13,14 +13,19 @@
  * - Through the relay's account notify (`POST /attention/account/notify`), the
  *   path `daex notify` uses: every phone on the account, `active`
  *   interruption level (never time-sensitive), and the phone's own switches
- *   (notifications off, quiet hours, a muted machine, Hide previews).
+ *   (notifications off, quiet hours, a muted machine, Hide previews). Its
+ *   `kind` makes the relay filter a "needs you" by the "needs you" setting
+ *   (with an hourly bound of its own, so `daex notify` never starves it) and
+ *   a notice by "agent message"; a relay from before `kind` treats both as a
+ *   message.
  */
 import { BOT_NEEDS_YOU_LINE, botDeepLink, botNoticeLine } from "../../../../desktop/src/shared/botPush";
 import { CUSTOM_NOTIFICATION_HOURLY_LIMIT } from "../../../../desktop/src/shared/types/attention";
 import type { BotId, BotStatus } from "../../../../desktop/src/shared/types/bots";
 import { PushRelayNotifyRateLimitedError, PushRelayRequestError } from "../push/pushRelayClient";
 
-export type BotPushNotice = { title: string; body: string; deepLink: string };
+/** `kind` picks the phone setting the relay filters by ("needs you" or "agent message") and the needs-you hourly bound. */
+export type BotPushNotice = { title: string; body: string; deepLink: string; kind: "needs_you" | "message" };
 
 export type BotPushDeps = {
   /** Sends one account push; null when this brain can't (no relay, signed out). */
@@ -62,7 +67,7 @@ export function createBotPushes(deps: BotPushDeps) {
       if (first && accountRow?.needsYou && deviceId && accountRow.homeDeviceId === deviceId) return;
       const target = deps.target(botId);
       if (!target || target.muted || !deps.send) return;
-      deps.send({ title: target.name, body: BOT_NEEDS_YOU_LINE, deepLink: botDeepLink(botId) }).then(
+      deps.send({ title: target.name, body: BOT_NEEDS_YOU_LINE, deepLink: botDeepLink(botId), kind: "needs_you" }).then(
         () => deps.logger.info("bots.push_needs_you", { botId }),
         (error: unknown) => deps.logger.warn("bots.push_failed", { botId, kind: "needs_you", error: errorText(error) }),
       );
@@ -78,7 +83,7 @@ export function createBotPushes(deps: BotPushDeps) {
       if (!deps.send) throw new Error("This computer can't send notifications right now. Sign in, then try again.");
       let result: unknown;
       try {
-        result = await deps.send({ title: target.name, body: line, deepLink: botDeepLink(botId) });
+        result = await deps.send({ title: target.name, body: line, deepLink: botDeepLink(botId), kind: "message" });
       } catch (error) {
         // The same words `daex notify` uses for the relay's refusals.
         if (error instanceof PushRelayNotifyRateLimitedError) {

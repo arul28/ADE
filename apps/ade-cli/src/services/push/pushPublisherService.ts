@@ -3230,6 +3230,8 @@ export function createPushPublisherService(deps: PushPublisherDeps) {
       deepLink?: string | null;
       /** The canonical project a chat or PR link belongs to. */
       projectId?: string | null;
+      /** A DAEX scout's push (`botPush.ts`): the setting the relay filters it by. */
+      kind?: "needs_you" | "message" | null;
     }): Promise<AccountNotificationResult> {
       const { projectId, ...rest } = notification;
       const project = projectId ? [...scopes.entries()].find(([key, scope]) =>

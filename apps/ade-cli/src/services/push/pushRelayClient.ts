@@ -1019,6 +1019,8 @@ export function createPushRelayClient(args: {
       deepLink?: string | null;
       machineKey?: string | null;
       projectSettingsKey?: string | null;
+      /** A DAEX scout's push: which setting the relay filters it by (older relays ignore it). */
+      kind?: "needs_you" | "message" | null;
     }): Promise<AccountNotificationResult> {
       const expectedAccountUserId = args.getAccountUserId?.() ?? undefined;
       if (!args.getAccountAccessToken || !expectedAccountUserId) {
@@ -1031,6 +1033,7 @@ export function createPushRelayClient(args: {
           ...(notification.deepLink ? { deepLink: notification.deepLink } : {}),
           ...(notification.machineKey ? { machineKey: notification.machineKey } : {}),
           ...(notification.projectSettingsKey ? { projectSettingsKey: notification.projectSettingsKey } : {}),
+          ...(notification.kind ? { kind: notification.kind } : {}),
         },
         accountAuthorized: true,
         expectedAccountUserId,
