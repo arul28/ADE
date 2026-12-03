@@ -660,17 +660,26 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     linked: Map<string, string>,
     state: AccountProjectSyncState,
   ): void => {
-    const copyIds = new Set(copies.map((copy) => copy.checkoutId));
+    const copyByCheckout = new Map(copies.map((copy) => [copy.checkoutId, copy] as const));
     const links: ProjectAccountLink[] = [];
     for (const record of options.registry.list()) {
       const identity = githubRepoIdentityFromOrigin(record.gitOriginUrl);
       const repoId = identity ? state.repoLookups[identity.repoKey]?.repoId ?? null : null;
-      const projectId = copyIds.has(record.projectId) ? linked.get(record.projectId) ?? null : null;
+      // The copy was published for the address its origin had then. A checkout
+      // whose origin moved to another address while this sync ran gets no
+      // account link now (the next sync links it from its new origin): saving
+      // the old repository's project id with the new origin would send work
+      // meant for the old repository here.
+      const copy = copyByCheckout.get(record.projectId);
+      const stillThatAddress = copy != null && identity != null && identity.repoKey === copy.repoKey;
+      const projectId = stillThatAddress ? linked.get(record.projectId) ?? null : null;
       links.push({
         projectId: record.projectId,
         githubRepoId: repoId ?? (record.githubRepoId ?? null),
         accountProjectId: projectId,
         accountProjectUserId: projectId ? userId : null,
+        // The origin these links were worked out for: saved with them.
+        gitOriginUrl: record.gitOriginUrl,
       });
     }
     try {
