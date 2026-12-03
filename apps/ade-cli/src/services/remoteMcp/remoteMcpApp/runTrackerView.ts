@@ -217,6 +217,8 @@ export function viewChatWait(r: unknown, scope: Scope): HTMLElement {
       provider: str(summary?.provider),
       model: str(summary?.model),
       reasoningEffort: str(summary?.reasoningEffort),
+      fastMode: summary?.fastMode,
+      access: str(summary?.access),
     }),
   }, needsMeta);
 }

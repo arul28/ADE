@@ -160,11 +160,23 @@ export function viewChatRead(r: unknown, scope: Scope): HTMLElement {
     return (isObj(res) ? res : {}) as Partial<TranscriptRead>;
   };
 
+  let refreshBtn: HTMLButtonElement | null = null;
+  const setReadBusy = (mode: "earlier" | "refresh" | null, earlierLabel = "Load earlier messages") => {
+    const busy = mode !== null;
+    if (earlierBtn) {
+      earlierBtn.disabled = busy;
+      earlierBtn.textContent = mode === "earlier" ? "Loading…" : earlierLabel;
+    }
+    if (refreshBtn) {
+      refreshBtn.disabled = busy;
+      refreshBtn.textContent = mode === "refresh" ? "Refreshing…" : "Refresh";
+    }
+  };
+
   if (earlierBtn && sessionId) {
     earlierBtn.addEventListener("click", () => {
       const mine = ++opSeq;
-      earlierBtn.disabled = true;
-      earlierBtn.textContent = "Loading…";
+      setReadBusy("earlier");
       const prevHeight = tx.scrollHeight;
       (async () => {
         // Default chat_read omits nextCursor; `before: 0` returns the newest page + nextCursor.
@@ -205,16 +217,14 @@ export function viewChatRead(r: unknown, scope: Scope): HTMLElement {
         // Tool-only stretches can return 0 text entries while nextCursor still points to earlier messages.
         hasEarlier = cursor !== null;
         earlierBtn.hidden = !hasEarlier;
-        earlierBtn.disabled = false;
-        earlierBtn.textContent = "Load earlier messages";
+        setReadBusy(null);
         syncCount();
         tx.scrollTop += tx.scrollHeight - prevHeight;
         updateFades();
         reportSize();
       })().catch(() => {
         if (opSeq !== mine) return;
-        earlierBtn.disabled = false;
-        earlierBtn.textContent = "Try loading earlier again";
+        setReadBusy(null, "Try loading earlier again");
       });
     });
   }
@@ -231,11 +241,10 @@ export function viewChatRead(r: unknown, scope: Scope): HTMLElement {
   const foot = h("div", { cls: "foot" }, expandBtn);
 
   if (canRead && sessionId) {
-    const refreshBtn = h("button", { cls: "btn sm ghost", type: "button", title: "Refresh messages" }, "Refresh");
+    refreshBtn = h("button", { cls: "btn sm ghost", type: "button", title: "Refresh messages" }, "Refresh");
     refreshBtn.addEventListener("click", () => {
       const mine = ++opSeq;
-      refreshBtn.disabled = true;
-      refreshBtn.textContent = "Refreshing…";
+      setReadBusy("refresh");
       refreshChatMeta(sessionId, scope).then((st) => {
         if (opSeq === mine && cardRef) applyChatMeta(cardRef, metaSlot, openSlot, st, scope);
       }).catch(() => { /* keep existing header metadata */ });
@@ -254,20 +263,14 @@ export function viewChatRead(r: unknown, scope: Scope): HTMLElement {
           total = num(fresh.totalEntries) ?? shownCount;
           cursor = num(fresh.nextCursor);
           hasEarlier = fresh.truncated === true || cursor !== null;
-          if (earlierBtn) {
-            earlierBtn.hidden = !hasEarlier;
-            earlierBtn.disabled = false;
-            earlierBtn.textContent = "Load earlier messages";
-          }
+          if (earlierBtn) earlierBtn.hidden = !hasEarlier;
           syncCount();
           requestAnimationFrame(() => { tx.scrollTop = tx.scrollHeight; updateFades(); reportSize(); });
         }
-        refreshBtn.disabled = false;
-        refreshBtn.textContent = "Refresh";
+        setReadBusy(null);
       }).catch(() => {
         if (opSeq !== mine) return;
-        refreshBtn.disabled = false;
-        refreshBtn.textContent = "Refresh";
+        setReadBusy(null);
       });
     });
 

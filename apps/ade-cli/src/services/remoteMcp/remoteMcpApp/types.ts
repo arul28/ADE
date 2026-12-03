@@ -90,6 +90,8 @@ export type ChatWaitResult = {
     provider?: string | null;
     model?: string | null;
     reasoningEffort?: string | null;
+    fastMode?: boolean | null;
+    access?: string | null;
     status?: string | null;
     awaitingInput?: boolean;
     lastOutputPreview?: string | null;

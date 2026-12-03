@@ -311,7 +311,7 @@ const CHAT_FIELDS = [
   // parent. Without them a CLI row reads as a chat that never has events.
   "kind", "exitCode", "parentSessionId",
 ] as const;
-const CHAT_WAIT_SUMMARY_FIELDS = [...CHAT_FIELDS, "reasoningEffort", "awaitingInput", "pendingInputItemId"] as const;
+const CHAT_WAIT_SUMMARY_FIELDS = [...CHAT_FIELDS, "reasoningEffort", "fastMode", "awaitingInput", "pendingInputItemId"] as const;
 /** What a proof review tells a remote model; the local paths stay on the computer. */
 const PROOF_REVIEW_FIELDS = [
   "artifactId", "chatSessionId", "media", "title", "createdAt", "width", "height", "durationSeconds",
@@ -877,7 +877,13 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       const { summary, ...rest } = value;
       const again = rest.error === "timed_out" ? { waitAgain: true } : {};
       if (!isRecord(summary)) return { ...rest, ...again };
-      return { ...rest, ...again, summary: pick(summary, CHAT_WAIT_SUMMARY_FIELDS), link: chatLink(nonEmptyString(rest.sessionId), nonEmptyString(summary.laneId), context) };
+      const access = chatAccess(summary, nonEmptyString(summary.provider));
+      return {
+        ...rest,
+        ...again,
+        summary: { ...pick(summary, CHAT_WAIT_SUMMARY_FIELDS), ...(access ? { access } : {}) },
+        link: chatLink(nonEmptyString(rest.sessionId), nonEmptyString(summary.laneId), context),
+      };
     },
     next: (result, input) => {
       if (!isRecord(result)) return null;
