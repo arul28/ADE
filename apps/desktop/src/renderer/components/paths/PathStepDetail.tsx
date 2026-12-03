@@ -132,6 +132,7 @@ export function PathStepDetail({
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [openNoteCheckId, setOpenNoteCheckId] = useState<string | null>(null);
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
+  const [copiedCheckId, setCopiedCheckId] = useState<string | null>(null);
 
   const wasBusyRef = useRef(busy);
   const pendingCloseRef = useRef<{ checkId: string; target: "reason" | "note" } | null>(null);
@@ -254,7 +255,6 @@ export function PathStepDetail({
 
         {step.messageError ? (
           <div className="ade-path-notice" data-tone="warn" role="status">
-            <strong>Could not notify chat</strong>
             <span>{step.messageError}</span>
           </div>
         ) : null}
@@ -405,6 +405,25 @@ export function PathStepDetail({
 
                   {check.latest?.detail ? (
                     <pre className="ade-path-check-detail">{check.latest.detail}</pre>
+                  ) : null}
+
+                  {check.unblockedBy === "agent" && check.reportCommand ? (
+                    <div className="ade-path-report-cmd">
+                      <span className="ade-path-report-cmd-label">The agent reports this with</span>
+                      <div className="ade-path-report-cmd-row">
+                        <code title={check.reportCommand}>{check.reportCommand}</code>
+                        <button
+                          type="button"
+                          className="ade-path-btn"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(check.reportCommand!);
+                            setCopiedCheckId(check.id);
+                          }}
+                        >
+                          {copiedCheckId === check.id ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
 
                   {allowed.length > 0 ? (

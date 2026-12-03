@@ -84,6 +84,7 @@ steps:
         optional: true
 ```
 
+- `path.yml` is at most 1 MiB, and may not use YAML aliases or repeat a key.
 - `id` uses letters, numbers, dots, underscores or hyphens. A Marketplace
   Path's ID must match its catalog ID.
 - Steps run in order. A step with no `needs` needs the step before it.
@@ -99,10 +100,10 @@ steps:
 | --- | --- | --- |
 | `agent` | The agent reports it passed. A note is optional. | The agent |
 | `approval` | A person approves it in DAEX. An agent can never pass it. | A person |
-| `script` | DAEX runs `run` through a POSIX shell in the lane's worktree and it exits with 0. `$DAEX_PATH_DIR` is the Path's folder, so a script that ships with the Path runs as `sh "$DAEX_PATH_DIR/scripts/smoke.sh"`. On Windows the shell is Git Bash; without it the check is blocked and says so. The check is also blocked when the Path's folder is gone (the Path was uninstalled or rolled back). | DAEX |
+| `script` | DAEX runs `run` through a POSIX shell in the lane's worktree and it exits with 0. `$DAEX_PATH_DIR` is the Path's folder, so a script that ships with the Path runs as `sh "$DAEX_PATH_DIR/scripts/smoke.sh"`. On Windows the shell is Git Bash; without it the check is blocked and says so. A script runs outside the run's write queue, so other checks and approvals are not held up, and cancelling the run stops it. The check is also blocked when the Path's folder is gone (the Path was uninstalled or rolled back). | DAEX |
 | `skill` | The named skill ran. A skill that is not installed blocks the check. | The agent |
 | `proof` | At least `minProof` proof items (default 1) are attached to the chat. | DAEX |
-| `pr-checks` | The lane PR's required checks pass for its current head. DAEX reads the PR's cached check results and refreshes them when the check is rechecked. With no PR the check is blocked. | DAEX |
+| `pr-checks` | The lane PR's required checks pass for the lane's current HEAD. An explicit recheck reads the PR's checks for that HEAD once. Other reads make no GitHub request and reuse the result recorded for the same HEAD. With no PR the check is blocked. | DAEX |
 
 A step is done when every check is passed or waived. An `optional: true`
 check may also be marked "not applicable", with a reason; for an `approval`
@@ -125,7 +126,12 @@ recorded:
 
 When one of them changes, the check shows "Needs recheck" with what changed
 ("Code changed"), its step goes stale, and every step that depends on it
-locks again. A new passing result clears it. A check with no `covers` never
+locks again. DAEX sends the agent one message about it ("Needs recheck: Code
+changed"), once per time the step goes stale. A new passing result clears it.
+
+A changed file larger than 16 MiB makes the code fingerprint unavailable: the
+checks that cover `code` show as blocked, with that reason, until the file is
+smaller, committed or ignored. A check with no `covers` never
 goes stale. Old results stay in the run's history; nothing is deleted.
 
 ## Cross-run needs
@@ -152,7 +158,8 @@ generic channels:
   types at a CLI's prompt): the step, its instructions, the skills to use,
   each check, and the exact command that reports it. One message per opening.
 - **`daex paths`.** The agent reports with the CLI. It defaults to the chat in
-  `$DAEX_CHAT_SESSION_ID`. A `--note` on a report is optional.
+  `$DAEX_CHAT_SESSION_ID`. A `--note` on a report is optional. An agent can act
+  only on runs of its own chat, or of the chat that started it.
 
 A Path cannot start where DAEX has no way to queue the step message. It
 refuses, with the reason, on a plain shell, a Devin CLI that is closed,
@@ -193,10 +200,12 @@ There is no approve or waive command. Those are a person's.
 
 A run lives on its lane's machine, in a ledger of its own:
 `work-path-runs.sqlite` in the project's data folder. It survives a restart
-and is never synced to another machine. Every call from the app carries the chat's machine, so a
-chat on another computer or on a DAEX Cloud lane reads and acts on its runs
-there. The Work list reads each machine's runs once and then follows change
-events; it never polls. It does not read runs from a machine that is offline
+and is never synced to another machine. Every call from the app carries the
+chat's machine, so a chat on another computer or on a DAEX Cloud lane reads
+and acts on its runs there. The Work list reads each machine's runs once and
+then follows change events; it never polls. Each run carries a revision, so
+an older answer never replaces a newer one, and when a machine's event stream
+may have dropped events the list reads that machine's runs again. It does not read runs from a machine that is offline
 or a DAEX Cloud computer that is resting, so reading never wakes one.
 
 ## Marketplace

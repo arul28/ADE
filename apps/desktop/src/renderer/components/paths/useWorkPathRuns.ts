@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type {
   WorkPathAction,
@@ -71,9 +71,20 @@ type CopyEntry = {
   pending: Map<string, WorkPathChangedEvent> | null;
   /** This copy's change events: the bound copy's stream, or the pinned machine's own pump. */
   unsubscribe: (() => void) | null;
-  /** Every active run on the copy; rebuilt (new identity) after any change to `runsByChat`. */
-  allRuns: WorkPathRunView[] | null;
+  /**
+   * The highest `revision` taken for each run, including runs that left the
+   * list. A read, a reply or an event with a lower revision never replaces a
+   * newer one; only an explicit read may replace at the same revision.
+   */
+  seen: Map<string, number>;
+  /** Moves on every change to this copy's runs, for readers that re-read on change (the picker). */
+  version: number;
+  /** This copy's resync signal (the event stream may have dropped events). */
+  unsubscribeResync: (() => void) | null;
 };
+
+/** A deleted run: nothing may bring it back. */
+const GONE = Number.MAX_SAFE_INTEGER;
 
 const copies = new Map<string, CopyEntry>();
 const listeners = new Set<() => void>();
@@ -125,8 +136,19 @@ function groupRuns(runs: readonly WorkPathRunView[]): Map<string, WorkPathRunVie
   return result;
 }
 
-/** One run changed on its copy. The list shows active runs only, so a finished or cancelled run leaves it. */
+/**
+ * One run changed on its copy. The list shows active runs only, so a finished
+ * or cancelled run leaves it. Older revisions are dropped (see `seen`).
+ */
 function applyChange(entry: CopyEntry, event: WorkPathChangedEvent): boolean {
+  const seen = entry.seen.get(event.runId) ?? -1;
+  if (event.run) {
+    if (event.run.revision <= seen) return false;
+    entry.seen.set(event.runId, event.run.revision);
+  } else {
+    entry.seen.set(event.runId, GONE);
+  }
+  entry.version += 1;
   const chat = event.run?.chatSessionId ?? event.chatSessionId;
   const before = entry.runsByChat.get(chat) ?? EMPTY_RUNS;
   const index = before.findIndex((run) => run.id === event.runId);
@@ -140,7 +162,6 @@ function applyChange(entry: CopyEntry, event: WorkPathChangedEvent): boolean {
   }
   if (after.length) entry.runsByChat.set(chat, after);
   else entry.runsByChat.delete(chat);
-  entry.allRuns = null;
   return true;
 }
 
@@ -161,6 +182,35 @@ function subscribeCopy(entry: CopyEntry): void {
     if (entry.pending) entry.pending.set(event.runId, event);
     if (applyChange(entry, event)) notify();
   }, pin);
+  // Events may have been dropped (a gap, a runtime restart, a reconnect): read the copy again.
+  entry.unsubscribeResync = bridge.onResync((copyKey) => {
+    if (copies.get(entry.key) !== entry) return;
+    if (copyKey != null && copyKey !== entry.key) return;
+    readCopy(entry);
+  }, pin);
+}
+
+/**
+ * A read's answer over the store: each run in it replaces the store's copy
+ * unless the store already took a newer revision (an event or reply that
+ * landed first); at the same revision the read wins, since an explicit read
+ * can show what an event could not (an unavailable fingerprint).
+ */
+function mergeRead(entry: CopyEntry, runs: readonly WorkPathRunView[]): Map<string, WorkPathRunView[]> {
+  const current = new Map<string, WorkPathRunView>();
+  for (const list of entry.runsByChat.values()) for (const run of list) current.set(run.id, run);
+  const taken: WorkPathRunView[] = [];
+  for (const run of runs) {
+    const seen = entry.seen.get(run.id) ?? -1;
+    if (run.revision < seen) {
+      const newer = current.get(run.id);
+      if (newer) taken.push(newer);
+      continue;
+    }
+    entry.seen.set(run.id, run.revision);
+    taken.push(run);
+  }
+  return groupRuns(taken);
 }
 
 function readCopy(entry: CopyEntry): void {
@@ -172,8 +222,8 @@ function readCopy(entry: CopyEntry): void {
   bridge.request({ action: "runs" }, entry.pin).then((result) => {
     if (copies.get(entry.key) !== entry || request !== entry.request || !isReadStillOwned(entry.key, stamp)) return;
     if (result.action !== "runs") return;
-    entry.runsByChat = groupRuns(result.runs);
-    entry.allRuns = null;
+    entry.runsByChat = mergeRead(entry, result.runs);
+    entry.version += 1;
     for (const event of entry.pending?.values() ?? []) applyChange(entry, event);
     entry.pending = null;
     entry.loaded = true;
@@ -190,7 +240,10 @@ function readCopy(entry: CopyEntry): void {
 function retain(key: string, pin: OpenProjectBinding | null): () => void {
   let entry = copies.get(key);
   if (!entry) {
-    entry = { key, pin, refs: 0, runsByChat: new Map(), loaded: false, error: null, request: 0, pending: null, unsubscribe: null, allRuns: null };
+    entry = {
+      key, pin, refs: 0, runsByChat: new Map(), loaded: false, error: null, request: 0, pending: null,
+      unsubscribe: null, seen: new Map(), version: 0, unsubscribeResync: null,
+    };
     copies.set(key, entry);
     subscribeCopy(entry);
     readCopy(entry);
@@ -207,6 +260,8 @@ function retain(key: string, pin: OpenProjectBinding | null): () => void {
     held.request += 1;
     held.unsubscribe?.();
     held.unsubscribe = null;
+    held.unsubscribeResync?.();
+    held.unsubscribeResync = null;
     notify();
   };
 }
@@ -224,6 +279,8 @@ registerAccountOwnedCache("workPathRuns", () => {
     entry.pending = null;
     entry.unsubscribe?.();
     entry.unsubscribe = null;
+    entry.unsubscribeResync?.();
+    entry.unsubscribeResync = null;
     copies.delete(key);
     changed = true;
   }
@@ -293,23 +350,6 @@ export function useWorkPathRunsForChat(pin: OpenProjectBinding | null, chatSessi
   return { copyKey, runs: useChatWorkPathRuns(copyKey, chatSessionId) };
 }
 
-function readCopyRuns(copyKey: string): WorkPathRunView[] {
-  const entry = copies.get(copyKey);
-  if (!entry) return EMPTY_RUNS;
-  entry.allRuns ??= [...entry.runsByChat.values()].flat();
-  return entry.allRuns;
-}
-
-/**
- * Every active run on one copy, current while mounted: the answer changes
- * identity whenever any run on that copy changes. Keep the copy loaded
- * (`useWorkPathRunChats`) beside it.
- */
-export function useCopyWorkPathRuns(copyKey: string): WorkPathRunView[] {
-  const read = useCallback(() => readCopyRuns(copyKey), [copyKey]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
 /** Copies whose runs could not be read, for one quiet line where the list draws them. */
 export function useWorkPathCopyErrors(): readonly WorkPathCopyError[] {
   return useSyncExternalStore(subscribe, () => copyErrors, () => copyErrors);
@@ -366,19 +406,27 @@ export function useWorkPathAct(copyKey: string, pin: OpenProjectBinding | null, 
   return { act, busy, error, clearError: useCallback(() => setError(null), []) };
 }
 
-/** The Paths a chat on this copy can start (skills checked at the chat's lane), read once when the picker opens. */
+/**
+ * The Paths a chat on this copy can start (skills checked at the chat's lane),
+ * read when the picker opens. `reload` reads them again in place, keeping the
+ * shown list until the new one arrives (a Path changed since it was opened).
+ */
 export function useWorkPathDefinitions(copyKey: string, pin: OpenProjectBinding | null, chatSessionId: string) {
   const [definitions, setDefinitions] = useState<WorkPathSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloads, setReloads] = useState(0);
   const dropEpoch = useAccountOwnedDropEpoch();
+  useEffect(() => {
+    setDefinitions(null);
+    setError(null);
+  }, [copyKey, pin?.key, chatSessionId, dropEpoch]);
   useEffect(() => {
     let alive = true;
     const stamp = accountReadStamp();
-    setDefinitions(null);
-    setError(null);
     call({ action: "definitions", chatSessionId }, pin).then((result) => {
       if (!alive || !isReadStillOwned(copyKey, stamp) || result.action !== "definitions") return;
       setDefinitions(result.definitions);
+      setError(null);
     }, (failure: unknown) => {
       if (alive && isReadStillOwned(copyKey, stamp)) setError(workPathError(failure));
     });
@@ -386,8 +434,9 @@ export function useWorkPathDefinitions(copyKey: string, pin: OpenProjectBinding 
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [copyKey, pin?.key, chatSessionId, dropEpoch]);
-  return { definitions, error };
+  }, [copyKey, pin?.key, chatSessionId, dropEpoch, reloads]);
+  const reload = useCallback(() => setReloads((value) => value + 1), []);
+  return { definitions, error, reload };
 }
 
 /**
@@ -460,25 +509,35 @@ export function useWorkPathPickerTarget(): WorkPathPickerTarget | null {
   );
 }
 
+/** Moves whenever the copy's runs change (events, replies, reads, resyncs). */
+function useCopyVersion(copyKey: string): number {
+  const read = useCallback(() => copies.get(copyKey)?.version ?? -1, [copyKey]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 /**
- * A chat's completed runs, read once through its pin (the store keeps active
- * runs only). A completed run is a valid binding for a Path that needs it.
+ * The runs a new run on this chat could bind to: every run on the chat's lane,
+ * completed ones and other chats' included (`scope: "bindable"`). Read through
+ * the chat's pin when the picker opens, and again whenever the copy's runs
+ * change while it is open (its change events or a resync). No poll. Keep the
+ * copy loaded (`useWorkPathRunChats`) beside it.
  */
-export function useCompletedChatWorkPathRuns(copyKey: string, pin: OpenProjectBinding | null, chatSessionId: string): WorkPathRunView[] {
+export function useBindableWorkPathRuns(copyKey: string, pin: OpenProjectBinding | null, chatSessionId: string): WorkPathRunView[] {
   const [runs, setRuns] = useState<WorkPathRunView[]>(EMPTY_RUNS);
+  const version = useCopyVersion(copyKey);
   const dropEpoch = useAccountOwnedDropEpoch();
+  const requestRef = useRef(0);
   useEffect(() => {
-    let alive = true;
+    const request = ++requestRef.current;
     const stamp = accountReadStamp();
-    setRuns(EMPTY_RUNS);
-    call({ action: "runs", chatSessionId }, pin).then((result) => {
-      if (!alive || !isReadStillOwned(copyKey, stamp) || result.action !== "runs") return;
-      setRuns(result.runs.filter((run) => run.status === "completed"));
-    }, () => { /* Active runs still bind; the picker shows the read errors that matter. */ });
-    return () => {
-      alive = false;
-    };
+    call({ action: "runs", chatSessionId, scope: "bindable" }, pin).then((result) => {
+      if (request !== requestRef.current || !isReadStillOwned(copyKey, stamp) || result.action !== "runs") return;
+      setRuns(result.runs);
+    }, () => { /* The picker keeps the last answer; the next change reads again. */ });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [copyKey, pin?.key, chatSessionId, dropEpoch]);
+  }, [copyKey, pin?.key, chatSessionId, version, dropEpoch]);
+  useEffect(() => () => { requestRef.current += 1; }, []);
+  // A new account starts empty, never with the last account's runs.
+  useEffect(() => { setRuns(EMPTY_RUNS); }, [copyKey, chatSessionId, dropEpoch]);
   return runs;
 }

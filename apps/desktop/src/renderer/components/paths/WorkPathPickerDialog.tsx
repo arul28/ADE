@@ -6,8 +6,7 @@ import { showToast } from "../app/toast/toastStore";
 import { PathPicker } from "./PathPicker";
 import {
   startWorkPath,
-  useCompletedChatWorkPathRuns,
-  useCopyWorkPathRuns,
+  useBindableWorkPathRuns,
   useWorkPathDefinitions,
   useWorkPathRunChats,
   workPathCopyKey,
@@ -16,46 +15,45 @@ import {
 
 /**
  * "Run a Path" for one chat. Everything goes to the chat's machine through
- * `pin`: the Paths it can start, the runs a needed Path can bind to (v1 binds
- * only runs on that machine and project, on the same chat or lane), and the
- * start itself.
+ * `pin`: the Paths it can start, the runs a needed Path can bind to (every
+ * run on the chat's lane, read with `scope: "bindable"` and read again on each
+ * change while the picker is open), and the start itself, which carries the
+ * digest the person reviewed.
  */
-export default function WorkPathPickerDialog({ pin, chatSessionId, laneId, onClose }: {
+export default function WorkPathPickerDialog({ pin, chatSessionId, onClose }: {
   pin: OpenProjectBinding | null;
   chatSessionId: string;
+  /** The chat's lane. The bindable-runs read finds it from the chat on its machine. */
   laneId: string | null;
   onClose: () => void;
 }) {
   const boundKey = useAppStore((state) => state.projectBinding?.key ?? null);
   const copyKey = workPathCopyKey(pin, boundKey);
-  const { definitions, error: readError } = useWorkPathDefinitions(copyKey, pin, chatSessionId);
+  const { definitions, error: readError, reload } = useWorkPathDefinitions(copyKey, pin, chatSessionId);
+  // Keeps the copy's events (and resyncs) flowing while the picker is open.
   useWorkPathRunChats(useMemo(() => [pin], [pin?.key])); // eslint-disable-line react-hooks/exhaustive-deps
-  // Current while the picker is open: a run cancelled or finished meanwhile leaves the choices.
-  const copyRuns = useCopyWorkPathRuns(copyKey);
-  // Completed runs of this chat bind too; the store holds active runs only.
-  const completedRuns = useCompletedChatWorkPathRuns(copyKey, pin, chatSessionId);
-  const runs = useMemo(() => {
-    const active = copyRuns.filter((run) => run.chatSessionId === chatSessionId || (laneId != null && run.laneId === laneId));
-    const ids = new Set(active.map((run) => run.id));
-    return [...active, ...completedRuns.filter((run) => !ids.has(run.id))];
-  }, [copyRuns, completedRuns, chatSessionId, laneId]);
+  const runs = useBindableWorkPathRuns(copyKey, pin, chatSessionId);
   const [busy, setBusy] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
-  async function start(pathId: string, bindings: Record<string, string>) {
+  async function start(pathId: string, bindings: Record<string, string>, digest: string) {
     if (busy) return;
     setBusy(true);
     setStartError(null);
     try {
       const definition = definitions?.find((item) => item.id === pathId);
       if (!definition) throw new Error("This Path is no longer listed. Close the picker and open it again.");
-      const started = await startWorkPath(copyKey, pin, chatSessionId, definition, bindings);
+      // The digest the picker showed, so a Path edited meanwhile is refused.
+      const started = await startWorkPath(copyKey, pin, chatSessionId, { id: pathId, digest, source: definition.source }, bindings);
       // A reply from before an account change says nothing to this account.
       if (started.stale) return;
       showToast({ tone: "success", title: `Started ${started.run.pathName}` });
       onClose();
     } catch (failure) {
-      setStartError(workPathError(failure));
+      const message = workPathError(failure);
+      setStartError(message);
+      // The Path changed since it was opened: show its new version to review.
+      if (/changed since you opened it/i.test(message)) reload();
     } finally {
       setBusy(false);
     }
@@ -69,7 +67,7 @@ export default function WorkPathPickerDialog({ pin, chatSessionId, laneId, onClo
           runs={runs}
           busy={busy}
           error={startError ?? readError}
-          onStart={(pathId, bindings) => void start(pathId, bindings)}
+          onStart={(pathId, bindings, digest) => void start(pathId, bindings, digest)}
           onClose={() => { if (!busy) onClose(); }}
         />
       )}
