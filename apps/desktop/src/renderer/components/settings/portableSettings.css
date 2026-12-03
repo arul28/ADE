@@ -1,0 +1,20 @@
+.ade-portable-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 6px;
+}
+.ade-portable-settings-preview { display: grid; gap: 14px; }
+.ade-portable-settings-preview fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.ade-portable-settings-preview legend { padding: 0 0 6px; }
+.ade-portable-settings-field.kit-row { padding: 9px 12px; }
+.ade-portable-settings-field + .ade-portable-settings-field { border-top: 1px solid var(--kit-rule); }
+.ade-portable-settings-name { flex: 1 1 35%; min-width: 0; }
+.ade-portable-settings-name strong { font-weight: 550; }
+.ade-portable-settings-name small { display: block; color: var(--kit-text-3); }
+.ade-portable-settings-values { display: inline-flex; align-items: center; justify-content: end; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.ade-portable-settings-values > svg { flex: none; color: var(--kit-text-3); }
+.ade-portable-settings-current { color: var(--kit-text-3); }
+.ade-portable-settings-exclusions { color: var(--kit-text-2); font-size: 12px; }
+.ade-portable-settings-exclusions summary { cursor: pointer; }
+.ade-portable-settings-exclusions ul { padding-left: 18px; }

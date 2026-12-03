@@ -509,6 +509,8 @@ type TabGroupId = keyof typeof TAB_GROUPS;
  * `agents` is absent because it is a sub-view router, not a list of sections;
  * `TabContent` handles it directly.
  */
+const PortableSettingsSection = React.lazy(() => import("./PortableSettingsSection").then(({ PortableSettingsSection }) => ({ default: PortableSettingsSection })));
+
 const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   account: [
     {
@@ -527,7 +529,11 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // is the machine that owns the project.
   general: [
     {
-      entryIds: ["overview.attention", "overview.glance", "general.about", "general.update-track", "general.auto-updates", "general.update-other-machines", "general.portable-settings"],
+      entryIds: ["general.portable-settings"],
+      render: () => <React.Suspense fallback={null}><SettingsColumn wide><PortableSettingsSection /></SettingsColumn></React.Suspense>,
+    },
+    {
+      entryIds: ["overview.attention", "overview.glance", "general.about", "general.update-track", "general.auto-updates", "general.update-other-machines"],
       render: () => <SettingsColumn wide><GeneralPage /></SettingsColumn>,
     },
   ],

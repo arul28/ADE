@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { DownloadSimple, UploadSimple } from "@phosphor-icons/react";
+import { ArrowRight, DownloadSimple, FileArrowUp, UploadSimple } from "@phosphor-icons/react";
 import {
   parsePortableSettings,
   PORTABLE_CATEGORIES,
@@ -18,14 +18,20 @@ import { useAppStore } from "../../state/appStore";
 import { readKeybindingsSnapshot, writeKeybindingOverrides } from "../../lib/keybindingStore";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { Dialog } from "../ui/dialog";
-import { SettingsSectionAction } from "./primitives";
+import { ModernRow, ModernRows, ModernSection, SettingsSectionAction } from "./primitives";
+import { Banner } from "../ui/notice";
+import { isReadStillOwned, useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../state/accountScopedStorage";
 import { currentKeyboardPlatform } from "./keyboard/keyboardParts";
 import { showToast } from "../app/toast/toastStore";
+import "./portableSettings.css";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
 type Preview = { mode: "import" | "export"; values: PortableSettings; unsupported: string[]; invalid: PortableKey[] };
 
 function capture(state: AppState): PortableSettings {
+  const { definitions, overrides } = readKeybindingsSnapshot();
+  const knownShortcuts = new Set(definitions.map(({ id }) => id));
   return {
     "appearance.colorScheme": state.themeFollowsSystem ? "system" : state.theme,
     "appearance.theme": resolveThemeById(state.themeId, state.customThemes),
@@ -33,7 +39,7 @@ function capture(state: AppState): PortableSettings {
     "appearance.monoFont": state.interfacePreferences.monoFont,
     "appearance.reduceMotion": state.interfacePreferences.reduceMotion,
     "layout.focusGridMaxChats": state.interfacePreferences.focusGridMaxChats,
-    "shortcuts.overrides": readKeybindingsSnapshot().overrides,
+    "shortcuts.overrides": overrides.filter(({ id }) => knownShortcuts.has(id)),
     "chat.fontSizePx": state.chatFontSizePx,
     "chat.transcriptDensity": state.chatTranscriptDensity,
     "chat.minimapEnabled": state.chatUserMinimapEnabled,
@@ -69,13 +75,14 @@ function shortcutConflict(values: PortableSettings): string | null {
 
 function snapshotUndo(state: AppState, keys: readonly PortableKey[]) {
   const previous = capture(state);
+  const previousShortcuts = readKeybindingsSnapshot().overrides;
   const previousTheme = state.themeId;
   const previousThemes = state.customThemes;
   const previousSystem = state.themeFollowsSystem;
   const restore = () => {
     for (const key of keys) {
       if (key === "appearance.colorScheme" || key === "appearance.theme") continue;
-      if (key === "shortcuts.overrides") writeKeybindingOverrides(previous[key] ?? []);
+      if (key === "shortcuts.overrides") writeKeybindingOverrides(previousShortcuts);
       else applyField(state, key, previous);
     }
     if (keys.includes("appearance.theme")) state.setCustomThemes(previousThemes);
@@ -134,6 +141,16 @@ function displayValue(key: PortableKey, values: PortableSettings): string {
 }
 
 export function PortableSettingsSection() {
+  const epoch = useAccountOwnedDropEpoch();
+  return <SettingsFiles key={epoch} />;
+}
+
+function snapshotForUndo() {
+  const state = useAppStore.getState();
+  return JSON.stringify([capture(state), state.customThemes, readKeybindingsSnapshot().overrides]);
+}
+
+function SettingsFiles() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<PortableKey[]>([]);
@@ -151,16 +168,18 @@ export function PortableSettingsSection() {
   }
 
   async function open(file: File) {
+    const stamp = accountReadStamp();
     try {
       if (file.size > PORTABLE_SETTINGS_MAX_BYTES) throw new Error("This settings file is too large.");
-      show({ mode: "import", ...parsePortableSettings(await file.text(), client) });
+      const contents = await file.text();
+      if (isReadStillOwned(null, stamp)) show({ mode: "import", ...parsePortableSettings(contents, client) });
     } catch (error) {
       showToast({ tone: "error", title: error instanceof Error ? error.message : "Couldn't read this settings file." });
     }
   }
 
   function apply() {
-    if (!preview || conflict || !selected.length || preview.invalid.length) return;
+    if (!preview || conflict || !selected.length) return;
     try {
       if (preview.mode === "export") {
         const json = serializePortableSettings(preview.values, client, selected);
@@ -183,7 +202,7 @@ export function PortableSettingsSection() {
           restore();
           throw error;
         }
-        setPrevious({ restore, after: JSON.stringify(capture(useAppStore.getState())) });
+        setPrevious({ restore, after: snapshotForUndo() });
       }
       setPreview(null);
     } catch (error) {
@@ -193,7 +212,7 @@ export function PortableSettingsSection() {
 
   function undo() {
     if (!previous) return;
-    if (JSON.stringify(capture(useAppStore.getState())) !== previous.after) {
+    if (snapshotForUndo() !== previous.after) {
       showToast({ tone: "error", title: "Settings changed after this import." });
       return;
     }
@@ -207,47 +226,59 @@ export function PortableSettingsSection() {
   }
 
   return (
-    <section id="portable-settings" data-settings-anchor="portable-settings" className="kit-card">
-      <header className="kit-card-head">Settings files</header>
-      <div className="kit-card-body flex flex-wrap gap-2">
+    <ModernSection group="settings-files" anchor="portable-settings" title="Settings files">
+      <ModernRows>
+        <ModernRow title="Transfer preferences" hint="Choose which settings to move with a JSON file." icon={<FileArrowUp size={16} />}
+          control={<div className="ade-portable-settings-actions">
+            <SettingsSectionAction icon={<UploadSimple size={14} />} label="Import settings" onClick={() => fileInput.current?.click()} />
+            <SettingsSectionAction icon={<DownloadSimple size={14} />} label="Export settings" onClick={() => show({ mode: "export", values: capture(useAppStore.getState()), invalid: [], unsupported: [] })} />
+            {previous ? <SettingsSectionAction label="Undo settings import" onClick={undo} /> : null}
+          </div>} />
         <input ref={fileInput} hidden type="file" accept=".json,application/json" aria-label="Choose settings file" onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
           if (file) void open(file);
         }} />
-        <SettingsSectionAction icon={<UploadSimple size={14} />} label="Import settings" onClick={() => fileInput.current?.click()} />
-        <SettingsSectionAction icon={<DownloadSimple size={14} />} label="Export settings" onClick={() => show({ mode: "export", values: capture(useAppStore.getState()), invalid: [], unsupported: [] })} />
-        {previous ? <SettingsSectionAction label="Undo settings import" onClick={undo} /> : null}
-      </div>
+      </ModernRows>
       <Dialog open={preview != null} onOpenChange={(open) => { if (!open) setPreview(null); }}
         title={preview?.mode === "import" ? "Import settings" : "Export settings"} size="lg"
-        description={preview?.mode === "import" ? "Choose the values to apply. Keyboard shortcuts use this platform’s keys." : "Choose the values to include in the file."}
+        description={preview?.mode === "import" ? "Review the changes and choose which preferences to apply." : "Choose the preferences to include in the file."}
         actions={[
-          { label: "Cancel", onClick: () => setPreview(null) },
-          { label: preview?.mode === "import" ? "Apply selected settings" : "Download settings file", onClick: apply, variant: "solid", disabled: !selected.length || Boolean(conflict) || Boolean(preview?.invalid.length) },
+          { label: "Cancel", onClick: () => setPreview(null), variant: "secondary" },
+          { label: preview?.mode === "import" ? "Apply selected settings" : "Download settings file", onClick: apply, variant: "solid", disabled: !selected.length || Boolean(conflict) },
         ]}>
-        {preview ? <div className="flex max-h-[50vh] flex-col gap-3 overflow-auto">
+        {preview ? <div className="ade-portable-settings-preview">
           {PORTABLE_CATEGORIES.map((category) => {
             const fields = available.filter((key) => PORTABLE_FIELDS[key].category === category);
             if (!fields.length) return null;
-            return <fieldset key={category} className="flex flex-col gap-1">
-              <legend>{category}</legend>
-              {fields.map((key) => <label key={key} className="flex items-start gap-2 text-sm">
+            return <fieldset key={category}>
+              <legend className="kit-eyebrow">{category}</legend>
+              <div className="ade-modern-rows">
+              {fields.map((key) => <label key={key} className="kit-row ade-portable-settings-field">
                 <input type="checkbox" checked={selected.includes(key)} onChange={(event) => setSelected(event.target.checked ? [...selected, key] : selected.filter((entry) => entry !== key))} />
-                <span><strong>{PORTABLE_FIELDS[key].label}</strong> · {current ? `${displayValue(key, current)} → ` : ""}{displayValue(key, preview.values)}
-                  {current ? <small className="block opacity-75">{PORTABLE_FIELDS[key].accountKey ? "Account preference when signed in" : client === "web" ? "This browser" : "This computer"}</small> : null}
+                <span className="ade-portable-settings-name">
+                  <strong>{PORTABLE_FIELDS[key].label}</strong>
+                  {current ? <small>{PORTABLE_FIELDS[key].accountKey ? "Account preference when signed in" : client === "web" ? "This browser" : "This computer"}</small> : null}
+                </span>
+                <span className="ade-portable-settings-values">
+                  {current ? <><span className="ade-portable-settings-current" aria-label="Current value">{displayValue(key, current)}</span><ArrowRight size={12} aria-hidden /></> : null}
+                  <span aria-label={current ? "Proposed value" : "Export value"}>{displayValue(key, preview.values)}</span>
                 </span>
               </label>)}
+              </div>
             </fieldset>;
           })}
-          <div className="text-sm">Excluded from settings files
-            <ul className="list-disc pl-4">{PORTABLE_EXCLUSIONS.map((line) => <li key={line}>{line}</li>)}</ul>
-          </div>
-          {preview.unsupported.length ? <p>Unavailable here: {preview.unsupported.join(", ")}</p> : null}
-          {preview.invalid.length ? <p role="alert">Invalid values: {preview.invalid.map((key) => PORTABLE_FIELDS[key].label).join(", ")}</p> : null}
-          {conflict || error ? <p role="alert">{conflict || error}</p> : null}
+          {preview.unsupported.length || preview.invalid.length ? <Banner layout="inline" model={{
+            id: "portable-settings-skipped", tone: "warning", title: "Some preferences will be skipped",
+            detail: [...preview.unsupported, ...preview.invalid.map((key) => PORTABLE_FIELDS[key].label)].join(", "),
+          }} /> : null}
+          {conflict || error ? <Banner layout="inline" model={{ id: "portable-settings-error", tone: "error", title: conflict || error }} /> : null}
+          <details className="ade-portable-settings-exclusions">
+            <summary>What settings files leave out</summary>
+            <ul>{PORTABLE_EXCLUSIONS.map((line) => <li key={line}>{line}</li>)}</ul>
+          </details>
         </div> : null}
       </Dialog>
-    </section>
+    </ModernSection>
   );
 }

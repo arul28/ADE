@@ -66,7 +66,6 @@ export async function runPortableSettingsCommand(
   const eligible = PORTABLE_KEYS.filter((key) => PORTABLE_FIELDS[key].accountKey && (!categories || categories.includes(PORTABLE_FIELDS[key].category)));
   const file = positionals[0];
   const parsed = verb === "import" ? parsePortableSettings(await readPortableFile(file), "cli") : null;
-  if (parsed?.invalid.length) throw new Error(`Invalid settings: ${parsed.invalid.join(", ")}.`);
   const keys = parsed ? eligible.filter((key) => Object.hasOwn(parsed.values, key)) : eligible;
   const connection = await connect();
   try {
@@ -80,10 +79,11 @@ export async function runPortableSettingsCommand(
     const reviewId = createHash("sha256").update(JSON.stringify([connection.accountUserId, current, keys.map((key) => parsed.values[key])])).digest("hex");
     if (!values.apply) {
       const result = { destination: "account", reviewId, changes: keys.map((key) => ({ key, before: before[key], after: parsed.values[key] })),
-        unsupported: parsed.unsupported, excluded: PORTABLE_EXCLUSIONS };
+        unsupported: parsed.unsupported, invalid: parsed.invalid, excluded: PORTABLE_EXCLUSIONS };
       return { output: `${text ? ["Destination: account preferences", ...result.changes.map((change) =>
         `${PORTABLE_FIELDS[change.key].label}: ${JSON.stringify(change.before)} → ${JSON.stringify(change.after)}`),
         ...(result.unsupported.length ? [`Unavailable here: ${JSON.stringify(result.unsupported)}`] : []),
+        ...(result.invalid.length ? [`Skipped invalid values: ${JSON.stringify(result.invalid)}`] : []),
         ...PORTABLE_EXCLUSIONS.map((entry) => `Excluded: ${entry}`),
         `To apply, repeat the command with --apply ${reviewId} --rollback-file <file>.`].join("\n") : JSON.stringify(result, null, 2)}\n`, exitCode: 0 };
     }
