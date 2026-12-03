@@ -150,6 +150,23 @@ describe("lane name fallback", () => {
     );
   });
 
+  it("strips [Image #k] and [File #k: ...] attachment tokens from deterministic names", () => {
+    expect(
+      deriveDeterministicAutoLaneIdentity(
+        "[Image #1] [Image #2] woah check out this chat i had in grok bot, whats happening here???",
+      ),
+    ).toEqual({
+      laneTitle: "Woah Grok Bot",
+      branchFragment: "woah-grok-bot",
+    });
+    expect(
+      deriveDeterministicAutoLaneIdentity("[File #1: notes.txt] [Image #1]"),
+    ).toEqual({
+      laneTitle: "New Development Lane",
+      branchFragment: "parallel-task",
+    });
+  });
+
   it("uses the generic suffix only when the prompt has no meaningful slug", () => {
     expect(deriveDeterministicLaneNameFromPrompt("!!!", { genericSuffix: "20260610-142233" })).toBe(
       "parallel-task-20260610-142233",

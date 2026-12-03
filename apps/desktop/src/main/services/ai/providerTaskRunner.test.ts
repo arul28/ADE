@@ -40,7 +40,8 @@ const acquireCopilotConnectionMock = vi.fn(async (_args: unknown) => ({
 }));
 const assertCursorSdkSupportedMock = vi.fn();
 const openCodeTextPromptMock = vi.fn();
-const antigravityCredentialsMock = vi.fn(async (_env: unknown) => ({ authenticated: false, verified: false, method: null }));
+const runAcpOneShotPromptMock = vi.fn();
+const antigravityCredentialsMock = vi.fn(async (_env: unknown): Promise<{ authenticated: boolean; verified: boolean; method: string | null }> => ({ authenticated: false, verified: false, method: null }));
 const getApiKeyMock = vi.fn((_provider: string): string | null => null);
 
 /** Windows tree kills (`taskkill /T /F /PID <pid>`), answered here: a mock child's pid is not ours to kill. */
@@ -99,6 +100,10 @@ vi.mock("../opencode/openCodeSession", () => ({
 // The real check reads the agent's settings file and the macOS keychain.
 vi.mock("./antigravityAuth", () => ({
   inspectAntigravityCredentials: (env: unknown) => antigravityCredentialsMock(env),
+}));
+
+vi.mock("../chat/acpHost/acpOneShotPrompt", () => ({
+  runAcpOneShotPrompt: (...args: unknown[]) => runAcpOneShotPromptMock(...args),
 }));
 
 // The real store reads the OS credential store, so a developer machine with a
@@ -900,5 +905,104 @@ describe("runProviderTask", () => {
     })).rejects.toThrow("Antigravity is not signed in on this machine.");
     expect(spawnMock).not.toHaveBeenCalled();
     expect(openCodeTextPromptMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards images and lowest reasoning effort to Antigravity one-shot ACP tasks", async () => {
+    antigravityCredentialsMock.mockResolvedValueOnce({ authenticated: true, verified: true, method: "oauth" });
+    runAcpOneShotPromptMock.mockResolvedValueOnce({ text: '{"laneTitle":"Grok Bot MCP UI","branchFragment":"grok-bot-mcp-ui"}', sessionId: "agy-1" });
+
+    const result = await runProviderTask({
+      cwd: "/tmp/lane",
+      descriptor: {
+        family: "antigravity",
+        providerRoute: "antigravity-acp",
+        isCliWrapped: true,
+        providerModelId: "gemini-4-hydrogen",
+        reasoningTiers: ["low", "medium", "high"],
+      } as any,
+      prompt: "Opening request:\n[Image #1] check out this screenshot",
+      imagePaths: ["/tmp/shot.png"],
+      reasoningEffort: "low",
+      backgroundUtility: true,
+      jsonSchema: { type: "object", properties: { laneTitle: { type: "string" } } },
+      feature: "session-metadata",
+      projectConfig: {} as any,
+    });
+
+    expect(result.structuredOutput).toEqual({ laneTitle: "Grok Bot MCP UI", branchFragment: "grok-bot-mcp-ui" });
+    expect(runAcpOneShotPromptMock).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "antigravity",
+      modelToken: "gemini-4-hydrogen",
+      imagePaths: ["/tmp/shot.png"],
+      reasoningEffort: "low",
+      lowestReasoningEffort: true,
+    }));
+  });
+
+  it("forwards lowest reasoning effort for Grok and reasoning-capable Copilot tasks, and skips it on Copilot auto/non-reasoning models", async () => {
+    spawnMock.mockImplementationOnce(() => createMockProcess({ stdout: '{"laneTitle":"Grok Bot UI","branchFragment":"grok-bot-ui"}' }));
+    const grokResult = await runProviderTask({
+      cwd: "/tmp/lane",
+      descriptor: {
+        family: "xai",
+        providerRoute: "grok-acp",
+        isCliWrapped: true,
+        providerModelId: "xai/grok-4.6",
+        reasoningTiers: ["low", "medium", "high"],
+      } as any,
+      prompt: "Opening request:\ncheck out grok bot",
+      reasoningEffort: "low",
+      backgroundUtility: true,
+      jsonSchema: { type: "object", properties: { laneTitle: { type: "string" } } },
+      feature: "session-metadata",
+      projectConfig: {} as any,
+    });
+    expect(grokResult.structuredOutput).toEqual({ laneTitle: "Grok Bot UI", branchFragment: "grok-bot-ui" });
+    const grokCall = spawnMock.mock.calls.at(-1)!;
+    expect(launchArgvContainsRun(grokCall[1], ["--reasoning-effort", "low"])).toBe(true);
+    const grokEnv = (grokCall[2] as { env?: Record<string, string> } | undefined)?.env;
+    expect(JSON.parse(grokEnv?.GROK_CONFIG ?? "{}")).toMatchObject({
+      models: { default: "grok-4.6", default_reasoning_effort: "low" },
+    });
+
+    copilotUtilityMock.mockResolvedValueOnce({ data: { content: "Copilot Title" } });
+    const copilotResult = await runProviderTask({
+      cwd: "/tmp/lane",
+      descriptor: {
+        family: "github-copilot",
+        providerRoute: "copilot-acp",
+        isCliWrapped: true,
+        providerModelId: "gpt-5.4",
+        capabilities: { reasoning: true },
+        reasoningTiers: ["low", "medium", "high"],
+      } as any,
+      prompt: "Opening request:\npolish card frame",
+      reasoningEffort: "low",
+      backgroundUtility: true,
+      feature: "session-metadata",
+      projectConfig: {} as any,
+    });
+    expect(copilotResult.text).toBe("Copilot Title");
+    expect(copilotUtilityMock.mock.calls.at(-1)?.[0]).toMatchObject({
+      model: "gpt-5.4",
+      reasoningEffort: "low",
+    });
+
+    copilotUtilityMock.mockResolvedValueOnce({ data: { content: "Auto Title" } });
+    await runProviderTask({
+      cwd: "/tmp/lane",
+      descriptor: {
+        family: "github-copilot",
+        providerRoute: "copilot-acp",
+        isCliWrapped: true,
+        providerModelId: "auto",
+        capabilities: { reasoning: false },
+      } as any,
+      prompt: "Opening request:\npolish card frame",
+      reasoningEffort: "low",
+      feature: "session-metadata",
+      projectConfig: {} as any,
+    });
+    expect(copilotUtilityMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("reasoningEffort");
   });
 });
