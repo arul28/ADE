@@ -94,6 +94,9 @@ function ctoProvidersAwaitingTool(
  * pickers draw from the same catalog as the chat composer. Also exposes a
  * jump to provider settings for the empty case.
  */
+const EMPTY_MODEL_IDS: string[] = [];
+const EMPTY_FAMILIES: ProviderFamily[] = [];
+
 export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
   availableModelIds: string[];
   loadingModels: boolean;
@@ -111,6 +114,9 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
   const [loadingModels, setLoadingModels] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   const [readFailed, setReadFailed] = useState(false);
+  /** The machine (pin key) the list above was read from: another machine's list is never shown as this one's. */
+  const [readKey, setReadKey] = useState<string | null | undefined>(undefined);
+  const pinKey = pin?.key ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -120,8 +126,10 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
       setAvailableModelIds([]);
       setAwaitingToolFamilies([]);
       setLoadingModels(false);
+      setReadKey(null);
       return () => { cancelled = true; };
     }
+    const requestedKey = pin.key;
     void (async () => {
       try {
         // The CTO runs on its home machine, so its models are that machine's.
@@ -136,11 +144,13 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
         });
         setAvailableModelIds(modelIds);
         setAwaitingToolFamilies(ctoProvidersAwaitingTool(status.providerConnections, modelIds));
+        setReadKey(requestedKey);
       } catch {
         if (!cancelled) {
           setAvailableModelIds([]);
           setAwaitingToolFamilies([]);
           setReadFailed(true);
+          setReadKey(requestedKey);
         }
       } finally {
         if (!cancelled) setLoadingModels(false);
@@ -159,5 +169,15 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
     navigate(settingsRouteFor("agents.providers"));
   }, [navigate]);
 
-  return { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings, readFailed };
+  // Until this pin's own read answers, nothing is listed and it reads as loading
+  // (a new machine picked, or the first read); a reload of the same machine keeps its list meanwhile.
+  const fresh = readKey === pinKey;
+  return {
+    availableModelIds: fresh ? availableModelIds : EMPTY_MODEL_IDS,
+    loadingModels: loadingModels || !fresh,
+    awaitingToolFamilies: fresh ? awaitingToolFamilies : EMPTY_FAMILIES,
+    reloadModels,
+    openProviderSettings,
+    readFailed: fresh && readFailed,
+  };
 }

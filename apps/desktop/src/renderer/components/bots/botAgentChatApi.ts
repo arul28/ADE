@@ -331,21 +331,42 @@ function createBotChatPush(
   };
 }
 
-/** How long a message the account's queue delivered still shows as on its way (the queue's own row hold). */
+/** How long a message the account's queue delivered still shows (the queue's own row hold) while the saved copy may lack it. */
 const HELD_DELIVERED_SHOW_MS = 10 * 60_000;
 
-/** A message kept for a resting scout, as its queued bubble ("On its way"). */
-function heldEnvelope(sessionId: string, text: string, timestamp: string, clientSendId: string | null): AgentChatEventEnvelope {
+/**
+ * A message kept for a resting scout: its queued bubble ("On its way"), or
+ * (`queued: false`) a plain sent bubble for one its computer already took.
+ */
+function heldEnvelope(sessionId: string, text: string, timestamp: string, clientSendId: string | null, queued = true): AgentChatEventEnvelope {
   return {
     sessionId,
     timestamp,
     event: {
       type: "user_message",
       text,
-      deliveryState: "queued",
+      ...(queued ? { deliveryState: "queued" } : {}),
       ...(clientSendId ? { clientSendId } : {}),
     },
   } as AgentChatEventEnvelope;
+}
+
+/**
+ * Whether the saved chat already has this held message: the same send id, or
+ * the same words sent at or after it was kept (an earlier line with the same
+ * words is another message).
+ */
+function savedChatHas(events: readonly AgentChatEventEnvelope[], held: AgentChatEventEnvelope): boolean {
+  if (held.event.type !== "user_message") return true;
+  const { text, clientSendId } = held.event;
+  const heldAt = Date.parse(held.timestamp);
+  return events.some((envelope) => {
+    if (envelope.event.type !== "user_message") return false;
+    if (clientSendId && envelope.event.clientSendId === clientSendId) return true;
+    if (envelope.event.text !== text) return false;
+    const at = Date.parse(envelope.timestamp);
+    return !Number.isFinite(heldAt) || !Number.isFinite(at) || at >= heldAt;
+  });
 }
 
 function where(): string {
@@ -415,13 +436,14 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     if (!home.resting) return [];
     let held: AgentChatEventEnvelope[] = [];
     try {
-      const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown }> }>(
+      const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown; messageId?: unknown }> }>(
         { botId, method: "chat.heldStart" },
         { machineId: THIS_MACHINE_ID },
       );
       held = (Array.isArray(answer?.held) ? answer.held : [])
-        .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string")
-        .map((entry) => heldEnvelope(sessionId, entry.text, entry.at, null));
+        .filter((entry): entry is { text: string; at: string; messageId?: unknown } => typeof entry?.text === "string" && typeof entry.at === "string")
+        // The id the brain queues it under, so its queue row (once handed on) is the same message.
+        .map((entry) => heldEnvelope(sessionId, entry.text, entry.at, typeof entry.messageId === "string" ? entry.messageId : null));
     } catch {
       // An older brain, or none (the hosted web client): the account's queue below, if anything.
     }
@@ -430,8 +452,6 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     // (by its machine key and chat id); it wakes nothing. Each carries its
     // queue id as its send id, so the pane's own queued row for it gives way.
     if (!held.length) held = await readAccountQueue(sessionId);
-    // The header says it too, after a restart of this window as well.
-    if (held.length) noteBotSendQueued(botId);
     return held;
   };
   const readAccountQueue = async (sessionId: string): Promise<AgentChatEventEnvelope[]> => {
@@ -440,10 +460,10 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     try {
       const messages = await read({ machineKey: home.machineKey, chatId: home.sessionId });
       return (messages ?? [])
-        // A delivered one only for a short while: its chat has it, and the saved copy soon shows it.
+        // A delivered one only for a short while (its computer has it; the saved copy soon shows it), as sent, not on its way.
         .filter((message) => queuedMessageOpen(message) || (message.state === "delivered" && Date.now() - message.updatedAt < HELD_DELIVERED_SHOW_MS))
         .sort((left, right) => left.seq - right.seq)
-        .map((message) => heldEnvelope(sessionId, message.text, new Date(message.createdAt).toISOString(), message.messageId));
+        .map((message) => heldEnvelope(sessionId, message.text, new Date(message.createdAt).toISOString(), message.messageId, queuedMessageOpen(message)));
     } catch {
       // Not readable now (offline, an older server): the next open reads again.
       return [];
@@ -452,8 +472,10 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
   const withHeld = async <T extends { events: AgentChatEventEnvelope[] }>(sessionId: string, read: T): Promise<T> => {
     const held = await readHeld(sessionId);
     if (!held.length) return read;
-    const seen = new Set(read.events.map((envelope) => (envelope.event.type === "user_message" ? envelope.event.text : null)));
-    const fresh = held.filter((envelope) => envelope.event.type === "user_message" && !seen.has(envelope.event.text));
+    const fresh = held.filter((envelope) => !savedChatHas(read.events, envelope));
+    // The header says it too (after a restart of this window as well), only
+    // for a message still waiting: a taken one would hold "On its way" past its reply.
+    if (fresh.some((envelope) => envelope.event.type === "user_message" && envelope.event.deliveryState === "queued")) noteBotSendQueued(botId);
     return fresh.length ? { ...read, events: [...read.events, ...fresh] } : read;
   };
 
