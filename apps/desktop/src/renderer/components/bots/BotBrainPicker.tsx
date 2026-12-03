@@ -34,9 +34,13 @@ function authStatusOf(ids: readonly string[], catalogScopeKey: string | undefine
 export function useBotHomeModelOptions(where: { kind: "cloud" } | { kind: "machine"; pin: OpenProjectBinding } | null): {
   availableModelIds: string[];
   loadingModels: boolean;
+  /** The computer didn't answer (an older DAEX there): the list is DAEX Cloud's, not its own sign-ins. */
+  machineUnread: boolean;
 } {
-  const cloud = where?.kind === "cloud";
   const machine = useCtoModelOptions(where?.kind === "machine" ? where.pin : null);
+  // A computer that can't answer the machine read gets the account's list instead of none.
+  const machineUnread = where?.kind === "machine" && machine.readFailed;
+  const cloud = where?.kind === "cloud" || machineUnread;
   const cloudCatalog = useCloudModelCatalog(cloud);
   const cloudIds = useMemo(() => {
     const ids = resolveAdeCloudDraftModelIds(cloudCatalog.catalog);
@@ -45,10 +49,10 @@ export function useBotHomeModelOptions(where: { kind: "cloud" } | { kind: "machi
       return descriptor ? botRunsOnModel(descriptor) : false;
     });
   }, [cloudCatalog.catalog]);
-  if (!where) return { availableModelIds: [], loadingModels: false };
+  if (!where) return { availableModelIds: [], loadingModels: false, machineUnread: false };
   return cloud
-    ? { availableModelIds: cloudIds, loadingModels: cloudCatalog.loading || (!cloudCatalog.catalog && !cloudCatalog.error) }
-    : { availableModelIds: machine.availableModelIds, loadingModels: machine.loadingModels };
+    ? { availableModelIds: cloudIds, loadingModels: cloudCatalog.loading || (!cloudCatalog.catalog && !cloudCatalog.error), machineUnread }
+    : { availableModelIds: machine.availableModelIds, loadingModels: machine.loadingModels, machineUnread: false };
 }
 
 /**

@@ -284,6 +284,11 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
               emptyLabel={brainModels.loadingModels ? "Reading its models…" : brainModels.availableModelIds.length ? "Its home picks" : "No models signed in there"}
               onChange={(modelId, reasoningEffort) => setBrainPick({ whereId: where.id, modelId, reasoningEffort })}
             />
+            {brainModels.machineUnread ? (
+              <span className="px-0.5 text-[11px] text-[var(--kit-text-3)]" data-testid="new-bot-brain-unread">
+                {`Couldn't read ${where.label}'s sign-ins (it may need a ${BRAND.NAME} update). These are ${BRAND.CLOUD_NAME}'s models; pick one it's signed in to.`}
+              </span>
+            ) : null}
           </div>
         )}
 

@@ -102,15 +102,19 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
   /** Read the machine's models again (an agent just landed there). */
   reloadModels: () => void;
   openProviderSettings: () => void;
+  /** The machine didn't answer the read (an older DAEX, a dropped link): its list is unknown, not empty. */
+  readFailed: boolean;
 } {
   const navigate = useNavigate();
   const [availableModelIds, setAvailableModelIds] = useState<string[]>([]);
   const [awaitingToolFamilies, setAwaitingToolFamilies] = useState<ProviderFamily[]>([]);
   const [loadingModels, setLoadingModels] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const [readFailed, setReadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    setReadFailed(false);
     if (!pin) {
       // No home machine to ask yet.
       setAvailableModelIds([]);
@@ -136,6 +140,7 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
         if (!cancelled) {
           setAvailableModelIds([]);
           setAwaitingToolFamilies([]);
+          setReadFailed(true);
         }
       } finally {
         if (!cancelled) setLoadingModels(false);
@@ -154,5 +159,5 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
     navigate(settingsRouteFor("agents.providers"));
   }, [navigate]);
 
-  return { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings };
+  return { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings, readFailed };
 }

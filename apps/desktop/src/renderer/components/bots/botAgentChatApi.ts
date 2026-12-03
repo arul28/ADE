@@ -21,6 +21,7 @@ import { personalEnvelopeFromPayload } from "../personalChats/personalAgentChatA
 import { savedChatHistoryPage, savedChatSnapshot } from "../../state/cloudSavedChats";
 import { botsSnapshot, forgetBotSendQueued, isBotSendQueued, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
 import { noteAdeCloudQueuedSend } from "../../state/adeCloudChatQueue";
+import { queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
 
@@ -330,6 +331,9 @@ function createBotChatPush(
   };
 }
 
+/** How long a message the account's queue delivered still shows as on its way (the queue's own row hold). */
+const HELD_DELIVERED_SHOW_MS = 10 * 60_000;
+
 /** A message kept for a resting scout, as its queued bubble ("On its way"). */
 function heldEnvelope(sessionId: string, text: string, timestamp: string, clientSendId: string | null): AgentChatEventEnvelope {
   return {
@@ -409,18 +413,39 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
    */
   const readHeld = async (sessionId: string): Promise<AgentChatEventEnvelope[]> => {
     if (!home.resting) return [];
+    let held: AgentChatEventEnvelope[] = [];
     try {
       const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown }> }>(
         { botId, method: "chat.heldStart" },
         { machineId: THIS_MACHINE_ID },
       );
-      const held = (Array.isArray(answer?.held) ? answer.held : [])
-        .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string");
-      // The header says it too, after a restart of this window as well.
-      if (held.length) noteBotSendQueued(botId);
-      return held.map((entry) => heldEnvelope(sessionId, entry.text, entry.at, null));
+      held = (Array.isArray(answer?.held) ? answer.held : [])
+        .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string")
+        .map((entry) => heldEnvelope(sessionId, entry.text, entry.at, null));
     } catch {
-      // An older brain, or none (the hosted web client): only this page's own send shows.
+      // An older brain, or none (the hosted web client): the account's queue below, if anything.
+    }
+    // Handed on already: the account's queue keeps it for the scout's chat
+    // until its computer takes it. A read of that one chat on that computer
+    // (by its machine key and chat id); it wakes nothing. Each carries its
+    // queue id as its send id, so the pane's own queued row for it gives way.
+    if (!held.length) held = await readAccountQueue(sessionId);
+    // The header says it too, after a restart of this window as well.
+    if (held.length) noteBotSendQueued(botId);
+    return held;
+  };
+  const readAccountQueue = async (sessionId: string): Promise<AgentChatEventEnvelope[]> => {
+    const read = window.ade?.adeCloud?.chatMessages;
+    if (!read || !home.machineKey || !home.sessionId) return [];
+    try {
+      const messages = await read({ machineKey: home.machineKey, chatId: home.sessionId });
+      return (messages ?? [])
+        // A delivered one only for a short while: its chat has it, and the saved copy soon shows it.
+        .filter((message) => queuedMessageOpen(message) || (message.state === "delivered" && Date.now() - message.updatedAt < HELD_DELIVERED_SHOW_MS))
+        .sort((left, right) => left.seq - right.seq)
+        .map((message) => heldEnvelope(sessionId, message.text, new Date(message.createdAt).toISOString(), message.messageId));
+    } catch {
+      // Not readable now (offline, an older server): the next open reads again.
       return [];
     }
   };
