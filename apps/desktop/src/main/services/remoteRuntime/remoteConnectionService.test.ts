@@ -1391,7 +1391,6 @@ describe("RemoteConnectionService", () => {
       connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
       reconcileAccountRelayOwner: vi.fn(() => []),
       disconnect: vi.fn(),
-      forgetResults: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
       onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
