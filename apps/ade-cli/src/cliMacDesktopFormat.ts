@@ -222,14 +222,16 @@ function macDesktopElementLine(element: JsonObject): string {
   const center = firstRecord(element, ["center"]);
   const x = typeof center?.x === "number" ? Math.round(center.x) : null;
   const y = typeof center?.y === "number" ? Math.round(center.y) : null;
-  const name = asString(element.title) ?? asString(element.label) ?? asString(element.value);
+  const rawName = asString(element.title) ?? asString(element.label) ?? asString(element.value);
+  const identifier = asString(element.identifier);
+  const nameSuffix = rawName ? ` "${rawName}"` : identifier ? ` #${identifier}` : "";
   const role = asString(element.role) ?? "?";
   const subrole = asString(element.subrole);
   const point = x == null || y == null ? "" : ` (${x},${y})`;
   const disabled = element.enabled === false ? " [disabled]" : "";
   const focused = element.focused === true ? " [focused]" : "";
   return `[${element.index ?? "?"}] ${role}${subrole ? `/${subrole}` : ""}`
-    + `${name ? ` "${name}"` : ""}${point}${disabled}${focused}`;
+    + `${nameSuffix}${point}${disabled}${focused}`;
 }
 
 /** The `windows` footer every observation and action result ends with. */
@@ -416,6 +418,7 @@ export function formatMacDesktopStatus(value: unknown): string {
     display: display as MacDesktopDisplay | null,
     windowsDesktop: windowsDesktop as WindowsDesktopStatus | null,
     linuxDesktop: linuxDesktop as LinuxDesktopHostFacts | null,
+    cloudMac: status.cloudMac === true,
   });
   const seat: DesktopSeatSummary = { ...derived, ...(firstRecord(status, ["seat"]) as Partial<DesktopSeatSummary> | null) };
   const operation = windowsDesktop ? firstRecord(windowsDesktop, ["operation"]) : null;
@@ -688,6 +691,20 @@ export function formatMacDesktopStop(value: unknown): string {
   return sections.join("\n");
 }
 
+/** `screen quit`: which apps the lane quit, in plain text rather than a truncated JSON array. */
+export function formatMacDesktopQuit(value: unknown): string {
+  const result = isRecord(value) ? value : {};
+  const quit = firstArray(result, ["quit"]);
+  if (!quit.length) return `${screenTitle(result, "quit")}\n\nQuit  (none)`;
+  const rows = quit.map((entry) => {
+    const name = asString(entry.appName) ?? "app";
+    const pid = typeof entry.pid === "number" && entry.pid > 0 ? ` (pid ${entry.pid})` : "";
+    const released = entry.released === true ? " [released]" : "";
+    return `  ${name}${pid}${released}`;
+  });
+  return `${screenTitle(result, "quit")}\n\nQuit  ${quit.length}\n${rows.join("\n")}`;
+}
+
 export function formatMacDesktopWindows(value: unknown): string {
   const windows = firstArray(value, ["windows", "result"]);
   const table = renderTable(
@@ -721,7 +738,7 @@ export function formatMacDesktopWindows(value: unknown): string {
  */
 function macDesktopAnswerLines(result: JsonObject, resolved: JsonObject | null): string[] {
   const isWait = result.action === "wait" || typeof result.waitedMs === "number";
-  const pointAction = result.action === "click" || result.action === "drag";
+  const pointAction = result.action === "click" || result.action === "drag" || result.action === "move";
   return formatActionAnswerLines(result, {
     action: isWait ? "wait" : asString(result.action),
     resolved,

@@ -10,6 +10,7 @@ const HOUR = 60 * 60_000;
 const UDID = "7615407B-2F0E-4C55-9D7B-0A1B2C3D4E5F";
 const OTHER_UDID = "11111111-2222-3333-4444-555555555555";
 const SIMULATOR_APP = "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator";
+const DEVICE_HUB_APP = "/Applications/Xcode.app/Contents/Applications/DeviceHub.app/Contents/MacOS/DeviceHub";
 /** The device's own processes, which name it for as long as it is booted. */
 const OWN_PROCESSES = [
   `/Library/Developer/CoreSimulator/Volumes/iOS_22A/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 18.0.simruntime/Contents/Resources/RuntimeRoot/sbin/launchd_sim /Users/dev/Library/Developer/CoreSimulator/Devices/${UDID}/data/var/run/launchd_bootstrap.plist`,
@@ -59,6 +60,7 @@ describe("classifySimulatorForMemoryReclaim", () => {
     ["a test run names no device", {}, { psOutput: "xcodebuild test -scheme App" }],
     ["Simulator.app shows it", {}, { psOutput: SIMULATOR_APP, simulatorAppDeviceUdid: UDID.toLowerCase() }],
     ["Simulator.app is open and it was used an hour ago", { lastAdeActivityMs: NOW - HOUR }, { psOutput: SIMULATOR_APP, simulatorAppDeviceUdid: OTHER_UDID }],
+    ["Xcode 27 DeviceHub.app shows it", {}, { psOutput: DEVICE_HUB_APP, simulatorAppDeviceUdid: UDID.toLowerCase() }],
   ])("keeps a device on when %s", (_label, device, context) => {
     expect(verdict(device, context).idle).toBe(false);
   });

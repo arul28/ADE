@@ -909,3 +909,60 @@ describe("mac-desktop action answer lines", () => {
     expect(text).not.toContain("— run:");
   });
 });
+
+describe("mac-desktop hover, quit formatting, and identifier fallback", () => {
+  it("routes `screen hover` and `screen move` to macDesktop.move with silent:false", () => {
+    const hoverPlan = plan(["screen", "hover", "--x", "320", "--y", "180"]);
+    expect(hoverPlan.formatter).toBe("mac-desktop-action");
+    expect(actionArgs(hoverPlan)).toMatchObject({ x: 320, y: 180, silent: false });
+
+    const localMovePlan = plan(["screen", "move", "--x", "100", "--y", "50", "--local"]);
+    expect(localMovePlan.kind).toBe("execute");
+    expect(localMovePlan.steps).toHaveLength(2);
+    const resultStep = localMovePlan.steps.find((entry) => entry.key === "result")!;
+    expect(typeof resultStep.params).toBe("function");
+    const params = (resultStep.params as (values: Record<string, unknown>) => { arguments?: { args?: Record<string, unknown> } })({
+      status: { domain: "mac_desktop", action: "getStatus", result: { display: { origin: { x: -2560, y: 0 } }, capabilities: ["target.local"] } },
+    });
+    expect(params.arguments?.args).toMatchObject({ x: -2460, y: 50, silent: false });
+    expect(params.arguments?.args?.local).toBeUndefined();
+
+    const newerParams = (resultStep.params as (values: Record<string, unknown>) => { arguments?: { args?: Record<string, unknown> } })({
+      status: { domain: "mac_desktop", action: "getStatus", result: { display: { origin: { x: -2560, y: 0 } }, capabilities: ["target.local", "move.local"] } },
+    });
+    expect(newerParams.arguments?.args).toMatchObject({ x: 100, y: 50, local: true, silent: false });
+  });
+
+  it("formats `screen quit` as clean text instead of truncated JSON", () => {
+    const quitPlan = plan(["screen", "quit"]);
+    expect(quitPlan.formatter).toBe("mac-desktop-quit");
+    const text = formatOutput(
+      { quit: [{ pid: 5834, appName: "MacAuditApp", bundleId: "com.test.audit", released: false }] },
+      { text: true } as never,
+      "mac-desktop-quit",
+    );
+    expect(text).toContain("Quit  1");
+    expect(text).toContain("MacAuditApp (pid 5834)");
+    expect(text).not.toContain('{"pid"');
+  });
+
+  it("falls back to #identifier in observe output when title, label, and value are empty", () => {
+    const text = formatOutput(
+      {
+        id: "obs-1",
+        laneId: "lane-1",
+        capturedAt: "2026-12-03T00:00:00.000Z",
+        screenshotPath: "/tmp/shot.png",
+        display: { width: 1200, height: 800, scale: 1 },
+        windows: [],
+        elements: [
+          { index: 9, role: "AXTextField", title: null, label: null, value: "", identifier: "nameField", center: { x: 100, y: 200 }, enabled: true, focused: false },
+        ],
+        elementCount: 1,
+      },
+      { text: true } as never,
+      "mac-desktop-observation",
+    );
+    expect(text).toContain("[9] AXTextField #nameField (100,200)");
+  });
+});

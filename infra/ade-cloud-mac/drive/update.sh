@@ -60,7 +60,11 @@ daex_is_newer() {
 daex_stop_update() {
   local pid="$1" status="$ADE_HOME/runtime/update-status.json"
   kill -STOP "$pid" 2>/dev/null || return 0
-  case "$(daex_json_string state < "$status" 2>/dev/null)" in
+  local state=""
+  if [ -f "$status" ]; then
+    state=$(daex_json_string state < "$status" 2>/dev/null)
+  fi
+  case "$state" in
     applying|restarting|succeeded) kill -CONT "$pid" 2>/dev/null; return 1 ;;
   esac
   pkill -KILL -P "$pid" 2>/dev/null
@@ -80,7 +84,7 @@ daex_install_bounded() {
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     if [ -z "$swapping" ]; then
-      if [ -z "$staged_at" ]; then
+      if [ -z "$staged_at" ] && [ -f "$status" ]; then
         case "$(daex_json_string state < "$status" 2>/dev/null)" in
           staged|applying|restarting|succeeded) staged_at=$waited ;;
         esac

@@ -21,7 +21,7 @@ import { isFsAccessRefusal } from "../../../../desktop/src/shared/fsAccessRefusa
 import { writeFileAtomic } from "../../../../desktop/src/main/services/state/durableFile";
 import { findMoveInProgress, readMovedMarker, type MovedMarker } from "./projectMove/moveJournal";
 import { statIdentity } from "./fileIdentity";
-import { isOtherAdeInstallHome, normalizeProjectRootPath, realpathIfExists } from "./projectRoots";
+import { isAdeInstallHome, normalizeProjectRootPath, realpathIfExists } from "./projectRoots";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import { ExclusiveFileLockTimeoutError, withExclusiveFileLockSync } from "../../lib/exclusiveFileLock";
 import { forwardLogToSentry } from "../../../../desktop/src/shared/sentry/logBridge";
@@ -160,11 +160,12 @@ function isSamePath(left: string, right: string): boolean {
 export function isDisallowedProjectRoot(
   rootPath: string,
   homeDir = os.homedir(),
+  ownAdeDir?: string,
 ): boolean {
   const normalized = normalizeRoot(rootPath);
   if (homeDir && isSamePath(normalized, homeDir)) return true;
   if (normalized === path.parse(normalized).root) return true;
-  return isOtherAdeInstallHome(normalized);
+  return isAdeInstallHome(normalized, ownAdeDir);
 }
 
 export function deriveProjectId(rootPath: string): ProjectId {
@@ -244,13 +245,14 @@ function isExistingGitRoot(rootPath: string): boolean {
 function coerceRecord(
   value: unknown,
   registration: ProjectRegistrationIntent,
+  ownAdeDir?: string,
 ): ProjectRecord | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const rootPath =
     typeof record.rootPath === "string" ? normalizeRoot(record.rootPath) : "";
   if (!rootPath) return null;
-  if (isDisallowedProjectRoot(rootPath)) return null;
+  if (isDisallowedProjectRoot(rootPath, os.homedir(), ownAdeDir)) return null;
   const projectId = deriveProjectId(rootPath);
   const now = Date.now();
   return {
@@ -470,7 +472,7 @@ export class ProjectRegistry {
     registration: ProjectRegistrationIntent = SYSTEM_PROJECT_REGISTRATION,
   ): ProjectRecord {
     const normalized = normalizeRoot(rootPath);
-    if (isDisallowedProjectRoot(normalized)) {
+    if (isDisallowedProjectRoot(normalized, os.homedir(), this.layout.adeDir)) {
       throw new Error(
         `Refusing to register the user home directory or filesystem root as a ${BRAND.NAME} project. Choose a project folder.`,
       );
@@ -962,7 +964,7 @@ export class ProjectRegistry {
             registrationSource: isProjectRegistrationSource(stored?.registrationSource)
               ? stored.registrationSource
               : "runtime-auto",
-          });
+          }, this.layout.adeDir);
       if (!record) {
         dropped.push({ storedId, storedRoot, reason: storedRoot ? "disallowed_or_unresolvable_root" : "no_root" });
         continue;
