@@ -587,7 +587,7 @@ struct MacDesktopViewer: View {
     Task {
       await lease.take(laneId: laneId, using: syncService)
       guard lease.controlling else { return }
-      guard cloudMac.inUse else {
+      guard cloudMac.phase == .ready else {
         lease.release(laneId: laneId, using: syncService)
         return
       }
