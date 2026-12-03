@@ -189,6 +189,19 @@ a scout deleted meanwhile shows the plain Scouts page, and a sign-out or a chang
 of account forgets it (memory only, `registerAccountOwnedCache`). The iPhone's
 Scouts tab keeps its own navigation stack across tab switches.
 
+A chat a CTO scout started (Activity, Now) opens inside the Scouts tab at
+`/bots/<id>/chat/<session>` (`BotChildChatPage`). It reads through the CTO's
+project copy on its home (`useBotHomeProjectPin`, the runtime the scout runs
+in), not the project-less chats page, which cannot see a project's chats: that
+page showed "New chat" and a blank pane for up to a minute while it retried
+"not found". The title and first draw come from the summary the Activity list
+already read (`botChildChats.ts`, memory only, the account's). A slim bar on
+top says where you are: Back to the scout (same scroll, through the tab's
+memory) and Open in Work, which brings that same project copy (local or on
+another machine) to the front and opens the chat in its Work tab. Other scouts'
+chats, and a CTO whose copy does not answer within 5 s, use the old page. The
+iPhone lists these chats in Now without opening them.
+
 The new-scout sheet, with DAEX Cloud picked, says how many of the plan's cloud
 computers are in use (`cloudAccountComputers` on the account as already
 read). When all are in use it says so, Make it is off, and Upgrade opens the

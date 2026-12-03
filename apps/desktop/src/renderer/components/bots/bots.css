@@ -125,3 +125,95 @@
   color: var(--kit-text-2);
 }
 .ade-cto-row[data-minimized="true"] .ade-cto-row-title { color: var(--kit-text-3); }
+
+/* ── A scout's started chat, read in the Scouts tab (`BotChildChatPage`) ──
+   One slim bar says where you are: the scout's face on the way back, the
+   chat's title, the project it lives in, and the way to it in Work. */
+.ade-bot-child {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+}
+.ade-bot-viewing-bar {
+  display: flex;
+  min-height: 48px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+.ade-bot-viewing-back,
+.ade-bot-viewing-open {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-fg) 9%, transparent);
+  padding: 0 12px 0 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--color-fg) 82%, transparent);
+  background: color-mix(in srgb, var(--color-fg) 3%, transparent);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.ade-bot-viewing-back:hover,
+.ade-bot-viewing-open:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  border-color: color-mix(in srgb, var(--color-fg) 15%, transparent);
+}
+.ade-bot-viewing-back:focus-visible,
+.ade-bot-viewing-open:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  outline-offset: 2px;
+}
+.ade-bot-viewing-open:disabled { opacity: 0.6; }
+.ade-bot-viewing-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.ade-bot-viewing-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.ade-bot-viewing-where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--color-fg) 52%, transparent);
+}
+.ade-bot-child-pane {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+}
+.ade-bot-child-waiting {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--color-fg) 55%, transparent);
+}
+@media (max-width: 640px) {
+  .ade-bot-viewing-back span,
+  .ade-bot-viewing-open span { display: none; }
+  .ade-bot-viewing-back,
+  .ade-bot-viewing-open { padding: 0 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ade-bot-viewing-back,
+  .ade-bot-viewing-open { transition: none; }
+}

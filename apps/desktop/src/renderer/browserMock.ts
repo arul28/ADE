@@ -4048,6 +4048,7 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
     ...browserMockScoutReplyEvents(sessionId),
     ...browserMockScoutPrLinkEvents(sessionId),
+    ...browserMockScoutChildEvents(sessionId),
     ...(browserMockSentEvents.get(sessionId) ?? []),
   ];
 }
@@ -4090,6 +4091,18 @@ function browserMockScoutPrLinkEvents(sessionId: string): any[] {
       },
     },
     { sessionId, timestamp: at(21_000), event: { type: "done", turnId, status: "completed", model: "opus" } },
+  ];
+}
+
+/** `?mockScoutPrLinks`: the first chat the CTO scout started has a short transcript. */
+function browserMockScoutChildEvents(sessionId: string): any[] {
+  if (!BROWSER_MOCK_SCOUT_PR_LINKS || sessionId !== "mock-session-claude-1") return [];
+  const at = (offsetMs: number) => new Date(BROWSER_MOCK_SCOUT_PR_LINKS_AT - 1_800_000 + offsetMs).toISOString();
+  const turnId = "mock-scout-child-turn";
+  return [
+    { sessionId, timestamp: at(0), event: { type: "user_message", text: "Make the browser preview match the desktop Work tab, then report back.", turnId } },
+    { sessionId, timestamp: at(30_000), event: { type: "text", turnId, itemId: "mock-scout-child-text", text: "The preview now draws the same Work header and tools pane. Two mock flags were missing; both are added, and the scout's reply lists what changed." } },
+    { sessionId, timestamp: at(31_000), event: { type: "done", turnId, status: "completed", model: "opus" } },
   ];
 }
 
@@ -8189,7 +8202,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         clearedAt: new Date().toISOString(),
       }),
       // `?mockCtoCloud` gives the open project a GitHub origin, so the CTO page can offer ADE Cloud.
-      listRecent: async () => (new URLSearchParams(window.location.search).has("mockCtoCloud")
+      listRecent: async () => (new URLSearchParams(window.location.search).has("mockCtoCloud") || BROWSER_MOCK_SCOUT_PR_LINKS
         ? [{ rootPath: MOCK_PROJECT.rootPath, displayName: MOCK_PROJECT.displayName, lastOpenedAt: new Date().toISOString(), exists: true, kind: "local" as const, gitOriginUrl: BUILTIN_MOCK_PROJECT.gitRemoteUrl }, ...BROWSER_MOCK_RECENT_PROJECTS]
         : BROWSER_MOCK_RECENT_PROJECTS),
       listThisComputer: resolved([]),
@@ -9743,7 +9756,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             };
             // The events a scout's chat buffered: none new in the preview.
             case "chat.streamEvents": return { events: [], nextCursor: Number((args as any)?.cursor ?? 0) || 0, hasMore: false };
-            case "chat.listChildren": return botId === BROWSER_MOCK_BOT_IDS.release
+            // `?mockScoutPrLinks`: the CTO scout started two of the project's chats.
+            case "chat.listChildren": if (botId === BROWSER_MOCK_BOT_IDS.cto && BROWSER_MOCK_SCOUT_PR_LINKS) {
+              return [
+                { sessionId: "mock-session-claude-1", title: "Claude · Browser preview parity", provider: "claude", model: "opus", status: "active", statusNote: "Polishing the browser mocks", startedAt: minutesAgo(50), lastActivityAt: minutesAgo(1), laneId: "lane-main", parentSessionId: `${botId}-chat` },
+                { sessionId: "mock-session-codex-1", title: "Codex · Login fix", provider: "codex", model: "gpt-5", status: "active", awaitingInput: true, statusNote: "Wants a decision on the token refresh", startedAt: minutesAgo(70), lastActivityAt: minutesAgo(5), laneId: "lane-main", parentSessionId: `${botId}-chat` },
+              ];
+            }
+            return botId === BROWSER_MOCK_BOT_IDS.release
               ? [
                   { sessionId: "mock-scout-child-1", title: "Cut the 1.4 release notes", provider: "claude", model: "opus", status: "active", statusNote: "Reading the merged PRs since 1.3", startedAt: minutesAgo(14), lastActivityAt: minutesAgo(1), laneId: "lane-main", laneName: "Primary", parentSessionId: `${botId}-chat` },
                   { sessionId: "mock-scout-child-2", title: "Check the TestFlight build", provider: "codex", model: "gpt-5", status: "active", awaitingInput: true, statusNote: "Wants to know which build to send", startedAt: minutesAgo(70), lastActivityAt: minutesAgo(35), laneId: "lane-main", laneName: "Primary", parentSessionId: `${botId}-chat` },
