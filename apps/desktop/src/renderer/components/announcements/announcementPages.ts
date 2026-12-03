@@ -54,13 +54,12 @@ function lazyPage(importPage: () => Promise<PageModule>): Pick<AnnouncementPageD
   return { Page: lazy(load), load };
 }
 
+/**
+ * Retired ids, never to be reused: a stored "seen" mark for one stays in the
+ * account's seen map and matches no page, so it does nothing.
+ * - `daex-rename` (the rename page, removed 2026-12-02).
+ */
 export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
-  {
-    id: "daex-rename",
-    added: "2026-11-27",
-    title: `${BRAND.FORMER_NAME} is now ${BRAND.NAME}`,
-    ...lazyPage(() => import("./pages/DaexRenameAnnouncement")),
-  },
   {
     id: "ade-cloud",
     added: "2026-11-18",
