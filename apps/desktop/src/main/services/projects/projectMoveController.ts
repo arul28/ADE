@@ -11,6 +11,7 @@ import type {
   ProjectMoveVolume,
 } from "../../../shared/types/projectMove";
 import type { Logger } from "../logging/logger";
+import { pathsEqual } from "../shared/pathCompare";
 import type { GlobalState } from "../state/globalState";
 import {
   changesInParkedOriginal,
@@ -58,7 +59,7 @@ export function classifyProjectActivity(chatTitles: string[], sessions: unknown)
 /** `root` mapped to where a finished move put it; any other root unchanged. */
 function movedRoot(root: string, record: ProjectMoveRecord, normalize: (root: string) => string): string {
   const spellings = record.resume?.sourceSpellings ?? [record.sourceRoot];
-  return spellings.includes(root) || spellings.includes(normalize(root)) ? record.destinationRoot : root;
+  return spellings.some((spelling) => pathsEqual(spelling, root) || pathsEqual(spelling, normalize(root))) ? record.destinationRoot : root;
 }
 
 /** Recent projects, the last project and the update workspace, pointed at the moved project's new folder. */
@@ -69,22 +70,24 @@ export function remapGlobalStateForMove(state: GlobalState, record: ProjectMoveR
     const rootPath = move(entry.rootPath);
     if (rootPath === entry.rootPath) return entry;
     // The folder's name follows a rename; a name of its own stays.
-    const displayName = entry.displayName === path.basename(entry.rootPath) ? path.basename(rootPath) : entry.displayName;
+    const displayName = pathsEqual(entry.displayName, path.basename(entry.rootPath)) ? path.basename(rootPath) : entry.displayName;
     return { ...entry, rootPath, displayName };
   };
+  // The new folder can be listed already (the person opened it first): the project's own entry, with its name and pin, stays.
+  const recents = state.recentProjects ?? [];
+  const kept = recents.find((entry) => !entry.remote && entry.rootPath !== record.destinationRoot && move(entry.rootPath) === record.destinationRoot);
   return {
     ...state,
-    // The new folder can be listed already: the person opened it first.
-    recentProjects: (state.recentProjects ?? []).map(moveEntry).filter((entry, index, all) =>
-      entry.remote || entry.rootPath !== record.destinationRoot || all.findIndex((other) => !other.remote && other.rootPath === entry.rootPath) === index),
+    recentProjects: recents.filter((entry) => !kept || entry === kept || entry.remote || move(entry.rootPath) !== record.destinationRoot).map(moveEntry),
     lastProjectRoot: state.lastProjectRoot ? move(state.lastProjectRoot) : state.lastProjectRoot,
     ...(state.lastRepositoryTabs
       ? {
           lastRepositoryTabs: {
             ...state.lastRepositoryTabs,
             activeId: state.lastRepositoryTabs.activeId ? move(state.lastRepositoryTabs.activeId) : state.lastRepositoryTabs.activeId,
-            tabs: state.lastRepositoryTabs.tabs.map((tab) =>
-              tab.copy?.kind === "local" ? { ...tab, id: move(tab.id), copy: { ...tab.copy, rootPath: move(tab.copy.rootPath) } } : tab),
+            tabs: state.lastRepositoryTabs.tabs
+              .map((tab) => tab.copy?.kind === "local" ? { ...tab, id: move(tab.id), copy: { ...tab.copy, rootPath: move(tab.copy.rootPath) } } : tab)
+              .filter((tab, index, all) => all.findIndex((other) => other.id === tab.id) === index),
           },
         }
       : {}),

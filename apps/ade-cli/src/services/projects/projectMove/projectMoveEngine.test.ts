@@ -156,16 +156,24 @@ function tmpIgnoresCase(): boolean {
 
 describe("a project folder renamed by hand", () => {
   it.each([
-    { name: "opened under its old name", openAs: "old", openedByOlderDaex: false },
-    { name: "opened under its new name", openAs: "new", openedByOlderDaex: false },
-    { name: "that an older DAEX opened as a new project", openAs: "new", openedByOlderDaex: true },
-  ] as const)("keeps its lanes, chats, links and registration when $name", async ({ openAs, openedByOlderDaex }) => {
+    { name: "opened under its old name", openAs: "old" },
+    { name: "opened under its new name", openAs: "new" },
+    { name: "an older DAEX opened it as a new project", openAs: "new", openedByOlderDaex: true },
+    { name: "it was renamed twice before it opened", openAs: "old", twice: true },
+    { name: "the app stopped in the middle of the repair", openAs: "new", cutOff: true },
+  ])("keeps its lanes, chats, links and registration when $name", async ({ openAs, openedByOlderDaex, twice, cutOff }) => {
     const oldRoot = path.join(tmp, "Proj");
     const newRoot = path.join(tmp, "Renamed");
     const { outsideLane } = await makeProject(oldRoot);
     const oldId = new ProjectRegistry().findByRootPath(oldRoot)!.projectId;
     new ProjectRegistry().setDisplayName(oldId, "My project");
-    fs.renameSync(oldRoot, newRoot);
+    if (twice) {
+      fs.renameSync(oldRoot, path.join(tmp, "Between"));
+      await followRenamedProject(oldRoot);
+      fs.renameSync(path.join(tmp, "Between"), newRoot);
+    } else {
+      fs.renameSync(oldRoot, newRoot);
+    }
 
     const db = await openKvDb(path.join(newRoot, ".ade", "ade.db"), logger);
     const now = "2026-10-02T00:00:00.000Z";
@@ -181,7 +189,19 @@ describe("a project folder renamed by hand", () => {
     }
 
     await followRenamedProject(openAs === "old" ? oldRoot : newRoot);
-    await repairRenamedProject({ db: { all: (sql, params) => db.all(sql, params), run: (sql, params) => db.runChanged(sql, params) }, projectRoot: newRoot });
+    const repair = (afterCommit?: () => void) => repairRenamedProject({
+      db: {
+        all: (sql, params) => db.all(sql, params),
+        run: (sql, params) => {
+          const changed = db.runChanged(sql, params);
+          if (sql === "commit") afterCommit?.();
+          return changed;
+        },
+      },
+      projectRoot: newRoot,
+    });
+    if (cutOff) await expect(repair(() => { throw new Error("stopped"); })).rejects.toThrow();
+    await repair();
 
     const projectId = openedByOlderDaex ? "project-2" : "project-1";
     expect(db.get("select root_path as root from projects where id = ?", [projectId])).toEqual({ root: newRoot });

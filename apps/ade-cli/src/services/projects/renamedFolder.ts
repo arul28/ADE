@@ -3,12 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 import type { ProjectMoveRecord } from "../../../../desktop/src/shared/types/projectMove";
+import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import { runGit } from "../../../../desktop/src/main/services/git/git";
 import { normalizeProjectRootPath } from "./projectRoots";
 import { carryAgentHistory, repointDatabasePaths, spellingsOf } from "./dataFolderRepoint";
 import { readSavedProjectRoots, rewritePathsInDatabase, type PathRewriteDb } from "./projectMove/moveDatabase";
 import { listWorktreeLinks, relinkAbsoluteSymlinks, rewriteAbsoluteGitConfig } from "./projectMove/moveGitLinks";
-import { findMoveInProgress, listMoveRecords, resolveMovedProjectRoot, writeMoveRecord } from "./projectMove/moveJournal";
+import { findMoveInProgress, findMoveInto, listMoveRecords, resolveMovedProjectRoot, writeMoveRecord } from "./projectMove/moveJournal";
 import { previousProjectRoots } from "./projectMove/movePreviousRoots";
 import { rewriteAdeJsonFiles, rewriteSimulatorMarkers } from "./projectMove/projectMoveEngine";
 import { readProjectFolderStates } from "./projectFolderPresence";
@@ -42,31 +43,44 @@ async function isGone(root: string): Promise<boolean> {
   return state === "gone";
 }
 
+/** Whether `folder`'s database is the very file this machine last opened for the project at `root`. */
+async function holdsDatabaseOf(folder: string, root: string, registry: ProjectRegistry): Promise<boolean> {
+  const identity = registry.readDatabaseIdentity(registry.findByRootPath(root)?.projectId ?? deriveProjectId(root));
+  if (!identity) return false;
+  // The file's number alone: a drive's own number changes when it is mounted again.
+  const stat = await fs.promises.stat(databaseOf(folder), { bigint: true }).catch(() => null);
+  return stat?.ino.toString() === identity.ino;
+}
+
 /** The folder beside `root` that now holds the same database file. */
 async function renamedTo(root: string, registry: ProjectRegistry): Promise<string | null> {
-  const record = registry.findByRootPath(root);
-  const identity = record ? registry.readDatabaseIdentity(record.projectId) : null;
-  if (!record || !identity || !await isGone(root)) return null;
+  if (!registry.findByRootPath(root) || !await isGone(root)) return null;
+  // Renamed again before it was opened: its database still names an earlier folder.
+  const names = [root, ...previousProjectRoots(root)];
   const parent = path.dirname(root);
   const entries = await fs.promises.readdir(parent, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const candidate = path.join(parent, entry.name);
-    const stat = await fs.promises.stat(databaseOf(candidate), { bigint: true }).catch(() => null);
-    if (stat?.ino.toString() !== identity.ino) continue;
+    if (!await holdsDatabaseOf(candidate, root, registry)) continue;
     // Some file systems reuse a deleted file's number: the database must name the old folder itself.
-    if (readSavedProjectRoots(databaseOf(candidate)).includes(record.rootPath)) return candidate;
+    if (readSavedProjectRoots(databaseOf(candidate)).some((saved) => names.some((name) => pathsEqual(name, saved)))) return candidate;
   }
   return null;
 }
 
-/** The folder `root`'s database was in before, when this computer opened it there and it is gone. */
+/**
+ * The folder `root`'s database was in before, when that folder is gone and the
+ * database is the same file. A folder that only claims another project's path
+ * (a download with its own database) never takes over its place or its trust.
+ */
 async function renamedFrom(root: string, registry: ProjectRegistry): Promise<string | null> {
   const own = normalizeProjectRootPath(root);
   for (const saved of readSavedProjectRoots(databaseOf(root))) {
-    if (!saved || !path.isAbsolute(saved) || normalizeProjectRootPath(saved) === own) continue;
-    if (!registry.findByRootPath(saved) && !registry.readDatabaseIdentity(deriveProjectId(saved))) continue;
-    if (await isGone(saved)) return saved;
+    if (!saved || !path.isAbsolute(saved)) continue;
+    const last = resolveMovedProjectRoot(saved);
+    if (normalizeProjectRootPath(last) === own) continue;
+    if (await holdsDatabaseOf(root, last, registry) && await isGone(last)) return last;
   }
   return null;
 }
@@ -90,14 +104,19 @@ export async function followRenamedProject(folder: string): Promise<ProjectMoveR
   } else if (fs.existsSync(root)) {
     return null;
   } else {
-    from = root;
-    // Another process may have followed this rename already.
-    const known = resolveMovedProjectRoot(root);
-    const record = known === root ? undefined : listMoveRecords().find((move) => move.state === "done" && move.destinationRoot === known);
-    if (record) return { ...record, sourceRoot: root, resume: { knownPaths: [], moveAgentHistory: true, outsideLanes: [], ...record.resume, sourceSpellings: spellingsOf(root) } };
-    to = await renamedTo(root, registry);
+    // An earlier rename of it can be followed already, here or by another process.
+    from = resolveMovedProjectRoot(root);
+    const record = from !== root && fs.existsSync(from) ? findMoveInto(from) : null;
+    if (record) {
+      if (registry.findByRootPath(root)) registry.relocate(spellingsOf(root), from);
+      return { ...record, sourceRoot: root, resume: { knownPaths: [], moveAgentHistory: true, outsideLanes: [], ...record.resume, sourceSpellings: spellingsOf(root) } };
+    }
+    to = await renamedTo(from, registry);
   }
   if (!from || !to) return null;
+  const known = root === to ? [from] : [from, root];
+  // The database can spell the old name in other letter case than the folder last had.
+  const names = [...known, ...readSavedProjectRoots(databaseOf(to)).filter((saved) => known.some((name) => pathsEqual(name, saved)))];
   const now = Date.now();
   const record: ProjectMoveRecord = {
     moveId: randomUUID(),
@@ -115,10 +134,12 @@ export async function followRenamedProject(folder: string): Promise<ProjectMoveR
     cleanup: { choice: "deleted", deletedAt: now },
     followUps: [],
     problems: [],
-    resume: { sourceSpellings: spellingsOf(from), knownPaths: [], moveAgentHistory: true, outsideLanes: [] },
+    resume: { sourceSpellings: [...new Set(names.flatMap(spellingsOf))], knownPaths: [], moveAgentHistory: true, outsideLanes: [] },
+    repair: { movedPaths: [] },
   };
-  registry.relocate(spellingsOf(from), to);
+  // The record first: a crash before the next line is followed again.
   writeMoveRecord(record);
+  registry.relocate(spellingsOf(from), to);
   return record;
 }
 
@@ -136,19 +157,16 @@ function joinProjectRows(db: PathRewriteDb, keepId: string, staleId: string): vo
     .map((row) => String(row.name));
   const repoint = (column: "project_id" | "lane_id", from: string, to: string) => {
     for (const table of tables) {
-      const info = db.all(`pragma table_info("${table}")`).find((row) => row.name === column);
-      if (!info || Number(info.pk) > 0) continue;
+      if (!db.all(`pragma table_info("${table}")`).some((row) => row.name === column)) continue;
       const own = column === "project_id" && table === "lanes" && keepPrimary && stalePrimary ? stalePrimary : "";
-      try {
-        db.run(`update "${table}" set "${column}" = ? where "${column}" = ?${own ? " and id <> ?" : ""}`, own ? [to, from, own] : [to, from]);
-      } catch {
-        // Both rows hold a setting only one may hold: the one in use stays.
-      }
+      // Where both rows hold a setting only one may hold, the one in use stays.
+      db.run(`update or ignore "${table}" set "${column}" = ? where "${column}" = ?${own ? " and id <> ?" : ""}`, own ? [to, from, own] : [to, from]);
     }
   };
   if (keepPrimary && stalePrimary) {
     repoint("lane_id", stalePrimary, keepPrimary);
-    db.run("update lanes set status = 'archived' where id = ?", [stalePrimary]);
+    // Not the live folder's path either: no clean-up of archived lanes may ever reach it.
+    db.run("update lanes set status = 'archived', worktree_path = worktree_path || ' (renamed)' where id = ?", [stalePrimary]);
   }
   repoint("project_id", staleId, keepId);
   db.run("update projects set root_path = root_path || ' (renamed)' where id = ?", [staleId]);
@@ -165,26 +183,33 @@ export async function repairRenamedProject(args: { db: PathRewriteDb; projectRoo
   const rows = db.all("select id, root_path as root from projects order by last_opened_at desc")
     .map((row) => ({ id: String(row.id), root: String(row.root) }));
   const isOwn = (row: { root: string }) => row.root === projectRoot || normalizeProjectRootPath(row.root) === own;
-  if (rows.every(isOwn)) return;
-  await followRenamedProject(projectRoot);
-  const oldSpellings = [...new Set(previousProjectRoots(own).flatMap(spellingsOf))];
+  const unfinished = () => listMoveRecords().find((move) => move.repair && move.state === "done" && move.destinationRoot === own);
+  if (rows.every(isOwn) && !unfinished()) return;
+  if (!rows.every(isOwn)) await followRenamedProject(projectRoot);
+  const record = unfinished();
+  if (!record?.repair) return;
+  const oldSpellings = [...new Set([...previousProjectRoots(own).flatMap(spellingsOf), ...(record.resume?.sourceSpellings ?? [])])];
   const stale = rows.filter((row) => !isOwn(row) && oldSpellings.includes(row.root));
-  if (!stale.length) return;
 
   const links = listWorktreeLinks(projectRoot, oldSpellings);
   const pairs = [{ from: oldSpellings, to: own }];
   let rowsChanged = 0;
-  let movedPaths: string[] = [];
-  db.run("begin immediate");
-  try {
-    const keep = rows.find(isOwn) ?? stale[0]!;
-    for (const row of stale) if (row.id !== keep.id) joinProjectRows(db, keep.id, row.id);
-    ({ rowsChanged, movedPaths } = repointDatabasePaths(db, pairs, own));
-    rowsChanged += rewritePathsInDatabase(db, oldSpellings, own, { keepExisting: true });
-    db.run("commit");
-  } catch (error) {
-    db.run("rollback");
-    throw error;
+  let movedPaths = record.repair.movedPaths;
+  if (stale.length) {
+    db.run("begin immediate");
+    try {
+      const keep = rows.find(isOwn) ?? stale[0]!;
+      for (const row of stale) if (row.id !== keep.id) joinProjectRows(db, keep.id, row.id);
+      const repointed = repointDatabasePaths(db, pairs, own);
+      rowsChanged = repointed.rowsChanged + rewritePathsInDatabase(db, oldSpellings, own, { keepExisting: true });
+      movedPaths = [...new Set([...movedPaths, ...repointed.movedPaths])];
+      // Saved before the database stops naming them, for a repair that is cut off below.
+      writeMoveRecord({ ...record, repair: { ...record.repair, movedPaths } });
+      db.run("commit");
+    } catch (error) {
+      db.run("rollback");
+      throw error;
+    }
   }
 
   const problems: string[] = [];
@@ -206,6 +231,8 @@ export async function repairRenamedProject(args: { db: PathRewriteDb; projectRoo
   if (process.platform === "darwin") await attempt("lane simulators", () => rewriteSimulatorMarkers(oldSpellings, own));
   const history = carryAgentHistory(pairs, [...new Set([...movedPaths, ...oldSpellings])]);
   problems.push(...history.problems);
+  // One more try at the next open. Project health shows what is still wrong after that.
+  writeMoveRecord({ ...record, repair: problems.length && !record.repair.lastTry ? { movedPaths, lastTry: true } : undefined });
   (problems.length ? logger?.warn : logger?.info)?.("project.renamed_folder_repaired", {
     projectRoot: own,
     from: stale.map((row) => row.root),

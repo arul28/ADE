@@ -162,6 +162,11 @@ export type ProjectMoveRecord = {
     outsideLanes: Array<{ name: string; lanePath: string }>;
   };
   /**
+   * A folder renamed by hand whose repair has not finished: the next open of
+   * the project does it again, with the old paths its database no longer names.
+   */
+  repair?: { movedPaths: string[]; lastTry?: boolean };
+  /**
    * In `attention` answers only: where the moved project is now, following
    * the moves after this one (A → B → A puts it back at A). Never journaled.
    */
