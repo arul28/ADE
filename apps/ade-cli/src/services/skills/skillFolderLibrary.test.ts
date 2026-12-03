@@ -21,6 +21,7 @@ async function fixture() {
   await fs.mkdir(location, { recursive: true });
   const text = "---\nname: release-notes\ndescription: Describe a release.\n---\nRead the changes.";
   await fs.writeFile(path.join(location, "SKILL.md"), text);
+  await fs.mkdir(path.join(location, "work", "drafts"), { recursive: true });
   vi.spyOn(os, "homedir").mockReturnValue(home);
   vi.stubEnv("DAEX_HOME", home);
   vi.stubEnv("ADE_HOME", home);
@@ -40,6 +41,7 @@ it("preserves a replacement at the original path when moving the reviewed skill 
   });
   expect(await fs.readFile(path.join(location, "SKILL.md"), "utf8")).toBe("Replacement");
   expect(await fs.readFile(path.join(review.to!, "SKILL.md"), "utf8")).toBe(text);
+  expect(await fs.readdir(path.join(review.to!, "work", "drafts"))).toEqual([]);
 });
 
 it("keeps the original and removes the new copy when Trash fails; the move can be retried", async () => {
@@ -53,9 +55,13 @@ it("keeps the original and removes the new copy when Trash fails; the move can b
 });
 
 it("removes a partially written skill and permits retrying the reviewed copy", async () => {
-  const { project, library, entry, text } = await fixture();
+  const { project, location, library, entry, text } = await fixture();
   const change = { id: entry.id, context: library.context, operation: "copy" as const, destination: "global" as const };
   const review = await changeSkillFolder(project, change);
+  const newFolder = path.join(location, "new-folder");
+  await fs.mkdir(newFolder);
+  await expect(changeSkillFolder(project, change, review.digest)).rejects.toThrow("changed");
+  await fs.rmdir(newFolder);
   vi.spyOn(fsSync, "writeFileSync").mockImplementationOnce((fd) => {
     if (typeof fd !== "number") throw Error("Expected an open destination file");
     fsSync.writeSync(fd, "partial");
@@ -64,4 +70,5 @@ it("removes a partially written skill and permits retrying the reviewed copy", a
   await expect(changeSkillFolder(project, change, review.digest)).rejects.toThrow("Disk full");
   await changeSkillFolder(project, change, review.digest);
   expect(await fs.readFile(path.join(review.to!, "SKILL.md"), "utf8")).toBe(text);
+  expect(await fs.readdir(path.join(review.to!, "work", "drafts"))).toEqual([]);
 });
