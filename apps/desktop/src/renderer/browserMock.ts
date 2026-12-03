@@ -1763,6 +1763,7 @@ function applyBrowserMockRestingScoutChat(ade: any): void {
       return previous?.read ? await previous.read(args) : null;
     },
     delete: previous?.delete ?? (async () => undefined),
+    deleteLane: previous?.deleteLane ?? (async () => ({ deleted: 0 })),
   };
 }
 

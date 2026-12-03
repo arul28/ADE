@@ -408,7 +408,7 @@ func workCliSupportsReasoningSelection(provider: String) -> Bool {
 
 func workCliInitialSessionTitle(provider: String, opener: String) -> String {
   let fallback = providerLabel(provider)
-  let seed = opener
+  let seed = WorkAttachmentTokenGrammar.stripTokens(in: opener)
     .replacingOccurrences(of: "\n", with: " ")
     .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     .trimmingCharacters(in: .whitespacesAndNewlines)

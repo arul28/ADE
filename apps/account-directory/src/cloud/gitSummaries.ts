@@ -133,6 +133,11 @@ export function deleteGitSummaryForLaneStatement(env: Pick<CloudEnv, "DB">, user
   return env.DB.prepare("delete from cloud_git_summaries where user_id = ? and machine_key = ? and lane_id = ?").bind(userId, machineKey, laneId);
 }
 
+/** Every Git summary of one deleted computer goes with it. */
+export function deleteGitSummariesForMachineStatement(env: Pick<CloudEnv, "DB">, userId: string, machineKey: string): D1PreparedStatement {
+  return env.DB.prepare("delete from cloud_git_summaries where user_id = ? and machine_key = ?").bind(userId, machineKey);
+}
+
 export function deleteAccountGitSummariesStatement(env: Pick<CloudEnv, "DB">, userId: string): D1PreparedStatement {
   return env.DB.prepare("delete from cloud_git_summaries where user_id = ?").bind(userId);
 }

@@ -650,7 +650,29 @@ export async function handOverHeldThreadComments(
     markHeldCommentTried(sessionId, clientId);
     let saved: ChatThreadComment | null;
     try {
-      saved = await reach((callPin) => api.create(createArgsFor(sessionId, held), callPin));
+      let attemptedCreate = false;
+      const existingHostIds = new Set((bySession.get(sessionId) ?? EMPTY).map((comment) => comment.id));
+      saved = await reach(async (callPin) => {
+        // After a lost create answer on an older host without `threadCommentClientDedupe`,
+        // check whether the comment already landed before issuing a second create.
+        if (attemptedCreate) {
+          const existingList = await api.list({ sessionId }, callPin);
+          const existing = Array.isArray(existingList)
+            ? existingList.find((comment) =>
+                (comment.clientId && comment.clientId === clientId)
+                || (
+                  !comment.clientId
+                  && !existingHostIds.has(comment.id)
+                  && comment.messageKey === held.messageKey
+                  && comment.body === held.body
+                  && JSON.stringify(comment.anchor) === JSON.stringify(held.anchor)
+                ))
+            : null;
+          if (existing) return existing;
+        }
+        attemptedCreate = true;
+        return api.create(createArgsFor(sessionId, held), callPin);
+      });
       // An edit made while a call was out, or an older copy, wins over nothing: the host copy follows this device's.
       for (let pass = 0; pass < 3 && saved; pass += 1) {
         const latest = heldComment(sessionId, held.id);
@@ -677,6 +699,8 @@ export async function handOverHeldThreadComments(
     const host = bySession.get(sessionId) ?? EMPTY;
     if (saved && !host.some((comment) => comment.id === saved!.id)) setThreadComments(sessionId, [...host, saved]);
   }
+  // Apply any host-comment edits or deletes made while held creates were in flight.
+  await applyHeldChanges(sessionId, api, reach);
   await deleteGoneHostCopies(sessionId, pin, api, reach);
 }
 

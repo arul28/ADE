@@ -14729,6 +14729,16 @@ final class ADETests: XCTestCase {
       workDeterministicAutoLaneName(from: "!!!", genericSuffix: "20260610-142233"),
       "New Development Lane"
     )
+    XCTAssertEqual(
+      workDeterministicAutoLaneName(
+        from: "[Image #1] [Image #2] woah check out this chat i had in grok bot"
+      ),
+      "Woah Grok Bot"
+    )
+    XCTAssertEqual(
+      workDeterministicAutoLaneName(from: "[File #1: notes.txt] [Image #1]"),
+      "New Development Lane"
+    )
   }
 
   func testWorkAutoLaneFallbackDoesNotTreatLoginHistoryAsProviderAuthTask() {

@@ -4996,7 +4996,11 @@ export function registerIpc({
   ]));
   /** Marks a repository's main folder and its CTO's folder, so a caller with two folders of one repository picks as the brain does. */
   const withFolderMarks = (rows: RecentProjectSummary[]): RecentProjectSummary[] => {
-    const records = new ProjectRegistry().findAtRootPaths(rows.filter((row) => row.kind !== "remote").map((row) => row.rootPath));
+    const registry = new ProjectRegistry();
+    const refusalPool = localRuntimeConnectionPool ?? projectRecoveryConnectionPool;
+    // A refused project's folder is not read on this thread, as in the list below.
+    registry.setFolderReadSkip((_projectId, rootPath) => refusalPool?.isKnownRefused(rootPath) === true);
+    const records = registry.findAtRootPaths(rows.filter((row) => row.kind !== "remote").map((row) => row.rootPath));
     const marked = new Map(withMainFolders(
       [...records].flatMap(([rootPath, record]) => (record ? [{ rootPath, projectId: record.projectId, holdsCto: record.holdsCto }] : [])),
       resolveCurrentAttentionAccountOwnerId(),

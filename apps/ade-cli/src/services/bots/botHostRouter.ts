@@ -393,6 +393,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (!own || !home) return;
     const next = home !== own && await deps.projects.folderGone?.(home) ? own : home;
     if (next.holdsCto) return;
+    // Another of its folders, opened at the same time, can have taken it over meanwhile.
+    if (ctoHomeOf(ctoFoldersOf(botId, registry.get(botId)))?.projectId !== home.projectId) return;
     deps.projects.setHoldsCto?.(folders.map((folder) => ({ projectId: folder.projectId, holdsCto: folder === next })));
   };
 

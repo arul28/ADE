@@ -1195,7 +1195,8 @@ enum CloudLaneComputerDelete {
   ) async -> Outcome {
     do {
       // Waits until ADE Cloud confirms the computer is gone.
-      guard try await client.deleteInstanceConfirmed(instanceId, onlyIfRestedAt: onlyIfRestedAt) else {
+      // A move (`onlyChats != nil`) keeps unmoved chats on the server and deletes only the moved ones below.
+      guard try await client.deleteInstanceConfirmed(instanceId, keepChats: onlyChats != nil, onlyIfRestedAt: onlyIfRestedAt) else {
         return Outcome(failure: "\(Brand.cloudName) took the delete but the computer is still there. Check again in a minute; if it stays, delete it again.", chatsLeft: true)
       }
     } catch CloudServerClient.Failure.refused(let code, let message) where CloudRefusalCode.deleteWaits.contains(code) {

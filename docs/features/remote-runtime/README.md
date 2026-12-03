@@ -519,8 +519,9 @@ Each machine connection measures itself; nothing is global.
   to a brain with `backgroundActionJobs` as a job id; a call sent again after a
   drop joins the same run (outcome kept ten minutes).
 - **One send, one copy.** A chat send carries `clientSendId`, resent after a
-  reconnect only to a brain with `clientSendDedupe`; `chat.typeIntoCli` uses
-  `clientMessageId` with `agentCliTypeNow`.
+  reconnect only to a brain with `clientSendDedupe`; `chat.createThreadComment`
+  carries `clientId`, resent only to a brain with `threadCommentClientDedupe`;
+  `chat.typeIntoCli` uses `clientMessageId` with `agentCliTypeNow`.
 - **A blip.** A dropped link redials every 2 s for 3 minutes
   (`REMOTE_FAST_REDIAL_WINDOW_MS`, `shared/remoteConnectionPhase.ts`). For 20 s
   (`RECONNECT_HOLD_MS`) the machine still reads as connected and calls wait up

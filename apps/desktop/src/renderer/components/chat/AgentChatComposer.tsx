@@ -2557,6 +2557,11 @@ function spaceDictatedText(before: string, insertion: string, after: string): st
   return `${leading ? " " : ""}${insertion}${trailing ? " " : ""}`;
 }
 
+/** Normalizes Windows/legacy clipboard newlines to `\n` before DOM or textarea insertion. */
+function normalizeComposerNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
 function AgentChatComposerImpl({
   surfaceMode = "standard",
   surfaceProfile = "standard",
@@ -3602,6 +3607,19 @@ function AgentChatComposerImpl({
     mentionLabelsRef.current = new Map(Object.entries(mentionLabels ?? {}));
   }, [mentionLabels]);
   const lastSerializedDraftRef = useRef<string>("");
+  // Local drafts emitted by the rich editor that React's controlled `draft` prop
+  // has not committed yet. Keeps fast typing right after a paste from making
+  // `useLayoutEffect` mistake an older local render for an external draft
+  // change (which would assign `editor.textContent = draft`, drop keystrokes,
+  // and reset Blink's caret to offset 0).
+  const unackedLocalDraftsRef = useRef<string[]>([]);
+  // Suppresses the synthetic `input` event fired synchronously inside
+  // `document.execCommand("insertText")` so paste tokenizes links before
+  // emitting a single draft update.
+  const suppressRichInputSyncRef = useRef(false);
+  // Set when a `<textarea>` paste carries a smart link so `onChange` promotes
+  // synchronously on the same paste instead of waiting for `requestAnimationFrame`.
+  const pendingSmartLinkPasteRef = useRef(false);
   const lastPlainSelectionRef = useRef<number | null>(null);
   // Switching from the textarea to the rich editor unmounts the node that holds
   // the caret. When the user was typing, keep the caret's draft offset here so
@@ -5081,13 +5099,23 @@ function AgentChatComposerImpl({
     };
   }, [useRichComposer]);
 
+  const emitRichDraft = useCallback((value: string, editIntent?: ComposerDraftEditIntent) => {
+    lastSerializedDraftRef.current = value;
+    const pending = unackedLocalDraftsRef.current;
+    if (pending[pending.length - 1] !== value) {
+      pending.push(value);
+      if (pending.length > 32) pending.shift();
+    }
+    onDraftChange(value, editIntent);
+  }, [onDraftChange]);
+
   const syncRichDraft = useCallback(() => {
     if (!useRichComposer) return;
     const editor = richEditorRef.current;
     if (!editor) return;
-    onDraftChange(serializeRichEditor());
+    emitRichDraft(serializeRichEditor());
     captureRichSelection();
-  }, [captureRichSelection, onDraftChange, serializeRichEditor, useRichComposer]);
+  }, [captureRichSelection, emitRichDraft, serializeRichEditor, useRichComposer]);
 
   // "ultrathink" is a word in the message, so the draft is its only state: the
   // switch adds or removes the word, typing it turns the switch on, and sending
@@ -5354,10 +5382,17 @@ function AgentChatComposerImpl({
     richSelectionRef.current = range.cloneRange();
   }, []);
 
-  const tokenizeSmartLinksInEditor = useCallback(() => {
+  const tokenizeSmartLinksInEditor = useCallback((options?: { preserveCaret?: boolean; skipSync?: boolean }) => {
     const editor = richEditorRef.current;
     if (!editor || imeComposingRef.current) return false;
-    const cursorOffset = getRichCursorTextOffset();
+    const selection = window.getSelection();
+    const hasSelectionInEditor = Boolean(
+      selection
+      && selection.rangeCount > 0
+      && editor.contains(selection.getRangeAt(0).startContainer),
+    );
+    const shouldPreserveCaret = options?.preserveCaret !== false && (document.activeElement === editor || hasSelectionInEditor);
+    const cursorOffset = shouldPreserveCaret ? getRichCursorTextOffset() : null;
     const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const parent = node.parentElement;
@@ -5388,8 +5423,8 @@ function AgentChatComposerImpl({
       if (offset < text.length) fragment.append(document.createTextNode(text.slice(offset)));
       node.replaceWith(fragment);
     }
-    restoreRichCaretAtTextOffset(editor, cursorOffset);
-    syncRichDraft();
+    if (cursorOffset !== null) restoreRichCaretAtTextOffset(editor, cursorOffset);
+    if (!options?.skipSync) syncRichDraft();
     return true;
   }, [createSmartLinkChipNode, getRichCursorTextOffset, restoreRichCaretAtTextOffset, syncRichDraft]);
 
@@ -5447,25 +5482,13 @@ function AgentChatComposerImpl({
     const editor = richEditorRef.current;
     if (!editor) return;
     editor.textContent = text;
+    lastSerializedDraftRef.current = text;
+    unackedLocalDraftsRef.current = [];
     const range = document.createRange();
     range.selectNodeContents(editor);
     range.collapse(false);
     richSelectionRef.current = range.cloneRange();
   }, []);
-
-  const insertTextIntoRichEditor = useCallback((text: string) => {
-    const editor = richEditorRef.current;
-    if (!editor) return;
-    editor.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    const range = richSelectionRef.current?.cloneRange();
-    if (range && editor.contains(range.commonAncestorContainer)) {
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
-    document.execCommand("insertText", false, text);
-    syncRichDraft();
-  }, [syncRichDraft]);
 
   // Re-evaluate the plain-textarea trigger at the given caret. Typing paths
   // pass openIfNew=true; caret-move paths pass false so cursor movement can
@@ -5741,7 +5764,7 @@ function AgentChatComposerImpl({
         return placement;
       }
       pendingAttachmentChipIdsRef.current.add(pending.id);
-      onDraftChange(serializeComposerDom(editor).text);
+      emitRichDraft(serializeComposerDom(editor).text);
       return wrapped;
     }
     queuedPendingAttachmentChipsRef.current.push({
@@ -5956,6 +5979,54 @@ function AgentChatComposerImpl({
     }
   }, [handleRemoveAttachment, removePendingImageAttachment]);
 
+  /**
+   * Inserts normalized plain text into the contentEditable editor while
+   * suppressing the synthetic `input` event from `execCommand("insertText")`,
+   * preserving attachment-chip deletion cleanup and committing one synced draft.
+   */
+  const insertRichTextQuietly = useCallback((
+    text: string,
+    options: {
+      inputType: string;
+      restoreSelection?: boolean;
+      requireEditor?: boolean;
+      after?: (normalized: string) => void;
+    },
+  ) => {
+    const editor = richEditorRef.current;
+    if (options.requireEditor && !editor) return;
+    const normalized = normalizeComposerNewlines(text);
+    if (!normalized) return;
+    if (options.restoreSelection && editor) {
+      editor.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      const range = richSelectionRef.current?.cloneRange();
+      if (range && editor.contains(range.commonAncestorContainer)) {
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+    }
+    clearPromptHistory();
+    disarmAttachmentChip();
+    suppressRichInputSyncRef.current = true;
+    try {
+      document.execCommand("insertText", false, normalized);
+      if (editor) removeAttachmentsForDeletedChips(editor, options.inputType);
+      options.after?.(normalized);
+    } finally {
+      suppressRichInputSyncRef.current = false;
+    }
+    syncRichDraft();
+  }, [clearPromptHistory, disarmAttachmentChip, removeAttachmentsForDeletedChips, syncRichDraft]);
+
+  const insertTextIntoRichEditor = useCallback((text: string) => {
+    insertRichTextQuietly(text, {
+      inputType: "insertText",
+      restoreSelection: true,
+      requireEditor: true,
+    });
+  }, [insertRichTextQuietly]);
+
   const openAttachmentChipPreview = useCallback((path: string) => {
     const index = attachmentsRef.current.findIndex((entry) => entry.path === path);
     const attachment = index >= 0 ? attachmentsRef.current[index] : null;
@@ -6023,6 +6094,7 @@ function AgentChatComposerImpl({
       nodes.push(current as Text);
       current = walker.nextNode();
     }
+    let caretOffset: number | null = null;
     for (const node of nodes) {
       const text = node.textContent ?? "";
       const mentions: Array<{ start: number; end: number; build: () => HTMLElement }> = [
@@ -6042,6 +6114,7 @@ function AgentChatComposerImpl({
         })),
       ].sort((a, b) => a.start - b.start);
       if (!mentions.length) continue;
+      if (caretOffset == null && document.activeElement === editor) caretOffset = getRichCursorTextOffset();
       const fragment = document.createDocumentFragment();
       let offset = 0;
       for (const mention of mentions) {
@@ -6054,8 +6127,9 @@ function AgentChatComposerImpl({
       node.replaceWith(fragment);
       changed = true;
     }
+    if (caretOffset != null) restoreRichCaretAtTextOffset(editor, caretOffset);
     return changed;
-  }, [createComposerTokenChipNode]);
+  }, [createComposerTokenChipNode, getRichCursorTextOffset, restoreRichCaretAtTextOffset]);
 
   // Finds the in-progress /command or @file token that ends at the caret in
   // the rich contenteditable. Works on the DOM text run around the caret
@@ -6537,15 +6611,19 @@ function AgentChatComposerImpl({
     if (!useRichComposer || !editor) {
       richInitializedRef.current = false;
       richEditorNodeRef.current = null;
+      unackedLocalDraftsRef.current = [];
       return;
     }
     if (richEditorNodeRef.current !== editor) {
       richEditorNodeRef.current = editor;
       richInitializedRef.current = false;
     }
+    let rebuiltFromExternalDraft = false;
     if (!richInitializedRef.current) {
       editor.textContent = draft;
       richInitializedRef.current = true;
+      lastSerializedDraftRef.current = draft;
+      unackedLocalDraftsRef.current = [];
     } else {
       // The pane renumbers a draft's tokens with its attachment list (a
       // removal from the tray, a machine switch). Bring the chips in step
@@ -6553,21 +6631,40 @@ function AgentChatComposerImpl({
       // keeps its nodes and caret instead of being rebuilt from text.
       syncAttachmentChipNodes(editor);
       const currentText = serializeRichEditor();
-      const externalDraftChange = shouldReconcileSmartLinkDraft(draft, currentText, lastSerializedDraftRef.current);
+      let isStaleLocalDraft = false;
+      if (draft === currentText) {
+        unackedLocalDraftsRef.current = [];
+      } else {
+        const ackIndex = unackedLocalDraftsRef.current.indexOf(draft);
+        if (ackIndex >= 0) {
+          unackedLocalDraftsRef.current.splice(0, ackIndex + 1);
+          isStaleLocalDraft = true;
+        }
+      }
+      const externalDraftChange = !isStaleLocalDraft
+        && shouldReconcileSmartLinkDraft(draft, currentText, lastSerializedDraftRef.current);
       if (externalDraftChange) {
         editor.textContent = draft;
         richSelectionRef.current = null;
         setSelectedSmartLinkNode(null);
+        unackedLocalDraftsRef.current = [];
+        rebuiltFromExternalDraft = true;
       }
     }
 
-    // First, so a title inside an attached tab's block never chips on its own.
-    hydrateBrowserTabChipsInEditor(editor);
-    hydrateMentionChipsInEditor();
-    hydrateChatOutputContextChipsInEditor(editor);
-    reconcileAttachmentChipsInEditor(editor);
-
     const isFocusedInsideEditor = document.activeElement === editor;
+    const preserveHydrationCaret = isFocusedInsideEditor
+      && !rebuiltFromExternalDraft
+      && richPromotionCaretRef.current === null;
+    const caretBeforeHydration = preserveHydrationCaret ? getRichCursorTextOffset() : null;
+    // First, so a title inside an attached tab's block never chips on its own.
+    const hydratedBrowserTabs = hydrateBrowserTabChipsInEditor(editor);
+    const hydratedMentions = hydrateMentionChipsInEditor();
+    const hydratedChatOutput = hydrateChatOutputContextChipsInEditor(editor);
+    if (caretBeforeHydration !== null && (hydratedBrowserTabs || hydratedMentions || hydratedChatOutput)) {
+      restoreRichCaretAtTextOffset(editor, caretBeforeHydration);
+    }
+    reconcileAttachmentChipsInEditor(editor);
     const insertChipFragment = (chip: HTMLElement) => {
       const before = document.createTextNode(" ");
       const after = document.createTextNode(" ");
@@ -6638,7 +6735,10 @@ function AgentChatComposerImpl({
       existingBuiltInBrowserIds.add(item.id);
     }
 
-    tokenizeSmartLinksInEditor();
+    tokenizeSmartLinksInEditor({
+      preserveCaret: !rebuiltFromExternalDraft && richPromotionCaretRef.current === null,
+      skipSync: true,
+    });
 
     const promotionCaret = richPromotionCaretRef.current;
     if (promotionCaret !== null) {
@@ -6648,6 +6748,14 @@ function AgentChatComposerImpl({
       range.setStart(point.node, point.offset);
       range.collapse(true);
       editor.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      richSelectionRef.current = range.cloneRange();
+    } else if (rebuiltFromExternalDraft && isFocusedInsideEditor) {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
       const selection = window.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
@@ -6683,9 +6791,8 @@ function AgentChatComposerImpl({
 
     const next = serializeRichEditor();
     if (next === lastSerializedDraftRef.current) return;
-    lastSerializedDraftRef.current = next;
-    onDraftChange(next);
-  }, [appControlContextItems, askQuestionActive, attachments, builtInBrowserContextItems, chipIds, createAppControlContextChipNode, createBuiltInBrowserContextChipNode, createIosContextChipNode, draft, hydrateMentionChipsInEditor, imagePreviewUrls, insertAttachmentChipAt, insertNodeAtTextOffset, iosElementContextItems, mentionLabels, onDraftChange, openModelChipSegment, pendingImageAttachments, reconcileAttachmentChipsInEditor, serializeRichEditor, syncAttachmentChipNodes, tokenizeSmartLinksInEditor, useRichComposer]);
+    emitRichDraft(next);
+  }, [appControlContextItems, askQuestionActive, attachments, builtInBrowserContextItems, chipIds, createAppControlContextChipNode, createBuiltInBrowserContextChipNode, createIosContextChipNode, draft, emitRichDraft, getRichCursorTextOffset, hydrateMentionChipsInEditor, imagePreviewUrls, insertAttachmentChipAt, insertNodeAtTextOffset, iosElementContextItems, mentionLabels, openModelChipSegment, pendingImageAttachments, reconcileAttachmentChipsInEditor, restoreRichCaretAtTextOffset, serializeRichEditor, syncAttachmentChipNodes, tokenizeSmartLinksInEditor, useRichComposer]);
 
   // Linked hover glow, composer side: the chip(s) of the hovered tray item
   // light up. An armed chip (first Backspace of a safe delete) keeps its ring.
@@ -7850,10 +7957,13 @@ function AgentChatComposerImpl({
 
     event.preventDefault();
     if (useRichComposer) {
-      insertTextIntoRichEditor(payload.text);
-      window.requestAnimationFrame(() => {
-        hydrateMentionChipsInEditor();
-        tokenizeSmartLinksInEditor();
+      insertRichTextQuietly(payload.text, {
+        inputType: "insertFromPaste",
+        restoreSelection: true,
+        after: () => {
+          hydrateMentionChipsInEditor();
+          tokenizeSmartLinksInEditor({ skipSync: true });
+        },
       });
       return true;
     }
@@ -7862,9 +7972,13 @@ function AgentChatComposerImpl({
     if (!node) return true;
     const start = node.selectionStart ?? draft.length;
     const end = node.selectionEnd ?? start;
-    const next = `${draft.slice(0, start)}${payload.text}${draft.slice(end)}`;
+    const normalized = normalizeComposerNewlines(payload.text);
+    const next = `${draft.slice(0, start)}${normalized}${draft.slice(end)}`;
+    const nextCaret = start + normalized.length;
     onDraftChange(next);
-    restoreTextareaCaret(start + payload.text.length);
+    lastPlainSelectionRef.current = nextCaret;
+    richPromotionCaretRef.current = nextCaret;
+    restoreTextareaCaret(nextCaret);
     promoteToRichEditor();
     return true;
   };
@@ -7876,12 +7990,14 @@ function AgentChatComposerImpl({
    * transcript would carry its size, weight and white background along.
    */
   const insertPlainTextIntoRichEditor = (text: string) => {
-    if (!text) return;
-    document.execCommand("insertText", false, text);
-    syncRichDraft();
-    if (findSmartLinks(text).length > 0) {
-      window.requestAnimationFrame(() => tokenizeSmartLinksInEditor());
-    }
+    insertRichTextQuietly(text, {
+      inputType: "insertFromPaste",
+      after: (normalized) => {
+        if (!imeComposingRef.current && findSmartLinks(normalized).length > 0) {
+          tokenizeSmartLinksInEditor({ skipSync: true });
+        }
+      },
+    });
   };
 
   const pasteAsPlainTextIntoRichEditor = (event: React.ClipboardEvent<HTMLElement>) => {
@@ -7960,18 +8076,24 @@ function AgentChatComposerImpl({
       if (pastedText && findSmartLinks(pastedText).length > 0) {
         const node = event.currentTarget;
         // Let the browser perform the canonical textarea paste so clipboard
-        // text keeps native selection, undo, and input-event semantics. Once
-        // that default action has updated the controlled draft, promote the
-        // composer to the rich editor and tokenize the pasted URL.
-        window.requestAnimationFrame(() => {
-          // A link plus trailing whitespace promotes in the textarea's own
-          // onChange, which unmounts that textarea before this frame; its value
-          // then reads as empty and would clear the draft the person just pasted.
+        // text keeps native selection, undo, and input-event semantics. The
+        // textarea's own `onChange` consumes this flag to promote synchronously
+        // during Chromium's paste task; a macrotask fallback (never a microtask,
+        // which runs before Chromium inserts pasted text) handles tests or
+        // platforms where paste mutates `node.value` without firing `onChange`.
+        pendingSmartLinkPasteRef.current = true;
+        window.setTimeout(() => {
+          if (!pendingSmartLinkPasteRef.current) return;
+          pendingSmartLinkPasteRef.current = false;
           if (!node.isConnected) return;
-          onDraftChange(node.value);
-          lastPlainSelectionRef.current = node.selectionStart ?? node.value.length;
-          promoteToRichEditor();
-        });
+          const nextVal = node.value;
+          if (findSmartLinks(nextVal).length === 0) return;
+          const cursorPos = node.selectionStart ?? nextVal.length;
+          onDraftChange(nextVal);
+          lastPlainSelectionRef.current = cursorPos;
+          richPromotionCaretRef.current = cursorPos;
+          setSmartLinkEditorEnabled(true);
+        }, 0);
       }
       return;
     }
@@ -8195,6 +8317,7 @@ function AgentChatComposerImpl({
   }, [attachBlockedReason, canAttach, closeCommandMenu, commandMenuTrigger, composerInputLocked, draft, effectiveSlashCommands, handleSlashSelect, insertTextIntoRichEditor, onAddAttachment, onDraftChange, onMentionLabelChange, openModelChipSegment, recordModelRecent, replaceRichTriggerWith, restoreTextareaCaret, setAttachError, useRichComposer]);
 
   const handleRichEditorInput = useCallback((event?: React.FormEvent<HTMLDivElement>) => {
+    if (suppressRichInputSyncRef.current) return;
     const editor = richEditorRef.current;
     if (!editor) return;
     const editIntent = pendingDraftEditIntentRef.current;
@@ -8207,7 +8330,7 @@ function AgentChatComposerImpl({
       if (tokenizeSmartLinksInEditor()) return;
     }
     const val = serializeRichEditor();
-    onDraftChange(val, editIntent ?? undefined);
+    emitRichDraft(val, editIntent ?? undefined);
     if (imeComposingRef.current) {
       captureRichSelection();
       return;
@@ -8228,7 +8351,7 @@ function AgentChatComposerImpl({
     const anchor = getCommandMenuAnchor(editor);
     if (anchor) setCommandMenuAnchor(anchor);
     captureRichSelection();
-  }, [allowCommandMenuTrigger, captureRichSelection, clearPromptHistory, closeCommandMenu, closeCommandMenuKeepingDismissal, disarmAttachmentChip, getRichTriggerContext, onDraftChange, removeAttachmentsForDeletedChips, serializeRichEditor, setCommandMenuTrigger, tokenizeSmartLinksInEditor]);
+  }, [allowCommandMenuTrigger, captureRichSelection, clearPromptHistory, closeCommandMenu, closeCommandMenuKeepingDismissal, disarmAttachmentChip, emitRichDraft, getRichTriggerContext, removeAttachmentsForDeletedChips, serializeRichEditor, setCommandMenuTrigger, tokenizeSmartLinksInEditor]);
 
   const singleModelBlockedMessage = modelUnavailableMessage?.trim() ? modelUnavailableMessage : null;
   // A running turn already has its model, and the picker is locked mid-turn:
@@ -10555,11 +10678,12 @@ function AgentChatComposerImpl({
                     onDraftChange(val, editIntent ?? undefined);
                     const cursorPos = event.target.selectionStart ?? val.length;
                     lastPlainSelectionRef.current = cursorPos;
-                    // A pasted link with a trailing space promotes right here,
-                    // before the paste's own rAF can record the caret. Without
-                    // its offset the new editor seeds with no selection of its
-                    // own and the caret can come back before the chip.
-                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
+                    const pastedSmartLink = pendingSmartLinkPasteRef.current;
+                    pendingSmartLinkPasteRef.current = false;
+                    // A pasted link (with or without trailing space) promotes right here
+                    // so typing immediately after Ctrl+V lands after the chip instead of
+                    // racing a deferred frame.
+                    if ((pastedSmartLink || /\s$/.test(val)) && findSmartLinks(val).length > 0) {
                       richPromotionCaretRef.current = cursorPos;
                       setSmartLinkEditorEnabled(true);
                     }

@@ -247,10 +247,17 @@ function BotPageBody({
   const [attempt, setAttempt] = useState(0);
   const brainModelId = bot.brain?.modelId ?? null;
   const brainEffort = bot.brain?.reasoningEffort ?? null;
+  // A page opened straight into Settings opens no chat (a project CTO's first
+  // chat starts its introduction); the chat view, once shown, does.
+  const [chatShownFor, setChatShownFor] = useState<string | null>(settings ? null : botId);
+  useEffect(() => {
+    if (!settings) setChatShownFor(botId);
+  }, [botId, settings]);
+  const chatWanted = !settings || chatShownFor === botId;
   useEffect(() => {
     setLiveSummary(null);
     setError(null);
-    if (!home.live || !home.target) return undefined;
+    if (!home.live || !home.target || !chatWanted) return undefined;
     const target = home.target;
     let cancelled = false;
     let retries = 0;
@@ -284,10 +291,12 @@ function BotPageBody({
     };
     // Keyed on the home's key: a rebuilt view for the same home restarts nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, home.key, attempt]);
+  }, [botId, home.key, attempt, chatWanted]);
 
   const lockedSummary = home.resting ? restingSummary(bot) : liveSummary;
-  const sessionId = lockedSummary?.sessionId ?? null;
+  // Settings opened straight away makes no chat, but an existing one is still
+  // the scout's: its routines and context read it by the id its status names.
+  const sessionId = lockedSummary?.sessionId ?? (chatWanted ? null : statusSessionId);
 
   // The capture gesture stages its shot here while this page is open and live.
   const liveSessionId = home.live ? liveSummary?.sessionId ?? null : null;

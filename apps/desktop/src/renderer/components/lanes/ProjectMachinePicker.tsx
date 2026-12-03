@@ -117,9 +117,9 @@ export function useProjectMachinePicker(): { ask: AskForMachine; element: ReactN
       && machine.routable
       && !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId })));
     const offerCloud = copy.adeCloudOriginUrl !== undefined && adeCloudEnabled();
-    if (reachable.length <= 1 && !offerCloud) return Promise.resolve(reachable[0] ?? null);
     // A second ask supersedes the first; the first resolves as cancelled.
-    requestRef.current?.resolve(null);
+    settle(null);
+    if (reachable.length <= 1 && !offerCloud) return Promise.resolve(reachable[0] ?? null);
     return new Promise((resolve) => {
       const next: MachineRequest = {
         title: copy.title,
@@ -133,7 +133,7 @@ export function useProjectMachinePicker(): { ask: AskForMachine; element: ReactN
       requestRef.current = next;
       setRequest(next);
     });
-  }, []);
+  }, [settle]);
 
   const element = request ? (
     <ProjectMachinePickerDialog request={request} onSettle={settle} />
