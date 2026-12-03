@@ -571,6 +571,8 @@ export type AccountBridge = {
    */
   addAccountProject(origin: string): Promise<AccountProjectChangeResult>;
   removeAccountProject(projectId: string): Promise<AccountProjectChangeResult>;
+  directoryBaseUrl(): string | null;
+  getAccessToken(): Promise<string | null>;
 };
 
 export type AccountBridgePairMachineOptions = {
@@ -1386,6 +1388,9 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       options.logger?.info("account.sync_host_start", { ok: result.ok, state: result.state });
       return result;
     },
+
+    directoryBaseUrl: () => laneShareDirectoryAccess.getDirectoryBaseUrl(),
+    getAccessToken: () => laneShareDirectoryAccess.getAccessToken(),
 
     repairMachinePairing: async (): Promise<AdeAccountMachinePairingRepairResult> => {
       if (!options.callBrainAccountAction) {

@@ -10,6 +10,13 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
+import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../shared/composioConnections";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
@@ -15314,6 +15321,37 @@ const adeBridge = {
         { args },
         async () => ({ missing: [] }),
       ),
+  },
+  macApps: {
+    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
+      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+  },
+  composioApps: {
+    catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
+    list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
+    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
+      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    update: (args: {
+      connectionId: string;
+      label?: string;
+      where?: ComposioWhereScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      allowedActions?: string[];
+    }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),
+    disconnect: (connectionId: string) => ipcRenderer.invoke(IPC.composioAppsDisconnect, { connectionId }),
+    getChatPolicy: (chatSessionId: string) => ipcRenderer.invoke(IPC.composioAppsGetChatPolicy, { chatSessionId }),
+    setChatPolicy: (args: {
+      chatSessionId: string;
+      disabledConnections?: string[];
+      disabledToolkits?: string[];
+      tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
+    }) => ipcRenderer.invoke(IPC.composioAppsSetChatPolicy, args),
+    listApprovals: (args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) =>
+      ipcRenderer.invoke(IPC.composioAppsListApprovals, args ?? {}),
+    resolveApproval: (requestId: string, decision: ComposioApprovalDecision) =>
+      ipcRenderer.invoke(IPC.composioAppsResolveApproval, { requestId, decision }),
   },
   prs: {
     createFromLane: async (args: CreatePrFromLaneArgs, pin?: OpenProjectBinding | null): Promise<PrSummary> =>

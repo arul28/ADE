@@ -3,6 +3,26 @@ import type { UpdateTrack } from "../../../shared/updateTrack";
 import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
 import type { AdeSyncClient } from "../sync";
 import { BrowserAccountClient } from "../account/client";
+import { createComposioAccountClient } from "../../../shared/composioAccountClient";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../../../shared/composioConnections";
+import { MAC_APP_IDS, type MacAppId, type MacAppStatus } from "../../../shared/types/macAppsIntegration";
+
+function unsupportedMacAppStatus(id: MacAppId): MacAppStatus {
+  return {
+    id,
+    supported: false,
+    connected: false,
+    readEnabled: false,
+    writeMode: "off",
+    deleteMode: "off",
+    access: "unsupported",
+  };
+}
 import { createAccountNamespace, createAccountSettingsNamespace } from "./account";
 import { createWebClientUpdateGate } from "./clientUpdateGate";
 import { createLaneShareGuestDirectory } from "../../../shared/laneShareGuestDirectory";
@@ -222,6 +242,71 @@ export function createAdeWebAdapter(
     // `window.ade.music` checks would pass on web and offer a dead control.
     music: undefined,
     builtInBrowser: misc.builtInBrowser,
+    // All 7 "This Mac" apps are macOS-desktop only; web reports unsupported cleanly.
+    macApps: {
+      listStatuses: async (): Promise<MacAppStatus[]> => MAC_APP_IDS.map(unsupportedMacAppStatus),
+      getStatus: async (id: MacAppId): Promise<MacAppStatus> => unsupportedMacAppStatus(id),
+      setSettings: async (id: MacAppId): Promise<MacAppStatus> => unsupportedMacAppStatus(id),
+    },
+    // Account-wide Composio connections work straight from the browser with no computer awake!
+    composioApps: (() => {
+      const composioClient = createComposioAccountClient({
+        getBaseUrl: () => accountClient.getDirectoryBaseUrl(),
+        getAccessToken: async () => await accountClient.getAccessToken().catch(() => null),
+      });
+      return {
+        catalog: (query?: string) => composioClient.listCatalog(query),
+        list: (sync?: boolean) => composioClient.listConnections(sync === true),
+        connect: async (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => {
+          const started = await composioClient.startConnect({
+            toolkitSlug: args.toolkitSlug,
+            appName: args.appName,
+            label: args.label,
+            returnUrl: typeof window !== "undefined" ? window.location.href : undefined,
+          });
+          if (args.openBrowser !== false && started.redirectUrl && typeof window !== "undefined") {
+            window.open(started.redirectUrl, "_blank", "noopener,noreferrer");
+          }
+          return started;
+        },
+        update: async (args: {
+          connectionId: string;
+          label?: string;
+          where?: ComposioWhereScope;
+          permissions?: Partial<ComposioTierPolicy>;
+          allowedActions?: string[];
+        }) => ({
+          connection: await composioClient.updateConnection(args.connectionId, args),
+        }),
+        disconnect: async (connectionId: string) => {
+          await composioClient.disconnect(connectionId);
+          return { ok: true as const, connectionId };
+        },
+        getChatPolicy: async (chatSessionId: string) => ({
+          policy: await composioClient.getChatPolicy(chatSessionId),
+        }),
+        setChatPolicy: async (args: {
+          chatSessionId: string;
+          disabledConnections?: string[];
+          disabledToolkits?: string[];
+          tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
+        }) => ({
+          policy: await composioClient.setChatPolicy(args.chatSessionId, args),
+        }),
+        listApprovals: async (args?: {
+          chatSessionId?: string;
+          status?: ComposioApprovalStatus;
+        }) => ({
+          approvals: await composioClient.listApprovals(args),
+        }),
+        resolveApproval: async (
+          requestId: string,
+          decision: ComposioApprovalDecision,
+        ) => ({
+          approval: await composioClient.resolveApproval(requestId, decision),
+        }),
+      };
+    })(),
     usage: misc.usage,
     providerInstances: misc.providerInstances,
     // The account's sign-ins (Settings › Providers, the ADE Cloud page), through the connected machine.

@@ -368,6 +368,17 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     read: ["status", "recent", "chats", "codeWait"],
     write: ["send"],
   },
+  // All 7 "This Mac" native integrations: Messages, Contacts, Notes, Reminders, Calendar, Mail, Location.
+  mac_apps: {
+    live: "all",
+    read: ["listStatuses", "getStatus", "contactsSearch", "notesList", "remindersList", "calendarList", "mailList", "locationGet"],
+    write: ["setSettings", "notesCreate", "notesDelete", "remindersCreate", "remindersComplete", "remindersDelete", "calendarCreate", "calendarDelete", "mailCompose"],
+  },
+  // Composio Platform app connections, 3-tier approvals, and MCP bridge (account-wide, Where-scoped).
+  composio_apps: {
+    read: ["catalog", "list", "getChatPolicy", "listApprovals"],
+    write: ["connect", "requestConnect", "update", "disconnect", "setChatPolicy", "resolveApproval", "mcpCall"],
+  },
   integration_connect: {
     read: ["status"],
     write: ["request"],

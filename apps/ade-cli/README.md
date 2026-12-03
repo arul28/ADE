@@ -309,6 +309,16 @@ ade mcp activity --text                   # what connected apps ran here
 ade mcp servers --text                    # the MCP servers your agents get, where each is on, which values are set
 ade mcp servers add notion --reason "…"   # MCP server card in the chat; the person approves it, then presses Refresh chat
 ade mcp servers remove stripe             # a card asks the person; on yes the server and its saved values leave the account
+ade apps list --text                      # connected third-party apps (Composio), labels, Where scopes & 3-tier permissions
+ade apps connect gmail --reason "…"       # ask the person in chat to connect an app via Composio managed OAuth
+ade apps approvals --text                 # open 3-tier approval requests for connected apps
+ade apps mcp                              # secret-free stdio MCP bridge injected into all 13 providers when apps are active
+ade contacts search "Alex" --text         # macOS Contacts search (This Mac native app)
+ade notes list --text                     # macOS Notes list / create / delete (approval-gated writes & deletes)
+ade reminders list --text                 # macOS Reminders list / create / complete / delete
+ade calendar list --days 7 --text         # macOS Calendar list / create / delete
+ade mail list --text                      # macOS Mail list / draft / send
+ade location --text                       # macOS Location (current coordinates when connected)
 ade doctor --json
 ade doctor --online --text                        # also check the latest desktop release over the network
 ade report-issue --text                           # print a redacted diagnostic report (local files only; no brain needed)
