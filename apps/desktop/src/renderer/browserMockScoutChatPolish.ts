@@ -229,3 +229,126 @@ export function browserMockScoutChatPolishEvents(sessionId: string, enabled: boo
 
   return out;
 }
+
+/**
+ * `?mockScoutStall=1`: seeds `mock-cto-session` with stall-nudge wakes (quiet
+ * check, steered fix, failed check, and running check) for visual verification.
+ */
+export function browserMockScoutStallEvents(sessionId: string, enabled: boolean): any[] {
+  if (!enabled || sessionId !== "mock-cto-session") return [];
+  let tick = 0;
+  let seq = 500;
+  const at = () => new Date(POLISH_BASE_MS + (tick += 10_000)).toISOString();
+  const out: any[] = [];
+  const push = (event: Record<string, unknown>) =>
+    out.push({ sessionId, timestamp: at(), sequence: seq++, event });
+
+  // 1. Stall nudge where scout checked the chat and saw it was still working (quiet completion).
+  push({
+    type: "user_message",
+    messageId: "stall-u1",
+    turnId: "stall-t1",
+    text: [
+      "Stall nudge: a chat you started is stuck.",
+      "- \"Scout chat: quotes, spacing, replies, reactions\" (child-1) is mid-turn with no output for 20 min, for 20 min. Last message: \"Running the desktop build and Vitest checks now.\"",
+      "",
+      "Fix what is not the person's call by steering the chat (failing checks, conflicts, a branch behind its base, a question you can answer from what the person already said). If it needs the person, setNeed it with one line. Otherwise stay quiet.",
+    ].join("\n"),
+    metadata: { hostContinuation: { reason: "cto_stall_nudge", label: "A chat it started looks stuck" } },
+  });
+  push({
+    type: "tool_call",
+    tool: "mcp__ade__getChatStatus",
+    args: { sessionId: "child-1" },
+    itemId: "stall-t1:status",
+    turnId: "stall-t1",
+  });
+  push({
+    type: "tool_result",
+    tool: "mcp__ade__getChatStatus",
+    result: { success: true, turnActive: true },
+    itemId: "stall-t1:status",
+    status: "completed",
+    turnId: "stall-t1",
+  });
+  push({
+    type: "tool_call",
+    tool: "mcp__ade__noReply",
+    args: {},
+    itemId: "stall-t1:nr",
+    turnId: "stall-t1",
+  });
+  push({
+    type: "tool_result",
+    tool: "mcp__ade__noReply",
+    result: { success: true, quiet: true },
+    itemId: "stall-t1:nr",
+    status: "completed",
+    turnId: "stall-t1",
+  });
+  push({
+    type: "done",
+    turnId: "stall-t1",
+    status: "completed",
+    quiet: true,
+    model: "claude-opus-5-5",
+  });
+
+  // 2. Stall nudge where scout sent a fix to the stuck child and stayed quiet.
+  push({
+    type: "user_message",
+    messageId: "stall-u2",
+    turnId: "stall-t2",
+    text: [
+      "Stall nudge: a chat you started is stuck.",
+      "- \"PR links in scout chats\" (child-2) is idle while PR #2911 has failing checks, for 5 min.",
+      "",
+      "Fix what is not the person's call by steering the chat (failing checks, conflicts, a branch behind its base, a question you can answer from what the person already said). If it needs the person, setNeed it with one line. Otherwise stay quiet.",
+    ].join("\n"),
+    metadata: { hostContinuation: { reason: "cto_stall_nudge", label: "A chat it started looks stuck" } },
+  });
+  push({
+    type: "tool_call",
+    tool: "mcp__ade__messageChat",
+    args: { sessionId: "child-2", text: "CI failed on lint; please fix and push." },
+    itemId: "stall-t2:msg",
+    turnId: "stall-t2",
+  });
+  push({
+    type: "tool_result",
+    tool: "mcp__ade__messageChat",
+    result: { success: true },
+    itemId: "stall-t2:msg",
+    status: "completed",
+    turnId: "stall-t2",
+  });
+  push({
+    type: "done",
+    turnId: "stall-t2",
+    status: "completed",
+    quiet: true,
+    model: "claude-opus-5-5",
+  });
+
+  // 3. Stall nudge whose turn failed — must NEVER claim "Checked" or "handled".
+  push({
+    type: "user_message",
+    messageId: "stall-u3",
+    turnId: "stall-t3",
+    text: [
+      "Stall nudge: a chat you started is stuck.",
+      "- \"Release notes\" (child-3) is waiting on a question, for 4 min.",
+      "",
+      "Fix what is not the person's call by steering the chat (failing checks, conflicts, a branch behind its base, a question you can answer from what the person already said). If it needs the person, setNeed it with one line. Otherwise stay quiet.",
+    ].join("\n"),
+    metadata: { hostContinuation: { reason: "cto_stall_nudge", label: "A chat it started looks stuck" } },
+  });
+  push({
+    type: "done",
+    turnId: "stall-t3",
+    status: "failed",
+    model: "claude-opus-5-5",
+  });
+
+  return out;
+}

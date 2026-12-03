@@ -80,6 +80,14 @@ function firstLine(text: string): string {
   return "";
 }
 
+const STALL_NUDGE_INSTRUCTIONS_RE = /\r?\n\r?\nFix what is not the person's call by steering the chat[\s\S]*$/i;
+
+/** Removes internal scout-instruction footer from a stall nudge before showing it to the person. */
+export function stripCtoStallNudgeInstructions(text: string): string {
+  const cleaned = text.replace(STALL_NUDGE_INSTRUCTIONS_RE, "").trimEnd();
+  return cleaned || text;
+}
+
 function foldedMessage(event: UserMessageEvent): FoldedMessage | null {
   const metadata = event.metadata;
   if (!metadata) return null;
@@ -137,8 +145,16 @@ function foldedMessage(event: UserMessageEvent): FoldedMessage | null {
   if (continuation && typeof continuation.reason === "string") {
     // The host's line when it sent one, else this build's (`HOST_CONTINUATION_REASON_LABEL`).
     const reason = continuation.label?.trim() || hostContinuationReasonLabel(continuation.reason);
+    const displayBody = continuation.reason === "cto_stall_nudge"
+      ? stripCtoStallNudgeInstructions(text)
+      : text;
     const fold = make("ade", BRAND.NAME, null);
-    return reason ? { ...fold, preview: reason } : fold;
+    return {
+      ...fold,
+      text: displayBody,
+      markdown: userTextLooksLikeMarkdown(displayBody),
+      ...(reason ? { preview: reason } : {}),
+    };
   }
   return null;
 }

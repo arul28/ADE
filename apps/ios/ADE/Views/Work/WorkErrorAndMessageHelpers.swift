@@ -238,6 +238,59 @@ struct WorkChatMessageFold {
   /// `unreadOpeningMessageRowIndex` stops at a `done` row).
   private var messageCountAtLastTurnEnd = 0
 
+  /// Tracks a `cto_stall_nudge` turn in flight so we can stamp a concise
+  /// quiet-turn outcome onto its pill once `.done(status: "completed")` lands.
+  private struct ActiveStallNudge {
+    let messageId: String
+    var repliedMessageIds: Set<String> = []
+    var flaggedForPerson = false
+    var sentFix = false
+    var startedTask = false
+    var pendingToolCalls: [String: (name: String, hasNeedLine: Bool)] = [:]
+  }
+  private var activeStallNudge: ActiveStallNudge? = nil
+  private static let stallSteerTools: Set<String> = [
+    "messageChat", "sendToChat", "respondToChat", "steerChat", "approveChat",
+  ]
+
+  private func workStallParseJSONObject(_ text: String) -> [String: Any]? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
+          let data = trimmed.data(using: .utf8),
+          let parsed = try? JSONSerialization.jsonObject(with: data)
+    else { return nil }
+    func unwrapBlocks(_ blocks: [[String: Any]]) -> [String: Any]? {
+      guard let first = blocks.first(where: { ($0["type"] as? String) == "text" }),
+            let inner = first["text"] as? String
+      else { return nil }
+      return workStallParseJSONObject(inner)
+    }
+    if let blocks = parsed as? [[String: Any]] { return unwrapBlocks(blocks) }
+    guard let object = parsed as? [String: Any] else { return nil }
+    if let content = object["content"] as? [[String: Any]], let unwrapped = unwrapBlocks(content) {
+      return unwrapped
+    }
+    return object
+  }
+
+  private func workStallToolArgsHaveNonEmptyLine(_ argsText: String) -> Bool {
+    guard let object = workStallParseJSONObject(argsText),
+          let line = object["line"] as? String
+    else { return false }
+    return !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func workStallToolResultFailed(_ resultText: String) -> Bool {
+    guard let object = workStallParseJSONObject(resultText) else { return false }
+    if (object["success"] as? Bool) == false || (object["isError"] as? Bool) == true {
+      return true
+    }
+    if let err = object["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return true
+    }
+    return false
+  }
+
   init(hiddenSteerIds: Set<String> = []) {
     self.hiddenSteerIds = hiddenSteerIds
   }
@@ -256,6 +309,12 @@ struct WorkChatMessageFold {
     switch envelope.event {
     case .userMessage(let text, let attachments, let turnId, let steerId, let deliveryState, let processed):
       previousEnvelopeWasAssistantText = false
+      // Queued steers render as inline cards above the composer and do not end an in-flight turn.
+      if deliveryState == "queued", steerId != nil {
+        return
+      }
+      // Any non-queued user message starts a new turn; clear any unfinished stall-nudge tracker.
+      activeStallNudge = nil
       // ADE's hand-off to a rebuilt thread was never typed by the user.
       if envelope.userMessageIsRecoveryHandOff { return }
       // Nor the message that continues a chat after a restart: the restart
@@ -268,10 +327,6 @@ struct WorkChatMessageFold {
       if envelope.userMessageAdeReason == "cto_child_report"
           || envelope.userMessageAdeReason == "cto_review"
           || envelope.userMessageAdeReason == "cto_reaction_action" { return }
-      // Queued steers render as inline cards above the composer, not in the message stream.
-      if deliveryState == "queued", steerId != nil {
-        return
-      }
       if let steerId {
         consumedSettledSteerIds.insert(steerId)
         if hiddenSteerIds.contains(steerId) { return }
@@ -296,6 +351,7 @@ struct WorkChatMessageFold {
         )
         return
       }
+      var targetMessageId: String? = nil
       if let lastIndex = messages.indices.last,
          messages[lastIndex].role == "user",
          messages[lastIndex].turnId == turnId,
@@ -312,6 +368,7 @@ struct WorkChatMessageFold {
         if let guest = envelope.userMessageGuestAuthorName { messages[lastIndex].guestAuthorName = guest }
         if let bot = envelope.userMessageBotAuthor { messages[lastIndex].botAuthor = bot }
         addReactionKey(envelope.userMessageReactionKey, to: lastIndex)
+        targetMessageId = messages[lastIndex].id
       } else if let duplicateIndex = duplicateUserMessageVariantIndex(
         in: messages,
         text: text,
@@ -329,6 +386,7 @@ struct WorkChatMessageFold {
         if let guest = envelope.userMessageGuestAuthorName { messages[duplicateIndex].guestAuthorName = guest }
         if let bot = envelope.userMessageBotAuthor { messages[duplicateIndex].botAuthor = bot }
         addReactionKey(envelope.userMessageReactionKey, to: duplicateIndex)
+        targetMessageId = messages[duplicateIndex].id
       } else {
         metadataTurnKeys.append([])
         reactionKeys.append(envelope.userMessageReactionKey.map { [$0] } ?? [])
@@ -350,6 +408,10 @@ struct WorkChatMessageFold {
           botAuthor: envelope.userMessageBotAuthor,
           attachments: attachments
         ))
+        targetMessageId = envelope.id
+      }
+      if envelope.userMessageAdeReason == "cto_stall_nudge", let targetMessageId {
+        activeStallNudge = ActiveStallNudge(messageId: targetMessageId)
       }
     case .assistantText(let text, let turnId, let itemId):
       let textPhase = envelope.textPhase
@@ -357,12 +419,14 @@ struct WorkChatMessageFold {
       let metadataKey = turnId.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       let isLiveFragment = envelope.sequence != nil
       let canMergeWithPreviousAssistant = itemId != nil || (previousEnvelopeWasAssistantText && isLiveFragment)
+      var assistantMessageId: String? = nil
       if let itemIndex = assistantFragmentIndexByItemId(turnId: turnId, itemId: itemId, textPhase: textPhase) {
         messages[itemIndex].markdown = mergeWorkStreamingText(messages[itemIndex].markdown, text)
         messages[itemIndex].textPhase = messages[itemIndex].textPhase ?? textPhase
         messages[itemIndex].replyTo = messages[itemIndex].replyTo ?? envelope.assistantReplyTo
         messages[itemIndex].assistantPreview = nil
         metadataTurnKeys[itemIndex].append(metadataKey)
+        assistantMessageId = messages[itemIndex].id
       } else if let lastIndex = messages.indices.last,
          messages[lastIndex].role == "assistant",
          messages[lastIndex].turnId == turnId,
@@ -373,9 +437,11 @@ struct WorkChatMessageFold {
         messages[lastIndex].textPhase = messages[lastIndex].textPhase ?? textPhase
         messages[lastIndex].replyTo = messages[lastIndex].replyTo ?? envelope.assistantReplyTo
         messages[lastIndex].assistantPreview = nil
+        assistantMessageId = messages[lastIndex].id
       } else if let duplicate = duplicateAssistantFragment(turnId: turnId, textPhase: textPhase, incoming: text) {
         messages[duplicate.index].markdown = duplicate.merged
         messages[duplicate.index].replyTo = messages[duplicate.index].replyTo ?? envelope.assistantReplyTo
+        assistantMessageId = messages[duplicate.index].id
       } else {
         appendAssistant(WorkChatMessage(
           id: envelope.id,
@@ -390,8 +456,42 @@ struct WorkChatMessageFold {
           threadCommentKey: envelope.threadCommentMessageKey,
           replyTo: envelope.assistantReplyTo
         ), metadataKey: metadataKey)
+        assistantMessageId = envelope.id
+      }
+      if activeStallNudge != nil,
+         let assistantMessageId,
+         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        activeStallNudge?.repliedMessageIds.insert(assistantMessageId)
       }
       previousEnvelopeWasAssistantText = true
+    case .toolCall(let tool, let argsText, let itemId, _, _):
+      previousEnvelopeWasAssistantText = false
+      if activeStallNudge != nil {
+        let base = ctoToolBaseName(tool)
+        let hasNeedLine = base == "setNeed" && workStallToolArgsHaveNonEmptyLine(argsText)
+        activeStallNudge?.pendingToolCalls[itemId] = (name: base, hasNeedLine: hasNeedLine)
+      }
+    case .toolResult(let tool, let resultText, let itemId, _, _, let status, _, _):
+      previousEnvelopeWasAssistantText = false
+      if var nudge = activeStallNudge {
+        let pending = nudge.pendingToolCalls.removeValue(forKey: itemId)
+        let base = pending?.name ?? ctoToolBaseName(tool)
+        if status == .completed, !workStallToolResultFailed(resultText) {
+          if base == "setNeed", pending?.hasNeedLine == true {
+            nudge.flaggedForPerson = true
+          } else if Self.stallSteerTools.contains(base) {
+            nudge.sentFix = true
+          } else if base == "spawnChat" {
+            nudge.startedTask = true
+          }
+        }
+        activeStallNudge = nudge
+      }
+    case .subagentStarted:
+      previousEnvelopeWasAssistantText = false
+      if activeStallNudge != nil {
+        activeStallNudge?.startedTask = true
+      }
     case .userMessageResolution:
       previousEnvelopeWasAssistantText = false
     case .transcriptRetraction(let messageIds, _, _, _):
@@ -402,6 +502,14 @@ struct WorkChatMessageFold {
           .filter { !$0.isEmpty }
       )
       guard !retractedIds.isEmpty else { return }
+      if activeStallNudge != nil {
+        for message in messages where message.role == "assistant" {
+          let itemId = message.itemId?.trimmingCharacters(in: .whitespacesAndNewlines)
+          if retractedIds.contains(message.id) || (itemId.map { retractedIds.contains($0) } ?? false) {
+            activeStallNudge?.repliedMessageIds.remove(message.id)
+          }
+        }
+      }
       let retracted = messages.map { message -> Bool in
         guard message.role == "assistant" else { return false }
         if retractedIds.contains(message.id) { return true }
@@ -416,9 +524,25 @@ struct WorkChatMessageFold {
       metadataTurnKeys = metadataTurnKeys.indices.filter { !retracted[$0] }.map { metadataTurnKeys[$0] }
       reactionKeys = reactionKeys.indices.filter { !retracted[$0] }.map { reactionKeys[$0] }
       rebuildAssistantIndices()
-    case .done:
+    case .done(let status, _, _, _, _, _, _):
       previousEnvelopeWasAssistantText = false
       messageCountAtLastTurnEnd = messages.count
+      if let nudge = activeStallNudge {
+        activeStallNudge = nil
+        if status == "completed",
+           nudge.repliedMessageIds.isEmpty,
+           let idx = messages.lastIndex(where: { $0.id == nudge.messageId }) {
+          if nudge.flaggedForPerson {
+            messages[idx].adeOutcome = "Checked · flagged for you"
+          } else if nudge.sentFix {
+            messages[idx].adeOutcome = "Checked · sent it a fix"
+          } else if nudge.startedTask {
+            messages[idx].adeOutcome = "Checked · started a task"
+          } else {
+            messages[idx].adeOutcome = "Checked · still working"
+          }
+        }
+      }
     default:
       previousEnvelopeWasAssistantText = false
     }

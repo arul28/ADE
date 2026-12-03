@@ -327,6 +327,74 @@ export function deriveCtoTurnTrackedSpawns(rows: readonly ChatTranscriptGroupedE
   return { trackedByRowKey, suppressedSessionIdsByRowKey };
 }
 
+const STALL_STEER_TOOLS = new Set([
+  "messageChat",
+  "sendToChat",
+  "respondToChat",
+  "steerChat",
+  "approveChat",
+]);
+
+/**
+ * Derives a concise quiet-turn outcome label for each `cto_stall_nudge` pill
+ * (keyed by that user-message row's `key`).
+ *
+ * Only completed quiet turns receive a `"Checked · …"` label: running, failed,
+ * or interrupted turns return nothing so a pill never falsely claims "Checked".
+ */
+export function deriveCtoStallNudgeOutcomes(
+  rows: readonly ChatTranscriptGroupedEnvelope[],
+): Map<string, string> {
+  const outcomes = new Map<string, string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const start = rows[i]!;
+    if (
+      start.event.type !== "user_message"
+      || start.event.metadata?.hostContinuation?.reason !== "cto_stall_nudge"
+    ) {
+      continue;
+    }
+    let completed = false;
+    let repliedInWords = false;
+    let flaggedForPerson = false;
+    let sentFix = false;
+    let startedTask = false;
+    for (let j = i + 1; j < rows.length; j += 1) {
+      const next = rows[j]!;
+      const ev = next.event;
+      if (ev.type === "user_message") break;
+      if (ev.type === "done") {
+        completed = ev.status === "completed";
+        break;
+      }
+      if (ev.type === "text" && ev.text.trim().length > 0) {
+        repliedInWords = true;
+      } else if (ev.type === "subagent_spawn_anchor" || ev.type === "subagent_result_card" || ev.type === "subagent_card_grid" || ev.type === "subagent_started") {
+        startedTask = true;
+      } else if (ev.type === "work_log_group") {
+        for (const entry of ev.entries) {
+          if (entry.entryKind !== "tool" || entry.status === "running" || isFailedToolEntry(entry)) continue;
+          const name = entryToolName(entry);
+          if (name === "setNeed") {
+            const args = record(entry.args);
+            if (typeof args?.line === "string" && args.line.trim().length > 0) flaggedForPerson = true;
+          } else if (STALL_STEER_TOOLS.has(name)) {
+            sentFix = true;
+          } else if (name === "spawnChat") {
+            startedTask = true;
+          }
+        }
+      }
+    }
+    if (!completed || repliedInWords) continue;
+    if (flaggedForPerson) outcomes.set(start.key, "Checked · flagged for you");
+    else if (sentFix) outcomes.set(start.key, "Checked · sent it a fix");
+    else if (startedTask) outcomes.set(start.key, "Checked · started a task");
+    else outcomes.set(start.key, "Checked · still working");
+  }
+  return outcomes;
+}
+
 /** True when a tool group has at least one finished state change to draw as a chip. */
 export function drawsCtoChips(
   entries: readonly ChatWorkLogEntry[],

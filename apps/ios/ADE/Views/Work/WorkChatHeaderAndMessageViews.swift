@@ -541,7 +541,12 @@ struct WorkChatMessageBubble: View, Equatable {
     } else if let bot = message.botAuthor {
       WorkBotMessageRow(author: bot, text: message.markdown)
     } else if let adeReason = message.adeReason {
-      WorkAdeMessageRow(reason: adeReason, hostLabel: message.adeReasonLabel, text: message.markdown)
+      WorkAdeMessageRow(
+        reason: adeReason,
+        hostLabel: message.adeReasonLabel,
+        outcome: message.adeOutcome,
+        text: message.markdown
+      )
     } else {
       userRow
     }
@@ -3161,6 +3166,19 @@ struct WorkBotMessageRow: View {
   }
 }
 
+/// Strips internal scout-instruction footer from a `cto_stall_nudge` before
+/// displaying it to the person (desktop `stripCtoStallNudgeInstructions`).
+func workStripCtoStallNudgeInstructions(_ text: String) -> String {
+  let pattern = #"\r?\n\r?\nFix what is not the person's call by steering the chat[\s\S]*$"#
+  guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+    return text
+  }
+  let range = NSRange(text.startIndex..<text.endIndex, in: text)
+  let cleaned = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+  return cleaned.isEmpty ? text : cleaned
+}
+
 /// A message ADE wrote into the chat (a recovery resume, a status check, a
 /// wake). Never the reader's bubble: one quiet "ADE" line with the reason, and
 /// a tap opens the words the agent read (desktop `FoldedMessageRow`, source
@@ -3169,11 +3187,18 @@ struct WorkAdeMessageRow: View {
   let reason: String
   /// The host's line (`metadata.hostContinuation.label`); nil from an older host.
   var hostLabel: String? = nil
+  /// Concise outcome for a completed quiet `cto_stall_nudge` turn (e.g.
+  /// "Checked · still working"), rendered right on the existing collapsed pill.
+  var outcome: String? = nil
   let text: String
   @State private var isExpanded = false
 
   var body: some View {
     let label = hostLabel.flatMap { $0.isEmpty ? nil : $0 } ?? workAdeMessageReasonLabel(reason)
+    let trimmedOutcome = outcome?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let displayOutcome = (trimmedOutcome?.isEmpty == false) ? trimmedOutcome : nil
+    let displayText = reason == "cto_stall_nudge" ? workStripCtoStallNudgeInstructions(text) : text
+    let accessibilitySummary = displayOutcome.map { "\(label) · \($0)" } ?? label
     VStack(alignment: .leading, spacing: 6) {
       Button {
         withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
@@ -3189,6 +3214,17 @@ struct WorkAdeMessageRow: View {
             .font(.caption)
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
+          if let displayOutcome {
+            Text("·")
+              .font(.caption)
+              .foregroundStyle(ADEColor.textMuted)
+              .accessibilityHidden(true)
+            Text(displayOutcome)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(ADEColor.textSecondary)
+              .lineLimit(1)
+              .layoutPriority(1)
+          }
           Spacer(minLength: 4)
           Image(systemName: "chevron.right")
             .font(.caption2.weight(.semibold))
@@ -3199,10 +3235,10 @@ struct WorkAdeMessageRow: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Message \(Brand.name) sent: \(label)")
+      .accessibilityLabel("Message \(Brand.name) sent: \(accessibilitySummary)")
       .accessibilityHint(isExpanded ? "Hides what the agent was told." : "Shows what the agent was told.")
       if isExpanded {
-        Text(text)
+        Text(displayText)
           .font(.caption)
           .foregroundStyle(ADEColor.textSecondary)
           .textSelection(.enabled)

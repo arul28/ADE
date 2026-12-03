@@ -44,7 +44,57 @@ export function suffixedKv<T extends BotKvDb | null>(db: T, suffix: string | nul
 }
 
 /** What the host reads about a chat loaded in this brain. Memory only, so it is cheap on every chat event. */
-export type CtoHostLoadedChat = { parentId: string | null; identityKey: string | null; deleted: boolean };
+export type CtoHostLoadedChat = {
+  parentId: string | null;
+  identityKey: string | null;
+  deleted: boolean;
+  /**
+   * The loaded chat's last committed event timestamp (ISO), updated on real
+   * provider output across all providers (unlike the persisted SQLite row,
+   * which can stay stale during long active turns, and unlike `summary`,
+   * whose fallback moves on saved-state rewrites).
+   */
+  lastActivityAt?: string | null;
+  /**
+   * Live-only mid-turn activity timestamp (ISO, e.g. retries/heartbeats);
+   * never initialized from disk load, so idle chats never look freshly active.
+   */
+  lastLiveActivityAt?: string | null;
+};
+
+/**
+ * Resolves a child chat's real last activity timestamp from its persisted
+ * SQLite row plus the loaded runtime's in-memory event clocks.
+ *
+ * Across all 13 providers, live mid-turn events advance `loaded.lastActivityAt`
+ * / `loaded.lastLiveActivityAt` in memory even while `row.lastActivityAt` in
+ * SQLite stays stale during a long turn. `lastLiveActivityAt` is only counted
+ * while a turn is active so idle chats never falsely reset.
+ */
+export function resolveCtoChildLastActivityAt(
+  rowLastActivityAt: string | null | undefined,
+  loaded: Pick<CtoHostLoadedChat, "lastActivityAt" | "lastLiveActivityAt"> | null | undefined,
+  turnActive: boolean,
+  fallback: string,
+): string {
+  const candidates = [
+    rowLastActivityAt,
+    loaded?.lastActivityAt,
+    turnActive ? loaded?.lastLiveActivityAt : null,
+  ];
+  let bestMs = Number.NaN;
+  let bestIso: string | null = null;
+  for (const time of candidates) {
+    const trimmed = time?.trim();
+    if (!trimmed) continue;
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms) && !(ms <= bestMs)) {
+      bestMs = ms;
+      bestIso = trimmed;
+    }
+  }
+  return bestIso ?? fallback;
+}
 
 export type CtoStallJudgeHostDeps = {
   logger: Pick<Logger, "info" | "warn">;
@@ -226,11 +276,16 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     const pendingKey: string | null | undefined = !awaitingInput ? null
       : savedKey ? savedKey
         : card === undefined ? undefined : (card?.key ?? null);
+    const loaded = deps.loadedChat(sessionId);
+    const turnActive = summary.status === "active" || Boolean(summary.currentTurnStartedAt) || Boolean(summary.turnAcceptedAt);
     return {
       title: summary.title?.trim() || row.title?.trim() || deps.defaultTitle(summary.provider),
-      // The child's last output, else its start. The summary's time also moves
-      // when its saved state is rewritten, which is not a move.
-      lastActivityAt: row.lastActivityAt || row.startedAt || summary.startedAt,
+      lastActivityAt: resolveCtoChildLastActivityAt(
+        row.lastActivityAt,
+        loaded,
+        turnActive,
+        row.startedAt ?? summary.startedAt,
+      ),
       // A turn start is a move even before any output.
       turnStartedAt: summary.currentTurnStartedAt?.trim() || summary.turnAcceptedAt?.trim() || null,
       lastTurnFailedAt: row.lastTurnFailedAt ?? null,

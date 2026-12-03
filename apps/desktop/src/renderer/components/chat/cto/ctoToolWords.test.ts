@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ChatTranscriptGroupedEnvelope, ChatWorkLogEntry } from "../chatTranscriptRows";
+import { stripCtoStallNudgeInstructions } from "../userMessageBody";
 import {
   ctoChipForEntry,
   ctoChipsForEntries,
+  deriveCtoStallNudgeOutcomes,
   deriveCtoTurnTrackedSpawns,
   drawsCtoChips,
 } from "./ctoToolWords";
@@ -141,5 +143,91 @@ describe("ctoToolWords Part 5 chips & combined spawns", () => {
     expect(drawsCtoChips([localTrack], suppressedSessionIdsByRowKey.get("wg-1"))).toBe(false);
     // In turn t-2, tracking child-1 (started in t-1) stays a visible chip!
     expect(drawsCtoChips([otherTurnTrack], suppressedSessionIdsByRowKey.get("wg-2"))).toBe(true);
+  });
+});
+
+describe("ctoToolWords Item A stall-nudge pill outcomes and instruction stripping", () => {
+  const stallRow = (key: string, turnId: string) => ({
+    key,
+    timestamp: "2026-12-03T12:00:00.000Z",
+    event: {
+      type: "user_message",
+      turnId,
+      text: "Stall nudge: a chat you started is stuck.\n- \"Fix login\" (c1) is mid-turn with no output, for 22 min.\n\nFix what is not the person's call by steering the chat (failing checks, conflicts, a branch behind its base, a question you can answer from what the person already said). If it needs the person, setNeed it with one line. Otherwise stay quiet.",
+      metadata: {
+        writtenByAde: true,
+        hostContinuation: { reason: "cto_stall_nudge", label: "A chat it started looks stuck" },
+      },
+    },
+  });
+
+  it("derives concise Checked outcomes only for completed quiet turns and never for failed, interrupted, running, or replied turns", () => {
+    const rows = [
+      // 1. Quiet check -> still working
+      stallRow("s-quiet", "t-1"),
+      {
+        key: "wg-1",
+        timestamp: "2026-12-03T12:00:05.000Z",
+        event: { type: "work_log_group", turnId: "t-1", entries: [toolEntry({ toolName: "mcp__ade__getChatStatus", turnId: "t-1" })] },
+      },
+      { key: "done-1", timestamp: "2026-12-03T12:00:08.000Z", event: { type: "done", turnId: "t-1", status: "completed" } },
+
+      // 2. Steered child -> sent it a fix
+      stallRow("s-fix", "t-2"),
+      {
+        key: "wg-2",
+        timestamp: "2026-12-03T12:05:05.000Z",
+        event: { type: "work_log_group", turnId: "t-2", entries: [toolEntry({ toolName: "mcp__ade__messageChat", turnId: "t-2" })] },
+      },
+      { key: "done-2", timestamp: "2026-12-03T12:05:08.000Z", event: { type: "done", turnId: "t-2", status: "completed" } },
+
+      // 3. setNeed with line -> flagged for you
+      stallRow("s-need", "t-3"),
+      {
+        key: "wg-3",
+        timestamp: "2026-12-03T12:10:05.000Z",
+        event: { type: "work_log_group", turnId: "t-3", entries: [toolEntry({ toolName: "mcp__ade__setNeed", args: { line: "Approve deploy" }, turnId: "t-3" })] },
+      },
+      { key: "done-3", timestamp: "2026-12-03T12:10:08.000Z", event: { type: "done", turnId: "t-3", status: "completed" } },
+
+      // 4. Spawned task -> started a task
+      stallRow("s-spawn", "t-4"),
+      { key: "sp-4", timestamp: "2026-12-03T12:15:05.000Z", event: { type: "subagent_spawn_anchor", childSessionId: "c-new" } },
+      { key: "done-4", timestamp: "2026-12-03T12:15:08.000Z", event: { type: "done", turnId: "t-4", status: "completed" } },
+
+      // 5. Replied in words -> no Checked tag (reply itself explains)
+      stallRow("s-replied", "t-5"),
+      { key: "txt-5", timestamp: "2026-12-03T12:20:05.000Z", event: { type: "text", turnId: "t-5", text: "It is waiting on your approval." } },
+      { key: "done-5", timestamp: "2026-12-03T12:20:08.000Z", event: { type: "done", turnId: "t-5", status: "completed" } },
+
+      // 6. Failed turn -> NEVER claims Checked
+      stallRow("s-failed", "t-6"),
+      { key: "done-6", timestamp: "2026-12-03T12:25:08.000Z", event: { type: "done", turnId: "t-6", status: "failed" } },
+
+      // 7. Interrupted turn -> NEVER claims Checked
+      stallRow("s-interrupted", "t-7"),
+      { key: "done-7", timestamp: "2026-12-03T12:30:08.000Z", event: { type: "done", turnId: "t-7", status: "interrupted" } },
+
+      // 8. Still running (no done yet) -> NEVER claims Checked
+      stallRow("s-running", "t-8"),
+    ] as unknown as ChatTranscriptGroupedEnvelope[];
+
+    const outcomes = deriveCtoStallNudgeOutcomes(rows);
+    expect(outcomes.get("s-quiet")).toBe("Checked · still working");
+    expect(outcomes.get("s-fix")).toBe("Checked · sent it a fix");
+    expect(outcomes.get("s-need")).toBe("Checked · flagged for you");
+    expect(outcomes.get("s-spawn")).toBe("Checked · started a task");
+    expect(outcomes.has("s-replied")).toBe(false);
+    expect(outcomes.has("s-failed")).toBe(false);
+    expect(outcomes.has("s-interrupted")).toBe(false);
+    expect(outcomes.has("s-running")).toBe(false);
+  });
+
+  it("strips internal scout instructions from the stall nudge body while keeping the stuck-chat details", () => {
+    const raw = "Stall nudge: a chat you started is stuck.\n- \"Fix login\" (c1) is mid-turn with no output, for 22 min.\n\nFix what is not the person's call by steering the chat (failing checks, conflicts, a branch behind its base, a question you can answer from what the person already said). If it needs the person, setNeed it with one line. Otherwise stay quiet.";
+    const stripped = stripCtoStallNudgeInstructions(raw);
+    expect(stripped).toContain("Fix login");
+    expect(stripped).not.toContain("Fix what is not the person's call");
+    expect(stripped).not.toContain("setNeed");
   });
 });

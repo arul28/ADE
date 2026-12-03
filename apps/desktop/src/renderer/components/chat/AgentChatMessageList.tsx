@@ -384,6 +384,7 @@ import { CtoWorkingLine } from "./cto/CtoWorkingLine";
 import { CtoSpawnRows } from "./cto/CtoSpawnRows";
 import { ctoTranscriptRows } from "./cto/ctoSpawnRules";
 import {
+  deriveCtoStallNudgeOutcomes,
   deriveCtoTurnTrackedSpawns,
   drawsCtoChips,
   keepCtoChipRowsVisible,
@@ -1875,18 +1876,22 @@ const FOLDED_MESSAGE_KIND_LABEL: Record<FoldedMessageSource, string> = {
  */
 function FoldedMessageRow({
   fold,
+  outcome,
   timestamp,
   attachments,
   onOpenChat,
   onOpenWorkspacePath,
 }: {
   fold: FoldedMessage;
+  /** Quiet-turn outcome shown right on the pill for completed stall checks (e.g. "Checked · still working"). */
+  outcome?: string | null;
   timestamp: string | null;
   attachments?: React.ReactNode;
   onOpenChat?: (sessionId: string) => void;
   onOpenWorkspacePath?: (path: string | WorkspacePathLocation) => void;
 }) {
   // A scout's answer is what the chat asked for: it opens unfolded.
+  // Stall nudges and other DAEX wakes always start collapsed until the person opens them.
   const [open, setOpen] = useState(fold.bot?.reply === true);
   const panelId = useId();
   const Icon = FOLDED_MESSAGE_ICON[fold.source];
@@ -1903,18 +1908,26 @@ function FoldedMessageRow({
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={`${FOLDED_MESSAGE_KIND_LABEL[fold.source]} from ${fold.sender}${open ? "" : `: ${fold.preview}`}`}
-        title={open ? undefined : fold.preview}
+        aria-label={`${FOLDED_MESSAGE_KIND_LABEL[fold.source]} from ${fold.sender}${open ? "" : `: ${fold.preview}`}${outcome ? ` (${outcome})` : ""}`}
+        title={open ? undefined : (outcome ? `${fold.preview} · ${outcome}` : fold.preview)}
         onClick={() => setOpen((value) => !value)}
         className="group flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left font-sans focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-fg/20"
       >
         {fold.bot
           ? <FoldedBotFace botId={fold.bot.botId} savedLook={fold.bot.look} />
           : <Icon size={12} weight="regular" className="shrink-0 text-fg/40" aria-hidden />}
-        <span data-chat-find-text="" className="flex min-w-0 items-baseline gap-2">
+        <span data-chat-find-text="" className="flex min-w-0 items-baseline gap-1.5">
           <span className={cn("max-w-[16rem] shrink-0 truncate font-medium text-fg/70", small)}>{fold.sender}</span>
           {!open && fold.preview ? (
             <span className={cn("min-w-0 truncate text-fg/50", small)}>{fold.preview}</span>
+          ) : null}
+          {outcome ? (
+            <span
+              data-testid="folded-message-outcome"
+              className={cn("shrink-0 truncate text-fg/65", small)}
+            >
+              · {outcome}
+            </span>
           ) : null}
         </span>
         <CaretRight
@@ -3328,6 +3341,8 @@ function renderEvent(
     replyToUnavailable?: boolean;
     /** Same-turn `trackWork` metadata keyed by child chat session id (for CTO spawn rows). */
     trackedSpawnsBySessionId?: ReadonlyMap<string, CtoTrackedChatInfo>;
+    /** Quiet-turn outcome shown on a completed `cto_stall_nudge` pill. */
+    foldedMessageOutcome?: string | null;
     turnModel?: { label: string; modelId?: string; model?: string } | null;
     surfaceMode?: ChatSurfaceMode;
     surfaceProfile?: ChatSurfaceProfile;
@@ -3587,6 +3602,7 @@ function renderEvent(
       <div className="flex min-w-0 max-w-full w-full flex-col items-end">
         <FoldedMessageRow
           fold={userBody.fold}
+          outcome={options?.foldedMessageOutcome}
           timestamp={envelope.timestampSynthetic === true ? null : envelope.timestamp}
           onOpenChat={(sessionId) => openSpawnedChat(sessionId, null)}
           onOpenWorkspacePath={options?.onOpenWorkspacePath}
@@ -6085,6 +6101,7 @@ type EventRowProps = SpawnedChatProviderProps & {
   replyToUnavailable?: boolean;
   suppressedTrackedSessionIds?: ReadonlySet<string>;
   trackedSpawnsBySessionId?: ReadonlyMap<string, CtoTrackedChatInfo>;
+  foldedMessageOutcome?: string | null;
   surfaceMode?: ChatSurfaceMode;
   surfaceProfile?: ChatSurfaceProfile;
   assistantLabel?: string;
@@ -6180,6 +6197,7 @@ const EventRow = React.memo(function EventRow({
   replyToUnavailable,
   suppressedTrackedSessionIds,
   trackedSpawnsBySessionId,
+  foldedMessageOutcome,
   surfaceMode = "standard",
   surfaceProfile = "standard",
   assistantLabel,
@@ -6337,6 +6355,7 @@ const EventRow = React.memo(function EventRow({
             replyToLoading,
             replyToUnavailable,
             trackedSpawnsBySessionId,
+            foldedMessageOutcome,
             turnModel,
             surfaceMode,
             surfaceProfile,
@@ -7917,6 +7936,10 @@ function AgentChatMessageListMain({
   // rows so they render as one element instead of a spawn row + separate chip.
   const ctoTurnTrackedSpawns = useMemo(
     () => (ctoSurface ? deriveCtoTurnTrackedSpawns(allGroupedRows) : null),
+    [allGroupedRows, ctoSurface],
+  );
+  const ctoStallNudgeOutcomes = useMemo(
+    () => (ctoSurface ? deriveCtoStallNudgeOutcomes(allGroupedRows) : null),
     [allGroupedRows, ctoSurface],
   );
   const scheduledWorkAtTurnEnd = useMemo(
@@ -10377,6 +10400,7 @@ function AgentChatMessageListMain({
     const replyToUnavailable = Boolean(showReplyTo && replyToUnavailableRowKey === envelope.key);
     const suppressedTrackedSessionIds = ctoTurnTrackedSpawns?.suppressedSessionIdsByRowKey.get(envelope.key);
     const trackedSpawnsBySessionId = ctoTurnTrackedSpawns?.trackedByRowKey.get(envelope.key);
+    const foldedMessageOutcome = ctoStallNudgeOutcomes?.get(envelope.key) ?? null;
 
     if (virtualized) {
       return (
@@ -10418,6 +10442,7 @@ function AgentChatMessageListMain({
           replyToUnavailable={replyToUnavailable}
           suppressedTrackedSessionIds={suppressedTrackedSessionIds}
           trackedSpawnsBySessionId={trackedSpawnsBySessionId}
+          foldedMessageOutcome={foldedMessageOutcome}
           surfaceMode={surfaceMode}
           surfaceProfile={surfaceProfile}
           assistantLabel={rowAssistantLabel}
@@ -10505,6 +10530,7 @@ function AgentChatMessageListMain({
         replyToUnavailable={replyToUnavailable}
         suppressedTrackedSessionIds={suppressedTrackedSessionIds}
         trackedSpawnsBySessionId={trackedSpawnsBySessionId}
+        foldedMessageOutcome={foldedMessageOutcome}
         surfaceMode={surfaceMode}
         surfaceProfile={surfaceProfile}
         assistantLabel={rowAssistantLabel}
@@ -10553,7 +10579,7 @@ function AgentChatMessageListMain({
         turnWorkInFold={turnWorkInFold}
       />
     );
-  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, groupedRows, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
+  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, ctoStallNudgeOutcomes, groupedRows, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
 
   // Compute the bottom spacer height for virtualized mode.
   const bottomSpacerHeight = useMemo(() => {

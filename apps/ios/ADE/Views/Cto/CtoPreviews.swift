@@ -350,6 +350,10 @@ enum CtoPreviewData {
     linkedReply.assistantMessageReactionKey = "item:m-2"
     linkedReply.assistantReplyTo = WorkChatReplyTo(targetKey: "turn:t1", preview: "Morning. Where are we on the login flake?")
     let startedTask = envelope(28, .subagentStarted(taskId: "chat:child-pr-links", agentId: "child-pr-links", agentType: "codex", parentToolUseId: nil, description: "PR links in scout chats open the PR", background: false, label: nil, model: "gpt-6-luna", reasoningEffort: nil, turnId: "t1"), minutesAgo: 29.35)
+    var stallCheck = envelope(32, .userMessage(text: "Stall nudge: a chat you started is stuck.\n- \"Fix checkout flaky test\" (child-1) is mid-turn with no output, for 22 min.\n\nFix what is not the person's call by steering the chat (failing checks, conflicts, a branch behind its base, a question you can answer from what the person already said). If it needs the person, setNeed it with one line. Otherwise stay quiet.", attachments: nil, turnId: "t-stall-1", steerId: nil, deliveryState: "delivered", processed: true), minutesAgo: 9.0)
+    stallCheck.userMessageWrittenByAde = true
+    stallCheck.userMessageAdeReason = "cto_stall_nudge"
+    stallCheck.userMessageAdeReasonLabel = "A chat it started looks stuck"
     return [
       firstQuestion,
       envelope(2, .toolCall(tool: "mcp__ade__getPullRequestStatus", argsText: #"{"prNumber":482}"#, itemId: "tc-1", parentItemId: nil, turnId: "t1"), minutesAgo: 29.8),
@@ -373,6 +377,10 @@ enum CtoPreviewData {
       envelope(12, .done(status: "completed", summary: "", usage: WorkUsageSummary(turnCount: 1, inputTokens: 18_420, outputTokens: 1_120, cacheReadTokens: 9_200, cacheCreationTokens: 0, costUsd: 0.04), turnId: "t1", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5"), minutesAgo: 29),
       envelope(13, .ctoLearned(learnId: "learn-t1", changes: learnedChanges(undoneLast: true), turnId: "t1"), minutesAgo: 12),
       envelope(14, .systemNotice(kind: AgentChatNoticeKind.ctoContextRefreshed.rawValue, message: "Fresh context — notes, open work, the story so far and the newest messages carried over.", detail: nil, turnId: nil, steerId: nil), minutesAgo: 10),
+      stallCheck,
+      envelope(33, .toolCall(tool: "mcp__ade__getChatStatus", argsText: #"{"sessionId":"child-1"}"#, itemId: "tc-stall-1", parentItemId: nil, turnId: "t-stall-1"), minutesAgo: 8.95),
+      envelope(34, .toolResult(tool: "mcp__ade__getChatStatus", resultText: #"{"status":"running","summary":"Still running test suite"}"#, itemId: "tc-stall-1", parentItemId: nil, turnId: "t-stall-1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 8.9),
+      envelope(35, .done(status: "completed", summary: "", usage: nil, turnId: "t-stall-1", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5"), minutesAgo: 8.85),
       envelope(15, .userMessage(text: "Land it once checks pass, then start on the release notes.", attachments: nil, turnId: "t2", steerId: nil, deliveryState: "delivered", processed: true), minutesAgo: 1),
       envelope(16, .toolCall(tool: "mcp__ade__listPullRequests", argsText: "{}", itemId: "tc-5", parentItemId: nil, turnId: "t2"), minutesAgo: 0.9),
       envelope(17, .toolResult(tool: "mcp__ade__listPullRequests", resultText: "{}", itemId: "tc-5", parentItemId: nil, turnId: "t2", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 0.85),

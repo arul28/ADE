@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CTO_STALL_HUNG_MS,
   CTO_STALL_IDLE_MS,
   CTO_STALL_NUDGE_GAP_MS,
   createCtoStallJudge,
@@ -7,6 +8,7 @@ import {
   judgeCtoChildStall,
   type CtoChildFacts,
 } from "./ctoStallJudge";
+import { resolveCtoChildLastActivityAt } from "./ctoStallJudgeHost";
 import { ctoChildReportDelivered } from "./ctoChildReports";
 import type { AgentChatEventEnvelope, AgentChatSpawnCompletion } from "../../../shared/types/chat";
 
@@ -350,5 +352,49 @@ describe("createCtoStallJudge", () => {
     expect(await h.judge.listNeeds("cto")).toHaveLength(1);
     h.put(child({ turnActive: true, pendingKey: null }));
     expect(await h.judge.listNeeds("cto")).toEqual([]);
+  });
+
+  it("uses loaded runtime activity so a long active turn is not falsely flagged hung, while a truly silent turn still alerts", () => {
+    const staleRowAt = at(0);
+    const freshLiveAt = at(24 * MIN);
+    const nowMs = T0 + 25 * MIN;
+    // Persisted SQLite row is 25 min old (> CTO_STALL_HUNG_MS), but loaded runtime saw committed or live events 1 min ago.
+    const fromCommitted = resolveCtoChildLastActivityAt(
+      staleRowAt,
+      { lastActivityAt: freshLiveAt, lastLiveActivityAt: null },
+      true,
+      staleRowAt,
+    );
+    expect(judgeCtoChildStall(child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: fromCommitted }), nowMs)).toBeNull();
+
+    const fromLiveOnly = resolveCtoChildLastActivityAt(
+      staleRowAt,
+      { lastActivityAt: staleRowAt, lastLiveActivityAt: freshLiveAt },
+      true,
+      staleRowAt,
+    );
+    expect(judgeCtoChildStall(child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: fromLiveOnly }), nowMs)).toBeNull();
+
+    // When the turn is NOT active, live-only clock does not mask idle age.
+    const idleResolved = resolveCtoChildLastActivityAt(
+      staleRowAt,
+      { lastActivityAt: staleRowAt, lastLiveActivityAt: freshLiveAt },
+      false,
+      staleRowAt,
+    );
+    expect(idleResolved).toBe(staleRowAt);
+
+    // When both persisted and loaded clocks have been silent past CTO_STALL_HUNG_MS, hung stall still fires.
+    const trulyHung = resolveCtoChildLastActivityAt(
+      staleRowAt,
+      { lastActivityAt: staleRowAt, lastLiveActivityAt: staleRowAt },
+      true,
+      staleRowAt,
+    );
+    const stall = judgeCtoChildStall(
+      child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: trulyHung }),
+      T0 + CTO_STALL_HUNG_MS + MIN,
+    );
+    expect(stall?.kind).toBe("hung");
   });
 });

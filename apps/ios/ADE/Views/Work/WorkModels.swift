@@ -192,6 +192,10 @@ struct WorkChatMessage: Identifiable, Equatable {
   var adeReason: String? = nil
   /// The host's line for `adeReason`; nil from an older host.
   var adeReasonLabel: String? = nil
+  /// Concise outcome derived for a completed quiet `cto_stall_nudge` turn
+  /// (e.g. "Checked · still working", "Checked · sent it a fix"). Nil while
+  /// running, on failed/interrupted turns, or when the scout replied in words.
+  var adeOutcome: String? = nil
   /// Set for a message another person wrote on a shared lane: "From <name>".
   var guestAuthorName: String? = nil
   /// Set for a message a scout wrote (its answer, or its ask): drawn with

@@ -7077,6 +7077,8 @@ type ManagedChatSession = {
   /** See `PersistedChatState.historyGeneration`. Absent means 1. */
   historyGeneration?: number;
   lastActivityTimestamp: number;
+  /** ISO stamp of the newest real event observed in this process (null until live activity arrives). */
+  lastLiveActivityAt?: string | null;
   /** Until when a step can be the one that raised the newest card, and the model's newest step (`worksPastOpenCard`). */
   cardStepEndsAt?: number;
   lastModelStepAt?: number;
@@ -28997,7 +28999,9 @@ export function createAgentChatService(args: {
     }
     // A steer that went nowhere is not activity: the chat did nothing new.
     if (!(liveEvent.type === "user_message" && isDroppedSteerDeliveryState(liveEvent.deliveryState))) {
-      managed.session.lastActivityAt = nowIso();
+      const activityIso = nowIso();
+      managed.session.lastActivityAt = activityIso;
+      managed.lastLiveActivityAt = activityIso;
     }
     trackSubagentEvent(managed, liveEvent);
     if (liveEvent.type === "subagent_result") settleEndedSubagentCardsSoon(managed);
@@ -29642,6 +29646,7 @@ export function createAgentChatService(args: {
   const emitLiveOnlyChatEvent = (managed: ManagedChatSession, event: AgentChatEvent): void => {
     flushBufferedCommandOutput(managed);
     managed.lastActivityTimestamp = Date.now();
+    managed.lastLiveActivityAt = nowIso();
     // Retry/reconnect activity bypasses emitChatEvent so it stays live-only.
     // Flush any 100ms text/reasoning buffer first, otherwise that older
     // fragment publishes after the retry and clients treat it as recovery.
@@ -82178,6 +82183,8 @@ export function createAgentChatService(args: {
           parentId: managed.session.orchestrationParentSessionId ?? null,
           identityKey: managed.session.identityKey === "cto" && !ownsCto(sessionId) ? null : managed.session.identityKey ?? null,
           deleted: Boolean(managed.deleted),
+          lastActivityAt: managed.session.lastActivityAt ?? null,
+          lastLiveActivityAt: managed.lastLiveActivityAt ?? null,
         };
       },
       loadedChatIds: () => managedSessions.keys(),
