@@ -1048,7 +1048,16 @@ import {
   createAccountMigrationStartRetry,
   getOpenAccountContexts,
 } from "../account/accountMigrationRunner";
-import { createAccountSettingsSyncService } from "../account/accountSettingsSync";
+import { ACCOUNT_SETTINGS_UNAVAILABLE_MESSAGE, createAccountSettingsSyncService } from "../account/accountSettingsSync";
+import { BOT_SETTING_SCOPE, parseBotRows } from "../../../shared/botRegistry";
+import type { BotEvent, BotRegistryParse } from "../../../shared/types/bots";
+import {
+  assertProjectCtoScout,
+  botRegistryRowsOf,
+  botRegistryWriteNeedsRegistry,
+  planBotRegistryWrite,
+  readBotRegistryWrite,
+} from "../bots/botRegistryWrites";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
 import { createDesktopProjectNames } from "../projects/desktopProjectNames";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
@@ -13430,6 +13439,53 @@ export function registerIpc({
     async (): Promise<AccountSettingsResult<AccountSettingsPullState>> => await accountSettingsSyncService.syncStatus(),
   );
 
+  // DAEX Scouts' registry: account settings rows (scope `all`), read and
+  // written through this computer's brain with no pin and no computer woken
+  // (`shared/botRegistry.ts`). A list never throws: no brain is an ordinary
+  // `unavailable` answer, like every account setting.
+  const readBotRegistry = async (): Promise<AccountSettingsResult<BotRegistryParse>> => {
+    try {
+      const rows = await accountSettingsSyncService.list(BOT_SETTING_SCOPE);
+      if (!rows.ok) return rows;
+      return { ok: true, value: parseBotRows(botRegistryRowsOf(rows.value)) };
+    } catch (error) {
+      getCtx().logger.warn("bots.registry_read_failed", { error: getErrorMessage(error) });
+      return { ok: false, unavailable: true, message: ACCOUNT_SETTINGS_UNAVAILABLE_MESSAGE };
+    }
+  };
+  const broadcastBotEvent = (event: BotEvent): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      try {
+        if (!win.isDestroyed()) win.webContents.send(IPC.botsEvent, event);
+      } catch {
+        // A window closing mid-send: it reads the registry again when it opens.
+      }
+    }
+  };
+  handle(IPC.botsList, async (): Promise<AccountSettingsResult<BotRegistryParse>> => await readBotRegistry());
+  handle(
+    IPC.botsRegistryWrite,
+    async (_event, raw: unknown): Promise<AccountSettingsResult<true>> => {
+      const write = readBotRegistryWrite(raw);
+      let registry: BotRegistryParse | null = null;
+      if (botRegistryWriteNeedsRegistry(write)) {
+        const current = await readBotRegistry();
+        if (!current.ok) return current;
+        registry = current.value;
+      }
+      // In order: a delete's tombstone lands before its record, so a failure
+      // between the two still leaves the scout deleted.
+      for (const row of planBotRegistryWrite(write, registry)) {
+        const result = await accountSettingsSyncService.set(row.scope, row.key, row.value);
+        if (!result.ok) return result;
+      }
+      // This computer's windows hear it at once; other machines through
+      // their own account settings change notice.
+      broadcastBotEvent({ kind: "registry" });
+      return { ok: true, value: true };
+    },
+  );
+
   const vaultBridgeOptions = {
     getPool: () => localRuntimeConnectionPool,
     getRootPath: () => bootedUsageScopeRoot(getResourceUsageContexts?.() ?? []) ?? getCtx().project?.rootPath ?? null,
@@ -13581,7 +13637,7 @@ export function registerIpc({
   });
 
   // the provider: the account-wide key and new machines made on it (no pin; see the module).
-  const { machineCreatorDeps: cloudMachineCreatorDeps, machines: cloudMachines, copyDeps: cloudCopyDeps, client: cloudClient, wakeForPair: cloudWakeForPairFn, gitPreflight: cloudGitPreflightFn, updateChannel: cloudUpdateChannel, laneBackups: cloudLaneBackups } = registerCloudIpc({
+  const { machineCreatorDeps: cloudMachineCreatorDeps, machines: cloudMachines, copyDeps: cloudCopyDeps, client: cloudClient, wakeForPair: cloudWakeForPairFn, gitPreflight: cloudGitPreflightFn, updateChannel: cloudUpdateChannel, laneBackups: cloudLaneBackups, queueChatMessage: cloudQueueChatMessage } = registerCloudIpc({
     machineConnector: () => machineConnector,
     // Its items in this computer's brain, also with no project here: then the
     // brain opens only those (`accountVault.call`).
@@ -13662,6 +13718,16 @@ export function registerIpc({
     logger: { info: (event, meta) => getCtx().logger.info(event, meta), warn: (event, meta) => getCtx().logger.warn(event, meta) },
   });
   cloudWakeForPair = cloudWakeForPairFn;
+  // DAEX Scouts: a send to a scout whose cloud computer rests goes to the
+  // account's queue; a cloud home this computer never saved is paired (and
+  // woken) by its account key. Both go to that machine only.
+  runtimeBridge.setBotCallDeps({
+    queueCloudSend: (send) => cloudQueueChatMessage(send),
+    pairMachineKey: async (machineKey) => {
+      const reached = await machineConnector.connect(machineKey);
+      return reached.ok && reached.address.kind === "remote" ? reached.address.targetId : null;
+    },
+  });
 
   // "ADE Cloud" picked for a new lane: this app makes the computer, then
   // hands the launch to that computer's brain. Machine-wide, so its log is
@@ -14944,6 +15010,7 @@ export function registerIpc({
   handle(IPC.ctoEnsureSession, async (_event, arg: CtoEnsureSessionArgs = {}): Promise<AgentChatSession> => {
     const ctx = getCtx();
     requireAppContextServices(ctx, ["agentChatService"] as const);
+    assertProjectCtoScout(arg.botId, { origin: ctx.project?.rootPath ? readGitOriginUrl(ctx.project.rootPath) : null });
     const laneId = await resolvePrimaryLaneIdOnly(ctx);
     if (!laneId) {
       throw new Error("No primary lane is available to host the CTO chat session.");

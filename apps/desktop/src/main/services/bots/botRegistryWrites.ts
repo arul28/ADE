@@ -1,0 +1,191 @@
+/**
+ * DAEX Scouts (`bot` in code): turning one registry write into the account
+ * settings rows it stands for, checked first.
+ *
+ * The registry is account data (scope `all`, `shared/botRegistry.ts`), so a
+ * write takes no pin and wakes no computer. Two callers share these rules: the
+ * desktop window's `IPC.botsRegistryWrite` (main, through the brain's account
+ * settings store) and the brain's `bots` action domain (`adeActions/registry.ts`).
+ *
+ * Pure: no Electron, no store. The caller reads the registry (when the plan
+ * needs it) and writes the rows in order.
+ */
+
+import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import { BRAND } from "../../../shared/brand";
+import {
+  BOT_SETTING_KEY_PREFIX,
+  BOT_SETTING_SCOPE,
+  botHomeToCtoHomeRecord,
+  ctoBotIdFor,
+  ctoBotScopeFor,
+  botSettingKey,
+  parseBotRows,
+  type BotRegistryRowInput,
+} from "../../../shared/botRegistry";
+import { CTO_HOME_SETTING_KEY } from "../../../shared/ctoHomeMachine";
+import { AdeExpectedError } from "../../../shared/expectedError";
+import {
+  BOT_REGISTRY_PARTS,
+  BOTS_MAX_PER_ACCOUNT,
+  isBotId,
+  type BotHome,
+  type BotRecord,
+  type BotRegistryParse,
+  type BotRegistryWrite,
+} from "../../../shared/types/bots";
+
+/** One account settings row to write. */
+export type BotRegistryRowWrite = { scope: string; key: string; value: unknown };
+
+const isRecordObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** A record no one wrote, so a part row can be read the way every reader reads it. */
+function probeRecord(botId: string): BotRecord {
+  return {
+    v: 1,
+    id: botId,
+    kind: botId.startsWith("cto_") ? "cto" : "bot",
+    name: "probe",
+    look: { animal: "lion", color: "indigo" },
+    createdAt: "1970-01-01T00:00:00.000Z",
+    createdBy: { kind: "person" },
+  };
+}
+
+function refuse(message: string): never {
+  throw new AdeExpectedError(message, "user");
+}
+
+/**
+ * The write the caller sent, or a plain refusal. A value is accepted only
+ * when `parseBotRows` (what every client reads with) would read it back, so
+ * a write can never put a row on the account that the phone or the web
+ * client drops.
+ */
+export function readBotRegistryWrite(raw: unknown): BotRegistryWrite {
+  if (!isRecordObject(raw)) refuse(`That isn't a change to a ${BRAND.BOT_NOUN}.`);
+  const { part, botId, value } = raw;
+  if (typeof part !== "string" || !(BOT_REGISTRY_PARTS as readonly string[]).includes(part)) {
+    refuse(`That isn't a part of a ${BRAND.BOT_NOUN} ${BRAND.NAME} can change.`);
+  }
+  if (!isBotId(botId)) refuse(`That isn't a ${BRAND.BOT_NOUN}'s id.`);
+  const key = botSettingKey(part as BotRegistryWrite["part"], botId);
+  const stamp = "1970-01-01T00:00:01.000Z";
+  if (part === "deleted") {
+    if (!isRecordObject(value) || value.v !== 1 || typeof value.deletedAt !== "string" || !value.deletedAt.trim()) {
+      refuse(`A ${BRAND.BOT_NOUN}'s delete needs the time it was deleted.`);
+    }
+    return { part, botId, value: { v: 1, deletedAt: value.deletedAt } };
+  }
+  if (part === "bot") {
+    const parsed = parseBotRows([{ scope: BOT_SETTING_SCOPE, key, value, updatedAt: stamp }]);
+    const readable = parsed.bots.some((bot) => bot.id === botId) || parsed.deleted.some((bot) => bot.id === botId);
+    if (!readable) refuse(`That ${BRAND.BOT_NOUN} can't be saved: its name, look or id isn't one ${BRAND.NAME} can read.`);
+    return { part, botId, value: value as BotRecord };
+  }
+  const parsed = parseBotRows([
+    { scope: BOT_SETTING_SCOPE, key: botSettingKey("bot", botId), value: probeRecord(botId), updatedAt: stamp },
+    { scope: BOT_SETTING_SCOPE, key, value, updatedAt: stamp },
+  ]);
+  if (parsed.skipped.some((skip) => skip.key === key)) {
+    refuse(`That ${part} can't be saved for a ${BRAND.BOT_NOUN}: ${BRAND.NAME} can't read it back.`);
+  }
+  return { part, botId, value } as BotRegistryWrite;
+}
+
+/** Whether this write deletes a scout (a tombstone, or a record with `deletedAt`). */
+export function isBotDeleteWrite(write: BotRegistryWrite): boolean {
+  if (write.part === "deleted") return true;
+  return write.part === "bot" && typeof write.value.deletedAt === "string" && write.value.deletedAt.trim().length > 0;
+}
+
+/** Whether `planBotRegistryWrite` needs the current registry for this write. */
+export function botRegistryWriteNeedsRegistry(write: BotRegistryWrite): boolean {
+  return write.part === "bot" || write.part === "deleted" || (write.part === "home" && write.botId.startsWith("cto_"));
+}
+
+/**
+ * The rows one write puts on the account, in the order to write them.
+ *
+ * - A delete writes the tombstone first (final on its own), then the record
+ *   with `deletedAt` when the record is known (W0's rule: both, never a remove).
+ * - A new scout is refused past `BOTS_MAX_PER_ACCOUNT` live scouts.
+ * - A deleted scout is never written again: readers would ignore it anyway,
+ *   and saying so beats a write that seems to do nothing.
+ * - A project CTO's home also writes the old `cto.homeMachine` record in its
+ *   repository's scope, so an older desktop or phone sees the move.
+ *
+ * `registry` is required when `botRegistryWriteNeedsRegistry(write)`.
+ */
+export function planBotRegistryWrite(
+  write: BotRegistryWrite,
+  registry: BotRegistryParse | null,
+  now: () => string = () => new Date().toISOString(),
+): BotRegistryRowWrite[] {
+  const key = botSettingKey(write.part, write.botId);
+  const deleted = registry?.deleted.some((bot) => bot.id === write.botId) ?? false;
+  const live = registry?.bots.find((bot) => bot.id === write.botId) ?? null;
+
+  if (isBotDeleteWrite(write)) {
+    const deletedAt = write.part === "deleted" ? write.value.deletedAt : (write.value as BotRecord).deletedAt ?? now();
+    const rows: BotRegistryRowWrite[] = [
+      { scope: BOT_SETTING_SCOPE, key: botSettingKey("deleted", write.botId), value: { v: 1, deletedAt } },
+    ];
+    const record: BotRecord | null = write.part === "bot"
+      ? write.value
+      : live
+        ? {
+            v: 1,
+            id: live.id,
+            kind: live.kind,
+            name: live.name,
+            look: live.look,
+            ...(live.personality ? { personality: live.personality } : {}),
+            createdAt: live.createdAt,
+            createdBy: live.createdBy,
+          }
+        : null;
+    if (record) rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey("bot", write.botId), value: { ...record, deletedAt } });
+    return rows;
+  }
+
+  if (deleted) refuse(`That ${BRAND.BOT_NOUN} was deleted, so it can't be changed.`);
+
+  if (write.part === "bot" && !live && registry && registry.bots.length >= BOTS_MAX_PER_ACCOUNT) {
+    refuse(`Your account has ${BOTS_MAX_PER_ACCOUNT} ${BRAND.BOTS_NOUN}, the most it can have. Delete one to make another.`);
+  }
+
+  const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value: write.value }];
+  if (write.part === "home" && write.botId.startsWith("cto_")) {
+    const scope = accountRepoScopeKey(live?.project?.origin ?? null);
+    const legacy = botHomeToCtoHomeRecord(write.value as BotHome);
+    if (scope && legacy) rows.push({ scope, key: CTO_HOME_SETTING_KEY, value: legacy });
+  }
+  return rows;
+}
+
+/** The registry rows out of an account settings list (any scope mix): `parseBotRows` ignores the rest. */
+export function botRegistryRowsOf(rows: readonly BotRegistryRowInput[]): BotRegistryRowInput[] {
+  return rows.filter((row) => row.scope === BOT_SETTING_SCOPE && typeof row.key === "string" && row.key.startsWith(BOT_SETTING_KEY_PREFIX));
+}
+
+/**
+ * The `cto*` calls act on a project's CTO, which stays in its project runtime.
+ * A scout id passed to one must be that project's own CTO scout; any other
+ * scout lives in its home's scouts scope and is refused here with a plain
+ * sentence, so an old-style call never lands on the wrong chat.
+ */
+export function assertProjectCtoScout(
+  botId: unknown,
+  project: { origin: string | null | undefined; deviceId?: string | null; projectId?: string | null },
+): void {
+  if (botId === undefined || botId === null || botId === "") return;
+  if (!isBotId(botId)) refuse(`That isn't a ${BRAND.BOT_NOUN}'s id.`);
+  const scope = ctoBotScopeFor(project);
+  // No scope to check against (no origin, device unknown): the call still
+  // reaches only this project's CTO, since the id is never passed on.
+  if (!scope || ctoBotIdFor(scope) === botId) return;
+  refuse(`That ${BRAND.BOT_NOUN} isn't this project's CTO. Open it from ${BRAND.BOTS_TAB_LABEL}.`);
+}

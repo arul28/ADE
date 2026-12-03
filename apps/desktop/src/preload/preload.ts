@@ -1410,6 +1410,11 @@ import type {
   BuiltInBrowserStatus,
   BuiltInBrowserTabArgs,
   BuiltInBrowserTabTargetArgs,
+  BotEvent,
+  BotMachineTarget,
+  BotRegistryParse,
+  BotRegistryWrite,
+  BotsCallRequest,
   PersonalChatCallArgs,
   PersonalChatMachineTarget,
   PersonalChatCallResponse,
@@ -6866,6 +6871,33 @@ const adeBridge = {
         clearProjectScopedReadCaches();
       }
       return result;
+    },
+  },
+  /**
+   * DAEX Scouts (`shared/types/bots.ts`). `list` and `registryWrite` are the
+   * account's registry: no pin, nothing woken. `call` goes to the scout's home
+   * and only there: `target` is required, and main refuses a call without one
+   * rather than sending it to this window's machine.
+   */
+  bots: {
+    list: async (): Promise<AccountSettingsResult<BotRegistryParse>> => ipcRenderer.invoke(IPC.botsList),
+    registryWrite: async (write: BotRegistryWrite): Promise<AccountSettingsResult<true>> =>
+      ipcRenderer.invoke(IPC.botsRegistryWrite, write),
+    call: async <T = unknown>(request: BotsCallRequest, target: BotMachineTarget): Promise<T> =>
+      ipcRenderer.invoke(IPC.botsCall, request, target ?? null) as Promise<T>,
+    /**
+     * Registry and status changes. This window's own writes come from main;
+     * another machine's arrive as the account settings change notice of the
+     * runtime this window streams from (one stream, no poll).
+     */
+    onEvent: (cb: (event: BotEvent) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: BotEvent) => cb(payload);
+      ipcRenderer.on(IPC.botsEvent, listener);
+      const removeSettings = remoteAccountSettingsChangedFanout.subscribe(() => cb({ kind: "registry" }));
+      return () => {
+        ipcRenderer.removeListener(IPC.botsEvent, listener);
+        removeSettings();
+      };
     },
   },
   personalChats: {

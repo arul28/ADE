@@ -1933,13 +1933,15 @@ declare global {
         ) => Promise<PersonalChatStreamEventsResult>;
       };
       /**
-       * Bots (`shared/types/bots.ts`, channels `IPC.bots*`). Optional until the
-       * preload implements it (`preload.ts` is checked `satisfies Window["ade"]`).
+       * DAEX Scouts (`bot` in code; `shared/types/bots.ts`, channels `IPC.bots*`).
        * - `list`, `registryWrite`: the account's registry; no pin (account data).
-       * - `call`: acts on the bot's home; `target` is required (never the tab's machine by default).
+       *   `list` never throws; no brain is `{ ok: false, unavailable }`.
+       * - `call`: acts on the scout's home; `target` is required (never the tab's
+       *   machine by default). A send to a resting DAEX Cloud home may answer a
+       *   `BotQueuedSend` (`isBotQueuedSend`) instead of the home's own result.
        * - `onEvent`: registry and status changes; returns the unsubscribe.
        */
-      bots?: {
+      bots: {
         list: () => Promise<AccountSettingsResult<BotRegistryParse>>;
         registryWrite: (write: BotRegistryWrite) => Promise<AccountSettingsResult<true>>;
         call: <T = unknown>(request: BotsCallRequest, target: BotMachineTarget) => Promise<T>;

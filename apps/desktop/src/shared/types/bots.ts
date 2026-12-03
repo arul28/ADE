@@ -305,6 +305,22 @@ export type BotsCallMethod =
 export type BotsCallRequest = { botId: BotId; method: BotsCallMethod; args?: unknown };
 
 /**
+ * What `bots.call({ method: "chat.send" })` answers instead of the home's own
+ * send result when the scout's DAEX Cloud computer rests: the account's queue
+ * kept the message and wakes the computer (or makes a new one), which sends
+ * it. Never "asleep" on screen: the message is on its way.
+ */
+export type BotQueuedSend = {
+  queued: true;
+  messageId: string;
+  wake: { state: "awake" | "waking" | "launching" | "moving"; launchId: string | null };
+};
+
+export function isBotQueuedSend(value: unknown): value is BotQueuedSend {
+  return Boolean(value) && typeof value === "object" && (value as { queued?: unknown }).queued === true;
+}
+
+/**
  * `bots.call({ method: "ask" })`: a chat, a bot or a terminal CLI asks a bot
  * something. The bot gets it as a queued turn sent by `from` (never as the
  * person), and its answer is delivered into `replyTo` when that turn settles.

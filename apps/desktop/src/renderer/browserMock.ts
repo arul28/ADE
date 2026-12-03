@@ -152,6 +152,9 @@ import {
 } from "../shared/types";
 import type { ChatLaunchEvent, ChatLaunchSnapshot } from "../shared/types/chatLaunch";
 import type { AccountSettingRow } from "../shared/types/accountSettings";
+import { THIS_MACHINE_NAME } from "../shared/machineIdentity";
+import { BOT_SETTING_SCOPE, botSettingKey, ctoBotIdFor, ctoBotScopeFor, parseBotRows, type BotRegistryRowInput } from "../shared/botRegistry";
+import type { BotEvent, BotLook, BotMachineTarget, BotRegistryWrite, BotStatus, BotsCallRequest } from "../shared/types/bots";
 import type {
   RemoteMcpAction,
   RemoteMcpActivityEntry,
@@ -1594,6 +1597,56 @@ function browserMockGithubStatus<T extends { credentialStates: Array<Record<stri
 }
 
 let browserMockContinueAfterRestart = true;
+
+/* ── DAEX Scouts (`bot` in code): a few scouts across homes, for the Vite preview ──
+   This computer (the project's CTO), another computer that is on (Studio Mac),
+   one that is off (Garage Mac: every call answers "offline"), and a DAEX Cloud
+   home (a send while it rests is queued, never "asleep"). The registry is real
+   rows read with `parseBotRows`, so a write here behaves like one on the account. */
+const BROWSER_MOCK_BOT_IDS = {
+  cto: ctoBotIdFor(ctoBotScopeFor({ origin: "https://github.com/ade-dev/ade.git" })!),
+  release: `bot_${"release".padEnd(26, "a")}`,
+  inbox: `bot_${"inbox".padEnd(26, "b")}`,
+  research: `bot_${"research".padEnd(26, "c")}`,
+} as const;
+const BROWSER_MOCK_OFFLINE_BOT_HOME = "Garage Mac";
+
+function browserMockBotRows(): BotRegistryRowInput[] {
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const rows: BotRegistryRowInput[] = [];
+  const add = (part: Parameters<typeof botSettingKey>[0], id: string, value: unknown) =>
+    rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey(part, id), value, updatedAt: at(1) });
+  const bot = (id: string, kind: "cto" | "bot", name: string, look: BotLook, createdMinutesAgo: number) =>
+    add("bot", id, { v: 1, id, kind, name, look, createdAt: at(createdMinutesAgo), createdBy: { kind: "person" } });
+  const status = (id: string, homeDeviceId: string, patch: Partial<BotStatus>) =>
+    add("status", id, {
+      v: 1, homeDeviceId, sessionId: `${id}-chat`, lastReplySeq: 4, lastReplyAt: at(12), needsYou: false,
+      needsYouSince: null, working: false, updatedAt: at(1), ...patch,
+    });
+  const { cto, release, inbox, research } = BROWSER_MOCK_BOT_IDS;
+  bot(cto, "cto", "ADE CTO", { animal: "owl", color: "indigo" }, 60 * 24 * 30);
+  add("project", cto, { origin: "https://github.com/ade-dev/ade.git", name: "ADE" });
+  add("home", cto, { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: at(60 * 24 * 30) });
+  status(cto, "browser-mock-device", { working: true });
+
+  bot(release, "bot", "Release Scout", { animal: "fox", color: "orange" }, 60 * 24 * 7);
+  add("project", release, { origin: "https://github.com/ade-dev/ade.git", name: "ADE" });
+  add("home", release, { kind: "machine", deviceId: "dev_studio", name: "Studio Mac", chosenAt: at(60 * 24 * 7) });
+  status(release, "dev_studio", { needsYou: true, needsYouSince: at(20), lastReplySeq: 9 });
+  add("read", release, { seq: 6 });
+
+  bot(inbox, "bot", "Inbox Scout", { animal: "bunny", color: "pink" }, 60 * 24 * 3);
+  add("project", inbox, null);
+  add("home", inbox, { kind: "machine", deviceId: "dev_garage_mac", name: BROWSER_MOCK_OFFLINE_BOT_HOME, chosenAt: at(60 * 24 * 3) });
+  add("mute", inbox, true);
+
+  bot(research, "bot", "Research Scout", { animal: "penguin", color: "teal" }, 60 * 5);
+  add("project", research, null);
+  add("home", research, { kind: "cloud", instanceId: "i-mockscout01", deviceId: "dev_scout_cloud", machineKey: "mk_scout_cloud", name: null, chosenAt: at(60 * 5) });
+  status(research, "dev_scout_cloud", { lastReplySeq: 2 });
+  add("read", research, { seq: 2 });
+  return rows;
+}
 
 function browserMockFlag(name: string): boolean {
   try {
@@ -9381,6 +9434,63 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         return () => browserMockSessionListeners.delete(listener);
       },
     },
+    bots: (() => {
+      let rows = browserMockBotRows();
+      const listeners = new Set<(event: BotEvent) => void>();
+      const emit = (event: BotEvent) => {
+        for (const listener of listeners) listener(event);
+      };
+      const ade = () => (window as any).ade;
+      return {
+        list: async () => ({ ok: true as const, value: parseBotRows(rows) }),
+        registryWrite: async (write: BotRegistryWrite) => {
+          const updatedAt = new Date().toISOString();
+          const put = (key: string, value: unknown) => {
+            rows = [...rows.filter((row) => row.key !== key), { scope: BOT_SETTING_SCOPE, key, value, updatedAt }];
+          };
+          put(botSettingKey(write.part, write.botId), write.value);
+          if (write.part === "deleted") {
+            const record = rows.find((row) => row.key === botSettingKey("bot", write.botId));
+            if (record) put(record.key, { ...(record.value as object), deletedAt: write.value.deletedAt });
+          }
+          emit({ kind: "registry" });
+          return { ok: true as const, value: true as const };
+        },
+        call: async (request: BotsCallRequest, target: BotMachineTarget): Promise<any> => {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          if (!target?.machineId?.trim()) {
+            throw new Error(`${BRAND.NAME} doesn't know which computer this ${BRAND.BOT_NOUN} lives on, so it sent nothing. Choose its home in its settings.`);
+          }
+          const { botId, method, args } = request;
+          if (botId === BROWSER_MOCK_BOT_IDS.inbox) {
+            throw new Error(`${BROWSER_MOCK_OFFLINE_BOT_HOME} is offline. This ${BRAND.BOT_NOUN} lives there, so it answers once that computer is back.`);
+          }
+          if (botId === BROWSER_MOCK_BOT_IDS.research && method === "chat.send") {
+            return { queued: true, messageId: `send_mock_${Date.now().toString(36)}`, wake: { state: "waking", launchId: null } };
+          }
+          switch (method) {
+            case "ensureSession": return await ade().cto.ensureSession(args ?? {});
+            case "getState": return await ade().cto.getState({});
+            case "getMemory": return await ade().cto.getMemory();
+            case "getAttention": return await ade().cto.getAttention();
+            case "getNeeds": return await ade().cto.getNeeds();
+            case "ask": return { accepted: true, requestId: (args as any)?.requestId ?? "mock", delivery: "live" };
+            case "computerView": return { items: [] };
+            default: {
+              if (method.startsWith("chat.")) {
+                const fn = ade().agentChat?.[method.slice("chat.".length)];
+                return typeof fn === "function" ? await fn(args) : null;
+              }
+              return null;
+            }
+          }
+        },
+        onEvent: (cb: (event: BotEvent) => void) => {
+          listeners.add(cb);
+          return () => listeners.delete(cb);
+        },
+      };
+    })(),
     personalChats: {
       call: async ({ action, args = {} }: any) => {
         let result: any = null;

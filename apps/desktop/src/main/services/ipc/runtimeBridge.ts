@@ -124,6 +124,14 @@ import {
   type RuntimeEventWindowSubscription,
 } from "./runtimeEventSubscriptionRegistry";
 import { BRAND } from "../../../shared/brand";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { BOTS_CALL_METHOD, createBotCallRouter, type BotCallRouterDeps } from "../bots/botCallRouter";
+
+/** `RuntimeBridgeRegistration.setBotCallDeps`: filled in by registerIpc once those services exist. */
+export type BotCallLateDeps = {
+  pairMachineKey?: ReturnType<NonNullable<BotCallRouterDeps["pairMachineKey"]>>;
+  queueCloudSend?: ReturnType<NonNullable<BotCallRouterDeps["queueCloudSend"]>>;
+};
 
 type RuntimeBridgeArgs = {
   productAnalyticsService?: Pick<ProductAnalyticsService, "capture">;
@@ -605,6 +613,13 @@ export type RuntimeBridgeRegistration = {
   noteCloudWakeRequested(machineKey: string): void;
   /** One chunk of a proof file on a paired computer, for the media server. */
   readRemoteArtifactRange: RemoteArtifactRangeReader;
+  /**
+   * DAEX Scouts: the pieces of a scout call that exist only once the machine
+   * connector and the DAEX Cloud handlers are up (both built after this
+   * bridge). Until then a resting cloud home is woken and waited for instead
+   * of queued, and an unsaved one is refused with a plain sentence.
+   */
+  setBotCallDeps(deps: BotCallLateDeps): void;
   /** The last measured round trip to a connected machine, or null. */
   remoteLinkRoundTripMs: (targetId: string) => number | null;
   /**
@@ -940,6 +955,9 @@ export function registerRuntimeBridge({
       return ids;
     },
     readRemoteArtifactRange,
+    setBotCallDeps: (deps) => {
+      botCallDeps = { ...botCallDeps, ...deps };
+    },
     remoteLinkRoundTripMs: (targetId: string) => remoteConnectionService.linkRoundTripMs(targetId),
     callMachineMethod: <T,>(
       targetId: string,
@@ -1381,6 +1399,37 @@ export function registerRuntimeBridge({
         normalized.cursor,
       );
     },
+  );
+
+  // DAEX Scouts: a call acts on the scout's home and goes there only
+  // (`botCallRouter.ts`). The window's binding is deliberately not an input:
+  // a scout on another machine never runs on the machine this tab is bound to.
+  let botCallDeps: BotCallLateDeps = {};
+  const botCallRouter = createBotCallRouter({
+    localMachineKey: () => (getLocalMachineIdentity?.() ?? getOrCreateLocalAccountMachineIdentity()).machineKey ?? null,
+    callLocal: localRuntimeConnectionPool
+      ? (params) => localRuntimeConnectionPool.callSync<unknown>(BOTS_CALL_METHOD, params)
+      : null,
+    savedTargetId: (machineId) => remoteConnectionService.getTarget(machineId)?.id
+      ?? remoteConnectionService.listTargets().find((target) => sameMachineKey(target.pairedMachine?.machineKey, machineId))?.id
+      ?? null,
+    targetName: (targetId) => {
+      const target = remoteConnectionService.getTarget(targetId);
+      return target?.name?.trim() || null;
+    },
+    isConnected: (targetId) => remoteConnectionService.isConnected(targetId),
+    connect: async (targetId) => {
+      await remoteConnectionService.connect(targetId, { explicit: true });
+    },
+    callRemote: (targetId, params) => remoteConnectionService.callMachineMethod<unknown>(targetId, BOTS_CALL_METHOD, params),
+    machineKeyOf: (targetId) => remoteConnectionService.getTarget(targetId)?.pairedMachine?.machineKey ?? null,
+    pairMachineKey: () => botCallDeps.pairMachineKey ?? null,
+    queueCloudSend: () => botCallDeps.queueCloudSend ?? null,
+    newMessageId: newClientSendId,
+  });
+  handle(
+    IPC.botsCall,
+    async (_event, request: unknown, target: unknown): Promise<unknown> => await botCallRouter.call(request, target),
   );
 
   handle(
