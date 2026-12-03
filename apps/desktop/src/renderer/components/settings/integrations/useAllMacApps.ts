@@ -152,7 +152,7 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
       const cached = macStatusesCache.get(desc.cacheKey) ?? [];
       if (isWeb || typeof api?.listStatuses !== "function") {
         initialReads[desc.machineId] = { phase: "unsupported", statuses: cached, error: null };
-      } else if (!desc.isThisMachine && (!desc.online || !desc.pin)) {
+      } else if (!desc.isThisMachine && !desc.online) {
         initialReads[desc.machineId] = { phase: "offline", statuses: cached, error: null };
       } else if (desc.needsUpdate) {
         initialReads[desc.machineId] = {
@@ -160,6 +160,8 @@ export function useAllMacApps(accountMachines: readonly WhereMachineOption[] = [
           statuses: [],
           error: `Update ${BRAND.NAME} on ${desc.name} to manage Mac apps from here.`,
         };
+      } else if (!desc.isThisMachine && !desc.pin) {
+        initialReads[desc.machineId] = { phase: "offline", statuses: cached, error: null };
       } else {
         initialReads[desc.machineId] = cached.length > 0
           ? { phase: "ready", statuses: cached, error: null }
