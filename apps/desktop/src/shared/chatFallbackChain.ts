@@ -3,7 +3,7 @@ import { AdeExpectedError } from "./expectedError";
 import { unknownModelHint } from "./launchModelRule";
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel, type ModelDescriptor } from "./modelRegistry";
 import {
-  ctoProvidersFor,
+  CTO_LIVE_REDIRECT_PROVIDERS,
   type AgentChatProvider,
   type AgentChatRuntimeActor,
   type AgentChatSpawnKind,
@@ -424,13 +424,11 @@ export function fallbackChainUnsupportedReason(session: {
 
 /**
  * The only providers this chat's steps may run on, or null for any. The CTO
- * runs only on a provider whose chat takes a message mid-turn
- * (`CTO_LIVE_REDIRECT_PROVIDERS`), and a scout in its home's bots scope (its
- * chat carries its `botId`) on the narrower `ctoProvidersFor` list; the
- * switch itself refuses the others.
+ * and every scout run only on a provider whose chat takes a message mid-turn
+ * (`CTO_LIVE_REDIRECT_PROVIDERS`); the switch itself refuses the others.
  */
 export function fallbackAllowedStepProviders(session: { identityKey?: string | null; botId?: string | null }): AgentChatProvider[] | null {
-  return session.identityKey === "cto" ? [...ctoProvidersFor(session)] : null;
+  return session.identityKey === "cto" ? [...CTO_LIVE_REDIRECT_PROVIDERS] : null;
 }
 
 /** Why `provider` cannot be one of this chat's steps (`fallbackAllowedStepProviders`), or null when it can. */

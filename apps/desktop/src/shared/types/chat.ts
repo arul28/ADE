@@ -6746,10 +6746,15 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * `mode: "immediate"` (it interjects during an in-progress turn), and Pi
  * through its SDK's `steer`.
  *
- * This is the gate for a project's CTO, which runs in its project runtime. A
- * scout that runs in its home's bots scope reads the narrower
- * `BOTS_SCOPE_SCOUT_PROVIDERS`. In user copy the list reads "Claude, Codex,
- * Cursor, OpenCode or Copilot" (`CTO_ELIGIBLE_PROVIDERS_COPY`).
+ * This is the gate for every CTO and scout, wherever it runs (its project
+ * runtime or its home's bots scope). In user copy the list reads "Claude,
+ * Codex, Cursor, OpenCode or Copilot" (`CTO_ELIGIBLE_PROVIDERS_COPY`).
+ *
+ * OpenCode in the bots scope: verified live on 2026-12-03. A scout's own
+ * `daex` commands get in by the chat they name, and an OpenCode scout's shell
+ * carried `ADE_CHAT_SESSION_ID` and `DAEX_CHAT_SESSION_ID` equal to its own
+ * chat id (set per session, `openCodeSession.ts`), so the earlier bots-scope
+ * exclusion of OpenCode was lifted.
  */
 // Verified live as the CTO on 2026-11-14: a message sent mid-turn joins the
 // same turn, the CTO's tools load, its notes reach the model, and `replyNow`
@@ -6760,25 +6765,6 @@ export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVID
   && ACTIVE_TURN_DISPATCH_MODES[provider].some((mode) => mode !== "queue")
 ));
 
-/**
- * CTO providers a scout cannot run on when it runs in its home's bots scope
- * (every scout but a project's CTO in its project runtime), each with the
- * reason a person reads (`botBrainRefusal` in `shared/botBrain.ts` says it).
- * OpenCode: the bots scope lets a scout's own `daex` commands in only by the
- * chat they name (`ADE_CHAT_SESSION_ID`; its screen, its browser, its asks).
- * An OpenCode chat sets that through `session.environment` on a server that
- * serves many chats, and that path, with the task subagents OpenCode runs on
- * its own, has not been checked live in the bots scope. A project's CTO on
- * OpenCode is unaffected: its project runtime takes commands by project.
- */
-export const BOTS_SCOPE_UNSUPPORTED_PROVIDERS: Readonly<Partial<Record<ProviderId, string>>> = {
-  opencode: "its shell commands aren't yet proven to name the chat they come from, which a scout's own commands need",
-};
-
-/** Providers a scout in the bots scope may run on: the CTO's, less `BOTS_SCOPE_UNSUPPORTED_PROVIDERS`. */
-export const BOTS_SCOPE_SCOUT_PROVIDERS: readonly ProviderId[] = CTO_LIVE_REDIRECT_PROVIDERS.filter(
-  (provider) => !(provider in BOTS_SCOPE_UNSUPPORTED_PROVIDERS),
-);
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
@@ -6965,27 +6951,9 @@ export function providerSupportsLiveRedirect(provider: string): boolean {
   );
 }
 
-/** True when a scout that runs in its home's bots scope can run on `provider`. */
-export function providerRunsBotsScopeScout(provider: string): boolean {
-  return (BOTS_SCOPE_SCOUT_PROVIDERS as readonly string[]).includes(
-    provider.trim().toLowerCase(),
-  );
-}
-
-/**
- * The providers an identity chat (`identityKey: "cto"`) may run on, by where
- * it runs: a scout's chat in its home's bots scope carries its `botId`
- * (`AgentChatSession.botId`) and gets `BOTS_SCOPE_SCOUT_PROVIDERS`; a
- * project's CTO in its project runtime carries none and keeps
- * `CTO_LIVE_REDIRECT_PROVIDERS`.
- */
-export function ctoProvidersFor(session: { botId?: string | null }): readonly ProviderId[] {
-  return session.botId?.trim() ? BOTS_SCOPE_SCOUT_PROVIDERS : CTO_LIVE_REDIRECT_PROVIDERS;
-}
-
-/** True when this identity chat may run on `provider` (`ctoProvidersFor`). */
-export function ctoMayRunOn(session: { botId?: string | null }, provider: string): boolean {
-  return (ctoProvidersFor(session) as readonly string[]).includes(provider.trim().toLowerCase());
+/** True when an identity chat (`identityKey: "cto"`: a project's CTO or any scout) may run on `provider`. */
+export function ctoMayRunOn(provider: string): boolean {
+  return providerSupportsLiveRedirect(provider);
 }
 
 export type AgentChatSteerArgs = {

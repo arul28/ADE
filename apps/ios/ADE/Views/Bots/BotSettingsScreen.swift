@@ -355,7 +355,7 @@ struct BotBrainPage: View {
   private var provider: String { model.identity?.modelPreferences?.provider ?? "claude" }
 
   /// The stored model its home won't run: one sentence, and the home's default runs meanwhile.
-  private var brainNotice: String? { botBrainNotice(bot.brain, inBotsScope: bot.runsInBotsScope) }
+  private var brainNotice: String? { botBrainNotice(bot.brain) }
 
   var body: some View {
     List {
@@ -420,7 +420,7 @@ struct BotBrainPage: View {
         personalMachineKey: home.fleetKey == syncService.focusedMachineKey ? nil : home.fleetKey,
         isBusy: busy,
         // The providers this scout can run on where it runs (a project's CTO in its project, the rest in the bots scope).
-        modelFilter: { [inBotsScope = bot.runsInBotsScope] in botProviderAllowed($0.provider, inBotsScope: inBotsScope) },
+        modelFilter: { botProviderAllowed($0.provider) },
         onSelect: { option, reasoning, runtimeProvider, _ in
           picking = false
           Task { await choose(option: option, reasoning: reasoning, provider: workNormalizedChatProvider(runtimeProvider)) }

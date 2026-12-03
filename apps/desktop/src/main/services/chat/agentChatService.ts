@@ -1049,9 +1049,8 @@ import {
   activeTurnDispatchModes,
   queuedSteersCanReorder,
   defaultActiveTurnDispatchMode,
-  BOTS_SCOPE_UNSUPPORTED_PROVIDERS,
+  CTO_LIVE_REDIRECT_PROVIDERS,
   ctoMayRunOn,
-  ctoProvidersFor,
   CTO_CONTEXT_REFRESHED_STATUS,
   CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS,
   CTO_INTERIM_REPLY_ID_PREFIX,
@@ -12288,42 +12287,15 @@ function applyCodexCloudFullAccess(
 }
 
 /**
- * The refusal when an identity chat is asked onto a provider it cannot run on
- * (`ctoProvidersFor`: a project's CTO, or a scout in the bots scope), naming
- * the providers it can.
+ * The refusal when an identity chat (a project's CTO or a scout) is asked onto
+ * a provider it cannot run on (`ctoMayRunOn`), naming the providers it can.
  */
-function ctoLiveRedirectRefusal(nextStep: string, session: { botId?: string | null }, provider: string): string {
-  const names = ctoProvidersFor(session).map((entry) => providerDisplayLabel(entry, entry));
+function ctoLiveRedirectRefusal(nextStep: string, session: { botId?: string | null }): string {
+  const names = CTO_LIVE_REDIRECT_PROVIDERS.map((entry) => providerDisplayLabel(entry, entry));
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names.join("");
-  if (!session.botId?.trim()) return `The CTO needs a model that can steer a live turn: ${list}. ${nextStep}`;
-  const reason = BOTS_SCOPE_UNSUPPORTED_PROVIDERS[provider.trim().toLowerCase() as keyof typeof BOTS_SCOPE_UNSUPPORTED_PROVIDERS];
-  return reason
-    ? `A ${BRAND.BOT_NOUN} can run on ${providerDisplayLabel(provider, provider)} only as a project's CTO on a computer with that project: ${reason}. Pick ${list}.`
-    : `A ${BRAND.BOT_NOUN} needs a model that can steer a live turn: ${list}. ${nextStep}`;
-}
-
-/**
- * The provider a stored CTO pick launches on: its model's when it resolves,
- * else its provider family's own name.
- */
-function ctoPreferenceProvider(pref: { provider?: string | null; modelId?: string | null }): string {
-  const modelId = pref.modelId?.trim();
-  const descriptor = modelId ? getModelById(modelId) : undefined;
-  return descriptor ? resolveChatProviderForDescriptor(descriptor).provider : (pref.provider ?? "").trim().toLowerCase();
-}
-
-/**
- * The stored pick an identity chat uses: none when its chat runs in the bots
- * scope and the pick names a provider no scout there can run on (OpenCode), so
- * the scout runs on the default model and the pick stays saved (screens say
- * so, `botBrainNotice`). A project's CTO keeps every pick it could before.
- */
-function usableCtoPreference<T extends { provider?: string | null; modelId?: string | null }>(
-  session: { botId?: string | null },
-  pref: T | null | undefined,
-): T | null {
-  if (!pref) return null;
-  return session.botId?.trim() && ctoPreferenceProvider(pref) in BOTS_SCOPE_UNSUPPORTED_PROVIDERS ? null : pref;
+  return session.botId?.trim()
+    ? `A ${BRAND.BOT_NOUN} needs a model that can steer a live turn: ${list}. ${nextStep}`
+    : `The CTO needs a model that can steer a live turn: ${list}. ${nextStep}`;
 }
 
 function isSessionCodexFullAuto(
@@ -63250,6 +63222,7 @@ export function createAgentChatService(args: {
     restoreArgs: {
       envelopes: AgentChatEventEnvelope[];
       olderPartLeftOut?: boolean;
+      identity?: { identityKey: "cto"; botId: string } | null;
     },
     context: {
       sessionId: string;
@@ -63298,7 +63271,10 @@ export function createAgentChatService(args: {
           emitChatEvent(managed, {
             type: "system_notice",
             noticeKind: "info",
-            message: "This chat goes on from its saved transcript on a new computer. The agent's own history from before was not restored, so the agent reads the transcript instead.",
+            // A plain chat made a scout stays on this computer; only a cloud restore moved.
+            message: restoreArgs.identity
+              ? `This chat is now a ${BRAND.BOT_NOUN}'s and goes on from its transcript. The agent's own history from before was not carried over, so the agent reads the transcript instead.`
+              : "This chat goes on from its saved transcript on a new computer. The agent's own history from before was not restored, so the agent reads the transcript instead.",
           });
         }
       }
@@ -75886,7 +75862,7 @@ export function createAgentChatService(args: {
     // child reports, scheduled wakes, peer notes — is context that is only
     // useful now, so a delivery that would have been staged for the next turn
     // is redirected into the live one instead. Its provider is constrained to
-    // ones that can do that (`ctoProvidersFor`), so there is always
+    // ones that can do that (`ctoMayRunOn`), so there is always
     // an atomic mode to fall back to.
     //
     // "First non-queue" is not enough on its own: a cloud Cursor run's inline
@@ -84306,6 +84282,22 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * A deleted scout's chats go for good: the normal chat delete (its row,
+   * transcript and cache), not kept in Recently deleted. Only a scout's own
+   * id (`bot_` / `cto_`) names chats here, never the project's CTO chat with
+   * no `botId`. Answers how many went; idempotent.
+   */
+  const deleteBotChats = async (botId: string): Promise<number> => {
+    if (!isBotId(botId) || !scoutKey(botId)) return 0;
+    let deleted = 0;
+    for (const session of await listBotSessions(botId)) {
+      await deleteSession({ sessionId: session.sessionId }, { remember: false });
+      deleted += 1;
+    }
+    return deleted;
+  };
+
+  /**
    * The person's Undo on one change of a CTO "Learned" row. The row is drawn
    * again with the same `learnId` and that change marked undone, so every
    * client updates it in place.
@@ -85045,7 +85037,7 @@ export function createAgentChatService(args: {
       // narrowed, or that provider wedged its turn) is moved even mid-turn:
       // otherwise a fresh pick on the welcome screen leaves it where it is.
       const ctoOnIneligibleProvider = args.identityKey === "cto"
-        && !ctoMayRunOn(managed.session, managed.session.provider);
+        && !ctoMayRunOn(managed.session.provider);
       if (ctoOnIneligibleProvider && managed.session.status === "active") {
         try {
           await interruptProviderTurn({ sessionId: managed.session.id });
@@ -85064,7 +85056,7 @@ export function createAgentChatService(args: {
         syncCtoChainPlaceWithMain(managed);
       }
       if (args.identityKey === "cto" && scoutState && (managed.session.status !== "active" || ctoOnIneligibleProvider)) {
-        const prefs = usableCtoPreference(managed.session, scoutState.getIdentity().modelPreferences);
+        const prefs = scoutState.getIdentity().modelPreferences ?? null;
         const explicitModel = typeof args.modelId === "string" && args.modelId.trim().length ? args.modelId.trim() : null;
         // A scout in the bots scope left on a provider it can't run on, with no
         // pick it can: onto the default model, as a new chat of it starts.
@@ -85140,7 +85132,7 @@ export function createAgentChatService(args: {
     const ctoIdentity = scoutState?.getIdentity();
     // Where the new chat runs: a scout's chat in the bots scope carries its id.
     const newChatScope = { botId: newChatBotId };
-    const pref = args.identityKey === "cto" ? usableCtoPreference(newChatScope, ctoIdentity?.modelPreferences) : null;
+    const pref = args.identityKey === "cto" ? ctoIdentity?.modelPreferences ?? null : null;
     const preferredProviderRaw = (pref?.provider ?? "").trim().toLowerCase();
     const providerFromPreference: AgentChatProvider = (() => {
       if (preferredProviderRaw.includes("codex") || preferredProviderRaw.includes("openai")) return "codex";
@@ -85176,8 +85168,8 @@ export function createAgentChatService(args: {
     // CLI-wrapped model (OpenCode) or a Droid one — is a real choice, not a
     // missing preference, so it fails loudly here instead of quietly seating
     // the CTO on a thread it can never steer.
-    if (args.identityKey === "cto" && !ctoMayRunOn(newChatScope, provider)) {
-      throw new Error(ctoLiveRedirectRefusal("Pick one in CTO settings.", newChatScope, provider));
+    if (args.identityKey === "cto" && !ctoMayRunOn(provider)) {
+      throw new Error(ctoLiveRedirectRefusal("Pick one in CTO settings.", newChatScope));
     }
 
     const preferredModel = typeof pref?.model === "string" && pref.model.trim().length
@@ -89921,9 +89913,9 @@ export function createAgentChatService(args: {
     if (
       requestedModel
       && managed.session.identityKey === "cto"
-      && !ctoMayRunOn(managed.session, requestedModel.nextProvider)
+      && !ctoMayRunOn(requestedModel.nextProvider)
     ) {
-      throw new Error(ctoLiveRedirectRefusal("Pick one of those.", managed.session, requestedModel.nextProvider));
+      throw new Error(ctoLiveRedirectRefusal("Pick one of those.", managed.session));
     }
     // A chat that reports to its parent never runs an ADE Free Model
     // (`chatReportsToParent`): judged on the model and the kind this update
@@ -97402,6 +97394,7 @@ ${schedule.prompt}`
     getCtoAttention,
     getBotAttention,
     listBotSessions,
+    deleteBotChats,
     ctoScoutToolDeps,
     acceptBotAsk,
     onBotStatusChange,

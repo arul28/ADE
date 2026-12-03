@@ -1610,6 +1610,8 @@ export async function createAdeRuntime(args: {
       db,
       projectRoot,
       primaryWorktreePath,
+      // The DAEX Scouts bots scope's root is a state folder, never a repository.
+      ...(typeof args !== "string" && args.scouts?.botsScope ? { noRepository: true } : {}),
       projectId,
       defaultBaseRef: baseRef,
       worktreesDir: paths.worktreesDir,

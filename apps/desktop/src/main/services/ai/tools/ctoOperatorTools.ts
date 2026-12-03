@@ -3227,17 +3227,29 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   defineLazyTool(tools, "askBot", () => core({
     description:
       "Ask another scout something. It gets your message as a turn from you (never from the person) and its answer comes back into this chat as a message when it finishes; "
-      + "do not wait or poll for it. Name the scout by its id from listBots. You cannot ask yourself.",
+      + "do not wait or poll for it. Name the scout by its id from listBots, or by its name. You cannot ask yourself.",
     inputSchema: z.object({
-      botId: z.string().trim().min(1).describe("The scout's id, from listBots."),
+      botId: z.string().trim().min(1).describe("The scout's id from listBots, or its name."),
       text: z.string().trim().min(1).max(BOT_ASK_MAX_TEXT_CHARS).describe("What to ask, complete on its own: the scout does not see this chat."),
     }),
-    execute: async ({ botId, text }) => {
+    execute: async ({ botId: ref, text }) => {
       const scouts = deps.bots;
       if (!scouts) return noScouts;
-      if (!isBotId(botId)) return { success: false, error: "That is not a scout id. Use the id listBots shows." };
-      if (scouts.selfBotId() === botId) return { success: false, error: "That is you. Ask another scout, or answer it yourself." };
       try {
+        // An id as is; a name is one live scout's, matched without case.
+        const wanted = ref.trim().toLowerCase();
+        let botId: BotId;
+        if (isBotId(ref)) {
+          botId = ref;
+        } else {
+          const matches = (await scouts.list()).filter((bot) => bot.name.trim().toLowerCase() === wanted);
+          if (matches.length === 0) return { success: false, error: `No scout is named "${ref}". Use listBots for the names and ids.` };
+          if (matches.length > 1) {
+            return { success: false, error: `${matches.length} scouts are named "${ref}" (${matches.map((bot) => bot.id).join(", ")}). Ask by id.` };
+          }
+          botId = matches[0]!.id;
+        }
+        if (scouts.selfBotId() === botId) return { success: false, error: "That is you. Ask another scout, or answer it yourself." };
         const result = await scouts.ask({ botId, text });
         if (!result.accepted) return { success: false, code: result.code, error: result.message };
         return {
@@ -3338,7 +3350,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     },
   }));
 
-  /** The models a scout's home can run, as registry ids, on the providers it can run on where it runs (`botMayRunOnProvider`). */
+  /** The models a scout's home can run, as registry ids, on the providers a scout can run on (`botMayRunOnProvider`). */
   const homeModelIds = async (scouts: CtoBotToolDeps, botId: BotId): Promise<{ ids: string[]; efforts: Map<string, string[]> }> => {
     if (!scouts.call) throw new Error("This chat can't read the models a scout's home runs.");
     const raw = await scouts.call({ botId, method: "chat.models", args: {} });
@@ -3349,7 +3361,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       if (!isRecord(entry)) continue;
       const ref = typeof entry.modelId === "string" && entry.modelId.trim() ? entry.modelId.trim() : typeof entry.id === "string" ? entry.id.trim() : "";
       const descriptor = ref ? resolveModelDescriptor(ref) : undefined;
-      if (!descriptor || !botMayRunOnProvider({ id: botId }, resolveChatProviderForDescriptor(descriptor).provider)) continue;
+      if (!descriptor || !botMayRunOnProvider(resolveChatProviderForDescriptor(descriptor).provider)) continue;
       if (ids.includes(descriptor.id)) continue;
       ids.push(descriptor.id);
       const levels = Array.isArray(entry.reasoningEfforts)

@@ -436,7 +436,7 @@ export type MultiProjectRpcHandlerOptions = {
    * changes, machine-level), and `bots.subscribeChatEvents` (one scout's chat
    * events, for a page watching it). Absent: no scouts on this runtime.
    */
-  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat" | "adoptChat" | "notifyFromChat">> | null;
+  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat" | "adoptChat" | "notifyFromChat" | "available">> | null;
   /**
    * DAEX Scouts: the bots scope's folder and its runtime when it is already
    * up. A scout's own `daex` commands carry its folder as their project
@@ -4737,7 +4737,16 @@ export function createMultiProjectRpcRequestHandler(
     }
 
     if (method === "bots.list") {
-      return options.bots?.list() ?? { bots: [], deleted: [], skipped: [] };
+      const bots = options.bots;
+      if (!bots) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      // No account store here: say so, never an empty list that reads as "no scouts yet".
+      if (bots.available && !bots.available()) {
+        throw new JsonRpcError(
+          JsonRpcErrorCode.invalidRequest,
+          `This computer isn't signed in to a ${BRAND.NAME} account, so it can't read your ${BRAND.BOTS_NOUN}. Sign in with \`daex login\`, then try again.`,
+        );
+      }
+      return bots.list();
     }
 
     // Machine-level: no project binding (the Scouts tab has none). No replay:

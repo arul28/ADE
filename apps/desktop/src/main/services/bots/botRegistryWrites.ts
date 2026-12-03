@@ -11,7 +11,7 @@
  * needs it) and writes the rows in order.
  */
 
-import { botBrainRefusal, botHomeMoveRefusal } from "../../../shared/botBrain";
+import { botBrainRefusal } from "../../../shared/botBrain";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import { BRAND } from "../../../shared/brand";
 import {
@@ -130,10 +130,8 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
  * - A new scout is refused past `BOTS_MAX_PER_ACCOUNT` live scouts.
  * - A deleted scout is never written again: readers would ignore it anyway,
  *   and saying so beats a write that seems to do nothing.
- * - A model the scout can't run on where it runs (OpenCode in the bots scope,
- *   `botBrainRefusal`) is refused, and so is moving a project's CTO on such a
- *   model to a DAEX Cloud computer (`botHomeMoveRefusal`), from every screen
- *   and the CLI.
+ * - A model no scout can run on (one that can't take a new message
+ *   mid-turn, `botBrainRefusal`) is refused, from every screen and the CLI.
  * - A project CTO's home also writes the old `cto.homeMachine` record in its
  *   repository's scope, so an older desktop or phone sees the move.
  *
@@ -177,11 +175,7 @@ export function planBotRegistryWrite(
   if (write.part === "bot" && !live && registry && registry.bots.length >= BOTS_MAX_PER_ACCOUNT) refuse(BOTS_LIMIT_SENTENCE);
 
   if (write.part === "brain") {
-    const refusal = botBrainRefusal({ id: write.botId, home: live?.home ?? null }, write.value.modelId);
-    if (refusal) refuse(refusal);
-  }
-  if (write.part === "home") {
-    const refusal = botHomeMoveRefusal({ id: write.botId, home: live?.home ?? null, brain: live?.brain ?? null }, write.value);
+    const refusal = botBrainRefusal(write.value.modelId);
     if (refusal) refuse(refusal);
   }
 

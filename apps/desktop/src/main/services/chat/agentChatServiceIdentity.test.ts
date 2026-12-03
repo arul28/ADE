@@ -1243,10 +1243,10 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
-    // Where a chat runs decides its providers: a scout in the bots scope (its
-    // chat carries its id) never runs on OpenCode, whose shells can't say which
-    // chat they belong to; the project's CTO beside it still can.
-    it("keeps a bots-scope scout off OpenCode, and the project's CTO on it", async () => {
+    // A scout in the bots scope (its chat carries its id) runs on the same
+    // providers as the project's CTO, OpenCode included: an OpenCode scout's
+    // shell names its own chat (checked live 2026-12-03).
+    it("lets a bots-scope scout run on OpenCode, as the project's CTO does", async () => {
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
       const scoutId = "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa";
       const adeDir = path.join(tmpRoot, "bots-state", "memory", scoutId);
@@ -1261,18 +1261,12 @@ describe("createAgentChatService", () => {
       });
       const openCodeModel = "opencode/anthropic/claude-sonnet-5";
 
-      // A pick saved before the rule: kept, unused; the scout starts on the default.
-      state.updateIdentity({ modelPreferences: { provider: "opencode", model: "anthropic/claude-sonnet-5", modelId: openCodeModel, reasoningEffort: null } as never });
       const scout = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutId });
-      expect(scout.provider).toBe("claude");
-      expect(state.getIdentity().modelPreferences?.modelId).toBe(openCodeModel);
-
-      // Asked for it, the scout refuses with the reason; the project's CTO switches.
-      await expect(service.updateSession({ sessionId: scout.id, modelId: openCodeModel })).rejects.toThrow(/only as a project's CTO/);
-      expect((await service.getSessionSummary(scout.id))?.provider).toBe("claude");
-      const cto = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
-      await service.updateSession({ sessionId: cto.id, modelId: openCodeModel });
-      expect((await service.getSessionSummary(cto.id))?.provider).toBe("opencode");
+      await service.updateSession({ sessionId: scout.id, modelId: openCodeModel });
+      expect((await service.getSessionSummary(scout.id))?.provider).toBe("opencode");
+      // A queue-only provider stays refused for a scout, as for the CTO.
+      await expect(service.updateSession({ sessionId: scout.id, modelId: "droid/gpt-6-luna" })).rejects.toThrow(/steer a live turn/);
+      expect((await service.getSessionSummary(scout.id))?.provider).toBe("opencode");
 
       service.forceDisposeAll();
       db.close();

@@ -13,7 +13,12 @@
  *      "<Project> CTO";
  *    - look: `legacyAvatarToBotLook(identity.avatar)`, the colour kept;
  *    - project note: the origin (or, with none, this machine's device id);
- *    - home: mirrored from `cto.homeMachine` when the repository has one.
+ *    - home: mirrored from `cto.homeMachine` when the repository has one;
+ *      else, when this open makes the CTO (writes its `bot` row), this
+ *      computer, which has the project. Only the maker claims: a machine that
+ *      finds the CTO already made never writes a home, so a later open
+ *      elsewhere can't take it. Never a DAEX Cloud computer (it exists for
+ *      its one lane); the caller passes no `thisMachine` there.
  * 2. The one-time move of the project's skills and `USER.md` lines onto the
  *    shared shelf and into "about you" (`migrateProjectToScouts`).
  *
@@ -68,6 +73,8 @@ export async function writeProjectCtoRows(args: {
   registry: BotRegistryStore;
   project: { projectId: string; displayName: string; origin: string | null; deviceId: string | null };
   identity: () => { name?: string | null; avatar?: CtoAvatarLook | null; personality?: CtoPersonality | null } | null;
+  /** This computer, the home a CTO it makes gets; absent on a DAEX Cloud computer or with no device id. */
+  thisMachine?: { deviceId: string | null; name: () => Promise<string | null> | string | null; hostname?: string | null } | null;
   now?: () => Date;
   logger?: BotServicesLogger | null;
 }): Promise<ProjectCtoRowsOutcome> {
@@ -113,7 +120,28 @@ export async function writeProjectCtoRows(args: {
     const repoScope = accountRepoScopeKey(args.project.origin);
     const legacy = repoScope ? args.registry.readSetting(repoScope, CTO_HOME_SETTING_KEY) : undefined;
     const home = isCtoHomeMachineRecord(legacy) ? ctoHomeRecordToBotHome(legacy) : null;
-    if (home) writes.push({ part: "home", botId, value: home });
+    const deviceId = args.thisMachine?.deviceId?.trim() || null;
+    if (home) {
+      writes.push({ part: "home", botId, value: home });
+    } else if (deviceId && writes.some((entry) => entry.part === "bot")) {
+      let name: string | null = null;
+      try {
+        name = (await args.thisMachine!.name())?.trim() || null;
+      } catch {
+        name = null;
+      }
+      writes.push({
+        part: "home",
+        botId,
+        value: {
+          kind: "machine",
+          deviceId,
+          name: name ?? "This computer",
+          hostname: args.thisMachine!.hostname?.trim() || null,
+          chosenAt: (args.now?.() ?? new Date()).toISOString(),
+        },
+      });
+    }
   }
   if (!writes.length) return { outcome: "present", botId };
   try {

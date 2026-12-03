@@ -3,8 +3,8 @@
  * `bots.adoptChat`), on the machine where the chat lives.
  *
  * - Only a project-less chat on this computer, one the person started (not a
- *   chat another chat started), between turns, on a model a scout in the bots
- *   scope runs on (no OpenCode), with the person signed in and the account
+ *   chat another chat started), between turns, on a model a scout runs on
+ *   (one that takes a new message mid-turn), with the person signed in and the account
  *   under `BOTS_MAX_PER_ACCOUNT`. Not on a DAEX Cloud computer: a cloud
  *   computer exists for its one lane, and a cloud scout gets its own.
  *   Each refusal is one plain sentence.
@@ -51,7 +51,8 @@ export type BotAdoptDeps = {
   registry: Pick<BotRegistryStore, "available" | "read" | "write">;
   signedIn: () => boolean;
   localDeviceId: () => string | null;
-  localMachineName?: () => string | null;
+  /** This computer's name in DAEX (its device record's), for the scout's home. */
+  localMachineName?: () => string | null | Promise<string | null>;
   cloudInstanceId: () => string | null;
   /** Where a chat lives on this machine; boots nothing. */
   locateChat: (sessionId: string) => Promise<{ scope: { kind: string }; runtime?: AdeRuntime } | null>;
@@ -115,7 +116,7 @@ export async function adoptChatAsBot(deps: BotAdoptDeps, raw: unknown): Promise<
   if (!modelId) refuse(`That chat has no model, so it can't become a ${BRAND.BOT_NOUN}.`, "no_model");
 
   const botId = newBotId();
-  const brainRefusal = botBrainRefusal({ id: botId, home: { kind: "machine" } }, modelId);
+  const brainRefusal = botBrainRefusal(modelId);
   if (brainRefusal) refuse(`${brainRefusal} Switch the chat to another model first.`, "model_not_allowed");
 
   const scope = deps.botsScope();
@@ -155,6 +156,9 @@ export async function adoptChatAsBot(deps: BotAdoptDeps, raw: unknown): Promise<
 
   // 3. The registry rows: the scout, no project, home = this computer.
   const at = (deps.now?.() ?? new Date()).toISOString();
+  const machineName = (await Promise.resolve(deps.localMachineName?.()).catch(() => null))?.trim()
+    || os.hostname().trim()
+    || "This computer";
   // The look the person picked, else the default a new scout gets (a twin wears the first free skin).
   const look: BotLook = args.look && typeof args.look === "object"
     ? normalizeBotLook(args.look, args.name.toLowerCase())
@@ -169,7 +173,7 @@ export async function adoptChatAsBot(deps: BotAdoptDeps, raw: unknown): Promise<
     {
       part: "home",
       botId,
-      value: { kind: "machine", deviceId: deviceId!, name: deps.localMachineName?.()?.trim() || os.hostname().trim() || "This computer", hostname: os.hostname() || null, chosenAt: at },
+      value: { kind: "machine", deviceId: deviceId!, name: machineName, hostname: os.hostname() || null, chosenAt: at },
     } as BotRegistryWrite,
   ];
   try {

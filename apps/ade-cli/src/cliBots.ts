@@ -38,6 +38,7 @@ import {
 } from "./cli";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
+import { accountProjectOrigins } from "../../desktop/src/shared/accountProject";
 import { defaultBotLookFor, firstFreeBotSkin, newBotId, normalizeBotName } from "../../desktop/src/shared/botRegistry";
 import {
   BOT_ANIMALS,
@@ -245,10 +246,83 @@ function readHomeChoice(raw: string | null): HomeChoice {
   return { kind: "machine", name: value };
 }
 
-function homeSteps(choice: HomeChoice): InvocationStep[] {
-  if (choice.kind === "this") return [{ key: "sync", method: "sync.getStatus", optional: true, timeoutMs: 10_000 }];
-  if (choice.kind === "machine") return [{ key: "devices", method: "sync.listDevices", optional: true, timeoutMs: 10_000 }];
+function homeSteps(choice: HomeChoice, ref?: string): InvocationStep[] {
+  // For a project's CTO moved by `scouts home`: which computers hold its
+  // project (`assertHomeHasProject`). Read only for a CTO with a project.
+  const ctoOnly = (values: JsonObject): boolean => {
+    if (!ref) return true;
+    try {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      return bot.kind !== "cto" || !bot.project;
+    } catch {
+      return true;
+    }
+  };
+  if (choice.kind === "this") {
+    return [
+      { key: "sync", method: "sync.getStatus", optional: true, timeoutMs: 10_000 },
+      { key: "localProjects", method: "projects.list", optional: true, timeoutMs: 10_000, skipWhen: ctoOnly },
+    ];
+  }
+  if (choice.kind === "machine") {
+    return [
+      { key: "devices", method: "sync.listDevices", optional: true, timeoutMs: 10_000 },
+      { key: "accountProjects", method: "projects.accountList", optional: true, timeoutMs: 10_000, skipWhen: ctoOnly },
+      { key: "accountMachines", method: "account.call", params: { action: "listMachines", args: {} }, optional: true, timeoutMs: 15_000, skipWhen: ctoOnly },
+    ];
+  }
   return [];
+}
+
+/** An action answer's own value, out of its `{ domain, action, result }` envelope when it came in one. */
+function unwrapAnswer(value: unknown): unknown {
+  return isRecord(value) && isRecord(value.result) && asString(value.domain) && asString(value.action) ? value.result : value;
+}
+
+/**
+ * A project's CTO lives only on a computer with a checkout of its project:
+ * the desktop's home chooser leaves the others out ("No checkout of this
+ * repo"). This computer is checked against its own projects; another one
+ * against the account's projects and their copies. Refuses only when the
+ * computer is known not to have it: a project the account doesn't list (not
+ * on GitHub) or a list that couldn't be read is not refused here.
+ */
+function assertHomeHasProject(bot: BotSummary, home: BotHome, choice: HomeChoice, values: JsonObject): void {
+  const project = bot.project;
+  if (bot.kind !== "cto" || home.kind !== "machine" || !project) return;
+  const where = choice.kind === "this" ? "This computer" : home.name;
+  const refuse = (): never => {
+    throw new CliToolError(
+      `${where} has no checkout of ${project.name}, so ${bot.name} can't live there. Open the project on that computer first, or pick one that has it.`,
+      { code: "no_checkout" },
+    );
+  };
+  if (!project.origin) {
+    // A project with no origin is on its one computer.
+    if (project.localDeviceId && project.localDeviceId !== home.deviceId) refuse();
+    return;
+  }
+  const wanted = accountRepoScopeKey(project.origin);
+  if (!wanted) return;
+  if (choice.kind === "this") {
+    const local = unwrapAnswer(values.localProjects);
+    if (failedStep(values.localProjects) || !Array.isArray(local)) return;
+    if (!local.some((record) => isRecord(record) && accountRepoScopeKey(asString(record.gitOriginUrl)) === wanted)) refuse();
+    return;
+  }
+  const list = unwrapAnswer(values.accountProjects);
+  const machines = unwrapAnswer(values.accountMachines);
+  if (!isRecord(list) || asString(list.state) !== "ready" || !Array.isArray(list.projects)) return;
+  if (!isRecord(machines) || asString(machines.state) !== "ok" || !Array.isArray(machines.machines)) return;
+  const accountProject = list.projects.find((entry) => isRecord(entry) && typeof entry.repoKey === "string"
+    && accountProjectOrigins({ repoKey: entry.repoKey, aliases: Array.isArray(entry.aliases) ? entry.aliases.filter((alias): alias is string => typeof alias === "string") : [] })
+      .some((origin) => accountRepoScopeKey(`https://${origin}`) === wanted));
+  if (!isRecord(accountProject)) return;
+  const machine = machines.machines.find((entry) => isRecord(entry) && asString(entry.deviceId) === home.deviceId);
+  const machineKey = isRecord(machine) ? asString(machine.machineKey) : null;
+  if (!machineKey) return;
+  const copies = Array.isArray(accountProject.copies) ? accountProject.copies : [];
+  if (!copies.some((copy) => isRecord(copy) && asString(copy.machineKey) === machineKey)) refuse();
 }
 
 function homeFrom(choice: HomeChoice, values: JsonObject, at: string): BotHome {
@@ -549,9 +623,13 @@ function buildHomePlan(args: string[]): CliPlan {
   const ref = needRef(args, "home");
   const choice = readHomeChoice(flagged ?? firstStandalonePositional(args));
   const at = new Date().toISOString();
-  return editPlan("scouts home", ref, (bot, values) => ({ part: "home", botId: bot.id, value: homeFrom(choice, values, at) }),
+  return editPlan("scouts home", ref, (bot, values) => {
+    const home = homeFrom(choice, values, at);
+    assertHomeHasProject(bot, home, choice, values);
+    return { part: "home", botId: bot.id, value: home };
+  },
     (bot) => `${bot.name} now lives on ${choice.kind === "cloud" ? BRAND.CLOUD_NAME : choice.kind === "this" ? "this computer" : choice.name}. Its memory moves with it; its old chat stays readable where it was.`,
-    homeSteps(choice));
+    homeSteps(choice, ref));
 }
 
 /** The models the scout's home can run: registry ids, or the ids its home answered. */
@@ -578,14 +656,11 @@ function buildBrainPlan(args: string[]): CliPlan {
     if (error) throw new CliToolError(`Its home's models could not be read (${error}), so nothing changed. Try again when its home is on.`, { code: "home_unreachable" });
     const models = modelIdsOf(values.models);
     const found = models.find((entry) => entry.id === model || entry.id.split("/").pop() === model);
-    // By where the scout runs: no OpenCode in the bots scope (every scout but a project's CTO).
-    // Checked before "not on its home": a bots-scope home leaves OpenCode out of its list, and
-    // the person should read the reason, not a list of everything else.
-    const bot = resolveScoutRef(registryOf(values.list).bots, ref);
-    const refusal = botBrainRefusal(bot, found?.id ?? model);
+    // Checked before "not on its home": the person reads why no scout runs on it, not a list.
+    const refusal = botBrainRefusal(found?.id ?? model);
     if (refusal) throw new CliToolError(`${refusal} Nothing changed.`, { code: "model_not_for_scouts" });
     if (!found) {
-      const runnable = models.filter((entry) => botBrainRefusal(bot, entry.id) === null);
+      const runnable = models.filter((entry) => botBrainRefusal(entry.id) === null);
       throw new CliToolError(`Its home can't run ${model}. It can run: ${runnable.map((entry) => entry.id).join(", ") || "none it reported"}.`, { code: "model_not_on_home" });
     }
     if (effort && found.efforts.length && !found.efforts.includes(effort)) {

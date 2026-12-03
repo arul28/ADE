@@ -13,9 +13,8 @@ import { catalogFromCopyModels } from "../../../shared/botRestingCopy";
  * The models a scout can run on: its HOME's sign-ins, never this computer's.
  * Read once from the home's chat catalog (`chat.modelCatalog` through
  * `bots.call`) while the home is live, again only when the home changes; no
- * poll. Narrowed to the models this scout can run on where it runs
- * (`botMayRunOnProvider`: a new message mid-turn, and no OpenCode in the bots
- * scope, which every scout but a project's CTO uses). A resting cloud home is not read (a call would wake it): its
+ * poll. Narrowed to the models a scout can run on (`botMayRunOnProvider`: a
+ * new message joins the running turn). A resting cloud home is not read (a call would wake it): its
  * list comes from the account copy its computer saved after its last turn
  * (`copy.models`), so the picker works with the computer asleep; a pick is
  * the registry's brain row, which the home applies from its next turn.
@@ -33,7 +32,7 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
 } {
   const catalogScopeKey = `bot:${botId}`;
   const runsOn = (descriptor: ModelDescriptor): boolean =>
-    botMayRunOnProvider({ id: botId, home }, resolveChatProviderForDescriptor(descriptor).provider);
+    botMayRunOnProvider(resolveChatProviderForDescriptor(descriptor).provider);
   const [state, setState] = useState<{ key: string; ids: string[]; loading: boolean }>({ key: "", ids: [], loading: false });
   const target = home.live ? home.target : null;
   const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId } : null);

@@ -33876,6 +33876,8 @@ async function runServe(
       botsScope: () => botsScope,
       localDeviceId,
       localMachineKey: thisMachineKey,
+      // The name its sync device record has (as `sync.getStatus` and the desktop's "This computer" show it), never the network hostname.
+      localMachineName: async () => (await import("./services/sync/deviceRegistryService")).thisMachineDisplayName(),
       cloudInstanceId: () => cloudInstanceId || null,
       crossScopeChats: () => scoutsLate.crossScopeChats,
       machineBridge: async () => (scoutsLate.bridge ? await scoutsLate.bridge() : null),

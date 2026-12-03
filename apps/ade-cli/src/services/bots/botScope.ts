@@ -21,7 +21,13 @@ import path from "node:path";
 import type { AdeRuntime } from "../../bootstrap";
 import type { BufferedEvent } from "../../eventBuffer";
 import { BRAND } from "../../../../desktop/src/shared/brand";
-import { botCopyRef, botHomeToCtoHomeRecord, ctoBotScopeFor } from "../../../../desktop/src/shared/botRegistry";
+import {
+  BOT_SETTING_SCOPE,
+  botCopyRef,
+  botHomeToCtoHomeRecord,
+  botSettingKey,
+  ctoBotScopeFor,
+} from "../../../../desktop/src/shared/botRegistry";
 import { isBotId, type BotId, type BotSummary } from "../../../../desktop/src/shared/types/bots";
 import type { RuntimeActivityCounts } from "../../../../desktop/src/shared/types";
 import {
@@ -93,6 +99,12 @@ export class BotsScope implements BotsScopeHandle {
   private stopRegistry: (() => void) | null = null;
   private reconciling: Promise<void> | null = null;
   private reconcileAgain = false;
+  /** Deleted scouts whose data here is gone (`purgeDeleted`). */
+  private readonly purged = new Set<BotId>();
+  /** Deleted scouts whose folders here are gone; their chats may still wait for a boot. */
+  private readonly foldersPurged = new Set<BotId>();
+  /** The scope booted once to purge a deleted scout's chat (`purgeDeleted`); never again if it failed. */
+  private purgeBootTried = false;
   private disposed = false;
 
   readonly services: MutableBotServiceRegistry;
@@ -121,7 +133,9 @@ export class BotsScope implements BotsScopeHandle {
   start(): void {
     if (this.stopRegistry || this.disposed) return;
     this.stopRegistry = this.options.registry.onChange(() => this.scheduleReconcile());
-    if (this.wanted().length) this.scheduleReconcile();
+    // Also with none wanted: a scout deleted while this brain was off leaves
+    // folders here that go now (no boot for that).
+    this.scheduleReconcile();
   }
 
   private scheduleReconcile(): void {
@@ -145,7 +159,10 @@ export class BotsScope implements BotsScopeHandle {
   private async reconcile(): Promise<void> {
     const wanted = this.wanted();
     const wantedIds = new Set(wanted.map((bot) => bot.id));
-    if (!wanted.length && !this.runtimePromise) return;
+    if (!wanted.length && !this.runtimePromise) {
+      await this.purgeDeleted();
+      return;
+    }
     for (const set of this.services.list()) {
       if (wantedIds.has(set.botId)) continue;
       // One home at a time: out of the service registry first, so this scope's chat
@@ -165,11 +182,94 @@ export class BotsScope implements BotsScopeHandle {
       this.options.logger.info("bots.scope_released", { botId: set.botId });
       await disposeBotServices(set);
     }
+    // A deleted scout's data goes after its release (a moved one keeps it).
+    await this.purgeDeleted();
     for (const bot of wanted) {
       if (this.disposed) return;
       await this.hostScout(bot.id).catch((error: unknown) => {
         this.options.logger.warn("bots.scope_host_failed", { botId: bot.id, error: errorText(error) });
       });
+    }
+  }
+
+  /**
+   * The scouts whose data this machine may remove: only those the account
+   * holds a `bots.deleted.<id>` tombstone for. A scout that moved away has
+   * none (its old chat stays readable here), and a registry that could not be
+   * read lists none, so neither ever purges. Never throws.
+   */
+  private tombstonedNotPurged(): BotId[] {
+    try {
+      return this.options.registry.read().deleted
+        .map((entry) => entry.id)
+        .filter((botId) => isBotId(botId)
+          && !this.purged.has(botId)
+          && !this.services.get(botId)
+          && this.options.registry.readSetting(BOT_SETTING_SCOPE, botSettingKey("deleted", botId)) !== undefined);
+    } catch (error) {
+      this.options.logger.warn("bots.scope_purge_read_failed", { error: errorText(error) });
+      return [];
+    }
+  }
+
+  /**
+   * A deleted scout's data here goes for good, as the delete promised: its
+   * chat through the chat service's own delete (row, transcript, cache), then
+   * its memory folder and its working folder. Idempotent; a step that fails
+   * is tried again on the next registry change. The chats need the scope's
+   * runtime: with it down, a deleted scout this computer held (its folders
+   * are still here: deleted while this brain was off) boots it once, and the
+   * boot's own reconcile purges; a computer that never held one never boots.
+   */
+  private async purgeDeleted(): Promise<void> {
+    const ids = this.tombstonedNotPurged();
+    if (!ids.length) return;
+    const layout = resolveMachineAdeLayout();
+    const stateRoot = resolveBotsStateRoot(layout);
+    const workspacesRoot = resolveBotsWorkspacesRoot(layout);
+    // Both paths are built from an id `isBotId` checked: nothing outside the
+    // two roots can be named.
+    const foldersOf = (botId: BotId): string[] => [botMemoryRoot(stateRoot, botId), path.join(workspacesRoot, botId)];
+    const chat = this.bootedRuntimeNow?.agentChatService ?? null;
+    if (!chat && !this.purgeBootTried) {
+      const held = ids.filter((botId) => !this.foldersPurged.has(botId) && foldersOf(botId).some((folder) => fs.existsSync(folder)));
+      if (held.length) {
+        this.purgeBootTried = true;
+        this.options.logger.info("bots.scope_purge_boot", { botIds: held });
+        void this.getRuntime().catch((error: unknown) => {
+          this.options.logger.warn("bots.scope_purge_boot_failed", { error: errorText(error) });
+        });
+        return;
+      }
+    }
+    for (const botId of ids) {
+      if (this.disposed) return;
+      // Status rows change every few seconds: nothing to do until a boot.
+      if (!chat && this.foldersPurged.has(botId)) continue;
+      let complete = Boolean(chat);
+      let chats = 0;
+      if (chat) {
+        try {
+          chats = await chat.deleteBotChats(botId);
+        } catch (error) {
+          complete = false;
+          this.options.logger.warn("bots.scope_purge_chat_failed", { botId, error: errorText(error) });
+        }
+      }
+      let foldersGone = true;
+      for (const folder of foldersOf(botId)) {
+        try {
+          await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+        } catch (error) {
+          foldersGone = false;
+          this.options.logger.warn("bots.scope_purge_folder_failed", { botId, folder, error: errorText(error) });
+        }
+      }
+      if (foldersGone) this.foldersPurged.add(botId);
+      if (complete && foldersGone) {
+        this.purged.add(botId);
+        this.options.logger.info("bots.scope_purged", { botId, chats });
+      }
     }
   }
 
@@ -444,6 +544,8 @@ export class BotsScope implements BotsScopeHandle {
       this.assertNotDisposed();
       this.bootedRuntimeNow = runtime;
       this.attachStatus(runtime);
+      // A deleted scout's chats wait for a booted runtime: they go now.
+      this.scheduleReconcile();
       return runtime;
     } catch (error) {
       if (this.runtimePromise === booting) this.runtimePromise = null;

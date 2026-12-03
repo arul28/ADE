@@ -76,7 +76,7 @@ import { stripHostAuthoredMessageProvenance } from "../../../../desktop/src/main
 import { USER_ONLY_CONSENT_CARD_REFUSAL } from "../../../../desktop/src/shared/types/macDesktop";
 import { resolveAdeLayout } from "../../../../desktop/src/shared/adeLayout";
 import { getModelById, resolveChatProviderForDescriptor } from "../../../../desktop/src/shared/modelRegistry";
-import { providerRunsBotsScopeScout, providerSupportsLiveRedirect } from "../../../../desktop/src/shared/types/chat";
+import { providerSupportsLiveRedirect } from "../../../../desktop/src/shared/types/chat";
 import { projectAttachmentsDir } from "../../../../desktop/src/shared/chatAttachmentStagingFs";
 import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachment";
 import { declaresImage, saveFileTempAttachment } from "../personalChats/personalChatScope";
@@ -152,6 +152,8 @@ export type BotHostRouterDeps = {
   botsScope: () => BotsScopeHandle | null;
   localDeviceId: () => string | null;
   localMachineKey: () => string | null;
+  /** This computer's name in DAEX (its sync device record's), as a home names it. */
+  localMachineName?: () => Promise<string | null>;
   /** This computer's DAEX Cloud instance id, when it is one. */
   cloudInstanceId: () => string | null;
   /** `crossScopeChats` (the brain's outbox): records an ask's waiting parent, and finds which scope a chat is in. */
@@ -1329,17 +1331,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     `${brain?.modelId?.trim() ?? ""}|${brain?.reasoningEffort?.trim() ?? ""}`;
   /**
    * A model this home can seat the scout on: one the registry knows, on a
-   * provider that takes a live redirect; in the bots scope, also one a scout
-   * there can run on (no OpenCode). A project's CTO in its project keeps them all.
+   * provider that takes a live redirect (the same wherever the scout runs).
    */
-  const runnableHere = (botId: BotId, modelId: string): boolean => {
+  const runnableHere = (modelId: string): boolean => {
     const descriptor = getModelById(modelId);
-    if (!descriptor) return false;
-    const provider = resolveChatProviderForDescriptor(descriptor).provider;
-    const resolution = resolve(botId);
-    return resolution.kind === "local" && resolution.host === "bots"
-      ? providerRunsBotsScopeScout(provider)
-      : providerSupportsLiveRedirect(provider);
+    return descriptor ? providerSupportsLiveRedirect(resolveChatProviderForDescriptor(descriptor).provider) : false;
   };
 
   /** Moves the scout's chat onto its identity's model now when idle, else when its turn ends. Never mid-turn. */
@@ -1410,7 +1406,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       writeRowFromPick();
       return;
     }
-    if (!runnableHere(botId, row.modelId)) {
+    if (!runnableHere(row.modelId)) {
       if (memo?.rowStamp !== rowStamp) logger.warn("bots.brain_row_model_not_runnable", { botId, modelId: row.modelId });
       writeRowFromPick();
       return;
@@ -1605,6 +1601,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         registry,
         signedIn: () => deps.signedIn?.() ?? registry.available(),
         localDeviceId: deps.localDeviceId,
+        ...(deps.localMachineName ? { localMachineName: deps.localMachineName } : {}),
         cloudInstanceId: deps.cloudInstanceId,
         locateChat: async (sessionId) => {
           const chats = deps.crossScopeChats();
@@ -1638,6 +1635,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     attachBrain,
     /** Registry reads for `bots.list`: never throws. */
     list: (): BotRegistryParse => registry.read(),
+    /** False on a brain with no account settings store (`bots.list` says so instead of an empty list). */
+    available: (): boolean => registry.available(),
     subscribe(listener: BotEventListener): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);

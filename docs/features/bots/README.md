@@ -26,10 +26,10 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/desktop/src/main/services/cto/botServices.ts`, `skillShelf.ts`, `aboutYouStore.ts` | One service set per scout (memory, learning, routines, the account copy); the shared skill shelf; "about you" notes shared by every scout. |
 | `apps/desktop/src/main/services/chat/agentChatService.ts`, `botHostPort.ts`, `botAskRelay.ts` | A session carries `botId`; `ensureIdentitySession({ botId })`; `acceptBotAsk`; the seam to the brain; an ask's answer through the cross-scope outbox. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts` | A scout's own tools: `listBots`, `askBot`, `createBot`, `updateBot` (core pack). |
-| `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout), `cloudBootBot.ts`. |
+| `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout; the computer whose open makes it is its home, unless the repository already named one in `cto.homeMachine`), `cloudBootBot.ts`. |
 | `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | A scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; what the person's client may do there (`botsScopePersonScreenRefusal`); `BotSeatOwners` (a scout as the owner of its screen). |
 | `apps/desktop/src/shared/botScreen.ts` | `BotComputerScreen`, the screen `computerView` names; `BOTS_SCOPE_PROJECT_ID`; `botScreenPin(home)`, the pin a client watches a scout's screen through. |
-| `apps/desktop/src/shared/botBrain.ts` | Which models a scout runs on by where it runs (`botRunsInBotsScope`, `botMayRunOnProvider`), and the sentences: `botBrainRefusal`, `botBrainNotice`, `botHomeMoveRefusal`. |
+| `apps/desktop/src/shared/botBrain.ts` | Which models a scout runs on (`botMayRunOnProvider`), and the sentence when it can't: `botBrainRefusal`. |
 | `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` and `bots.screenSubscribe` / `screenUnsubscribe` / `screenStop` for the web client, the iPhone and other machines. |
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
@@ -47,6 +47,19 @@ edited on its own: `bots.<part>.<botId>` with parts `bot` (name, look,
 last writer wins. A delete writes `deletedAt` into `bots.bot.<id>` and a
 `bots.deleted.<id>` tombstone; either is final. Never remove a scout's rows: a
 removed key reads as never written, and an older copy could come back.
+
+A delete takes the scout's data with it on every computer that has some.
+Each brain's bots scope (`botScope.ts`, `purgeDeleted`) follows the registry
+and, only for a scout with a `bots.deleted.<id>` tombstone, deletes its chat
+through the chat service's own delete (row, transcript, cache; not kept in
+Recently deleted), then its memory folder and its working folder. A scout
+that moved away has no tombstone and keeps its old chat readable there; a
+registry that could not be read names no tombstone. The chats need that
+computer's bots scope up: a scout deleted while that brain was off still has
+its folders there, so the brain boots the scope once to purge it; a computer
+that never held the scout never boots for it. A project's CTO kept in its
+project runtime is not purged there: its chat and memory stay in the
+project's own `.ade/`.
 
 An account holds at most `BOTS_MAX_PER_ACCOUNT` (50) live scouts. The clients
 check first for a quick sentence; the push relay's settings write
@@ -135,21 +148,17 @@ brains and every other caller are refused. Inside, the ordinary request handler 
 decide. Lane, Git, PR and test commands are refused with the scout's way (start
 a lane in the project with `createLane`).
 
-A scout's providers depend on where it runs. A project's CTO in its project
-runtime keeps every CTO provider (`CTO_LIVE_REDIRECT_PROVIDERS`), OpenCode
-included. A scout in the bots scope (every other scout, and a project's CTO
-whose home has no checkout, always on DAEX Cloud) gets
-`BOTS_SCOPE_SCOUT_PROVIDERS`, which leaves out OpenCode
-(`BOTS_SCOPE_UNSUPPORTED_PROVIDERS`): the scope admits a scout's own commands
-only by the chat they name, and OpenCode's per-session shell environment has
-not been checked live there. The chat service holds the line by the chat (a
-bots-scope chat carries its `botId`: `ctoMayRunOn`); before a chat exists the
-pickers, `updateBot`, `daex scouts brain` and the registry use
-`botMayRunOnProvider` / `botBrainRefusal` (`shared/botBrain.ts`). A pick saved
-before stays saved, shows `botBrainNotice(bot)`, and the scout runs on its
-home's default model. Moving a project's CTO on OpenCode to DAEX Cloud is
-refused (`botHomeMoveRefusal`); moved to another of the person's computers,
-it runs in its project there or falls back to the default model.
+Every scout runs on the CTO's providers (`CTO_LIVE_REDIRECT_PROVIDERS`:
+Claude, Codex, Cursor, OpenCode and Copilot, the ones whose chat takes a new
+message mid-turn), wherever it runs: a project's CTO in its project runtime
+and every scout in the bots scope alike. OpenCode in the bots scope was
+checked live on 2026-12-03: the scope admits a scout's own commands only by
+the chat they name, and an OpenCode scout's shell carried `ADE_CHAT_SESSION_ID`
+and `DAEX_CHAT_SESSION_ID` equal to its own chat id (set per session,
+`openCodeSession.ts`). The chat service holds the line by the chat
+(`ctoMayRunOn`); before a chat exists the pickers, `updateBot`, `daex scouts
+brain` and the registry use `botMayRunOnProvider` / `botBrainRefusal`
+(`shared/botBrain.ts`).
 
 ### A scout's screen
 
@@ -187,7 +196,12 @@ end it. A screen nobody opened answers a sentence; watching never starts one.
 
 On a home with no desktop app attached, `daex browser open` answers a `next:`
 line: open the page on the scout's (or lane's) own screen with `daex screen
-open <url>`. With the desktop app attached, a scout browses in DAEX's browser.
+start`, then `daex screen open <url>` (open needs a running screen). With the
+desktop app attached, a scout browses in DAEX's browser.
+
+In the Computer tab, a stopped scout screen reads as stopped: a Stop in the
+live pane reads the screen again (the window list goes), and the pane offers
+no Start, since only the scout starts its screen, from its chat.
 
 ## Calling a scout
 

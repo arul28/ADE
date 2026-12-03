@@ -2231,44 +2231,32 @@ extension CloudServerClient {
 
 // MARK: - Which models a scout runs on
 
-/// Providers a scout in its home's bots scope can't run on, with the reason a
-/// person reads (desktop `BOTS_SCOPE_UNSUPPORTED_PROVIDERS`). A project's CTO
-/// runs in its project runtime and is not limited by these.
-let botsScopeUnsupportedProviders: [String: String] = [
-  "opencode": "its shell commands aren't yet proven to name the chat they come from, which a scout's own commands need",
-]
-
-/// Whether a scout can run on `provider`: the CTO's providers, less the bots
-/// scope's exceptions when it runs there (every scout but a project's CTO).
-func botProviderAllowed(_ provider: String, inBotsScope: Bool) -> Bool {
-  let family = providerFamilyKey(provider)
-  guard providerSupportsLiveRedirect(family) else { return false }
-  return !(inBotsScope && botsScopeUnsupportedProviders[family] != nil)
+/// Whether a scout can run on `provider`: the CTO's providers (one that takes
+/// a new message mid-turn), wherever it runs (desktop `botMayRunOnProvider`).
+/// OpenCode included: checked live in the bots scope on 2026-12-03.
+func botProviderAllowed(_ provider: String) -> Bool {
+  providerSupportsLiveRedirect(providerFamilyKey(provider))
 }
 
 /// Why a scout can't run on this model, as one plain sentence, or nil when it
 /// can (desktop `botBrainRefusal`). An id this build can't place is nil: the
 /// home checks it against its own list.
-func botBrainRefusal(modelId: String?, inBotsScope: Bool) -> String? {
+func botBrainRefusal(modelId: String?) -> String? {
   guard let id = nonEmptyTrimmed(modelId) else { return nil }
   let provider = providerFamilyKey(workComposerRuntimeProvider(forModelId: id, currentProvider: ""))
-  if botProviderAllowed(provider, inBotsScope: inBotsScope) { return nil }
-  if inBotsScope, let reason = botsScopeUnsupportedProviders[provider] {
-    return "A \(Brand.botNoun) can run on \(providerLabel(provider)) only as a project's CTO on a computer with that project: \(reason)."
-  }
-  let allowed = ctoLiveRedirectProviders.filter { botProviderAllowed($0, inBotsScope: inBotsScope) }
-  return "This \(Brand.botNoun) runs only on \(botProviderListText(allowed)) models, which take a new message mid-turn."
+  if botProviderAllowed(provider) { return nil }
+  return "A \(Brand.botNoun) runs only on \(botProviderListText(ctoLiveRedirectProviders)) models, which take a new message mid-turn."
 }
 
 /// What a screen shows for a scout whose stored model its home won't run, or
 /// nil when it is fine: it keeps working on its home's default model until
-/// the person picks another (desktop `botBrainNotice`).
-func botBrainNotice(_ brain: BotBrain?, inBotsScope: Bool) -> String? {
-  botBrainRefusal(modelId: brain?.modelId, inBotsScope: inBotsScope)
+/// the person picks another.
+func botBrainNotice(_ brain: BotBrain?) -> String? {
+  botBrainRefusal(modelId: brain?.modelId)
     .map { "\($0) It uses its home's default model until you pick another." }
 }
 
-/// "Claude, Codex, Cursor or Copilot" (desktop `fallbackProviderListText`).
+/// "Claude, Codex, Cursor, OpenCode or Copilot" (desktop `fallbackProviderListText`).
 private func botProviderListText(_ providers: [String]) -> String {
   let labels = providers.map { provider -> String in
     switch provider {
@@ -2279,14 +2267,6 @@ private func botProviderListText(_ providers: [String]) -> String {
   }
   guard labels.count > 1, let last = labels.last else { return labels.first ?? "" }
   return "\(labels.dropLast().joined(separator: ", ")) or \(last)"
-}
-
-extension BotSummary {
-  /// Every scout but a project's CTO runs in its home's bots scope, and so
-  /// does a project's CTO on a DAEX Cloud computer (desktop
-  /// `botRunsInBotsScope`). A CTO on one of the person's computers runs in its
-  /// project when that computer has the checkout; only that home knows.
-  var runsInBotsScope: Bool { !id.hasPrefix("cto_") || home?.isCloud == true }
 }
 
 extension SyncService {
