@@ -1167,12 +1167,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   });
 
   /** The person's first messages this brain still keeps for one scout (`personStart`), oldest first. */
-  const heldStarts = (botId: BotId): Array<{ text: string; at: string; messageId: string }> =>
+  const heldStarts = (botId: BotId): Array<{ text: string; at: string }> =>
     deferred.read()
       .filter((entry) => entry.personStart === true && entry.ask.botId === botId)
       .sort((left, right) => left.at - right.at)
-      // `messageId`: the id it is queued under once handed on (`sendPersonStart`), so a page sees one message.
-      .map((entry) => ({ text: entry.ask.text, at: new Date(entry.at).toISOString(), messageId: personStartMessageId(botId) }));
+      .map((entry) => ({ text: entry.ask.text, at: new Date(entry.at).toISOString() }));
 
   /** Sends the asks kept here whose scout now has a cloud home with a chat. On a registry change only. */
   const flushDeferred = (): Promise<void> => deferred.flush();

@@ -101,6 +101,7 @@ export function BotBrainPicker({
         <ReasoningEffortPicker
           modelId={modelId}
           reasoningEffort={reasoningEffort}
+          {...(catalogScopeKey ? { catalogScopeKey } : {})}
           disabled={disabled}
           onChange={(effort) => onChange(modelId, effort)}
         />

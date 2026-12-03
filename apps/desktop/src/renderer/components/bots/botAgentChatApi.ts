@@ -20,7 +20,7 @@ import { boundChatRefusal, boundChatRefusals, type PartialAgentChatApi } from ".
 import { personalEnvelopeFromPayload } from "../personalChats/personalAgentChatApi";
 import { savedChatHistoryPage, savedChatSnapshot } from "../../state/cloudSavedChats";
 import { botsSnapshot, forgetBotSendQueued, isBotSendQueued, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
-import { noteAdeCloudQueuedSend } from "../../state/adeCloudChatQueue";
+import { noteAdeCloudQueuedSend, refreshAdeCloudChatQueue, rememberAdeCloudChatAddress } from "../../state/adeCloudChatQueue";
 import { queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
@@ -432,50 +432,61 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
    * with the history, so the bubble is there again after the page reopens.
    * Only while resting: a live home's chat has them.
    */
-  const readHeld = async (sessionId: string): Promise<AgentChatEventEnvelope[]> => {
-    if (!home.resting) return [];
+  /** `waiting`: the account's queue still holds a message for the chat (its rows are the pane's own). */
+  const readHeld = async (sessionId: string): Promise<{ envelopes: AgentChatEventEnvelope[]; waiting: boolean }> => {
+    if (!home.resting) return { envelopes: [], waiting: false };
     let held: AgentChatEventEnvelope[] = [];
     try {
-      const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown; messageId?: unknown }> }>(
+      const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown }> }>(
         { botId, method: "chat.heldStart" },
         { machineId: THIS_MACHINE_ID },
       );
       held = (Array.isArray(answer?.held) ? answer.held : [])
-        .filter((entry): entry is { text: string; at: string; messageId?: unknown } => typeof entry?.text === "string" && typeof entry.at === "string")
-        // The id the brain queues it under, so its queue row (once handed on) is the same message.
-        .map((entry) => heldEnvelope(sessionId, entry.text, entry.at, typeof entry.messageId === "string" ? entry.messageId : null));
+        .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string")
+        // Display only, so no send id: an id here would read as delivered to the pane
+        // and hide the queue row the same message gets once it is handed on.
+        .map((entry) => heldEnvelope(sessionId, entry.text, entry.at, null));
     } catch {
       // An older brain, or none (the hosted web client): the account's queue below, if anything.
     }
-    // Handed on already: the account's queue keeps it for the scout's chat
-    // until its computer takes it. A read of that one chat on that computer
-    // (by its machine key and chat id); it wakes nothing. Each carries its
-    // queue id as its send id, so the pane's own queued row for it gives way.
-    if (!held.length) held = await readAccountQueue(sessionId);
-    return held;
+    if (held.length) return { envelopes: held, waiting: false };
+    // Handed on already: the account's queue keeps it for the scout's chat until its computer takes it.
+    return await readAccountQueue(sessionId);
   };
-  const readAccountQueue = async (sessionId: string): Promise<AgentChatEventEnvelope[]> => {
+  /**
+   * The account's queue for the scout's chat: one chat on one computer (its
+   * machine key and chat id), read only; it wakes nothing. Waiting messages
+   * are the pane's own queue rows (`useAdeCloudChatQueue`, with Cancel and
+   * failures): this names the chat's address for it and reads it, so they
+   * show on a reopen. Only delivered ones (its computer took them, the saved
+   * copy may not have them yet) come back here, as sent bubbles.
+   */
+  const readAccountQueue = async (sessionId: string): Promise<{ envelopes: AgentChatEventEnvelope[]; waiting: boolean }> => {
     const read = window.ade?.adeCloud?.chatMessages;
-    if (!read || !home.machineKey || !home.sessionId) return [];
+    if (!read || !home.machineKey || !home.sessionId) return { envelopes: [], waiting: false };
+    rememberAdeCloudChatAddress(home.sessionId, home.machineKey);
     try {
       const messages = await read({ machineKey: home.machineKey, chatId: home.sessionId });
-      return (messages ?? [])
-        // A delivered one only for a short while (its computer has it; the saved copy soon shows it), as sent, not on its way.
-        .filter((message) => queuedMessageOpen(message) || (message.state === "delivered" && Date.now() - message.updatedAt < HELD_DELIVERED_SHOW_MS))
+      void refreshAdeCloudChatQueue(home.machineKey, home.sessionId);
+      const rows = messages ?? [];
+      const envelopes = rows
+        .filter((message) => message.state === "delivered" && Date.now() - message.updatedAt < HELD_DELIVERED_SHOW_MS)
         .sort((left, right) => left.seq - right.seq)
-        .map((message) => heldEnvelope(sessionId, message.text, new Date(message.createdAt).toISOString(), message.messageId, queuedMessageOpen(message)));
+        .map((message) => heldEnvelope(sessionId, message.text, new Date(message.createdAt).toISOString(), message.messageId, false));
+      return { envelopes, waiting: rows.some(queuedMessageOpen) };
     } catch {
       // Not readable now (offline, an older server): the next open reads again.
-      return [];
+      return { envelopes: [], waiting: false };
     }
   };
   const withHeld = async <T extends { events: AgentChatEventEnvelope[] }>(sessionId: string, read: T): Promise<T> => {
-    const held = await readHeld(sessionId);
-    if (!held.length) return read;
-    const fresh = held.filter((envelope) => !savedChatHas(read.events, envelope));
+    const { envelopes, waiting } = await readHeld(sessionId);
+    const fresh = envelopes.filter((envelope) => !savedChatHas(read.events, envelope));
     // The header says it too (after a restart of this window as well), only
     // for a message still waiting: a taken one would hold "On its way" past its reply.
-    if (fresh.some((envelope) => envelope.event.type === "user_message" && envelope.event.deliveryState === "queued")) noteBotSendQueued(botId);
+    // `waiting`: the account's queue still holds one; a brain-held bubble counts while the saved chat lacks it.
+    const stillWaiting = waiting || fresh.some((envelope) => envelope.event.type === "user_message" && envelope.event.deliveryState === "queued");
+    if (stillWaiting) noteBotSendQueued(botId);
     return fresh.length ? { ...read, events: [...read.events, ...fresh] } : read;
   };
 
